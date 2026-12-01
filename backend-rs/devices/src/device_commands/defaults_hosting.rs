@@ -298,13 +298,23 @@ home, workbench, root, isolated = credential_paths()
 managed_device = os.environ.get("DEVICE_TYPE") in {"cloud", "remote"}
 if isolated and not managed_device and not (root / "current").is_dir():
     os.execvp(sys.argv[1], sys.argv[1:])
+legacy_fallback = False
 if isolated:
     os.environ["GIT_CONFIG_GLOBAL"] = str(root / "current" / "gitconfig")
 elif not (root / "current").is_dir():
     root = home / ".wecode" / "git-auth"
-if isolated or (root / "current").is_dir():
-    os.environ["GH_CONFIG_DIR"] = str(root / "current" / "gh")
-    os.environ["GLAB_CONFIG_DIR"] = str(root / "current" / "glab")
+    legacy_fallback = True
+current = root / "current"
+if isolated or current.is_dir():
+    # Provider-specific fallback only applies to the legacy shared store.
+    # Existing synchronized stores and managed devices stay pinned to both.
+    for key, directory in (
+        ("GH_CONFIG_DIR", "gh"),
+        ("GLAB_CONFIG_DIR", "glab"),
+    ):
+        config_dir = current / directory
+        if not legacy_fallback or managed_device or config_dir.is_dir():
+            os.environ[key] = str(config_dir)
 os.execvp(sys.argv[1], sys.argv[1:])
 ' gh pr list --state all --limit 20 --json number,url,title,state,isDraft,statusCheckRollup,mergeable,mergeStateStatus --head"#,
             post_processor: Some("json"),
@@ -334,13 +344,23 @@ home, workbench, root, isolated = credential_paths()
 managed_device = os.environ.get("DEVICE_TYPE") in {"cloud", "remote"}
 if isolated and not managed_device and not (root / "current").is_dir():
     os.execvp(sys.argv[1], sys.argv[1:])
+legacy_fallback = False
 if isolated:
     os.environ["GIT_CONFIG_GLOBAL"] = str(root / "current" / "gitconfig")
 elif not (root / "current").is_dir():
     root = home / ".wecode" / "git-auth"
-if isolated or (root / "current").is_dir():
-    os.environ["GH_CONFIG_DIR"] = str(root / "current" / "gh")
-    os.environ["GLAB_CONFIG_DIR"] = str(root / "current" / "glab")
+    legacy_fallback = True
+current = root / "current"
+if isolated or current.is_dir():
+    # Provider-specific fallback only applies to the legacy shared store.
+    # Existing synchronized stores and managed devices stay pinned to both.
+    for key, directory in (
+        ("GH_CONFIG_DIR", "gh"),
+        ("GLAB_CONFIG_DIR", "glab"),
+    ):
+        config_dir = current / directory
+        if not legacy_fallback or managed_device or config_dir.is_dir():
+            os.environ[key] = str(config_dir)
 os.execvp(sys.argv[1], sys.argv[1:])
 ' gh api --method GET 'repos/{owner}/{repo}/pulls?state=all&per_page=100' --jq '[.[] | {number, html_url, title, state, draft, head: {ref: .head.ref}, updated_at, merged_at}]'"#,
             post_processor: Some("json"),
@@ -370,13 +390,23 @@ home, workbench, root, isolated = credential_paths()
 managed_device = os.environ.get("DEVICE_TYPE") in {"cloud", "remote"}
 if isolated and not managed_device and not (root / "current").is_dir():
     os.execvp(sys.argv[1], sys.argv[1:])
+legacy_fallback = False
 if isolated:
     os.environ["GIT_CONFIG_GLOBAL"] = str(root / "current" / "gitconfig")
 elif not (root / "current").is_dir():
     root = home / ".wecode" / "git-auth"
-if isolated or (root / "current").is_dir():
-    os.environ["GH_CONFIG_DIR"] = str(root / "current" / "gh")
-    os.environ["GLAB_CONFIG_DIR"] = str(root / "current" / "glab")
+    legacy_fallback = True
+current = root / "current"
+if isolated or current.is_dir():
+    # Provider-specific fallback only applies to the legacy shared store.
+    # Existing synchronized stores and managed devices stay pinned to both.
+    for key, directory in (
+        ("GH_CONFIG_DIR", "gh"),
+        ("GLAB_CONFIG_DIR", "glab"),
+    ):
+        config_dir = current / directory
+        if not legacy_fallback or managed_device or config_dir.is_dir():
+            os.environ[key] = str(config_dir)
 os.execvp(sys.argv[1], sys.argv[1:])
 ' gh api graphql -f 'query=query($url:URI!){resource(url:$url){... on PullRequest{mergeQueueEntry{id}}}}'"#,
             post_processor: Some("json"),
@@ -406,13 +436,23 @@ home, workbench, root, isolated = credential_paths()
 managed_device = os.environ.get("DEVICE_TYPE") in {"cloud", "remote"}
 if isolated and not managed_device and not (root / "current").is_dir():
     os.execvp(sys.argv[1], sys.argv[1:])
+legacy_fallback = False
 if isolated:
     os.environ["GIT_CONFIG_GLOBAL"] = str(root / "current" / "gitconfig")
 elif not (root / "current").is_dir():
     root = home / ".wecode" / "git-auth"
-if isolated or (root / "current").is_dir():
-    os.environ["GH_CONFIG_DIR"] = str(root / "current" / "gh")
-    os.environ["GLAB_CONFIG_DIR"] = str(root / "current" / "glab")
+    legacy_fallback = True
+current = root / "current"
+if isolated or current.is_dir():
+    # Provider-specific fallback only applies to the legacy shared store.
+    # Existing synchronized stores and managed devices stay pinned to both.
+    for key, directory in (
+        ("GH_CONFIG_DIR", "gh"),
+        ("GLAB_CONFIG_DIR", "glab"),
+    ):
+        config_dir = current / directory
+        if not legacy_fallback or managed_device or config_dir.is_dir():
+            os.environ[key] = str(config_dir)
 os.execvp(sys.argv[1], sys.argv[1:])
 ' gh api graphql"#,
             post_processor: Some("json"),
@@ -442,13 +482,23 @@ home, workbench, root, isolated = credential_paths()
 managed_device = os.environ.get("DEVICE_TYPE") in {"cloud", "remote"}
 if isolated and not managed_device and not (root / "current").is_dir():
     os.execvp(sys.argv[1], sys.argv[1:])
+legacy_fallback = False
 if isolated:
     os.environ["GIT_CONFIG_GLOBAL"] = str(root / "current" / "gitconfig")
 elif not (root / "current").is_dir():
     root = home / ".wecode" / "git-auth"
-if isolated or (root / "current").is_dir():
-    os.environ["GH_CONFIG_DIR"] = str(root / "current" / "gh")
-    os.environ["GLAB_CONFIG_DIR"] = str(root / "current" / "glab")
+    legacy_fallback = True
+current = root / "current"
+if isolated or current.is_dir():
+    # Provider-specific fallback only applies to the legacy shared store.
+    # Existing synchronized stores and managed devices stay pinned to both.
+    for key, directory in (
+        ("GH_CONFIG_DIR", "gh"),
+        ("GLAB_CONFIG_DIR", "glab"),
+    ):
+        config_dir = current / directory
+        if not legacy_fallback or managed_device or config_dir.is_dir():
+            os.environ[key] = str(config_dir)
 os.execvp(sys.argv[1], sys.argv[1:])
 ' glab mr list --all --per-page 20 --order updated_at --sort desc --output json --source-branch"#,
             post_processor: Some("json"),
@@ -478,13 +528,23 @@ home, workbench, root, isolated = credential_paths()
 managed_device = os.environ.get("DEVICE_TYPE") in {"cloud", "remote"}
 if isolated and not managed_device and not (root / "current").is_dir():
     os.execvp(sys.argv[1], sys.argv[1:])
+legacy_fallback = False
 if isolated:
     os.environ["GIT_CONFIG_GLOBAL"] = str(root / "current" / "gitconfig")
 elif not (root / "current").is_dir():
     root = home / ".wecode" / "git-auth"
-if isolated or (root / "current").is_dir():
-    os.environ["GH_CONFIG_DIR"] = str(root / "current" / "gh")
-    os.environ["GLAB_CONFIG_DIR"] = str(root / "current" / "glab")
+    legacy_fallback = True
+current = root / "current"
+if isolated or current.is_dir():
+    # Provider-specific fallback only applies to the legacy shared store.
+    # Existing synchronized stores and managed devices stay pinned to both.
+    for key, directory in (
+        ("GH_CONFIG_DIR", "gh"),
+        ("GLAB_CONFIG_DIR", "glab"),
+    ):
+        config_dir = current / directory
+        if not legacy_fallback or managed_device or config_dir.is_dir():
+            os.environ[key] = str(config_dir)
 os.execvp(sys.argv[1], sys.argv[1:])
 ' glab mr list --all --per-page 100 --order updated_at --sort desc --output json"#,
             post_processor: Some("json"),
