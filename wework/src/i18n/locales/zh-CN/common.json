@@ -4321,6 +4321,7 @@
     "feedback_skipped_missing": "已自动跳过不存在的内容：{{items}}",
     "feedback_confirm_export": "确认导出",
     "feedback_submit_native_confirmation": "提交 Wework 反馈？",
+    "feedback_submit_native_bundle_notice": "提交时会上传 ZIP 附件，包含脱敏后的本地运行日志和系统信息。",
     "feedback_submit": "提交反馈",
     "feedback_submitted": "反馈已提交",
     "feedback_board_item": "反馈单编号",

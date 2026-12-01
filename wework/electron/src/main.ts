@@ -2604,7 +2604,7 @@ async function configureDesktopRuntime(): Promise<void> {
         const { response } = await dialog.showMessageBox(window, {
           type: 'question',
           message: copy.feedback_submit_native_confirmation,
-          detail: `${feedback.feedbackHost} · ${projectId}\n\n${title}\n\n${description}`,
+          detail: `${feedback.feedbackHost} · ${projectId}\n\n${copy.feedback_submit_native_bundle_notice}\n\n${title}\n\n${description}`,
           buttons: [copy.cancel, copy.feedback_submit],
           defaultId: 0,
           cancelId: 0,
