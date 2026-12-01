@@ -285,7 +285,6 @@ fn copy_initialization_files(source: &Path, destination: &Path) -> Result<(), St
         .map_err(|error| format!("Failed to create {}: {error}", destination.display()))?;
     copy_codex_config_for_wework(&source.join("config.toml"), destination)?;
     for entry in [
-        "auth.json",
         "AGENTS.md",
         "models_cache.json",
         "plugins",
@@ -308,7 +307,6 @@ fn import_external_content_from_paths(
             home.join(".codex"),
             &[
                 ("config.toml", "config.toml"),
-                ("auth.json", "auth.json"),
                 ("AGENTS.md", "AGENTS.md"),
                 ("models_cache.json", "models_cache.json"),
                 ("plugins", "plugins"),
@@ -493,6 +491,7 @@ mod tests {
         fs::create_dir_all(native_home.join("skills/example")).unwrap();
         fs::write(native_home.join("config.toml"), "model = \"native\"\n").unwrap();
         fs::write(native_home.join("skills/example/SKILL.md"), "example").unwrap();
+        fs::write(native_home.join("auth.json"), r#"{"auth_mode":"chatgpt"}"#).unwrap();
 
         initialize_codex_home_from_paths(
             &wework_home,
@@ -515,6 +514,7 @@ mod tests {
             "model = \"native\"\n"
         );
         assert!(config.contains("apps = false"));
+        assert!(!wework_home.join("auth.json").exists());
         assert_eq!(
             fs::read_to_string(wework_home.join("skills/example/SKILL.md")).unwrap(),
             "example"
@@ -742,29 +742,20 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
-    fn keeps_an_existing_link_to_the_imported_codex_auth() {
+    fn external_content_import_skips_codex_auth() {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("home");
         let source_auth = home.join(".codex/auth.json");
         let destination = root.path().join("destination");
-        let destination_auth = destination.join("auth.json");
         fs::create_dir_all(source_auth.parent().unwrap()).unwrap();
-        fs::create_dir_all(&destination).unwrap();
-        fs::write(&source_auth, "{\"auth\":\"native\"}\n").unwrap();
-        std::os::unix::fs::symlink(&source_auth, &destination_auth).unwrap();
+        fs::write(&source_auth, r#"{"auth_mode":"chatgpt"}"#).unwrap();
+        fs::write(home.join(".codex/config.toml"), "# configuration\n").unwrap();
 
         let result = import_external_content_from_paths("codex", &home, &destination).unwrap();
 
-        assert_eq!(result.imported_entries, vec!["auth.json"]);
-        assert!(fs::symlink_metadata(&destination_auth)
-            .unwrap()
-            .file_type()
-            .is_symlink());
-        assert_eq!(
-            fs::read_to_string(destination_auth).unwrap(),
-            "{\"auth\":\"native\"}\n"
-        );
+        assert_eq!(result.imported_entries, vec!["config.toml"]);
+        assert!(!destination.join("auth.json").exists());
+        assert!(source_auth.is_file());
     }
 }
