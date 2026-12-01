@@ -27,8 +27,8 @@ function increment(before, after, label) {
 
 function totalsByDigest(rows) {
   const totals = new Map()
-  for (const { digest, statements, rowsExamined } of rows) {
-    const total = totals.get(digest) ?? { digest, statements: 0, rowsExamined: 0 }
+  for (const { digest, statementPattern, statements, rowsExamined } of rows) {
+    const total = totals.get(digest) ?? { digest, statementPattern, statements: 0, rowsExamined: 0 }
     total.statements += increment(0, statements, `COUNT_STAR ${digest}`)
     total.rowsExamined += increment(0, rowsExamined, `SUM_ROWS_EXAMINED ${digest}`)
     totals.set(digest, total)
@@ -56,7 +56,14 @@ export function measureResourceUsage(before, after) {
       row.rowsExamined,
       `SUM_ROWS_EXAMINED ${row.digest}`
     )
-    if (statements || rowsExamined) digests.push({ digest: row.digest, statements, rowsExamined })
+    if (statements || rowsExamined) {
+      digests.push({
+        digest: row.digest,
+        statementPattern: row.statementPattern,
+        statements,
+        rowsExamined,
+      })
+    }
     previous.delete(row.digest)
   }
   if (previous.size > 0) throw new Error('MySQL statement digest counters disappeared')
