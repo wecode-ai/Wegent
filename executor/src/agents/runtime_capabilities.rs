@@ -407,7 +407,10 @@ pub async fn prepare_claude_runtime(
                     && nonempty_grant(bot.get("skills"))
             })
     });
-    let skills_dir = if shared_role_skills {
+    let isolated_home = super::instance_home::request_home(request).is_some();
+    let skills_dir = if isolated_home {
+        config_dir.join("skills")
+    } else if shared_role_skills {
         task_dir.join(".claude/skills")
     } else {
         spec.envs()
@@ -415,7 +418,7 @@ pub async fn prepare_claude_runtime(
             .map(PathBuf::from)
             .unwrap_or_else(|| config_dir.join("skills"))
     };
-    if has_task_skill_names(request) && skills_dir.starts_with(&task_dir) {
+    if !isolated_home && has_task_skill_names(request) && skills_dir.starts_with(&task_dir) {
         if skills_dir.exists() {
             fs::remove_dir_all(&skills_dir).map_err(|error| {
                 format!(
@@ -431,14 +434,12 @@ pub async fn prepare_claude_runtime(
             )
         })?;
     }
-    deploy_request_skills(request, &skills_dir).await?;
-    let mut aliases = BTreeMap::new();
-    if let Some(plan) = cloud_roles {
-        if shared_role_skills {
-            fs::create_dir_all(&skills_dir).map_err(|error| error.to_string())?;
-        }
-        aliases = deploy_shared_role_skills(request, &skills_dir, &plan).await?;
-    }
+    let aliases = deploy_skill_selection(
+        request,
+        &skills_dir,
+        cloud_roles.as_ref().filter(|_| shared_role_skills),
+    )
+    .await?;
     spec = bind_claude_roles(spec, request, &config_dir, &aliases)?;
 
     let global_mcps = if request.project_group_execution()
@@ -618,14 +619,24 @@ async fn deploy_request_skills(
     request: &ExecutionRequest,
     skills_dir: &Path,
 ) -> Result<(), String> {
+    deploy_skill_selection(request, skills_dir, None)
+        .await
+        .map(|_| ())
+}
+
+async fn deploy_skill_selection(
+    request: &ExecutionRequest,
+    skills_dir: &Path,
+    roles: Option<&CoordinateRolePlan<'_>>,
+) -> Result<BTreeMap<String, BTreeMap<String, String>>, String> {
     let required_skills = required_skill_names(request);
     let Some(primary_bot) = primary_bot(request) else {
         return required_skills
             .is_empty()
-            .then_some(())
+            .then(BTreeMap::new)
             .ok_or_else(|| "required Skills cannot be deployed without a bot".to_owned());
     };
-    let Some(mut plan) = build_skill_deployment_plan(
+    let plan = build_skill_deployment_plan(
         primary_bot,
         request,
         SkillDeploymentOptions {
@@ -633,42 +644,41 @@ async fn deploy_request_skills(
             clear_cache: is_docker_mode(),
             skip_existing: false,
         },
-    ) else {
-        if required_skills.is_empty() {
-            return super::instance_home::request_home(request)
-                .and_then(|_| skills_dir.parent().map(Path::to_owned))
-                .map(|home| {
-                    let skills = HomeSkillsStage::prepare(&home)?;
-                    skills.activate()
-                })
-                .unwrap_or(Ok(()));
-        }
-        return required_skills.is_empty().then_some(()).ok_or_else(|| {
-            format!(
-                "required Skills are missing from the deployment plan: {}",
-                required_skills.join(", ")
-            )
-        });
-    };
+    );
+    if plan.is_none() && !required_skills.is_empty() {
+        return Err(format!(
+            "required Skills are missing from the deployment plan: {}",
+            required_skills.join(", ")
+        ));
+    }
     let home_skills = super::instance_home::request_home(request)
         .and_then(|_| skills_dir.parent())
         .map(HomeSkillsStage::prepare)
         .transpose()?;
-    if let Some(home_skills) = &home_skills {
-        home_skills.reuse(&plan.skills)?;
-        plan.skills_dir = home_skills.skills_dir();
+    let staged_dir = home_skills.as_ref().map(HomeSkillsStage::skills_dir);
+    let deployment_dir = staged_dir.as_deref().unwrap_or(skills_dir);
+    if let Some(mut plan) = plan {
+        if let Some(home_skills) = &home_skills {
+            home_skills.reuse(&plan.skills)?;
+            plan.skills_dir = deployment_dir.to_owned();
+        }
+        let report = deploy_skills(&plan, &request_api_base_url(request)).await?;
+        let missing_required = missing_required_skills(&required_skills, &plan, &report);
+        if !missing_required.is_empty() {
+            return Err(required_skill_failure_message(&missing_required, &report));
+        }
     }
-
-    let api_base_url = request_api_base_url(request);
-    let report = deploy_skills(&plan, &api_base_url).await?;
-    let missing_required = missing_required_skills(&required_skills, &plan, &report);
-    if !missing_required.is_empty() {
-        return Err(required_skill_failure_message(&missing_required, &report));
-    }
+    let aliases = match roles {
+        Some(roles) => {
+            fs::create_dir_all(deployment_dir).map_err(|error| error.to_string())?;
+            deploy_shared_role_skills(request, deployment_dir, roles).await?
+        }
+        None => BTreeMap::new(),
+    };
     if let Some(home_skills) = home_skills {
         home_skills.activate()?;
     }
-    Ok(())
+    Ok(aliases)
 }
 
 async fn deploy_shared_role_skills(
@@ -724,8 +734,14 @@ async fn deploy_shared_role_skills(
             ]);
             let digest = format!("{:x}", Sha256::digest(input.to_string().as_bytes()));
             let alias = format!("wegent-role-{}", &digest[..24]);
-            fs::rename(stage.path().join(name), skills_dir.join(&alias))
-                .map_err(|_| format!("Cannot publish shared Skill {name} for member {role}"))?;
+            let source = stage.path().join(name);
+            let target = skills_dir.join(&alias);
+            if source.is_symlink() {
+                crate::services::workbench::link_package(&source, &target)?;
+            } else {
+                fs::rename(source, target)
+                    .map_err(|_| format!("Cannot publish shared Skill {name} for member {role}"))?;
+            }
             names.insert(name.clone(), alias);
         }
         aliases.insert(role, names);
@@ -2783,6 +2799,82 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
+
+    #[cfg(unix)]
+    #[test]
+    fn cloud_coordinate_publishes_leader_and_member_skills_in_the_managed_home() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _lock = crate::test_env::lock();
+        let root = tempfile::tempdir().unwrap();
+        let _workbench = EnvGuard::set("WEGENT_WORKBENCH_HOME", root.path().to_str().unwrap());
+        let _mode = EnvGuard::set("EXECUTOR_MODE", "docker");
+        let cwd = root.path().join("checkout");
+        let project_skill = cwd.join(".claude/skills/project-skill/SKILL.md");
+        fs::create_dir_all(project_skill.parent().unwrap()).unwrap();
+        fs::write(&project_skill, "# Project Skill").unwrap();
+        let claude = root.path().join("claude-fixture");
+        fs::write(&claude, "#!/bin/sh\nprintf '2.1.310 (Claude Code)\\n'\n").unwrap();
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (api, server) = serve_skill_archive_responses(BTreeMap::from([
+                    (44, skill_zip_bytes("leader-skill")),
+                    (45, skill_zip_bytes("member-skill")),
+                ]))
+                .await;
+                let _api = EnvGuard::set("TASK_API_DOMAIN", &api);
+                let mut request = ExecutionRequest {
+                    task_id: "88".into(),
+                    user_name: Some("fixture".into()),
+                    team_namespace: Some("default".into()),
+                    auth_token: Some("fixture-token".into()),
+                    backend_url: Some(api),
+                    bot: json!([
+                        {"id": 1, "name": "lead", "shell_type": "ClaudeCode",
+                         "native_capability_scope": "bot", "skills": ["leader-skill"],
+                         "skill_refs": {"leader-skill": {"skill_id": 44, "namespace": "default"}}},
+                        {"id": 2, "name": "worker", "shell_type": "ClaudeCode",
+                         "skills": ["member-skill"], "preload_skills": ["member-skill"],
+                         "skill_refs": {"member-skill": {"skill_id": 45, "namespace": "default"}}}
+                    ]),
+                    ..Default::default()
+                };
+                request.extra.insert("mode".into(), json!("coordinate"));
+                request
+                    .extra
+                    .insert("team_name".into(), json!("fixture-team"));
+                let home = super::super::instance_home::request_home(&request).unwrap();
+                let spec = CommandSpec::new(claude.to_str().unwrap())
+                    .cwd(&cwd)
+                    .env("CLAUDE_CONFIG_DIR", home.to_str().unwrap())
+                    .stdin("mock request");
+
+                let spec = prepare_claude_runtime(&request, spec).await.unwrap();
+                let mut requested = tokio::time::timeout(Duration::from_secs(5), server)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                requested.sort_unstable();
+                assert_eq!(requested, vec![44, 45]);
+                let init: Value =
+                    serde_json::from_str(spec.stdin_input().unwrap().lines().next().unwrap())
+                        .unwrap();
+                let alias = init["request"]["agents"]["worker-2"]["skills"][0]
+                    .as_str()
+                    .unwrap();
+                assert!(home.join("skills/leader-skill/SKILL.md").is_file());
+                assert!(home.join("skills").join(alias).join("SKILL.md").is_file());
+                assert_eq!(
+                    fs::read_to_string(project_skill).unwrap(),
+                    "# Project Skill"
+                );
+            });
+    }
 
     #[test]
     fn cloud_coordinate_registers_members_even_when_their_mcp_policy_is_unavailable() {
