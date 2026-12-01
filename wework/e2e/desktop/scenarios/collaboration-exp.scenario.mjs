@@ -567,6 +567,12 @@ export function createDesktopScenario({
           JSON.stringify(['local', localProject.id])
         )
         await control.command('waitFor', APP, { text: cloudIssue.title })
+        const contributions = JSON.parse(
+          await control.command('getAttribute', '[data-testid="wework-dsh-root"]', {
+            value: 'data-wework-dsh-slots',
+          })
+        )
+        assert.ok(contributions['wework.route'].includes('collaboration-experience.root'))
         const actualCloudIssue = await request(`/api/v1/loop-items/${cloudIssue.id}`)
         assert.equal(actualCloudIssue.title, cloudIssue.title)
         const device = await cloudRuntime.waitForConnectedAppDevice()

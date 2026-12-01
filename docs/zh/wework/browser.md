@@ -70,7 +70,7 @@ AI 操作浏览器时，右侧面板会显示 Agent 操作状态。用户可以�
 
 ### 浏览历史页逐项操作
 
-<!-- ui-source: src/components/settings/BrowserHistoryPage.tsx -->
+<!-- ui-source: dsh/browser-runtime/src/BrowserHistoryPage.tsx -->
 
 <a id="browser-history-controls"></a>
 
@@ -87,7 +87,7 @@ AI 操作浏览器时，右侧面板会显示 Agent 操作状态。用户可以�
 
 ## 浏览器设置
 
-<!-- ui-source: src/components/settings/BrowserSettingsPage.tsx -->
+<!-- ui-source: dsh/browser-runtime/src/BrowserSettingsPage.tsx -->
 
 <a id="browser-controls"></a>
 

@@ -6,7 +6,7 @@ import type {
 } from '@/api/personalStandIn'
 import { roleSelectsProject, standInPolicy, standInProjectTags } from '@/api/personalStandIn'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
-import type { AutomationNavigationHandle } from '@/features/automations/AutomationsPage'
+import type { AutomationNavigationHandle } from '@/features/dsh-runtime/EmbeddedAutomations'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { CollaborationProject } from '@wegent/collaboration'
 import { TagEditor, createTagDraft, type TagDraftStore } from '@wegent/collaboration'

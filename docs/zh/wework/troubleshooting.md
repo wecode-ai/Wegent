@@ -5,7 +5,7 @@ sidebar_position: 10
 # 故障排查
 
 <!-- ui-source: src/components/common/WorkbenchErrorPage.tsx -->
-<!-- ui-source: src/pages/ProcessExplorerPage.tsx -->
+<!-- ui-source: dsh/ui-process-explorer/src/ProcessExplorerPage.tsx -->
 
 ## 查看进程资源占用
 

@@ -26,6 +26,6 @@
   },
   "paths": [
     "wework/e2e/desktop/modules/plugin-upgrade-flow.mjs",
-    "wework/src/components/plugins/pluginManagementSource.ts"
+    "wework/dsh/ui-plugin-center/src/pluginManagementSource.ts"
   ]
 }

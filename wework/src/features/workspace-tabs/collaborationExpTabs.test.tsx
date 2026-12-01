@@ -4,7 +4,7 @@ import { navigateTo } from '@/lib/navigation'
 import {
   COLLABORATION_EXP_PATH,
   COLLABORATION_EXP_TAB_ID,
-} from '@/features/collaboration-exp/collaborationExpFeature'
+} from '../../../dsh/ui-collaboration-exp/routing'
 import type { WorkspaceTabsContextValue } from './workspaceTabsContextValue'
 import { RoutingHarness } from './workspaceTabsTestHarness'
 import { labels } from './workspaceTabsTestLabels'
