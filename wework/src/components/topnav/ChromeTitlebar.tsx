@@ -2,11 +2,7 @@ import { NotificationCenter } from '@/features/notifications/NotificationCenter'
 import { cn } from '@/lib/utils'
 import { isDesktopRuntime, isElectronRuntime } from '@/lib/runtime-environment'
 import { getPlatform } from '@/lib/platform'
-import {
-  TITLEBAR_ACTIONS_PORTAL_ID,
-  TITLEBAR_FEEDBACK_PORTAL_ID,
-  TITLEBAR_RIGHT_PANEL_PORTAL_ID,
-} from './TitlebarActionsPortal'
+import { TITLEBAR_ACTIONS_PORTAL_ID, TITLEBAR_RIGHT_PANEL_PORTAL_ID } from './TitlebarActionsPortal'
 import { TitlebarExtensionSlot } from '@extensions/titlebar'
 import { MacOSTitleBarDragRegion } from '@/components/layout/MacOSTitleBarDragRegion'
 import { WindowFrameControls } from '@/components/layout/WindowFrameControls'
@@ -35,7 +31,6 @@ export function ChromeTitlebar({
   const isElectron = isElectronRuntime()
   const isDesktop = isDesktopRuntime()
   const platform = getPlatform()
-  const feedbackSlotVisible = isDesktop
   const [actionsWidth, actionsRef] = useElementWidth<HTMLDivElement>()
   const fixedActionsWidth = 'var(--titlebar-fixed-actions-width, 0px)'
 
@@ -141,9 +136,8 @@ export function ChromeTitlebar({
           >
             <NotificationCenter />
           </div>
-          {feedbackSlotVisible && (
+          {isDesktop && (
             <div
-              id={TITLEBAR_FEEDBACK_PORTAL_ID}
               data-testid="titlebar-feedback"
               className="electron-titlebar-interactive-region pointer-events-auto flex h-full w-11 shrink-0 items-center justify-center md:w-7"
             >

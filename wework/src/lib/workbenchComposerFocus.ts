@@ -9,6 +9,7 @@ export interface WorkbenchComposerFocusDetail {
 
 export interface NewWorkbenchChatOptions {
   initialInput?: string
+  localDeviceId?: string
 }
 
 interface PendingWorkbenchComposerFocus {
