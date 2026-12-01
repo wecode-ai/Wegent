@@ -108,8 +108,20 @@ fn conversation_transport_dispatches_the_current_turn_context() {
                 StatusCode::UNAUTHORIZED
             );
 
-            request.extra.insert("origin".into(), json!({"type":"stand_in_identity","userId":7}));
-            assert!(super::super::mcp::control_mcp_client_config(&request).unwrap().is_none());
+            request.extra.insert(
+                "origin".into(),
+                json!({"type":"stand_in_identity","userId":7}),
+            );
+            assert!(super::super::mcp::control_mcp_client_config(&request)
+                .unwrap()
+                .is_some());
+            request.extra.insert(
+                "origin".into(),
+                json!({"type":"connection_work","userId":7}),
+            );
+            assert!(super::super::mcp::control_mcp_client_config(&request)
+                .unwrap()
+                .is_none());
         });
 }
 
