@@ -105,8 +105,19 @@ export function CollaborationApp({
     !selectedIssue && selectedIssueLoad?.issueId === host.location.issueId
       ? selectedIssueLoad
       : null
-  const openIssueFailed =
-    selectedIssueLoad?.status === 'failed' && selectedIssueLoad.issueId === selectedIssue?.id
+  const descriptionLoad =
+    selectedIssue &&
+    (selectedIssue.detail_loaded === false ||
+      (selectedIssueLoad?.status === 'failed' && selectedIssueLoad.issueId === selectedIssue.id))
+      ? {
+          issueId: selectedIssue.id,
+          bodyMissing: selectedIssue.detail_loaded === false,
+          retry:
+            selectedIssueLoad?.status === 'failed' && selectedIssueLoad.issueId === selectedIssue.id
+              ? () => void commands.loadSelectedIssue(selectedIssue.id)
+              : null,
+        }
+      : null
   const milestonesEnabled = Boolean(
     api.milestones && project && ['local', 'backend'].includes(project.task_provider)
   )
@@ -373,26 +384,32 @@ export function CollaborationApp({
         className="collaboration-app collaboration-app-project issue-drawer-workspace"
         data-testid={collaborationTestIds.root}
       >
-        <IssueDetail
-          api={api}
-          issue={selectedIssue}
-          allIssues={[selectedIssue]}
-          comments={comments}
-          assignments={assignments}
-          messages={messages}
-          translate={translate}
-          onClose={() => {
-            commands.clearSelectedIssue()
-            host.navigate({ ...host.location, projectId: null, issueId: null })
-          }}
-          onChange={commands.replaceIssue}
-          onRead={commands.confirmIssueRead}
-          onCommentsChange={next => commands.replaceComments(selectedIssue.id, next)}
-          onConflict={async () => {
-            await commands.loadSelectedIssue(selectedIssue.id)
-          }}
-          onError={() => commands.reportError(messages.loadFailed)}
-        />
+        <IssueDescriptionLoadContext.Provider value={descriptionLoad}>
+          <IssueDetail
+            api={api}
+            issue={selectedIssue}
+            allIssues={[selectedIssue]}
+            comments={comments}
+            assignments={assignments}
+            messages={messages}
+            translate={translate}
+            onClose={() => {
+              commands.clearSelectedIssue()
+              host.navigate({
+                ...host.location,
+                projectId: null,
+                issueId: null,
+              })
+            }}
+            onChange={commands.replaceIssue}
+            onRead={commands.confirmIssueRead}
+            onCommentsChange={next => commands.replaceComments(selectedIssue.id, next)}
+            onConflict={async () => {
+              await commands.loadSelectedIssue(selectedIssue.id)
+            }}
+            onError={() => commands.reportError(messages.loadFailed)}
+          />
+        </IssueDescriptionLoadContext.Provider>
       </section>
     )
   }
@@ -900,19 +917,7 @@ export function CollaborationApp({
             createIssueDefaults,
           })}
           {selectedIssue && project ? (
-            <IssueDescriptionLoadContext.Provider
-              value={
-                selectedIssue.detail_loaded === false || openIssueFailed
-                  ? {
-                      issueId: selectedIssue.id,
-                      bodyMissing: selectedIssue.detail_loaded === false,
-                      retry: openIssueFailed
-                        ? () => void commands.loadSelectedIssue(selectedIssue.id)
-                        : null,
-                    }
-                  : null
-              }
-            >
+            <IssueDescriptionLoadContext.Provider value={descriptionLoad}>
               {renderIssueDetail ? (
                 renderIssueDetail({
                   commentBoard:

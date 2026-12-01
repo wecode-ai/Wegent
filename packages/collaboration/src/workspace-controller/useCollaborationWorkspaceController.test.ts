@@ -857,11 +857,12 @@ describe("collaboration workspace controller", () => {
     const externalProject = { ...project, task_provider: "gitlab" as const };
     const summary = { ...issue, description: "", detail_loaded: false };
     const detail = { ...summary, description: "Issue body", detail_loaded: true };
+    let listed = summary;
     const api = createApi();
     api.projects.get = vi.fn().mockResolvedValue(externalProject);
     api.issues.listPage = vi.fn().mockImplementation((_id, options) =>
       Promise.resolve({
-        items: options.status === summary.status ? [summary] : [],
+        items: options.status === summary.status ? [listed] : [],
         taskBindings: [],
         nextCursor: null,
       }),
@@ -873,8 +874,21 @@ describe("collaboration workspace controller", () => {
     await commands.loadSelectedIssue(issue.id);
     await commands.loadProject(project.id, false);
 
+    await commands.loadProjectSnapshot(project.id);
     expect(state.selectedIssue).toEqual(detail);
     expect(api.issues.get).toHaveBeenCalledTimes(1);
+
+    listed = { ...summary, version: detail.version + 1 };
+    const response = deferred<CollaborationIssue>();
+    vi.mocked(api.issues.get).mockReturnValueOnce(response.promise);
+    const refresh = commands.loadProject(project.id, false);
+    await vi.waitFor(() => expect(state.issues).toEqual([listed]));
+    expect(state.selectedIssue).toEqual(detail);
+
+    const updated = { ...detail, version: listed.version, description: "Updated body" };
+    response.resolve(updated);
+    await refresh;
+    expect(state.selectedIssue).toEqual(updated);
   });
 
   it("does not let a stale detail load overwrite a comment changed while it was loading", async () => {

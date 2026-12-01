@@ -185,6 +185,46 @@ export function createCollaborationWorkspaceControllerCommands(
     pendingReadRequests.set(issue.id, request)
     return request
   }
+  const refreshExternalSelection = async (
+    selected: CollaborationIssue,
+    listed: CollaborationIssue | undefined,
+    projectIsCurrent: () => boolean
+  ) => {
+    if (
+      listed &&
+      (listed.detail_loaded !== false ||
+        listed.can_view_detail === false ||
+        selected.detail_loaded === false ||
+        listed.version <= selected.version)
+    )
+      return
+    const revision = selectedIssueLoadRevision
+    const isCurrent = () =>
+      projectIsCurrent() &&
+      revision === selectedIssueLoadRevision &&
+      getSelectedIssue()?.id === selected.id
+    if (!isCurrent()) return
+    try {
+      const detail = await api.issues.get(selected.id)
+      if (!isCurrent()) return
+      if (detail.detail_loaded === false || (listed && detail.version < listed.version)) {
+        throw new Error(messages.loadFailed)
+      }
+      const issue = resolveLoadedIssue(
+        {
+          issues: getExternalBoardState().issues,
+          selectedIssue: getSelectedIssue(),
+        },
+        detail
+      )
+      dispatch({ type: 'issue-detail-loaded', issue })
+    } catch {
+      if (!isCurrent()) return
+      if (listed) dispatch({ type: 'issue-load-failed', issueId: selected.id })
+      else dispatch({ type: 'clear-selected-issue' })
+    }
+  }
+
   const loadProject = async (
     projectId: string,
     showLoading = true,
@@ -236,38 +276,6 @@ export function createCollaborationWorkspaceControllerCommands(
       const snapshot =
         externalBoard?.snapshot ?? homeSnapshot ?? (await loadStandardSnapshot(projectId))
       if (!isCurrent() || mutationGeneration !== projectMutationGeneration(projectId)) return
-      const selected = getSelectedIssue()
-      if (externalBoard && selected?.cloud_project_id === project.id) {
-        const listed = snapshot.items.find(item => item.id === selected.id)
-        const newerSummary =
-          listed?.detail_loaded === false &&
-          listed.can_view_detail !== false &&
-          selected.detail_loaded !== false &&
-          listed.version > selected.version
-        if (!listed || newerSummary) {
-          try {
-            const currentIssue = await api.issues.get(selected.id)
-            if (!isCurrent() || mutationGeneration !== projectMutationGeneration(projectId)) return
-            if (getSelectedIssue()?.id === selected.id) {
-              if (
-                currentIssue.detail_loaded === false ||
-                (listed && currentIssue.version < listed.version)
-              ) {
-                throw new Error(messages.loadFailed)
-              }
-              dispatch({ type: 'replace-issue', issue: currentIssue })
-            }
-          } catch {
-            if (!isCurrent() || mutationGeneration !== projectMutationGeneration(projectId)) return
-            if (getSelectedIssue()?.id === selected.id) {
-              if (newerSummary) {
-                dispatch({ type: 'issue-load-failed', issueId: selected.id })
-              } else dispatch({ type: 'clear-selected-issue' })
-            }
-          }
-        }
-      }
-      if (!isCurrent() || mutationGeneration !== projectMutationGeneration(projectId)) return
       dispatch({
         type: 'project-loaded',
         project,
@@ -279,6 +287,15 @@ export function createCollaborationWorkspaceControllerCommands(
             }
           : undefined,
       })
+      if (showLoading) dispatch({ type: 'loading', value: false })
+      const selected = getSelectedIssue()
+      if (externalBoard && selected?.cloud_project_id === projectId) {
+        await refreshExternalSelection(
+          selected,
+          snapshot.items.find(item => item.id === selected.id),
+          () => isCurrent() && mutationGeneration === projectMutationGeneration(projectId)
+        )
+      }
     } catch {
       if (!isCurrent() || mutationGeneration !== projectMutationGeneration(projectId)) return
       reportError(messages.loadFailed, 'load')
@@ -446,6 +463,17 @@ export function createCollaborationWorkspaceControllerCommands(
         if (!ownerIsCurrent() || mutationGeneration !== projectMutationGeneration(projectId))
           return null
         dispatch({ type: 'project-snapshot-loaded', projectId, snapshot })
+        const selected = getSelectedIssue()
+        if (project && isExternalGitProject(project) && selected?.cloud_project_id === projectId) {
+          const listed = snapshot.items.find(item => item.id === selected.id)
+          if (listed) {
+            await refreshExternalSelection(
+              selected,
+              listed,
+              () => ownerIsCurrent() && mutationGeneration === projectMutationGeneration(projectId)
+            )
+          }
+        }
         return snapshot
       } catch {
         if (!ownerIsCurrent() || mutationGeneration !== projectMutationGeneration(projectId))

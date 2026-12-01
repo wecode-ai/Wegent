@@ -75,6 +75,20 @@ export function resolveLoadedIssue(
   return newestIssue(state.selectedIssue, newestIssue(listed, incoming))
 }
 
+function selectIssueFromSnapshot(
+  current: CollaborationIssue,
+  listed: CollaborationIssue | undefined
+): CollaborationIssue | null {
+  if (
+    current.detail_loaded !== false &&
+    listed?.detail_loaded === false &&
+    listed.can_view_detail !== false
+  ) {
+    return current
+  }
+  return listed ?? null
+}
+
 function reduceWorkspaceState(
   state: CollaborationWorkspaceControllerState,
   action: CollaborationWorkspaceControllerAction
@@ -132,7 +146,10 @@ function reduceWorkspaceState(
         ...state,
         selectedIssue:
           state.selectedIssue && state.project?.id === action.projectId
-            ? (items.find(item => item.id === state.selectedIssue?.id) ?? null)
+            ? selectIssueFromSnapshot(
+                state.selectedIssue,
+                items.find(item => item.id === state.selectedIssue?.id)
+              )
             : state.selectedIssue,
         issues: state.project?.id === action.projectId ? items : state.issues,
         members: state.project?.id === action.projectId ? action.snapshot.members : state.members,
@@ -186,16 +203,14 @@ function reduceWorkspaceState(
       }
     case 'project-loaded': {
       const current = state.selectedIssue
-      const listed = current && action.snapshot.items.find(item => item.id === current.id)
+      const listed = current
+        ? action.snapshot.items.find(item => item.id === current.id)
+        : undefined
       const externalSelection =
         action.externalBoard && current?.cloud_project_id === action.project.id
-      const selectedIssue =
-        listed?.detail_loaded === false &&
-        listed.can_view_detail !== false &&
-        externalSelection &&
-        current.detail_loaded !== false
-          ? newestIssue(listed, current)
-          : (listed ?? (externalSelection ? current : null))
+      const selectedIssue = current
+        ? (selectIssueFromSnapshot(current, listed) ?? (externalSelection ? current : null))
+        : null
       return {
         ...state,
         projects: state.projects.some(item => item.id === action.project.id)

@@ -87,7 +87,7 @@ export function createDesktopScenario({ uiTimeoutMs, workbenchReadyTimeoutMs }) 
   }
 
   async function verifyDescriptionRetry(control) {
-    const timeoutMs = 5_000
+    const transportTimeoutMs = 5_000
     const description = 'Body loaded from the real Issue detail endpoint'
     let detailPath
     let detailFault = 'drop-response'
@@ -108,31 +108,30 @@ export function createDesktopScenario({ uiTimeoutMs, workbenchReadyTimeoutMs }) 
       await control.command('openWeworkScheme', 'body', {
         value: `wework://boards/${project.id}/issues/${issue.id}`,
       })
-      await control.command('waitFor', notice, { text: '描述加载失败', timeoutMs })
+      await control.command('waitFor', notice, { text: '描述加载失败' })
       assert.ok(
         proxy.requests.some(entry => entry.path === detailPath && entry.committedResponseDropped)
       )
 
       detailFault = 'hold-response'
-      await control.command('clickWhenEnabled', retry, { timeoutMs })
+      await control.command('clickWhenEnabled', retry)
       const heldDetail = () =>
         proxy.requests.find(entry => entry.path === detailPath && entry.committedResponseHeld)
       await waitForBoardValue(
         () => Boolean(heldDetail()),
         true,
         'The retried Issue detail response did not reach the transport gate',
-        timeoutMs
+        transportTimeoutMs
       )
       const second = heldDetail()
-      await control.command('waitFor', notice, { text: '正在加载描述', timeoutMs })
+      await control.command('waitFor', notice, { text: '正在加载描述' })
       assert.doesNotMatch(await control.command('getText', notice), /添加描述/)
       assert.equal(second.status, 200)
       assert.equal(await second.release(), true)
       await control.command('waitFor', scoped('[data-testid="collaboration-issue-detail"]'), {
         text: description,
-        timeoutMs,
       })
-      await control.command('waitFor', notice, { visible: false, timeoutMs })
+      await control.command('waitFor', notice, { visible: false })
     } finally {
       proxy.rule = () => null
       for (const entry of proxy.requests) {
