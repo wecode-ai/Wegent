@@ -203,7 +203,7 @@ export function renderInstalledPluginWorkspace({
             syncPersonalPluginInBackground
               ? () =>
                   void syncPersonalPluginToCurrentAccount({
-                    plugin: packableCreated,
+                    source: packableCreated.raw,
                     listing: associatedListing,
                     sync: syncPersonalPluginInBackground,
                     catalog,
