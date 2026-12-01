@@ -48,6 +48,36 @@ sidebar_position: 80
 
 | 文件 | 云端执行器验证 | 判断依据 |
 | --- | --- | --- |
+| `.github/actions/build-wework-core-e2e/action.yml` | 随场景 | 构建 Core 桌面测试交付物；用户故事在调用的场景统计 |
+| `.github/actions/build-wework-macos-e2e/action.yml` | 随场景 | 构建并复用 macOS 桌面包；用户故事在调用的场景统计 |
+| `.github/actions/build-wework-windows-e2e/action.yml` | 随场景 | 构建 Windows 桌面测试包；用户故事在调用的场景统计 |
+| `.github/scripts/archive-wework-core-e2e-build.sh` | 随场景 | 归档 Core 构建产物并保持组件字节一致；用户故事在调用的场景统计 |
+| `.github/scripts/archive-wework-macos-e2e-build.sh` | 随场景 | 归档 macOS 构建产物；用户故事在调用的场景统计 |
+| `.github/scripts/balance-wework-windows-e2e.mjs` | 随场景 | 按实测耗时平衡 Windows checkpoint；用户故事在调用的场景统计 |
+| `.github/scripts/balance-wework-windows-e2e.test.mjs` | 随场景 | 验证 Windows 分片分配；用户故事在调用的场景统计 |
+| `.github/scripts/classify-wework-desktop-e2e.sh` | 随场景 | 按路径选择受影响的 checkpoint；用户故事在调用的场景统计 |
+| `.github/scripts/order-wework-linux-e2e.mjs` | 随场景 | 安排 Linux 分片启动顺序；用户故事在调用的场景统计 |
+| `.github/scripts/order-wework-linux-e2e.test.mjs` | 随场景 | 验证 Linux 分片保留原有覆盖；用户故事在调用的场景统计 |
+| `.github/scripts/prune-wework-desktop-e2e-diagnostics.sh` | 随场景 | 清理桌面诊断产物；用户故事在调用的场景统计 |
+| `.github/scripts/publish-wework-core-e2e-build-oci.sh` | 随场景 | 发布 Core 构建到 OCI；用户故事在调用的场景统计 |
+| `.github/scripts/report-wework-desktop-e2e-failures.mjs` | 随场景 | 汇总分片失败；用户故事在调用的场景统计 |
+| `.github/scripts/resolve-wework-core-e2e-build-ref.sh` | 随场景 | 解析可复用 Core 构建引用；用户故事在调用的场景统计 |
+| `.github/scripts/resolve-wework-macos-e2e-build-ref.sh` | 随场景 | 解析可复用 macOS 构建引用；用户故事在调用的场景统计 |
+| `.github/scripts/restore-wework-core-e2e-build-oci.sh` | 随场景 | 从 OCI 恢复 Core 构建；用户故事在调用的场景统计 |
+| `.github/scripts/restore-wework-core-e2e-build.sh` | 随场景 | 解包共享 Core 构建；用户故事在调用的场景统计 |
+| `.github/scripts/restore-wework-macos-e2e-build.sh` | 随场景 | 恢复 macOS 构建；用户故事在调用的场景统计 |
+| `.github/scripts/test-wework-core-e2e-build-oci.sh` | 随场景 | 验证 OCI 构建缓存协议；用户故事在调用的场景统计 |
+| `.github/scripts/test-wework-core-e2e-runtimes.sh` | 随场景 | 验证共享构建的 runtime 清单；用户故事在调用的场景统计 |
+| `.github/scripts/test-wework-macos-e2e-build.sh` | 随场景 | 验证 macOS 构建归档及恢复；用户故事在调用的场景统计 |
+| `.github/scripts/wework-core-e2e-transport.mjs` | 随场景 | 去重并还原构建文件；用户故事在调用的场景统计 |
+| `.github/scripts/wework-core-e2e-transport.test.mjs` | 随场景 | 验证传输前后文件内容和权限；用户故事在调用的场景统计 |
+| `.github/scripts/wework-windows-e2e-build-key.mjs` | 随场景 | 计算 Windows 构建缓存键；用户故事在调用的场景统计 |
+| `.github/scripts/wework-windows-e2e-build-key.test.mjs` | 随场景 | 验证缓存输入和工具链影响；用户故事在调用的场景统计 |
+| `.github/workflows/wework-e2e.yml` | 随场景 | 调用各平台桌面与浏览器分片；用户故事在调用的场景统计 |
+| `.github/workflows/wework-release-e2e.yml` | 随场景 | 调度发布包 E2E；用户故事在调用的场景统计 |
+| `docker/wework-e2e/browser.Dockerfile` | 随场景 | 构建浏览器测试镜像；用户故事在调用的场景统计 |
+| `docker/wework-e2e/desktop.Dockerfile` | 随场景 | 构建 Linux 桌面测试镜像；用户故事在调用的场景统计 |
+| `wework/playwright.config.ts` | 随场景 | 发现 e2e/tests 下的浏览器测试并配置运行环境 |
 | `wework/e2e/desktop/bombadil/appearance.ts` | 无需 | 断言外观选择和 DOM 主题 |
 | `wework/e2e/desktop/bombadil/workbench.ts` | 无需 | 断言桌面外壳挂载，探索可点击的工作台元素 |
 | `wework/e2e/desktop/catalog/app-update-refresh.json` | 随场景 | 场景入口 `scenarios/app-upgrade.scenario.mjs` |

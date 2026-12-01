@@ -36,18 +36,22 @@ for (const [id, scenario] of Object.entries(catalog.CHECKPOINT_SCENARIO_MODULES)
   owners.set(path, ids)
 }
 
-const files = execFileSync('git', ['ls-files', '-z', '--', 'wework'], {
+const files = execFileSync('git', ['ls-files', '-z', '--', 'wework', '.github', 'docker'], {
   cwd: root,
   encoding: 'utf8',
 })
   .split('\0')
-  .filter(path => path && /e2e|\.spec\./i.test(path))
+  .filter(path =>
+    path.startsWith('wework/')
+      ? /e2e|\.spec\.|^wework\/playwright\.config\.ts$/i.test(path)
+      : /wework.*e2e|e2e.*wework/i.test(path)
+  )
 const ledger = readFileSync(
   resolve(root, 'docs/zh/wework/developer-guide/executor-e2e-coverage.md'),
   'utf8'
 )
 const decisions = new Map()
-const rows = ledger.matchAll(/^\| `(wework\/[^`]+)` \| ([^|]+?) \| (.+?) \|$/gm)
+const rows = ledger.matchAll(/^\| `([^`]+)` \| ([^|]+?) \| (.+?) \|$/gm)
 for (const [, path, decision, reason] of rows) {
   if (decisions.has(path)) throw new Error(`Duplicate review for ${path}`)
   decisions.set(path, { decision, reason })
