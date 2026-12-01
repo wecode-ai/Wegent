@@ -110,9 +110,10 @@ pub fn referenced_bind_model_pointers(rows: &[ReferencedCapabilityRow]) -> Vec<S
 }
 
 pub fn pointers_from_rows<'a>(rows: impl IntoIterator<Item = &'a KindRow>) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
     let mut pointers = Vec::new();
     for pointer in rows.into_iter().filter_map(bind_model_pointer) {
-        if !pointers.iter().any(|known| known == pointer) {
+        if seen.insert(pointer) {
             pointers.push(pointer.to_string());
         }
     }

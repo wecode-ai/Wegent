@@ -66,26 +66,29 @@ async fn recover(state: &Arc<VideoJobs>, context: &JobContext) -> Result<Value> 
         let Some(task) = task(state, task_id).await? else {
             continue;
         };
-        let recorded = if has_card { &Value::Null } else { job };
-        let model_config = match model(state, task.user_id, &task.json.0, recorded).await {
-            Ok(config) => config,
-            Err(error) if error.is::<brz_mysql::MysqlError>() => {
-                tracing::warn!(
-                    %error,
-                    task_id,
-                    subtask_id,
-                    "video recovery deferred after a model lookup failure"
-                );
-                continue;
-            }
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    task_id,
-                    subtask_id,
-                    "video recovery could not resolve the provider configuration"
-                );
-                json!({})
+        let model_config = if has_card {
+            json!({})
+        } else {
+            match model(state, task.user_id, &task.json.0, job).await {
+                Ok(config) => config,
+                Err(error) if error.is::<brz_mysql::MysqlError>() => {
+                    tracing::warn!(
+                        %error,
+                        task_id,
+                        subtask_id,
+                        "video recovery deferred after a model lookup failure"
+                    );
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        task_id,
+                        subtask_id,
+                        "video recovery could not resolve the provider configuration"
+                    );
+                    json!({})
+                }
             }
         };
         let token = wegent_job_runtime::client::random_id()?;

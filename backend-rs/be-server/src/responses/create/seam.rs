@@ -827,7 +827,7 @@ pub(crate) async fn dispatch_chat_turn(
     Ok(())
 }
 
-fn chat_execution_url(request: &ExecutionRequest, chat_shell_url: &str) -> String {
+pub(crate) fn chat_execution_url(request: &ExecutionRequest, chat_shell_url: &str) -> String {
     if request.model_config["modelType"] == "image" {
         super::package_runtime::image_url()
     } else {
