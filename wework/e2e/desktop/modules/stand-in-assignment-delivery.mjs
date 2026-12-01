@@ -27,9 +27,9 @@ export async function verifyStandInAssignmentDelivery(
     })
     const binding = await until(
       () => request(`/v1/loop-items/${issue.id}/tasks`),
-      rows => rows.length === 1 && rows[0],
+      rows => rows.length === 1 && rows[0].stand_in_pending === false && rows[0],
       modelResponseTimeoutMs,
-      `${label} Executor did not bind its cloud assignment`
+      `${label} Executor did not finalize its cloud assignment binding`
     )
     assert.equal(binding.device_id, deviceId)
     const assignment = await until(
