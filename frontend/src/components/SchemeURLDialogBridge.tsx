@@ -106,6 +106,7 @@ export default function SchemeURLDialogBridge() {
           action: (
             <ToastAction
               altText={retry}
+              className="min-h-11 min-w-11 md:min-h-0 md:min-w-0"
               data-testid="retry-mcp-authorization-lookup"
               onClick={() => {
                 if (isCurrent()) void lookup(source)
