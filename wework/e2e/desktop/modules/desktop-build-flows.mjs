@@ -119,7 +119,7 @@ import {
 
 const BUILTIN_CODEX_PROVIDER_IDS = new Set(['openai', 'amazon-bedrock', 'ollama', 'lmstudio'])
 
-import { waitForTaskRowByText } from './task-state-flows.mjs'
+import { verifyCompletedTurnFork, waitForTaskRowByText } from './task-state-flows.mjs'
 import { remoteDeviceE2EExtension } from '../remote-device-extension.mjs'
 import {
   verifyRemoteTerminalRemainsResponsiveAfterOutputBurst,
@@ -1685,9 +1685,23 @@ async function verifyCloudProjectFlow(
     CLOUD_FOLLOW_UP_PROMPT,
     CLOUD_FOLLOW_UP_COMPLETION_TEXT,
   ]
-  await assertConversationTextOccurrences(control, Object.fromEntries(expectedHistory.map(text => [text, 1])))
-  assertConversationTextOrder(await control.command('getText', activeTranscriptSelector()), expectedHistory)
+  await assertConversationTextOccurrences(
+    control,
+    Object.fromEntries(expectedHistory.map(text => [text, 1]))
+  )
+  assertConversationTextOrder(
+    await control.command('getText', activeTranscriptSelector()),
+    expectedHistory
+  )
   await captureVerificationScreenshot(control, 'cloud-06-follow-up-completed.png')
+  await verifyCompletedTurnFork({
+    completionText: CLOUD_COMPLETION_TEXT,
+    composerSelector,
+    control,
+    executorHome: cloudEnvironment.remoteExecutorEnv.WEGENT_EXECUTOR_HOME,
+    sourceTaskRowTestId: taskRowTestId,
+    workspacePath,
+  })
 
   await verifyActiveGoalIdleUnreadLifecycle({
     composerSelector,

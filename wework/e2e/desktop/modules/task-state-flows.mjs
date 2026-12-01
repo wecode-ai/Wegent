@@ -471,6 +471,7 @@ async function verifyRunningFollowUpFork({
 }
 
 async function verifyCompletedTurnFork({
+  completionText = COMPLETION_TEXT,
   composerSelector,
   control,
   executorHome,
@@ -490,7 +491,7 @@ async function verifyCompletedTurnFork({
     `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
     {
       target: '[data-testid="fork-message-button"]',
-      text: COMPLETION_TEXT,
+      text: completionText,
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     }
   )
@@ -520,7 +521,7 @@ async function verifyCompletedTurnFork({
     'The backend did not persist the fork parent relationship'
   )
   await control.command('waitFor', '[data-testid="message-assistant"]', {
-    text: COMPLETION_TEXT,
+    text: completionText,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   await captureVerificationScreenshot(control, 'completed-turn-fork-02-target-open.png')
@@ -549,7 +550,7 @@ async function verifyCompletedTurnFork({
 
   await control.command('click', `[data-testid="${sourceTaskRowTestId}"]`)
   await control.command('waitFor', '[data-testid="message-assistant"]', {
-    text: COMPLETION_TEXT,
+    text: completionText,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   const sourceSnapshot = JSON.parse(await control.command('snapshot', ACTIVE_WORKBENCH_SELECTOR))
