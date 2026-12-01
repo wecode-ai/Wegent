@@ -2,7 +2,7 @@ const ACTIVE_WORKSPACE_TAB_SELECTOR = '[data-workspace-tab-content][aria-hidden=
 
 export async function ensureProjectExpandedInActiveSidebar(
   control,
-  { projectId = null, timeoutMs }
+  { projectId = null, runtimeProjectKey = null, timeoutMs }
 ) {
   let sidebarSelector = `${ACTIVE_WORKSPACE_TAB_SELECTOR} [data-testid="desktop-sidebar"]`
   const visibleSidebarCount = Number(
@@ -27,7 +27,9 @@ export async function ensureProjectExpandedInActiveSidebar(
   const projectsToggleSelector = `${sidebarSelector} [data-testid="projects-section-toggle"]`
   const projectRowSelector = projectId
     ? `${sidebarSelector} [data-testid="project-row-${projectId}"]`
-    : sidebarSelector
+    : runtimeProjectKey
+      ? `${sidebarSelector} [data-runtime-project-key=${JSON.stringify(runtimeProjectKey)}]`
+      : sidebarSelector
   const projectButtonSelector = `${projectRowSelector} [data-testid="project-item-button"]`
 
   await control.command('waitFor', projectsToggleSelector, {
@@ -61,5 +63,14 @@ export async function ensureProjectExpandedInActiveSidebar(
   })
   await new Promise(resolve => setTimeout(resolve, 350))
 
-  return { requireVisible, sidebarSelector }
+  const resolvedProjectId = projectId
+    ? projectId
+    : Number(
+        await control.command('getAttribute', projectRowSelector, {
+          value: 'data-runtime-project-id',
+          visible: requireVisible,
+        })
+      )
+
+  return { projectId: resolvedProjectId, requireVisible, sidebarSelector }
 }

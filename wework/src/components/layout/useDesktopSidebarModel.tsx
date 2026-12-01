@@ -300,12 +300,6 @@ export function useDesktopSidebarModel({
     waitingTaskKeys,
     storageScope,
   })
-  const { autoCollapsedProjectIds, runningProjectIds, setProjectAutoCollapsed } =
-    useAutoCollapseRunningProjects({
-      scope: storageScope,
-      projects: sidebarRuntimeProjects,
-      runningTaskKeys,
-    })
   const priorityInventory = useMemo<Omit<RuntimePriorityTaskItem, 'reason'>[]>(() => {
     const projectTasks = sidebarRuntimeProjects.flatMap(projectWork =>
       getRuntimeSidebarTaskItems(projectWork.deviceWorkspaces).map(({ workspace, task }) => ({
@@ -583,6 +577,14 @@ export function useDesktopSidebarModel({
     standaloneDeviceId,
     standaloneWorkspacePath,
   ])
+  const { autoCollapsedProjectIds, runningProjectIds, setProjectAutoCollapsed } =
+    useAutoCollapseRunningProjects({
+      scope: storageScope,
+      projects: sidebarRuntimeProjects,
+      runningTaskKeys,
+      selectedProjectId: selectedRuntimeProject?.id ?? null,
+      selectionKey: selectedRuntimeProject?.autoExpandKey ?? null,
+    })
   const currentRuntimeTaskPinned = useMemo(
     () =>
       Boolean(
@@ -690,7 +692,7 @@ export function useDesktopSidebarModel({
     )
     const hasCollapsedReadTasks = [...projectTaskKeys].some(key => collapsedReadTaskKeys.has(key))
     if (hasCollapsedReadTasks) expandReadConversations(projectTaskKeys)
-    const nextExpanded = !displayedExpandedProjectIds.has(projectId)
+    const nextExpanded = hasCollapsedReadTasks || !displayedExpandedProjectIds.has(projectId)
     setProjectAutoCollapsed(projectId, !nextExpanded && runningProjectIds.has(projectId))
     setExpandedProjectIds(previous => {
       const next = new Set(previous)

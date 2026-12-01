@@ -38,9 +38,22 @@ import { ensureProjectExpandedInActiveSidebar } from './project-sidebar.mjs'
 
 const MEMORY_RESPONSE_TIMEOUT_MS = 30_000
 
+async function findTaskRuntimeProjectKey(control, taskId) {
+  const runtimeWork = JSON.parse(await control.command('getLocalRuntimeWork', 'body'))
+  const workspaces = Array.isArray(runtimeWork.workspaces)
+    ? runtimeWork.workspaces
+    : Object.values(runtimeWork.workspaces ?? {})
+  const workspace = workspaces.find(workspace =>
+    workspace.tasks?.some(task => (task.taskId ?? task.task_id) === taskId)
+  )
+  return typeof workspace?.projectKey === 'string' ? workspace.projectKey : null
+}
+
 async function ensureTaskRowVisible(control, taskRowTestId, timeoutMs = DEFAULT_STEP_TIMEOUT_MS) {
   const rowSelector = `[data-testid="${taskRowTestId}"]`
+  const taskId = taskRowTestId.replace('runtime-local-task-row-', '')
   const startedAt = Date.now()
+  let resolvedProjectId = null
   while (Date.now() - startedAt < timeoutMs) {
     const visibleCount = Number(
       await control.command('getElementCount', rowSelector, { visible: true })
@@ -49,28 +62,43 @@ async function ensureTaskRowVisible(control, taskRowTestId, timeoutMs = DEFAULT_
 
     const mountedCount = Number(await control.command('getElementCount', rowSelector))
     if (mountedCount === 0) {
-      const expandTasksButton = JSON.parse(await control.command('snapshot', 'body')).testIds.find(
-        testId => testId.startsWith('project-runtime-tasks-expand-')
-      )
-      if (expandTasksButton) {
-        await control.command('click', `[data-testid="${expandTasksButton}"]`)
+      if (resolvedProjectId === null) {
+        const runtimeProjectKey = await findTaskRuntimeProjectKey(control, taskId)
+        if (runtimeProjectKey) {
+          const project = await ensureProjectExpandedInActiveSidebar(control, {
+            runtimeProjectKey,
+            timeoutMs,
+          })
+          resolvedProjectId =
+            Number.isInteger(project.projectId) && project.projectId > 0 ? project.projectId : null
+        }
+      }
+      if (resolvedProjectId !== null) {
+        const showMoreSelector = `[data-testid="project-runtime-tasks-expand-${resolvedProjectId}"]`
+        if (Number(await control.command('getElementCount', showMoreSelector)) > 0) {
+          await control.command('scrollIntoView', showMoreSelector)
+          await control.command('click', showMoreSelector)
+        }
         continue
       }
       await new Promise(resolve => setTimeout(resolve, 100))
       continue
     }
 
-    const runtimeProjectId = await control.command('getAttribute', rowSelector, {
-      value: 'data-runtime-project-id',
-    })
-    if (!runtimeProjectId) {
+    const runtimeProjectId = Number(
+      resolvedProjectId ??
+        (await control.command('getAttribute', rowSelector, {
+          value: 'data-runtime-project-id',
+        }))
+    )
+    if (!Number.isInteger(runtimeProjectId) || runtimeProjectId <= 0) {
       // Standalone chat rows can remain mounted briefly while a reload restores
       // the active task and expands its section. Wait for that layout to settle.
       await new Promise(resolve => setTimeout(resolve, 100))
       continue
     }
     await ensureProjectExpandedInActiveSidebar(control, {
-      projectId: Number(runtimeProjectId),
+      projectId: runtimeProjectId,
       timeoutMs,
     })
     if (Number(await control.command('getElementCount', rowSelector, { visible: true })) > 0) {

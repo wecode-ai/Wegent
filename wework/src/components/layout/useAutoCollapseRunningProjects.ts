@@ -3,10 +3,12 @@ import { useCallback, useMemo, useState } from 'react'
 import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import type { RuntimeProjectWork } from '@/types/api'
+import { getRuntimeSidebarTaskItems } from './runtimeTaskSidebarHelpers'
 
 interface RunningProjectCollapseState {
   scope: string
   observedRunningTaskKeys: ReadonlySet<string>
+  observedSelectionKey: string | null
   collapsedProjectIds: ReadonlySet<number>
 }
 
@@ -22,25 +24,27 @@ export function useAutoCollapseRunningProjects({
   scope,
   projects,
   runningTaskKeys,
+  selectedProjectId,
+  selectionKey,
 }: {
   scope: string
   projects: RuntimeProjectWork[]
   runningTaskKeys: ReadonlySet<string>
+  selectedProjectId: number | null
+  selectionKey: string | null
 }) {
   const projectIdByTaskKey = useMemo(() => {
     const projectIdByTaskKey = new Map<string, number>()
     for (const projectWork of projects) {
       const projectId = runtimeProjectUiId(projectWork.project)
-      for (const workspace of projectWork.deviceWorkspaces) {
-        for (const task of workspace.tasks) {
-          projectIdByTaskKey.set(
-            getRuntimeTaskLifecycleKey({
-              deviceId: workspace.deviceId,
-              taskId: task.taskId,
-            }),
-            projectId
-          )
-        }
+      for (const { workspace, task } of getRuntimeSidebarTaskItems(projectWork.deviceWorkspaces)) {
+        projectIdByTaskKey.set(
+          getRuntimeTaskLifecycleKey({
+            deviceId: workspace.deviceId,
+            taskId: task.taskId,
+          }),
+          projectId
+        )
       }
     }
     return projectIdByTaskKey
@@ -56,6 +60,7 @@ export function useAutoCollapseRunningProjects({
   const [state, setState] = useState<RunningProjectCollapseState>(() => ({
     scope,
     observedRunningTaskKeys: new Set(),
+    observedSelectionKey: selectionKey,
     collapsedProjectIds: new Set(),
   }))
 
@@ -64,6 +69,7 @@ export function useAutoCollapseRunningProjects({
     current = {
       scope,
       observedRunningTaskKeys: new Set(),
+      observedSelectionKey: selectionKey,
       collapsedProjectIds: new Set(),
     }
   }
@@ -79,8 +85,17 @@ export function useAutoCollapseRunningProjects({
     current = {
       scope,
       observedRunningTaskKeys: projectRunningTaskKeys,
+      observedSelectionKey: current.observedSelectionKey,
       collapsedProjectIds,
     }
+  }
+  if (current.observedSelectionKey !== selectionKey) {
+    let collapsedProjectIds = current.collapsedProjectIds
+    if (selectedProjectId !== null && collapsedProjectIds.has(selectedProjectId)) {
+      collapsedProjectIds = new Set(collapsedProjectIds)
+      collapsedProjectIds.delete(selectedProjectId)
+    }
+    current = { ...current, observedSelectionKey: selectionKey, collapsedProjectIds }
   }
   if (current !== state) setState(current)
 
