@@ -21,7 +21,10 @@ from urllib.parse import urlparse
 
 from executor_manager.clients.executor_binding import CALLBACK_TOKEN
 from executor_manager.common.config import ROUTE_PREFIX, get_config
-from executor_manager.executors.docker.constants import CONTAINER_OWNER
+from executor_manager.executors.docker.constants import (
+    CONTAINER_OWNER,
+    DOCKER_CLEANUP_TIMEOUT_SECONDS,
+)
 from shared.logger import setup_logger
 from shared.models.openai_converter import get_metadata_field
 from shared.utils.ip_util import get_host_ip, is_ip_address
@@ -124,12 +127,14 @@ def delete_container(container_name: str) -> dict:
             ["docker", "stop", "--", container_name],
             capture_output=True,
             text=True,
+            timeout=DOCKER_CLEANUP_TIMEOUT_SECONDS,
         )
         subprocess.run(
             ["docker", "rm", "--", container_name],
             check=True,
             capture_output=True,
             text=True,
+            timeout=DOCKER_CLEANUP_TIMEOUT_SECONDS,
         )
         logger.info(f"Deleted Docker container '{container_name}'")
         return {"status": "success"}
@@ -315,7 +320,13 @@ def get_running_task_details(
         if include_stopped:
             cmd[-1] += "|{{.ID}}"
 
-        result = subprocess.run(cmd, check=True, capture_output=True, text=True)
+        result = subprocess.run(
+            cmd,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=DOCKER_CLEANUP_TIMEOUT_SECONDS,
+        )
 
         # Process container information
         containers = []

@@ -8,56 +8,32 @@ import pytest
 from fastapi import HTTPException
 
 from executor_manager.routers import sandbox as sandbox_routes
-from executor_manager.services.sandbox import (
-    SandboxExecutionStorageError,
-    SandboxTerminationError,
-)
+from executor_manager.services.sandbox.manager import SandboxLifecycleUnavailable
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("storage_failed", "status"), [(True, 503), (False, 404)])
-async def test_execute_distinguishes_storage_failure_from_missing_sandbox(
-    mocker, storage_failed, status
+@pytest.mark.parametrize(
+    ("error", "status_code"),
+    [
+        (SandboxLifecycleUnavailable("coordination unavailable"), 503),
+        ("Sandbox 123 not found", 404),
+    ],
+)
+async def test_keep_alive_reports_retryable_coordination_failure(
+    mocker, error, status_code
 ):
-    create = mocker.AsyncMock(return_value=(None, "Sandbox 123 not found"))
-    if storage_failed:
-        create.side_effect = SandboxExecutionStorageError("Could not record execution")
-    mocker.patch.object(
-        sandbox_routes,
-        "get_sandbox_manager",
-        return_value=SimpleNamespace(create_execution=create),
-    )
+    manager = mocker.Mock(keep_alive=mocker.AsyncMock(return_value=(None, error)))
+    mocker.patch.object(sandbox_routes, "get_sandbox_manager", return_value=manager)
 
-    with pytest.raises(HTTPException) as exc:
-        await sandbox_routes.execute(
+    with pytest.raises(HTTPException) as exc_info:
+        await sandbox_routes.keep_alive(
             sandbox_id="123",
-            request=sandbox_routes.ExecuteRequest(
-                prompt="test", metadata={"subtask_id": 1}
-            ),
+            request=sandbox_routes.KeepAliveRequest(timeout=60),
             http_request=SimpleNamespace(client=None),
         )
 
-    assert exc.value.status_code == status
-
-
-@pytest.mark.asyncio
-async def test_terminate_sandbox_returns_retryable_error_when_runtime_cannot_stop(
-    mocker,
-):
-    manager = mocker.Mock(
-        terminate_sandbox=mocker.AsyncMock(
-            side_effect=SandboxTerminationError("Sandbox 123 termination failed")
-        )
-    )
-    mocker.patch.object(sandbox_routes, "get_sandbox_manager", return_value=manager)
-
-    with pytest.raises(HTTPException) as exc:
-        await sandbox_routes.terminate_sandbox(
-            sandbox_id="123",
-            http_request=SimpleNamespace(client=SimpleNamespace(host="127.0.0.1")),
-        )
-
-    assert exc.value.status_code == 503
+    assert exc_info.value.status_code == status_code
+    manager.keep_alive.assert_awaited_once_with("123", 60)
 
 
 @pytest.mark.asyncio

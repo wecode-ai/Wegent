@@ -16,7 +16,7 @@ import os
 import re
 import subprocess
 import time
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import httpx
 import requests
@@ -1402,7 +1402,11 @@ class DockerExecutor(Executor):
         raise RuntimeError("Could not confirm the Docker container task ID")
 
     def delete_executor(
-        self, executor_name: str, *, expected_container_id: Optional[str] = None
+        self,
+        executor_name: str,
+        *,
+        expected_container_id: Optional[str] = None,
+        can_delete: Callable[[], bool] | None = None,
     ) -> Dict[str, Any]:
         """
         Delete a Docker container.
@@ -1415,6 +1419,11 @@ class DockerExecutor(Executor):
         """
         try:
             if expected_container_id:
+                if can_delete is not None and not can_delete():
+                    return {
+                        "status": "failed",
+                        "error_msg": "Container deletion could not be fenced",
+                    }
                 # This ID was verified and recorded before the initial deletion.
                 return {
                     **delete_container(expected_container_id),
@@ -1442,6 +1451,11 @@ class DockerExecutor(Executor):
                 }
 
             # Delete container
+            if can_delete is not None and not can_delete():
+                return {
+                    "status": "failed",
+                    "error_msg": "Container deletion could not be fenced",
+                }
             return {**delete_container(container_id), "container_id": container_id}
         except Exception as e:
             logger.error(f"Error deleting container {executor_name}: {e}")
@@ -1758,7 +1772,11 @@ class DockerExecutor(Executor):
         return get_container_task_id(executor_name)
 
     def delete_executor_by_task_id(
-        self, task_id: str, *, sandbox_only: bool = False
+        self,
+        task_id: str,
+        *,
+        sandbox_only: bool = False,
+        can_delete: Callable[[], bool] | None = None,
     ) -> Dict[str, Any]:
         """Delete a Docker container by task_id label (fallback method).
 
@@ -1803,6 +1821,9 @@ class DockerExecutor(Executor):
                 if not container_name:
                     continue
                 container_id = container["container_id"]
+                if can_delete is not None and not can_delete():
+                    failed_containers.append(container_name)
+                    break
                 delete_result = delete_container(container_id)
                 status = delete_result.get("status")
                 if status == "success":

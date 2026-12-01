@@ -27,9 +27,10 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from executor_manager.models.sandbox import SandboxStatus
-from executor_manager.services.sandbox import (
-    SandboxTerminationError,
-    get_sandbox_manager,
+from executor_manager.services.sandbox import get_sandbox_manager
+from executor_manager.services.sandbox.manager import (
+    SandboxLifecycleUnavailable,
+    SandboxRuntimeNotFound,
 )
 from shared.logger import setup_logger
 
@@ -328,7 +329,7 @@ async def create_sandbox(
         metadata=metadata,
     )
 
-    if sandbox is None:
+    if sandbox is None and not isinstance(error, SandboxLifecycleUnavailable):
         raise HTTPException(
             status_code=500,
             detail={"code": "creation_failed", "message": error or "Unknown error"},
@@ -472,6 +473,10 @@ async def delete_sandbox(sandbox_id: str, http_request: Request):
         sandbox = await _find_sandbox_by_e2b_id(
             manager, sandbox_id, require_definitive_result=True
         )
+        if sandbox is None and sandbox_id.isdecimal():
+            sandbox = manager._repository.load_sandbox(
+                sandbox_id, require_definitive_result=True
+            )
     except Exception as exc:
         logger.warning("E2B sandbox lookup failed: %s", type(exc).__name__)
         raise HTTPException(
@@ -482,19 +487,25 @@ async def delete_sandbox(sandbox_id: str, http_request: Request):
             },
         ) from exc
 
-    try:
-        success, _ = await manager.terminate_sandbox(
-            sandbox.sandbox_id if sandbox is not None else sandbox_id, observed=sandbox
-        )
-    except SandboxTerminationError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail={"code": "termination_failed", "message": str(exc)},
-        ) from exc
-    if not success:
+    if sandbox is None:
         raise HTTPException(
             status_code=404,
             detail={"code": "not_found", "message": f"Sandbox {sandbox_id} not found"},
+        )
+    success, message = await manager.terminate_sandbox(
+        sandbox.sandbox_id, expected_runtime=sandbox
+    )
+    if not success:
+        if isinstance(message, SandboxRuntimeNotFound):
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "not_found", "message": message},
+            )
+        raise HTTPException(
+            status_code=(
+                503 if isinstance(message, SandboxLifecycleUnavailable) else 500
+            ),
+            detail={"code": "termination_failed", "message": message},
         )
 
     # Return 204 No Content
@@ -543,11 +554,16 @@ async def set_sandbox_timeout(
 
     # Extend timeout
     updated_sandbox, error = await manager.keep_alive(
-        sandbox.sandbox_id, request.timeout
+        sandbox.sandbox_id, request.timeout, expected_runtime=sandbox
     )
     if error:
+        if isinstance(error, SandboxRuntimeNotFound):
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "not_found", "message": error},
+            )
         raise HTTPException(
-            status_code=400,
+            status_code=503 if isinstance(error, SandboxLifecycleUnavailable) else 400,
             detail={"code": "timeout_failed", "message": error},
         )
 

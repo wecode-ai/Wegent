@@ -2,7 +2,8 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-import json
+import asyncio
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -11,51 +12,67 @@ import pytest
 from fastapi import FastAPI, HTTPException
 
 from executor_manager.routers import wegent_e2b_proxy
-from executor_manager.services.sandbox import SandboxExecutionStorageError
 
 
 @pytest.mark.asyncio
-async def test_proxy_execution_storage_failure_returns_503(mocker):
-    sandbox = SimpleNamespace(sandbox_id="123", metadata={"task_id": 123})
-    create = AsyncMock(
-        side_effect=SandboxExecutionStorageError("Could not record execution")
-    )
+async def test_cancelled_proxy_waits_for_forwarded_workspace_write():
+    started = asyncio.Event()
+    published = asyncio.Event()
+
+    async def upload() -> httpx.Response:
+        started.set()
+        await published.wait()
+        return httpx.Response(200)
+
+    caller = asyncio.create_task(wegent_e2b_proxy._await_workspace_write(upload()))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        for _ in range(2):
+            caller.cancel()
+            await asyncio.sleep(0)
+            assert not caller.done()
+    finally:
+        published.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(caller, timeout=2)
+
+
+@pytest.mark.asyncio
+async def test_proxy_health_lookup_uses_the_selected_e2b_runtime(mocker):
+    selected = SimpleNamespace(sandbox_id="12345")
+    get_sandbox = mocker.AsyncMock(return_value=None)
+    manager = SimpleNamespace(get_sandbox=get_sandbox)
+    mocker.patch.object(wegent_e2b_proxy, "get_sandbox_manager", return_value=manager)
     mocker.patch.object(
-        wegent_e2b_proxy,
-        "get_sandbox_manager",
-        return_value=SimpleNamespace(create_execution=create),
+        wegent_e2b_proxy, "_find_sandbox_by_e2b_id", return_value=selected
     )
 
-    response = await wegent_e2b_proxy._proxy_sandbox_execute(
-        "http://sandbox", sandbox, b'{"code":"test"}', MagicMock()
-    )
+    with pytest.raises(HTTPException) as exc_info:
+        await wegent_e2b_proxy._get_sandbox_info("original-e2b-id")
 
-    assert response.status_code == 503
-    assert json.loads(await anext(response.body_iterator))["name"] == (
-        "execution_storage_unavailable"
+    assert exc_info.value.status_code == 404
+    get_sandbox.assert_awaited_once_with(
+        "12345", check_health=True, expected_runtime=selected
     )
 
 
 @pytest.mark.asyncio
-async def test_proxy_retries_when_the_selected_sandbox_cannot_be_confirmed(mocker):
-    """A stale proxy request cannot reach an already-replaced sandbox."""
-    refresh = AsyncMock(return_value=False)
+async def test_touch_sandbox_activity_rejects_a_terminated_runtime(mocker):
+    """Proxied E2B SDK calls should refresh sandbox activity for GC."""
+    refresh = mocker.AsyncMock(return_value=(None, "Sandbox 1385 not found"))
     manager = SimpleNamespace(refresh_sandbox_activity=refresh)
-    sandbox = SimpleNamespace(sandbox_id="1385")
-    request = SimpleNamespace(
-        method="POST", headers={}, body=AsyncMock(return_value=b"")
-    )
+    sandbox = MagicMock()
+    sandbox.sandbox_id = "1385"
 
     mocker.patch.object(wegent_e2b_proxy, "get_sandbox_manager", return_value=manager)
     mocker.patch.object(
         wegent_e2b_proxy, "_get_sandbox_info", return_value=("http://sandbox", sandbox)
     )
 
-    with pytest.raises(HTTPException) as error:
-        await wegent_e2b_proxy.proxy_to_sandbox("1385", 49983, "execute", request)
-
-    assert error.value.status_code == 503
-    refresh.assert_awaited_once_with(sandbox)
+    with pytest.raises(HTTPException) as exc_info:
+        await wegent_e2b_proxy._touch_sandbox_activity(sandbox)
+    assert exc_info.value.status_code == 503
+    refresh.assert_awaited_once_with("1385", expected_runtime=sandbox)
 
 
 def test_legacy_process_start_keeps_default_read_timeout():
@@ -90,7 +107,7 @@ async def test_process_start_returns_connect_error(
     """The SDK reads the error code and message from the HTTP response root."""
     app = FastAPI()
     app.include_router(wegent_e2b_proxy.router)
-    sandbox = SimpleNamespace(metadata={"task_type": "sandbox"})
+    sandbox = SimpleNamespace(sandbox_id="sandbox-1", metadata={"task_type": "sandbox"})
     upstream_client = mocker.AsyncMock()
     upstream_client.__aenter__.return_value = upstream_client
     upstream_client.request.side_effect = upstream_error("")
@@ -104,7 +121,7 @@ async def test_process_start_returns_connect_error(
         wegent_e2b_proxy,
         "get_sandbox_manager",
         return_value=SimpleNamespace(
-            refresh_sandbox_activity=AsyncMock(return_value=True)
+            refresh_sandbox_activity=AsyncMock(return_value=(sandbox, None))
         ),
     )
     async with httpx.AsyncClient(
@@ -154,13 +171,10 @@ async def test_proxy_transport_error_returns_typed_bad_gateway(mocker):
         "_get_sandbox_info",
         new=mocker.AsyncMock(return_value=("http://sandbox:8080", sandbox)),
     )
-    mocker.patch.object(
-        wegent_e2b_proxy,
-        "get_sandbox_manager",
-        return_value=SimpleNamespace(
-            refresh_sandbox_activity=AsyncMock(return_value=True)
-        ),
+    manager = SimpleNamespace(
+        sandbox_workspace_write=mocker.Mock(return_value=nullcontext())
     )
+    mocker.patch.object(wegent_e2b_proxy, "get_sandbox_manager", return_value=manager)
     mocker.patch.object(
         wegent_e2b_proxy.httpx,
         "AsyncClient",
@@ -178,6 +192,7 @@ async def test_proxy_transport_error_returns_typed_bad_gateway(mocker):
     assert exc_info.value.status_code == 502
     assert exc_info.value.detail["code"] == "sandbox_transport_error"
     assert "ReadError" in exc_info.value.detail["message"]
+    manager.sandbox_workspace_write.assert_called_once_with(sandbox)
 
 
 @pytest.mark.asyncio
@@ -203,13 +218,10 @@ async def test_proxy_preserves_upstream_response(mocker):
         "_get_sandbox_info",
         new=mocker.AsyncMock(return_value=("http://sandbox:8080", sandbox)),
     )
-    mocker.patch.object(
-        wegent_e2b_proxy,
-        "get_sandbox_manager",
-        return_value=SimpleNamespace(
-            refresh_sandbox_activity=AsyncMock(return_value=True)
-        ),
+    manager = SimpleNamespace(
+        sandbox_workspace_write=mocker.Mock(return_value=nullcontext())
     )
+    mocker.patch.object(wegent_e2b_proxy, "get_sandbox_manager", return_value=manager)
     mocker.patch.object(
         wegent_e2b_proxy.httpx,
         "AsyncClient",

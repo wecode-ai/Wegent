@@ -12,18 +12,21 @@ This module handles execution lifecycle including:
 """
 
 import asyncio
-from collections.abc import Awaitable, Callable
-from typing import Any, Dict, Optional, Tuple
+from inspect import isawaitable
+from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 import httpx
 
 from executor_manager.common.config import get_config
 from executor_manager.common.singleton import SingletonMeta
-from executor_manager.models.sandbox import Execution, Sandbox
+from executor_manager.models.sandbox import Execution, ExecutionStatus, Sandbox
 from shared.logger import setup_logger
 from shared.utils.http_client import traced_async_client
 
 logger = setup_logger(__name__)
+
+StartCallback = Callable[[Execution], bool | None | Awaitable[bool | None]]
+ErrorCallback = Callable[[Execution], None | Awaitable[None]]
 
 
 class ExecutionRunner(metaclass=SingletonMeta):
@@ -200,7 +203,8 @@ class ExecutionRunner(metaclass=SingletonMeta):
         sandbox: Sandbox,
         execution: Execution,
         timeout: int,
-        persist_status: Callable[[Execution], Awaitable[bool]],
+        on_running: StartCallback | None = None,
+        on_error: ErrorCallback | None = None,
     ) -> bool:
         """Run execution with timeout control.
 
@@ -211,27 +215,39 @@ class ExecutionRunner(metaclass=SingletonMeta):
             sandbox: Parent sandbox
             execution: Execution to run
             timeout: Timeout in seconds
-            persist_status: Save state only for the current sandbox runtime
+            on_running: Callback when execution starts, returning False to cancel dispatch
+            on_error: Callback when execution fails
 
         Returns:
             True if execution was accepted, False if failed
         """
         # Set running status
         execution.set_running()
-        if not await persist_status(execution):
-            execution.set_failed("Could not start execution in the current sandbox")
-            await persist_status(execution)
-            return False
+        if on_running:
+            started = on_running(execution)
+            if isawaitable(started):
+                started = await started
+            if started is False:
+                if execution.status is ExecutionStatus.RUNNING:
+                    execution.set_failed(
+                        "Sandbox is no longer available for this execution"
+                    )
+                return False
 
         # Send request with timeout
         success, error_message = await self.send_execution_request(
             sandbox, execution, timeout
         )
 
-        if not success:
+        if success:
+            return True
+        else:
             execution.set_failed(error_message or "Unknown error")
-            await persist_status(execution)
-        return success
+            if on_error:
+                failed = on_error(execution)
+                if isawaitable(failed):
+                    await failed
+            return False
 
 
 def get_execution_runner() -> ExecutionRunner:

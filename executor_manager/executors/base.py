@@ -10,7 +10,7 @@ Uses unified ExecutionRequest from shared.models.execution.
 
 import abc
 import logging
-from typing import Any, Dict, Optional, Union
+from typing import Any, Callable, Dict, Optional, Union
 
 from shared.models.execution import ExecutionRequest
 
@@ -56,7 +56,9 @@ class Executor(abc.ABC):
         pass
 
     @abc.abstractmethod
-    def delete_executor(self, pod_name: str) -> Dict[str, Any]:
+    def delete_executor(
+        self, pod_name: str, *, can_delete: Callable[[], bool] | None = None
+    ) -> Dict[str, Any]:
         pass
 
     @abc.abstractmethod
@@ -149,7 +151,11 @@ class Executor(abc.ABC):
         return None
 
     def delete_executor_by_task_id(
-        self, task_id: str, *, sandbox_only: bool = False
+        self,
+        task_id: str,
+        *,
+        sandbox_only: bool = False,
+        can_delete: Callable[[], bool] | None = None,
     ) -> Dict[str, Any]:
         """Delete executor by task_id label (fallback method).
 
@@ -162,6 +168,7 @@ class Executor(abc.ABC):
         Args:
             task_id: Task ID to search for
             sandbox_only: Restrict cleanup to sandbox runtimes.
+            can_delete: Revalidate the caller's lifecycle lease before removal.
 
         Returns:
             Dict with status and error_msg if failed

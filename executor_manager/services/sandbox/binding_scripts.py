@@ -44,6 +44,9 @@ end
 """
 
 REVOKE_BINDING = """
+if KEYS[3] and redis.call('GET', KEYS[3]) ~= ARGV[7] then
+    return 0
+end
 local current = redis.call('GET', KEYS[1])
 local owner = redis.call('GET', KEYS[2])
 local binding = current and cjson.decode(current) or nil
