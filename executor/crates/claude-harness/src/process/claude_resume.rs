@@ -132,6 +132,14 @@ pub(super) fn follow_up_spec(
     session_id: &str,
     query: ClaudeFollowUpQuery,
 ) -> CommandSpec {
+    let role_init = base_spec
+        .stdin_input()
+        .and_then(|input| input.lines().next())
+        .filter(|line| {
+            serde_json::from_str::<serde_json::Value>(line).is_ok_and(|value| {
+                value["type"] == "control_request" && value["request"]["subtype"] == "initialize"
+            })
+        });
     let mut spec = base_spec.clone().with_args(Vec::new()).without_stdin();
     let mut skip_next = false;
     for arg in base_spec.args() {
@@ -151,7 +159,9 @@ pub(super) fn follow_up_spec(
     spec = spec.arg("--resume".to_owned());
     spec = spec.arg(resume_argument(base_spec, session_id).to_owned());
     match query {
-        ClaudeFollowUpQuery::Prompt(prompt) if crate::permission::interactive(base_spec) => {
+        ClaudeFollowUpQuery::Prompt(prompt)
+            if crate::permission::interactive(base_spec) || role_init.is_some() =>
+        {
             spec = crate::claude_code::stream_prompt(spec.arg("-p"), &prompt);
         }
         ClaudeFollowUpQuery::Prompt(prompt) => {
@@ -163,6 +173,10 @@ pub(super) fn follow_up_spec(
             spec = spec.arg("stream-json".to_owned());
             spec = spec.stdin(format!("{value}\n"));
         }
+    }
+    if let Some(role_init) = role_init {
+        let input = format!("{role_init}\n{}", spec.stdin_input().unwrap_or_default());
+        spec = spec.stdin(input);
     }
     spec
 }
@@ -272,6 +286,31 @@ mod tests {
                 .windows(2)
                 .any(|args| args[0] == "--resume" && Path::new(&args[1]) == transcript));
             assert_eq!(next.current_dir(), Some(&cwd));
+        }
+    }
+
+    #[test]
+    fn follow_up_reapplies_role_mcp_exclusions_without_replaying_the_user_message() {
+        let init = serde_json::json!({"type":"control_request",
+        "request":{"subtype":"initialize","agents":{"reviewer":{
+            "disallowedTools":["mcp__root__*"]
+        }}}});
+        let base = CommandSpec::new("claude")
+            .stdin(format!("{init}\n{{\"type\":\"user\",\"original\":true}}\n"));
+        let result = serde_json::json!({"type":"user","content":"MCP result"});
+        for (query, marker) in [
+            (ClaudeFollowUpQuery::Prompt("continue".into()), "continue"),
+            (ClaudeFollowUpQuery::ToolResult(result), "MCP result"),
+        ] {
+            let next = follow_up_spec(&base, "session", query);
+            let lines: Vec<_> = next.stdin_input().unwrap().lines().collect();
+            assert_eq!(lines.len(), 2);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(lines[0]).unwrap(),
+                init
+            );
+            assert!(lines[1].contains(marker));
+            assert!(!lines[1].contains("original"));
         }
     }
 

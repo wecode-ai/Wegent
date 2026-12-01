@@ -29,6 +29,7 @@ pub(crate) use codex::ModelActionRegistration;
 pub(crate) const AUTOMATIC_INPUT_WAITING_FOR_HUMAN: &str = "automatic_input_waiting_for_human";
 mod dify;
 pub(crate) use wegent_workspace::environment_setup;
+mod coordinate_dispatch;
 pub(crate) mod git_auth;
 pub(crate) mod git_workspace;
 mod image_validator;
@@ -320,7 +321,7 @@ impl AgentEngine for AgentProcessEngine {
                 AgentKind::Dify => DifyEngine::new().run(request).await,
                 AgentKind::ImageValidator => ImageValidatorEngine.run(request).await,
                 _ => {
-                    let request = if agent_kind == AgentKind::ClaudeCode {
+                    let mut request = if agent_kind == AgentKind::ClaudeCode {
                         let request =
                             runtime_capabilities::prepare_claude_execution_request(request).await;
                         match git_workspace::prepare_git_workspace(request).await {
@@ -337,6 +338,14 @@ impl AgentEngine for AgentProcessEngine {
                         }
                     } else {
                         request
+                    };
+                    let warnings = if agent_kind == AgentKind::ClaudeCode {
+                        match coordinate_dispatch::prepare(&mut request) {
+                            Ok(warnings) => warnings,
+                            Err(message) => return ExecutionOutcome::Failed { message },
+                        }
+                    } else {
+                        Vec::new()
                     };
                     if let Err(message) =
                         environment_setup::prepare_execution_environment(&request).await
@@ -406,7 +415,10 @@ impl AgentEngine for AgentProcessEngine {
                             }
                             drop(capability_lease);
                             match request_process_engine(&request, &agent_kind, spec) {
-                                Ok(engine) => engine.run(request).await,
+                                Ok(engine) => coordinate_dispatch::summarize(
+                                    engine.run(request).await,
+                                    warnings,
+                                ),
                                 Err(message) => ExecutionOutcome::Failed { message },
                             }
                         }
@@ -496,7 +508,7 @@ impl AgentEngine for AgentProcessEngine {
                 AgentKind::Dify => DifyEngine::new().run(request).await,
                 AgentKind::ImageValidator => ImageValidatorEngine.run(request).await,
                 _ => {
-                    let request = if agent_kind == AgentKind::ClaudeCode {
+                    let mut request = if agent_kind == AgentKind::ClaudeCode {
                         let request =
                             runtime_capabilities::prepare_claude_execution_request(request).await;
                         match git_workspace::prepare_git_workspace(request).await {
@@ -513,6 +525,14 @@ impl AgentEngine for AgentProcessEngine {
                         }
                     } else {
                         request
+                    };
+                    let warnings = if agent_kind == AgentKind::ClaudeCode {
+                        match coordinate_dispatch::prepare(&mut request) {
+                            Ok(warnings) => warnings,
+                            Err(message) => return ExecutionOutcome::Failed { message },
+                        }
+                    } else {
+                        Vec::new()
                     };
                     if let Err(message) =
                         environment_setup::prepare_execution_environment(&request).await
@@ -586,13 +606,14 @@ impl AgentEngine for AgentProcessEngine {
                                 Ok(engine) => engine,
                                 Err(message) => return ExecutionOutcome::Failed { message },
                             };
-                            completed_file_changes::capture_completed_file_changes(
+                            let outcome = completed_file_changes::capture_completed_file_changes(
                                 &request,
                                 workspace,
                                 &builder,
                                 || engine.run_with_events(request.clone(), sink, builder.clone()),
                             )
-                            .await
+                            .await;
+                            coordinate_dispatch::summarize(outcome, warnings)
                         }
                         Err(message) => {
                             let mut failed_fields = fields;

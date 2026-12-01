@@ -40,6 +40,80 @@ pub(super) fn commit_input(lease: &Value, mut event: Value) -> Value {
 }
 
 #[test]
+fn git_review_collection_is_requested_by_active_shared_consumers() {
+    for platform in ["github", "gitlab"] {
+        let mut state = state::empty();
+        let mut checks = attach("checks", "wait");
+        checks["subscription"]["source"]["providerId"] =
+            json!(format!("@wegent/dsh-connection-git/{platform}"));
+        checks["subscription"]["source"]["observeCurrentStatus"] = json!(true);
+        let mut review = checks.clone();
+        review["subscription"]["task_id"] = json!("review");
+        review["subscription"]["match"] =
+            json!({"$any":[{"/external/eventType":"tracked.review_feedback"}]});
+        let mut later = review.clone();
+        later["subscription"]["task_id"] = json!("later-review");
+        later["subscription"]["source"]["enabledAfter"] = json!("2026-11-15T00:00:02Z");
+        later["subscription"]["match"] =
+            json!({"$any":[{"$not":{"/external/eventType":"tracked.status"}}]});
+        run(&mut state, checks, 0);
+        let active = run(&mut state, review, 0);
+        let later = run(&mut state, later, 0);
+        assert_eq!(state["observations"].as_object().unwrap().len(), 1);
+        let lease = run(&mut state, json!({"action":"claim"}), 1);
+        let request = json!({"action":"read_lease","observationId":lease["observation"]["id"],"leaseId":lease["lease"]["id"]});
+        let first = run(&mut state, request.clone(), 2);
+        assert_eq!(first["includeReviewFeedback"], true);
+        assert_eq!(first["reviewFeedbackSince"], "2026-11-15T00:00:00Z");
+        run(
+            &mut state,
+            json!({"action":"cancel","subscriptionId":active["subscriptionId"]}),
+            3,
+        );
+        let still_active = run(&mut state, request.clone(), 4);
+        assert_eq!(still_active["includeReviewFeedback"], true);
+        assert_eq!(still_active["reviewFeedbackSince"], "2026-11-15T00:00:02Z");
+        run(
+            &mut state,
+            json!({"action":"cancel","subscriptionId":later["subscriptionId"]}),
+            4,
+        );
+        assert_eq!(run(&mut state, request, 4)["includeReviewFeedback"], false);
+        let mut commit = commit_input(&lease, json!({"id":"status","eventType":"git.event"}));
+        commit["page"]["nextPollAt"] = json!(5);
+        let receipt = run(&mut state, commit, 5);
+        assert_eq!(receipt["continueCollection"], true);
+        assert!(run(&mut state, json!({"action":"claim"}), 5)["lease"].is_object());
+    }
+}
+
+#[test]
+fn same_second_review_feedback_is_delivered_through_the_cloud_ledger() {
+    let mut state = state::empty();
+    let mut request = attach("review", "wait");
+    request["subscription"]["source"]["providerId"] = json!("@wegent/dsh-connection-git/github");
+    request["subscription"]["source"]["enabledAfter"] = json!("2026-11-15T00:00:01.500Z");
+    request["subscription"]["match"] = json!({"/external/eventType":"tracked.review_feedback"});
+    let active = run(&mut state, request, 0);
+    let lease = run(&mut state, json!({"action":"claim"}), 1);
+    let external = json!({"eventType":"tracked.review_feedback","timestampPrecision":"second"});
+    let mut commit = commit_input(
+        &lease,
+        json!({"id":"comment","eventType":"git.event",
+        "at":"2026-11-15T00:00:01Z","external":external}),
+    );
+    commit["page"]["events"].as_array_mut().unwrap().insert(
+        0,
+        json!({"id":"old","eventType":"git.event","at":"2026-11-15T00:00:00Z","external":external}),
+    );
+    run(&mut state, commit, 2);
+    let subscription = &state["subscriptions"][active["subscriptionId"].as_str().unwrap()];
+    let delivery = &state["deliveries"][subscription["deliveryId"].as_str().unwrap()];
+    assert_eq!(delivery["events"].as_array().unwrap().len(), 1);
+    assert_eq!(delivery["events"][0]["id"], "comment");
+}
+
+#[test]
 fn collection_and_delivery_have_independent_fenced_leases_and_durable_batches() {
     let mut state = state::empty();
     let first = run(&mut state, attach("task-a", "wait"), 0);

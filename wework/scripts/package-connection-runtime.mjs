@@ -100,12 +100,11 @@ export async function packageConnectionRuntime({
   }
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  const [materializedRoot, nodeExecutable, destination, ...extra] = process.argv.slice(2)
-  if (!materializedRoot || !nodeExecutable || !destination || extra.length)
-    throw new Error(
-      'Expected the materialized runtime root, delivered Node executable and output directory'
-    )
+export async function packageDeviceConnectionRuntime(
+  materializedRoot,
+  nodeExecutable,
+  destination
+) {
   const catalog = packagedHarnessRuntimeCatalog(
     await readJson(join(materializedRoot, 'runtimes.json'))
   )
@@ -116,4 +115,13 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     nodeExecutable,
     destination,
   })
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  const [materializedRoot, nodeExecutable, destination, ...extra] = process.argv.slice(2)
+  if (!materializedRoot || !nodeExecutable || !destination || extra.length)
+    throw new Error(
+      'Expected the materialized runtime root, delivered Node executable and output directory'
+    )
+  await packageDeviceConnectionRuntime(materializedRoot, nodeExecutable, destination)
 }

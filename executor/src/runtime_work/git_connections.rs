@@ -667,6 +667,12 @@ pub(crate) async fn read(input: Value) -> Result<Value, AppIpcError> {
             json!({"data":response.data,"profile":profile,"pollIntervalSeconds":response.poll_interval}),
         );
     }
+    if input["operation"] == "change_request_review_threads" && platform == "github" {
+        let (response, profile) = status::read_review_threads(&instance, &input).await?;
+        return Ok(
+            json!({"data":response.data,"profile":profile,"pollIntervalSeconds":response.poll_interval}),
+        );
+    }
     let identity = read_api(platform, &instance, "user", "user").await?.data;
     let id = identity["id"]
         .as_str()
@@ -744,7 +750,7 @@ pub(crate) async fn read(input: Value) -> Result<Value, AppIpcError> {
     bound["accountId"] = json!(id);
     bound["login"] = json!(login);
     let path = endpoint(platform, &bound)?;
-    if input["operation"] == "checks" {
+    if matches!(input["operation"].as_str(), Some("checks" | "api")) {
         if let Some(expected) = input.get("repositoryId") {
             let repository_path = endpoint(
                 platform,
@@ -847,7 +853,7 @@ pub(crate) async fn write(input: Value) -> Result<Value, GitRequestError> {
     Ok(result)
 }
 
-fn comment_event_id(
+pub(super) fn comment_event_id(
     platform: &str,
     instance: &str,
     repository: &str,

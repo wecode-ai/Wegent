@@ -26,6 +26,7 @@ import type {
   AutomationSource,
 } from '@/types/automation'
 import { SearchableSelect } from '@wegent/collaboration/controls/SearchableSelect'
+import { getModelDisplayLabel } from '@wegent/collaboration/controls/model-ui'
 import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Textarea'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { useFocusRequest } from '@wegent/collaboration/dom-events'
@@ -165,13 +166,13 @@ export function AutomationDetailWorkspace({
     const modelId = model.modelId ?? model.name
     return {
       value: `${model.type}:${modelId}`,
-      label: model.displayName ?? model.name,
+      label: getModelDisplayLabel(model),
     }
   })
   if (!catalogModel && selectedModel) {
     modelSelectOptions.unshift({
       value: selectedModelValue,
-      label: selectedModel.displayName ?? selectedModel.name,
+      label: getModelDisplayLabel(selectedModel),
     })
   }
   const selectedDeviceId = resolveWorkbenchDeviceId(devices, draft.deviceId) ?? ''
