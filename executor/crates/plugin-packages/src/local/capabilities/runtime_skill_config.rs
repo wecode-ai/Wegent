@@ -10,29 +10,40 @@ use std::{
 use toml_edit::{value, Array, DocumentMut, InlineTable, Item, Table, TableLike};
 
 use super::{
-    runtime_recovery::safe_managed_path, shared_packages::validate_component, CapabilitySyncError,
-    PluginSyncSpec,
+    plugin_skills::managed_plugin_skill_files, runtime_recovery::safe_managed_path,
+    shared_packages::validate_component, CapabilitySyncError, PluginSyncSpec,
 };
+
+fn has_runtime_directory(current_runtime: &Path) -> Result<bool, CapabilitySyncError> {
+    match fs::symlink_metadata(current_runtime) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            Err(CapabilitySyncError::invalid_payload(
+                "Refusing to traverse a managed plugin runtime symlink",
+            ))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+        Ok(_) => Ok(true),
+    }
+}
 
 /// Resolve names from the package only after checking every traversed path.
 pub(super) fn plugin_skill_paths(
     current_runtime: &Path,
 ) -> Result<BTreeMap<String, PathBuf>, CapabilitySyncError> {
-    match fs::symlink_metadata(current_runtime) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            return Err(CapabilitySyncError::invalid_payload(
-                "Refusing to traverse a managed plugin runtime symlink",
-            ));
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Err(error) => return Err(error.into()),
-        _ => (),
+    if !has_runtime_directory(current_runtime)? {
+        return Ok(BTreeMap::new());
     }
     let mut paths = BTreeMap::new();
     for skill in super::scan_plugin_skills(current_runtime)? {
         let name = skill["name"].as_str().unwrap_or_default();
         let relative = skill["path"].as_str().unwrap_or_default();
-        let path = current_runtime.join(relative).join("SKILL.md");
+        let directory = if relative == "." {
+            current_runtime.to_owned()
+        } else {
+            current_runtime.join(relative)
+        };
+        let path = directory.join("SKILL.md");
         safe_managed_path(current_runtime, &path, false)?;
         if paths.insert(name.to_owned(), path).is_some() {
             return Err(CapabilitySyncError::invalid_payload(
@@ -174,57 +185,39 @@ pub(super) fn relocate_plugin_skill_config(
         return Ok(());
     };
     if let Some(tables) = config.as_array_of_tables_mut() {
-        let mut targets = tables
+        let paths = tables
             .iter()
-            .filter_map(|entry| entry.get("path").and_then(Item::as_str).map(str::to_owned))
-            .collect::<BTreeSet<_>>();
-        let mut redundant = Vec::new();
-        for (index, entry) in tables.iter_mut().enumerate() {
-            let Some(path) = entry.get("path").and_then(Item::as_str) else {
-                continue;
-            };
-            let Some(target) = relocated_skill_path(path, spec, current_runtime)? else {
-                continue;
-            };
-            if targets.insert(target.clone()) {
-                entry["path"] = value(target);
+            .enumerate()
+            .filter_map(|(index, entry)| entry.get("path")?.as_str().map(|path| (index, path)));
+        for (index, target) in skill_relocation_plan(paths, spec, current_runtime)?
+            .into_iter()
+            .rev()
+        {
+            if let Some(target) = target {
+                tables.get_mut(index).unwrap()["path"] = value(target);
             } else {
-                redundant.push(index);
+                tables.remove(index);
             }
-        }
-        for index in redundant.into_iter().rev() {
-            tables.remove(index);
         }
     } else if let Some(array) = config.as_array_mut() {
-        let mut targets = array
-            .iter()
-            .filter_map(|entry| {
-                entry
-                    .as_inline_table()
-                    .and_then(|entry| entry.get("path"))
-                    .and_then(toml_edit::Value::as_str)
-                    .map(str::to_owned)
-            })
-            .collect::<BTreeSet<_>>();
-        let mut redundant = Vec::new();
-        for (index, entry) in array.iter_mut().enumerate() {
-            let Some(entry) = entry.as_inline_table_mut() else {
-                continue;
-            };
-            let Some(path) = entry.get("path").and_then(toml_edit::Value::as_str) else {
-                continue;
-            };
-            let Some(target) = relocated_skill_path(path, spec, current_runtime)? else {
-                continue;
-            };
-            if targets.insert(target.clone()) {
-                entry.insert("path", target.into());
+        let paths = array.iter().enumerate().filter_map(|(index, entry)| {
+            let path = entry.as_inline_table()?.get("path")?.as_str()?;
+            Some((index, path))
+        });
+        for (index, target) in skill_relocation_plan(paths, spec, current_runtime)?
+            .into_iter()
+            .rev()
+        {
+            if let Some(target) = target {
+                array
+                    .get_mut(index)
+                    .unwrap()
+                    .as_inline_table_mut()
+                    .unwrap()
+                    .insert("path", target.into());
             } else {
-                redundant.push(index);
+                array.remove(index);
             }
-        }
-        for index in redundant.into_iter().rev() {
-            array.remove(index);
         }
     } else {
         return Err(CapabilitySyncError::invalid_payload(
@@ -234,60 +227,94 @@ pub(super) fn relocate_plugin_skill_config(
     Ok(())
 }
 
-fn relocated_skill_path(
+fn skill_relocation_plan<'a>(
+    paths: impl Iterator<Item = (usize, &'a str)>,
+    spec: &PluginSyncSpec,
+    current_runtime: &Path,
+) -> Result<BTreeMap<usize, Option<String>>, CapabilitySyncError> {
+    let paths = paths.collect::<Vec<_>>();
+    let candidates = paths
+        .iter()
+        .filter_map(|&(index, configured)| {
+            let (target, already_current) = relocation_target(configured, spec, current_runtime)?;
+            Some((index, target, already_current))
+        })
+        .collect::<Vec<_>>();
+    if candidates.is_empty() || !has_runtime_directory(current_runtime)? {
+        return Ok(BTreeMap::new());
+    }
+    let files = managed_plugin_skill_files(current_runtime)?;
+    let originals = paths
+        .into_iter()
+        .map(|(_, path)| path)
+        .collect::<BTreeSet<_>>();
+    let mut changes = BTreeMap::new();
+    let mut winners = BTreeMap::<String, (usize, bool)>::new();
+    for (index, target, already_current) in candidates {
+        let Some(file) = files.get(&target) else {
+            continue;
+        };
+        let Some(target) = file.to_str() else {
+            continue;
+        };
+        changes.insert(index, None);
+        if !originals.contains(target) {
+            let winner = winners
+                .entry(target.to_owned())
+                .or_insert((index, already_current));
+            // Keep the canonical selector when present, then prefer a local alias to
+            // any historical selector. Among equal candidates, retain the first rule.
+            if already_current && !winner.1 {
+                *winner = (index, true);
+            }
+        }
+    }
+    for (target, (index, _)) in winners {
+        changes.insert(index, Some(target));
+    }
+    Ok(changes)
+}
+
+fn relocation_target(
     configured: &str,
     spec: &PluginSyncSpec,
     current_runtime: &Path,
-) -> Result<Option<String>, CapabilitySyncError> {
+) -> Option<(PathBuf, bool)> {
     let old = Path::new(configured);
     if !old.is_absolute()
-        || old.starts_with(current_runtime)
         || old
             .components()
             .any(|part| matches!(part, Component::ParentDir))
+        || old.file_name().is_none_or(|name| name != "SKILL.md")
     {
-        return Ok(None);
+        return None;
+    }
+    if let Ok(relative) = old.strip_prefix(current_runtime) {
+        let relative = relative.components().collect::<PathBuf>();
+        let target = current_runtime.join(relative);
+        return (target.as_os_str() != old.as_os_str()).then_some((target, true));
     }
     let parts = old.components().collect::<Vec<_>>();
-    let Some(index) = parts.windows(6).position(|parts| {
-        [
-            "plugins",
-            "cache",
-            spec.marketplace.as_str(),
-            spec.name.as_str(),
-        ]
-        .iter()
-        .zip(parts.iter())
-        .all(|(expected, actual)| actual.as_os_str() == *expected)
-            && parts[5].as_os_str() == "skills"
-    }) else {
-        return Ok(None);
+    // Identify the historical cache boundary before inspecting package identity.
+    // A matching suffix inside a different plugin is not its runtime root.
+    let index = parts
+        .windows(2)
+        .position(|parts| parts[0].as_os_str() == "plugins" && parts[1].as_os_str() == "cache")?;
+    let [marketplace, name, version, relative @ ..] = &parts[index + 2..] else {
+        return None;
     };
-    let Some(version) = parts[index + 4].as_os_str().to_str() else {
-        return Ok(None);
-    };
-    if validate_component(version).is_err() {
-        return Ok(None);
+    if marketplace.as_os_str() != spec.marketplace.as_str()
+        || name.as_os_str() != spec.name.as_str()
+        || validate_component(version.as_os_str().to_str()?).is_err()
+        || relative.is_empty()
+    {
+        return None;
     }
-    let relative = parts[index + 5..]
+    let relative = relative
         .iter()
         .map(|part| part.as_os_str())
         .collect::<PathBuf>();
-    if relative.components().count() < 2
-        || relative.file_name().is_none_or(|name| name != "SKILL.md")
-    {
-        return Ok(None);
-    }
-    let target = current_runtime.join(relative);
-    safe_managed_path(current_runtime, &target, false)?;
-    let metadata = match fs::symlink_metadata(&target) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    Ok(metadata
-        .is_file()
-        .then(|| target.to_string_lossy().into_owned()))
+    Some((current_runtime.join(relative), false))
 }
 
 #[cfg(test)]
