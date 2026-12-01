@@ -281,6 +281,12 @@ describe('ComponentUpdateManager', () => {
     await writeFile(join(superseded, 'payload'), 'superseded component')
 
     expect(await manager.stageUpdateForApp(appVersion, 'beta')).toBe(true)
+    // Staging publishes blob directories before it commits the pending
+    // reference, so it must never sweep the directory it is writing into.
+    expect(await readdir(blobs)).toContain('a'.repeat(64))
+
+    await manager.prepareStartup()
+    await manager.confirmStartup()
 
     const retained = update.manifest.components.executor.archiveSha256
     expect(await readdir(blobs)).toContain(retained)

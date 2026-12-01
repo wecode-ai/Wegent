@@ -835,13 +835,15 @@ export class ComponentUpdateManager {
    * They dominate the managed-component cache, so drop every blob the committed
    * state no longer references while keeping the rollback set intact.
    *
-   * An activation in progress is deliberately skipped: it runs on the startup
-   * path, where a large first sweep would stall the launch, and it is the one
-   * window where the set that survives depends on how the trial resolves. The
-   * settled states written on staging, confirmation and rollback all reclaim.
+   * Staging publishes its blob directories before it commits the pending
+   * reference, so a sweep racing it could delete a download that is about to be
+   * referenced. Activation has the same problem for the set that survives a
+   * trial, and it additionally runs on the startup path, where a large first
+   * sweep would stall the launch. Both settle later: confirmation and rollback
+   * write the authoritative set and reclaim from there.
    */
   private async pruneSupersededBlobs(state: ComponentState): Promise<void> {
-    if (state.activationInProgress) return
+    if (this.activeStage || state.activationInProgress) return
     for (const [id, keep] of retainedBlobs(state)) {
       const directory = join(this.root, 'blobs', id)
       let entries
