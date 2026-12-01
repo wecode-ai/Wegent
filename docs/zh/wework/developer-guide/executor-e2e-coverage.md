@@ -66,6 +66,10 @@ sidebar_position: 80
 | 在侧聊发送项目图片 | 打开右侧临时会话后拖入图片并发送 | 核对执行器临时任务、目录、文件名和字节 | workspace-attachments | `modules/path-attachment-flows.mjs` | `modules/cloud-attachment-flow.mjs` |
 | 从任务浏览器打开对应的标签页 | 在项目中发送请求后打开浏览器 | 检查任务对应浏览器面板的标签与选定任务 ID | embedded-browser | `modules/window-attachment-flows.mjs` | `modules/cloud-checkpoint-flows.mjs` |
 | 把工作树文件拖入任务输入框 | 从工作树侧栏拖入文件 | 输入框生成路径引用且附件列表为空 | cloud-worktree-tools | `modules/path-attachment-flows.mjs` | `modules/path-attachment-flows.mjs` |
+| 让项目智能体委派子任务并报告结果 | 指派事项后查看父执行和最终回复 | 验证委派结果、隐私和唯一父执行 | collaboration-remote-agent-dispatch | `scenarios/collaboration-agent-delegation.scenario.mjs` | `scenarios/collaboration-remote-agent-dispatch.scenario.mjs` |
+| 按项目策略在独立工作树执行事项 | 配置项目执行环境后指派事项 | 检查工作目录隔离和所选仓库提交 | collaboration-remote-agent-dispatch | `scenarios/collaboration-worktree-policy.scenario.mjs` | `scenarios/collaboration-remote-agent-dispatch.scenario.mjs` |
+| 将其他设备已有的任务关联到事项 | 从个人主页按任务 ID 搜索并选择 | 核对设备和任务 ID，回到看板后绑定仍在 | collaboration-remote-agent-dispatch | `scenarios/collaboration-issue-task-discovery.scenario.mjs` | `scenarios/collaboration-remote-agent-dispatch.scenario.mjs` |
+| 调整设备上排队任务的优先级并强制执行 | 占满执行槽后提交两个任务，提升第二个任务并执行 | 检查目标任务到达模型服务，另一个任务仍排在等待队首 | cloud-worktree-queued-cancel | `scenarios/runtime-task-queue.scenario.mjs` | `modules/cloud-worktree-flows.mjs` |
 
 ## 云端初始化和配套能力的验证
 
