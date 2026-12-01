@@ -155,6 +155,7 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| app_error("The task has no active session"))?;
         let call_id = string_field(&payload, "callId")
             .ok_or_else(|| app_error("Missing source invocation"))?;
+        let method = payload["method"].as_str().unwrap_or("initialize");
         let discovering = payload["method"].is_null() || payload["method"] == "discover";
         let session_id = payload
             .get("sessionId")
@@ -176,6 +177,11 @@ impl RuntimeWorkRpcHandler {
                 .await;
             return Ok(json!({}));
         }
+        let _opening = if matches!(method, "retain" | "initialize") {
+            Some(self.codex_app_server.begin_mcp_app_opening().await)
+        } else {
+            None
+        };
         let started = std::time::Instant::now();
         let (read, source) = self
             .mcp_app_source(&thread_id, &call_id, payload["turnId"].as_str())
@@ -278,7 +284,6 @@ impl RuntimeWorkRpcHandler {
                 .await;
             return Ok(json!({}));
         }
-        let method = payload["method"].as_str().unwrap_or("initialize");
         let params = &payload["params"];
         match method {
             "ui/update-model-context" => {
@@ -781,6 +786,7 @@ done
                     }).collect();
                 let binary = root.path().join("codex-app.sh");
                 let log = root.path().join("requests.jsonl");
+                let release_resume = root.path().join("release-resume");
                 fs::write(&binary, crate::test_env::with_codex_bundled_catalog(&format!(r#"#!/bin/sh
 while IFS= read -r line; do
   printf '%s\n' "$line" >> '{}'
@@ -788,6 +794,9 @@ while IFS= read -r line; do
   [ -n "$id" ] || continue
   case "$line" in
     *'"method":"thread/read"'*) result='{{"thread":{{"id":"00000000-0000-0000-0000-000000000001","status":{{"type":"notLoaded"}},"turns":[{{"items":[{{"id":"call","type":"mcpToolCall","server":"counter","tool":"show","mcpAppResourceUri":"ui://app"}},{{"id":"ordinary","type":"mcpToolCall","server":"counter","tool":"plain"}}]}}]}}}}';;
+    *'"method":"thread/resume"'*)
+        while [ ! -f '{}' ]; do sleep 0.01; done
+        result='{{}}';;
     *'"method":"mcpServerStatus/list"'*) result='{{"data":[{{"name":"counter","tools":{{"show":{{"name":"show"}}}}}}]}}';;
     *'"method":"mcpServer/resource/read"'*) result='{{"contents":[{{"uri":"ui://app","mimeType":"text/html;profile=mcp-app","text":"<p>Ready</p>"}}]}}';;
     *) result='{{}}';;
@@ -795,7 +804,7 @@ while IFS= read -r line; do
   printf '{{"id":%s,"result":%s}}\n' "$id" "$result"
   case "$line" in *'"method":"test/stop"'*) exit 0;; esac
 done
-"#, log.display()))).unwrap();
+"#, log.display(), release_resume.display()))).unwrap();
                 fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
                 let handler = RuntimeWorkRpcHandler::new("device", binary.to_str().unwrap());
                 let mut task = RuntimeTaskLink::new_pending("task".into(),
@@ -816,10 +825,36 @@ done
                 })).await.unwrap();
                 assert!(discovered.is_null());
                 assert!(!fs::read_to_string(&log).unwrap().contains("thread/resume"));
+                let mut retain = Box::pin(handler.mcp_app_request(json!({
+                    "taskId":"task", "callId":"call", "method":"retain", "sessionId":"instance"
+                })));
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while !fs::read_to_string(&log).unwrap().contains("thread/resume") {
+                        assert!(futures_util::poll!(retain.as_mut()).is_pending());
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                }).await.expect("MCP App retain must request thread/resume");
+                // Pause retain while the reader receives the resume reply. There are
+                // no pending RPCs once it arrives, and catalog lookup has yet to start.
+                fs::write(&release_resume, []).unwrap();
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        match handler.codex_app_server.restart_if_idle().await {
+                            Err((1, 0)) => break,
+                            Err((1, _)) => tokio::time::sleep(Duration::from_millis(10)).await,
+                            other => panic!("MCP App retain must block an idle restart: {other:?}"),
+                        }
+                    }
+                }).await.expect("thread/resume must finish while retain is paused");
+                retain.await.unwrap();
+                assert_eq!(handler.codex_app_server.restart_if_idle().await, Err((1, 0)));
                 let result = handler.mcp_app_request(json!({"taskId":"task","callId":"call"}))
                     .await.unwrap();
                 assert_eq!(result["resource"]["contents"][0]["text"], "<p>Ready</p>");
-                handler.codex_app_server.request("test/stop", json!({})).await.unwrap();
+                handler.mcp_app_request(json!({
+                    "taskId":"task", "callId":"call", "method":"release", "sessionId":"instance"
+                })).await.unwrap();
+                assert_eq!(handler.codex_app_server.restart_if_idle().await, Ok(()));
                 let calls: Vec<Value> = fs::read_to_string(log).unwrap().lines()
                     .map(|line| serde_json::from_str(line).unwrap()).collect();
                 let resume = calls.iter().position(|c| c["method"] == "thread/resume").unwrap();
