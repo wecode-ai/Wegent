@@ -49,6 +49,13 @@ async function ensureTaskRowVisible(control, taskRowTestId, timeoutMs = DEFAULT_
 
     const mountedCount = Number(await control.command('getElementCount', rowSelector))
     if (mountedCount === 0) {
+      const expandTasksButton = JSON.parse(await control.command('snapshot', 'body')).testIds.find(
+        testId => testId.startsWith('project-runtime-tasks-expand-')
+      )
+      if (expandTasksButton) {
+        await control.command('click', `[data-testid="${expandTasksButton}"]`)
+        continue
+      }
       await new Promise(resolve => setTimeout(resolve, 100))
       continue
     }
