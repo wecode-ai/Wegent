@@ -1,5 +1,9 @@
 import { openBottomWorkspaceTerminal } from './conversation-layout.mjs'
 import { sendPrompt } from './conversation-navigation.mjs'
+import {
+  verifyCloudPermanentWorktree,
+  verifyCloudPermanentWorktreeFailure,
+} from './cloud-permanent-worktree-flow.mjs'
 import { assertMarkdownPreviewAndSource } from './markdown-file-preview.mjs'
 
 import {
@@ -825,6 +829,7 @@ async function verifyCloudWorktreeCheckpoint({
   composerSelector,
   control,
   projectRowSelector,
+  projectUiId,
   setPhase,
   workspacePath,
 }) {
@@ -849,6 +854,22 @@ async function verifyCloudWorktreeCheckpoint({
         break
       case 'cloud-worktree-create':
         await verifyCreate(context)
+        await control.command('navigate', 'body', { value: '/cloud-work' })
+        await control.command('waitFor', '[data-testid="cloud-work-page"]', { visible: true })
+        setPhase('cloud-permanent-worktree-registration-failure')
+        await verifyCloudPermanentWorktreeFailure({
+          control,
+          cloudEnvironment,
+          projectUiId,
+          sourcePath: workspacePath,
+        })
+        setPhase('cloud-permanent-worktree-registration')
+        await verifyCloudPermanentWorktree({
+          control,
+          cloudEnvironment,
+          projectUiId,
+          sourcePath: workspacePath,
+        })
         break
       case 'cloud-worktree-queued-cancel':
         await verifyQueuedCancel(context)

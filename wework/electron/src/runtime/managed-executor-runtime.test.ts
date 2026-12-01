@@ -1,8 +1,8 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 import {
   ManagedExecutorRuntime,
   executorRequestTimeoutMs,
@@ -52,39 +52,6 @@ describe('managed executor runtime', () => {
       }
     }
   )
-  test('keeps the runtime available after credential import fails and can import after repair', async () => {
-    const directory = await temporaryDirectory('managed-auth-unavailable-')
-    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      const native = join(directory.path, 'native')
-      const managed = join(directory.path, 'managed')
-      await mkdir(native)
-      const credential = 'synthetic-credential-never-log-or-delete'
-      await writeFile(join(native, 'auth.json'), credential)
-      await writeFile(managed, 'preserve-existing-file')
-      const options = {
-        dataDirectory: directory.path,
-        environment: {
-          VITE_WEWORK_E2E: 'true',
-          WEWORK_E2E_NATIVE_CODEX_HOME: native,
-          WEGENT_CODEX_HOME: managed,
-          WEGENT_EXECUTOR_HOME: directory.path,
-        },
-      }
-      expect(prepareManagedExecutorEnvironment(options).CODEX_HOME).toBe(managed)
-      expect(warning).toHaveBeenCalledOnce()
-      expect(JSON.stringify(warning.mock.calls)).not.toContain(credential)
-      expect(await readFile(managed, 'utf8')).toBe('preserve-existing-file')
-      expect(await readFile(join(native, 'auth.json'), 'utf8')).toBe(credential)
-      await rm(managed)
-      prepareManagedExecutorEnvironment(options)
-      expect(await readFile(join(managed, 'auth.json'), 'utf8')).toBe(credential)
-    } finally {
-      warning.mockRestore()
-      await directory.remove()
-    }
-  })
-
   test('allows Python provisioning before auth operations without extending ordinary requests', () => {
     for (const method of [
       'executor.plugin_auth.migrate',
@@ -97,35 +64,6 @@ describe('managed executor runtime', () => {
     }
     expect(executorRequestTimeoutMs('executor.plugins.local_sync')).toBe(305_000)
     expect(executorRequestTimeoutMs('executor.health')).toBe(75_000)
-  })
-
-  test('binds verification ownership to the native-created auth entry without exposing auth', async () => {
-    const directory = await temporaryDirectory('managed-auth-ownership-')
-    try {
-      const native = join(directory.path, 'native')
-      const managed = join(directory.path, 'managed')
-      await mkdir(native, { recursive: true })
-      await writeFile(join(native, 'auth.json'), 'synthetic-account-not-marker-data')
-      prepareManagedExecutorEnvironment({
-        dataDirectory: directory.path,
-        environment: {
-          VITE_WEWORK_E2E: 'true',
-          WEWORK_E2E_NATIVE_CODEX_HOME: native,
-          WEGENT_CODEX_HOME: managed,
-          WEGENT_EXECUTOR_HOME: directory.path,
-          WEWORK_AI_VERIFY_AUTH_OWNER: 'synthetic-session-owner',
-        },
-      })
-      const text = await readFile(join(managed, '.wework-managed-auth'), 'utf8')
-      const marker = JSON.parse(text)
-      expect(marker.version).toBe(1)
-      expect(marker.ownerId).toBe('synthetic-session-owner')
-      expect(marker.auth.kind).toBe(process.platform === 'win32' ? 'file' : 'symlink')
-      expect(marker.auth.ino).toMatch(/^\d+$/)
-      expect(text).not.toContain('synthetic-account-not-marker-data')
-    } finally {
-      await directory.remove()
-    }
   })
 
   test('reuses the existing executor home by default', () => {
@@ -185,7 +123,7 @@ describe('managed executor runtime', () => {
     ).toBe('/absolute/executor.log')
   })
 
-  test('isolates Codex home and imports auth from the configured user home', async () => {
+  test('isolates Codex home without importing native auth', async () => {
     const directory = await temporaryDirectory('managed-executor-environment-')
     const nativeCodexHome = join(directory.path, 'native-codex')
     const managedCodexHome = join(directory.path, 'managed-codex')
@@ -206,7 +144,9 @@ describe('managed executor runtime', () => {
     expect(environment.CODEX_HOME).toBe(managedCodexHome)
     expect(environment.WEGENT_CODEX_HOME).toBe(managedCodexHome)
     expect(environment.WEGENT_NATIVE_CODEX_HOME).toBe(nativeCodexHome)
-    expect(await readFile(join(managedCodexHome, 'auth.json'), 'utf8')).toBe('{"auth":"native"}\n')
+    await expect(readFile(join(managedCodexHome, 'auth.json'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
     await directory.remove()
   })
 
@@ -253,50 +193,6 @@ describe('managed executor runtime', () => {
     expect(
       prepareManagedExecutorEnvironment({ ...options, environment }).WEGENT_NATIVE_CODEX_HOME
     ).toBe(nativeCodexHome)
-    await directory.remove()
-  })
-
-  test('removes an existing native Codex auth link when the subscription is off', async () => {
-    const directory = await temporaryDirectory('managed-executor-disabled-')
-    const nativeCodexHome = join(directory.path, 'native-codex')
-    const managedCodexHome = join(directory.path, 'managed-codex')
-    const nativeAuth = join(nativeCodexHome, 'auth.json')
-    const managedAuth = join(managedCodexHome, 'auth.json')
-    await mkdir(nativeCodexHome, { recursive: true })
-    await writeFile(nativeAuth, '{"auth":"native"}\n')
-    await mkdir(managedCodexHome, { recursive: true })
-    // Simulate a previously-enabled state by creating the symlink ourselves.
-    if (process.platform === 'win32') {
-      await writeFile(managedAuth, '{"auth":"native"}\n')
-    } else {
-      await import('node:fs/promises').then(({ symlink }) =>
-        symlink(nativeAuth, managedAuth, 'file')
-      )
-    }
-    await writeFile(join(managedCodexHome, '.wework-managed-auth'), '')
-
-    prepareManagedExecutorEnvironment({
-      dataDirectory: join(directory.path, 'data'),
-      environment: {
-        VITE_WEWORK_E2E: 'true',
-        WEWORK_E2E_NATIVE_CODEX_HOME: nativeCodexHome,
-        WEGENT_CODEX_HOME: managedCodexHome,
-        WEGENT_EXECUTOR_HOME: join(directory.path, 'executor'),
-        WEWORK_CODEX_SUBSCRIPTION_ENABLED: 'false',
-      },
-    })
-
-    await expect(readFile(managedAuth, 'utf8')).rejects.toMatchObject({
-      code: 'ENOENT',
-    })
-    expect(
-      await import('node:fs/promises').then(({ stat }) =>
-        stat(join(managedCodexHome, '.wework-managed-auth')).then(
-          () => true,
-          () => false
-        )
-      )
-    ).toBe(false)
     await directory.remove()
   })
 

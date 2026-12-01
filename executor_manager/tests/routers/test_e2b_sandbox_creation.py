@@ -10,7 +10,35 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
-from executor_manager.routers import e2b
+from executor_manager.routers import e2b, sandbox
+from executor_manager.services.sandbox.manager import SandboxLifecycleUnavailable
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_runtime", [False, True])
+@pytest.mark.parametrize("route", [e2b, sandbox])
+async def test_creation_returns_retryable_error_when_lifecycle_is_unavailable(
+    route, has_runtime, sample_sandbox, mocker
+):
+    error = SandboxLifecycleUnavailable("Sandbox lifecycle is temporarily unavailable")
+    manager = SimpleNamespace(
+        create_sandbox=AsyncMock(
+            return_value=(sample_sandbox if has_runtime else None, error)
+        )
+    )
+    mocker.patch.object(route, "get_sandbox_manager", return_value=manager)
+    request = (
+        e2b.CreateSandboxRequest(templateId="ClaudeCode", metadata={"task_id": "12345"})
+        if route is e2b
+        else sandbox.CreateSandboxRequest(
+            shell_type="ClaudeCode", user_id=1, metadata={"task_id": 12345}
+        )
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await route.create_sandbox(request, SimpleNamespace(client=None))
+
+    assert exc_info.value.status_code == 503
 
 
 @pytest.mark.asyncio

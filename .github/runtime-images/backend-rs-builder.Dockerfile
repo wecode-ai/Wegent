@@ -20,6 +20,7 @@ WORKDIR /workspace/backend-rs
 FROM toolchain AS dependency-sources
 COPY shared/rust /workspace/shared/rust
 COPY shared/assets/calendars /workspace/shared/assets/calendars
+COPY shared/data/builtin-connector-apps.json /workspace/shared/data/builtin-connector-apps.json
 COPY --exclude=be-server/src --exclude=be-server/examples --exclude=be-server/tests \
     --exclude=config --exclude=docs --exclude=init_data --exclude=migrations/reference --exclude=scripts backend-rs/ ./
 
