@@ -57,7 +57,10 @@ async function ensureTaskRowVisible(control, taskRowTestId, timeoutMs = DEFAULT_
       value: 'data-runtime-project-id',
     })
     if (!runtimeProjectId) {
-      throw new Error(`Task row ${taskRowTestId} is hidden outside a runtime project`)
+      // Standalone chat rows can remain mounted briefly while a reload restores
+      // the active task and expands its section. Wait for that layout to settle.
+      await new Promise(resolve => setTimeout(resolve, 100))
+      continue
     }
     await ensureProjectExpandedInActiveSidebar(control, {
       projectId: Number(runtimeProjectId),
