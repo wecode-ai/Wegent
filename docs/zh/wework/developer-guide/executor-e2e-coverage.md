@@ -32,6 +32,18 @@ sidebar_position: 80
 | 在负责人规划期间停止协作小组 | 在已绑定远端执行器的项目新建事项，指派小组，从负责人动态打开运行中的会话并停止回复 | 指派记录绑定远端设备，模型请求断开，面板显示停止，原执行记录进入取消状态，事项保持进行中 | collaboration-remote-group-coordinate |
 | 停止正在回复的 Claude Code 任务 | 在本机和远端项目分别选择 Claude Code，完成首轮和追问，重新打开任务后发送请求并点击停止 | 两端使用同一组断言，分别观察本次模型连接关闭、停止提示和取消后内容隔离；真实写入的文件及远端执行器日志标识执行位置 | claude-runtime |
 
+## 分片执行证据
+
+以下为提交 `b14fb049fc` 的 Linux Cloud 分片日志中实际打印 PASS 的 checkpoint。一个 checkpoint 可验证多个用户故事。该次运行早于云端助手钉钉和 Claude Code 取消断言的合入。
+
+| checkpoint | 分片日志 |
+| --- | --- |
+| core-task-flow、cloud-worktree-capability | [查看日志](https://github.com/wecode-ai/Wegent/actions/runs/46642839952/job/142628775703) |
+| workspace-attachments、cloud-worktree-tools | [查看日志](https://github.com/wecode-ai/Wegent/actions/runs/46642839952/job/142628776380) |
+| cloud-worktree-create | [查看日志](https://github.com/wecode-ai/Wegent/actions/runs/46642839952/job/142628775809) |
+| cloud-worktree-queued-cancel、stand-in-cloud-device | [查看日志](https://github.com/wecode-ai/Wegent/actions/runs/46642839952/job/142628775685) |
+| cloud-worktree-archive-restore | [查看日志](https://github.com/wecode-ai/Wegent/actions/runs/46642839952/job/142628776038) |
+
 ## 文件清单
 
 | 文件 | 云端执行器验证 | 判断依据 |
@@ -664,6 +676,7 @@ sidebar_position: 80
 | `wework/e2e/desktop/modules/stand-in-assignment-backlog.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyAssignmentBacklogDuringTaskRead` |
 | `wework/e2e/desktop/modules/stand-in-assignment-delivery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyStandInAssignmentDelivery` |
 | `wework/e2e/desktop/modules/stand-in-catalog-delivery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `waitForDeliveredCloudCatalog` |
+| `wework/e2e/desktop/modules/stand-in-cloud-dingtalk.mjs` | 需要 | 在云端助手设置打开钉钉，验证目标设备加载连接插件后显示安装、授权或添加范围的控件，且没有连接错误。由 stand-in-cloud-device 调用 |
 | `wework/e2e/desktop/modules/stand-in-cloud-peer-client.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createStandInCloudPeerClient` |
 | `wework/e2e/desktop/modules/stand-in-collection-lock.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyCollectionLockRecovery` |
 | `wework/e2e/desktop/modules/stand-in-collection-timeout.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `seedCollectionTimeout` |
