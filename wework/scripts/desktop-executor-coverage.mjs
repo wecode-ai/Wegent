@@ -70,3 +70,26 @@ for (const path of files) {
 }
 if (decisions.size) throw new Error(`Stale review paths: ${[...decisions.keys()].join(', ')}`)
 console.error(`${files.length} tracked files`)
+
+const storyTable = ledger.split('## 已追踪到执行断言的用户故事\n')[1].split('\n## ')[0]
+const stories = storyTable.split('\n').filter(line => line.startsWith('| ')).slice(2)
+const storyTitles = new Set()
+const trackedFiles = new Set(files)
+const executorCases = { local: [], cloud: [] }
+for (const row of stories) {
+  const [story, , , checkpoint, local, cloud] = row.slice(1, -1).split('|').map(cell => cell.trim())
+  if (storyTitles.has(story)) throw new Error(`Duplicate user story: ${story}`)
+  storyTitles.add(story)
+  if (!routes.has(checkpoint)) throw new Error(`Unscheduled checkpoint for ${story}: ${checkpoint}`)
+  for (const [executor, entry] of Object.entries({ local, cloud })) {
+    if (entry === '待核对' || entry === '云端专属') continue
+    const match = /^`((?:modules|scenarios)\/[^`]+\.mjs)`$/.exec(entry)
+    if (!match || !trackedFiles.has(`${desktop}/${match[1]}`)) {
+      throw new Error(`Missing ${executor} entry for ${story}: ${entry}`)
+    }
+    executorCases[executor].push(match[1])
+  }
+}
+for (const [executor, entries] of Object.entries(executorCases)) {
+  console.error(`${executor}: ${entries.length} traced user stories, ${new Set(entries).size} entry files`)
+}

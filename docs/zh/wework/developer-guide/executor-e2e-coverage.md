@@ -10,28 +10,49 @@ sidebar_position: 80
 
 ## 已追踪到执行断言的用户故事
 
-下面记录代码能验证的行为。CI 执行结果需要对应提交的 checkpoint 日志。每条记录都应能从用户操作追踪到设备标识、任务标识和验收结果。
+下面记录代码能验证的行为。CI 执行结果需要对应提交的 checkpoint 日志。每行按一个可单独描述的用户目标计一例，执行入口相对 `wework/e2e/desktop/`。脚本按两列入口统计已追溯的故事数和去重文件数。同一入口可覆盖多个故事；“待核对”表示尚未定位对应验收断言。该表仍在扩充。
 
-| 用户目标 | 在 Wework 中的操作 | 执行归属和结果的证据 | CI checkpoint |
-| --- | --- | --- | --- |
-| 第一次接入一台远端机器并让它创建文件 | 在设备设置中添加设备，复制接入命令，等待新设备在线，在该设备创建文件夹项目，发送创建文件的请求，再追问 | 测试用命令中的 ID 和凭据启动真实执行器。工作台任务的 deviceId 等于新生成的 ID，工作区路径匹配，目标文件内容正确。追问后校验设备身份请求 | remote-device-onboarding |
-| 在写文件的过程中排队一条追问，又决定取消 | 打开云端项目并发送请求，回复尚在流式输出时提交追问，切到另一会话，再切回取消排队 | 其他会话不显示源队列，返回原任务后队列项仍在，取消后消失；首轮工具输出及写入文件已核验 | core-task-flow |
-| 继续已有的云端对话并读回两轮消息 | 在原任务中追问，回复期间离开并返回，结束后再次切换和返回 | 原会话恢复首轮与追问的用户和助手消息，逐项核对顺序及出现次数 | core-task-flow |
-| 从一条已完成的回复派生任务，独立探索另一方案 | 在云端项目选择源回复的派生按钮，在新会话发送请求，再打开源会话 | 从目标执行器的任务索引检查父任务 ID 与工作目录，派生会话收到回复，源会话没有派生消息 | core-task-flow |
-| 从同一分支并行处理两个任务 | 选中远端设备、目录和起始分支，分别发起两个工作树任务 | 两个工作树的 HEAD 均为所选提交，目录及标记文件隔离，远端 runtime 日志记录各自的 cwd | cloud-worktree-create |
-| 撤回还没轮到的云端工作树任务 | 在已占满执行槽的云端设备上发起第二个任务，看到排队后归档取消 | 该任务 ID 的远端索引标记已归档，取消前后均无模型调用、工作树目录或容器目录 | cloud-worktree-queued-cancel |
-| 查看云端任务改动的文件并在相同目录使用终端 | 在远端工作树任务打开文件、Git 面板和终端 | 目标设备记录的终端目录等于任务的工作树，文件面板与 Git 面板展示该工作树专属的变更 | cloud-worktree-tools |
-| 归档后恢复尚有本地改动的云端工作树 | 归档运行中的任务，撤销后再归档，从归档设置恢复 | 远端工作树记录包含快照引用和提交，恢复后的标记文件内容与归档前一致 | cloud-worktree-archive-restore |
-| 请求云端执行器制订计划，稍后切回查看 | 在原云端任务选择计划模式、提交请求，离开会话，待响应完成后重新打开 | 核对新请求的执行设备 ID 和恢复后的原任务 ID，检查计划步骤显示在计划卡片中 | core-task-flow |
-| 将项目事项分配给远端智能体 | 等待远端设备在线，建立云端项目并配置执行环境，创建智能体后指派事项 | 运行和完成记录的 runtimeDeviceId 对应所选设备，同一事项进入待审，工作区与运行任务 ID 均已持久化 | collaboration-remote-agent-dispatch |
-| 在云端项目里让小组协作并继续成员会话 | 为项目配置远端执行环境，创建小组并指派事项，打开执行记录回复成员 | 检查成员执行的设备 ID，回复后核对会话绑定与成员任务记录 | collaboration-remote-group-coordinate |
-| 在云端项目中生成并查看交付文件 | 打开云端项目，发送生成文件请求，点击会话里的文件引用，重载窗口再打开产物卡片 | 同一本地断言核对声明元数据、唯一卡片、预览与源码，云端额外核对当前任务设备及工作目录 | device-artifact-declaration |
-| 粘贴图片后立即发送 | 在云端项目打开新会话，粘贴 PNG 后直接按回车 | 从模型收到的本轮用户消息检查图像，再以界面任务 ID 从目标设备读取任务并核对目录 | workspace-attachments |
-| 带图发起目标并在首轮完成 | 在云端项目开启目标模式，输入目标并粘贴 PNG 后发送 | 模型收到一次原图，完成工具与首次请求共用原生 turn ID，桌面目标结束；在指定设备读取该任务 | workspace-attachments |
-| 在本机和云端分别继续助手工作 | 选择执行设备并发起、停止、重开对应会话 | 本地和远端分别验证任务、线程和停止结果，重开后检查原线程继续工作 | stand-in-cloud-device |
-| 在负责人规划期间停止协作小组 | 在已绑定远端执行器的项目新建事项，指派小组，从负责人动态打开运行中的会话并停止回复 | 指派记录绑定远端设备，模型请求断开，面板显示停止，原执行记录进入取消状态，事项保持进行中 | collaboration-remote-group-coordinate |
-| 停止正在回复的 Claude Code 任务 | 在本机和远端项目分别选择 Claude Code，完成首轮和追问，重新打开任务后发送请求并点击停止 | 两端使用同一组断言，分别观察本次模型连接关闭、停止提示和取消后内容隔离；真实写入的文件及远端执行器日志标识执行位置 | claude-runtime |
-| 在云端项目发送带图文字，立即继续编辑下一条消息 | 从所选设备的项目行创建会话，输入文字并拖入图片，等候上传完成后发送 | 在模型收到请求且回复仍被阻塞时，检查输入框已清空、附件徽标消失；随后验证助手回复和云端设备任务索引。与本地复用发送断言 | workspace-attachments |
+| 用户目标 | 在 Wework 中的操作 | 执行归属和结果的证据 | CI checkpoint | 本地执行入口 | 云端执行入口 |
+| --- | --- | --- | --- | --- | --- |
+| 第一次接入一台远端机器并让它创建文件 | 在设备设置中添加设备，复制接入命令，等待新设备在线，在该设备创建文件夹项目，发送创建文件的请求，再追问 | 测试用命令中的 ID 和凭据启动真实执行器。工作台任务的 deviceId 等于新生成的 ID，工作区路径匹配，目标文件内容正确。追问后校验设备身份请求 | remote-device-onboarding | 云端专属 | `modules/desktop-build-flows.mjs` |
+| 在写文件的过程中排队一条追问，又决定取消 | 打开云端项目并发送请求，回复尚在流式输出时提交追问，切到另一会话，再切回取消排队 | 其他会话不显示源队列，返回原任务后队列项仍在，取消后消失；首轮工具输出及写入文件已核验 | core-task-flow | `modules/task-flow-main.mjs` | `modules/desktop-build-flows.mjs` |
+| 继续已有的云端对话并读回两轮消息 | 在原任务中追问，回复期间离开并返回，结束后再次切换和返回 | 原会话恢复首轮与追问的用户和助手消息，逐项核对顺序及出现次数 | core-task-flow | `modules/task-flow-main.mjs` | `modules/desktop-build-flows.mjs` |
+| 从一条已完成的回复派生任务，独立探索另一方案 | 在云端项目选择源回复的派生按钮，在新会话发送请求，再打开源会话 | 从目标执行器的任务索引检查父任务 ID 与工作目录，派生会话收到回复，源会话没有派生消息 | core-task-flow | `modules/task-flow-main.mjs` | `modules/desktop-build-flows.mjs` |
+| 从同一分支并行处理两个任务 | 选中远端设备、目录和起始分支，分别发起两个工作树任务 | 两个工作树的 HEAD 均为所选提交，目录及标记文件隔离，远端 runtime 日志记录各自的 cwd | cloud-worktree-create | 待核对 | `modules/cloud-worktree-flows.mjs` |
+| 撤回还没轮到的云端工作树任务 | 在已占满执行槽的云端设备上发起第二个任务，看到排队后归档取消 | 该任务 ID 的远端索引标记已归档，取消前后均无模型调用、工作树目录或容器目录 | cloud-worktree-queued-cancel | 待核对 | `modules/cloud-worktree-flows.mjs` |
+| 查看云端任务改动的文件并在相同目录使用终端 | 在远端工作树任务打开文件、Git 面板和终端 | 目标设备记录的终端目录等于任务的工作树，文件面板与 Git 面板展示该工作树专属的变更 | cloud-worktree-tools | 待核对 | `modules/cloud-worktree-flows.mjs` |
+| 归档后恢复尚有本地改动的云端工作树 | 归档运行中的任务，撤销后再归档，从归档设置恢复 | 远端工作树记录包含快照引用和提交，恢复后的标记文件内容与归档前一致 | cloud-worktree-archive-restore | 待核对 | `modules/cloud-worktree-flows.mjs` |
+| 请求云端执行器制订计划，稍后切回查看 | 在原云端任务选择计划模式、提交请求，离开会话，待响应完成后重新打开 | 核对新请求的执行设备 ID 和恢复后的原任务 ID，检查计划步骤显示在计划卡片中 | core-task-flow | `modules/task-flow-main.mjs` | `modules/desktop-build-flows.mjs` |
+| 将项目事项分配给远端智能体 | 等待远端设备在线，建立云端项目并配置执行环境，创建智能体后指派事项 | 运行和完成记录的 runtimeDeviceId 对应所选设备，同一事项进入待审，工作区与运行任务 ID 均已持久化 | collaboration-remote-agent-dispatch | `scenarios/collaboration-local-agent-dispatch.scenario.mjs` | `scenarios/collaboration-remote-agent-dispatch.scenario.mjs` |
+| 在云端项目里让小组协作并继续成员会话 | 为项目配置远端执行环境，创建小组并指派事项，打开执行记录回复成员 | 检查成员执行的设备 ID，回复后核对会话绑定与成员任务记录 | collaboration-remote-group-coordinate | `scenarios/collaboration-local-group-coordinate.scenario.mjs` | `scenarios/collaboration-remote-group-coordinate.scenario.mjs` |
+| 在云端项目中生成并查看交付文件 | 打开云端项目，发送生成文件请求，点击会话里的文件引用，重载窗口再打开产物卡片 | 同一本地断言核对声明元数据、唯一卡片、预览与源码，云端额外核对当前任务设备及工作目录 | device-artifact-declaration | `scenarios/local-artifact-declaration.scenario.mjs` | `scenarios/device-artifact-declaration.scenario.mjs` |
+| 粘贴图片后立即发送 | 在云端项目打开新会话，粘贴 PNG 后直接按回车 | 从模型收到的本轮用户消息检查图像，再以界面任务 ID 从目标设备读取任务并核对目录 | workspace-attachments | `scenarios/paste-image-send.scenario.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 带图发起目标并在首轮完成 | 在云端项目开启目标模式，输入目标并粘贴 PNG 后发送 | 模型收到一次原图，完成工具与首次请求共用原生 turn ID，桌面目标结束；在指定设备读取该任务 | workspace-attachments | `scenarios/initial-goal-image.scenario.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 在本机和云端分别继续助手工作 | 选择执行设备并发起、停止、重开对应会话 | 本地和远端分别验证任务、线程和停止结果，重开后检查原线程继续工作 | stand-in-cloud-device | `scenarios/stand-in-cloud-device.scenario.mjs` | `scenarios/stand-in-cloud-device.scenario.mjs` |
+| 在负责人规划期间停止协作小组 | 在已绑定远端执行器的项目新建事项，指派小组，从负责人动态打开运行中的会话并停止回复 | 指派记录绑定远端设备，模型请求断开，面板显示停止，原执行记录进入取消状态，事项保持进行中 | collaboration-remote-group-coordinate | `scenarios/collaboration-local-group-cancellation.scenario.mjs` | `modules/remote-manager-cancellation.mjs` |
+| 停止正在回复的 Claude Code 任务 | 在本机和远端项目分别选择 Claude Code，完成首轮和追问，重新打开任务后发送请求并点击停止 | 两端使用同一组断言，分别观察本次模型连接关闭、停止提示和取消后内容隔离；真实写入的文件及远端执行器日志标识执行位置 | claude-runtime | `scenarios/claude-runtime.scenario.mjs` | `scenarios/claude-runtime.scenario.mjs` |
+| 在云端项目发送带图文字，立即继续编辑下一条消息 | 从所选设备的项目行创建会话，输入文字并拖入图片，等候上传完成后发送 | 在模型收到请求且回复仍被阻塞时，检查输入框已清空、附件徽标消失；随后验证助手回复和云端设备任务索引。与本地复用发送断言 | workspace-attachments | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 目标运行期间接管正在执行的轮次 | 在会话中发送请求，任务繁忙时设置目标 | 两端共用 verifyBusyTurnGoalHandoff，云端入口使用远端执行器日志 | goal-lifecycle | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 返回空闲目标并读回未读状态 | 在目标会话离开、等待目标进入空闲再返回 | 两端共用 verifyActiveGoalIdleUnreadLifecycle，云端入口读取远端执行器日志 | goal-lifecycle | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 让监督器跟进任务进展 | 从任务中启动监督器，检查运行和恢复状态 | verifyTaskSupervisorLifecycle 从当前云端执行器读取 runtimeTask(taskId) | supervisor-lifecycle | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 修改最后一条消息并继续原任务 | 重新打开会话，编辑最近的请求并重发 | verifyLastUserMessageEdit 返回任务 ID，云端入口从所选设备读回并比较 ID | conversation-state | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 追问被拒后保留可重发的内容 | 在首轮运行中发送追问，观察拒绝提示 | verifyFollowUpSendRejectionNotice 验证当前任务，云端调用尚需证明该轮由目标设备执行 | resilience | `modules/task-flow-main.mjs` | 待核对 |
+| 暂停后管理待发送队列 | 在运行的会话中暂停并处理排队消息 | verifyPausedQueueLifecycle 被两条入口调用，逐任务设备归属待核对 | resilience | `modules/task-flow-main.mjs` | 待核对 |
+| 失败轮次重试后恢复对话 | 发送请求，看到失败卡片后重试 | verifyRetryFailureRestoration 检查失败状态及恢复；云端调用的任务归属待核对 | resilience | `modules/task-flow-main.mjs` | 待核对 |
+| 遇到限流后等候自动重试 | 提交请求并等待限流后的回复 | verifyRateLimitRecovery 检查仅一次重试和失败消息计数；云端调用的任务归属待核对 | resilience | `modules/task-flow-main.mjs` | 待核对 |
+| 模型服务不可达时看到明确失败 | 在会话中发送请求并等待重连耗尽 | verifyModelServiceConnectionError 检查本轮出现新的失败助手消息；云端调用的任务归属待核对 | resilience | `modules/task-flow-main.mjs` | 待核对 |
+| 流式连接断开后恢复对话 | 提交任务，在响应流中断后查看会话 | verifyReconnectRecovery 验证中断和恢复；云端调用的任务归属待核对 | resilience | `modules/task-flow-main.mjs` | 待核对 |
+| 用本地自定义模型通过 Responses 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | verifyModelProtocolMatrix 校验文本、工具调用回传和产物字节；云端从项目行发起，读取远端任务目前只发生在失败诊断分支。 | model-routing | `modules/task-flow-main.mjs` | 待核对 |
+| 用本地自定义模型通过 Chat Completions 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | verifyModelProtocolMatrix 校验文本、工具调用回传和产物字节；云端从项目行发起，读取远端任务目前只发生在失败诊断分支。 | model-routing | `modules/task-flow-main.mjs` | 待核对 |
+| 用本地自定义模型通过 Anthropic Messages 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | verifyModelProtocolMatrix 校验文本、工具调用回传和产物字节；云端从项目行发起，读取远端任务目前只发生在失败诊断分支。 | model-routing | `modules/task-flow-main.mjs` | 待核对 |
+| 用Codex 模型通过 Responses 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | verifyModelProtocolMatrix 校验文本、工具调用回传和产物字节；云端从项目行发起，读取远端任务目前只发生在失败诊断分支。 | model-routing | `modules/desktop-build-flows.mjs` | 待核对 |
+| 用Codex 模型通过 Chat Completions 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | verifyModelProtocolMatrix 校验文本、工具调用回传和产物字节；云端从项目行发起，读取远端任务目前只发生在失败诊断分支。 | model-routing | `modules/desktop-build-flows.mjs` | 待核对 |
+| 用Codex 模型通过 Anthropic Messages 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | verifyModelProtocolMatrix 校验文本、工具调用回传和产物字节；云端从项目行发起，读取远端任务目前只发生在失败诊断分支。 | model-routing | `modules/desktop-build-flows.mjs` | 待核对 |
+| 用云端模型目录通过 Responses 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | verifyModelProtocolMatrix 校验文本、工具调用回传和产物字节；云端从项目行发起，读取远端任务目前只发生在失败诊断分支。 | model-routing | `modules/desktop-build-flows.mjs` | 待核对 |
+| 用云端模型目录通过 Chat Completions 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | verifyModelProtocolMatrix 校验文本、工具调用回传和产物字节；云端从项目行发起，读取远端任务目前只发生在失败诊断分支。 | model-routing | `modules/desktop-build-flows.mjs` | 待核对 |
+| 用云端模型目录通过 Anthropic Messages 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | verifyModelProtocolMatrix 校验文本、工具调用回传和产物字节；云端从项目行发起，读取远端任务目前只发生在失败诊断分支。 | model-routing | `modules/desktop-build-flows.mjs` | 待核对 |
+| 用云端模型目录（标准请求模式）通过 Responses 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | verifyModelProtocolMatrix 校验文本、工具调用回传和产物字节；云端从项目行发起，读取远端任务目前只发生在失败诊断分支。 | model-routing | `modules/desktop-build-flows.mjs` | 待核对 |
+| 用DeepSeek Pro Vision Main 自定义模型通过 Responses 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | LOCAL_CUSTOM_MODEL_PROTOCOL_MATRIX_CASES 额外包含该模型配置，云端矩阵缺少对应配置。 | model-routing | `modules/task-flow-main.mjs` | 待核对 |
 
 ## 分片执行证据
 

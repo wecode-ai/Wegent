@@ -57,7 +57,7 @@ export function createCloudAttachmentVerification({
         workspacePath,
       })
     },
-    verifySubmittedTask: () => readCloudAttachmentTask(control, cloudEnvironment, workspacePath),
+    verifySubmittedTask: () => readCloudProjectTask(control, cloudEnvironment, workspacePath),
     verifyTaskAttachments: async tasks => {
       const deadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
       const message = `The cloud attachment verification did not finish within ${DEFAULT_STEP_TIMEOUT_MS}ms`
@@ -126,9 +126,9 @@ async function prepareCloudAttachmentConversation(
   })
 }
 
-async function readCloudAttachmentTask(control, cloudEnvironment, workspacePath) {
+export async function readCloudProjectTask(control, cloudEnvironment, workspacePath) {
   const deadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
-  const message = `The owning cloud runtime did not expose its attachment task within ${DEFAULT_STEP_TIMEOUT_MS}ms`
+  const message = `The owning cloud runtime did not expose its project task within ${DEFAULT_STEP_TIMEOUT_MS}ms`
   let taskId
   while (Date.now() < deadline) {
     const snapshot = JSON.parse(
@@ -139,14 +139,10 @@ async function readCloudAttachmentTask(control, cloudEnvironment, workspacePath)
       )
     )
     const address = snapshot.pane?.currentRuntimeTask ?? snapshot.workbench?.currentRuntimeTask
-    assert.equal(address?.deviceId, CLOUD_DEVICE_ID, 'The attachment task used the wrong device')
-    assert.ok(address.taskId, 'The attachment task did not expose its actual task ID')
+    assert.equal(address?.deviceId, CLOUD_DEVICE_ID, 'The project task used the wrong device')
+    assert.ok(address.taskId, 'The project task did not expose its actual task ID')
     taskId ??= address.taskId
-    assert.equal(
-      address.taskId,
-      taskId,
-      'The UI attachment task changed during workspace resolution'
-    )
+    assert.equal(address.taskId, taskId, 'The UI project task changed during workspace resolution')
     const evidence = findOwnedRuntimeTask(
       await readBeforeDeadline(() => cloudEnvironment.runtimeWork(), deadline, message),
       CLOUD_DEVICE_ID,
@@ -159,12 +155,12 @@ async function readCloudAttachmentTask(control, cloudEnvironment, workspacePath)
       assert.equal(
         evidence.task.workspacePath,
         address.workspacePath,
-        'The UI attachment task workspace differs from its owning cloud runtime'
+        'The UI project task workspace differs from its owning cloud runtime'
       )
       assert.equal(
         evidence.task.workspacePath,
         workspacePath,
-        'The attachment task did not execute in the selected cloud project'
+        'The project task did not execute in the selected cloud project'
       )
       return {
         deviceId: evidence.workspace.deviceId,

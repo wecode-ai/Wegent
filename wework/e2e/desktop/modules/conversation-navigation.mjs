@@ -372,7 +372,11 @@ async function ensurePlanMode(control) {
   })
 }
 
-async function verifyBackgroundTaskPlanRestoration({ composerSelector, control, expectedDeviceId }) {
+async function verifyBackgroundTaskPlanRestoration({
+  composerSelector,
+  control,
+  expectedDeviceId,
+}) {
   const initialSnapshot = JSON.parse(await control.command('snapshot', 'body'))
   assert.ok(
     initialSnapshot.testIds.includes('add-context-button') &&
@@ -1482,8 +1486,15 @@ async function verifyMultimodalVision({
   )
 }
 
-async function startPausedQueueCase({ composerSelector, control, initialPrompt, queuedPrompts }) {
-  await control.command('click', '[data-testid="new-chat-button"]')
+async function startPausedQueueCase({
+  composerSelector,
+  control,
+  initialPrompt,
+  queuedPrompts,
+  newChatSelector = '[data-testid="new-chat-button"]',
+  verifySubmittedTask,
+}) {
+  await control.command('click', newChatSelector)
   await control.command('waitFor', composerSelector, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
@@ -1504,6 +1515,7 @@ async function startPausedQueueCase({ composerSelector, control, initialPrompt, 
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
 
+  await verifySubmittedTask?.()
   for (const prompt of queuedPrompts) {
     await control.command('fill', composerSelector, { value: prompt })
     await control.command('press', composerSelector, { key: 'Enter' })
@@ -1534,12 +1546,12 @@ function assertLatestScenarioRequestContains(control, scenario, prompt, message)
   assert.equal(latestModelInputText(request.body).includes(prompt), true, message)
 }
 
-async function verifyPausedQueueLifecycle({ composerSelector, control }) {
+async function verifyPausedQueueLifecycle(options) {
+  const { composerSelector, control } = options
   control.setScenario('queue_management')
 
   const directRequestOffset = await startPausedQueueCase({
-    composerSelector,
-    control,
+    ...options,
     initialPrompt: QUEUE_DIRECT_INITIAL,
     queuedPrompts: [QUEUE_DIRECT_FIRST, QUEUE_DIRECT_SECOND, QUEUE_DIRECT_THIRD],
   })
@@ -1625,8 +1637,7 @@ async function verifyPausedQueueLifecycle({ composerSelector, control }) {
   )
 
   const preserveRequestOffset = await startPausedQueueCase({
-    composerSelector,
-    control,
+    ...options,
     initialPrompt: QUEUE_PRESERVE_INITIAL,
     queuedPrompts: [QUEUE_PRESERVE_QUEUED],
   })
@@ -1666,8 +1677,7 @@ async function verifyPausedQueueLifecycle({ composerSelector, control }) {
   assert.equal(preserveRequests[1].includes(QUEUE_PRESERVE_QUEUED), true)
 
   const clearRequestOffset = await startPausedQueueCase({
-    composerSelector,
-    control,
+    ...options,
     initialPrompt: QUEUE_CLEAR_INITIAL,
     queuedPrompts: [QUEUE_CLEAR_QUEUED],
   })
@@ -1704,9 +1714,14 @@ async function verifyPausedQueueLifecycle({ composerSelector, control }) {
   await captureVerificationScreenshot(control, 'queue-management-03-dialog-paths.png')
 }
 
-async function verifyLastUserMessageEdit({ composerSelector, control, restartDesktopApp }) {
+async function verifyLastUserMessageEdit({
+  composerSelector,
+  control,
+  restartDesktopApp,
+  newChatSelector = '[data-testid="new-chat-button"]',
+}) {
   control.setScenario('message_edit')
-  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('clickWhenEnabled', newChatSelector)
   await control.command('waitFor', composerSelector, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
@@ -1823,6 +1838,7 @@ async function verifyLastUserMessageEdit({ composerSelector, control, restartDes
   )
   assert.equal(restoredText.includes(MESSAGE_EDIT_ORIGINAL_PROMPT), false)
   assert.equal(restoredText.includes(MESSAGE_EDIT_ORIGINAL_COMPLETION_TEXT), false)
+  return taskId
 }
 
 async function waitForSuccessfulMatrixSubmission(control, selector, prompt, timeoutMs) {

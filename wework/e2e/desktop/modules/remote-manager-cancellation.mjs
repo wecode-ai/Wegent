@@ -39,9 +39,19 @@ export function createRemoteManagerCancellation() {
         timeoutMs
       )
       assert.equal(runtimeDeviceId(running), REMOTE_DOCKER_DEVICE_ID)
+      const binding = await waitForValue(
+        () => request(`/api/v1/loop-items/${issueId}/tasks`),
+        bindings =>
+          bindings.find(
+            task =>
+              task.device_id === REMOTE_DOCKER_DEVICE_ID && task.task_id === running.runtimeTaskId
+          ),
+        'The cancellation Issue did not bind its running manager task',
+        timeoutMs
+      )
       await control.command(
         'clickWhenEnabled',
-        scoped('[data-testid^="cloud-task-manager-execution-"]'),
+        scoped(`[data-testid="cloud-todo-open-task-conversation-${binding.id}"]`),
         { timeoutMs }
       )
       const panel = scoped('[data-testid="work-item-task-chat-panel"]')

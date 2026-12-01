@@ -8,7 +8,10 @@ import { basename } from 'node:path'
 
 import { verifyShortConversationLayout } from './conversation-layout.mjs'
 
-import { verifyPausedQueueLifecycle } from './conversation-navigation.mjs'
+import {
+  verifyLastUserMessageEdit,
+  verifyPausedQueueLifecycle,
+} from './conversation-navigation.mjs'
 
 import {
   setMatrixUpstreamProtocol,
@@ -31,6 +34,7 @@ import { verifyCloudGitReview } from './workspace-git-review-flow.mjs'
 import { verifyCloudConversationMenu } from './conversation-menu-flow.mjs'
 import {
   createCloudAttachmentVerification,
+  readCloudProjectTask,
   verifyCloudWorkspacePathMentions,
 } from './cloud-attachment-flow.mjs'
 
@@ -801,6 +805,8 @@ async function verifyCloudCheckpoint({
   )
   const remoteExecutorLogPath = cloudEnvironment.remoteExecutorLogPath
 
+  const newChatSelector = `${projectRowSelector} [data-testid="project-new-conversation-button"]`
+  const verifySubmittedTask = () => readCloudProjectTask(control, cloudEnvironment, workspacePath)
   switch (checkpoint) {
     case 'cloud-git-worktree':
     case 'cloud-worktree-capability':
@@ -880,8 +886,14 @@ async function verifyCloudCheckpoint({
     case 'resilience':
       setPhase('cloud-send-rejection')
       await verifyFollowUpSendRejectionNotice({ composerSelector, control })
+      await verifySubmittedTask()
       setPhase('cloud-queue-management')
-      await verifyPausedQueueLifecycle({ composerSelector, control })
+      await verifyPausedQueueLifecycle({
+        composerSelector,
+        control,
+        newChatSelector,
+        verifySubmittedTask,
+      })
       setPhase('cloud-retry')
       await verifyRetryFailureRestoration(control, composerSelector)
       setPhase('cloud-rate-limit')
@@ -890,8 +902,10 @@ async function verifyCloudCheckpoint({
       await verifyModelServiceConnectionError({ composerSelector, control })
       setPhase('cloud-reconnect')
       await verifyReconnectRecovery({ composerSelector, control })
+      await verifySubmittedTask()
       setPhase('cloud-anthropic-empty')
-      await verifyAnthropicEmptyResponseRecovery({ composerSelector, control })
+      await verifyAnthropicEmptyResponseRecovery({ composerSelector, control, newChatSelector })
+      await verifySubmittedTask()
       return
     case 'conversation-state': {
       setPhase('cloud-short-conversation')
@@ -901,11 +915,25 @@ async function verifyCloudCheckpoint({
         control,
         restartDesktopApp,
       })
+      const verifyCompletedTask = async taskId => {
+        const address = await verifySubmittedTask()
+        assert.equal(address.taskId, taskId, 'The reopened conversation changed its cloud task')
+      }
+      setPhase('cloud-edit-last-user-message')
+      const editedTaskId = await verifyLastUserMessageEdit({
+        composerSelector,
+        control,
+        restartDesktopApp,
+        newChatSelector,
+      })
+      await verifyCompletedTask(editedTaskId)
       setPhase('cloud-background-completion-restore')
       await verifyBackgroundCompletionRestore({
         composerSelector,
         control,
         otherTaskRowTestId,
+        newChatSelector,
+        verifyCompletedTask,
       })
       setPhase('cloud-project-history-search')
       assert.ok(cloudHistorySearch, 'Cloud history search fixture was not prepared')

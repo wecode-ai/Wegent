@@ -67,6 +67,8 @@ async function verifyBackgroundCompletionRestore({
   composerSelector,
   control,
   otherTaskRowTestId,
+  newChatSelector = '[data-testid="new-chat-button"]',
+  verifyCompletedTask,
 }) {
   const knownTaskRows = new Set(
     JSON.parse(await control.command('snapshot', 'body')).testIds.filter(testId =>
@@ -74,7 +76,7 @@ async function verifyBackgroundCompletionRestore({
     )
   )
   control.setScenario('background_completion_restore')
-  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('clickWhenEnabled', newChatSelector)
   await control.command('waitFor', composerSelector, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
@@ -295,6 +297,7 @@ async function verifyBackgroundCompletionRestore({
     taskId,
     'The completed task address was unavailable before My Work lifecycle verification'
   )
+  await verifyCompletedTask?.(taskId)
   await control.command('dispatchRuntimeLifecycleEvent', 'body', {
     value: JSON.stringify({
       address: completedTaskAddress,
