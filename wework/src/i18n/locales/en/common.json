@@ -4331,6 +4331,7 @@
     "feedback_skipped_missing": "Skipped because the content is unavailable: {{items}}",
     "feedback_confirm_export": "Confirm export",
     "feedback_submit_native_confirmation": "Submit Wework feedback?",
+    "feedback_submit_native_bundle_notice": "This uploads a ZIP attachment containing redacted local runtime logs and system information.",
     "feedback_submit": "Submit feedback",
     "feedback_submitted": "Feedback submitted",
     "feedback_board_item": "Feedback item ID",
