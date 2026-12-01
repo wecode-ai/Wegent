@@ -17,7 +17,6 @@ import {
   createDesktopPaneBrowserService,
   type DesktopPaneBrowserInput,
 } from './desktopPaneBrowserService'
-import type { FeedbackDialogRequest } from '@/features/feedback/feedbackDialogStore'
 import type { WorkbenchMessage } from '@/types/workbench'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { RuntimeTaskAddress } from '@/types/api'
@@ -78,7 +77,6 @@ export interface DesktopPaneWorkspaceInput
   startupSurfaceReady: boolean
   startupSurfaceSource: string
   paneMessages: WorkbenchMessage[]
-  feedbackDialogRequest: FeedbackDialogRequest
   activeBottomPanelContext: BottomPanelRenderContext
   environmentInfoDocked: boolean
   environmentInfoLayoutRightPanelOpen: boolean
@@ -223,11 +221,6 @@ export function createDesktopPaneWorkspaceSession(
     paneMessagesRef: {
       get current() {
         return input?.paneMessages ?? []
-      },
-    },
-    feedbackDialogRequestRef: {
-      get current() {
-        return inputs().feedbackDialogRequest
       },
     },
     activeBottomPanelContextRef: {
