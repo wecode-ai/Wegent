@@ -1,3 +1,5 @@
+import { useContext } from 'react'
+import { IssueDescriptionLoadContext, IssueDescriptionLoadNotice } from './IssueDescriptionLoad'
 import { SelectField } from '../controls/SelectField'
 import { Button as ControlButton } from '../markdown/Button'
 import { Textarea as ControlTextarea } from '../controls/Textarea'
@@ -32,6 +34,7 @@ import { IssueCoordinationActions } from './IssueCoordinationActions'
 import { IssueTitleField, TodoAttachmentSection } from './IssueEditorControls'
 import type { IssueDetailViewModel } from './IssueDetailMainView'
 export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel }) {
+  const descriptionLoad = useContext(IssueDescriptionLoadContext)
   const {
     props,
     allItems,
@@ -147,6 +150,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     personalTaskAction,
     milestonePicker,
   } = model
+  const loadNotice = descriptionLoad?.issueId === item?.id ? descriptionLoad : null
   const draftForm = props.mode === 'create' ? props.draftForm : undefined
   return (
     <div
@@ -469,7 +473,14 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
 
         {draftForm?.beforeDescription}
         {props.detailActions}
-        {!isAITableEdit ? (
+        {loadNotice ? (
+          <IssueDescriptionLoadNotice
+            className="task-detail-workspace-description flex items-center gap-3 text-sm text-text-secondary"
+            translate={t}
+            retry={loadNotice.retry}
+          />
+        ) : null}
+        {!loadNotice?.bodyMissing && !isAITableEdit ? (
           <div
             onClick={event => {
               if (event.target instanceof Element && event.target.closest('button, a')) {
