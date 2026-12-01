@@ -147,7 +147,7 @@ class TaskRequestBuilder:
         # to avoid repeated database queries while keeping per-shell isolation.
         self._cached_shell_info: dict[tuple[int, str, str], dict] = {}
         self._cached_ghost_chains: dict[
-            tuple[int, str, str], list[tuple[Kind, Ghost]]
+            tuple[int, str, str, bool], list[tuple[Kind, Ghost]]
         ] = {}
         self._cached_ghost_capabilities: dict[
             tuple[int, str, str], MergedGhostCapabilities
@@ -157,11 +157,18 @@ class TaskRequestBuilder:
         self,
         bot: Kind,
         team: Kind,
+        *,
+        allow_invalid_base: bool = False,
     ) -> list[tuple[Kind, Ghost]]:
         """Return base Ghost first and the bot's own Ghost last."""
         bot_crd = Bot.model_validate(bot.json)
         ghost_ref = bot_crd.spec.ghostRef
-        cache_key = (team.user_id, ghost_ref.namespace, ghost_ref.name)
+        cache_key = (
+            team.user_id,
+            ghost_ref.namespace,
+            ghost_ref.name,
+            allow_invalid_base,
+        )
         ghost_cache = getattr(self, "_cached_ghost_chains", None)
         if ghost_cache is None:
             ghost_cache = {}
@@ -174,6 +181,7 @@ class TaskRequestBuilder:
             self.db,
             owner_user_id=team.user_id,
             ghost_ref=ghost_ref,
+            allow_invalid_base=allow_invalid_base,
         )
         ghost_cache[cache_key] = chain
         return chain
@@ -2422,14 +2430,22 @@ class TaskRequestBuilder:
             if bot_spec.ghostRef:
                 if bot_spec.capability_mode == "follow_device":
                     try:
-                        merged = self._get_bot_ghost_capabilities(bot, team)
+                        chain = self._get_bot_ghost_chain(
+                            bot, team, allow_invalid_base=True
+                        )
                     except ValueError:
                         logger.warning(
                             "Could not load Ghost resource declarations for follow-device bot=%s",
                             bot.name,
                         )
                     else:
-                        ghost_exclusive_resources = merged.exclusive_resources
+                        ghost_exclusive_resources = list(
+                            dict.fromkeys(
+                                resource
+                                for _, ghost in chain
+                                for resource in ghost.spec.exclusive_resources
+                            )
+                        )
                 else:
                     merged = self._get_bot_ghost_capabilities(bot, team)
                     ghost_exclusive_resources = merged.exclusive_resources

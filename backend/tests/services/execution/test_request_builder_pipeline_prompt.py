@@ -191,11 +191,9 @@ def test_pipeline_bot_config_uses_current_stage_member_prompt(
     assert bot_configs[0]["role"] == "worker"
     assert "STAGE_TWO_GHOST_PROMPT" in bot_configs[0]["system_prompt"]
     assert "STAGE_TWO_MEMBER_PROMPT" in bot_configs[0]["system_prompt"]
-    assert bot_configs[0]["exclusive_resources"] == (
-        [] if missing_base else ["stage-two"]
-    )
+    assert bot_configs[0]["exclusive_resources"] == ["stage-two"]
     if missing_base:
-        assert "Could not load Ghost resource declarations" in caplog.text
+        assert "Ignoring unavailable or invalid base Ghost" in caplog.text
     expected_names = [] if capability_mode == "follow_device" else ["stage-two"]
     assert bot_configs[0]["skills"] == expected_names
     assert [
