@@ -9,6 +9,7 @@ import copy
 import json
 import time
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import httpx
@@ -335,6 +336,53 @@ class TestSandboxManager:
         ensure_workspace.assert_awaited_once_with(sandbox)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure_stage", ["workspace", "skills", "save"])
+    async def test_create_sandbox_cannot_report_reuse_after_losing_ownership_or_storage(
+        self, sandbox_manager_with_mock_redis, sample_sandbox, mocker, failure_stage
+    ):
+        manager = sandbox_manager_with_mock_redis
+        lease = SimpleNamespace(lost=asyncio.Event())
+        mocker.patch.object(
+            manager, "_acquire_task_lifecycle_lease", return_value=(lease, None)
+        )
+        mocker.patch.object(manager, "_release_task_lifecycle_lease")
+        mocker.patch.object(
+            manager._repository, "load_sandbox", return_value=sample_sandbox
+        )
+        mocker.patch.object(
+            manager._health_checker, "check_health_sync", return_value=True
+        )
+        save = mocker.patch.object(
+            manager._repository, "save_sandbox", return_value=False
+        )
+
+        async def prepare_workspace(sandbox):
+            if failure_stage == "workspace":
+                lease.lost.set()
+
+        async def prepare_skills(sandbox, url):
+            if failure_stage == "skills":
+                lease.lost.set()
+
+        mocker.patch.object(
+            manager, "_ensure_sandbox_workspace", side_effect=prepare_workspace
+        )
+        skills = mocker.patch.object(
+            manager, "_prepare_sandbox_skills", side_effect=prepare_skills
+        )
+
+        _, error = await manager.create_sandbox(
+            shell_type="ClaudeCode",
+            user_id=100,
+            user_name="testuser",
+            metadata={"task_id": 12345},
+        )
+
+        assert error is not None and "retry the request" in error
+        assert save.call_count == int(failure_stage == "save")
+        assert skills.await_count == int(failure_stage != "workspace")
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("storage_failure", ["read", "write"])
     async def test_create_sandbox_does_not_start_when_session_storage_fails(
         self,
@@ -473,7 +521,7 @@ class TestSandboxManager:
         manager = sandbox_manager_with_mock_redis
         mock_redis_client.hget.return_value = None
 
-        async def start_container(sandbox):
+        async def start_container(sandbox, *, lease=None):
             sandbox.set_running("http://sandbox.example:8080")
 
         mocker.patch.object(
@@ -570,7 +618,7 @@ class TestSandboxManager:
         start_entered = asyncio.Event()
         release_start = asyncio.Event()
 
-        async def start_sandbox(sandbox):
+        async def start_sandbox(sandbox, *, lease=None):
             nonlocal start_count
             start_count += 1
             start_entered.set()
@@ -642,7 +690,7 @@ class TestSandboxManager:
         self, sandbox_manager_with_mock_redis, mocker
     ):
         manager = sandbox_manager_with_mock_redis
-        lease = MagicMock()
+        lease = SimpleNamespace(lost=asyncio.Event())
         mocker.patch.object(
             manager, "_acquire_task_lifecycle_lease", return_value=(lease, None)
         )
@@ -650,7 +698,7 @@ class TestSandboxManager:
         started = asyncio.Event()
         finish = asyncio.Event()
 
-        async def start_container(sandbox):
+        async def start_container(sandbox, *, lease=None):
             started.set()
             await finish.wait()
             return "Container unavailable"
@@ -758,10 +806,11 @@ class TestSandboxManager:
         assert task["bot"][0]["skill_refs"] == resolved.skill_refs
 
     @pytest.mark.asyncio
-    async def test_cold_sandbox_waits_for_required_skills_before_running(
-        self, sandbox_manager_with_mock_redis, sample_sandbox, mocker
+    @pytest.mark.parametrize("storage_failure", [None, "session", "skills"])
+    async def test_cold_sandbox_confirms_running_and_skill_state(
+        self, sandbox_manager_with_mock_redis, sample_sandbox, mocker, storage_failure
     ):
-        """A cold sandbox must stay pending until the executor confirms Skills."""
+        """Report successful startup only after saving its runtime and skills."""
         from executor_manager.models.sandbox import SandboxStatus
         from executor_manager.services.sandbox.skill_sync import ResolvedTaskSkills
 
@@ -820,18 +869,79 @@ class TestSandboxManager:
             new_callable=AsyncMock,
             side_effect=bind_before_running,
         )
+        mocker.patch.object(
+            manager._repository,
+            "save_sandbox",
+            side_effect=[storage_failure != "session", storage_failure != "skills"],
+        )
 
         error = await manager._start_sandbox_container(sample_sandbox)
 
-        assert error is None
         assert sample_sandbox.status == SandboxStatus.RUNNING
-        assert sample_sandbox.metadata["skill_sync_status"] == "ready"
         assert sample_sandbox.metadata["heartbeat_monitoring"] == "active"
+        bind.assert_awaited_once_with("http://sandbox:8080", sample_sandbox.sandbox_id)
+        if storage_failure == "session":
+            assert (
+                error == "Could not save the running sandbox session; retry the request"
+            )
+            sync.assert_not_awaited()
+            return
+
+        assert error == (
+            "Could not save the sandbox skill state; retry the request"
+            if storage_failure == "skills"
+            else None
+        )
+        assert sample_sandbox.metadata["skill_sync_status"] == "ready"
         assert (
             sample_sandbox.metadata["synced_skill_fingerprint"] == resolved.fingerprint
         )
-        bind.assert_awaited_once_with("http://sandbox:8080", sample_sandbox.sandbox_id)
         sync.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("lease_lost_at", ["submission", "readiness"])
+    async def test_cold_sandbox_does_not_publish_after_lease_loss(
+        self, sandbox_manager_with_mock_redis, mocker, lease_lost_at
+    ):
+        manager = sandbox_manager_with_mock_redis
+        lease = SimpleNamespace(
+            lock_name="task-lifecycle:12345", owner_token="owner", lost=asyncio.Event()
+        )
+        mocker.patch.object(
+            manager, "_acquire_task_lifecycle_lease", return_value=(lease, None)
+        )
+        mocker.patch.object(manager, "_release_task_lifecycle_lease")
+        mocker.patch.object(
+            manager._lifecycle_lock,
+            "renew_owned",
+            return_value=lease_lost_at != "submission",
+        )
+        executor = mocker.patch(
+            "executor_manager.services.sandbox.manager.ExecutorDispatcher.get_executor"
+        ).return_value
+        executor.submit_executor.return_value = {"status": "success"}
+        save = mocker.patch.object(
+            manager._repository, "save_sandbox", return_value=True
+        )
+        bind = mocker.patch.object(manager._runtime_binder, "bind")
+
+        async def ready(executor, container_name):
+            lease.lost.set()
+            return "http://sandbox:8080"
+
+        mocker.patch.object(manager, "_wait_for_container_ready", side_effect=ready)
+
+        _, error = await manager.create_sandbox(
+            shell_type="ClaudeCode",
+            user_id=100,
+            user_name="testuser",
+            metadata={"task_id": 12345},
+        )
+
+        assert error is not None and "lifecycle lock" in error
+        assert executor.submit_executor.call_count == int(lease_lost_at == "readiness")
+        save.assert_called_once()
+        bind.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_cold_sandbox_allows_optional_runtime_heartbeat_failure(

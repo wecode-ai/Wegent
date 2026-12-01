@@ -69,6 +69,9 @@ SANDBOX_TASK_LOCK_WAIT_TIMEOUT = float(
 SANDBOX_TASK_LOCK_RETRY_INTERVAL = float(
     os.getenv("SANDBOX_TASK_LOCK_RETRY_INTERVAL", "0.2")
 )
+SANDBOX_LIFECYCLE_LOCK_LOST = (
+    "Lost the distributed sandbox lifecycle lock; retry the request"
+)
 
 
 @dataclass
@@ -190,10 +193,7 @@ class SandboxManager(metaclass=SingletonMeta):
                                 await asyncio.shield(creation)
                         raise
                     if lease.lost.is_set():
-                        return (
-                            result[0],
-                            "Lost the distributed sandbox lifecycle lock; retry the request",
-                        )
+                        return result[0], SANDBOX_LIFECYCLE_LOCK_LOST
                     return result
                 finally:
                     await self._release_task_lifecycle_lease(lease)
@@ -388,6 +388,8 @@ class SandboxManager(metaclass=SingletonMeta):
                         workspace_error = await self._ensure_sandbox_workspace(
                             existing_sandbox
                         )
+                        if lease is not None and lease.lost.is_set():
+                            return existing_sandbox, SANDBOX_LIFECYCLE_LOCK_LOST
                         if workspace_error:
                             existing_sandbox.set_failed(workspace_error)
                             self._repository.save_sandbox(existing_sandbox)
@@ -407,11 +409,14 @@ class SandboxManager(metaclass=SingletonMeta):
                         skill_error = await self._prepare_sandbox_skills(
                             existing_sandbox, existing_sandbox.base_url
                         )
-                        if skill_error:
-                            self._repository.save_sandbox(existing_sandbox)
-                            return existing_sandbox, skill_error
-                        self._repository.save_sandbox(existing_sandbox)
-                        return existing_sandbox, None
+                        if lease is not None and lease.lost.is_set():
+                            return existing_sandbox, SANDBOX_LIFECYCLE_LOCK_LOST
+                        if not self._repository.save_sandbox(existing_sandbox):
+                            return (
+                                existing_sandbox,
+                                "Could not save the reused sandbox session; retry the request",
+                            )
+                        return existing_sandbox, skill_error
                     else:
                         # Container is dead, clean up and create new one
                         logger.warning(
@@ -426,6 +431,9 @@ class SandboxManager(metaclass=SingletonMeta):
                                 existing_sandbox,
                                 f"Sandbox replacement blocked: {cleanup['reason']}",
                             )
+
+        if lease is not None and lease.lost.is_set():
+            return None, SANDBOX_LIFECYCLE_LOCK_LOST
 
         # Create new sandbox
         if workspace_ref:
@@ -449,13 +457,17 @@ class SandboxManager(metaclass=SingletonMeta):
 
         # Start container in background
         try:
-            error = await self._start_sandbox_container(sandbox)
+            error = await self._start_sandbox_container(sandbox, lease=lease)
             if error:
+                if lease is not None and lease.lost.is_set():
+                    return sandbox, SANDBOX_LIFECYCLE_LOCK_LOST
                 if sandbox.status != SandboxStatus.RUNNING:
                     sandbox.set_failed(error)
                 self._repository.save_sandbox(sandbox)
                 return sandbox, error
         except Exception as e:
+            if lease is not None and lease.lost.is_set():
+                return sandbox, SANDBOX_LIFECYCLE_LOCK_LOST
             error_msg = f"Failed to start container: {str(e)}"
             logger.error(f"[SandboxManager] {error_msg}", exc_info=True)
             sandbox.set_failed(error_msg)
@@ -463,6 +475,8 @@ class SandboxManager(metaclass=SingletonMeta):
             return sandbox, error_msg
 
         workspace_error = await self._ensure_sandbox_workspace(sandbox)
+        if lease is not None and lease.lost.is_set():
+            return sandbox, SANDBOX_LIFECYCLE_LOCK_LOST
         if workspace_error:
             sandbox.set_failed(workspace_error)
             self._repository.save_sandbox(sandbox)
@@ -477,7 +491,9 @@ class SandboxManager(metaclass=SingletonMeta):
 
         return sandbox, None
 
-    async def _start_sandbox_container(self, sandbox: Sandbox) -> Optional[str]:
+    async def _start_sandbox_container(
+        self, sandbox: Sandbox, *, lease: Optional[_TaskLifecycleLease] = None
+    ) -> Optional[str]:
         """Start the container for a sandbox.
 
         Args:
@@ -497,12 +513,14 @@ class SandboxManager(metaclass=SingletonMeta):
         # Get executor and create container
         executor = ExecutorDispatcher.get_executor(EXECUTOR_DISPATCHER_MODE)
 
-        # Run synchronous executor in thread pool
-        result = await asyncio.to_thread(
-            executor.submit_executor,
-            task_data,
-            None,  # No callback for sandbox creation
-        )
+        if lease is None:
+            result = await asyncio.to_thread(executor.submit_executor, task_data, None)
+        else:
+            result = await self._run_with_lifecycle_lease(
+                lease, executor.submit_executor, task_data, None
+            )
+            if result is None or lease.lost.is_set():
+                return SANDBOX_LIFECYCLE_LOCK_LOST
 
         if result.get("status") != "success":
             return result.get("error_msg", "Unknown error creating container")
@@ -519,6 +537,8 @@ class SandboxManager(metaclass=SingletonMeta):
 
         # Wait for container to be ready and get base_url
         base_url = await self._wait_for_container_ready(executor, container_name)
+        if lease is not None and lease.lost.is_set():
+            return SANDBOX_LIFECYCLE_LOCK_LOST
         if base_url is None:
             return f"Container {container_name} failed to become ready"
 
@@ -535,19 +555,26 @@ class SandboxManager(metaclass=SingletonMeta):
                 exc_info=True,
             )
 
+        if lease is not None and lease.lost.is_set():
+            return SANDBOX_LIFECYCLE_LOCK_LOST
         sandbox.set_running(base_url)
-        self._repository.save_sandbox(sandbox)
+        if not self._repository.save_sandbox(sandbox):
+            return "Could not save the running sandbox session; retry the request"
 
         try:
             await self._skill_synchronizer.sync(base_url, task_data, resolved_skills)
         except SandboxSkillSyncError as exc:
+            if lease is not None and lease.lost.is_set():
+                return SANDBOX_LIFECYCLE_LOCK_LOST
             self._record_skill_sync_failure(sandbox, str(exc))
             self._repository.save_sandbox(sandbox)
             return str(exc)
 
+        if lease is not None and lease.lost.is_set():
+            return SANDBOX_LIFECYCLE_LOCK_LOST
         self._record_skill_sync_success(sandbox, resolved_skills)
-        self._repository.save_sandbox(sandbox)
-
+        if not self._repository.save_sandbox(sandbox):
+            return "Could not save the sandbox skill state; retry the request"
         return None
 
     async def _prepare_sandbox_skills(
@@ -1080,22 +1107,26 @@ class SandboxManager(metaclass=SingletonMeta):
             if held_lease is None:
                 await self._release_task_lifecycle_lease(lease)
 
-    async def _delete_with_lifecycle_lease(
+    async def _run_with_lifecycle_lease(
         self,
         lease: _TaskLifecycleLease,
-        delete: Callable[..., Dict[str, Any]],
+        operation: Callable[..., Dict[str, Any]],
         *args: Any,
         **kwargs: Any,
     ) -> Optional[Dict[str, Any]]:
-        def delete_if_owned() -> Optional[Dict[str, Any]]:
+        def run_if_owned() -> Optional[Dict[str, Any]]:
             # Check Redis when the worker starts, after any thread-pool wait.
             if lease.lost.is_set() or not self._lifecycle_lock.renew_owned(
                 lease.lock_name, lease.owner_token, SANDBOX_TASK_LOCK_TTL
             ):
                 return None
-            return delete(*args, **kwargs)
+            return operation(*args, **kwargs)
 
-        result = await asyncio.to_thread(delete_if_owned)
+        try:
+            result = await asyncio.to_thread(run_if_owned)
+        except DistributedLockUnavailableError:
+            lease.lost.set()
+            raise
         if result is None:
             lease.lost.set()
         return result
@@ -1113,7 +1144,7 @@ class SandboxManager(metaclass=SingletonMeta):
             container_name = sandbox.container_name if sandbox else None
             delete_status = None
             if container_name:
-                delete_status = await self._delete_with_lifecycle_lease(
+                delete_status = await self._run_with_lifecycle_lease(
                     lease, executor.delete_executor, container_name
                 )
                 result["delete_attempts"].append(
@@ -1127,7 +1158,7 @@ class SandboxManager(metaclass=SingletonMeta):
             if not lease.lost.is_set() and (
                 not delete_status or delete_status.get("status") != "success"
             ):
-                fallback = await self._delete_with_lifecycle_lease(
+                fallback = await self._run_with_lifecycle_lease(
                     lease,
                     executor.delete_executor_by_task_id,
                     sandbox_id,
@@ -1928,7 +1959,7 @@ class SandboxManager(metaclass=SingletonMeta):
 
         try:
             executor = ExecutorDispatcher.get_executor(EXECUTOR_DISPATCHER_MODE)
-            result = await self._delete_with_lifecycle_lease(
+            result = await self._run_with_lifecycle_lease(
                 lease, executor.delete_executor, sandbox.container_name
             )
             if result is None or lease.lost.is_set():
@@ -2047,7 +2078,7 @@ class SandboxManager(metaclass=SingletonMeta):
 
         try:
             executor = ExecutorDispatcher.get_executor(EXECUTOR_DISPATCHER_MODE)
-            result = await self._delete_with_lifecycle_lease(
+            result = await self._run_with_lifecycle_lease(
                 lease, executor.delete_executor_by_task_id, task_id, sandbox_only=True
             )
         except Exception as exc:
