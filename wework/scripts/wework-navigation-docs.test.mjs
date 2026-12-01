@@ -36,6 +36,7 @@ async function registeredNavigation() {
         },
       },
       wework: {
+        menus: { register() {} },
         contributions: {
           register(_ctx, slot, entry) {
             if (slots.includes(slot)) entries.push({ slot, ...entry })
