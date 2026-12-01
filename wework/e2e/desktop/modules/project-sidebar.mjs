@@ -5,34 +5,32 @@ export async function ensureProjectExpandedInActiveSidebar(
   { projectId = null, runtimeProjectKey = null, timeoutMs }
 ) {
   let sidebarSelector = `${ACTIVE_WORKSPACE_TAB_SELECTOR} [data-testid="desktop-sidebar"]`
-  const visibleSidebarCount = Number(
-    await control.command('getElementCount', sidebarSelector, { visible: true })
-  )
-  let requireVisible = visibleSidebarCount > 0
-
-  if (visibleSidebarCount === 0) {
+  const startedAt = Date.now()
+  while (
+    Number(await control.command('getElementCount', sidebarSelector, { visible: true })) === 0
+  ) {
     const hoverEdgeSelector = `${ACTIVE_WORKSPACE_TAB_SELECTOR} [data-testid="desktop-sidebar-hover-edge"]`
     const hoverEdgeCount = Number(await control.command('getElementCount', hoverEdgeSelector))
     if (hoverEdgeCount > 0) {
       await control.command('hover', hoverEdgeSelector)
       sidebarSelector = `${ACTIVE_WORKSPACE_TAB_SELECTOR} [data-testid="desktop-sidebar-preview-panel"]`
-      requireVisible = true
       await control.command('waitFor', sidebarSelector, {
         timeoutMs,
         visible: true,
       })
-    } else {
-      const expandSidebarSelector = '[data-testid="expand-sidebar-button"]'
-      if (Number(await control.command('getElementCount', expandSidebarSelector)) > 0) {
-        await control.command('click', expandSidebarSelector, { visible: true })
-        requireVisible = true
-        await control.command('waitFor', sidebarSelector, {
-          timeoutMs,
-          visible: true,
-        })
-      }
+      break
     }
+    const expandSidebarSelector = '[data-testid="expand-sidebar-button"]'
+    if (Number(await control.command('getElementCount', expandSidebarSelector)) > 0) {
+      await control.command('click', expandSidebarSelector, { visible: true })
+      break
+    }
+    if (Date.now() - startedAt >= timeoutMs) {
+      throw new Error('The active Wework sidebar did not become visible')
+    }
+    await new Promise(resolve => setTimeout(resolve, 100))
   }
+  await control.command('waitFor', sidebarSelector, { timeoutMs, visible: true })
 
   const projectsToggleSelector = `${sidebarSelector} [data-testid="projects-section-toggle"]`
   const projectRowSelector = projectId
@@ -44,32 +42,32 @@ export async function ensureProjectExpandedInActiveSidebar(
 
   await control.command('waitFor', projectsToggleSelector, {
     timeoutMs,
-    visible: requireVisible,
+    visible: true,
   })
   await control.command('scrollIntoView', projectsToggleSelector)
   const projectsSectionExpanded = await control.command('getAttribute', projectsToggleSelector, {
     value: 'aria-expanded',
-    visible: requireVisible,
+    visible: true,
   })
   if (projectsSectionExpanded !== 'true') {
-    await control.command('click', projectsToggleSelector, { visible: requireVisible })
+    await control.command('click', projectsToggleSelector, { visible: true })
   }
 
   await control.command('waitFor', projectButtonSelector, {
     timeoutMs,
-    visible: requireVisible,
+    visible: true,
   })
   await control.command('scrollIntoView', projectButtonSelector)
   const projectExpanded = await control.command('getAttribute', projectButtonSelector, {
     value: 'aria-expanded',
-    visible: requireVisible,
+    visible: true,
   })
   if (projectExpanded !== 'true') {
-    await control.command('click', projectButtonSelector, { visible: requireVisible })
+    await control.command('click', projectButtonSelector, { visible: true })
   }
   await control.command('waitFor', `${projectButtonSelector}[aria-expanded="true"]`, {
     timeoutMs,
-    visible: requireVisible,
+    visible: true,
   })
   await new Promise(resolve => setTimeout(resolve, 350))
 
@@ -78,9 +76,9 @@ export async function ensureProjectExpandedInActiveSidebar(
     : Number(
         await control.command('getAttribute', projectRowSelector, {
           value: 'data-runtime-project-id',
-          visible: requireVisible,
+          visible: true,
         })
       )
 
-  return { projectId: resolvedProjectId, requireVisible, sidebarSelector }
+  return { projectId: resolvedProjectId, requireVisible: true, sidebarSelector }
 }
