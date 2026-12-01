@@ -32,10 +32,6 @@ sidebar_position: 80
 | 在负责人规划期间停止协作小组 | 在已绑定远端执行器的项目新建事项，指派小组，从事项的关联任务打开运行中的会话并停止回复 | 指派记录绑定远端设备，模型请求断开，面板显示停止，原执行记录进入取消状态，事项保持进行中 | collaboration-remote-group-coordinate | `scenarios/collaboration-local-group-cancellation.scenario.mjs` | `modules/remote-manager-cancellation.mjs` |
 | 停止正在回复的 Claude Code 任务 | 在本机和远端项目分别选择 Claude Code，完成首轮和追问，重新打开任务后发送请求并点击停止 | 两端使用同一组断言，分别观察本次模型连接关闭、停止提示和取消后内容隔离；真实写入的文件及远端执行器日志标识执行位置 | claude-runtime | `scenarios/claude-runtime.scenario.mjs` | `scenarios/claude-runtime.scenario.mjs` |
 | 在云端项目发送带图文字，立即继续编辑下一条消息 | 从所选设备的项目行创建会话，输入文字并拖入图片，等候上传完成后发送 | 在模型收到请求且回复仍被阻塞时，检查输入框已清空、附件徽标消失；随后验证助手回复和云端设备任务索引。与本地复用发送断言 | workspace-attachments | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
-| 目标运行期间接管正在执行的轮次 | 在会话中发送请求，任务繁忙时设置目标 | 两端共用 verifyBusyTurnGoalHandoff，云端入口使用远端执行器日志 | goal-lifecycle | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
-| 返回空闲目标并读回未读状态 | 在目标会话离开、等待目标进入空闲再返回 | 两端共用 verifyActiveGoalIdleUnreadLifecycle，云端入口读取远端执行器日志 | goal-lifecycle | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
-| 让监督器跟进任务进展 | 从任务中启动监督器，检查运行和恢复状态 | verifyTaskSupervisorLifecycle 从当前云端执行器读取 runtimeTask(taskId) | supervisor-lifecycle | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
-| 修改最后一条消息并继续原任务 | 重新打开会话，编辑最近的请求并重发 | verifyLastUserMessageEdit 返回任务 ID，云端入口从所选设备读回并比较 ID | conversation-state | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
 | 追问被拒后保留可重发的内容 | 在首轮运行中发送追问，观察拒绝提示 | 追问被拒后检查可重发内容，并在选定云端设备的任务索引核对当前任务和工作目录 | resilience | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
 | 暂停后管理待发送队列 | 在运行的会话中暂停并处理排队消息 | 分别检查直接发送、保留和清空队列；每个分支查询目标云端设备的对应任务 | resilience | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
 | 失败轮次重试后恢复对话 | 发送请求，看到失败卡片后重试 | 失败后重试成功，读取远端索引并记住恢复后的任务 ID | resilience | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
@@ -75,6 +71,10 @@ sidebar_position: 80
 | 离开后查看三条后台追问 | 会话仍忙时排队追问，离开后再打开原任务 | 目标任务的轮次按队列顺序恢复 | resilience | `modules/conversation-navigation.mjs` | `modules/conversation-navigation.mjs` |
 | 在不完整的流式响应后继续新任务 | 从错误卡片创建新聊天并发送请求 | 保留旧对话引用，并用目标执行器索引区分新旧任务 | model-routing | `scenarios/model-sse-parsing.scenario.mjs` | `modules/cloud-checkpoint-flows.mjs` |
 | 初次配置钉钉客服助手 | 选择执行设备，安装钉钉连接并完成首次客服会话 | 检查所选账号设备和目标执行器上的钉钉配置与模型响应 | stand-in-cloud-device | `scenarios/stand-in-welcome.scenario.mjs` | `modules/stand-in-cloud-dingtalk-story.mjs` |
+| 用附件回答任务提出的问题 | 在问题卡输入多行答复并粘贴文件 | 确认目标执行器读取上传内容、模型收到答复，检查设备任务索引 | cloud-model-recovery | `modules/question-answer-editor.mjs` | `modules/cloud-question-attachments.mjs` |
+| 在运行中的任务更正带附件的引导 | 发送引导后修改原消息 | 检查模型收到引导和附件、更正后消息数不变 | conversation-state | `modules/conversation-navigation.mjs` | `modules/conversation-navigation.mjs` |
+| 仅用文件引导当前轮次 | 在新会话中拖入文件并选择引导 | 模型收到文件内容，确认原设备与任务目录 | conversation-state | `modules/conversation-navigation.mjs` | `modules/conversation-navigation.mjs` |
+| 审批删除项目中的测试文件 | 分别选择人工和自动审核 | 检查批准前后文件状态、任务结果和执行归属 | resilience | `modules/risky-command-approval-flow.mjs` | `modules/risky-command-approval-flow.mjs` |
 
 ## 云端初始化和配套能力的验证
 

@@ -2,16 +2,13 @@ import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createCloudProjectFixture } from './cloud-checkpoint-flows.mjs'
+import { readCloudProjectTask } from './cloud-attachment-flow.mjs'
+import { ensurePlanMode } from './conversation-navigation.mjs'
 import { modelRequestTexts, readPreparedQuestionAttachmentPath } from './model-tool-output.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import { runtimeTranscriptBlocks } from './runtime-transcript-evidence.mjs'
-import {
-  ACTIVE_WORKBENCH_SELECTOR,
-  CLOUD_DEVICE_ID,
-  CLOUD_PUBLIC_MODEL_NAME,
-  CLOUD_PUBLIC_MODEL_OPTIONS,
-  fetchJson,
-} from './shared.mjs'
+import { ACTIVE_WORKBENCH_SELECTOR, CLOUD_PUBLIC_MODEL_NAME, fetchJson } from './shared.mjs'
 import {
   assistantMessage,
   selectedToolCall,
@@ -119,31 +116,24 @@ export function createCloudQuestionAttachments({ modelResponseTimeoutMs }) {
             'Content-Type': 'application/json',
           },
         })
-      const teams = await request('/api/teams?page=1&limit=100')
-      assert.ok(teams.items?.[0]?.id)
       const workspacePath = join(cloud.runtimeWorkspaceRoot, `question-files-${process.pid}`)
       await mkdir(workspacePath, { recursive: true })
-      const created = await request('/api/runtime-work/create', {
-        deviceId: CLOUD_DEVICE_ID,
+      const catalog = await request(
+        '/api/models/unified?include_config=true&scope=all&model_category_type=llm&client_origin=wework'
+      )
+      const model = catalog.data.find(candidate => candidate.name === CLOUD_PUBLIC_MODEL_NAME)
+      assert.ok(model, 'The question task requires the seeded public model')
+      const { composerSelector } = await createCloudProjectFixture(
+        control,
         workspacePath,
-        teamId: teams.items[0].id,
-        runtime: 'codex',
-        message: PROMPT,
-        title: 'Cloud question attachments across Socket and HTTP',
-        modelId: CLOUD_PUBLIC_MODEL_NAME,
-        modelType: 'public',
-        modelOptions: { ...CLOUD_PUBLIC_MODEL_OPTIONS, collaboration_mode: 'plan' },
-        modelSelection: {
-          modelName: CLOUD_PUBLIC_MODEL_NAME,
-          modelType: 'public',
-          options: { ...CLOUD_PUBLIC_MODEL_OPTIONS, collaboration_mode: 'plan' },
-        },
-      })
-      assert.equal(created.accepted, true, created.error)
-      const address = { deviceId: CLOUD_DEVICE_ID, taskId: created.taskId, workspacePath }
-      const query = new URLSearchParams({ deviceId: CLOUD_DEVICE_ID, taskId: created.taskId })
-      await control.command('navigate', 'body', { value: `/runtime-tasks?${query}` })
+        model.name,
+        model.displayName || model.modelId || model.name
+      )
+      await ensurePlanMode(control)
+      await control.command('fill', composerSelector, { value: PROMPT })
+      await control.command('press', composerSelector, { key: 'Enter' })
       await verifySocketAnswer(control, modelResponseTimeoutMs)
+      const address = await readCloudProjectTask(control, cloud, workspacePath)
       assert.ok(verified.has('socket'))
       for (const fixture of CASES.slice(1)) {
         await verifyHttpQuestionAttachment(cloud, request, address, fixture, modelResponseTimeoutMs)

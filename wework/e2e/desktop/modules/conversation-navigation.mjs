@@ -677,9 +677,15 @@ async function verifyBackgroundGuidanceNavigation({
   return runningTaskRowTestId
 }
 
-async function verifyForegroundGuidanceScroll({ composerSelector, control, returnTaskRowTestId }) {
+async function verifyForegroundGuidanceScroll({
+  composerSelector,
+  control,
+  returnTaskRowTestId,
+  newChatSelector = '[data-testid="new-chat-button"]',
+  verifySubmittedTask,
+}) {
   control.setScenario('guidance_scroll')
-  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('click', newChatSelector)
   await control.command('waitFor', composerSelector, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
@@ -831,7 +837,9 @@ async function verifyForegroundGuidanceScroll({ composerSelector, control, retur
   })
   await verifyGuidanceCorrection(control)
 
-  await verifyAttachmentOnlyGuidance({ composerSelector, control })
+  await verifySubmittedTask?.()
+  await verifyAttachmentOnlyGuidance({ composerSelector, control, newChatSelector })
+  await verifySubmittedTask?.()
 
   if (returnTaskRowTestId) {
     await ensureTaskRowVisible(control, returnTaskRowTestId)
@@ -917,12 +925,12 @@ async function runtimeUserMessageCount(control) {
   return snapshot.pane?.messageSummary?.byRole?.user ?? 0
 }
 
-async function verifyAttachmentOnlyGuidance({ composerSelector, control }) {
+async function verifyAttachmentOnlyGuidance({ composerSelector, control, newChatSelector }) {
   const scenario = 'guidance_attachment'
   const filename = 'guidance-file.txt'
   const fileContent = 'WEWORK_DESKTOP_E2E_GUIDANCE_FILE_CONTENT'
   control.setScenario(scenario)
-  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('click', newChatSelector)
   await control.command('waitFor', composerSelector, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })

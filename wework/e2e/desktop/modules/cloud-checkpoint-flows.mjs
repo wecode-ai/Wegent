@@ -3,6 +3,7 @@ import { createDesktopScenario as createInitialGoalImage } from '../scenarios/in
 import { createDesktopScenario as createPasteImageSend } from '../scenarios/paste-image-send.scenario.mjs'
 import { assertMatrixReports } from './model-matrix-audit.mjs'
 import { access, readFile } from 'node:fs/promises'
+import { verifyRiskyCommandApproval } from './risky-command-approval-flow.mjs'
 import { verifyPluginUpgrade } from './plugin-upgrade-flow.mjs'
 import { verifyCreatorAuthenticationToolkit } from './plugin-flows.mjs'
 import { basename } from 'node:path'
@@ -10,6 +11,7 @@ import { basename } from 'node:path'
 import { verifyShortConversationLayout } from './conversation-layout.mjs'
 
 import {
+  verifyForegroundGuidanceScroll,
   verifyLastUserMessageEdit,
   verifyPausedQueueLifecycle,
 } from './conversation-navigation.mjs'
@@ -113,7 +115,12 @@ const CLOUD_CHECKPOINTS = [
   'connector-oauth',
 ]
 
-export async function createCloudProjectFixture(control, workspacePath) {
+export async function createCloudProjectFixture(
+  control,
+  workspacePath,
+  modelId = DEFAULT_MODEL_ID,
+  modelLabel = DEFAULT_MODEL_LABEL
+) {
   await control.command('waitFor', '[data-testid="projects-create-button"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
@@ -175,7 +182,7 @@ export async function createCloudProjectFixture(control, workspacePath) {
     stableMs: COMPOSER_READY_STABILITY_MS,
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
-  await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL)
+  await selectE2EModel(control, modelId, modelLabel)
   return {
     composerSelector: ACTIVE_COMPOSER_SELECTOR,
     projectUiId,
@@ -986,6 +993,10 @@ async function verifyCloudCheckpoint({
       setPhase('cloud-anthropic-empty')
       await verifyAnthropicEmptyResponseRecovery({ composerSelector, control, newChatSelector })
       await verifySubmittedTask()
+      setPhase('cloud-command-approval')
+      await control.command('clickWhenEnabled', newChatSelector)
+      await selectE2EModel(control)
+      await verifyRiskyCommandApproval(control, workspacePath, verifyTaskOwner)
       return
     }
     case 'conversation-state': {
@@ -1015,6 +1026,13 @@ async function verifyCloudCheckpoint({
         otherTaskRowTestId,
         newChatSelector,
         verifyCompletedTask: verifyTaskOwner,
+      })
+      setPhase('cloud-foreground-guidance')
+      await verifyForegroundGuidanceScroll({
+        composerSelector,
+        control,
+        newChatSelector,
+        verifySubmittedTask,
       })
       setPhase('cloud-project-history-search')
       assert.ok(cloudHistorySearch, 'Cloud history search fixture was not prepared')
