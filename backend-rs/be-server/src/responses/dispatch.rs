@@ -153,6 +153,11 @@ pub(crate) enum DispatchJob<M: Mysql, R: Redis> {
     /// far larger than the executor arm and every dispatch is already an owned
     /// hand-off to the supervisor.
     ChatShell(Box<ChatShellJob<M, R>>),
+    /// Submit a video job off the HTTP request path, then poll its provider.
+    Video {
+        app: Weak<AppState>,
+        request: Box<ExecutionRequest>,
+    },
     /// `chat_session.py:137-170`'s fire-and-forget memory save: the prepared
     /// context goes to the mem0 client off the request path.
     MemorySave(crate::responses::create::memory_context::SaveRequest),
@@ -193,6 +198,12 @@ impl<M: Mysql, R: Redis> DispatchJob<M, R> {
                 subtask_id: job.subtask_id,
                 request_id: job.request_id.clone(),
                 target: job.target_url.clone(),
+            },
+            Self::Video { request, .. } => JobContext {
+                task_id: request.task_id,
+                subtask_id: request.subtask_id,
+                request_id: request.request_id.clone(),
+                target: "video generation".into(),
             },
             Self::SubscriptionCleanup(job) => JobContext {
                 task_id: job.task_id,
@@ -399,6 +410,18 @@ where
         }
         DispatchJob::ChatShell(job) => {
             let _ = run_chat_shell(*job, accepted).await;
+        }
+        DispatchJob::Video { app, request } => {
+            if let Some(app) = app.upgrade()
+                && let Err(error) = crate::background_jobs::video::dispatch(&app, &request).await
+            {
+                tracing::warn!(
+                    %error,
+                    task_id = request.task_id,
+                    subtask_id = request.subtask_id,
+                    "video dispatch failed"
+                );
+            }
         }
         DispatchJob::SubscriptionCleanup(job) => job.run().await,
         DispatchJob::Pipeline(..) => unreachable!("nested pipeline dispatch"),

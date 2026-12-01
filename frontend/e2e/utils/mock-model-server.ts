@@ -880,6 +880,29 @@ const server = http.createServer((req, res) => {
       } else {
         writeAnthropicJsonResponse(res, responseContent, model)
       }
+    } else if (
+      req.method === 'POST' &&
+      req.url === '/v1/images/generations' &&
+      parsedBody?.model === 'gpt-image-test'
+    ) {
+      if (parseJsonBody<{ size?: string }>(body)?.size !== '1536x1024') {
+        writeJson(res, 400, { error: { message: 'Expected the requested image size' } })
+        return
+      }
+      writeJson(res, 200, {
+        data: [
+          {
+            b64_json:
+              'iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAEklEQVR4nGP4z8CAB+GTG8HSALfKY52fTcuYAAAAAElFTkSuQmCC',
+          },
+        ],
+      })
+    } else if (
+      req.method === 'POST' &&
+      req.url === '/contents/generations/tasks' &&
+      parsedBody?.model === 'doubao-seedance-test'
+    ) {
+      writeJson(res, 400, { error: { message: 'Mock Seedance rejected the video request' } })
     } else if (req.url === '/captured-requests') {
       // Endpoint to retrieve captured requests
       res.writeHead(200, { 'Content-Type': 'application/json' })

@@ -81,6 +81,19 @@ async fn run_locked(state: &Arc<VideoJobs>, poll: &mut Poll) -> Result<Completio
     if poll.card_context.is_some() {
         return poll_card(state, poll).await;
     }
+    if poll.model_config["base_url"]
+        .as_str()
+        .is_none_or(|url| url.trim().is_empty())
+    {
+        return terminal(
+            state,
+            poll,
+            "FAILED",
+            Some("Video provider configuration is unavailable"),
+            None,
+        )
+        .await;
+    }
     match poll_provider(state, poll).await {
         Ok(value) => Ok(value),
         Err(_error) => {

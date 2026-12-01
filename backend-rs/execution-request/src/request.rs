@@ -374,12 +374,12 @@ fn task_mode(task_json: &Value) -> String {
 pub(super) use wegent_execution_preparation::request_dependency as dependency;
 
 /// `_resolve_model_for_bot`'s failures: a read failure is the create flow's
-/// dependency error; a task-override whitelist rejection is the source
-/// `ValueError`, which the endpoint renders as `400`.
+/// dependency error; an invalid model binding or rejected override renders as
+/// a `400`.
 pub fn model_resolution_error(error: ModelResolutionError) -> FastApiError {
     match error {
         ModelResolutionError::Mysql(error) => dependency(error),
-        ModelResolutionError::Disallowed(message) => {
+        ModelResolutionError::Invalid(message) => {
             FastApiError::detail(brz_http_server::StatusCode::BAD_REQUEST, message)
         }
     }
@@ -391,9 +391,22 @@ pub async fn build_execution_request(
     state: &RequestServices<'_>,
     input: &BuildExecutionRequestInput<'_>,
     preload_skills: &[String],
+    generation: Option<&Value>,
 ) -> Result<ExecutionRequest, FastApiError> {
     let requested: Vec<Value> = preload_skills.iter().cloned().map(Value::String).collect();
-    build_request(state, input, false, &requested, None).await
+    let request = build_request(state, input, false, &requested, generation).await?;
+    if generation.is_some()
+        && !matches!(
+            request.model_config["modelType"].as_str(),
+            Some("image" | "video")
+        )
+    {
+        return Err(FastApiError::detail(
+            brz_http_server::StatusCode::BAD_REQUEST,
+            "Generation options are only supported for image or video models",
+        ));
+    }
+    Ok(request)
 }
 
 /// Socket.IO chat passes user-selected skills through the standard compiler,
@@ -665,10 +678,20 @@ async fn build_request_with_runtime(
             Some(model) => {
                 let spec = model.json.0.get("spec").cloned().unwrap_or(Value::Null);
                 let mut config = extract_model_config(&spec).map_err(|error| {
-                    tracing::error!(%error, "failed to extract the model config");
+                    tracing::error!(
+                        %error,
+                        task_id = input.task_id,
+                        subtask_id = input.assistant_subtask_id,
+                        request_id = input.request_id,
+                        model_name = %model.name,
+                        "failed to extract the model config"
+                    );
                     FastApiError::internal()
                 })?;
                 config.insert("model_name".into(), Value::String(model.name.clone()));
+                if config.get("modelType").and_then(Value::as_str) == Some("video") {
+                    config.insert("model_owner_id".into(), Value::from(model.user_id));
+                }
                 config.insert(
                     "model_namespace".into(),
                     Value::String(model.namespace.clone()),

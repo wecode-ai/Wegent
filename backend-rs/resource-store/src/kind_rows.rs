@@ -10,7 +10,6 @@
 //! (`capability_reference_service.py:99-156`), and the `Kind.id IN (...)` name
 //! matcher. Visibility and selection policy remain with the consuming domain.
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlRow};
-use serde_json::Value;
 
 use wegent_backend_persistence::sql_support::StatementArg;
 use wegent_backend_persistence::sql_support::placeholders;
@@ -112,27 +111,28 @@ pub fn referenced_bind_model_pointers(rows: &[ReferencedCapabilityRow]) -> Vec<S
 
 pub fn pointers_from_rows<'a>(rows: impl IntoIterator<Item = &'a KindRow>) -> Vec<String> {
     let mut pointers = Vec::new();
-    for kind in rows {
-        let Some(config) = kind
-            .json
-            .0
-            .get("spec")
-            .and_then(|spec| spec.get("modelConfig"))
-        else {
-            continue;
-        };
-        let has_env = config
-            .get("env")
-            .is_some_and(brz_json::adapters::python_truthy);
-        let pointer = config.get("bind_model").and_then(Value::as_str);
-        if let (false, Some(pointer)) = (has_env, pointer) {
-            let pointer = pointer.trim();
-            if !pointer.is_empty() && !pointers.iter().any(|known| known == pointer) {
-                pointers.push(pointer.to_string());
-            }
+    for pointer in rows.into_iter().filter_map(bind_model_pointer) {
+        if !pointers.iter().any(|known| known == pointer) {
+            pointers.push(pointer.to_string());
         }
     }
     pointers
+}
+
+/// A model with its own environment takes precedence over its binding.
+pub fn bind_model_pointer(model: &KindRow) -> Option<&str> {
+    let config = model.json.0.get("spec")?.get("modelConfig")?;
+    if config
+        .get("env")
+        .is_some_and(brz_json::adapters::python_truthy)
+    {
+        return None;
+    }
+    config
+        .get("bind_model")?
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
 }
 
 /// Append `extra` names that the current batch has not covered yet.

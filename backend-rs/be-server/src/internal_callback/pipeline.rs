@@ -205,6 +205,7 @@ async fn prepare_dispatch(
         },
         // The pipeline advance carries no request `{"type": "skill"}` settings.
         &[],
+        None,
     )
     .await?;
     execution.request_id.clone_from(&request_id);

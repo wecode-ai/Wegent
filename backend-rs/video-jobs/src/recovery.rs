@@ -66,9 +66,28 @@ async fn recover(state: &Arc<VideoJobs>, context: &JobContext) -> Result<Value> 
         let Some(task) = task(state, task_id).await? else {
             continue;
         };
-        let model_config = model(state, task.user_id, &task.json.0)
-            .await
-            .unwrap_or_else(|_| json!({}));
+        let recorded = if has_card { &Value::Null } else { job };
+        let model_config = match model(state, task.user_id, &task.json.0, recorded).await {
+            Ok(config) => config,
+            Err(error) if error.is::<brz_mysql::MysqlError>() => {
+                tracing::warn!(
+                    %error,
+                    task_id,
+                    subtask_id,
+                    "video recovery deferred after a model lookup failure"
+                );
+                continue;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    task_id,
+                    subtask_id,
+                    "video recovery could not resolve the provider configuration"
+                );
+                json!({})
+            }
+        };
         let token = wegent_job_runtime::client::random_id()?;
         let locks = state.background_jobs.locks()?;
         let Some(lease) = locks
@@ -165,7 +184,9 @@ async fn kind(
     Ok(state.mysql.fetch_optional::<_,_,Kind>("SELECT json FROM kinds WHERE kind=? AND user_id=? AND name=? AND namespace=? AND is_active=1 LIMIT 1",(kind,user_id,name,namespace)).await?.map(|v|v.json.0))
 }
 
-async fn model(state: &VideoJobs, user_id: i64, task: &Value) -> Result<Value> {
+async fn model(state: &VideoJobs, user_id: i64, task: &Value, job: &Value) -> Result<Value> {
+    use wegent_execution_preparation::resolution::{ModelResolutionError, resolve_execution_model};
+
     let username: Option<(String,)> = state
         .mysql
         .fetch_optional(
@@ -174,6 +195,25 @@ async fn model(state: &VideoJobs, user_id: i64, task: &Value) -> Result<Value> {
         )
         .await?;
     let username = username.map(|v| v.0).unwrap_or_default();
+    if let Some(name) = job["model_name"].as_str().filter(|name| !name.is_empty()) {
+        // A job already exists at this provider. Re-resolve credentials with
+        // the original caller's access and keep the recorded model identity.
+        let model = resolve_execution_model(
+            &state.mysql,
+            &state.entity_resolvers,
+            state.redis.as_ref(),
+            user_id,
+            name,
+        )
+        .await
+        .map_err(|error| match error {
+            ModelResolutionError::Mysql(error) => anyhow::Error::from(error),
+            ModelResolutionError::Invalid(message) => anyhow::Error::msg(message),
+        })?
+        .filter(|model| matches_recorded_model(job, model))
+        .ok_or_else(|| anyhow::anyhow!("Recorded video model is unavailable"))?;
+        return (state.model_config)(&model.json.0["spec"], user_id, &username);
+    }
     let labels = &task["metadata"]["labels"];
     if labels["forceOverrideBotModel"] == "true"
         && let Some(name) = labels["modelId"].as_str()
@@ -232,14 +272,20 @@ async fn model(state: &VideoJobs, user_id: i64, task: &Value) -> Result<Value> {
             ) else {
                 continue;
             };
-            if let Some(model) = wegent_execution_preparation::resolution::resolve_model_for_bot(
+            let model = match resolve_execution_model(
                 &state.mysql,
                 &state.entity_resolvers,
                 state.redis.as_ref(),
                 owner,
                 &name,
             )
-            .await?
+            .await
+            {
+                Ok(model) => model,
+                Err(ModelResolutionError::Mysql(error)) => return Err(error.into()),
+                Err(ModelResolutionError::Invalid(_)) => continue,
+            };
+            if let Some(model) = model
                 && let Ok(config) = (state.model_config)(&model.json.0["spec"], user_id, &username)
             {
                 return Ok(config);
@@ -249,9 +295,54 @@ async fn model(state: &VideoJobs, user_id: i64, task: &Value) -> Result<Value> {
     Ok(json!({}))
 }
 
+fn matches_recorded_model(
+    job: &Value,
+    model: &wegent_execution_preparation::resolution::KindRow,
+) -> bool {
+    job["model_name"].as_str() == Some(model.name.as_str())
+        && job["model_namespace"]
+            .as_str()
+            .is_none_or(|namespace| namespace == model.namespace)
+        && job["model_owner_id"]
+            .as_i64()
+            .is_none_or(|owner| owner == model.user_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_does_not_poll_a_recorded_job_with_a_shadowing_model() {
+        let mut model = wegent_execution_preparation::resolution::KindRow {
+            id: 1,
+            user_id: 0,
+            kind: "Model".into(),
+            name: "video-provider".into(),
+            namespace: "default".into(),
+            json: Json(Value::Null),
+            is_active: 1,
+            created_at: None,
+            updated_at: None,
+        };
+        let job = json!({
+            "model_name": "video-provider",
+            "model_namespace": "default",
+            "model_owner_id": 0,
+        });
+        assert!(matches_recorded_model(&job, &model));
+        model.user_id = 42;
+        assert!(!matches_recorded_model(&job, &model));
+        model.user_id = 0;
+        model.namespace = "another-group".into();
+        assert!(!matches_recorded_model(&job, &model));
+        // Older rows recorded the name without the owner or namespace.
+        assert!(matches_recorded_model(
+            &json!({"model_name": "video-provider"}),
+            &model
+        ));
+    }
+
     #[test]
     fn recovery_uses_utc_for_naive_legacy_timestamps_and_only_recovers_polling() {
         let now = DateTime::parse_from_rfc3339("2026-10-23T10:00:10Z")

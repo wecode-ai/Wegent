@@ -30,6 +30,9 @@ use wegent_backend_persistence::sql_support::{StatementArg, placeholders};
 
 pub use wegent_resource_store::kind_rows::*;
 
+mod model_binding;
+pub use model_binding::{resolve_execution_model, resolve_model_for_bot_with_override};
+
 /// `KindReader.get_by_id(kind=Team)`: one Team row.
 pub async fn team_by_id<M: Mysql>(mysql: &M, team_id: i64) -> MysqlResult<Option<KindRow>> {
     mysql
@@ -525,8 +528,6 @@ async fn referenced_model_lookup<M: Mysql>(
 /// The caller row is read in both cases, as the source reads it unconditionally
 /// after the public Model resolves.
 ///
-/// Documented gap: the `bind_model` pointer chain
-/// (`_resolve_bind_model_pointer`).
 async fn find_model_with_namespace<R: Redis>(
     mysql: &MysqlService,
     resolvers: &EntityResolvers<R>,
@@ -609,12 +610,11 @@ async fn find_model_with_namespace<R: Redis>(
 }
 
 /// `_resolve_model_for_bot`'s failure modes. A dependency read failure is the
-/// create flow's `500`; the task-override whitelist rejection is the source
-/// `ValueError` that the endpoint renders as `400`.
+/// create flow's `500`; invalid model selections render as `400`.
 #[derive(Debug)]
 pub enum ModelResolutionError {
     Mysql(brz_mysql::MysqlError),
-    Disallowed(String),
+    Invalid(String),
 }
 
 impl From<brz_mysql::MysqlError> for ModelResolutionError {
@@ -654,41 +654,6 @@ pub async fn resolve_model_for_bot<R: Redis>(
     find_model_with_namespace(mysql, resolvers, redis, user_id, name, true).await
 }
 
-/// `_resolve_model_for_bot` with a task-level `override_model_name`
-/// (`model_resolver.py:461-566`).
-///
-/// Before the executing resolution, an override runs
-/// `_resolve_allowed_model_names` (`model_resolver.py:534-545`): it reads each
-/// bound Model's metadata through `_find_model_with_namespace` to discover a
-/// `modelConfig.allowed_models` whitelist, and rejects an override the bot does
-/// not allow. The probe is a full resolution chain, so an override request
-/// issues twice as many Model reads as a plain one.
-#[allow(clippy::too_many_arguments)]
-pub async fn resolve_model_for_bot_with_override<R: Redis>(
-    mysql: &MysqlService,
-    resolvers: &EntityResolvers<R>,
-    redis: Option<&R>,
-    user_id: i64,
-    name: &str,
-    bot_spec: &Value,
-    bot_name: &str,
-    override_model_name: Option<&str>,
-) -> Result<Option<KindRow>, ModelResolutionError> {
-    check_model_override(
-        mysql,
-        resolvers,
-        redis,
-        user_id,
-        bot_spec,
-        bot_name,
-        override_model_name,
-    )
-    .await?;
-    find_model_with_namespace(mysql, resolvers, redis, user_id, name, true)
-        .await
-        .map_err(ModelResolutionError::Mysql)
-}
-
 pub async fn check_model_override<R: Redis>(
     mysql: &MysqlService,
     resolvers: &EntityResolvers<R>,
@@ -703,7 +668,7 @@ pub async fn check_model_override<R: Redis>(
             resolve_allowed_model_names(mysql, resolvers, redis, user_id, bot_spec).await?
         && !allowed.contains(override_name)
     {
-        return Err(ModelResolutionError::Disallowed(format!(
+        return Err(ModelResolutionError::Invalid(format!(
             "Model '{override_name}' is not in the allowed models list for bot '{bot_name}'"
         )));
     }
@@ -802,9 +767,8 @@ fn allowed_model_names(
 ///
 /// `force_override` + `override_model_name`, else the bot's
 /// `agent_config.bind_model`, else `spec.modelRef.name`, else the fallback
-/// override. The `bind_model` pointer chain is not modeled (no recorded create
-/// case reaches it); the `allowed_models` whitelist is applied by
-/// [`resolve_model_for_bot`].
+/// override. Model-record bindings and the override whitelist are resolved by
+/// [`resolve_model_for_bot_with_override`] after this name is selected.
 pub fn resolve_model_name(
     bot_spec: &Value,
     force_override: bool,

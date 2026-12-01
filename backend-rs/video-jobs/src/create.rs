@@ -237,6 +237,7 @@ async fn persist(state: &VideoJobs, poll: &Poll, status: &str) -> Result<bool> {
         let Some(row)=row else{return Ok(false)};if row.status!="RUNNING"{return Ok(false)}
         let mut tracking=store::tracking(poll,status,poll.last_progress);
         tracking["model_name"]=poll.model_config["model_name"].clone();tracking["model_namespace"]=poll.model_config["model_namespace"].clone();
+        tracking["model_owner_id"]=poll.model_config["model_owner_id"].clone();
         if status=="polling"{tracking["started_at"]=json!(chrono::Utc::now().to_rfc3339());}
         let result=store::merge(row.result.map(|v|v.0).unwrap_or(json!({})),&tracking,None);
         tx.execute(format!("UPDATE {} SET result=?,updated_at=NOW() WHERE id=?",tables.subtasks),(Json(result),poll.subtask_id)).await?;Ok(true)
