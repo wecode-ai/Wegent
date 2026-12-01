@@ -349,7 +349,9 @@ where
                 Err(error) => {
                     tracing::warn!(
                         connector = %app.slug,
-                        %error,
+                        request_id = crate::request_id().as_deref(),
+                        failure = error.kind(),
+                        trigger = "automatic",
                         "connector grant refresh failed"
                     );
                     return Err(SessionError::from_refresh(error));

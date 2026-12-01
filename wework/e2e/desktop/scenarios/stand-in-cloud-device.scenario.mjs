@@ -40,6 +40,10 @@ import {
   responseCompleted,
   responseCreated,
 } from '../modules/response-protocol.mjs'
+import {
+  prepareCloudConnectionExecutor,
+  verifyCloudDingTalkConnection,
+} from '../modules/stand-in-cloud-dingtalk.mjs'
 
 const USER = 1
 const CLOUD_NAME = 'Cloud stand-in bound device'
@@ -462,10 +466,11 @@ export function createDesktopScenario({
   }
   return {
     requiresCloudEnvironment: true,
+    prepareRemoteExecutor: binary => prepareCloudConnectionExecutor(binary, resultDir),
     setCloudEnvironment(value) {
       cloud = value
     },
-    prepareRemoteExecutor: support.prepareRemoteExecutor,
+    prepareRemoteEnvironment: support.prepareEnvironment,
     prepareApp: peerClient.prepareApp,
     async cleanup() {
       for (const { response } of heldTurns.values()) response.end()
@@ -595,6 +600,7 @@ export function createDesktopScenario({
       }
       assert.equal(await control.command('getElementCount', executionDevice), '0')
       await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+      await verifyCloudDingTalkConnection(control, uiTimeoutMs)
       await openExecutionSettings()
       await control.command('clickWhenEnabled', executionDevice)
       await control.command('waitFor', '[role="listbox"] [role="option"]', {

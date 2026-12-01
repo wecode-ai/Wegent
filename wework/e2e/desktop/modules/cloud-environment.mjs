@@ -976,7 +976,7 @@ class RealCloudEnvironment {
     return environment
   }
 
-  async startRemoteExecutor(executorBinary, prepareRemoteExecutor) {
+  async startRemoteExecutor(executorBinary, prepareEnvironment) {
     this.executorBinary = executorBinary
     const remoteHome = join(resultDir, 'cloud-executor-home')
     const remoteDockerHome = join(resultDir, 'remote-docker-executor-home')
@@ -1031,8 +1031,7 @@ class RealCloudEnvironment {
       this.remoteDockerExecutorEnv.WEGENT_EXECUTOR_VERSION = CLOUD_DEVICE_LIFECYCLE_SIBLING_VERSION
       await this.provisionLifecycleSandbox()
     }
-    this.cloudExecutorBinary = await prepareRemoteExecutor?.({
-      executorBinary,
+    await prepareEnvironment?.({
       codexHome: this.remoteCodexHome,
       appEnvironment: this.remoteExecutorEnv,
     })
@@ -1286,11 +1285,7 @@ class RealCloudEnvironment {
   }
 
   async spawnExecutor(env, logPath) {
-    const binary =
-      env.DEVICE_ID === CLOUD_DEVICE_ID && this.cloudExecutorBinary
-        ? this.cloudExecutorBinary
-        : this.executorBinary
-    const executor = spawn(binary, [], {
+    const executor = spawn(this.executorBinary, [], {
       cwd: weworkDir,
       env,
       // App mode keeps the owner IPC connection alive until fixture cleanup.

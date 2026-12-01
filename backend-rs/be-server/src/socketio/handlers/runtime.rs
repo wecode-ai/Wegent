@@ -37,11 +37,13 @@ async fn request(
 /// `on_project_chat_subscribe`.
 #[brz_socket_io::event("wework:project_chat:subscribe", namespace = "/wework-runtime")]
 async fn subscribe(
+    #[context] context: &brz_socket_io::ConnectionContext,
+    #[inject(runtime)] runtime: &Arc<SocketRuntime>,
     #[payload] data: Value,
     #[auth] user: &super::AuthenticatedUser,
     #[inject(app)] app: &Arc<AppState>,
 ) -> Result<Reply<Value>, ClientError> {
-    project_chat_events::subscribe(app, user.identity().user_id, data).await
+    project_chat_events::subscribe(app, runtime, context.id(), user.identity().user_id, data).await
 }
 
 /// `on_project_chat_unsubscribe`.

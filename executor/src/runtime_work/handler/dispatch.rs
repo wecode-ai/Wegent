@@ -185,7 +185,7 @@ impl RuntimeWorkRpcHandler {
                 self.connection_observer_operation("stop", payload).await
             }),
             "runtime.connections.git.read" => {
-                boxed_rpc(move || async move { super::super::git_connections::read(payload).await })
+                boxed_rpc(move || async move { self.read_connected_git(payload).await })
             }
             "runtime.connections.observations.collect" => boxed_rpc(move || async move {
                 self.collect_cloud_connection_observation(payload).await
