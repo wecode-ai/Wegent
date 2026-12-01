@@ -621,6 +621,7 @@ impl GlobalCapabilityStore {
                     .as_ref()
                     .is_some_and(|entry| entry_owns_path(entry, &path, field))
                 && !shared_packages::owns_retained_plugin_runtime(manifest, &spec.key, &path)
+                && !personal_runtime_matches_package(self, spec, &path, store_path)?
             {
                 return Err(CapabilitySyncError::invalid_payload(
                     "Plugin runtime destination is occupied by an unmanaged item",
@@ -878,6 +879,27 @@ fn checked_spec(key: &str, entry: &Value) -> Result<PluginSyncSpec, CapabilitySy
         ));
     }
     Ok(spec)
+}
+
+fn personal_runtime_matches_package(
+    store: &GlobalCapabilityStore,
+    spec: &PluginSyncSpec,
+    runtime: &Path,
+    package: &Path,
+) -> Result<bool, CapabilitySyncError> {
+    if spec.marketplace != PERSONAL_SHARED_PLUGIN_MARKETPLACE {
+        return Ok(false);
+    }
+    if !crate::local::plugin_import::personal_plugin_cloud_link_matches(
+        &store.personal_marketplace_dir(),
+        &spec.name,
+        spec.cloud_plugin_id,
+    )
+    .map_err(CapabilitySyncError::invalid_payload)?
+    {
+        return Ok(false);
+    }
+    store.matches_verified_legacy_contents(spec, runtime, package)
 }
 
 pub(super) fn validate_package_identity(

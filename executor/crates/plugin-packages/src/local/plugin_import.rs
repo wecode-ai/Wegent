@@ -468,6 +468,28 @@ pub(crate) fn personal_plugin_has_cloud_link(
         .any(|link| link.local_plugin_name == plugin_name))
 }
 
+pub(crate) fn personal_plugin_cloud_link_matches(
+    marketplace_root: &Path,
+    plugin_name: &str,
+    cloud_plugin_id: Option<i64>,
+) -> Result<bool, String> {
+    let Some(cloud_plugin_id) = cloud_plugin_id else {
+        return Ok(false);
+    };
+    let marketplace_root = marketplace_root
+        .canonicalize()
+        .map_err(|error| format!("Failed to resolve personal marketplace: {error}"))?;
+    let links = read_plugin_cloud_links_strict(&marketplace_root)?;
+    let mut matching = links
+        .iter()
+        .filter(|link| link.local_plugin_name == plugin_name);
+    let Some(first) = matching.next() else {
+        return Ok(false);
+    };
+    Ok(first.cloud_plugin_id == cloud_plugin_id
+        && matching.all(|link| link.cloud_plugin_id == cloud_plugin_id))
+}
+
 pub fn link_plugin_release(request: LinkPluginReleaseRequest) -> Result<(), String> {
     let plugin_name = validate_plugin_name(&request.local_plugin_name)?;
     let resolved = Path::new(&request.marketplace_path)

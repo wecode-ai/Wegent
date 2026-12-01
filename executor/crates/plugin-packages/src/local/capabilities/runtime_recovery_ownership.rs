@@ -128,10 +128,21 @@ impl GlobalCapabilityStore {
             if self.owns_managed_marketplace_copy(spec, &target, field, manifest)? {
                 continue;
             }
-            // Existing personal sources and directories are not implicitly managed.
             let same_install = entry.get("managed").and_then(Value::as_bool) == Some(true)
                 && entry.get("installed_plugin_id").and_then(Value::as_i64)
                     == spec.installed_plugin_id;
+            if spec.marketplace == PERSONAL_SHARED_PLUGIN_MARKETPLACE
+                && !same_install
+                && crate::local::plugin_import::personal_plugin_cloud_link_matches(
+                    &self.personal_marketplace_dir(),
+                    &spec.name,
+                    spec.cloud_plugin_id,
+                )
+                .map_err(CapabilitySyncError::invalid_payload)?
+            {
+                continue;
+            }
+            // Existing personal sources and directories are not implicitly managed.
             if !same_install || !self.matches_old_managed_copy(&target, entry, &spec.key)? {
                 return Err(CapabilitySyncError::invalid_payload(
                     "Plugin marketplace entry is occupied by an unrelated source",
@@ -197,6 +208,15 @@ impl GlobalCapabilityStore {
             &spec.name,
         )
         .map_err(CapabilitySyncError::invalid_payload)?;
+        let same_cloud_source = crate::local::plugin_import::personal_plugin_cloud_link_matches(
+            &self.personal_marketplace_dir(),
+            &spec.name,
+            spec.cloud_plugin_id,
+        )
+        .map_err(CapabilitySyncError::invalid_payload)?;
+        if same_cloud_source && !same_install {
+            return Ok(());
+        }
         if published_source || !same_install {
             return Err(CapabilitySyncError::invalid_payload(
                 "Plugin marketplace entry is occupied by an unrelated source",

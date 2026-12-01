@@ -105,6 +105,25 @@ fn account_install_preserves_the_linked_release_when_reusing_a_cloud_plugin() {
     assert_eq!(fs::read(&path).unwrap(), original);
 }
 
+#[test]
+fn cloud_link_match_requires_the_same_cloud_plugin_identity() {
+    let marketplace = marketplace_fixture();
+
+    assert!(
+        personal_plugin_cloud_link_matches(marketplace.path(), "target-plugin", Some(41)).unwrap()
+    );
+    assert!(
+        !personal_plugin_cloud_link_matches(marketplace.path(), "target-plugin", Some(99)).unwrap()
+    );
+    assert!(
+        !personal_plugin_cloud_link_matches(marketplace.path(), "unlinked-plugin", Some(41))
+            .unwrap()
+    );
+    assert!(
+        !personal_plugin_cloud_link_matches(marketplace.path(), "target-plugin", None).unwrap()
+    );
+}
+
 fn assert_personal_state_preserved(marketplace: &Path, manifests: &[Vec<u8>]) {
     for (index, manifest) in [
         ".agents/plugins/marketplace.json",

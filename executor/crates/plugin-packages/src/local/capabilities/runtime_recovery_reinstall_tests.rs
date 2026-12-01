@@ -150,9 +150,12 @@ async fn reinstall_preserves_unowned_or_differently_owned_marketplace_sources() 
         let reinstalled = handler.apply_sync(request).await.unwrap();
 
         assert_eq!(reinstalled["success"], false, "{foreign}: {reinstalled}");
-        assert!(reinstalled
-            .to_string()
-            .contains("Plugin marketplace entry is occupied by an unrelated source"));
+        assert!(
+            reinstalled
+                .to_string()
+                .contains("Plugin marketplace entry is occupied by an unrelated source"),
+            "{foreign}: {reinstalled}"
+        );
         assert_eq!(fs::read_link(&market).unwrap(), target);
         assert_eq!(
             fs::read_to_string(target.join("source.txt")).unwrap(),

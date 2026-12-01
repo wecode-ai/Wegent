@@ -97,6 +97,132 @@ impl PersonalInstallation {
             .unwrap()
             .is_empty());
     }
+
+    async fn install_account_from(&self, version: &str, package: Vec<u8>) -> Value {
+        let handler = CapabilitySyncHandler::with_package_provider(
+            "",
+            self.store.clone(),
+            Packages(package),
+            std::sync::Arc::new(crate::NoRunningSessions),
+        );
+        let mut request = payload("demo");
+        request["plugins"][0]["marketplace"] = json!("wework-personal");
+        request["plugins"][0]["version"] = json!(version);
+        handler.apply_sync(request).await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn codex_account_install_accepts_its_prelinked_author_source() {
+    let installation = PersonalInstallation::new().await;
+    installation.replace_source_with_matching_directory();
+    installation.link_source(Some(8));
+    let source_manifest = installation.source().join(".codex-plugin/plugin.json");
+    let original_source_manifest = fs::read(&source_manifest).unwrap();
+    let original_registry = fs::read(installation.registry()).unwrap();
+    installation
+        .store
+        .manifest
+        .save(json!({"version": 2, "plugins": {}}))
+        .unwrap();
+
+    let result = installation
+        .install_account_from("1.0", archive("demo"))
+        .await;
+
+    assert_eq!(result["success"], true, "{result}");
+    assert_eq!(result["plugins"][0]["status"], "synced", "{result}");
+    assert_eq!(
+        fs::read(&source_manifest).unwrap(),
+        original_source_manifest
+    );
+    assert_eq!(
+        fs::read(installation.registry()).unwrap(),
+        original_registry
+    );
+    let entry = &installation.store.manifest.load().unwrap()["plugins"]["demo@wework-personal"];
+    assert_eq!(entry["managed"], true);
+    assert_eq!(entry["installed_plugin_id"], 41);
+    assert_eq!(entry["cloud_plugin_id"], 7);
+}
+
+#[tokio::test]
+async fn codex_account_install_rejects_an_author_source_linked_to_another_cloud_plugin() {
+    let installation = PersonalInstallation::new().await;
+    installation.replace_source_with_matching_directory();
+    installation.link_source(Some(8));
+    let source_manifest = installation.source().join(".codex-plugin/plugin.json");
+    let original_source_manifest = fs::read(&source_manifest).unwrap();
+    installation
+        .store
+        .manifest
+        .save(json!({"version": 2, "plugins": {}}))
+        .unwrap();
+    let mut request = payload("demo");
+    request["plugins"][0]["marketplace"] = json!("wework-personal");
+    request["plugins"][0]["cloud_plugin_id"] = json!(8);
+    let handler = CapabilitySyncHandler::with_package_provider(
+        "",
+        installation.store.clone(),
+        Packages(archive("demo")),
+        std::sync::Arc::new(crate::NoRunningSessions),
+    );
+
+    let result = handler.apply_sync(request).await.unwrap();
+
+    assert_eq!(result["success"], false, "{result}");
+    assert_eq!(result["plugins"][0]["stage"], "runtime_metadata");
+    assert!(result
+        .to_string()
+        .contains("Plugin marketplace entry is occupied by an unrelated source"));
+    assert_eq!(
+        fs::read(&source_manifest).unwrap(),
+        original_source_manifest
+    );
+    assert!(installation.store.manifest.load().unwrap()["plugins"]
+        .as_object()
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn codex_account_install_preserves_unverified_same_source_runtime() {
+    let installation = PersonalInstallation::new().await;
+    installation.replace_source_with_matching_directory();
+    installation.link_source(Some(8));
+    installation
+        .store
+        .manifest
+        .save(json!({"version": 2, "plugins": {}}))
+        .unwrap();
+    let runtime = installation
+        .store
+        .codex_plugins_dir
+        .join("cache/wework-personal/demo/1.0");
+    fs::write(runtime.join("author.txt"), "unpublished runtime change").unwrap();
+    let mut request = payload("demo");
+    request["plugins"][0]["marketplace"] = json!("wework-personal");
+    let handler = CapabilitySyncHandler::with_package_provider(
+        "",
+        installation.store.clone(),
+        Packages(archive("demo")),
+        std::sync::Arc::new(crate::NoRunningSessions),
+    );
+
+    let result = handler.apply_sync(request).await.unwrap();
+
+    assert_eq!(result["success"], false, "{result}");
+    assert!(result
+        .to_string()
+        .contains("Plugin runtime destination is occupied by an unmanaged item"));
+    assert_eq!(
+        fs::read_to_string(runtime.join("author.txt")).unwrap(),
+        "unpublished runtime change"
+    );
+    assert!(installation.store.manifest.load().unwrap()["plugins"]
+        .as_object()
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]
