@@ -1957,7 +1957,7 @@ pub(super) fn coordinate_roles<'a>(
 pub(super) struct CoordinateRolePlan<'a> {
     pub native: BTreeMap<String, NativeRole<'a>>,
     pub warnings: BTreeMap<String, String>,
-    pub unavailable_mcps: BTreeSet<String>,
+    pub member_mcps: BTreeMap<String, BTreeMap<String, Value>>,
 }
 
 pub(super) fn cloud_coordinate_roles(
@@ -2032,17 +2032,23 @@ fn plan_coordinate_roles<'a>(
                 Err(error) => return Err(error),
             }
         };
-        if cloud_native && claude_mcp::validate_cloud_member(request, bot).is_err() {
-            roles.unavailable_mcps.insert(name.clone());
-            let warning = "The role's MCP configuration could not be enforced and was omitted";
-            roles
-                .warnings
-                .entry(name.clone())
-                .and_modify(|reason| {
-                    reason.push_str(". ");
-                    reason.push_str(warning);
-                })
-                .or_insert_with(|| warning.to_owned());
+        if cloud_native {
+            let (servers, unavailable) = claude_mcp::cloud_member_servers(request, bot);
+            roles.member_mcps.insert(name.clone(), servers);
+            if !unavailable.is_empty() {
+                let warning = format!(
+                    "MCP servers omitted because their configuration could not be enforced ({})",
+                    unavailable.join(", ")
+                );
+                roles
+                    .warnings
+                    .entry(name.clone())
+                    .and_modify(|reason| {
+                        reason.push_str(". ");
+                        reason.push_str(&warning);
+                    })
+                    .or_insert(warning);
+            }
         }
         let role = NativeRole {
             tools,
@@ -2899,14 +2905,9 @@ mod tests {
             plan.native.keys().map(String::as_str).collect::<Vec<_>>(),
             vec!["research", "review"]
         );
-        assert_eq!(
-            plan.unavailable_mcps
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
-            vec!["review"]
-        );
-        assert!(plan.warnings["review"].contains("MCP configuration could not be enforced"));
+        assert!(plan.member_mcps["review"].is_empty());
+        assert!(plan.member_mcps["research"].contains_key("leader"));
+        assert!(plan.warnings["review"].contains("configuration could not be enforced (private)"));
         assert!(!serde_json::to_string(&plan.native)
             .unwrap()
             .contains("private"));
