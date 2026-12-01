@@ -1,3 +1,5 @@
+import { readProfile, readConversationIssueState } from '../modules/stand-in-cloud-storage.mjs'
+import { verifyCloudTeamConversation } from '../modules/cloud-team-conversation.mjs'
 import { createCloudDingTalkStory } from '../modules/stand-in-cloud-dingtalk-story.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -36,6 +38,7 @@ import { CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID, fetchJson } from '../modules/
 import {
   assistantMessage,
   createSse,
+  modelMessageText,
   readRequestBody,
   responseCompleted,
   responseCreated,
@@ -61,40 +64,6 @@ const LOCAL_COMPLETE = 'LOCAL_STAND_IN_HISTORY_PRESERVED'
 const LOCAL_REOPEN_PROMPT = 'LOCAL_STAND_IN_VERIFY_REOPENED_RELAY'
 const LOCAL_REOPEN_COMPLETE = 'LOCAL_STAND_IN_REOPENED_RELAY_CONFIRMED'
 const testId = id => `[data-testid=${JSON.stringify(id)}]`
-
-function readProfile(home) {
-  const database = new DatabaseSync(join(home, 'data/tasks.sqlite'), { readOnly: true })
-  try {
-    const row = database
-      .prepare(
-        "SELECT metadata FROM loop_items WHERE resource_type='personal_stand_in' AND json_extract(metadata,'$.userId')=?"
-      )
-      .get(USER)
-    return row ? JSON.parse(row.metadata) : null
-  } finally {
-    database.close()
-  }
-}
-
-function readConversationIssueState(home, taskId) {
-  const database = new DatabaseSync(join(home, 'data/tasks.sqlite'), { readOnly: true })
-  try {
-    return {
-      issues: database
-        .prepare(
-          "SELECT id FROM loop_items WHERE resource_type='task' AND cloud_project_id='default-work-items' ORDER BY id"
-        )
-        .all(),
-      bindings: database
-        .prepare(
-          "SELECT id,loop_item_id FROM loop_items WHERE resource_type='execution' AND task_id=? AND loop_item_id IS NOT NULL ORDER BY id"
-        )
-        .all(taskId),
-    }
-  } finally {
-    database.close()
-  }
-}
 
 // The existing cloud checkpoint owns binding, actual cancellation and offline recovery.
 export function createDesktopScenario({
@@ -328,7 +297,7 @@ export function createDesktopScenario({
     })
   }
 
-  async function verifyRegularBinding(control, localDevice) {
+  async function verifyRegularBinding(control, localDevice, previousTeamId) {
     const username = `stand-in-binding-${process.pid}`
     const credentials = { user_name: username, password: randomUUID() }
     const authRequest = (path, body, method = 'POST') =>
@@ -414,6 +383,18 @@ export function createDesktopScenario({
         environment_id: localDevice,
       })
 
+      await control.command('clickWhenEnabled', testId('stand-in-teams-open'), {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', testId('stand-in-team-create'), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.equal(
+        await control.command('getElementCount', testId(`stand-in-team-open-${previousTeamId}`)),
+        '0'
+      )
+      await control.command('clickWhenEnabled', testId('stand-in-teams-dialog-close'))
       await createRole(control, 'Ordinary account stand-in')
       const profile = await rpc(control, 'runtime.stand_in.personal.get', { userId: member.id })
       const role = profile.roles.find(row => row.name === 'Ordinary account stand-in')
@@ -482,7 +463,7 @@ export function createDesktopScenario({
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(req)
-      const input = JSON.stringify(body.input ?? [])
+      const input = modelMessageText(body.input?.findLast(item => item.role === 'user'))
       const localReopened = input.includes(LOCAL_REOPEN_PROMPT)
       const reopened = input.includes(REOPEN_PROMPT) || localReopened
       const peerFallback = input.includes(PEER_FALLBACK_PROMPT)
@@ -674,10 +655,17 @@ export function createDesktopScenario({
         timeoutMs: modelResponseTimeoutMs,
       })
       const localFirstTurn = await verifyLocalTurn(LOCAL_PROMPT, LOCAL_COMPLETE)
+      const localTeam = {
+        id: randomUUID(),
+        name: 'Local operators',
+        leadId: historyRole.id,
+        members: { [historyRole.id]: '' },
+      }
       const localWithMigrationRole = await rpc(control, 'runtime.stand_in.personal.save', {
         userId: USER,
         settings: {
           ...initial,
+          teams: [...(initial.teams ?? []), localTeam],
           roles: [...initial.roles, { ...historyRole, name: LOCAL_NAME, id: 'legacy-role' }],
         },
       })
@@ -716,7 +704,7 @@ export function createDesktopScenario({
       const stoppedAccount = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
       assert.equal(stoppedAccount.lifecycle.status, 'stopped')
       assert.ok(stoppedAccount.roles.every(row => !row.enabled))
-      const beforeMigration = readProfile(remoteHome)
+      const beforeMigration = readProfile(remoteHome, USER)
       assert.equal(beforeMigration.lifecycle?.status, 'stopped', 'Migration target starts stopped')
       await control.command('waitFor', testId('stand-in-migration'))
       await control.command('select', testId('stand-in-migration-role'), { value: localRole.id })
@@ -735,7 +723,7 @@ export function createDesktopScenario({
         'Cancelling migration must preserve the account primary device'
       )
       assert.deepEqual(
-        readProfile(remoteHome),
+        readProfile(remoteHome, USER),
         beforeMigration,
         'Cancelling migration must never write target settings'
       )
@@ -745,13 +733,13 @@ export function createDesktopScenario({
         visible: false,
         timeoutMs: uiTimeoutMs,
       })
-      assert.equal(readProfile(remoteHome).lifecycle?.status, 'stopped')
+      assert.equal(readProfile(remoteHome, USER).lifecycle?.status, 'stopped')
       assert.equal(
         await readPrimaryDevice(),
         localDevice,
         'Copying a secondary role must preserve the account primary device'
       )
-      const migrated = readProfile(remoteHome).roles.find(row => row.name === LOCAL_NAME)
+      const migrated = readProfile(remoteHome, USER).roles.find(row => row.name === LOCAL_NAME)
       assert.ok(
         migrated,
         'Successful migration must retain portable responsibilities on the target'
@@ -793,9 +781,23 @@ export function createDesktopScenario({
       )
       await bind(control, USER, CLOUD_DEVICE_ID)
       await createRole(control, CLOUD_NAME, CLOUD_DEVICE_ID)
-      const role = readProfile(remoteHome).roles.find(row => row.name === CLOUD_NAME)
+      const role = readProfile(remoteHome, USER).roles.find(row => row.name === CLOUD_NAME)
       assert.ok(role, 'The bound real cloud Executor must persist the role')
       assert.equal(role.executionDeviceId, CLOUD_DEVICE_ID)
+      const reopenTeam = await verifyCloudTeamConversation({
+        control,
+        role,
+        localTeam,
+        userId: USER,
+        readCloudProfile: () => readProfile(remoteHome, USER),
+        localRpc,
+        remoteRpc,
+        sendChat,
+        prompt: PROMPT + '_TEAM',
+        completion: COMPLETE,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+      })
       const taskId = `stand-in-chat-${USER}-role-${role.id}`
       const issuesBefore = readConversationIssueState(remoteHome, taskId)
       assert.deepEqual(issuesBefore.bindings, [])
@@ -832,8 +834,8 @@ export function createDesktopScenario({
         threadId,
         CLOUD_HOLD
       )
-      assert.equal(readProfile(remoteHome).lifecycle.status, 'stopped')
-      assert.ok(readProfile(remoteHome).roles.every(row => !row.enabled))
+      assert.equal(readProfile(remoteHome, USER).lifecycle.status, 'stopped')
+      assert.ok(readProfile(remoteHome, USER).roles.every(row => !row.enabled))
       assert.deepEqual(
         readConversationIssueState(remoteHome, taskId),
         issuesBefore,
@@ -928,7 +930,7 @@ export function createDesktopScenario({
           timeoutMs: uiTimeoutMs,
         })
         assert.equal(await readPrimaryDevice(), CLOUD_DEVICE_ID)
-        assert.equal(readProfile(remoteHome).lifecycle?.status, 'stopped')
+        assert.equal(readProfile(remoteHome, USER).lifecycle?.status, 'stopped')
       } finally {
         await setPrimaryDevice(localDevice)
         await control.command('navigate', 'body', { value: '/stand-in' })
@@ -955,6 +957,7 @@ export function createDesktopScenario({
         observeDevice,
         sendChat,
         localPrimaryThreadId: localTurn.task.threadId,
+        reopenTeam,
       })
       const retainedBinding = await readStandInBinding(control, uiTimeoutMs)
       for (const key of ['target', 'version', 'status']) {
@@ -965,7 +968,7 @@ export function createDesktopScenario({
         )
       }
       await verifyUnreachableSourceInitialization(control, readInitialAssistant)
-      await verifyRegularBinding(control, localDevice)
+      await verifyRegularBinding(control, localDevice, localTeam.id)
       await writeFile(
         join(resultDir, 'stand-in-cloud-device-evidence.json'),
         JSON.stringify({
