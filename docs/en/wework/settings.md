@@ -50,6 +50,8 @@ cannot be enabled or disabled separately from the plugin management page.
 
 <!-- ui-source: src/components/settings/GeneralSettingsPage.tsx -->
 
+On desktop, open **Settings → Personal → General → Import work from other AI apps → Import** and select Codex to import configuration, instructions, plugins, and skills. Choose **Sign in to Codex in model settings** to open Models, then choose **Sign in** under **Codex subscription → Manage account**.
+
 If General shows a preference loading error, choose Retry at the bottom. With experimental features enabled, a failed Smart app list for Fixed tabs has its own Retry; other general controls remain available. Cloud quota issues do not prevent saving local preferences.
 <!-- ui-source: src/components/settings/RuntimeConcurrencySettings.tsx -->
 

@@ -12,6 +12,8 @@ sidebar_position: 19
 
 Open **bottom-left account menu → Settings → Personal → Models**. The task composer model selector chooses a model; it is not the provider configuration form.
 
+On a new device, select **Codex subscription → Manage account → Sign in** and complete authorization in your browser.
+
 In an existing conversation, use **Task composer → model selector → choose a model → Switch model**.
 The next message uses that model. Switching between an OpenAI account, custom models and cloud
 models retains the conversation, draft and workspace panels instead of creating a referenced

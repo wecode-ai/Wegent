@@ -2523,10 +2523,11 @@ fn cloud_config_fallback_fixture(name: &str) -> CloudConfigFallbackFixture {
     let wework_codex_home = unique_dir(&format!("cloud-config-{name}-wework-codex"));
     let executor_home = unique_dir(&format!("cloud-config-{name}-executor"));
     fs::write(
-        user_codex_home.join("auth.json"),
+        wework_codex_home.join("auth.json"),
         br#"{"auth_mode":"chatgpt"}"#,
     )
     .unwrap();
+    fs::write(wework_codex_home.join(".wework-managed-auth"), []).unwrap();
     CloudConfigFallbackFixture {
         _home: EnvGuard::set("HOME", &home.display().to_string()),
         _codex_home: EnvGuard::set("CODEX_HOME", &user_codex_home.display().to_string()),

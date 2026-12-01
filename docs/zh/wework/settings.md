@@ -56,6 +56,8 @@ Wework 会记住最近一次选择。新建独立对话时，完整访问沿用�
 
 <!-- ui-source: src/components/settings/GeneralSettingsPage.tsx -->
 
+桌面端在 **设置 → 个人 → 通用 → 从其他 AI 应用导入工作内容 → 导入** 中选择 Codex，可以导入配置、指令、插件和技能。点击 **前往模型设置登录 Codex** 可打开模型页，然后在 **Codex 订阅 → 管理账号** 中选择 **登录**。
+
 若通用页显示本机偏好读取错误，点击页底“重试”。开启实验性功能后，固定标签所需的 Smart 应用列表读取失败时，可在该区域单独重试，其他通用设置仍可使用。云端额度读取异常不会阻止保存本机偏好。
 <!-- ui-source: src/components/settings/RuntimeConcurrencySettings.tsx -->
 

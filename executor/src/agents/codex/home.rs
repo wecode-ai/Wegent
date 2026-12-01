@@ -57,7 +57,10 @@ pub(super) fn prepare_wework_codex_home_with_auth(
             codex_home.display()
         )
     })?;
-    sync_user_codex_auth(codex_home, auth_enabled)?;
+    require_known_auth_preference()?;
+    if !auth_enabled {
+        remove_managed_codex_auth(codex_home)?;
+    }
     normalize_wework_codex_config(codex_home)?;
     crate::local::plugin_creator::install(codex_home)
 }
@@ -167,58 +170,6 @@ pub(crate) fn select_wework_codex_user_instructions(
 
 pub(crate) use wegent_plugin_packages::codex_configuration::{log_config_state, replace_config};
 
-fn sync_user_codex_auth(codex_home: &Path, auth_enabled: bool) -> Result<(), String> {
-    require_known_auth_preference()?;
-    let target = codex_home.join("auth.json");
-    let native_source = user_codex_auth_path();
-
-    if !auth_enabled {
-        return remove_managed_codex_auth(codex_home);
-    }
-
-    let Some(source) = native_source.filter(|path| path.is_file()) else {
-        return Ok(());
-    };
-
-    if let Ok(metadata) = fs::symlink_metadata(&target) {
-        if metadata.file_type().is_symlink() && !target.exists() {
-            fs::remove_file(&target).map_err(|error| {
-                format!(
-                    "failed to remove stale Codex auth link {}: {error}",
-                    target.display()
-                )
-            })?;
-        } else {
-            // An existing target (link or real file) was not created here; leave
-            // it and its marker state untouched so user-managed auth is never
-            // reclassified as wework-managed.
-            return Ok(());
-        }
-    }
-
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(&source, &target).map_err(|error| {
-            format!(
-                "failed to link Codex auth {} -> {}: {error}",
-                target.display(),
-                source.display()
-            )
-        })?;
-    }
-    #[cfg(not(unix))]
-    {
-        fs::copy(&source, &target).map_err(|error| {
-            format!(
-                "failed to copy Codex auth {} -> {}: {error}",
-                source.display(),
-                target.display()
-            )
-        })?;
-    }
-    write_managed_auth_marker(codex_home)
-}
-
 fn require_known_auth_preference() -> Result<(), String> {
     if env::var_os(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV)
         .is_some_and(|value| value == "unavailable")
@@ -285,15 +236,6 @@ const MANAGED_AUTH_MARKER: &str = ".wework-managed-auth";
 
 fn managed_auth_marker_path(codex_home: &Path) -> PathBuf {
     codex_home.join(MANAGED_AUTH_MARKER)
-}
-
-fn write_managed_auth_marker(codex_home: &Path) -> Result<(), String> {
-    fs::write(managed_auth_marker_path(codex_home), []).map_err(|error| {
-        format!(
-            "failed to write Codex auth marker {}: {error}",
-            managed_auth_marker_path(codex_home).display()
-        )
-    })
 }
 
 fn has_managed_auth_marker(codex_home: &Path) -> bool {
