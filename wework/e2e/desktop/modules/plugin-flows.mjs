@@ -1281,11 +1281,23 @@ async function verifyMarketplacePluginLifecycle({
   await control.command('waitFor', '[data-testid="plugin-detail-get-started"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
-  // Unofficial examples require installation consent before opening the chat trial.
+  // External marketplace examples require installation consent before opening the chat trial.
   await control.command('click', '[data-testid="plugin-prompt-0"]')
-  await control.command('waitFor', '[data-testid="plugin-install-unofficial-warning"]', {
+  await control.command('waitFor', '[data-testid="install-plugin-dialog"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+  await control.command('waitFor', '[data-testid="install-plugin-dialog-confirm"]', {
+    enabled: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  const externalInstallDialog = JSON.parse(
+    await control.command('snapshot', '[data-testid="install-plugin-dialog"]')
+  )
+  assert.equal(
+    externalInstallDialog.testIds.includes('plugin-install-unofficial-warning'),
+    false,
+    'External marketplace plugins must not show the personal-plugin warning'
+  )
   await control.command('clickWhenEnabled', '[data-testid="install-plugin-dialog-confirm"]', {
     stableMs: COMPOSER_READY_STABILITY_MS,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,

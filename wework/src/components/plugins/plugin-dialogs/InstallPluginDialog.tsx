@@ -15,7 +15,7 @@ export interface InstallPluginDialogTarget {
   logoContrastPad?: boolean
   useLogoInitial?: boolean
   logoDistribution?: PluginDistribution
-  isOfficial?: boolean
+  showUnofficialWarning: boolean
   componentCount: number
   requiredConnectionNames?: string[]
 }
@@ -34,7 +34,6 @@ export function InstallPluginDialog({
   onConfirm,
 }: InstallPluginDialogProps) {
   const { t } = useTranslation('common')
-  const unofficial = !plugin.isOfficial
   const dialogRef = useRef<HTMLElement>(null)
   const logo = plugin.logoUrl?.trim() || ''
   const useInitial = Boolean(plugin.useLogoInitial) || !logo
@@ -50,7 +49,7 @@ export function InstallPluginDialog({
       <DialogSurface
         onClose={onCancel}
         initialFocus={
-          unofficial
+          plugin.showUnofficialWarning
             ? '[data-testid="install-plugin-dialog-cancel"]'
             : '[data-testid="install-plugin-dialog-confirm"]'
         }
@@ -85,7 +84,7 @@ export function InstallPluginDialog({
           </div>
         </div>
         <div className="space-y-3 px-6 py-5 text-sm leading-5 text-text-secondary">
-          {unofficial && <PluginInstallWarning />}
+          {plugin.showUnofficialWarning && <PluginInstallWarning />}
           <p>
             <strong className="text-text-primary">{plugin.name}</strong>
             {(plugin.publisher || plugin.version) && (
