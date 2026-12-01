@@ -164,9 +164,16 @@ test.each([false, true])(
     store.syncRuntimeTask(address, { ...nativeTask(true, '1'), goalStatus: goal.status })
     setRuntimeConversationGoal(address, goal)
     runtime.getRuntimeTask.mockResolvedValue({ ...nativeTask(!retry, '2'), goalStatus: null })
+    let releaseTranscript: (() => void) | undefined
     if (retry) {
       vi.spyOn(console, 'warn').mockImplementation(() => {})
       runtime.getRuntimeGoal.mockRejectedValueOnce(new Error('Goal owner unavailable'))
+      runtime.getRuntimeTranscript.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            releaseTranscript = () => resolve(runtimeTranscript(false))
+          })
+      )
     }
     mount()
 
@@ -177,8 +184,10 @@ test.each([false, true])(
     if (retry) {
       expect(getRuntimeConversationMetadata(address).goal).toEqual(goal)
       await act(() => vi.advanceTimersByTimeAsync(1_000))
+      expect(runtime.getRuntimeTranscript).toHaveBeenCalledOnce()
     }
     expect(getRuntimeConversationMetadata(address).goal).toBeNull()
+    await act(async () => releaseTranscript?.())
   }
 )
 
@@ -255,10 +264,12 @@ test('refreshes the cloud owner state even while the local list and transcript a
   })
   expect(store.getTask(address)?.execution.phase).toBe('idle')
   expect(store.getTask(address)?.turn.outcome).toBe('succeeded')
+  expect(runtime.getRuntimeGoal).not.toHaveBeenCalled()
   await act(async () => {
     releaseTranscript(runtimeTranscript(false))
     releaseList({ projects: [], chats: [], totalTasks: 0 })
   })
+  expect(runtime.getRuntimeGoal).toHaveBeenCalledExactlyOnceWith({ address })
   expect(getRuntimeConversationMessages(address).at(-1)?.content).toBe('已恢复的 AI 输出')
 })
 
