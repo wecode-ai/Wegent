@@ -174,8 +174,6 @@ pub(crate) use diagnostics::redact_diagnostic_text;
 use diagnostics::{json_scalar_field, json_string_field};
 #[cfg(test)]
 use home::prepare_wework_codex_home;
-#[cfg(all(test, unix))]
-use home::prepare_wework_codex_home_with_auth;
 use home::WEGENT_CODEX_HOME_ENV;
 #[cfg(test)]
 use home::WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV;
@@ -559,9 +557,8 @@ impl CodexAppServerClient {
     /// cloud-config refresh failure blocks a request.
     ///
     /// Codex caches that failure for the lifetime of the app-server, so a
-    /// simple retry cannot recover. Dropping the auth link makes the next
-    /// process use the WeWork router/provider config only, which keeps cloud
-    /// and local models usable while ChatGPT is unreachable.
+    /// simple retry cannot recover. The router process uses an in-memory
+    /// credential store so it can initialize without loading the saved account.
     async fn degrade_auth_after_cloud_config_failure(
         &self,
         method: &str,
@@ -2106,6 +2103,14 @@ async fn start_persistent_codex_app_server(
     } else {
         Some(auth_mode)
     };
+    if private_turn.is_none()
+        && auth_mode == CodexAuthMode::WeworkRouter
+        && home::codex_subscription_enabled()
+    {
+        launch_config
+            .config_overrides
+            .push(r#"cli_auth_credentials_store="ephemeral""#.to_owned());
+    }
     let (home, auth_lease) = acquire_codex_app_server_home(&launch_config, requested_auth)?;
     let catalog = if private_turn.is_some() {
         None
