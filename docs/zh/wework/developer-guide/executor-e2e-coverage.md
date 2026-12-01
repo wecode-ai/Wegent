@@ -116,6 +116,8 @@ sidebar_position: 80
 
 仓库中的 Wework 浏览器入口以及 Wegent Web 和服务端执行器用例，按各自注册项目逐例列出。[Playwright 与服务端执行器入口审计](executor-playwright-inventory.md)
 
+桌面场景的逐文件行为和云端断言对照分为 [A–H](audit-a-h-executor.md)、[I–P](audit-i-p-executor.md) 和 [Q–Z](audit-q-z-executor.md)。其中尚未找到等价云端断言的条目仍需验证。
+
 ## 文件清单
 
 | 文件 | 云端执行器验证 | 判断依据 |
