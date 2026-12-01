@@ -13,9 +13,11 @@ function Conversation({
   cachedSize,
   onFirstLayout,
   onBatchLayout,
+  onResizeProgress,
   onRepeatLayout,
 }: {
   cachedSize?: number
+  onResizeProgress?: () => void
   onRepeatLayout?: () => void
   onFirstLayout: (size?: number) => void
   onBatchLayout: (
@@ -70,7 +72,11 @@ function Conversation({
     if (!list || !rows.length || requestedBatch.current) return
     requestedBatch.current = true
     const attached = () => Array.from(list.querySelectorAll<HTMLElement>(rowSelector))
-    measureRows(attached(), () => {
+    measureRows(attached(), complete => {
+      if (!complete) {
+        onResizeProgress?.()
+        return
+      }
       const measuredRows = attached()
       // A queued native observation from a different width may arrive after
       // the resize batch. It must resolve to the current DOM height.
@@ -96,7 +102,7 @@ function Conversation({
         certifiedSize.current
       )
     })
-  }, [measureRows, onBatchLayout, rows, virtualizer])
+  }, [measureRows, onBatchLayout, onResizeProgress, rows, virtualizer])
   return (
     <div ref={scrollElementRef} data-viewport>
       <div ref={listRef}>
@@ -124,9 +130,10 @@ function Conversation({
 test.each([
   { cachedSize: undefined, firstSize: rowHeight, repeatAfterMs: 50 },
   { cachedSize: 4000, firstSize: 4000 },
+  { cachedSize: 4000, firstSize: 4000, yieldBetweenBatches: true },
 ])(
-  'restores row geometry before converging ($cachedSize cached)',
-  async ({ cachedSize, firstSize, repeatAfterMs }) => {
+  'restores row geometry before converging ($cachedSize cached, yield: $yieldBetweenBatches)',
+  async ({ cachedSize, firstSize, repeatAfterMs, yieldBetweenBatches }) => {
     const container = document.createElement('div')
     document.body.append(container)
     const root = createRoot(container)
@@ -149,9 +156,11 @@ test.each([
     ) {
       return this.clientHeight
     })
+    let time = 100
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
       this: HTMLElement
     ) {
+      if (yieldBetweenBatches && this.matches(rowSelector)) time += 9
       return new DOMRect(0, 0, 640, this.matches(rowSelector) ? rowHeight : this.clientHeight)
     })
     try {
@@ -159,19 +168,35 @@ test.each([
       const onRepeatLayout = repeatAfterMs ? vi.fn() : undefined
       const onFirstLayout = vi.fn()
       const onBatchLayout = vi.fn()
+      const onResizeProgress = vi.fn()
+      const queuedFrames: FrameRequestCallback[] = []
+      if (yieldBetweenBatches) {
+        vi.spyOn(performance, 'now').mockImplementation(() => time)
+        vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback =>
+          queuedFrames.push(callback)
+        )
+      }
       await act(async () =>
         root.render(
           <Conversation
             cachedSize={cachedSize}
             onFirstLayout={onFirstLayout}
             onBatchLayout={onBatchLayout}
+            onResizeProgress={onResizeProgress}
             onRepeatLayout={onRepeatLayout}
           />
         )
       )
       expect(onFirstLayout.mock.calls[0]).toEqual([firstSize])
+      if (yieldBetweenBatches) {
+        expect(onResizeProgress).toHaveBeenCalledOnce()
+        expect(onBatchLayout).not.toHaveBeenCalled()
+      }
       for (let frame = 0; frame < 100 && onBatchLayout.mock.calls.length === 0; frame++) {
-        await act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
+        await act(async () => {
+          if (yieldBetweenBatches) queuedFrames.splice(0).forEach(callback => callback(time))
+          else await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+        })
       }
       expect(container.querySelectorAll(rowSelector)).toHaveLength(viewportHeight / rowHeight + 2)
       expect(onBatchLayout).toHaveBeenCalledExactlyOnceWith(

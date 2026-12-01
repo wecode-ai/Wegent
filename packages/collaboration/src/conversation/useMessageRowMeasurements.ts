@@ -81,9 +81,11 @@ export function useMessageRowMeasure(
   )
 }
 
+export type ResizeLayoutListener = (complete: boolean) => void
+
 interface MeasurementBatch {
   rows: Set<HTMLElement>
-  completions: Set<() => void>
+  resizeListeners: Set<ResizeLayoutListener>
 }
 
 export function useMessageRowMeasurements(
@@ -95,17 +97,17 @@ export function useMessageRowMeasurements(
   const scheduledFrame = useRef<SafeAnimationFrameHandle | null>(null)
   const initializedList = useRef<HTMLDivElement | null>(null)
   const measureRows = useCallback(
-    (rows: HTMLElement[], onComplete?: () => void) => {
+    (rows: HTMLElement[], onResizeLayout?: ResizeLayoutListener) => {
       if (!enabled) return
       const queued = pending.current
       if (queued) {
         rows.forEach(row => queued.rows.add(row))
-        if (onComplete) queued.completions.add(onComplete)
+        if (onResizeLayout) queued.resizeListeners.add(onResizeLayout)
         return
       }
       const batch: MeasurementBatch = {
         rows: new Set(rows),
-        completions: new Set(onComplete ? [onComplete] : []),
+        resizeListeners: new Set(onResizeLayout ? [onResizeLayout] : []),
       }
       pending.current = batch
       let frameStartedAt: number
@@ -122,13 +124,12 @@ export function useMessageRowMeasurements(
         batch.rows.clear()
         if (attached.length)
           flushSync(() => {
-            if (batch.completions.size === 0) {
+            if (batch.resizeListeners.size === 0) {
               measureAttachedRows(attached, list, virtualizer)
               return
             }
-            // A column resize has one viewport correction after all row
-            // sizes commit. Disable per-row compensation so TanStack's
-            // notifications can also commit together in this flush.
+            // The viewport owns resize compensation after committed batches.
+            // Disable per-row compensation so TanStack's notifications can commit together.
             const adjust = virtualizer.shouldAdjustScrollPositionOnItemSizeChange
             const threshold = virtualizer.options.scrollEndThreshold
             virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false
@@ -154,7 +155,7 @@ export function useMessageRowMeasurements(
           return
         }
         pending.current = null
-        batch.completions.forEach(complete => complete())
+        batch.resizeListeners.forEach(notify => notify(true))
       }
       const beginFrame = () => {
         if (pending.current !== batch) return
@@ -164,7 +165,10 @@ export function useMessageRowMeasurements(
       }
       const scheduleBatch = () => {
         if (performance.now() - frameStartedAt >= MEASUREMENT_FRAME_BUDGET_MS) {
-          scheduledFrame.current = requestSafeAnimationFrame(beginFrame)
+          // The committed rows can paint before measurements resume.
+          batch.resizeListeners.forEach(notify => notify(false))
+          if (pending.current === batch)
+            scheduledFrame.current = requestSafeAnimationFrame(beginFrame)
         } else queueMicrotask(measureBatch)
       }
       queueMicrotask(beginFrame)
