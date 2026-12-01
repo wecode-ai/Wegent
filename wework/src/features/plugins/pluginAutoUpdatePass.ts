@@ -66,6 +66,7 @@ export function startPluginAutoUpdatePass({
         })
       : null
   let disposed = false
+  const canRun = () => !disposed && (!localSyncAvailable || navigator.onLine)
   let connectedTriggerSeen = false
   const waiting = new AbortController()
 
@@ -108,7 +109,7 @@ export function startPluginAutoUpdatePass({
 
   const updates = createPluginBackgroundPass({
     id: 'plugins.auto-update',
-    isCurrent: () => !disposed,
+    isCurrent: canRun,
     run: runUpdatePass,
     detached: localSyncAvailable,
     onError: error => {
@@ -127,7 +128,7 @@ export function startPluginAutoUpdatePass({
   const reconciliation = localSyncAvailable
     ? createPluginBackgroundPass({
         id: 'plugins.account-reconcile',
-        isCurrent: () => !disposed,
+        isCurrent: canRun,
         detached: true,
         run: async () => {
           try {
@@ -160,7 +161,7 @@ export function startPluginAutoUpdatePass({
       })
     : null
   const requestUpdatePass = () => {
-    if (disposed || (localSyncAvailable && !navigator.onLine)) return
+    if (!canRun()) return
     recoveryAttempts = 0
     reconciliation?.request()
     updates.request()
