@@ -11,23 +11,18 @@ export async function startResourceBudget(checkpoint, cloudEnvironment, resultDi
   const path = join(resultDir, `resource-budget-${checkpoint}.json`)
   const record = async report =>
     writeFile(path, `${JSON.stringify({ checkpoint, ...report }, null, 2)}\n`, 'utf8')
-  let after
+  const snapshots = {}
   const capture = async action => {
     try {
       return await action()
     } catch (error) {
-      await record({
-        status: 'invalid',
-        budget,
-        error: String(error),
-        ...(after && { before, after }),
-      })
+      await record({ status: 'invalid', budget, error: String(error), snapshots })
       throw error
     }
   }
 
   const samplingStartedAt = performance.now()
-  const before = await capture(async () => {
+  snapshots.before = await capture(async () => {
     if (cloudEnvironment && budget === 'local') {
       throw new Error(`${checkpoint} started cloud services with a local resource budget`)
     }
@@ -37,9 +32,9 @@ export async function startResourceBudget(checkpoint, cloudEnvironment, resultDi
   return async ({ failed = false } = {}) => {
     const finishedAt = performance.now()
     const result = await capture(async () => {
-      after = await cloudEnvironment?.snapshotResourceUsage()
+      snapshots.after = await cloudEnvironment?.snapshotResourceUsage()
       const actual = cloudEnvironment
-        ? measureResourceUsage(before, after)
+        ? measureResourceUsage(snapshots.before, snapshots.after)
         : { mysqlStatements: 0, mysqlRowsExamined: 0, redisCommands: 0 }
       const summary = summarizeResourceBudget(budget, actual, Boolean(cloudEnvironment))
       await record({

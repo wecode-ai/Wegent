@@ -6,7 +6,7 @@ sidebar_position: 19
 
 在 **设置 → 模型** 中管理任务使用的模型。
 
-<!-- ui-source: src/components/settings/ModelSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/ModelSettingsPage.tsx -->
 
 <a id="model-controls"></a>
 

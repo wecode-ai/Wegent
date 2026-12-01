@@ -52,8 +52,8 @@ for collaboration_exp_path in \
   wework/e2e/desktop/modules/collaboration-exp-assistant-entry.mjs \
   wework/e2e/desktop/modules/collaboration-exp-rhythm.mjs \
   wework/e2e/desktop/modules/collaboration-exp-state-motion.mjs \
-  wework/src/features/collaboration-exp/CollaborationExpApp.tsx \
-  wework/src/features/collaboration-exp/private/PrivateDiscussionPane.tsx; do
+  wework/dsh/ui-collaboration-exp/src/CollaborationExpApp.tsx \
+  wework/dsh/ui-collaboration-exp/src/private/PrivateDiscussionPane.tsx; do
   assert_desktop_case "collaboration experience changes select its Cloud checkpoint: $collaboration_exp_path" \
     'wework_desktop_e2e=true
 wework_desktop_core_e2e=false
@@ -444,7 +444,7 @@ wework_desktop_other_e2e_matrix={"include":[{"id":"plugins","name":"Plugins","co
 for auth_path in \
   "wework/src/features/plugins/codexConnectorAuthorization.ts" \
   "wework/src/components/plugins/GithubCliAuthDialog.tsx" \
-  "wework/src/components/plugins/PluginConnectorSection.tsx" \
+  "wework/dsh/ui-plugin-center/src/PluginConnectorSection.tsx" \
   "wework/src/components/plugins/LocalConnectorAuthDialog.tsx"; do
   assert_desktop_case "provider authorization selects account regression: $auth_path" \
     'wework_desktop_e2e=true

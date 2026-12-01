@@ -1,6 +1,6 @@
-import { AutomationDetailWorkspace } from '@/features/automations/AutomationDetailWorkspace'
+import { AutomationDetailWorkspace } from '../../../dsh/ui-automations/src/AutomationDetailWorkspace'
 import { automationTaskSelectionFixture } from '@/stories/fixtures/automationTaskSelection'
-import type { AutomationDraft } from '@/features/automations/automationDraft'
+import type { AutomationDraft } from '../../../dsh/ui-automations/src/automationDraft'
 import type { UnifiedModel } from '@/types/api'
 import { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'

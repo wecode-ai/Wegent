@@ -271,12 +271,12 @@ wework_desktop_core_e2e=true
 wework_desktop_core_e2e_matrix={"include":[{"id":"core-5","name":"Core / shard 5","segments":"model-routing"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
-  "wework/src/components/settings/ProviderEditor.tsx" \
+  "wework/dsh/ui-core-settings/src/ProviderEditor.tsx" \
   "wework/src/features/model-settings/providerModelConfiguration.ts"
 
 assert_desktop_case "workbench layout changes retain full desktop coverage" \
   "$full_desktop_expected" \
-  "wework/src/components/layout/DesktopWorkbenchLayout.tsx"
+  "wework/dsh/ui-core-apps/src/DesktopWorkbenchLayout.tsx"
 
 assert_desktop_case "external content import changes select its desktop regression" \
   'wework_desktop_e2e=true
@@ -428,7 +428,7 @@ wework_desktop_cloud_e2e=true
 wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-5","name":"Cloud / shard 5","segments":"project-automation"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
-  "wework/src/features/automations/AutomationDetailWorkspace.tsx"
+  "wework/dsh/ui-automations/src/AutomationDetailWorkspace.tsx"
 
 assert_desktop_case "project automation files select lifecycle and project coverage" \
   'wework_desktop_e2e=true

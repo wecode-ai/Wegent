@@ -64,7 +64,8 @@ export function DshContributionSlotSurface({
   const visibleEntries = entryId
     ? matchingEntries.filter(entry => entry.id === entryId)
     : matchingEntries
-  const renderedEntries = isConversationSummary ? visibleEntries.slice(0, 1) : visibleEntries
+  const singleOwner = isConversationSummary || slot === WEWORK_DSH_SLOTS.composerPrediction
+  const renderedEntries = singleOwner ? visibleEntries.slice(0, 1) : visibleEntries
 
   if (renderedEntries.length === 0) return null
 
