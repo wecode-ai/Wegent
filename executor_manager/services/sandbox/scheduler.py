@@ -15,7 +15,8 @@ import asyncio
 import os
 import time
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Callable, Optional
+from inspect import iscoroutinefunction
+from typing import TYPE_CHECKING, Awaitable, Callable, Optional
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
@@ -138,8 +139,13 @@ class SandboxScheduler:
             f"queue_stall_check (every {QUEUE_STALL_CHECK_INTERVAL}s)"
         )
 
-    async def _renew_callback_bindings(self, renew: Callable[[], None]) -> None:
-        await asyncio.to_thread(renew)
+    async def _renew_callback_bindings(
+        self, renew: Callable[[], None | Awaitable[None]]
+    ) -> None:
+        if iscoroutinefunction(renew):
+            await renew()
+        else:
+            await asyncio.to_thread(renew)
 
     async def stop(self) -> None:
         """Stop the scheduler."""

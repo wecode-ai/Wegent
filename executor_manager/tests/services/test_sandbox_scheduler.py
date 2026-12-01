@@ -153,6 +153,7 @@ class TestSandboxScheduler:
         from executor_manager.services.sandbox import scheduler
 
         docker = mocker.Mock()
+        docker.renew_callback_bindings = mocker.AsyncMock()
         secondary = mocker.Mock()
         mocker.patch.object(
             scheduler.ExecutorDispatcher,
@@ -194,6 +195,7 @@ class TestSandboxScheduler:
             )
             await job.args[0](*job.kwargs["args"])
             executor.renew_callback_bindings.assert_called_once_with()
+        docker.renew_callback_bindings.assert_awaited_once_with()
 
     # ----- stop Tests -----
 

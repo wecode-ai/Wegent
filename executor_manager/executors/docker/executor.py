@@ -68,8 +68,8 @@ logger = setup_logger(__name__)
 class DockerExecutor(Executor):
     """Docker executor for running tasks in Docker containers"""
 
-    def renew_callback_bindings(self) -> None:
-        renew_running_docker_callback_bindings()
+    async def renew_callback_bindings(self) -> None:
+        await renew_running_docker_callback_bindings()
 
     def __init__(self, subprocess_module=subprocess, requests_module=None):
         """

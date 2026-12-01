@@ -2,6 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 import subprocess
 from unittest.mock import MagicMock, patch
 
@@ -314,7 +315,8 @@ class TestDockerUtils:
         assert "124" in result["task_ids"]  # Task 124 is still running
 
 
-def test_running_docker_callback_renewal_recovers_only_owned_runtime(mocker):
+@pytest.mark.asyncio
+async def test_running_docker_callback_renewal_recovers_only_owned_runtime(mocker):
     from executor_manager.executors.docker import utils
 
     token = "a" * 64
@@ -322,39 +324,101 @@ def test_running_docker_callback_renewal_recovers_only_owned_runtime(mocker):
     repository = mocker.patch(
         "executor_manager.services.sandbox.repository.get_sandbox_repository"
     ).return_value
+    repository.renew_docker_callback_bindings = mocker.AsyncMock()
+    listing = mocker.Mock(returncode=0)
+    listing.communicate = mocker.AsyncMock(
+        return_value=(
+            b"active-id sandbox-id old-sandbox-id validation-id "
+            b"exited-id foreign-id legacy-id",
+            None,
+        )
+    )
+    inspection = mocker.Mock(returncode=1)
+    inspection.communicate = mocker.AsyncMock(
+        return_value=(
+            "\n".join(
+                [
+                    f'true {container_id} /active executor_manager 42 ["EXECUTOR_CALLBACK_TOKEN={token}", "EXECUTOR_CALLBACK_SCOPE=task", "HEARTBEAT_TYPE=sandbox"]',
+                    f'true {container_id} /sandbox executor_manager 42 ["EXECUTOR_CALLBACK_TOKEN={token}", "EXECUTOR_CALLBACK_SCOPE=sandbox"]',
+                    f'true {container_id} /old-sandbox executor_manager 46 ["EXECUTOR_CALLBACK_TOKEN={token}", "HEARTBEAT_TYPE=sandbox"]',
+                    f'true {container_id} /validation executor_manager -47 ["EXECUTOR_CALLBACK_TOKEN={token}", "EXECUTOR_CALLBACK_SCOPE=task"]',
+                    f'false {container_id} /exited executor_manager 43 ["EXECUTOR_CALLBACK_TOKEN={token}"]',
+                    f'true {container_id} /foreign other-owner 44 ["EXECUTOR_CALLBACK_TOKEN={token}"]',
+                    f'true {container_id} /legacy executor_manager 45 ["OTHER=true"]',
+                ]
+            ).encode(),
+            None,
+        )
+    )
     docker = mocker.patch.object(
-        utils.subprocess,
-        "run",
-        side_effect=[
-            mocker.Mock(
-                stdout=(
-                    "active-id sandbox-id old-sandbox-id validation-id "
-                    "exited-id foreign-id legacy-id"
-                )
-            ),
-            mocker.Mock(
-                returncode=1,
-                stdout="\n".join(
-                    [
-                        f'true {container_id} /active executor_manager 42 ["EXECUTOR_CALLBACK_TOKEN={token}", "EXECUTOR_CALLBACK_SCOPE=task", "HEARTBEAT_TYPE=sandbox"]',
-                        f'true {container_id} /sandbox executor_manager 42 ["EXECUTOR_CALLBACK_TOKEN={token}", "EXECUTOR_CALLBACK_SCOPE=sandbox"]',
-                        f'true {container_id} /old-sandbox executor_manager 46 ["EXECUTOR_CALLBACK_TOKEN={token}", "HEARTBEAT_TYPE=sandbox"]',
-                        f'true {container_id} /validation executor_manager -47 ["EXECUTOR_CALLBACK_TOKEN={token}", "EXECUTOR_CALLBACK_SCOPE=task"]',
-                        f'false {container_id} /exited executor_manager 43 ["EXECUTOR_CALLBACK_TOKEN={token}"]',
-                        f'true {container_id} /foreign other-owner 44 ["EXECUTOR_CALLBACK_TOKEN={token}"]',
-                        f'true {container_id} /legacy executor_manager 45 ["OTHER=true"]',
-                    ]
-                ),
-            ),
-        ],
+        utils.asyncio, "create_subprocess_exec", side_effect=[listing, inspection]
     )
 
-    utils.renew_running_docker_callback_bindings()
+    await utils.renew_running_docker_callback_bindings()
 
-    assert "label=owner=executor_manager" in docker.call_args_list[0].args[0]
-    assert repository.renew_docker_callback_binding.call_args_list == [
-        mocker.call(42, "active", token, container_id, sandbox=False),
-        mocker.call(42, "sandbox", token, container_id, sandbox=True),
-        mocker.call(46, "old-sandbox", token, container_id, sandbox=True),
-        mocker.call(-47, "validation", token, container_id, sandbox=False),
-    ]
+    assert "label=owner=executor_manager" in docker.call_args_list[0].args
+    repository.renew_docker_callback_bindings.assert_awaited_once_with(
+        [
+            (42, "active", token, container_id, False),
+            (42, "sandbox", token, container_id, True),
+            (46, "old-sandbox", token, container_id, True),
+            (-47, "validation", token, container_id, False),
+        ]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stalled_phase", ["inventory", "inspection", "redis"])
+async def test_short_lease_renewal_cancels_a_stalled_pass(mocker, stalled_phase):
+    from executor_manager.executors.docker import utils
+
+    async def stall(*_args):
+        await asyncio.Event().wait()
+
+    async def stall_until_killed():
+        if not stalled.kill.called:
+            await stall()
+        return b"", None
+
+    token = "a" * 64
+    container_id = "b" * 64
+    listing = mocker.Mock(returncode=0)
+    listing.communicate = mocker.AsyncMock(return_value=(b"runtime", None))
+    inspection = mocker.Mock(returncode=0)
+    inspection.communicate = mocker.AsyncMock(
+        return_value=(
+            f'true {container_id} /runtime executor_manager 42 ["EXECUTOR_CALLBACK_TOKEN={token}"]'.encode(),
+            None,
+        )
+    )
+    repository = mocker.patch(
+        "executor_manager.services.sandbox.repository.get_sandbox_repository"
+    ).return_value
+    repository.renew_docker_callback_bindings = mocker.AsyncMock()
+    if stalled_phase != "redis":
+        stalled = mocker.Mock()
+        stalled.communicate = mocker.AsyncMock(side_effect=stall_until_killed)
+        commands = [stalled, listing, inspection]
+        if stalled_phase == "inspection":
+            commands.insert(0, listing)
+    else:
+        repository.renew_docker_callback_bindings.side_effect = stall
+        commands = [listing, inspection, listing, inspection]
+    mocker.patch.object(utils.asyncio, "create_subprocess_exec", side_effect=commands)
+    config = mocker.patch.object(utils, "get_config").return_value
+    config.executor.executor_binding_ttl = 1
+
+    await asyncio.wait_for(utils.renew_running_docker_callback_bindings(), 1)
+
+    if stalled_phase != "redis":
+        stalled.kill.assert_called_once()
+        assert stalled.communicate.await_count == 2
+    else:
+        assert repository.renew_docker_callback_bindings.await_count == 1
+        repository.renew_docker_callback_bindings.side_effect = None
+
+    await asyncio.wait_for(utils.renew_running_docker_callback_bindings(), 1)
+
+    repository.renew_docker_callback_bindings.assert_awaited_with(
+        [(42, "runtime", token, container_id, False)]
+    )

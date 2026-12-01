@@ -744,44 +744,45 @@ class SandboxRepository(metaclass=SingletonMeta):
         binding = self.load_executor_binding_full(task_id)
         return binding.get("executor_name") if binding else None
 
-    def renew_docker_callback_binding(
-        self,
-        task_id: int,
-        executor_name: str,
-        token: str,
-        container_id: str,
-        *,
-        sandbox: bool = False,
+    async def renew_docker_callback_bindings(
+        self, bindings: list[tuple[int, str, str, str, bool]]
     ) -> None:
-        """Refresh a running Docker executor's lease without replacing another binding."""
-        if self.redis_client is None:
+        """Refresh a batch of leases without replacing a different owner."""
+        client = await self._get_async_client()
+        if client is None:
             return
 
-        binding = {
-            "executor_name": executor_name,
-            "task_id": task_id,
-            "created_at": time.time(),
-            "callback_token": token,
-            "container_id": container_id,
-        }
-        binding_key = self._executor_binding_key(task_id, sandbox)
         try:
-            self.redis_client.eval(
-                RENEW_DOCKER_BINDING,
-                2,
-                binding_key,
-                f"{binding_key}:owner",
-                self._config.executor.executor_binding_ttl,
-                json.dumps(binding),
-                executor_name,
-                token,
-                container_id,
-                self._docker_callback_owner(executor_name, token, container_id),
-            )
+            async with client.pipeline(transaction=False) as pipe:
+                ttl = self._config.executor.executor_binding_ttl
+                for task_id, name, token, container_id, sandbox in bindings:
+                    binding = {
+                        "executor_name": name,
+                        "task_id": task_id,
+                        "created_at": time.time(),
+                        "callback_token": token,
+                        "container_id": container_id,
+                    }
+                    key = self._executor_binding_key(task_id, sandbox)
+                    pipe.eval(
+                        RENEW_DOCKER_BINDING,
+                        2,
+                        key,
+                        f"{key}:owner",
+                        ttl,
+                        json.dumps(binding),
+                        name,
+                        token,
+                        container_id,
+                        self._docker_callback_owner(name, token, container_id),
+                    )
+                results = await pipe.execute(raise_on_error=False)
+            failures = sum(isinstance(result, redis.RedisError) for result in results)
+            if failures:
+                logger.warning("Redis rejected %s Docker callback renewals", failures)
         except (redis.RedisError, ValueError) as error:
             logger.warning(
-                "Could not renew Docker callback binding for task %s: %s",
-                task_id,
+                "Could not renew Docker callback bindings: %s",
                 type(error).__name__,
             )
 

@@ -10,15 +10,17 @@
 Utility functions for Docker executor
 """
 
+import asyncio
 import json
 import os
 import re
 import subprocess
+from contextlib import suppress
 from typing import Optional
 from urllib.parse import urlparse
 
 from executor_manager.clients.executor_binding import CALLBACK_TOKEN
-from executor_manager.common.config import ROUTE_PREFIX
+from executor_manager.common.config import ROUTE_PREFIX, get_config
 from executor_manager.executors.docker.constants import CONTAINER_OWNER
 from shared.logger import setup_logger
 from shared.models.openai_converter import get_metadata_field
@@ -549,17 +551,26 @@ def get_container_status(container_name: str) -> dict:
         }
 
 
-def renew_running_docker_callback_bindings() -> None:
+async def renew_running_docker_callback_bindings() -> None:
     """Reconcile Redis leases from running, locally managed Docker executors."""
+    ttl = get_config().executor.executor_binding_ttl
+    # Scheduled at most every TTL / 3. Leave enough time for a second pass
+    # within the original lease when one scheduled pass runs out of time.
+    try:
+        await asyncio.wait_for(
+            _renew_running_docker_callback_bindings(), min(60, ttl / 4)
+        )
+    except asyncio.TimeoutError:
+        logger.warning("Docker callback lease renewal exceeded its time budget")
+
+
+async def _renew_running_docker_callback_bindings() -> None:
     from executor_manager.services.sandbox.repository import get_sandbox_repository
 
     try:
-        listing = subprocess.run(
+        listing = await _read_docker_renewal_output(
             ["docker", "ps", "--filter", f"label=owner={CONTAINER_OWNER}", "--quiet"],
-            capture_output=True,
-            text=True,
             check=True,
-            timeout=15,
         )
     except (OSError, subprocess.SubprocessError) as error:
         logger.warning(
@@ -568,19 +579,37 @@ def renew_running_docker_callback_bindings() -> None:
         )
         return
 
-    containers = listing.stdout.split()
+    containers = listing.split()
     if not containers:
         return
     repository = get_sandbox_repository()
     for offset in range(0, len(containers), 100):
-        bindings = _inspect_docker_callback_bindings(containers[offset : offset + 100])
-        for task_id, name, token, container_id, sandbox in bindings:
-            repository.renew_docker_callback_binding(
-                task_id, name, token, container_id, sandbox=sandbox
-            )
+        bindings = await _inspect_docker_callback_bindings(
+            containers[offset : offset + 100]
+        )
+        if bindings:
+            await repository.renew_docker_callback_bindings(bindings)
 
 
-def _inspect_docker_callback_bindings(
+async def _read_docker_renewal_output(
+    command: list[str], *, check: bool = False
+) -> str:
+    process = await asyncio.create_subprocess_exec(
+        *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
+    )
+    try:
+        stdout, _ = await process.communicate()
+    except asyncio.CancelledError:
+        with suppress(ProcessLookupError):
+            process.kill()
+        await process.communicate()
+        raise
+    if check and process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, command)
+    return stdout.decode(errors="replace")
+
+
+async def _inspect_docker_callback_bindings(
     containers: list[str],
 ) -> list[tuple[int, str, str, str, bool]]:
     template = (
@@ -588,11 +617,8 @@ def _inspect_docker_callback_bindings(
         '{{index .Config.Labels "task_id"}} {{json .Config.Env}}'
     )
     try:
-        result = subprocess.run(
+        stdout = await _read_docker_renewal_output(
             ["docker", "container", "inspect", "--format", template, *containers],
-            capture_output=True,
-            text=True,
-            timeout=30,
         )
     except (OSError, subprocess.SubprocessError) as error:
         logger.warning(
@@ -602,7 +628,7 @@ def _inspect_docker_callback_bindings(
         return []
 
     bindings = []
-    for line in result.stdout.splitlines():
+    for line in stdout.splitlines():
         fields = line.split(maxsplit=5)
         if len(fields) != 6:
             continue
