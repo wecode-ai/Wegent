@@ -5,7 +5,7 @@
 import '@testing-library/jest-dom'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
-import { userApis } from '@/apis/user'
+import { type McpProviderServiceConfig, userApis } from '@/apis/user'
 import { McpProviderConfigDialog } from '@/features/settings/components/McpProviderConfigDialog'
 
 const TRANSLATIONS: Record<string, string> = {
@@ -62,10 +62,13 @@ jest.mock('@/apis/user', () => ({
 
 const OAUTH_URL = 'https://mcp-gw.dingtalk.com/oauth/server/aitable'
 
-function serviceConfig(overrides: Record<string, unknown> = {}) {
+function serviceConfig(
+  overrides: Partial<McpProviderServiceConfig> = {}
+): McpProviderServiceConfig {
   return {
     provider_id: 'dingtalk',
     service_id: 'ai_table',
+    server_name: 'dingtalk_ai_table',
     detail_url: 'https://mcp.dingtalk.com/#/detail?mcpId=9555',
     enabled: false,
     url: '',
@@ -406,9 +409,48 @@ describe('McpProviderConfigDialog', () => {
     expect(userApis.pollMcpProviderOAuthSession).toHaveBeenCalledTimes(2)
   })
 
+  it('reads the saved configuration when reopened during a save', async () => {
+    const pendingOperations = new Map<string, Promise<void>>()
+    const saved = serviceConfig({ enabled: true, url: 'https://example.test/saved' })
+    const getConfig = jest.mocked(userApis.getMcpProviderService)
+    getConfig
+      .mockResolvedValueOnce(serviceConfig({ enabled: true, url: 'https://example.test/old' }))
+      .mockResolvedValueOnce(saved)
+    let finishSave!: (value: typeof saved) => void
+    jest.mocked(userApis.updateMcpProviderService).mockReturnValueOnce(
+      new Promise(resolve => {
+        finishSave = resolve
+      })
+    )
+
+    const dialog = (
+      <McpProviderConfigDialog
+        open
+        onOpenChange={jest.fn()}
+        providerId="dingtalk"
+        serviceId="ai_table"
+        pendingOperations={pendingOperations}
+      />
+    )
+    const view = render(dialog)
+    const input = screen.getByTestId('dingtalk-mcp-dialog-url-input')
+    await waitFor(() => expect(input).toHaveValue('https://example.test/old'))
+    fireEvent.change(input, { target: { value: saved.url } })
+    fireEvent.click(screen.getByTestId('save-dingtalk-mcp-dialog-button'))
+    view.unmount()
+    render(dialog)
+
+    expect(getConfig).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('save-dingtalk-mcp-dialog-button')).toBeDisabled()
+    finishSave(saved)
+    await waitFor(() =>
+      expect(screen.getByTestId('dingtalk-mcp-dialog-url-input')).toHaveValue(saved.url)
+    )
+  })
+
   it('waits for rollback before loading configuration after dismissing and reopening', async () => {
     const popup = { close: jest.fn(), location: { replace: jest.fn() } }
-    const pendingOAuthRuns = new Map<string, Promise<void>>()
+    const pendingOperations = new Map<string, Promise<void>>()
     let resolveRollback!: (value: ReturnType<typeof serviceConfig>) => void
     const rollbackPromise = new Promise<ReturnType<typeof serviceConfig>>(resolve => {
       resolveRollback = resolve
@@ -437,7 +479,7 @@ describe('McpProviderConfigDialog', () => {
         onOpenChange={jest.fn()}
         providerId="dingtalk"
         serviceId="ai_table"
-        pendingOAuthRuns={pendingOAuthRuns}
+        pendingOperations={pendingOperations}
       />
     )
 
@@ -452,7 +494,7 @@ describe('McpProviderConfigDialog', () => {
         onOpenChange={jest.fn()}
         providerId="dingtalk"
         serviceId="ai_table"
-        pendingOAuthRuns={pendingOAuthRuns}
+        pendingOperations={pendingOperations}
       />
     )
 

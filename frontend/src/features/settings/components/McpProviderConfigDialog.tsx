@@ -29,7 +29,7 @@ interface McpProviderConfigDialogProps {
   onOpenChange: (open: boolean) => void
   providerId: string
   serviceId?: string
-  pendingOAuthRuns?: Map<string, Promise<void>>
+  pendingOperations?: Map<string, Promise<void>>
 }
 
 export function McpProviderConfigDialog({
@@ -37,7 +37,7 @@ export function McpProviderConfigDialog({
   onOpenChange,
   providerId,
   serviceId = 'docs',
-  pendingOAuthRuns,
+  pendingOperations,
 }: McpProviderConfigDialogProps) {
   const { t } = useTranslation('common')
   const { toast } = useToast()
@@ -54,8 +54,8 @@ export function McpProviderConfigDialog({
   const oauthRunRef = useRef<{ id: number; active: boolean } | null>(null)
   const oauthRunIdRef = useRef(0)
   const oauthWindowRef = useRef<Window | null>(null)
-  const localOAuthRuns = useRef(new Map<string, Promise<void>>())
-  const oauthRuns = pendingOAuthRuns ?? localOAuthRuns.current
+  const localOperations = useRef(new Map<string, Promise<void>>())
+  const operations = pendingOperations ?? localOperations.current
   const serviceKey = `${providerId}/${serviceId}`
 
   const resolvedServiceName = useMemo(() => {
@@ -78,8 +78,8 @@ export function McpProviderConfigDialog({
       try {
         setLoading(true)
         setSaved(false)
-        // A closed dialog can still be restoring this service's configuration.
-        const pending = oauthRuns.get(serviceKey)
+        // A closed dialog can still be writing this service's configuration.
+        const pending = operations.get(serviceKey)
         if (pending) await pending
         if (cancelled) return
         const config = await userApis.getMcpProviderService(providerId, serviceId)
@@ -105,7 +105,7 @@ export function McpProviderConfigDialog({
     return () => {
       cancelled = true
     }
-  }, [open, providerId, serviceId, oauthRuns, serviceKey, toast, t])
+  }, [open, providerId, serviceId, operations, serviceKey, toast, t])
 
   useEffect(() => {
     if (open) return
@@ -124,8 +124,18 @@ export function McpProviderConfigDialog({
     []
   )
 
-  const handleSave = async () => {
-    if (oauthRuns.has(serviceKey)) return
+  const runOperation = async (operation: () => Promise<void>) => {
+    if (operations.has(serviceKey)) return
+    const pending = operation()
+    operations.set(serviceKey, pending)
+    try {
+      await pending
+    } finally {
+      operations.delete(serviceKey)
+    }
+  }
+
+  const save = async () => {
     try {
       setSaving(true)
       setSaved(false)
@@ -268,14 +278,7 @@ export function McpProviderConfigDialog({
   }
 
   const handleConnect = async () => {
-    if (!service?.oauth_supported || oauthRuns.has(serviceKey)) return
-    const pending = connect(service)
-    oauthRuns.set(serviceKey, pending)
-    try {
-      await pending
-    } finally {
-      oauthRuns.delete(serviceKey)
-    }
+    if (service?.oauth_supported) await runOperation(() => connect(service))
   }
 
   const oauthMode = authMode === 'oauth'
@@ -438,7 +441,7 @@ export function McpProviderConfigDialog({
             <Button
               variant="primary"
               type="button"
-              onClick={handleSave}
+              onClick={() => void runOperation(save)}
               disabled={
                 loading || saving || connecting || !currentDraftUrl.trim() || saveRequiresOAuth
               }
