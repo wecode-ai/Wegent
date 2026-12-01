@@ -1026,7 +1026,7 @@ export function createDesktopScenario({
         projectId: project.id,
         title: marker,
         description: marker,
-        assigneeTarget: `resource:${source.id}`,
+        assigneeTarget: `agent:${agent.id}`,
         assignDuringCreate: true,
         timeoutMs: uiTimeoutMs,
       })
@@ -1052,6 +1052,7 @@ export function createDesktopScenario({
         'The native worker must remain within its Issue execution'
       )
       const [parent] = executionRows
+      assert.equal(String(parent.agentId), String(agent.id))
       assert.equal(runtimeDeviceId(parent), REMOTE_DOCKER_DEVICE_ID)
       const task = await waitForRemoteIssueTask(
         request,
