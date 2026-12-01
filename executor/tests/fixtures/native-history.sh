@@ -29,6 +29,10 @@ while IFS= read -r line; do
   if [ -f "$notification_file" ]; then
     cat "$notification_file"
   fi
+  if [ ! -f "$directory/$method.json" ]; then
+    printf '{"id":%s,"error":{"code":-32601,"message":"missing fixture %s.json"}}\n' "$id" "$method"
+    continue
+  fi
   printf '{"id":%s,"result":' "$id"
   cat "$directory/$method.json"
   printf '}\n'

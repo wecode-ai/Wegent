@@ -1960,7 +1960,7 @@ impl CodexAppServerProcess {
     }
 
     fn has_exited(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(Some(_)))
+        matches!(self.child.try_wait(), Ok(Some(_))) || self.reader_task.is_finished()
     }
 }
 
