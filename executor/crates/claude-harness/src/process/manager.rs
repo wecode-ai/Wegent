@@ -40,11 +40,6 @@ async fn run_session<S: EventSink>(
     client_version: &str,
 ) -> ExecutionOutcome {
     let base = spec.arg("--json-schema").arg(manager.schema().to_string());
-    let role_init = base
-        .stdin_input()
-        .and_then(|input| input.lines().next())
-        .unwrap_or_default()
-        .to_owned();
     let mut next = base.clone();
     loop {
         let (used, outcome) = claude_resume::run(request, next, seconds, runner).await;
@@ -95,8 +90,6 @@ async fn run_session<S: EventSink>(
         next =
             claude_follow_up_resume_spec(&used, &session, ClaudeFollowUpQuery::ToolResult(query))
                 .arg("-p");
-        let input = format!("{role_init}\n{}", next.stdin_input().unwrap_or_default());
-        next = next.stdin(input);
     }
 }
 
@@ -148,6 +141,76 @@ mod tests {
         assert_eq!(
             root_action(&format!("{init}\n{result}")),
             Some(("root".into(), json!({"operation":"dispatch"})))
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn delegation_resumes_the_root_with_the_host_result_once() {
+        #[derive(Debug)]
+        struct Fixture;
+
+        impl ChildEnvironment for Fixture {
+            fn environment(&self, _: &[(String, String)]) -> HashMap<String, String> {
+                HashMap::new()
+            }
+        }
+
+        impl ManagerOperations for Fixture {
+            fn schema(&self) -> Value {
+                json!({"type":"object"})
+            }
+
+            fn call<'a>(
+                &'a self,
+                name: &'a str,
+                arguments: Value,
+            ) -> Pin<Box<dyn Future<Output = Value> + Send + 'a>> {
+                assert_eq!(name, "delegate_member");
+                assert_eq!(arguments["role"], "review");
+                Box::pin(async { json!({"role":"review","status":"unavailable"}) })
+            }
+        }
+
+        let script = r#"
+            IFS= read -r query || exit 2
+            case " $* " in
+                *" --resume root "*)
+                    case "$query" in *"Host result for delegate_member"*unavailable*) ;; *) exit 3 ;; esac
+                    if IFS= read -r query; then exit 4; fi
+                    action='{"operation":"finish","message":"reported to the user"}'
+                    ;;
+                *)
+                    case "$query" in *"original work request"*) ;; *) exit 5 ;; esac
+                    action='{"operation":"delegate_member","arguments":{"role":"review"}}'
+                    ;;
+            esac
+            printf '%s\n' '{"type":"system","subtype":"init","session_id":"root"}'
+            printf '{"type":"result","subtype":"success","session_id":"root","is_error":false,"result":"complete","structured_output":%s}\n' "$action"
+        "#;
+        let spec = crate::claude_code::stream_prompt(
+            CommandSpec::new("/bin/sh")
+                .arg("-c")
+                .arg(script)
+                .arg("claude-fixture")
+                .arg("-p"),
+            "original work request",
+        );
+        let runner = FollowUpCommandRunner::<super::super::NoopEventSink>::Silent {
+            environment: Arc::new(Fixture),
+        };
+        let outcome = run(
+            &ExecutionRequest::default(),
+            spec,
+            5,
+            &runner,
+            &Fixture,
+            "test",
+        )
+        .await;
+        assert!(
+            matches!(&outcome, ExecutionOutcome::Completed { content } if content == "reported to the user"),
+            "{outcome:?}"
         );
     }
 }
