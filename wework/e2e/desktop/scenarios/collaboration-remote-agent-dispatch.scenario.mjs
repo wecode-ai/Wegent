@@ -56,6 +56,7 @@ const PROJECT = `远程单智能体项目-${process.pid}`
 const AGENT = `远程执行智能体-${process.pid}`
 const ISSUE = `远程执行闭环-${process.pid}`
 const UNCONFIGURED_ISSUE = `等待执行配置-${process.pid}`
+const AUTO_PROMPT = '检查当前事项的交付结果。\n保留中文与 `code` 格式，并提交待确认。'
 const MARKER = `REMOTE_AGENT_DISPATCH_${process.pid}`
 const COMPLETION = `${MARKER}_COMPLETED_BY_REMOTE_EXECUTOR`
 const CONTINUATION = `${MARKER}_CONTINUE_MANUAL_SESSION`
@@ -140,7 +141,7 @@ export async function createAutoTaggedIssue(
     method: 'POST',
     body: JSON.stringify({
       name: `${MARKER}_AUTO_TAG`,
-      prompt: 'Complete the bound Issue with the configured agent model.',
+      prompt: AUTO_PROMPT,
       trigger_type: 'event',
       event_type: 'task.tag_added',
       event_config: { executionTarget: 'existing_issue', tags: ['auto'] },
@@ -323,7 +324,12 @@ async function verifyManualSessionReply(
     'The completed reply was not persisted before refreshing its Issue',
     timeoutMs
   )
-  const completedIssue = await request(`/api/v1/loop-items/${issueId}`)
+  const completedIssue = await waitForValue(
+    () => request(`/api/v1/loop-items/${issueId}`),
+    item => item.status === 'in_review' && item.execution_state === 'succeeded' && item,
+    'The remote session reply did not return its Issue to review',
+    timeoutMs
+  )
   const refreshedTitle = `${completedIssue.title} · refreshed`
   const refreshedIssue = await request(`/api/v1/loop-items/${issueId}`, {
     method: 'PATCH',
@@ -649,6 +655,12 @@ export function createDesktopScenario({
         return true
       }
       modelRequests += 1
+      if (modelRequests === 2) {
+        assert.ok(
+          serialized.includes(JSON.stringify(AUTO_PROMPT).slice(1, -1)),
+          'The remote agent did not receive the saved multiline automation prompt'
+        )
+      }
       assert.equal(body.model, MODEL_LABEL, 'The executor did not use the assigned Team model')
       assert.equal(
         serialized.includes('You are the manager for one project Issue.'),
@@ -1015,8 +1027,9 @@ export function createDesktopScenario({
         'Managing a default human automation invoked the model'
       )
       assert.equal(dispatchBoundary.verified, true, 'Dispatch scope tools were not exercised')
+      // Cloud dispatch sends the bound Issue URI and agent instructions, not the Issue title.
       delegation = createIssueDelegationModel({
-        marker,
+        marker: MARKER,
         acknowledgment: '开始检查。',
         result,
         privateEvidence,

@@ -1,3 +1,4 @@
+import { sep } from 'node:path'
 import { openBottomWorkspaceTerminal } from './conversation-layout.mjs'
 import { verifyWorkspaceFileDrag } from './path-attachment-flows.mjs'
 import { sendPrompt } from './conversation-navigation.mjs'
@@ -891,10 +892,12 @@ async function verifyArchiveRestore(context) {
     context.control.releaseScenarioResponse(WORKTREE_RESTART_SCENARIO)
   }
 
+  // The executor stores worktree records under slash-separated path keys.
+  const recordKey = task.workspacePath.split(sep).join('/').replace(/\/+$/, '')
   const archivedRecord = await waitForCondition(
     async () => {
       const archivedState = await readJson(join(context.runtimeWorkDirectory, 'worktrees.json'))
-      const record = archivedState.records?.[task.workspacePath]
+      const record = archivedState.records?.[recordKey]
       return record?.state === 'restorable' ? record : null
     },
     DEFAULT_STEP_TIMEOUT_MS,
@@ -938,7 +941,7 @@ async function verifyArchiveRestore(context) {
   )
   const restoredState = await readJson(join(context.runtimeWorkDirectory, 'worktrees.json'))
   assert.equal(
-    restoredState.records?.[task.workspacePath]?.state,
+    restoredState.records?.[recordKey]?.state,
     'active',
     'Restoring did not return the Worktree record to active state'
   )
