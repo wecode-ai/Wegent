@@ -661,9 +661,11 @@ class RealCloudEnvironment {
       mysqlRequest({
         ...this.mysqlConnectionOptions,
         operation: 'query',
+        // MySQL bug #35239372: indexed reads can include discarded digest slots.
         sql: `SELECT DIGEST AS digest, COUNT_STAR AS statements,
                      SUM_ROWS_EXAMINED AS rowsExamined, FIRST_SEEN AS firstSeen
               FROM performance_schema.events_statements_summary_by_digest
+              IGNORE INDEX (SCHEMA_NAME)
               WHERE SCHEMA_NAME = %s AND DIGEST IS NOT NULL
               UNION ALL
               SELECT NULL, VARIABLE_VALUE, 0, NULL
