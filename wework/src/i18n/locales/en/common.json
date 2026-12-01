@@ -2396,6 +2396,7 @@
     "component_cache_empty": "No superseded component copies were found.",
     "component_cache_busy": "Wework is updating its components right now. Try again once the update finishes.",
     "component_cache_done": "Freed {{size}}.",
+    "component_cache_partial": "Freed {{size}}, then Wework started updating its components. Try again once the update finishes.",
     "component_cache_failed": "The component cache could not be cleaned up.",
     "core_dsh_plugins_title": "Wework plugins",
     "core_dsh_plugins_description": "Manage plugins that directly extend Wework desktop capabilities. Changes take effect after the Wework plugin runtime restarts.",

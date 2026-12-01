@@ -2109,6 +2109,22 @@ async function offerComponentCacheCleanup(
   })
   if (response !== 1) return
   const reclaimed = await controller.pruneCache()
+  // A stage can start while the confirmation is open, which leaves the sweep
+  // unfinished. Report that rather than a completed cleanup of zero bytes.
+  if (reclaimed.deferred) {
+    await dialog.showMessageBox(window, {
+      type: 'info',
+      message: reclaimed.directories
+        ? nativeDialogTemplate(copy.component_cache_partial, {
+            size: formatComponentCacheSize(reclaimed.bytes),
+          })
+        : copy.component_cache_busy,
+      buttons: [copy.component_cache_dismiss],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    return
+  }
   await dialog.showMessageBox(window, {
     type: 'info',
     message: nativeDialogTemplate(copy.component_cache_done, {

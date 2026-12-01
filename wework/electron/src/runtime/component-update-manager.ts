@@ -912,11 +912,15 @@ export class ComponentUpdateManager {
     if (!targets) return { directories: 0, bytes: 0, deferred: true }
     let bytes = 0
     let directories = 0
+    let interrupted = false
     for (const target of targets) {
       // Selection happened once, so re-check the two things that could have
       // changed since: a stage may have started, and a stage that reused this
       // directory may have committed it to `pending`. Stop rather than guess.
-      if (this.activeStage) break
+      if (this.activeStage) {
+        interrupted = true
+        break
+      }
       if (retainedBlobs(await this.readState()).get(target.id)?.has(target.archiveSha256)) continue
       const size = await directoryBytes(target.path)
       await rm(target.path, { recursive: true, force: true })
@@ -928,7 +932,10 @@ export class ComponentUpdateManager {
       bytes += size
       directories += 1
     }
-    return { directories, bytes }
+    // Totals always cover what was actually removed. `deferred` marks a sweep
+    // that stopped early, so a caller can report it as unfinished instead of
+    // reading a small total as a completed cleanup.
+    return interrupted ? { directories, bytes, deferred: true } : { directories, bytes }
   }
 }
 
