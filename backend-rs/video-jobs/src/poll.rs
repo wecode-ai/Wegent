@@ -94,19 +94,24 @@ async fn run_locked(state: &Arc<VideoJobs>, poll: &mut Poll) -> Result<Completio
         )
         .await;
     }
-    match poll_provider(state, poll).await {
-        Ok(value) => Ok(value),
-        Err(_error) => {
-            terminal(
-                state,
-                poll,
-                "FAILED",
-                Some("Video provider request failed"),
-                None,
-            )
-            .await
-        }
+    if poll.provider_protocol != "seedance" {
+        return fail_provider(state, poll).await;
     }
+    let Ok(data) = request(poll).await else {
+        return fail_provider(state, poll).await;
+    };
+    poll_provider(state, poll, &data).await
+}
+
+async fn fail_provider(state: &Arc<VideoJobs>, poll: &Poll) -> Result<Completion> {
+    terminal(
+        state,
+        poll,
+        "FAILED",
+        Some("Video provider request failed"),
+        None,
+    )
+    .await
 }
 
 fn continuation(poll: &Poll) -> Result<Completion> {
@@ -116,13 +121,13 @@ fn continuation(poll: &Poll) -> Result<Completion> {
     })
 }
 
-async fn poll_provider(state: &Arc<VideoJobs>, poll: &mut Poll) -> Result<Completion> {
-    if poll.provider_protocol != "seedance" {
-        bail!("Unsupported video provider")
-    }
-    let data = request(poll, 10).await?;
+async fn poll_provider(
+    state: &Arc<VideoJobs>,
+    poll: &mut Poll,
+    data: &Value,
+) -> Result<Completion> {
     let status = state.video_extensions.parse_status(
-        &data,
+        data,
         VideoStatus {
             progress: data["progress"].as_i64().unwrap_or(0),
             completed: data["status"] == "succeeded",
@@ -131,11 +136,11 @@ async fn poll_provider(state: &Arc<VideoJobs>, poll: &mut Poll) -> Result<Comple
         },
     );
     poll.last_progress = estimate(status.progress, poll.poll_count, poll.last_progress);
-    if !store::save(state, poll, None, poll.last_progress, None, None, None).await? {
+    if !store::save(state, poll, None, poll.last_progress, None, None).await? {
         return Ok(Completion::Success(json!({"status":"stale"})));
     }
     if status.completed {
-        return complete_video(state, poll).await;
+        return complete_video(state, poll, data).await;
     }
     if status.failed {
         return terminal(
@@ -161,7 +166,7 @@ async fn poll_provider(state: &Arc<VideoJobs>, poll: &mut Poll) -> Result<Comple
     continuation(poll)
 }
 
-async fn request(poll: &Poll, seconds: u64) -> Result<Value> {
+async fn request(poll: &Poll) -> Result<Value> {
     let base = poll.model_config["base_url"]
         .as_str()
         .unwrap_or("")
@@ -171,8 +176,8 @@ async fn request(poll: &Poll, seconds: u64) -> Result<Value> {
         .map_err(|_| anyhow::anyhow!("Invalid video provider URL"))?
         .push(&poll.job_id);
     let http = brz_http::Client::builder()
-        .connect_timeout(Duration::from_secs(seconds))
-        .read_timeout(Duration::from_secs(seconds))
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(10))
         .configure(|b| b.redirect(brz_http::reqwest::redirect::Policy::none()))
         .build()?;
     let mut request = http
@@ -219,13 +224,12 @@ fn estimate(provider: i64, count: u32, last: i64) -> i64 {
     next.max(last).min(99)
 }
 
-async fn complete_video(state: &Arc<VideoJobs>, poll: &Poll) -> Result<Completion> {
+async fn complete_video(state: &Arc<VideoJobs>, poll: &Poll, data: &Value) -> Result<Completion> {
     let mut progress = poll.clone();
     progress.last_progress = 99;
     emit_chunk(state, &progress, "streaming", true).await?;
-    let data = request(poll, 30).await?;
     let result = state.video_extensions.parse_result(
-        &data,
+        data,
         VideoResult {
             video_url: data
                 .pointer("/content/video_url")
@@ -240,10 +244,14 @@ async fn complete_video(state: &Arc<VideoJobs>, poll: &Poll) -> Result<Completio
     let artifact = match state
         .video_extensions
         .prepare_artifact(&result, poll.user_id, poll.task_id, poll.subtask_id)
-        .await?
+        .await
     {
-        Some(artifact) => artifact,
-        None => upload(state, poll, &result).await?,
+        Ok(Some(artifact)) => artifact,
+        Ok(None) => match upload(state, poll, &result).await {
+            Ok(artifact) => artifact,
+            Err(_) => return fail_provider(state, poll).await,
+        },
+        Err(_) => return fail_provider(state, poll).await,
     };
     let mut block = json!({"id":poll.video_block_id,"type":"video","status":"done","is_placeholder":false,"video_url":artifact.video_url,"video_thumbnail":artifact.thumbnail,"video_duration":artifact.duration,"video_attachment_id":artifact.attachment_id,"video_progress":100,"timestamp":chrono::Utc::now().timestamp_millis()});
     for (key, value) in artifact.block_metadata {
@@ -251,17 +259,7 @@ async fn complete_video(state: &Arc<VideoJobs>, poll: &Poll) -> Result<Completio
     }
     let result =
         json!({"value":"Video generation completed","image":artifact.thumbnail,"blocks":[block]});
-    if store::save(
-        state,
-        poll,
-        Some("COMPLETED"),
-        100,
-        None,
-        Some(&result),
-        None,
-    )
-    .await?
-    {
+    if store::save_video_completion(state, poll, &result).await? {
         let mut websocket = result.clone();
         websocket["blocks"][0]["video_url"] = artifact.websocket_video_url.into();
         emit(
@@ -352,17 +350,7 @@ async fn poll_card(state: &Arc<VideoJobs>, poll: &mut Poll) -> Result<Completion
     if snapshot.status == "completed" {
         return terminal(state, poll, "COMPLETED", None, Some(block)).await;
     }
-    if store::save(
-        state,
-        poll,
-        None,
-        snapshot.progress,
-        Some(&block),
-        None,
-        None,
-    )
-    .await?
-    {
+    if store::save(state, poll, None, snapshot.progress, Some(&block), None).await? {
         emit_card(state, poll, &block).await?;
     }
     if poll.poll_count >= super::maximum() {
@@ -408,7 +396,6 @@ async fn terminal(
         Some(status),
         poll.last_progress,
         block.as_ref(),
-        None,
         error,
     )
     .await?

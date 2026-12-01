@@ -14,7 +14,7 @@
 //! in the recorded header/API-key placeholders) and render as `""`.
 use serde_json::{Map, Value};
 
-fn media_model_type(value: &Value) -> Option<&'static str> {
+pub fn media_model_type(value: &Value) -> Option<&'static str> {
     let value = value.as_str()?.trim();
     if value.eq_ignore_ascii_case("image") {
         Some("image")

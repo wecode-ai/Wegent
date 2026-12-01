@@ -396,10 +396,7 @@ pub async fn build_execution_request(
     let requested: Vec<Value> = preload_skills.iter().cloned().map(Value::String).collect();
     let request = build_request(state, input, false, &requested, generation).await?;
     if generation.is_some()
-        && !matches!(
-            request.model_config["modelType"].as_str(),
-            Some("image" | "video")
-        )
+        && super::model_config::media_model_type(&request.model_config["modelType"]).is_none()
     {
         return Err(FastApiError::detail(
             brz_http_server::StatusCode::BAD_REQUEST,
@@ -689,7 +686,7 @@ async fn build_request_with_runtime(
                     FastApiError::internal()
                 })?;
                 config.insert("model_name".into(), Value::String(model.name.clone()));
-                if config.get("modelType").and_then(Value::as_str) == Some("video") {
+                if super::model_config::media_model_type(&config["modelType"]) == Some("video") {
                     config.insert("model_owner_id".into(), Value::from(model.user_id));
                 }
                 config.insert(
