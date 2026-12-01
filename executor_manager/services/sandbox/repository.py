@@ -81,6 +81,9 @@ if ARGV[7] == "" or ARGV[8] ~= "" then
         or (ARGV[8] ~= "" and current.status ~= ARGV[8]) then
         return 0
     end
+    if updated.status == "running" and sandbox.status ~= "running" then
+        return 0
+    end
     if updated.status == "running" and current.status ~= "pending"
         and (current.status ~= "running" or current.started_at ~= updated.started_at) then
         return 0

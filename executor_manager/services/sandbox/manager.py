@@ -2138,14 +2138,23 @@ class SandboxManager(metaclass=SingletonMeta):
 
         executions, _ = self._repository.list_executions(sandbox.sandbox_id)
         for execution in executions:
-            if execution.status is ExecutionStatus.RUNNING:
-                execution.set_failed("Sandbox crashed")
-                self._repository.save_execution(
-                    execution,
-                    expected_runtime=sandbox,
-                    lease_owner=owner,
-                    expected_status=ExecutionStatus.RUNNING,
-                )
+            status = execution.status
+            if status not in (ExecutionStatus.PENDING, ExecutionStatus.RUNNING):
+                continue
+            admitted_at = execution.metadata.get("admitted_runtime_created_at")
+            if admitted_at is not None and (
+                admitted_at != sandbox.created_at
+                or execution.metadata.get("admitted_runtime_container")
+                != sandbox.container_name
+            ):
+                continue
+            execution.set_failed("Sandbox crashed")
+            self._repository.save_execution(
+                execution,
+                expected_runtime=sandbox,
+                lease_owner=owner,
+                expected_status=status,
+            )
 
         # Keep the session available for polling and later GC.
         await self._await_sandbox_deletion(

@@ -2562,6 +2562,15 @@ class TestSandboxManager:
         lease = MagicMock(lock_name="task-lifecycle:12345", owner_token="owner")
         lease.lost.is_set.return_value = False
         save = mocker.spy(manager._repository, "save_sandbox")
+        from executor_manager.models.sandbox import Execution, ExecutionStatus
+
+        pending = Execution.create(
+            sandbox.sandbox_id, "work", {"task_id": 12345, "subtask_id": 1}
+        )
+        mocker.patch.object(
+            manager._repository, "list_executions", return_value=([pending], None)
+        )
+        persist_execution = mocker.spy(manager._repository, "save_execution")
 
         # Mock ExecutorDispatcher to avoid actual Docker calls
         mock_executor = MagicMock()
@@ -2575,6 +2584,11 @@ class TestSandboxManager:
 
         assert save.call_args.args[0].status is SandboxStatus.FAILED
         assert save.call_args.kwargs["lease_owner"] == ("task-lifecycle:12345", "owner")
+        assert (
+            persist_execution.call_args.kwargs["expected_status"]
+            is ExecutionStatus.PENDING
+        )
+        assert pending.status is ExecutionStatus.FAILED
         mock_executor.delete_executor.assert_called_once_with(
             sandbox.container_name, can_delete=mocker.ANY
         )
