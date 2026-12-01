@@ -1,4 +1,5 @@
 import { tmpdir } from 'node:os'
+import { withProjectRenderer } from './project-create-test-utils.mjs'
 import { waitForValue } from './wait.mjs'
 
 import {
@@ -286,7 +287,14 @@ async function verifyWorkbenchBackgroundSurfaces({ control }) {
       'The desktop sidebar'
     )
     // The resting card is transparent; hovering it intentionally adds a 30% fill.
-    await control.command('hover', WORKBENCH_SIDEBAR_SELECTOR)
+    await withProjectRenderer((client, target) =>
+      client({
+        action: 'command',
+        target,
+        method: 'Input.dispatchMouseEvent',
+        params: { type: 'mouseMoved', x: sidebar.left + sidebar.width / 2, y: sidebar.top + 1 },
+      })
+    )
     await assertClassAndAlpha(
       control,
       `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="task-suggestion-category-explore"]`,
