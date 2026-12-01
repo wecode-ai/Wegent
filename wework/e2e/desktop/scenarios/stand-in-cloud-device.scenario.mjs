@@ -38,6 +38,7 @@ import { CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID, fetchJson } from '../modules/
 import {
   assistantMessage,
   createSse,
+  modelMessageText,
   readRequestBody,
   responseCompleted,
   responseCreated,
@@ -462,7 +463,7 @@ export function createDesktopScenario({
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(req)
-      const input = JSON.stringify(body.input ?? [])
+      const input = modelMessageText(body.input?.findLast(item => item.role === 'user'))
       const localReopened = input.includes(LOCAL_REOPEN_PROMPT)
       const reopened = input.includes(REOPEN_PROMPT) || localReopened
       const peerFallback = input.includes(PEER_FALLBACK_PROMPT)
