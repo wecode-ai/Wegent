@@ -39,12 +39,13 @@ export function createRemoteManagerCancellation() {
         timeoutMs
       )
       assert.equal(runtimeDeviceId(running), REMOTE_DOCKER_DEVICE_ID)
+      const managerTaskId = `${running.runtimeTaskId}-manager-initial`
       const binding = await waitForValue(
         () => request(`/api/v1/loop-items/${issueId}/tasks`),
         bindings =>
           bindings.find(
             task =>
-              task.device_id === REMOTE_DOCKER_DEVICE_ID && task.task_id === running.runtimeTaskId
+              task.device_id === REMOTE_DOCKER_DEVICE_ID && task.task_id === managerTaskId
           ),
         'The cancellation Issue did not bind its running manager task',
         timeoutMs
