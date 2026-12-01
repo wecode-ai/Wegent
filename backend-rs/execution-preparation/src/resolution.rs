@@ -31,7 +31,11 @@ use wegent_backend_persistence::sql_support::{StatementArg, placeholders};
 pub use wegent_resource_store::kind_rows::*;
 
 mod model_binding;
-pub use model_binding::{resolve_execution_model, resolve_model_for_bot_with_override};
+pub use model_binding::{
+    RecordedModel, resolve_execution_model, resolve_model_for_bot_with_override,
+    resolve_recorded_model,
+};
+use model_binding::{find_model_with_namespace, first_visible_model};
 
 /// `KindReader.get_by_id(kind=Team)`: one Team row.
 pub async fn team_by_id<M: Mysql>(mysql: &M, team_id: i64) -> MysqlResult<Option<KindRow>> {
@@ -462,6 +466,7 @@ async fn referenced_model_lookup<M: Mysql>(
     name: &str,
     group_names: &[String],
     pending: &mut Vec<String>,
+    recorded: Option<RecordedModel<'_>>,
 ) -> MysqlResult<Option<KindRow>> {
     let (statement, arguments) = if group_names.is_empty() {
         (
@@ -511,7 +516,7 @@ async fn referenced_model_lookup<M: Mysql>(
         named_rows_arguments(pending, target_ids.into_iter().map(StatementArg::Int)),
     )
     .await?;
-    Ok(first_requested_row(matches, name))
+    Ok(first_visible_model(matches, name, recorded))
 }
 
 /// `_find_model_with_namespace`: the caller's private Model, then a referenced
@@ -527,14 +532,14 @@ async fn referenced_model_lookup<M: Mysql>(
 /// `False`, while the executing resolution enforces the public-user whitelist.
 /// The caller row is read in both cases, as the source reads it unconditionally
 /// after the public Model resolves.
-///
-async fn find_model_with_namespace<R: Redis>(
+async fn find_visible_model<R: Redis>(
     mysql: &MysqlService,
     resolvers: &EntityResolvers<R>,
     redis: Option<&R>,
     user_id: i64,
     name: &str,
     enforce_public_whitelist: bool,
+    recorded: Option<RecordedModel<'_>>,
 ) -> MysqlResult<Option<KindRow>> {
     // `_read_direct` keeps one pending-name set per kind
     // (`capability_lookup.py:135-148`): the requested name plus any
@@ -548,13 +553,15 @@ async fn find_model_with_namespace<R: Redis>(
         )
         .await?;
         extend_pending(&mut pending, bind_model_pointers(&rows));
-        if let Some(model) = first_requested_row(rows, name) {
+        if let Some(model) = first_visible_model(rows, name, recorded) {
             return Ok(Some(model));
         }
     }
     // `lookup.referenced("Model", name, "default")`: the approved Model shared
     // with the caller's user target.
-    if let Some(model) = referenced_model_lookup(mysql, user_id, name, &[], &mut pending).await? {
+    if let Some(model) =
+        referenced_model_lookup(mysql, user_id, name, &[], &mut pending, recorded).await?
+    {
         return Ok(Some(model));
     }
     // `Search group models`: `get_user_groups(db, user_id)`.
@@ -567,7 +574,7 @@ async fn find_model_with_namespace<R: Redis>(
         )
         .await?;
         extend_pending(&mut pending, bind_model_pointers(&rows));
-        if let Some(model) = first_requested_row(rows, name) {
+        if let Some(model) = first_visible_model(rows, name, recorded) {
             return Ok(Some(model));
         }
         // `for group_name in user_groups: lookup.referenced("Model", name,
@@ -575,7 +582,8 @@ async fn find_model_with_namespace<R: Redis>(
         // covers every group namespace in one listing, and later group calls
         // only re-match the pending names.
         if let Some(model) =
-            referenced_model_lookup(mysql, user_id, name, &user_groups, &mut pending).await?
+            referenced_model_lookup(mysql, user_id, name, &user_groups, &mut pending, recorded)
+                .await?
         {
             return Ok(Some(model));
         }
@@ -586,7 +594,7 @@ async fn find_model_with_namespace<R: Redis>(
         named_rows_arguments(&pending, []),
     )
     .await?;
-    let Some(model) = first_requested_row(public_rows, name) else {
+    let Some(model) = first_visible_model(public_rows, name, recorded) else {
         return Ok(None);
     };
     // `is_public_model_allowed_for_user`: the caller's row, then the

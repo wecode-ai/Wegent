@@ -188,7 +188,9 @@ async fn kind(
 }
 
 async fn model(state: &VideoJobs, user_id: i64, task: &Value, job: &Value) -> Result<Value> {
-    use wegent_execution_preparation::resolution::{ModelResolutionError, resolve_execution_model};
+    use wegent_execution_preparation::resolution::{
+        ModelResolutionError, RecordedModel, resolve_execution_model, resolve_recorded_model,
+    };
 
     let username: Option<(String,)> = state
         .mysql
@@ -201,19 +203,18 @@ async fn model(state: &VideoJobs, user_id: i64, task: &Value, job: &Value) -> Re
     if let Some(name) = job["model_name"].as_str().filter(|name| !name.is_empty()) {
         // A job already exists at this provider. Re-resolve credentials with
         // the original caller's access and keep the recorded model identity.
-        let model = resolve_execution_model(
+        let model = resolve_recorded_model(
             &state.mysql,
             &state.entity_resolvers,
             state.redis.as_ref(),
             user_id,
-            name,
+            RecordedModel {
+                name,
+                namespace: job["model_namespace"].as_str(),
+                owner_id: job["model_owner_id"].as_i64(),
+            },
         )
-        .await
-        .map_err(|error| match error {
-            ModelResolutionError::Mysql(error) => anyhow::Error::from(error),
-            ModelResolutionError::Invalid(message) => anyhow::Error::msg(message),
-        })?
-        .filter(|model| matches_recorded_model(job, model))
+        .await?
         .ok_or_else(|| anyhow::anyhow!("Recorded video model is unavailable"))?;
         return (state.model_config)(&model.json.0["spec"], user_id, &username);
     }
@@ -298,53 +299,9 @@ async fn model(state: &VideoJobs, user_id: i64, task: &Value, job: &Value) -> Re
     Ok(json!({}))
 }
 
-fn matches_recorded_model(
-    job: &Value,
-    model: &wegent_execution_preparation::resolution::KindRow,
-) -> bool {
-    job["model_name"].as_str() == Some(model.name.as_str())
-        && job["model_namespace"]
-            .as_str()
-            .is_none_or(|namespace| namespace == model.namespace)
-        && job["model_owner_id"]
-            .as_i64()
-            .is_none_or(|owner| owner == model.user_id)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn recovery_does_not_poll_a_recorded_job_with_a_shadowing_model() {
-        let mut model = wegent_execution_preparation::resolution::KindRow {
-            id: 1,
-            user_id: 0,
-            kind: "Model".into(),
-            name: "video-provider".into(),
-            namespace: "default".into(),
-            json: Json(Value::Null),
-            is_active: 1,
-            created_at: None,
-            updated_at: None,
-        };
-        let job = json!({
-            "model_name": "video-provider",
-            "model_namespace": "default",
-            "model_owner_id": 0,
-        });
-        assert!(matches_recorded_model(&job, &model));
-        model.user_id = 42;
-        assert!(!matches_recorded_model(&job, &model));
-        model.user_id = 0;
-        model.namespace = "another-group".into();
-        assert!(!matches_recorded_model(&job, &model));
-        // Older rows recorded the name without the owner or namespace.
-        assert!(matches_recorded_model(
-            &json!({"model_name": "video-provider"}),
-            &model
-        ));
-    }
 
     #[test]
     fn recovery_uses_utc_for_naive_legacy_timestamps_and_only_recovers_polling() {

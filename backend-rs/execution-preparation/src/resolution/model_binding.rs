@@ -2,9 +2,77 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    EntityResolvers, KindRow, ModelResolutionError, MysqlResult, MysqlService, Redis, Value,
-    bind_model_pointer, check_model_override, find_model_with_namespace,
+    EntityResolvers, KindRow, ModelResolutionError, MysqlResult, MysqlService, NamedKindRow, Redis,
+    Value, bind_model_pointer, check_model_override, find_visible_model,
 };
+
+pub(super) async fn find_model_with_namespace<R: Redis>(
+    mysql: &MysqlService,
+    resolvers: &EntityResolvers<R>,
+    redis: Option<&R>,
+    user_id: i64,
+    name: &str,
+    enforce_public_whitelist: bool,
+) -> MysqlResult<Option<KindRow>> {
+    find_visible_model(
+        mysql,
+        resolvers,
+        redis,
+        user_id,
+        name,
+        enforce_public_whitelist,
+        None,
+    )
+    .await
+}
+
+#[derive(Clone, Copy)]
+pub struct RecordedModel<'a> {
+    pub name: &'a str,
+    pub namespace: Option<&'a str>,
+    pub owner_id: Option<i64>,
+}
+
+/// Recheck visibility while selecting the provider already recorded by a job.
+pub async fn resolve_recorded_model<R: Redis>(
+    mysql: &MysqlService,
+    resolvers: &EntityResolvers<R>,
+    redis: Option<&R>,
+    user_id: i64,
+    recorded: RecordedModel<'_>,
+) -> MysqlResult<Option<KindRow>> {
+    find_visible_model(
+        mysql,
+        resolvers,
+        redis,
+        user_id,
+        recorded.name,
+        true,
+        Some(recorded),
+    )
+    .await
+}
+
+pub(super) fn first_visible_model(
+    rows: Vec<NamedKindRow>,
+    name: &str,
+    recorded: Option<RecordedModel<'_>>,
+) -> Option<KindRow> {
+    rows.into_iter()
+        .find(|row| {
+            row.requested_name == name
+                && recorded.is_none_or(|recorded| {
+                    row.kind.name == recorded.name
+                        && recorded
+                            .namespace
+                            .is_none_or(|namespace| row.kind.namespace == namespace)
+                        && recorded
+                            .owner_id
+                            .is_none_or(|owner_id| row.kind.user_id == owner_id)
+                })
+        })
+        .map(|row| row.kind)
+}
 
 /// `_resolve_model_for_bot` with a task-level `override_model_name`
 /// (`model_resolver.py:461-566`).
