@@ -547,6 +547,9 @@ async function waitForSnapshot(
       testId.startsWith('runtime-local-task-') ||
       testId.startsWith('composer-plugin-') ||
       testId.startsWith('plugin-trial-') ||
+      testId.startsWith('plugin-detail-') ||
+      testId.startsWith('plugin-skill-open-') ||
+      testId.startsWith('plugin-version-submit-') ||
       testId.startsWith('workspace-') ||
       testId.startsWith('bottom-workspace-') ||
       [

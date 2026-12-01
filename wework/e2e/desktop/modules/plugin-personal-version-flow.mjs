@@ -544,7 +544,7 @@ export async function verifyPersonalPluginVersionSubmission({
       snapshot.testIds.includes('plugin-version-submit-notice') &&
       snapshot.testIds.some(id => id.startsWith('plugin-detail-share-')) &&
       skillTestIds.every(id => snapshot.testIds.includes(id)),
-    'The management entry did not open the complete personal plugin detail',
+    `The management entry did not open the complete personal plugin detail with Skills ${JSON.stringify(skillTestIds)}`,
     10_000
   )
   assert.deepEqual(
