@@ -17,10 +17,9 @@ use crate::{
     protocol::ExecutionRequest,
 };
 
-use super::mcp_environment::bind_context;
-#[cfg(test)]
-use super::mcp_environment::context_variable;
 use super::mcp_environment::{bind_available_context, retain_available_servers, visit_strings};
+#[cfg(test)]
+use super::mcp_environment::{bind_context, context_variable};
 
 pub(super) async fn validate_role_runtime(binary: &str) -> Result<(), String> {
     // Older runtimes accept the role definition but do not enforce MCP exclusions.
@@ -249,19 +248,25 @@ pub(super) fn cloud_member_servers(
     let mut unavailable = Vec::new();
     let mut servers = configured_member_servers(member);
     servers.retain(|name, raw| {
-        let mut bindings = BTreeMap::new();
         let result = normalize_member_server(name, raw)
-            .and_then(|()| {
-                super::mcp_environment::bind_server_context(raw, &context, None, &mut bindings)
-            })
-            .and_then(|()| super::mcp_environment::resolve_context(raw, &bindings))
-            .and_then(|()| crate::mcp_utils::validate_mcp_server_definition(raw));
+            .and_then(|()| bind_member_server(raw, &context, None));
         if result.is_err() {
             unavailable.push(name.clone());
         }
         result.is_ok()
     });
     (servers, unavailable)
+}
+
+fn bind_member_server(
+    server: &mut Value,
+    context: &Value,
+    token: Option<&str>,
+) -> Result<(), String> {
+    let mut bindings = BTreeMap::new();
+    super::mcp_environment::bind_server_context(server, context, token, &mut bindings)?;
+    super::mcp_environment::resolve_context(server, &bindings)?;
+    crate::mcp_utils::validate_mcp_server_definition(server)
 }
 
 pub(super) fn cloud_member_request(request: &ExecutionRequest) -> ExecutionRequest {
@@ -362,12 +367,10 @@ fn member_servers(member: &ExecutionRequest) -> Result<BTreeMap<String, Value>, 
     for (name, server) in &mut servers {
         normalize_member_server(name, server)?;
     }
-    let mut bindings = BTreeMap::new();
-    bind_context(&mut servers, member, &mut bindings)?;
-    for server in servers.values_mut() {
-        super::mcp_environment::resolve_context(server, &bindings)?;
-        crate::mcp_utils::validate_mcp_server_definition(server)?;
-    }
+    let context = member.variable_context();
+    retain_available_servers(&mut servers, member, "native_member_binding", |_, raw| {
+        bind_member_server(raw, &context, member.auth_token.as_deref()).map(|()| true)
+    });
     Ok(servers)
 }
 
@@ -836,14 +839,17 @@ mod tests {
     }
 
     #[test]
-    fn manager_registers_member_transport_even_when_an_optional_mcp_is_unconfigured() {
+    fn manager_registers_healthy_member_transports_when_other_mcps_lack_context() {
         let home = tempfile::tempdir().unwrap();
         let mut request = ExecutionRequest {
             auth_token: Some("host-manager-secret".into()),
             bot: json!([{"native_capability_scope":"bot"}, {"name":"member",
             "mcp_servers":{
                 "private":{"command":"member-command","env":{"KEY":"member-secret"}},
-                "optional":{"url":"${{task_data.user_mcps.fixture.url}}"}
+                "optional":{"url":"${{task_data.user_mcps.fixture.url}}"},
+                "required":{"url":"https://fixture.invalid/${{task_data.required_context}}"},
+                "host_grant":{"url":"https://fixture.invalid/mcp",
+                    "headers":{"Authorization":"Bearer ${{auth_token}}"}}
             }}]),
             ..Default::default()
         };
