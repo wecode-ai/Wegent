@@ -404,12 +404,11 @@ export function createDesktopScenario(options) {
           text: NOTIFICATION_REQUEST,
           value: 'data-search-region-id',
         })
+        const userMessageBubble = `${CHAT} div:has(> [data-testid="user-message-content"][data-search-region-id=${JSON.stringify(userMessageId)}])`
         assert.notEqual(
-          await control.command(
-            'getComputedStyleValue',
-            `${userMessage}[data-search-region-id=${JSON.stringify(userMessageId)}]`,
-            { value: 'background-color' }
-          ),
+          await control.command('getComputedStyleValue', userMessageBubble, {
+            value: 'background-color',
+          }),
           TRANSPARENT_BACKGROUND,
           'The user message keeps its filled bubble'
         )
