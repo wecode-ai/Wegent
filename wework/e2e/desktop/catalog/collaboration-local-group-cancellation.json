@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 62000,
   "scenario": "./scenarios/collaboration-local-group-cancellation.scenario.mjs",
   "scenarioOnly": true,

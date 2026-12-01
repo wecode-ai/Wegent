@@ -145,6 +145,7 @@ export function IssueCreate({
     createCollaborationTranslator(messages === collaborationMessages.en ? 'en' : 'zh-CN')
   return (
     <div
+      data-collaboration-issue-create-dialog=""
       data-testid={collaborationTestIds.createIssueDialog}
       data-execution-environment-readiness={environmentReadiness}
     >

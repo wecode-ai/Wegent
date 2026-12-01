@@ -1225,3 +1225,93 @@ async fn paused_and_removed_source_backlogs_do_not_occupy_the_eligible_event_bud
     );
     assert!(store.stand_in_actions(7).unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn private_personal_coordinator_routes_an_owned_event_and_denies_other_scopes() {
+    use crate::local::app_ipc::AppIpcServer;
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, mut settings) = fixture(root.path());
+    settings["roles"][0]["prompt"] = json!("Investigate incoming deployment questions");
+    settings["roles"][0]["connections"][0]["policy"]["immediate"] = json!(true);
+    store.save_personal_stand_in(7, "mac", settings).unwrap();
+    let event = store
+        .enqueue_stand_in_event(7, json!(["owned"]), connection_event())
+        .unwrap();
+    store
+        .enqueue_stand_in_event(8, json!(["foreign"]), connection_event())
+        .unwrap();
+    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+        backend_url: "http://127.0.0.1:1".into(),
+        auth_token: "fixture-session".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    });
+    let connection = handler.backend_connection.clone();
+    let socket = AppIpcServer::new()
+        .with_personal_coordination_owner(7)
+        .with_runtime_work_handler(handler);
+    let context = socket
+        .dispatch("runtime.coordination.contexts", json!({"userId":8}))
+        .await
+        .unwrap();
+    assert_eq!(context["contexts"].as_array().unwrap().len(), 1);
+    assert_eq!(context["contexts"][0]["id"], "personal:7");
+    for (method, params) in [
+        (
+            "runtime.coordination.snapshot",
+            json!({"contextId":"personal:8"}),
+        ),
+        (
+            "runtime.coordination.snapshot",
+            json!({"contextId":"project:other"}),
+        ),
+        (
+            "runtime.coordination.wake",
+            json!({"contextId":"personal:7"}),
+        ),
+        ("runtime.tasks.list", json!({})),
+        ("runtime.connections.cli", json!({})),
+    ] {
+        assert_eq!(
+            socket.dispatch(method, params).await.unwrap_err().code,
+            "permission_denied"
+        );
+    }
+    let snapshot = socket
+        .dispatch(
+            "runtime.coordination.snapshot",
+            json!({
+                "contextId":"personal:7", "revision":context["contexts"][0]["revision"]
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(snapshot["events"][0]["id"], event["id"]);
+    let commit = json!({"contextId":"personal:7", "snapshotId":snapshot["id"],
+        "nextWakeAt":null, "actions":[{"kind":"dispatch_work","roleId":"default","eventIds":[event["id"]]}]});
+    socket
+        .dispatch("runtime.coordination.commit", commit.clone())
+        .await
+        .unwrap();
+    socket
+        .dispatch("runtime.coordination.commit", commit)
+        .await
+        .unwrap();
+    assert_eq!(store.stand_in_actions(7).unwrap().len(), 1);
+    assert!(store.stand_in_actions(8).unwrap().is_empty());
+
+    connection
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .authenticated_user_id = Some(8);
+    assert_eq!(
+        socket
+            .dispatch("runtime.coordination.contexts", json!({}))
+            .await
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+}

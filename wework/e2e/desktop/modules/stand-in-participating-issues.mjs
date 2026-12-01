@@ -31,6 +31,9 @@ export function createParticipatingIssuesStory({ uiTimeoutMs, modelResponseTimeo
       res.end(createSse([responseCreated(id), assistantMessage(MARKER), responseCompleted(id)]))
       return true
     },
+    diagnostics() {
+      return { modelTurns }
+    },
     async verify(control, cloud) {
       async function request(path, method = 'GET', body) {
         const response = await fetch(`${cloud.backendUrl}/api${path}`, {
@@ -41,8 +44,12 @@ export function createParticipatingIssuesStory({ uiTimeoutMs, modelResponseTimeo
           },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
           signal: AbortSignal.timeout(uiTimeoutMs),
+        }).catch(error => {
+          throw new Error(`${method} ${path} failed before response headers`, { cause: error })
         })
-        const text = await response.text()
+        const text = await response.text().catch(error => {
+          throw new Error(`${method} ${path} failed while reading the response`, { cause: error })
+        })
         assert.ok(response.ok, `${method} ${path}: ${response.status} ${text}`)
         return text ? JSON.parse(text) : null
       }

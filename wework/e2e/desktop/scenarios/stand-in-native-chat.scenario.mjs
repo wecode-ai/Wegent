@@ -419,6 +419,8 @@ export function createDesktopScenario(options) {
         if (notificationResponse && !notificationResponse.writableEnded) notificationResponse.end()
         await control.command('focusMainWindow', 'body')
       }
+      active = false
+      await sessions.verifyArchiveRecovery(control)
     },
     diagnostics() {
       return {

@@ -281,6 +281,7 @@ pub(crate) fn stand_in_mcp_client_config(
     context.stand_in_delivery =
         active_delivery(request).or_else(|| DeliveryContext::from_request(request));
     context.stand_in = Some(identity);
+    context.stand_in_private_conversation = request.stand_in_private_conversation;
     context.stand_in_caller_command = request
         .extra
         .get("runtime_command_id")
@@ -581,7 +582,14 @@ pub(super) async fn call(
                 .stand_in_delivery
                 .as_ref()
                 .map(|turn| turn.role_device.as_str());
-            let result = memory_call(role_device, store, identity, name, arguments);
+            let result = memory_call(
+                role_device,
+                store,
+                identity,
+                context.stand_in_private_conversation,
+                name,
+                arguments,
+            );
             if name == "search_memories" {
                 if let (Some(delivery), Ok(page)) = (&context.stand_in_delivery, &result) {
                     delivery.remember_page(page);
@@ -778,6 +786,7 @@ fn memory_call(
     read_device: Option<&str>,
     store: &LocalTaskStore,
     identity: &StandInMcpIdentity,
+    private_conversation: bool,
     name: &str,
     arguments: Value,
 ) -> Result<Value, String> {
@@ -876,7 +885,7 @@ fn memory_call(
     memory["restoreForgotten"] = json!(false);
     memory.as_object_mut().unwrap().remove("evidence");
     memory["scope"] = scope;
-    memory["sourceTaskId"] = if identity.project.is_some() {
+    memory["sourceTaskId"] = if identity.project.is_some() || private_conversation {
         json!(identity.task_id)
     } else {
         json!(format!(
@@ -1027,6 +1036,9 @@ async fn reply_to_work(
                     request,
                     text,
                     native_id,
+                    provider_task_id: (!email && native_id.is_none())
+                        .then(|| result["result"]["openTaskId"].as_str())
+                        .flatten(),
                     versions: versions
                         .as_ref()
                         .map(|(ghost, memory)| (*ghost, memory.as_str())),

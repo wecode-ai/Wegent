@@ -6,12 +6,10 @@
 //! (`app/services/loop_item_executions/service.py::claim_next_for_device`,
 //! `:1477-1538`).
 //!
-//! The queue read returns every structurally eligible row; the device must
-//! still satisfy the per-row claimability check (`_execution_is_claimable_by_device`,
-//! `:473-525`): current collaboration authority, the project/environment device
-//! set, and either the Runner route (`eligible_runner`) or the Issue's device
-//! affinity. Ordinary tasks are compiled before the claim transaction reserves
-//! capacity and links the Runtime task to the Issue.
+//! Pull reads a bounded set of execution IDs from the ready queue. A candidate
+//! still needs current collaboration authority, project and workspace device
+//! grants, and its Runner route or Issue affinity. The transaction rechecks
+//! these facts before it reserves capacity and links the task to the Issue.
 
 use std::collections::HashMap;
 
@@ -20,7 +18,7 @@ use chrono::NaiveDateTime;
 use serde_json::{Value, json};
 
 use crate::background_jobs::project::{
-    authority, device_access::personal_owner, routing, runner_recovery, store,
+    authority, routing, runner_failover, runner_recovery, store,
 };
 use crate::background_jobs::robot::{authority as robot_authority, model};
 use crate::device_identity::{
@@ -31,16 +29,18 @@ use crate::state::AppState;
 
 /// `assignment_pending` compiled by the source's hybrid property. The claim
 /// queue applies `= 0` to exclude assignments still being prepared.
+#[cfg(test)]
 pub(super) const ASSIGNMENT_REQUEST_OBJECT_EXPR: &str = "coalesce(lower(json_type(JSON_EXTRACT(JSON_EXTRACT(CASE WHEN (json_valid(loop_item_executions.execution_payload) = 1) THEN loop_item_executions.execution_payload ELSE '{}' END, '$.\"runtime_selection\"'), '$.\"assignment_request\"'))) = 'object', 0)";
 
 /// `uses_runner_routing` compiled by the source's hybrid property.
+#[cfg(test)]
 pub(super) const USES_RUNNER_ROUTING_EXPR: &str = "coalesce(lower(json_type(CASE WHEN (lower(json_type(JSON_EXTRACT(CASE WHEN (json_valid(loop_item_executions.execution_payload) = 1) THEN loop_item_executions.execution_payload ELSE '{}' END, '$.\"runtime_selection\"'))) = 'object') THEN JSON_EXTRACT(JSON_EXTRACT(CASE WHEN (json_valid(loop_item_executions.execution_payload) = 1) THEN loop_item_executions.execution_payload ELSE '{}' END, '$.\"runtime_selection\"'), '$.\"runner_routing\"') ELSE JSON_EXTRACT(CASE WHEN (json_valid(loop_item_executions.execution_payload) = 1) THEN loop_item_executions.execution_payload ELSE '{}' END, '$.\"runner_routing\"') END)) = 'object', 0) = 1";
 
 /// `CAPACITY_STATUSES`: a scope whose previous attempt may still own a
 /// Runtime process.
 const CAPACITY_STATUSES: &str = "'claimed', 'running', 'cancel_requested'";
 
-pub(super) const QUEUE_EXECUTION_COLUMNS: &str = "id, loop_item_id, cloud_project_id, \
+pub(crate) const QUEUE_EXECUTION_COLUMNS: &str = "id, loop_item_id, cloud_project_id, \
     executor_owner_user_id, assigner_user_id, agent_id, team_id, automation_run_id, \
     execution_environment, execution_device_id, runtime_device_id, runtime_task_id, status, observed_state, \
     approval_status, execution_payload, error_message, execution_note, version, \
@@ -48,7 +48,7 @@ pub(super) const QUEUE_EXECUTION_COLUMNS: &str = "id, loop_item_id, cloud_projec
 
 /// One queued execution row, limited to the fields used for selection and delivery.
 #[derive(FromMysqlRow)]
-pub(super) struct QueueExecutionRow {
+pub(crate) struct QueueExecutionRow {
     pub id: i64,
     pub loop_item_id: String,
     pub cloud_project_id: String,
@@ -76,7 +76,7 @@ pub(super) struct QueueExecutionRow {
 impl QueueExecutionRow {
     /// The durable facts the claimability checks read. Queue status is only
     /// `queued`, so `start_requested_at`/`completed_at` keep the row's values.
-    pub(super) fn execution(&self) -> model::Execution {
+    pub(crate) fn execution(&self) -> model::Execution {
         model::Execution {
             id: self.id,
             loop_item_id: self.loop_item_id.clone(),
@@ -219,16 +219,14 @@ pub(super) async fn reserve(
         if runner.json["spec"]["runtimeInstanceId"].as_str() != Some(command.runtime_instance_id) {
             return Ok(false);
         }
-        if !robot_authority::authorized_on(app, &mut query, &execution, Some(&issue))
-            .await.map_err(claim_error)?
-        {
-            return Ok(false);
-        }
-        let environments = authority::execution_environment_ids_on(
-            &mut query, &row.cloud_project_id, &row.agent_id,
-        ).await.map_err(claim_error)?;
-        if !environments.contains(&runner.id)
-            && !execution.permits_personal_device(personal_owner(command.owner_user_id, &runner.json), runner.id) {
+        if !robot_authority::authorized_for_claim_on(
+            app,
+            &mut query,
+            &execution,
+            Some(&issue),
+            None,
+            robot_authority::ClaimingDevice { owner_id: command.owner_user_id, record: &runner },
+        ).await.map_err(claim_error)? {
             return Ok(false);
         }
         if !runner_recovery::session_matches_on(&mut query, &execution, runner.id).await.map_err(claim_error)? {
@@ -244,16 +242,16 @@ pub(super) async fn reserve(
             && bound != &runner_id
             && !runner_recovery::original_session(&execution)
             && !runner_recovery::permits_on(&mut query, &execution, bound).await.map_err(claim_error)?
+            && !runner_failover::permits_on(app, &mut query, &execution, bound).await.map_err(claim_error)?
         {
             return Ok(false);
         }
         if execution.routed() {
             for (agent, snapshot) in model::runner_routes(&row.agent_id, &execution.selection()) {
-                let candidates = routing::candidates_for_snapshot_on(
+                if !routing::runner_matches_snapshot_on(
                     &mut query, &row.cloud_project_id, agent, snapshot,
-                    execution.assigner_user_id, execution.automatic(),
-                ).await.map_err(claim_error)?;
-                if !candidates.contains(&runner.id) {
+                    execution.assigner_user_id, execution.automatic(), (command.owner_user_id, &runner),
+                ).await.map_err(claim_error)? {
                     return Ok(false);
                 }
             }
@@ -482,8 +480,32 @@ fn bind_model(
     }
 }
 
-/// `claim_next_for_device`'s queue read (`prepare_queued_assignments` runs
-/// first, then this source filter).
+pub(super) async fn indexed_rows(
+    app: &AppState,
+    window: &crate::background_jobs::robot::ready::Window,
+) -> MysqlResult<Vec<QueueExecutionRow>> {
+    let executions: Vec<_> = window.executions().collect();
+    if executions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = vec!["?"; executions.len()].join(",");
+    let mut args = vec![StatementArg::Int(window.device())];
+    args.extend(executions.iter().map(|(id, _)| StatementArg::Int(*id)));
+    // A newly published execution may be missing on the read replica.
+    let rows: Vec<QueueExecutionRow> = app.mysql.with_transaction(async |tx| {
+        tx.fetch_all(format!(
+            "SELECT {QUEUE_EXECUTION_COLUMNS} FROM loop_item_executions WHERE status='queued' AND dispatch_device_id=? AND id IN ({placeholders})"
+        ), args).await
+    }).await?;
+    let mut by_id: HashMap<_, _> = rows.into_iter().map(|row| (row.id, row)).collect();
+    Ok(executions
+        .into_iter()
+        .filter_map(|(id, version)| by_id.remove(&id).filter(|row| row.version == version))
+        .collect())
+}
+
+/// Read prepared executions eligible for this device's queue.
+#[cfg(test)]
 pub(super) async fn queue_rows(
     app: &AppState,
     owner_user_id: i64,
@@ -505,6 +527,7 @@ pub(super) async fn queue_rows(
     app.mysql.fetch_all(sql, args).await
 }
 
+#[cfg(test)]
 fn queue_sql(placeholders: &str) -> String {
     format!(
         "SELECT {QUEUE_EXECUTION_COLUMNS} \
@@ -522,15 +545,20 @@ fn queue_sql(placeholders: &str) -> String {
     )
 }
 
-/// `_execution_is_claimable_by_device` + `_next_claimable_candidate`: the
-/// first priority/FIFO row this device may claim, or `None` when the queue
-/// holds no claimable work.
+#[derive(Clone, Copy)]
+pub(crate) enum CandidateSource {
+    ReadyIndex,
+    Queue,
+}
+
+/// Return the first claimable execution in priority/FIFO order.
 pub(super) async fn select_claimable(
     app: &AppState,
     owner_user_id: i64,
     execution_target_id: &str,
     runner: Option<&DeviceKindRow>,
     rows: Vec<QueueExecutionRow>,
+    source: CandidateSource,
 ) -> anyhow::Result<Option<QueueExecutionRow>> {
     let Some(runner) = runner else {
         return Ok(None);
@@ -549,7 +577,16 @@ pub(super) async fn select_claimable(
         let reads = project_reads
             .entry(row.cloud_project_id.clone())
             .or_default();
-        if claimable_by_device(app, owner_user_id, execution_target_id, runner, &row, reads).await?
+        if claimable_by_device(
+            app,
+            owner_user_id,
+            execution_target_id,
+            runner,
+            &row,
+            reads,
+            source,
+        )
+        .await?
             && super::device_pull::workday::eligible(app, &row.execution()).await?
         {
             return Ok(Some(row));
@@ -561,13 +598,14 @@ pub(super) async fn select_claimable(
 /// `_execution_is_claimable_by_device` (`service.py:473-525`): current
 /// execution authority, the project/environment device set, and then either
 /// the Runner route or the Issue's device affinity.
-async fn claimable_by_device(
+pub(crate) async fn claimable_by_device(
     app: &AppState,
     owner_user_id: i64,
     execution_target_id: &str,
     runner: &DeviceKindRow,
     row: &QueueExecutionRow,
     project_reads: &authority::ProjectReads,
+    source: CandidateSource,
 ) -> anyhow::Result<bool> {
     let execution = row.execution();
     if execution.assignment_pending()
@@ -575,28 +613,23 @@ async fn claimable_by_device(
     {
         return Ok(false);
     }
-    if !robot_authority::authorized_for_pull(app, &execution, project_reads).await? {
-        return Ok(false);
-    }
-    // `_execution_is_claimable_by_device`: `execution_environment_ids` reads
-    // the project point record and its workspace/project Device grants (plus
-    // the Agent's legacy device reference), not the workspace parent
-    // aggregate `routing::allowed_devices` starts with.
-    let environments = authority::execution_environment_ids_with_reads_on(
+    if !robot_authority::authorized_for_claim_on(
+        app,
         &mut &app.mysql,
-        &row.cloud_project_id,
-        &row.agent_id,
+        &execution,
+        None,
         Some(project_reads),
+        robot_authority::ClaimingDevice {
+            owner_id: owner_user_id,
+            record: runner,
+        },
     )
-    .await?;
-    if !environments.contains(&runner.id)
-        && !execution
-            .permits_personal_device(personal_owner(owner_user_id, &runner.json), runner.id)
+    .await?
     {
         return Ok(false);
     }
     if execution.routed() {
-        return eligible_runner(app, &execution, runner).await;
+        return eligible_runner(app, &execution, owner_user_id, runner, source).await;
     }
     matches_issue_device_affinity(app, owner_user_id, execution_target_id, runner, &execution).await
 }
@@ -607,23 +640,30 @@ async fn claimable_by_device(
 async fn eligible_runner(
     app: &AppState,
     execution: &model::Execution,
+    owner_user_id: i64,
     runner: &DeviceKindRow,
+    source: CandidateSource,
 ) -> anyhow::Result<bool> {
     if !runner_recovery::session_matches_on(&mut &app.mysql, execution, runner.id).await? {
         return Ok(false);
     }
     let selection = execution.selection();
-    let bound = match load_issue_binding(app, &execution.loop_item_id).await {
-        Ok(bound) => bound,
-        Err(error) if robot_authority::infrastructure(&error) => return Err(error),
-        Err(_) => return Ok(false),
-    };
-    if let Some(bound) = bound
-        && bound != runner.id.to_string()
-        && !runner_recovery::original_session(execution)
-        && !runner_recovery::permits_on(&mut &app.mysql, execution, &bound).await?
-    {
-        return Ok(false);
+    // The projector checked affinity. The reservation checks it again
+    // under the Issue lock before changing the binding.
+    if matches!(source, CandidateSource::Queue) {
+        let bound = match load_issue_binding(app, &execution.loop_item_id).await {
+            Ok(bound) => bound,
+            Err(error) if robot_authority::infrastructure(&error) => return Err(error),
+            Err(_) => return Ok(false),
+        };
+        if let Some(bound) = bound
+            && bound != runner.id.to_string()
+            && !runner_recovery::original_session(execution)
+            && !runner_recovery::permits_on(&mut &app.mysql, execution, &bound).await?
+            && !runner_failover::permits_on(app, &mut &app.mysql, execution, &bound).await?
+        {
+            return Ok(false);
+        }
     }
     if let Some(resolved) = selection["resolved_environment_id"].as_str()
         && resolved != runner.id.to_string()
@@ -631,22 +671,20 @@ async fn eligible_runner(
         return Ok(false);
     }
     for (agent_id, route) in model::runner_routes(&execution.agent_id, &selection) {
-        let members = match routing::candidates_for_snapshot(
-            app,
+        match routing::runner_matches_snapshot_on(
+            &mut &app.mysql,
             &execution.cloud_project_id,
             agent_id,
             route,
             execution.assigner_user_id,
             execution.automatic(),
+            (owner_user_id, runner),
         )
         .await
         {
-            Ok(members) => members,
+            Ok(true) => {}
             Err(error) if robot_authority::infrastructure(&error) => return Err(error),
-            Err(_) => return Ok(false),
-        };
-        if !members.contains(&runner.id) {
-            return Ok(false);
+            Ok(false) | Err(_) => return Ok(false),
         }
         match routing::runner_model_selection(
             app,
@@ -744,7 +782,7 @@ pub(super) async fn same_runtime_device(
 
 /// `_occupied_execution_scopes` (`service.py:348-365`): scopes whose previous
 /// attempt may still own a Runtime process. An empty scope set skips the read.
-async fn occupied_execution_scopes(
+pub(crate) async fn occupied_execution_scopes(
     app: &AppState,
     execution_scopes: &[String],
 ) -> MysqlResult<std::collections::BTreeSet<String>> {

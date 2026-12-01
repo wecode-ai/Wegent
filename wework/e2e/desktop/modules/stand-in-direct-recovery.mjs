@@ -445,6 +445,7 @@ export function createDirectRecoveryVerification(options) {
           rpc: (method, params) => rpc(control, method, params),
           root,
           userId: USER,
+          outcome: `${MARKER}_COLLECTION_LOCK_RECOVERED`,
           timeoutMs: options.modelResponseTimeoutMs,
         })
         assert.equal(collectionLockCalls, 1, 'The recovered all-contact message executes once')

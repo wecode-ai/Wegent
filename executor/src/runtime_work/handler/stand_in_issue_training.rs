@@ -102,6 +102,7 @@ impl RuntimeWorkRpcHandler {
                     request: delivery["requestId"].as_str().unwrap_or_default(),
                     text: report["body"].as_str().unwrap_or_default(),
                     native_id,
+                    provider_task_id: None,
                     versions,
                 },
             )

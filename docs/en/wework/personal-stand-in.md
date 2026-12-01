@@ -6,7 +6,7 @@ sidebar_position: 12
 
 In the Chinese interface, the **My assistants** entry is labeled **我的助理**.
 
-Select **My assistants** in the Wework sidebar. With the [Collaboration experience preview](./collaboration-experience.md) on, it opens the new assistant center. Turn the preview off to use the original assistant page. Existing assistant configuration, sources, and work history carry across.
+Select **My assistants** in the Wework sidebar. In the desktop app, you can also open it from the sidebar while on **Plugins** or **Applications**. With the [Collaboration experience preview](./collaboration-experience.md) on, it opens the new assistant center. Turn the preview off to use the original assistant page. Existing assistant configuration, sources, and work history carry across.
 
 ## Ongoing Issue collaboration
 
@@ -44,7 +44,7 @@ Open **Left sidebar → My assistants**, then select an assistant. Your messages
 
 The desktop prompt above the composer offers **Notification settings**, **Don't show again**, and **Dismiss for now**. Notification settings opens the OS notification settings on macOS and Windows and the bell's unified Wework settings. Allow OS notifications and check the system channel under **Stand-in alerts**. On Linux, enable notifications manually in your desktop environment. Opening settings does not establish that permission was granted. Temporary dismissal lasts for the app session; permanent dismissal is account-scoped on this device and hides only the prompt, without disabling notifications. You can always use **Top-right bell → Notification settings → Stand-in alerts**.
 
-The number beside **My assistants** counts unread AI messages in primary and role conversations, not internal subagents or task completions. Counts above 99 display **99+**. Viewing a foreground conversation acknowledges its messages; hidden or background windows do not. A completed stand-in turn generates at most one desktop notification showing its final reply. Background tasks routed through the stand-in deliver their results in the stand-in conversation. Primary notifications use the title **My assistants** and open the corresponding device, account and identity conversation. Accounts do not share counts. Messages remain in the conversation and notification center even when OS delivery is blocked.
+The number beside **My assistants** counts unread AI messages in primary and role conversations, not internal subagents or task completions. Counts above 99 display **99+**. Viewing a foreground conversation acknowledges its messages; hidden or background windows do not. A completed stand-in turn generates at most one desktop notification showing its final reply. Background tasks routed through the stand-in deliver their results in the stand-in conversation. DingTalk follow-up results appear in the conversation of the assistant that handled the task. Primary notifications use the title **My assistants** and open the corresponding device, account and identity conversation. Accounts do not share counts. Messages remain in the conversation and notification center even when OS delivery is blocked.
 
 <a id="assistant-teams"></a>
 
@@ -178,6 +178,8 @@ Assess related events together and consult recent notifications across batches; 
 
 <a id="assistant-learning"></a>
 
+Under **Default assistant → Assistant details → Manage assistant → Execution environment → Review model**, select an available Codex model and save. The next background memory review and the default assistant’s learning evaluations use this model. Select the default option to use the assistant’s model.
+
 **Assistant learning** is an experimental setting for each identity and is off by default. Show experimental features in **Settings → General → Experimental features**, then open **My assistants → select an assistant → Assistant details → Manage assistant**. The **Assistant learning** section at the bottom contains the switch and **Assistant learning report**. Save after changing the switch. You can view existing reports after turning learning off. Hiding experimental features hides the whole section and keeps the saved learning setting. Manage source scope, automatic replies and send approvals in connection settings.
 
 The memory consolidation arrangement reviews each identity’s own conversations and authorized sources that can provide review evidence, including work Issues it can access. Inbox messages and subscribed GitHub or GitLab discussions can supply source observations. Connections that provide only collection events can contribute the original records already received for this role under its current grant. A status-only subscription can contribute the status events it received. Native records with verifiable authors and context can support demonstrations, praise or corrections. Your own answers can serve as demonstrations even when the stand-in sent nothing. The runtime rechecks access when reading and saving evidence. Verified public comments on cloud work Issues can establish rework. Only their associations are retained, so the report can recheck current project access.
@@ -244,6 +246,8 @@ In **My assistants → select an assistant → Assistant details → Manage assi
 In **Collaboration → My work → Stand-in**, select **Chat** and use the composer’s model selector to switch models temporarily. Before the first message, the selection applies directly. Execution devices that support thread-based routing switch providers in the original session, preserving its identity, history and draft. Older devices may show a compatibility prompt and start a new session on the next message. Finish the active turn before switching. Temporary selections apply only to that chat.
 
 Stand-in chats currently require the Codex runtime for operation approvals. If the profile uses a Claude Code model, select an available Codex model in the execution settings and save before continuing the chat.
+
+Archiving an assistant conversation and then messaging the assistant creates a separate conversation. You can restore and continue the old conversation with its original history and delegated tasks. The assistant entry continues to open the new conversation.
 
 If the current model is unavailable, select **Reload models** in the chat. When an older session’s provider cannot be read or is incompatible with the profile model, select **Continue in a new session**. After confirmation, your next message starts a new session in the same stand-in chat and preserves its history and draft.
 

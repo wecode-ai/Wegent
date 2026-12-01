@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 192100,
   "scenario": "./scenarios/streaming-subagent-guidance.scenario.mjs",
   "scenarioOnly": true,

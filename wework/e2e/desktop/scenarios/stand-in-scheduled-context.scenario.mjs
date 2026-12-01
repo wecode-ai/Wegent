@@ -27,7 +27,9 @@ export function createDesktopScenario(options) {
     },
     async verify(control) {
       await scheduledContext.verify(control)
-      await sharedSettings.verify(control)
+      await options.measureCheckpoint('stand-in-shared-settings', () =>
+        sharedSettings.verify(control)
+      )
       await verifyAssistantTeam(control, options)
     },
   }

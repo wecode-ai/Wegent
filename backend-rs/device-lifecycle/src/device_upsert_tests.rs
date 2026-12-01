@@ -99,16 +99,9 @@ fn payload() -> RegisterPayload {
 #[tokio::test]
 async fn registration_reads_and_writes_on_the_same_transaction() {
     let mut transaction = RecordingTransaction::default();
-    let outcome = upsert_registration(
-        &mut transaction,
-        329,
-        &payload(),
-        None,
-        Some("127.0.0.1"),
-        true,
-    )
-    .await
-    .expect("transaction");
+    let outcome = upsert_registration(&mut transaction, 329, &payload(), None, Some("127.0.0.1"))
+        .await
+        .expect("transaction");
     // The committed row id comes from the real `last_insert_id`.
     assert!(outcome >= 0);
     let statements = transaction.statements();
@@ -184,199 +177,158 @@ fn selection_prefers_the_exact_runtime_and_app_installation() {
             1,
         ),
     ];
-    let selected = select_registration_device(
+    let selected = select_existing_registration(
         &rows,
         "local-device",
         Some("runtime-a"),
         Some("app-a"),
         DeviceType::App,
-        false,
-    )
-    .expect("no conflict")
-    .expect("an exact match");
-    assert_eq!(selected.id, 2, "inactive exact rows are still reused");
-}
-
-#[test]
-fn selection_keeps_another_app_installation_on_its_own_route() {
-    let rows = vec![device_row(
-        2,
-        device_json(Some("app"), Some("runtime-a"), Some("app-a")),
-        1,
-    )];
-    let selected = select_registration_device(
-        &rows,
-        "local-device",
-        Some("runtime-b"),
-        Some("app-b"),
-        DeviceType::App,
-        false,
-    )
-    .expect("no conflict");
-    assert!(
-        selected.is_none(),
-        "a different installation does not reuse the row"
     );
+    assert_eq!(selected.map(|row| row.id), Some(2));
 }
 
 #[test]
-fn unique_app_names_recover_matching_legacy_records() {
-    for device_type in [Some("local"), None, Some("remote")] {
-        let rows = [
-            device_row(
-                2,
-                device_json(device_type, Some("runtime-a"), Some("app-a")),
-                0,
-            ),
-            device_row(
-                3,
-                device_json(device_type, Some("runtime-a"), Some("app-a")),
-                1,
-            ),
-        ];
-        let selected = select_registration_device(
-            &rows,
-            "local-device",
-            Some("runtime-a"),
-            Some("app-a"),
-            DeviceType::App,
-            true,
-        )
-        .expect("a matching legacy record can be restored as App")
-        .expect("existing record");
-        assert_eq!(selected.id, 3);
-    }
-}
-
-#[test]
-fn unique_app_names_do_not_convert_a_cloud_record() {
-    let rows = [device_row(
-        2,
-        device_json(Some("cloud"), Some("runtime-a"), Some("app-a")),
-        1,
-    )];
-    assert!(
-        select_registration_device(
-            &rows,
-            "local-device",
-            Some("runtime-a"),
-            Some("app-a"),
-            DeviceType::App,
-            true,
-        )
-        .expect_err("App registration cannot replace a Cloud device")
-        .contains("unique persistent device ID")
-    );
-}
-
-#[test]
-fn unique_app_names_reject_changed_ipc_on_active_and_inactive_records() {
+fn selection_rebinds_a_changed_ipc_identity_on_the_same_runtime() {
     for is_active in [0, 1] {
         let rows = [device_row(
             2,
             device_json(Some("app"), Some("runtime-a"), Some("local-device")),
             is_active,
         )];
-        let error = select_registration_device(
+        let selected = select_existing_registration(
             &rows,
             "local-device",
             Some("runtime-a"),
             Some("electron-a"),
             DeviceType::App,
-            true,
-        )
-        .expect_err("a changed App identity cannot replace the existing installation");
-        assert!(error.contains("original installation identity"));
-        let selected = select_registration_device(
-            &rows,
-            "local-device",
-            Some("runtime-a"),
-            Some("local-device"),
-            DeviceType::App,
-            true,
-        )
-        .expect("an exact identity may reconnect")
-        .expect("existing record");
-        assert_eq!(selected.id, 2);
+        );
+        assert_eq!(selected.map(|row| row.id), Some(2));
     }
 }
 
 #[test]
-fn unique_app_names_reject_a_distinct_runtime_on_an_occupied_name() {
+fn selection_adopts_a_legacy_record_without_a_runtime() {
+    let rows = [device_row(
+        2,
+        device_json(Some("app"), None, Some("local-device")),
+        0,
+    )];
+    let selected = select_existing_registration(
+        &rows,
+        "local-device",
+        Some("runtime-a"),
+        Some("electron-a"),
+        DeviceType::App,
+    );
+    assert_eq!(selected.map(|row| row.id), Some(2));
+}
+
+#[test]
+fn selection_reuses_a_derived_name_for_the_same_runtime() {
+    let rows = [device_row(
+        5,
+        device_json(Some("app"), Some("runtime-a"), Some("electron-a")),
+        1,
+    )];
+    let selected = select_existing_registration(
+        &rows,
+        "local-device-abc123",
+        Some("runtime-a"),
+        Some("electron-a"),
+        DeviceType::App,
+    );
+    assert_eq!(selected.map(|row| row.id), Some(5));
+}
+
+#[test]
+fn a_different_runtime_does_not_reuse_an_occupied_name() {
     let rows = [device_row(
         2,
         device_json(Some("app"), Some("runtime-a"), Some("app-a")),
-        0,
+        1,
     )];
-    let error = select_registration_device(
-        &rows,
-        "local-device",
-        Some("runtime-b"),
-        Some("app-a"),
-        DeviceType::App,
-        true,
-    )
-    .expect_err("another runtime owns the name");
-    assert!(error.contains("unique persistent device ID"));
     assert!(
-        select_registration_device(
-            &[],
-            "new-unique-device",
+        select_existing_registration(
+            &rows,
+            "local-device",
             Some("runtime-b"),
-            Some("app-a"),
+            Some("app-b"),
             DeviceType::App,
-            true,
         )
-        .expect("unoccupied name may register")
         .is_none()
     );
 }
 
 #[test]
-fn selection_rejects_two_active_rows_as_ambiguous() {
-    let rows = vec![
-        device_row(2, device_json(Some("local"), None, None), 1),
-        device_row(3, device_json(Some("local"), None, None), 1),
-    ];
-    let error =
-        select_registration_device(&rows, "local-device", None, None, DeviceType::Local, false)
-            .expect_err("two active rows are ambiguous");
+fn derived_names_are_stable_and_bounded() {
+    let first = unique_device_name("local-device", "runtime-b", 0);
+    let second = unique_device_name("local-device", "runtime-b", 0);
+    assert_eq!(first, second);
+    assert!(first.starts_with("local-device-"), "{first}");
+    let long = unique_device_name(&"a".repeat(100), "runtime-b", 0);
+    assert_eq!(long.chars().count(), 100);
+}
+
+#[test]
+fn a_cloud_record_is_never_restored_as_an_app() {
+    let rows = [device_row(
+        2,
+        device_json(Some("cloud"), Some("runtime-a"), Some("app-a")),
+        1,
+    )];
     assert!(
-        error.starts_with("Ambiguous device identity local-device"),
-        "{error}"
+        select_existing_registration(
+            &rows,
+            "local-device",
+            Some("runtime-a"),
+            Some("app-a"),
+            DeviceType::App,
+        )
+        .is_none()
     );
 }
 
 #[test]
-fn selection_disambiguates_inactive_duplicates_by_runtime() {
+fn ambiguous_local_records_do_not_reuse_a_guessed_row() {
     let rows = vec![
-        device_row(2, device_json(Some("local"), Some("runtime-a"), None), 0),
-        device_row(3, device_json(Some("local"), Some("runtime-b"), None), 0),
+        device_row(2, device_json(Some("local"), None, None), 1),
+        device_row(3, device_json(Some("local"), None, None), 1),
     ];
-    let selected = select_registration_device(
-        &rows,
-        "local-device",
-        Some("runtime-b"),
-        None,
-        DeviceType::Local,
-        false,
-    )
-    .expect("no conflict")
-    .expect("the single matching runtime");
-    assert_eq!(selected.id, 3);
-    let error = select_registration_device(
-        &rows,
-        "local-device",
-        Some("runtime-c"),
-        None,
-        DeviceType::Local,
-        false,
-    )
-    .expect_err("no single runtime matches");
     assert!(
-        error.starts_with("Ambiguous inactive device identity local-device"),
-        "{error}"
+        select_existing_registration(
+            &rows,
+            "local-device",
+            Some("runtime-c"),
+            None,
+            DeviceType::Local,
+        )
+        .is_none()
     );
+}
+
+#[test]
+fn selection_prefers_the_submitted_name_among_same_runtime_records() {
+    let mut old = device_row(
+        2,
+        device_json(Some("app"), Some("runtime-a"), Some("local-device")),
+        0,
+    );
+    old.name = "local-device".into();
+    let mut renamed = device_row(
+        3,
+        device_json(Some("app"), Some("runtime-a"), Some("electron-old")),
+        0,
+    );
+    renamed.name = "electron-new".into();
+    let rows = [old, renamed];
+    let selected = select_existing_registration(
+        &rows,
+        "electron-new",
+        Some("runtime-a"),
+        Some("electron-next"),
+        DeviceType::App,
+    );
+    assert_eq!(selected.map(|row| row.id), Some(3));
 }
 
 #[test]
@@ -386,9 +338,14 @@ fn create_marks_default_only_without_an_active_local_device() {
         name: "executor".into(),
         ..RegisterPayload::default()
     };
-    let json: Value =
-        serde_json::from_str(&create_device_json(&payload, None, Some("127.0.0.1"), true))
-            .expect("json");
+    let json: Value = serde_json::from_str(&create_device_json(
+        &payload,
+        None,
+        Some("127.0.0.1"),
+        true,
+        &payload.device_id,
+    ))
+    .expect("json");
     assert_eq!(json["spec"]["isDefault"], true);
     // The spec always carries the source's keys; absent values are null.
     for key in [
@@ -427,6 +384,7 @@ fn the_persisted_client_ip_is_the_observed_peer() {
         Some("192.0.2.9"),
         Some("127.0.0.1"),
         false,
+        &payload.device_id,
     ))
     .expect("json");
     assert_eq!(json["spec"]["clientIp"], "127.0.0.1");
@@ -454,8 +412,14 @@ fn a_missing_observed_peer_writes_null_and_keeps_the_stored_value() {
         ..RegisterPayload::default()
     };
     // CREATE persists the source's explicit null when the peer is unknown.
-    let json: Value =
-        serde_json::from_str(&create_device_json(&payload, None, None, false)).expect("json");
+    let json: Value = serde_json::from_str(&create_device_json(
+        &payload,
+        None,
+        None,
+        false,
+        &payload.device_id,
+    ))
+    .expect("json");
     assert_eq!(json["spec"]["clientIp"], Value::Null);
     // UPDATE writes `spec.clientIp` only when the connection peer is known.
     let mut stored = device_json(Some("local"), None, None);
@@ -750,6 +714,29 @@ fn formal_cloud_registration_uses_the_record_name_when_sandbox_is_absent() {
 }
 
 #[test]
+fn inactive_managed_cloud_reactivates_a_single_legacy_name() {
+    let payload = RegisterPayload {
+        device_type: DeviceType::Cloud,
+        runtime_instance_id: Some("runtime-1".into()),
+        ..payload()
+    };
+    let mut managed = managed_cloud_row(None);
+    managed.is_active = 0;
+    assert!(can_reactivate_managed_cloud(
+        std::slice::from_ref(&managed),
+        &managed,
+        &payload,
+    ));
+    let mut competing = device_row(43, device_json(Some("local"), Some("runtime-1"), None), 1);
+    competing.name = managed.name.clone();
+    assert!(!can_reactivate_managed_cloud(
+        &[managed.clone(), competing],
+        &managed,
+        &payload,
+    ));
+}
+
+#[test]
 fn inactive_formal_cloud_registration_can_match_by_provisioned_id() {
     let payload = RegisterPayload {
         device_type: DeviceType::Cloud,
@@ -875,15 +862,13 @@ fn formal_cloud_registration_reuses_a_previously_misclassified_record() {
     };
     assert!(!managed_cloud_registration(&row, &payload).unwrap());
     let rows = [row];
-    let selected = select_registration_device(
+    let selected = select_existing_registration(
         &rows,
         &payload.device_id,
         payload.runtime_instance_id.as_deref(),
         None,
         DeviceType::Cloud,
-        false,
     )
-    .unwrap()
     .expect("formal cloud registration reuses the original installation");
     assert_eq!(selected.id, 42);
     let updated: Value = serde_json::from_str(
@@ -940,4 +925,27 @@ fn update_carries_the_merged_spec() {
     assert_eq!(json["spec"]["displayName"], "executor");
     assert_eq!(json["spec"]["clientIp"], "127.0.0.1");
     assert_eq!(json["spec"]["runtimeTransferHost"], "192.0.2.1");
+}
+
+#[test]
+fn update_rebinds_a_changed_ipc_identity_on_the_same_runtime() {
+    let payload = RegisterPayload {
+        device_id: "local-device".into(),
+        device_type: DeviceType::App,
+        runtime_instance_id: Some("runtime-a".into()),
+        app_device_id: Some("electron-new".into()),
+        ..RegisterPayload::default()
+    };
+    let json: Value = serde_json::from_str(
+        &updated_device_json(
+            device_json(Some("app"), Some("runtime-a"), Some("local-device")),
+            &payload,
+            None,
+            None,
+        )
+        .expect("the same Runtime must accept the new IPC identity"),
+    )
+    .expect("json");
+    assert_eq!(json["spec"]["appDeviceId"], "electron-new");
+    assert_eq!(json["spec"]["runtimeInstanceId"], "runtime-a");
 }

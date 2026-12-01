@@ -103,7 +103,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   workspaceTarget,
   workspaceFileApi,
   cloudMentionCandidates = [],
-  conversationMentionCandidates = [],
+  getConversationMentionCandidates,
   externalMentionCandidates = [],
   mentionScope = 'all',
   cloudProjectCandidates = [],
@@ -216,6 +216,11 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     })
   const canPickNativeWorkspacePaths = Boolean(onPickWorkspacePaths && onPasteFiles)
 
+  const showConversationMentions = activeMenu?.kind === 'mention' && mentionScope === 'all'
+  const conversationMentionCandidates = useMemo(
+    () => (showConversationMentions ? getConversationMentionCandidates?.() : undefined),
+    [getConversationMentionCandidates, showConversationMentions]
+  )
   const { appCandidates, skillCandidates, mentionCandidates, filteredMentionCandidates } =
     useComposerMentionCandidates(
       apps,

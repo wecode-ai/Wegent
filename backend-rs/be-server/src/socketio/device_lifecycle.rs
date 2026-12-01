@@ -22,7 +22,6 @@ pub(super) fn services(state: &AppState) -> LifecycleServices<'_> {
         redis: state.redis.as_ref(),
         socketio_rpc: state.socketio_rpc.as_deref(),
         task_store: state.task_store.as_ref(),
-        unique_app_device_names: state.unique_app_device_names,
     }
 }
 

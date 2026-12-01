@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 130000,
   "scenario": "./scenarios/runtime-input-answer-persistence.scenario.mjs",
   "scenarioOnly": true,
