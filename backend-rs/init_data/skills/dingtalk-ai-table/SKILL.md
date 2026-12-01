@@ -15,7 +15,9 @@ mcpServers:
 
 # DingTalk AI Tables
 
-Use the `wegent-connectors` bridge for the published DingTalk AI table connector, or the `dingtalk_ai_table` personal MCP if the session already exposes it. When the application connector `dingtalk_aitable` requires authorization, use the authorization link supplied by the current session or end the turn with `connector_auth_required` and `connectorSlug=dingtalk_aitable`. Use personal MCP setup guidance only if the current session supplies it for an unpublished connector. Never request credentials or infer an authorization URL from chat history.
+Use the published DingTalk AI table connector tools exposed by this session. A lazy connector uses the scoped `wegent-connector-<slug>` server, where `<slug>` is the published slug supplied by the session. A static connector can expose its tools through `wegent-connectors`. Use the `dingtalk_ai_table` personal MCP if the session exposes it instead.
+
+If authorization is required, use the authorization link supplied by the current session. If a tool returns `connector_auth_required`, end the turn with that status and its `connectorSlug`. Use personal MCP setup guidance only if the current session supplies it for an unpublished connector. Never request credentials or infer an authorization URL from chat history.
 
 Operate only on the table explicitly identified by the user.
 
