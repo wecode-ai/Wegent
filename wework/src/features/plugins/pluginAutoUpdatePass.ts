@@ -160,6 +160,7 @@ export function startPluginAutoUpdatePass({
       })
     : null
   const requestUpdatePass = () => {
+    if (disposed || (localSyncAvailable && !navigator.onLine)) return
     recoveryAttempts = 0
     reconciliation?.request()
     updates.request()
@@ -181,13 +182,10 @@ export function startPluginAutoUpdatePass({
 
   // One account coordinator owns HTTP reconciliation, including old-client
   // changes that produce neither a new outbox event nor a Device Socket event.
-  const poll = window.setInterval(() => {
-    if (localSyncAvailable && document.visibilityState !== 'hidden' && navigator.onLine)
-      requestUpdatePass()
-  }, 120_000)
   const resume = () => {
     if (localSyncAvailable && document.visibilityState !== 'hidden') requestUpdatePass()
   }
+  const poll = window.setInterval(resume, 120_000)
   window.addEventListener('online', resume)
   document.addEventListener('visibilitychange', resume)
   if (localSyncAvailable) requestUpdatePass()
