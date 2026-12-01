@@ -82,6 +82,15 @@ sidebar_position: 80
 
 ## 分片执行证据
 
+提交 `1e576ee5a9` 的设备归属断言已随以下 checkpoint 在 Linux Cloud 分片通过，包含全部 11 个模型组合及六种恢复和队列故事。
+
+| checkpoint | 分片日志 |
+| --- | --- |
+| model-routing | [执行日志](https://github.com/wecode-ai/Wegent/actions/runs/46684333886/job/142777144384) |
+| resilience、supervisor-lifecycle | [执行日志](https://github.com/wecode-ai/Wegent/actions/runs/46684333886/job/142777144463) |
+| plugin-workspace-publication、core-task-flow | [执行日志](https://github.com/wecode-ai/Wegent/actions/runs/46684333886/job/142777144496) |
+| goal-lifecycle | [执行日志](https://github.com/wecode-ai/Wegent/actions/runs/46684333886/job/142777144556) |
+
 提交 `1e72a2aabf` 的 Linux Cloud 分片已通过 workspace-attachments，覆盖带图文字发送后清空输入框和徽标、目标设备任务索引核对。 [分片 7 执行日志](https://github.com/wecode-ai/Wegent/actions/runs/46680116173/job/142762758536)
 
 以下为提交 `b14fb049fc` 的 Linux Cloud 分片日志中实际打印 PASS 的 checkpoint。一个 checkpoint 可验证多个用户故事。该次运行早于云端助手钉钉和 Claude Code 取消断言的合入。
