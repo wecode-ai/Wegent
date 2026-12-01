@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict'
-import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
+import {
+  appendFile,
+  copyFile,
+  mkdir,
+  readFile,
+  readdir,
+  realpath,
+  writeFile,
+} from 'node:fs/promises'
+import { connect } from 'node:net'
 import { basename, isAbsolute, join, relative } from 'node:path'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
+import { waitForBundledMarketplaceRegistration } from '../modules/plugin-flows.mjs'
 import {
   assistantMessage,
   createSse,
@@ -28,14 +38,34 @@ const MODEL = 'openai-images-conversation'
 const PROVIDER = 'openai-images-fixture'
 const API_KEY = 'openai-images-protocol-fixture-key'
 const IMAGE_MODEL = 'gpt-image-1.5'
+const PLUGIN_PROVIDER = 'e2e-image-adapter'
+const PLUGIN_MODEL = 'adapter-default-image-model'
+const PHASES = ['generate', 'edit', 'unknown', 'plugin-generate', 'plugin-edit', 'plugin-failure']
 const REQUEST_SIZE = '1024x1024'
 // Keep simulated model output small; original-byte transport and actual decoded
 // dimensions are asserted separately from the requested provider size.
 const PNG = Buffer.from(IMAGE_ARTIFACT_BASE64, 'base64')
-const GALLERY_IMAGES = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="generated-image"]`
 const prompt = phase => `${PREFIX}_${phase}: draw or edit the requested verification image`
 const completed = phase => `${PREFIX}_${phase}_DONE`
 const referenceAlt = phase => `${PREFIX}_${phase}_REFERENCE`
+const usesPlugin = phase => phase.startsWith('plugin-')
+const isFailure = phase => phase === 'unknown' || phase === 'plugin-failure'
+
+async function portIsClosed(baseUrl) {
+  const { hostname, port } = new URL(baseUrl)
+  return new Promise((resolve, reject) => {
+    const socket = connect({ host: hostname, port: Number(port) })
+    socket.once('connect', () => {
+      socket.destroy()
+      resolve(false)
+    })
+    socket.once('error', error => {
+      if (error.code === 'ECONNREFUSED') resolve(true)
+      else reject(error)
+    })
+    socket.setTimeout(1_000, () => socket.destroy(new Error('Adapter port probe timed out')))
+  })
+}
 
 async function multipartParts(request) {
   const contentType = request.headers['content-type'] ?? ''
@@ -61,7 +91,8 @@ async function multipartParts(request) {
 }
 
 /** Only conversation/image model services are simulated. Native MCP discovery,
- * HTTP transport, original-file reads, artifact saving and Electron galleries are real.
+ * plugin process discovery/handshake/lifecycle, HTTP transport, original-file reads,
+ * artifact saving and Electron galleries are real.
  */
 export function createDesktopScenario({
   electronUserDataDirectory,
@@ -72,13 +103,20 @@ export function createDesktopScenario({
   let phase = 'generate'
   let generated
   let edited
+  let pluginGenerated
+  let pluginEdited
+  let pluginHome
   let modelFailure
   const settled = new Set()
   const imageRequests = []
+  const adapterProcesses = new Map()
+  const lifecycleDirectory = join(electronUserDataDirectory, 'image-adapter-processes')
   const reference = join(workspacePath, 'openai-images-reference.png')
 
   async function savedImage(body, callId) {
     const output = JSON.parse(readMcpToolOutput(body, callId))
+    assert.equal(output.provider, usesPlugin(phase) ? PLUGIN_PROVIDER : 'openai')
+    assert.equal(output.model, usesPlugin(phase) ? PLUGIN_MODEL : IMAGE_MODEL)
     assert.equal(output.images?.length, 1, 'The real Images tool did not save exactly one result')
     const image = output.images[0]
     const within = relative(await realpath(workspacePath), await realpath(image.absolute_path))
@@ -92,22 +130,41 @@ export function createDesktopScenario({
     return image
   }
 
-  async function verifyGallery(control, count) {
+  async function verifyAdapterRequest(request) {
+    const adapterPid = request.headers['x-wework-image-adapter']
+    if (!usesPlugin(phase)) {
+      assert.equal(adapterPid, undefined, 'The default provider unexpectedly used the plugin')
+      return
+    }
+    assert.match(adapterPid ?? '', /^[1-9]\d*$/, 'The explicit provider bypassed its adapter')
+    const record = JSON.parse(
+      await readFile(join(lifecycleDirectory, `${adapterPid}.json`), 'utf8')
+    )
+    assert.equal(record.pid, Number(adapterPid))
+    process.kill(record.pid, 0)
+    assert.equal(adapterProcesses.has(phase), false, 'The host retried a plugin image operation')
+    assert.ok(
+      [...adapterProcesses.values()].every(previous => previous.pid !== record.pid),
+      'Each tool call must launch a fresh adapter process'
+    )
+    adapterProcesses.set(phase, record)
+  }
+
+  async function verifyAdapterReaped() {
+    const record = adapterProcesses.get(phase)
+    assert.ok(record, 'No real adapter process handled the explicit plugin request')
     await waitForValue(
       async () => {
-        if (modelFailure) throw modelFailure
-        return JSON.parse(await control.command('getImageLoadState', GALLERY_IMAGES))
+        try {
+          process.kill(record.pid, 0)
+          return false
+        } catch (error) {
+          if (error.code !== 'ESRCH') throw error
+          return portIsClosed(record.baseUrl)
+        }
       },
-      images =>
-        images.length === count &&
-        images.every(
-          image =>
-            image.complete &&
-            image.naturalWidth === 10 &&
-            image.naturalHeight === 10 &&
-            image.sourceProtocol === 'blob:'
-        ),
-      `The ${phase} turn did not decode ${count} real 10x10 workspace images in its gallery`,
+      closed => closed,
+      `The ${phase} adapter was not reaped or still has a listening port: ${JSON.stringify(record)}`,
       uiTimeoutMs
     )
   }
@@ -126,7 +183,7 @@ export function createDesktopScenario({
       },
       state =>
         state.unresolved === 0 &&
-        state.images.length === 2 &&
+        state.images.length === (isFailure(phase) ? 1 : 2) &&
         state.images.every(
           image =>
             image.complete &&
@@ -134,13 +191,13 @@ export function createDesktopScenario({
             image.naturalHeight === 10 &&
             image.sourceProtocol === 'blob:'
         ),
-      `The ${phase} message must display its generated artifact once and retain its ordinary reference image`,
+      `The ${phase} message must retain its ordinary reference image and display ${isFailure(phase) ? 'no failed artifact' : 'its generated artifact once'}`,
       uiTimeoutMs
     )
     for (const testId of ['generated-image', 'assistant-markdown-image']) {
       assert.equal(
         await control.command('getElementCount', `${message} [data-testid="${testId}"]`),
-        '1',
+        testId === 'generated-image' && isFailure(phase) ? '0' : '1',
         `The ${phase} message duplicated or removed its ${testId}`
       )
     }
@@ -148,7 +205,42 @@ export function createDesktopScenario({
   }
 
   return {
-    async prepareApp() {
+    async prepareApp({ codexHome }) {
+      pluginHome = codexHome
+      const pluginRoot = join(codexHome, 'plugins/cache/wework-personal', PLUGIN_PROVIDER, '1.0.0')
+      await mkdir(join(pluginRoot, '.codex-plugin'), { recursive: true })
+      await mkdir(lifecycleDirectory, { recursive: true })
+      await writeFile(
+        join(pluginRoot, '.codex-plugin/plugin.json'),
+        JSON.stringify({
+          name: PLUGIN_PROVIDER,
+          version: '1.0.0',
+          description: 'Image adapter E2E',
+        })
+      )
+      await copyFile(
+        new URL('../fixtures/openai-image-adapter.mjs', import.meta.url),
+        join(pluginRoot, 'adapter.mjs')
+      )
+      await writeFile(
+        join(pluginRoot, 'wework.image-provider.json'),
+        JSON.stringify({
+          version: 1,
+          id: PLUGIN_PROVIDER,
+          displayName: 'Real image adapter process',
+          defaultModel: PLUGIN_MODEL,
+          command: process.execPath,
+          args: [
+            '${PLUGIN_ROOT}/adapter.mjs',
+            `http://127.0.0.1:${process.env.WEWORK_E2E_MODEL_SERVER_PORT}/v1`,
+            lifecycleDirectory,
+          ],
+        })
+      )
+      await appendFile(
+        join(codexHome, 'config.toml'),
+        `\n[plugins."${PLUGIN_PROVIDER}@wework-personal"]\nenabled = true\n`
+      )
       const directory = join(electronUserDataDirectory, 'model-connections')
       await mkdir(directory, { recursive: true })
       await writeFile(
@@ -184,9 +276,10 @@ export function createDesktopScenario({
         try {
           const body = await readRequestBody(request)
           assert.equal(request.headers.authorization, `Bearer ${API_KEY}`)
+          await verifyAdapterRequest(request)
           imageRequests.push({ phase, operation: 'generate', body })
           assert.deepEqual(body, {
-            model: IMAGE_MODEL,
+            model: usesPlugin(phase) ? PLUGIN_MODEL : IMAGE_MODEL,
             prompt: prompt(phase),
             n: 1,
             size: REQUEST_SIZE,
@@ -195,6 +288,11 @@ export function createDesktopScenario({
             // The provider accepted a billable request before its receipt was lost.
             // Native transport/tool completion must surface the failure without reposting.
             response.destroy()
+            return true
+          }
+          if (phase === 'plugin-failure') {
+            response.writeHead(422, { 'content-type': 'application/json' })
+            response.end(JSON.stringify({ error: { message: 'Adapter failure verification' } }))
             return true
           }
         } catch (error) {
@@ -210,6 +308,7 @@ export function createDesktopScenario({
       if (url.pathname === '/v1/images/edits') {
         try {
           assert.equal(request.headers.authorization, `Bearer ${API_KEY}`)
+          await verifyAdapterRequest(request)
           const parts = await multipartParts(request)
           const images = parts.filter(part => part.filename !== undefined)
           const fields = Object.fromEntries(
@@ -218,8 +317,8 @@ export function createDesktopScenario({
               .map(part => [part.name, part.bytes.toString('utf8')])
           )
           assert.deepEqual(fields, {
-            model: IMAGE_MODEL,
-            prompt: prompt('edit'),
+            model: usesPlugin(phase) ? PLUGIN_MODEL : IMAGE_MODEL,
+            prompt: prompt(phase),
             n: '1',
             size: REQUEST_SIZE,
           })
@@ -229,7 +328,10 @@ export function createDesktopScenario({
           )
           assert.deepEqual(
             images.map(part => part.filename),
-            [basename(generated.absolute_path), basename(reference)]
+            [
+              basename((usesPlugin(phase) ? pluginGenerated : generated).absolute_path),
+              basename(reference),
+            ]
           )
           for (const image of images) assert.deepEqual(image.bytes, PNG)
           imageRequests.push({
@@ -274,27 +376,37 @@ export function createDesktopScenario({
               /result may be unknown; do not automatically resend generation/
             )
             assert.equal(imageRequests.filter(item => item.phase === 'unknown').length, 1)
+          } else if (phase === 'plugin-failure') {
+            assert.match(readMcpToolOutput(body, callId), /Image API returned HTTP 422/)
+            assert.match(readMcpToolOutput(body, callId), /Adapter failure verification/)
+            assert.equal(imageRequests.filter(item => item.phase === phase).length, 1)
           } else if (phase === 'generate') generated = await savedImage(body, callId)
-          else edited = await savedImage(body, callId)
+          else if (phase === 'edit') edited = await savedImage(body, callId)
+          else if (phase === 'plugin-generate') pluginGenerated = await savedImage(body, callId)
+          else pluginEdited = await savedImage(body, callId)
           settled.add(phase)
-          const image = phase === 'generate' ? generated : edited
-          const content =
-            phase === 'unknown'
-              ? completed(phase)
-              : [
-                  completed(phase),
-                  `![${PREFIX}_${phase}_ARTIFACT](<${image.absolute_path.replaceAll('\\', '/')}>)`,
-                  `![${referenceAlt(phase)}](<${reference.replaceAll('\\', '/')}>)`,
-                ].join('\n\n')
+          const image = {
+            generate: generated,
+            edit: edited,
+            'plugin-generate': pluginGenerated,
+            'plugin-edit': pluginEdited,
+          }[phase]
+          const content = [
+            completed(phase),
+            ...(isFailure(phase)
+              ? []
+              : [`![${PREFIX}_${phase}_ARTIFACT](<${image.absolute_path.replaceAll('\\', '/')}>)`]),
+            `![${referenceAlt(phase)}](<${reference.replaceAll('\\', '/')}>)`,
+          ].join('\n\n')
           events = [assistantMessage(content)]
         } else {
-          const operation = phase === 'edit' ? 'edit' : 'generate'
+          const operation = phase.endsWith('edit') ? 'edit' : 'generate'
           const argumentsValue = { prompt: prompt(phase), size: REQUEST_SIZE, n: 1 }
-          if (phase === 'edit')
+          if (usesPlugin(phase)) argumentsValue.provider = PLUGIN_PROVIDER
+          if (operation === 'edit')
             Object.assign(argumentsValue, {
-              provider: 'openai',
-              model: IMAGE_MODEL,
-              image: [generated.absolute_path, reference],
+              ...(usesPlugin(phase) ? {} : { provider: 'openai', model: IMAGE_MODEL }),
+              image: [(usesPlugin(phase) ? pluginGenerated : generated).absolute_path, reference],
             })
           events = mcpToolRequestEvents(body, {
             toolName: operation,
@@ -315,13 +427,16 @@ export function createDesktopScenario({
     },
 
     async verify(control) {
+      await waitForBundledMarketplaceRegistration(pluginHome)
       await createSingleRootLocalProject(control, workspacePath, 'openai-images')
       await selectE2EModel(control, `local-model:${MODEL}`, MODEL)
       await control.command('setAppPreferences', 'body', {
         value: JSON.stringify({ replyPredictionsEnabled: false }),
       })
-      for (const current of ['generate', 'edit', 'unknown']) {
+      for (const current of PHASES) {
         phase = current
+        const artifactDirectory = join(workspacePath, 'outputs/generated-images')
+        const artifactsBefore = isFailure(phase) ? (await readdir(artifactDirectory)).sort() : null
         await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: prompt(phase) })
         await control.command(
           'clickWhenEnabled',
@@ -340,15 +455,27 @@ export function createDesktopScenario({
           modelResponseTimeoutMs
         )
         await waitForRuntimePaneReadyToSend(control, uiTimeoutMs)
-        await verifyGallery(control, phase === 'generate' ? 1 : 2)
-        if (phase !== 'unknown') await verifyMessageImages(control)
+        await verifyMessageImages(control)
+        if (artifactsBefore)
+          assert.deepEqual(
+            (await readdir(artifactDirectory)).sort(),
+            artifactsBefore,
+            `The ${phase} failure created an unexpected image artifact`
+          )
+        if (usesPlugin(phase)) await verifyAdapterReaped()
       }
-      assert.deepEqual([...settled], ['generate', 'edit', 'unknown'])
+      assert.deepEqual([...settled], PHASES)
       assert.deepEqual(
         imageRequests.map(item => item.operation),
-        ['generate', 'edit', 'generate']
+        ['generate', 'edit', 'generate', 'generate', 'edit', 'generate']
       )
-      assert.ok(generated && edited)
+      assert.ok(generated && edited && pluginGenerated && pluginEdited)
+      assert.equal((await readdir(lifecycleDirectory)).length, 3, 'Unexpected adapter launches')
+      assert.deepEqual(
+        await readFile(pluginGenerated.absolute_path),
+        PNG,
+        'Plugin editing overwrote its original image'
+      )
       assert.deepEqual(
         await readFile(generated.absolute_path),
         PNG,
@@ -364,6 +491,7 @@ export function createDesktopScenario({
       phase,
       settled: [...settled],
       imageRequests,
+      adapterProcesses: Object.fromEntries(adapterProcesses),
       failure: modelFailure?.message,
     }),
   }

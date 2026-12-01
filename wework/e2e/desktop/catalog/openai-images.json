@@ -5,6 +5,7 @@
   "scenarioOnly": true,
   "ci": { "core": { "order": 133100, "shard": 4, "position": 12100 } },
   "paths": [
+    "wework/e2e/desktop/fixtures/openai-image-adapter.mjs",
     "executor/src/image_generation.rs",
     "executor/src/image_generation/**",
     "executor/src/image_generation_host.rs",
