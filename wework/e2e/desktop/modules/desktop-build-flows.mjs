@@ -2002,6 +2002,7 @@ async function verifyModelProtocolMatrix({
   control,
   newConversationSelector,
   readRuntimeTask,
+  verifySubmittedTask,
   screenshotPrefix,
   setCodexUpstreamProtocol,
   startIndex = 0,
@@ -2101,6 +2102,9 @@ async function verifyModelProtocolMatrix({
         control.matrixState.requests.length >= 3,
         `${matrixCaseId(model)} did not send the text/tool/tool-output request sequence`
       )
+      if (model.execution === 'cloud') {
+        control.matrixState.runtimeTask = await verifySubmittedTask()
+      }
       try {
         await prepareCompletedTurnScreenshot(control)
       } catch (error) {

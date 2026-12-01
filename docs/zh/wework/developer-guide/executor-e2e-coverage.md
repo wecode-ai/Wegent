@@ -29,30 +29,48 @@ sidebar_position: 80
 | 粘贴图片后立即发送 | 在云端项目打开新会话，粘贴 PNG 后直接按回车 | 从模型收到的本轮用户消息检查图像，再以界面任务 ID 从目标设备读取任务并核对目录 | workspace-attachments | `scenarios/paste-image-send.scenario.mjs` | `modules/cloud-checkpoint-flows.mjs` |
 | 带图发起目标并在首轮完成 | 在云端项目开启目标模式，输入目标并粘贴 PNG 后发送 | 模型收到一次原图，完成工具与首次请求共用原生 turn ID，桌面目标结束；在指定设备读取该任务 | workspace-attachments | `scenarios/initial-goal-image.scenario.mjs` | `modules/cloud-checkpoint-flows.mjs` |
 | 在本机和云端分别继续助手工作 | 选择执行设备并发起、停止、重开对应会话 | 本地和远端分别验证任务、线程和停止结果，重开后检查原线程继续工作 | stand-in-cloud-device | `scenarios/stand-in-cloud-device.scenario.mjs` | `scenarios/stand-in-cloud-device.scenario.mjs` |
-| 在负责人规划期间停止协作小组 | 在已绑定远端执行器的项目新建事项，指派小组，从负责人动态打开运行中的会话并停止回复 | 指派记录绑定远端设备，模型请求断开，面板显示停止，原执行记录进入取消状态，事项保持进行中 | collaboration-remote-group-coordinate | `scenarios/collaboration-local-group-cancellation.scenario.mjs` | `modules/remote-manager-cancellation.mjs` |
+| 在负责人规划期间停止协作小组 | 在已绑定远端执行器的项目新建事项，指派小组，从事项的关联任务打开运行中的会话并停止回复 | 指派记录绑定远端设备，模型请求断开，面板显示停止，原执行记录进入取消状态，事项保持进行中 | collaboration-remote-group-coordinate | `scenarios/collaboration-local-group-cancellation.scenario.mjs` | `modules/remote-manager-cancellation.mjs` |
 | 停止正在回复的 Claude Code 任务 | 在本机和远端项目分别选择 Claude Code，完成首轮和追问，重新打开任务后发送请求并点击停止 | 两端使用同一组断言，分别观察本次模型连接关闭、停止提示和取消后内容隔离；真实写入的文件及远端执行器日志标识执行位置 | claude-runtime | `scenarios/claude-runtime.scenario.mjs` | `scenarios/claude-runtime.scenario.mjs` |
 | 在云端项目发送带图文字，立即继续编辑下一条消息 | 从所选设备的项目行创建会话，输入文字并拖入图片，等候上传完成后发送 | 在模型收到请求且回复仍被阻塞时，检查输入框已清空、附件徽标消失；随后验证助手回复和云端设备任务索引。与本地复用发送断言 | workspace-attachments | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
 | 目标运行期间接管正在执行的轮次 | 在会话中发送请求，任务繁忙时设置目标 | 两端共用 verifyBusyTurnGoalHandoff，云端入口使用远端执行器日志 | goal-lifecycle | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
 | 返回空闲目标并读回未读状态 | 在目标会话离开、等待目标进入空闲再返回 | 两端共用 verifyActiveGoalIdleUnreadLifecycle，云端入口读取远端执行器日志 | goal-lifecycle | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
 | 让监督器跟进任务进展 | 从任务中启动监督器，检查运行和恢复状态 | verifyTaskSupervisorLifecycle 从当前云端执行器读取 runtimeTask(taskId) | supervisor-lifecycle | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
 | 修改最后一条消息并继续原任务 | 重新打开会话，编辑最近的请求并重发 | verifyLastUserMessageEdit 返回任务 ID，云端入口从所选设备读回并比较 ID | conversation-state | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
-| 追问被拒后保留可重发的内容 | 在首轮运行中发送追问，观察拒绝提示 | verifyFollowUpSendRejectionNotice 验证当前任务，云端调用尚需证明该轮由目标设备执行 | resilience | `modules/task-flow-main.mjs` | 待核对 |
-| 暂停后管理待发送队列 | 在运行的会话中暂停并处理排队消息 | verifyPausedQueueLifecycle 被两条入口调用，逐任务设备归属待核对 | resilience | `modules/task-flow-main.mjs` | 待核对 |
-| 失败轮次重试后恢复对话 | 发送请求，看到失败卡片后重试 | verifyRetryFailureRestoration 检查失败状态及恢复；云端调用的任务归属待核对 | resilience | `modules/task-flow-main.mjs` | 待核对 |
-| 遇到限流后等候自动重试 | 提交请求并等待限流后的回复 | verifyRateLimitRecovery 检查仅一次重试和失败消息计数；云端调用的任务归属待核对 | resilience | `modules/task-flow-main.mjs` | 待核对 |
-| 模型服务不可达时看到明确失败 | 在会话中发送请求并等待重连耗尽 | verifyModelServiceConnectionError 检查本轮出现新的失败助手消息；云端调用的任务归属待核对 | resilience | `modules/task-flow-main.mjs` | 待核对 |
-| 流式连接断开后恢复对话 | 提交任务，在响应流中断后查看会话 | verifyReconnectRecovery 验证中断和恢复；云端调用的任务归属待核对 | resilience | `modules/task-flow-main.mjs` | 待核对 |
-| 用本地自定义模型通过 Responses 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | verifyModelProtocolMatrix 校验文本、工具调用回传和产物字节；云端从项目行发起，读取远端任务目前只发生在失败诊断分支。 | model-routing | `modules/task-flow-main.mjs` | 待核对 |
-| 用本地自定义模型通过 Chat Completions 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | verifyModelProtocolMatrix 校验文本、工具调用回传和产物字节；云端从项目行发起，读取远端任务目前只发生在失败诊断分支。 | model-routing | `modules/task-flow-main.mjs` | 待核对 |
-| 用本地自定义模型通过 Anthropic Messages 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | verifyModelProtocolMatrix 校验文本、工具调用回传和产物字节；云端从项目行发起，读取远端任务目前只发生在失败诊断分支。 | model-routing | `modules/task-flow-main.mjs` | 待核对 |
-| 用Codex 模型通过 Responses 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | verifyModelProtocolMatrix 校验文本、工具调用回传和产物字节；云端从项目行发起，读取远端任务目前只发生在失败诊断分支。 | model-routing | `modules/desktop-build-flows.mjs` | 待核对 |
-| 用Codex 模型通过 Chat Completions 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | verifyModelProtocolMatrix 校验文本、工具调用回传和产物字节；云端从项目行发起，读取远端任务目前只发生在失败诊断分支。 | model-routing | `modules/desktop-build-flows.mjs` | 待核对 |
-| 用Codex 模型通过 Anthropic Messages 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | verifyModelProtocolMatrix 校验文本、工具调用回传和产物字节；云端从项目行发起，读取远端任务目前只发生在失败诊断分支。 | model-routing | `modules/desktop-build-flows.mjs` | 待核对 |
-| 用云端模型目录通过 Responses 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | verifyModelProtocolMatrix 校验文本、工具调用回传和产物字节；云端从项目行发起，读取远端任务目前只发生在失败诊断分支。 | model-routing | `modules/desktop-build-flows.mjs` | 待核对 |
-| 用云端模型目录通过 Chat Completions 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | verifyModelProtocolMatrix 校验文本、工具调用回传和产物字节；云端从项目行发起，读取远端任务目前只发生在失败诊断分支。 | model-routing | `modules/desktop-build-flows.mjs` | 待核对 |
-| 用云端模型目录通过 Anthropic Messages 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | verifyModelProtocolMatrix 校验文本、工具调用回传和产物字节；云端从项目行发起，读取远端任务目前只发生在失败诊断分支。 | model-routing | `modules/desktop-build-flows.mjs` | 待核对 |
-| 用云端模型目录（标准请求模式）通过 Responses 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | verifyModelProtocolMatrix 校验文本、工具调用回传和产物字节；云端从项目行发起，读取远端任务目前只发生在失败诊断分支。 | model-routing | `modules/desktop-build-flows.mjs` | 待核对 |
-| 用DeepSeek Pro Vision Main 自定义模型通过 Responses 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | LOCAL_CUSTOM_MODEL_PROTOCOL_MATRIX_CASES 额外包含该模型配置，云端矩阵缺少对应配置。 | model-routing | `modules/task-flow-main.mjs` | 待核对 |
+| 追问被拒后保留可重发的内容 | 在首轮运行中发送追问，观察拒绝提示 | 追问被拒后检查可重发内容，并在选定云端设备的任务索引核对当前任务和工作目录 | resilience | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 暂停后管理待发送队列 | 在运行的会话中暂停并处理排队消息 | 分别检查直接发送、保留和清空队列；每个分支查询目标云端设备的对应任务 | resilience | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 失败轮次重试后恢复对话 | 发送请求，看到失败卡片后重试 | 失败后重试成功，读取远端索引并记住恢复后的任务 ID | resilience | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 遇到限流后等候自动重试 | 提交请求并等待限流后的回复 | 检查限流重试次数及回复，再核对同一云端任务 ID 和工作目录 | resilience | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 模型服务不可达时看到明确失败 | 在会话中发送请求并等待重连耗尽 | 检查新增失败回复，再从目标执行器核对仍为原对话任务 | resilience | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 流式连接断开后恢复对话 | 提交任务，在响应流中断后查看会话 | 检查断流后恢复的回复，并核对远端执行器和原任务 ID | resilience | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 用本地自定义模型通过 Responses 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | 两端使用同一模型协议矩阵，逐项校验文本、工具调用回传及产物字节；成功路径从目标云端设备读取当前任务并核对工作目录 | model-routing | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 用本地自定义模型通过 Chat Completions 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | 两端使用同一模型协议矩阵，逐项校验文本、工具调用回传及产物字节；成功路径从目标云端设备读取当前任务并核对工作目录 | model-routing | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 用本地自定义模型通过 Anthropic Messages 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | 两端使用同一模型协议矩阵，逐项校验文本、工具调用回传及产物字节；成功路径从目标云端设备读取当前任务并核对工作目录 | model-routing | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 用Codex 模型通过 Responses 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | 两端使用同一模型协议矩阵，逐项校验文本、工具调用回传及产物字节；成功路径从目标云端设备读取当前任务并核对工作目录 | model-routing | `modules/desktop-build-flows.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 用Codex 模型通过 Chat Completions 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | 两端使用同一模型协议矩阵，逐项校验文本、工具调用回传及产物字节；成功路径从目标云端设备读取当前任务并核对工作目录 | model-routing | `modules/desktop-build-flows.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 用Codex 模型通过 Anthropic Messages 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | 两端使用同一模型协议矩阵，逐项校验文本、工具调用回传及产物字节；成功路径从目标云端设备读取当前任务并核对工作目录 | model-routing | `modules/desktop-build-flows.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 用云端模型目录通过 Responses 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | 两端使用同一模型协议矩阵，逐项校验文本、工具调用回传及产物字节；成功路径从目标云端设备读取当前任务并核对工作目录 | model-routing | `modules/desktop-build-flows.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 用云端模型目录通过 Chat Completions 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | 两端使用同一模型协议矩阵，逐项校验文本、工具调用回传及产物字节；成功路径从目标云端设备读取当前任务并核对工作目录 | model-routing | `modules/desktop-build-flows.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 用云端模型目录通过 Anthropic Messages 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | 两端使用同一模型协议矩阵，逐项校验文本、工具调用回传及产物字节；成功路径从目标云端设备读取当前任务并核对工作目录 | model-routing | `modules/desktop-build-flows.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 用云端模型目录（标准请求模式）通过 Responses 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | 两端使用同一模型协议矩阵，逐项校验文本、工具调用回传及产物字节；成功路径从目标云端设备读取当前任务并核对工作目录 | model-routing | `modules/desktop-build-flows.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 用DeepSeek Pro Vision Main 自定义模型通过 Responses 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | 两端使用同一模型协议矩阵，逐项校验文本、工具调用回传及产物字节；成功路径从目标云端设备读取当前任务并核对工作目录 | model-routing | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 编辑重开会话的最后一条消息 | 在项目任务重开后编辑最后一轮请求，再次重载 | 检查替换内容、旧内容清除和持续保存；云端查询原任务 ID 及所属项目工作目录 | conversation-state | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 从项目创建一个可长期使用的工作树 | 在项目工作树菜单输入名称并确认创建 | 本地索引标记 permanent；云端核对记录的 deviceId、源仓库、独立目录及项目行 | cloud-worktree-create | `modules/task-flow-main.mjs` | `modules/cloud-permanent-worktree-flow.mjs` |
+| 工作树项目注册失败后纠正并继续 | 在云端项目提交长期工作树名称，注册写入失败时查看错误和保留的输入 | 同一工作树 ID 完成创建和回滚，Git 列表、磁盘和远端状态均无残留，确认按钮重新可用 | cloud-worktree-create | 待核对 | `modules/cloud-permanent-worktree-flow.mjs` |
+
+## 云端初始化和配套能力的验证
+
+| checkpoint | 用户操作与可核查结果 |
+| --- | --- |
+| cloud-project-creation | 从侧栏选择远端设备并克隆 Git 项目，先输入无效分支，再修正重试。设备消失时重新选择第二台执行器，表单保留仓库、分支和父目录，最终在替换设备的索引中找到准确的项目路径。入口为 cloud-sidebar-project-flow.mjs。 |
+| cloud-project-creation | 私有源访问检查失败后配置 Git 凭据，同步并恢复原克隆操作。git-clone-recovery-flow.mjs 读取克隆仓库的当前分支，并检查执行结果。 |
+| plugin-workspace-publication | 真实远端执行器重启后，用户在工作台打开原任务的插件结果并进入发布、选择分享对象。cloud-checkpoint-flows.mjs 直接建立测试任务及插件工作区，此场景验证从结果发布的流程，尚不能据此计入从项目输入请求并生成插件的用户故事。 |
+| plugin-auto-update | 在插件页之外接收发布事件，检查本地安装状态，再把更新同步到远端，验证禁用 Codex 插件 RPC 时远端实际安装结果。此处验证设备插件状态。 |
+
+## 工作树本地断言复核
+
+- bulk-worktree-archive 通过三个实际本机任务验证独立工作目录；批量归档后，每个路径消失，恢复第一个任务后从原路径读回该任务标记。它涵盖独立目录和持久化恢复，所选起点提交及运行中撤销归档仍需分别取证。
+- runtime-task-queue 在获取槽位前检查计划中的工作树目录不存在，占用释放后验证目录出现。该场景让排队任务继续执行，撤回待执行任务及容器清理仍需独立验证。
+- remote-worktree-access 通过远程控制通道访问本机执行器，验证文件内容、分支及授权边界。云端工作树工具故事还检查终端 cwd 与工作树专属 Git 变更，不能以该远控场景推定本地全部覆盖。
 
 ## 分片执行证据
 

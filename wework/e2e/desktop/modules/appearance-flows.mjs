@@ -1,5 +1,4 @@
 import { tmpdir } from 'node:os'
-import { withProjectRenderer } from './project-create-test-utils.mjs'
 import { waitForValue } from './wait.mjs'
 
 import {
@@ -286,20 +285,21 @@ async function verifyWorkbenchBackgroundSurfaces({ control }) {
       'bg-background/25',
       'The desktop sidebar'
     )
-    // The resting card is transparent; hovering it intentionally adds a 30% fill.
-    await withProjectRenderer((client, target) =>
-      client({
-        action: 'command',
-        target,
-        method: 'Input.dispatchMouseEvent',
-        params: { type: 'mouseMoved', x: sidebar.left + sidebar.width / 2, y: sidebar.top + 1 },
-      })
+    const suggestionCards = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid^="task-suggestion-category-"]`
+    await control.command(
+      'waitFor',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="task-suggestion-category-explore"]`
     )
+    const restingCards = `${suggestionCards}:not(:hover)`
+    await control.command('waitFor', restingCards, {
+      visible: true,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
     await assertClassAndAlpha(
       control,
-      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="task-suggestion-category-explore"]`,
+      restingCards,
       'bg-transparent',
-      'The home suggestion card'
+      'The resting home suggestion card'
     )
 
     await ensureSideChatVisible(control)

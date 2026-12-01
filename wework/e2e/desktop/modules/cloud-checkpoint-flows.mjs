@@ -833,6 +833,7 @@ async function verifyCloudCheckpoint({
         control,
         newConversationSelector: `${projectRowSelector} [data-testid="project-new-conversation-button"]`,
         readRuntimeTask: taskId => cloudEnvironment.runtimeTask(taskId),
+        verifySubmittedTask,
         screenshotPrefix: 'cloud-model-routing',
         startIndex: CLOUD_EXECUTION_MODEL_PROTOCOL_MATRIX_CASES.length,
         collectFailures: true,
@@ -883,7 +884,7 @@ async function verifyCloudCheckpoint({
         readRuntimeTask: taskId => cloudEnvironment.runtimeTask(taskId),
       })
       return
-    case 'resilience':
+    case 'resilience': {
       setPhase('cloud-send-rejection')
       await verifyFollowUpSendRejectionNotice({ composerSelector, control })
       await verifySubmittedTask()
@@ -896,17 +897,29 @@ async function verifyCloudCheckpoint({
       })
       setPhase('cloud-retry')
       await verifyRetryFailureRestoration(control, composerSelector)
+      const retryTask = await verifySubmittedTask()
+      const verifyContinuingTask = async phase => {
+        const task = await verifySubmittedTask()
+        assert.equal(
+          task.taskId,
+          retryTask.taskId,
+          `The ${phase} turn changed its cloud conversation`
+        )
+      }
       setPhase('cloud-rate-limit')
       await verifyRateLimitRecovery({ composerSelector, control })
+      await verifyContinuingTask('rate limit recovery')
       setPhase('cloud-model-service-connection-error')
       await verifyModelServiceConnectionError({ composerSelector, control })
+      await verifyContinuingTask('model connection failure')
       setPhase('cloud-reconnect')
       await verifyReconnectRecovery({ composerSelector, control })
-      await verifySubmittedTask()
+      await verifyContinuingTask('stream reconnect')
       setPhase('cloud-anthropic-empty')
       await verifyAnthropicEmptyResponseRecovery({ composerSelector, control, newChatSelector })
       await verifySubmittedTask()
       return
+    }
     case 'conversation-state': {
       setPhase('cloud-short-conversation')
       control.setScenario('fresh_chat')
