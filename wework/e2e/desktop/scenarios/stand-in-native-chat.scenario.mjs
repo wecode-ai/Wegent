@@ -327,7 +327,8 @@ export function createDesktopScenario(options) {
           true,
           'The assistant turn is running with the model held'
         )
-        const userMessage = `${CHAT} [data-testid="user-message-content"]`
+        const content = '[data-testid="user-message-content"]'
+        const userMessage = `${CHAT} ${content}`
         const thinking = `${WAITING} [data-testid="thinking-indicator"][role="status"]`
         const dots = `${thinking} > [aria-hidden="true"]`
         await control.command('waitFor', userMessage, {
@@ -404,11 +405,12 @@ export function createDesktopScenario(options) {
           text: NOTIFICATION_REQUEST,
           value: 'data-search-region-id',
         })
-        const userMessageBubble = `${CHAT} div:has(> [data-testid="user-message-content"][data-search-region-id=${JSON.stringify(userMessageId)}])`
         assert.notEqual(
-          await control.command('getComputedStyleValue', userMessageBubble, {
-            value: 'background-color',
-          }),
+          await control.command(
+            'getComputedStyleValue',
+            `${CHAT} div:has(> ${content}[data-search-region-id=${JSON.stringify(userMessageId)}])`,
+            { value: 'background-color' }
+          ),
           TRANSPARENT_BACKGROUND,
           'The user message keeps its filled bubble'
         )
