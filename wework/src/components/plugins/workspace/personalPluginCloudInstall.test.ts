@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { LocalCodexPluginApi } from '@/api/local/codexPlugins'
 import { ApiError, type HttpClient } from '@/api/http'
 import { createPluginApi } from '@/api/plugins'
+import type { PluginMarketplaceItem } from '@/types/api'
 import {
   clearStoredCloudConnection,
   saveStoredCloudConnection,
@@ -11,6 +12,7 @@ import {
 import { installedItem, item } from '@/features/plugins/pluginMarketplaceCache.test-fixtures'
 import { mergeMarketplaceCatalog } from '../marketplaceCatalogMerge'
 import { mergeInstalledPlugins } from '../installedPluginMerge'
+import { requiresPluginInstallWarning } from '../pluginDistribution'
 import {
   cancelPersonalPluginCloudInstall,
   capturePersonalPluginCloudInstall,
@@ -49,6 +51,65 @@ const first = installedItem('local-first', 'wework-personal', 'first').raw
 const second = installedItem('local-second', 'wework-personal', 'second').raw
 const cloudRelease = (name: string, id: number) =>
   item({ id, name, visibility: 'personal', accessRole: 'owner', latestReleaseId: id + 100 })
+
+test.each([
+  {
+    label: 'local marketplace impersonating Wegent',
+    overrides: { id: 'wegent:untrusted@wegent', manifest: { marketplaceId: 'wegent' } },
+    warning: true,
+  },
+  {
+    label: 'public user release impersonating an internal marketplace',
+    overrides: {
+      visibility: 'public',
+      sourceProvider: 'user',
+      manifest: { marketplaceId: 'wegent' },
+    },
+    warning: true,
+  },
+  { label: 'personal release', overrides: { visibility: 'personal' }, warning: true },
+  {
+    label: 'personal marketplace identity on a published release',
+    overrides: { manifest: { marketplaceId: 'wework-personal' } },
+    warning: true,
+  },
+  {
+    label: 'OpenAI release impersonating an internal marketplace',
+    overrides: { sourceProvider: 'codex', manifest: { marketplaceId: 'wegent' } },
+    warning: true,
+  },
+  { label: 'Wegent internal release', overrides: {}, warning: false },
+  { label: 'shared internal release', overrides: { sourceProvider: 'user' }, warning: false },
+  { label: 'Wegent public release', overrides: { visibility: 'public' }, warning: false },
+  { label: 'missing release identity', overrides: { latestReleaseId: null }, warning: true },
+  { label: 'invalid catalog identity', overrides: { id: 0 }, warning: true },
+  { label: 'invalid release identity', overrides: { latestReleaseId: 0 }, warning: true },
+  {
+    label: 'unsafe catalog identity',
+    overrides: { id: Number.MAX_SAFE_INTEGER + 1 },
+    warning: true,
+  },
+  {
+    label: 'unsafe release identity',
+    overrides: { latestReleaseId: Number.MAX_SAFE_INTEGER + 1 },
+    warning: true,
+  },
+] satisfies {
+  label: string
+  overrides: Partial<PluginMarketplaceItem>
+  warning: boolean
+}[])('checks trusted publication identity for $label', ({ overrides, warning }) => {
+  const plugin = item({
+    id: 41,
+    name: 'source-warning-boundary',
+    latestReleaseId: 141,
+    sourceProvider: 'wegent',
+    visibility: 'workspace',
+    accessRole: 'catalog',
+    ...overrides,
+  })
+  expect(requiresPluginInstallWarning(plugin)).toBe(warning)
+})
 
 const session = {
   backendUrl: 'https://plugins.example',
