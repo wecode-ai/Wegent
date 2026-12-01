@@ -19,6 +19,7 @@ use super::event_stream::{event_sequence, ExecutorEventHub};
 mod connection_read_scope;
 mod project_listing;
 mod read_requests;
+pub(crate) use read_requests::MAX_CONCURRENT_CONNECTION_READS;
 #[cfg(unix)]
 mod unix_endpoint;
 use crate::{
@@ -297,6 +298,18 @@ where
     }
 }
 
+const PERSONAL_COORDINATION_CAPABILITIES: &[&str] = &[
+    "executor",
+    "runtime.command-receipts-v1",
+    "runtime.coordination-v1",
+];
+const PERSONAL_COORDINATION_METHODS: &[&str] = &[
+    "executor.protocol.describe",
+    "runtime.coordination.contexts",
+    "runtime.coordination.snapshot",
+    "runtime.coordination.commit",
+];
+
 #[derive(Clone)]
 pub struct AppIpcServer {
     device_id: String,
@@ -312,6 +325,7 @@ pub struct AppIpcServer {
     history_read_admission: Arc<ReadAdmission>,
     connection_read_admission: Arc<ReadAdmission>,
     connection_read_only: bool,
+    personal_coordination_owner: Option<i64>,
     connection_provider_declarations: Arc<Vec<Value>>,
 }
 
@@ -333,6 +347,7 @@ impl Default for AppIpcServer {
             history_read_admission: new_history_read_admission(),
             connection_read_admission: new_connection_read_admission(),
             connection_read_only: false,
+            personal_coordination_owner: None,
             connection_provider_declarations: Arc::new(Vec::new()),
         }
     }
@@ -345,6 +360,11 @@ impl AppIpcServer {
 
     pub(crate) fn with_connection_read_only(mut self) -> Self {
         self.connection_read_only = true;
+        self
+    }
+
+    pub(crate) fn with_personal_coordination_owner(mut self, owner: i64) -> Self {
+        self.personal_coordination_owner = Some(owner);
         self
     }
 
@@ -465,11 +485,41 @@ impl AppIpcServer {
     }
 
     pub async fn dispatch(&self, method: &str, mut params: Value) -> Result<Value, AppIpcError> {
+        if let Some(owner) = self.personal_coordination_owner {
+            if !PERSONAL_COORDINATION_METHODS.contains(&method) {
+                return Err(AppIpcError::new(
+                    "permission_denied",
+                    "The worker can only use personal coordination operations",
+                ));
+            }
+            return if method == "executor.protocol.describe" {
+                Ok(self.protocol_description())
+            } else {
+                let handler = self.runtime_work_handler.as_ref().ok_or_else(|| {
+                    AppIpcError::new(
+                        "runtime_unavailable",
+                        "Personal coordination is unavailable",
+                    )
+                })?;
+                handler
+                    .handle_personal_coordination_rpc(owner, method, params)
+                    .await
+            };
+        }
         if self.connection_read_only && !connection_read_scope::allows(method, &params) {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "The connection collector cannot use task, model or shell operations",
             ));
+        }
+        if (method.starts_with("executor.plugins.") && method != "executor.plugins.device_route")
+            || method.starts_with("executor.plugin_auth.")
+            || method == "executor.codex_home.config.update"
+            || method == "executor.codex_home.import_external_content"
+            || method == "executor.codex_home.initialize"
+        {
+            // These operations may take their own activation lease during publication.
+            drop(crate::services::capability_activation::begin_execution().await);
         }
         if self.connection_read_only && method == "runtime.connections.host" {
             // The caller can publish its address, never its own tool authority.
@@ -986,8 +1036,8 @@ impl AppIpcServer {
             "protocol_version": APP_IPC_PROTOCOL_VERSION,
             "capabilities": APP_IPC_CAPABILITIES,
         });
-        if self.connection_read_only {
-            payload["capabilities"] = json!(["executor", "runtime.connections"]);
+        if let Some((capabilities, _)) = self.private_endpoint_scope() {
+            payload["capabilities"] = json!(capabilities);
         }
         if let Some(runtime_instance_id) = &self.runtime_instance_id {
             payload["runtime_instance_id"] = Value::String(runtime_instance_id.clone());
@@ -1025,18 +1075,38 @@ impl AppIpcServer {
                     .collect::<Vec<_>>(),
             },
         });
-        if self.connection_read_only {
-            description["capabilities"] = json!(["executor", "runtime.connections"]);
-            description["renderer_methods"] = json!(connection_read_scope::METHODS);
-            description["transports"] = json!(["local-endpoint-ndjson"]);
+        if let Some((capabilities, methods)) = self.private_endpoint_scope() {
+            description["capabilities"] = json!(capabilities);
+            description["renderer_methods"] = json!(methods);
+            description["transports"] = if self.personal_coordination_owner.is_some() {
+                json!(["stdio-ndjson"])
+            } else {
+                json!(["local-endpoint-ndjson"])
+            };
             description["features"]["events"] = json!(false);
             description["features"]["event_resume"] = json!(false);
             description["features"]["request_cancellation_methods"] =
                 json!(read_requests::cancellable_read_methods()
-                    .filter(|method| connection_read_scope::METHODS.contains(method))
+                    .filter(|method| methods.contains(method))
                     .collect::<Vec<_>>());
         }
         description
+    }
+
+    fn private_endpoint_scope(&self) -> Option<(&'static [&'static str], &'static [&'static str])> {
+        if self.personal_coordination_owner.is_some() {
+            Some((
+                PERSONAL_COORDINATION_CAPABILITIES,
+                PERSONAL_COORDINATION_METHODS,
+            ))
+        } else if self.connection_read_only {
+            Some((
+                &["executor", "runtime.connections"],
+                connection_read_scope::METHODS,
+            ))
+        } else {
+            None
+        }
     }
 
     pub async fn serve_stdio(&self) -> Result<(), String> {
@@ -1051,9 +1121,20 @@ impl AppIpcServer {
         token: &str,
         owner_token: &str,
     ) -> Result<(), String> {
+        self.serve_local_endpoint_with_ready(endpoint, token, owner_token, || {})
+            .await
+    }
+
+    pub(crate) async fn serve_local_endpoint_with_ready(
+        &self,
+        endpoint: &str,
+        token: &str,
+        owner_token: &str,
+        on_listening: impl FnOnce() + Send,
+    ) -> Result<(), String> {
         validate_local_endpoint_credentials(endpoint, token)?;
         validate_local_endpoint_credentials(endpoint, owner_token)?;
-        self.serve_platform_endpoint(endpoint, token, owner_token)
+        self.serve_platform_endpoint(endpoint, token, owner_token, on_listening)
             .await
     }
 
@@ -1063,12 +1144,14 @@ impl AppIpcServer {
         endpoint: &str,
         token: &str,
         owner_token: &str,
+        on_listening: impl FnOnce() + Send,
     ) -> Result<(), String> {
         let (_lease, listener) = unix_endpoint::bind(Path::new(endpoint))?;
         write_executor_log_line(&format_executor_log(
             "app IPC local endpoint listening",
             &[("transport", "unix".to_owned())],
         ));
+        on_listening();
         let (owner_closed_tx, mut owner_closed_rx) = mpsc::channel::<()>(1);
         loop {
             let (stream, _) = tokio::select! {
@@ -1106,6 +1189,7 @@ impl AppIpcServer {
         endpoint: &str,
         token: &str,
         owner_token: &str,
+        on_listening: impl FnOnce() + Send,
     ) -> Result<(), String> {
         if !endpoint.starts_with(r"\\.\pipe\") {
             return Err("app IPC named pipe must use the \\\\.\\pipe\\ prefix".to_owned());
@@ -1116,6 +1200,7 @@ impl AppIpcServer {
             "app IPC local endpoint listening",
             &[("transport", "named-pipe".to_owned())],
         ));
+        on_listening();
         let (owner_closed_tx, mut owner_closed_rx) = mpsc::channel::<()>(1);
         loop {
             tokio::select! {
@@ -1235,7 +1320,7 @@ impl AppIpcServer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        let receive_events = receive_events && !self.connection_read_only;
+        let receive_events = receive_events && self.private_endpoint_scope().is_none();
         self.event_hub.ensure_started();
         let (priority_write_tx, mut priority_write_rx) =
             mpsc::channel::<Value>(APP_IPC_WRITE_BUFFER_CAPACITY);
@@ -3493,6 +3578,7 @@ fn is_git_workspace_inspection_command(command_key: &str) -> bool {
             | "git_diff_last_commit"
             | "git_status_porcelain"
             | "git_remote_url"
+            | "git_push_remote_url"
     )
 }
 
@@ -3697,6 +3783,11 @@ fn local_app_command(command_key: &str) -> Option<LocalAppCommandDefinition> {
         "git_status_porcelain" => Some(command_definition(
             "git status --porcelain",
             &["git", "status", "--porcelain"],
+            None,
+        )),
+        "git_push_remote_url" => Some(command_definition(
+            "git remote get-url --push",
+            super::command::GIT_PUSH_REMOTE_URL_ARGV,
             None,
         )),
         "git_remote_url" => Some(command_definition(

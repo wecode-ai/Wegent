@@ -300,12 +300,7 @@ async fn execute_tool(
                 allow_flat_url: true,
             })
         }),
-        "browser_resize" => {
-            return text_result(
-                "Embedded browser size follows the Wework right panel bounds.",
-                false,
-            )
-        }
+        "browser_resize" => json!({ "action": "resize", "options": arguments }),
         "browser_hover" => action_target_payload("hover", arguments),
         "browser_focus" => action_target_payload("focus", arguments),
         "browser_scroll_into_view" => action_target_payload("scrollIntoView", arguments),
@@ -801,6 +796,7 @@ fn bridge_value_is_error(tool: &str, value: &Value) -> bool {
                 | "browser_fill"
                 | "browser_press_key"
                 | "browser_wait_for"
+                | "browser_resize"
                 | "browser_hover"
                 | "browser_focus"
                 | "browser_scroll_into_view"

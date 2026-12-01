@@ -1,7 +1,7 @@
 import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createDesktopScenario as createCatalogScenario } from './stand-in-model-catalog.scenario.mjs'
 import { openStoryPrimary, STORY_CHAT as CHAT } from '../modules/stand-in-source-story-evidence.mjs'
@@ -154,6 +154,7 @@ export function executionModelEvents(body, context) {
         requestId: callId,
         title: `模型调用验证 ${name}`,
         message: `${marker}_WORK_${name}`,
+        ...(testCase.taskExecution ? { execution: testCase.taskExecution } : {}),
       },
       searchCallId: `${callId}-search`,
       toolCallId: callId,
@@ -302,6 +303,17 @@ export function createDesktopScenario(options) {
       assert.equal(typeof previousConfig.config.model, 'string')
       const setCatalogProvider = (provider, model = previousConfig.config.model) =>
         writeCodexModelConfig(control, { provider, model }, options.uiTimeoutMs)
+      const selectedWorkspace = join(options.resultDir, 'assistant-task-workspace')
+      await mkdir(selectedWorkspace, { recursive: true })
+      const selectedProject = await rpc('runtime.projects.upsert_local', {
+        projectKey: 'assistant-task-workspace',
+        name: 'Assistant task workspace',
+        roots: [selectedWorkspace],
+        runtime: 'codex',
+      })
+      assert.equal(selectedProject.success, true)
+      const device = await rpc('runtime.stand_in.device_identity', {})
+      assert.ok(device.deviceId)
       const cases = [
         {
           name: 'cloud',
@@ -317,6 +329,12 @@ export function createDesktopScenario(options) {
           upstream: native.local_model_id,
           type: 'runtime',
           reasoning: 'high',
+          taskExecution: {
+            deviceId: device.backendDeviceId,
+            modelName: native.model_id,
+            modelProvider: native.provider,
+            projectKey: selectedProject.projectKey,
+          },
         },
       ]
       for (const testCase of cases) executionCases.set(testCase.name, testCase)
@@ -611,6 +629,13 @@ export function createDesktopScenario(options) {
           assert.equal(task.runtimeHandle.modelSelection.modelType, testCase.type)
           if (testCase.reasoning) {
             assert.equal(task.runtimeHandle.modelSelection.options.reasoning, testCase.reasoning)
+          }
+          if (current === 'custom') {
+            assert.equal(await realpath(task.workspacePath), await realpath(selectedWorkspace))
+            assert.equal(task.runtimeHandle.origin.type, 'stand_in_task')
+            assert.equal(task.runtimeHandle.origin.initiatedBy, 'stand_in')
+            assert.equal(task.runtimeHandle.origin.sourceTaskId, primaryTaskId)
+            assert.equal(task.runtimeHandle.origin.deviceId, device.deviceId)
           }
           if (current === 'custom') {
             const log = await readFile(join(options.resultDir, 'executor.log'), 'utf8')

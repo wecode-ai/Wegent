@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 58000,
   "scenario": "./scenarios/collaboration-local-group-coordinate.scenario.mjs",
   "scenarioOnly": true,

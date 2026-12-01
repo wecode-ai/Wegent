@@ -115,7 +115,7 @@ impl RuntimeWorkRpcHandler {
                             source_result(
                                 id,
                                 device["device_type"].as_str().unwrap_or("device"),
-                                self.control_device_query(reader, id, args).await,
+                                self.control_device_query(context, reader, id, args).await,
                             )
                         }
                     })
@@ -136,6 +136,7 @@ impl RuntimeWorkRpcHandler {
 
     async fn control_device_query(
         &self,
+        context: &ControlContext,
         reader: &RuntimeReader,
         device: &str,
         args: &Value,
@@ -164,7 +165,26 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
-        let mut result = page(matching, args)?;
+        let mut query_args = args.clone();
+        let mut result = loop {
+            let mut page = page(matching.clone(), &query_args)?;
+            let items = page["items"].as_array().cloned().unwrap_or_default();
+            let kept = self
+                .control_filter_remote_views(context, device, items, &mut reasons)
+                .await;
+            page["items"] = json!(kept);
+            if page["items"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+                || page["has_more"] != true
+            {
+                break page;
+            }
+            let Some(cursor) = page["next_cursor"].as_str() else {
+                break page;
+            };
+            query_args["after"] = json!(cursor);
+        };
         result["coverage"] =
             json!({"authorized_index_complete":reasons.is_empty(),"unavailable_reasons":reasons});
         Ok(result)
@@ -296,6 +316,7 @@ pub(in crate::runtime_work::handler::control) fn native_view(
     for (key, field) in [
         ("model_selection", "modelSelection"),
         ("origin", "origin"),
+        ("cloud_project_id", "cloudProjectId"),
         ("change_requests", "changeRequests"),
         ("goal", "goal"),
         ("startup_failure", "startupFailure"),

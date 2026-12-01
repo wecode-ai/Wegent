@@ -87,6 +87,30 @@ fn main() {
                 );
                 return;
             }
+            ["chat", "+messages-list", ..] => {
+                let group = option(&arguments, "--group").unwrap();
+                assert!(matches!(
+                    group,
+                    "training-alpha" | "training-beta" | "training-gamma"
+                ));
+                print!(
+                    "{}",
+                    fs::read_to_string(root.join(format!("{group}.native.json"))).unwrap()
+                );
+                return;
+            }
+            ["chat", "message", "list-by-ids", ..] => {
+                let ids = option(&arguments, "--msg-ids").unwrap();
+                let group = ["training-alpha", "training-beta", "training-gamma"]
+                    .into_iter()
+                    .find(|group| ids == format!("{group}-fixture-user,{group}-participant"))
+                    .expect("Expected the exact IDs from the native training page");
+                print!(
+                    "{}",
+                    fs::read_to_string(root.join(format!("{group}.details.json"))).unwrap()
+                );
+                return;
+            }
             ["chat", "message", "reply" | "send" | "send-by-bot", ..] => {
                 fs::write(root.join("unexpected-send"), "send attempted").unwrap();
                 process::exit(2);
@@ -149,6 +173,10 @@ fn main() {
             )
         }
         ["chat", "search", ..] => search(r#"{"result":{"groups":[],"hasMore":false}}"#),
+        ["contact", "user", "get-self", ..] => (
+            r#"{"success":true,"result":[{"orgEmployeeModel":{"openDingTalkId":"fixture-user"}}]}"#,
+            0,
+        ),
         ["contact", "user", "search", ..]
             if option(&arguments, "--query") == Some("Scoped Contact") =>
         {

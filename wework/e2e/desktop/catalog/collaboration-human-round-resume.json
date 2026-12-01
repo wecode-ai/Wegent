@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 8161,
+      "max": 12242
+    },
+    "mysqlRowsExamined": {
+      "expected": 11513,
+      "max": 17270
+    },
+    "redisCommands": {
+      "expected": 14779,
+      "max": 22169
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 61000,
   "scenario": "./scenarios/collaboration-human-round-resume.scenario.mjs",
   "scenarioOnly": true,

@@ -308,10 +308,16 @@ console.log('Repair verified at ' + git('-C', 'repair-worktree', 'rev-parse', 'H
           )
           const taskId = snapshot.workbench.currentRuntimeTask.taskId
           inspectedTaskId = taskId
-          const live = await requestExecutor(
-            control,
-            'runtime.tasks.inspect_live_diagnostics',
-            { taskId },
+          const live = await until(
+            () =>
+              requestExecutor(
+                control,
+                'runtime.tasks.inspect_live_diagnostics',
+                { taskId },
+                STEP_TIMEOUT
+              ),
+            result => result.codex?.available === true,
+            'Codex live diagnostics remained unavailable while the question was pending',
             STEP_TIMEOUT
           )
           assert.equal(live.taskId, taskId)

@@ -291,12 +291,14 @@ export function personalNativeMatrix({
     for (const configured of cells) {
       cell = configured
       const { id, runtime, mode, teamRef } = configured
-      await control.command('clickWhenEnabled', '[data-testid="stand-in-overview-role-' + id + '"]')
+      const role = `[data-testid="stand-in-overview-role-${id}"]`
+      await control.command('clickWhenEnabled', role)
       const chat =
         '[data-workspace-tab-content][aria-hidden="false"] [data-testid="stand-in-conversation"]'
-      await control.command('fill', chat + ' [data-testid="chat-message-input"]', {
-        value: cell.prompt,
-      })
+      const input = `${chat} [data-testid="chat-message-input"]`
+      await control.command('waitFor', `${role}[aria-current="page"]`, { timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', input, { timeoutMs: uiTimeoutMs })
+      await control.command('fill', input, { value: cell.prompt })
       await captureScreenshot(control, id + '-entry.png', chat)
       const initialReceipts = probe.receipts.length
       await control.command('clickWhenEnabled', chat + ' [data-testid="send-message-button"]')

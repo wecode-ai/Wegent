@@ -422,9 +422,9 @@ classify_wework_path() {
       wework/e2e/desktop/modules/human-interaction-*.mjs | \
       wework/src/features/notifications/* | \
       wework/e2e/desktop/scenarios/stand-in-notifications.scenario.mjs)
-      select_target "core:stand-in-assignment-notifications"
-      select_target "core:stand-in-notifications"
-      select_target "core:stand-in-cloud"
+      select_target "cloud:stand-in-assignment-notifications"
+      select_target "cloud:stand-in-notifications"
+      select_target "cloud:stand-in-cloud"
       select_target "core:project-assignment-notification"
       select_target "core:core-task-flow"
       select_target "core:human-interactions"
@@ -453,9 +453,9 @@ classify_wework_path() {
       wework/src/features/workbench/runtimeTaskReminders*)
       select_target "core:goal-lifecycle"
       if [[ "$path" == wework/src/features/workbench/runtimeTaskReminders* ]]; then
-        select_target "core:stand-in-assignment-notifications"
-        select_target "core:stand-in-notifications"
-        select_target "core:stand-in-cloud"
+        select_target "cloud:stand-in-assignment-notifications"
+        select_target "cloud:stand-in-notifications"
+        select_target "cloud:stand-in-cloud"
       fi
       return
       ;;

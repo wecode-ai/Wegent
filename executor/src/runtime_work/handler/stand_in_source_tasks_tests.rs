@@ -25,6 +25,10 @@ fn fixture(
         VecDeque::new(),
     )));
     handler.command_journal = Arc::new(Mutex::new(Default::default()));
+    super::super::tests::native_history_test_support::install_native_model_discovery(
+        &mut handler,
+        root.path(),
+    );
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
     let source = json!({"providerId":"@third-party/messenger/messages","profile":"owner","kind":"direct","id":"self","name":"Same display name","policy":{"automatic":true,"immediate":true,"askBeforeAct":true}});
     let mut settings = store.personal_stand_in(7, "mac").unwrap();

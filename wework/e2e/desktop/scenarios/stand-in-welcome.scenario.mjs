@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { accountCommandResult } from '../modules/account-auth-command.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import {
@@ -18,6 +19,7 @@ import {
   selectShellToolCommand,
   selectedToolCall,
 } from '../modules/response-protocol.mjs'
+import { shellCommandPollResponse } from '../modules/shell-command-response.mjs'
 import { createStandInDingTalkFixture } from '../modules/stand-in-dingtalk-fixture.mjs'
 import { createWelcomeMaterialStories } from '../modules/stand-in-welcome-materials.mjs'
 import { createMeetingUserStory } from '../modules/stand-in-meeting-user-story.mjs'
@@ -134,6 +136,19 @@ export function createDesktopScenario(options) {
     }).events
 
   function readHandbook(body, callId) {
+    const result = accountCommandResult(body.input, callId)
+    if (result?.sessionId) {
+      return shellCommandPollResponse(body, result.pollId, result.sessionId)
+    }
+    if (result) {
+      assert.match(
+        result.output,
+        /^(?:Process exited with code 0|Exit code: 0)\r?$/m,
+        'The handbook command must exit successfully'
+      )
+      assert.ok(result.output.includes(handbookContent), 'The handbook must contain the test text')
+      return null
+    }
     const script =
       'process.stdout.write(require("node:fs").readFileSync(' +
       JSON.stringify(handbookPath) +
@@ -144,8 +159,8 @@ export function createDesktopScenario(options) {
   }
 
   function configureDingTalk(body) {
-    if (!has(body, 'welcome-check-handbook')) return readHandbook(body, 'welcome-check-handbook')
-    assert.ok(readMcpToolOutput(body, 'welcome-check-handbook').includes(handbookContent))
+    const handbookEvents = readHandbook(body, 'welcome-check-handbook')
+    if (handbookEvents) return handbookEvents
     if (!has(body, 'welcome-search_connections'))
       return call(body, 'search_connections', { providerId, kind: 'group', query: 'Scoped Group' })
     if (!has(body, 'welcome-get_profile')) return call(body, 'get_profile', {})
@@ -248,19 +263,19 @@ export function createDesktopScenario(options) {
         }
       } else if (event?.includes(handbookMessageId)) {
         if (!has(body, 'welcome-read_work')) events = call(body, 'read_work', {})
-        else if (!has(body, 'welcome-work-handbook')) {
+        else {
           events = readHandbook(body, 'welcome-work-handbook')
-        } else {
-          const messages = read(body, 'welcome-read_work').messages
-          const question = messages.find(message => message.id === handbookMessageId)
-          assert.ok(question?.recordId, 'Use the original group question’s immutable record ID')
-          assert.ok(JSON.stringify(question).includes(handbookQuestion))
-          assert.ok(readMcpToolOutput(body, 'welcome-work-handbook').includes(handbookContent))
-          if (!has(body, 'welcome-reply')) {
-            events = call(body, 'reply', { messageId: question.recordId, text: handbookReply })
-          } else {
-            assert.ok(readMcpToolOutput(body, 'welcome-reply').includes('welcome-handbook-reply'))
-            events = [assistantMessage(handbookResult)]
+          if (!events) {
+            const messages = read(body, 'welcome-read_work').messages
+            const question = messages.find(message => message.id === handbookMessageId)
+            assert.ok(question?.recordId, 'Use the original group question’s immutable record ID')
+            assert.ok(JSON.stringify(question).includes(handbookQuestion))
+            if (!has(body, 'welcome-reply')) {
+              events = call(body, 'reply', { messageId: question.recordId, text: handbookReply })
+            } else {
+              assert.ok(readMcpToolOutput(body, 'welcome-reply').includes('welcome-handbook-reply'))
+              events = [assistantMessage(handbookResult)]
+            }
           }
         }
       } else if (activeStory === 'dingtalk' && input.includes('群是 Scoped Group')) {

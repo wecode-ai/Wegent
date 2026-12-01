@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use brz_socket_io::extract::{Data, SocketRef};
+use brz_socket_io::handler::ConnectHandler;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use wegent_terminal::RoomBinding as _;
@@ -135,13 +136,15 @@ impl WireServer {
             .expect("local Socket.IO server");
         // `/chat`: the connect auth names the room. Test wiring only; the
         // production `/chat` admission is untouched.
+        // Complete room membership in middleware before CONNECT ACK reaches the client.
         server.io().ns(
             "/chat",
-            async |socket: SocketRef, Data(auth): Data<Value>| {
+            (async |_: SocketRef| {}).with(async |socket: SocketRef, Data(auth): Data<Value>| {
                 if let Some(room) = auth.get("room").and_then(Value::as_str) {
                     socket.join(room.to_owned());
                 }
-            },
+                Ok::<(), std::convert::Infallible>(())
+            }),
         );
         server
             .io()

@@ -80,6 +80,10 @@ mod session_policy;
 mod tests;
 
 #[cfg(test)]
+#[path = "stand_in_remote_worker_tests.rs"]
+mod remote_worker_tests;
+
+#[cfg(test)]
 #[path = "stand_in_scheduler_tests.rs"]
 mod scheduler_tests;
 

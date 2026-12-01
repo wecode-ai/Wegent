@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 89000,
   "scenario": "./scenarios/workbench-mode.scenario.mjs",
   "scenarioOnly": true,

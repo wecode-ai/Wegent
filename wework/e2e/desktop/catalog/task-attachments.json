@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 136000,
   "scenario": "./scenarios/task-attachments.scenario.mjs",
   "scenarioOnly": true,

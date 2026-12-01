@@ -21,6 +21,7 @@ import type { PluginCatalogInput } from './pluginCatalogState'
 
 interface HealthInput {
   detail: InstalledPluginItem | null
+  usableOnThisDevice: boolean
   t: PluginCatalogInput['t']
   revision: number
   busy: boolean
@@ -68,6 +69,11 @@ export function createPluginConnectorHealthState(key: string) {
     const latest = input
     if (!latest || !observers.size) return Promise.resolve(null)
     const read = ++request
+    if (!latest.usableOnThisDevice) {
+      if (Object.keys(snapshot.states).length || snapshot.error)
+        publish({ states: {}, error: null })
+      return Promise.resolve(null)
+    }
     if (latest.busy) return Promise.resolve(null)
     const plugin = latest.detail?.raw
     const marketplaceId = plugin ? (installedPluginMarketplaceId(plugin) ?? '') : ''
@@ -128,7 +134,11 @@ export function createPluginConnectorHealthState(key: string) {
       if (read !== request) return followRead(read, version, action)
       return {
         isCurrent: () =>
-          observers.size > 0 && generation === version && operation === action && !input?.busy,
+          observers.size > 0 &&
+          generation === version &&
+          operation === action &&
+          input?.usableOnThisDevice === true &&
+          !input.busy,
       }
     })
     latestRead = { request: read, generation: version, operation: action, promise: pending }
@@ -142,10 +152,16 @@ export function createPluginConnectorHealthState(key: string) {
       const changed =
         !input ||
         input.detail !== next.detail ||
+        input.usableOnThisDevice !== next.usableOnThisDevice ||
         input.t !== next.t ||
         input.revision !== next.revision ||
         input.busy !== next.busy
-      if (input && (input.revision !== next.revision || input.busy !== next.busy))
+      if (
+        input &&
+        (input.usableOnThisDevice !== next.usableOnThisDevice ||
+          input.revision !== next.revision ||
+          input.busy !== next.busy)
+      )
         invalidateOperation()
       input = next
       observers.add(listener)
@@ -174,7 +190,7 @@ export function createPluginConnectorHealthState(key: string) {
       publish({ states: {}, error: null })
     },
     remember(slug: string, connected: 'connected' | 'disconnected') {
-      if (!observers.size) return
+      if (!observers.size || !input?.usableOnThisDevice) return
       invalidateOperation()
       publish({ states: { ...snapshot.states, [slug]: connected }, error: null })
     },
@@ -215,8 +231,14 @@ export function usePluginConnectorHealth(
   const key = JSON.stringify(input.scope)
   const source = useMemo(() => createPluginConnectorHealthState(key), [key])
   const observation = useMemo(
-    () => ({ detail: input.detail, t: input.t, revision: input.revision, busy: input.busy }),
-    [input.detail, input.t, input.revision, input.busy]
+    () => ({
+      detail: input.detail,
+      usableOnThisDevice: input.usableOnThisDevice,
+      t: input.t,
+      revision: input.revision,
+      busy: input.busy,
+    }),
+    [input.detail, input.usableOnThisDevice, input.t, input.revision, input.busy]
   )
   const subscribe = useCallback(
     (notify: () => void) => source.subscribe(observation, notify),

@@ -30,6 +30,7 @@ import { desktopE2EStartupTiming, StartupProgressReporter } from './host/startup
 import { recordReleaseDiagnostic } from './runtime/release-diagnostics.js'
 import { rendererConsoleDiagnostic } from './host/renderer-console-diagnostic.js'
 import { traceShutdownStep } from './runtime/shutdown-diagnostics.js'
+import { startE2EFilesystemTrace } from './host/e2e-filesystem-trace.js'
 import { installE2ERendererCpuProfiling } from './host/e2e-renderer-cpu-profile.js'
 import { VerificationDevtools } from './host/verification-devtools.js'
 
@@ -700,6 +701,7 @@ const runtimeLogDirectories = [
     ? [dirname(configuredExecutorLogFile)]
     : []),
 ].filter((directory, index, directories) => directories.indexOf(directory) === index)
+let stopE2EFilesystemTrace: Awaited<ReturnType<typeof startE2EFilesystemTrace>>
 const logRetention = new LogRetentionService({
   directories: runtimeLogDirectories,
   onResult: reportLogCleanup,
@@ -980,7 +982,15 @@ function embeddedBrowserRoutePartition(partition: string | null): string | null 
 
 function registerDshWindowLabel(contents: WebContents, label: string): void {
   dshWindowLabels.set(contents.id, label)
-  contents.once('destroyed', () => dshWindowLabels.delete(contents.id))
+  const clearViewportObservers = () => embeddedBrowser?.clearViewportObserversForWindow(label)
+  contents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) clearViewportObservers()
+  })
+  contents.on('render-process-gone', clearViewportObservers)
+  contents.once('destroyed', () => {
+    clearViewportObservers()
+    dshWindowLabels.delete(contents.id)
+  })
 }
 
 function installDshWindowLabelHeaders(): void {
@@ -2797,7 +2807,15 @@ async function configureDesktopRuntime(): Promise<void> {
               : null,
           appUpdates,
           browserAnnotations,
-          cleanupStaleTemporaryImages,
+          cleanupStaleTemporaryImages: async () => {
+            try {
+              await cleanupStaleTemporaryImages()
+            } finally {
+              const stopTrace = stopE2EFilesystemTrace
+              stopE2EFilesystemTrace = undefined
+              await stopTrace?.()
+            }
+          },
           events: desktopHostEvents,
           feedback,
           applicationMenu: () => applicationMenu,
@@ -3212,6 +3230,7 @@ if (hasSingleInstanceLock) {
         syncDockBadge(app.dock, 0, developmentDockIdentity.badge)
         console.info('[development] Dock identity configured', developmentDockIdentity)
       }
+      stopE2EFilesystemTrace = await startE2EFilesystemTrace()
       logStartupStep('log-retention-start', 'started')
       startStartupMaintenance('log retention', () => logRetention.start())
       if (keepE2EWindowInBackground) {

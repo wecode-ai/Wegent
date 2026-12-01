@@ -85,6 +85,8 @@ export function createTrainingModel() {
           assert.ok(message, 'Both halves of the demonstration must come from the provider page')
           return { id: message.id, excerpt: content, readArguments: result.readArguments }
         }
+        // The reviewer may overlook a demonstration. The native quote still supplies evidence.
+        if (demo[0] === 'gamma') return next(body, 'complete_memory_source', { taskId: current })
         return next(body, 'save_training_case', {
           taskId: current,
           kind: 'demonstration',

@@ -980,6 +980,7 @@ describe('localExecutor', () => {
       authToken: 'token',
       runtimeAuthToken: 'runtime-token',
       authenticatedUserId: 7,
+      authenticatedUserName: 'yansheng3',
       deviceType: 'app',
     })
     resetLocalExecutorStateForTests()
@@ -992,6 +993,7 @@ describe('localExecutor', () => {
       auth_token: 'token',
       runtime_auth_token: 'runtime-token',
       authenticated_user_id: 7,
+      authenticated_user_name: 'yansheng3',
       device_type: 'app',
     })
     expect(requestDshExecutorMock).toHaveBeenCalledWith('executor.backend.configure', {})

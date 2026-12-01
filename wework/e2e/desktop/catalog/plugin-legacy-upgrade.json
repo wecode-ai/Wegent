@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 7848,
+      "max": 11772
+    },
+    "mysqlRowsExamined": {
+      "expected": 7473,
+      "max": 11210
+    },
+    "redisCommands": {
+      "expected": 27326,
+      "max": 40989
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 119000,
   "scenario": "./scenarios/plugin-legacy-upgrade.scenario.mjs",
   "scenarioOnly": true,
