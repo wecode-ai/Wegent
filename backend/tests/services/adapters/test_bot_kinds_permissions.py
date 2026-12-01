@@ -11,7 +11,7 @@ from app.models.kind import Kind
 from app.models.namespace import Namespace
 from app.models.resource_member import MemberStatus, ResourceMember
 from app.schemas.base_role import BaseRole
-from app.schemas.bot import BotUpdate
+from app.schemas.bot import BotCreate, BotUpdate
 from app.schemas.team import BotInfo, TeamCreate, TeamUpdate
 from app.services.adapters.bot_edit_access import can_reference_bot
 from app.services.adapters.bot_kinds import bot_kinds_service
@@ -687,7 +687,9 @@ def test_group_editor_custom_model_is_stored_in_bot_owner_scope(
         test_db,
         bot_id=bot.id,
         user_id=test_user.id,
-        obj_in=BotUpdate(team_id=team.id, agent_config={"model_id": "test-model"}),
+        obj_in=BotUpdate(
+            team_id=team.id, agent_config={"env": {"model_id": "test-model"}}
+        ),
     )
     model = (
         test_db.query(Kind)
@@ -699,7 +701,7 @@ def test_group_editor_custom_model_is_stored_in_bot_owner_scope(
         )
         .one()
     )
-    assert result["agent_config"]["model_id"] == "test-model"
+    assert result["agent_config"]["env"]["model_id"] == "test-model"
     assert model.user_id != test_user.id
     assert (
         bot_kinds_service._get_bot_components(
@@ -707,6 +709,57 @@ def test_group_editor_custom_model_is_stored_in_bot_owner_scope(
         )[2].id
         == model.id
     )
+
+
+def test_bot_model_binding_survives_unrelated_updates_and_can_be_cleared(
+    test_db, test_user
+):
+    bot = _create_bot(test_db, user_id=test_user.id)
+    custom_config = {"env": {"model_id": "test-model"}}
+
+    def update(**values):
+        bot_kinds_service.update_with_user(
+            test_db, bot_id=bot.id, user_id=test_user.id, obj_in=BotUpdate(**values)
+        )
+        test_db.refresh(bot)
+        return bot.json["spec"]["modelRef"]
+
+    reference = update(agent_config=custom_config)
+    assert reference["name"] == f"{bot.name}-model"
+    assert update(system_prompt="Unrelated update") == reference
+    assert update(agent_config={}) is None
+    assert update(agent_config=custom_config) == reference
+    assert (
+        test_db.query(Kind)
+        .filter_by(kind="Model", user_id=test_user.id, name=reference["name"])
+        .count()
+        == 1
+    )
+
+
+def test_bot_write_rejects_custom_config_without_env(test_db, test_user):
+    bot = _create_bot(test_db, user_id=test_user.id)
+    config = {"protocol": "openai"}
+
+    with pytest.raises(HTTPException) as creation:
+        bot_kinds_service.create_with_user(
+            test_db,
+            user_id=test_user.id,
+            obj_in=BotCreate(
+                name="invalid-model", shell_name="ClaudeCode", agent_config=config
+            ),
+        )
+    with pytest.raises(HTTPException) as update:
+        bot_kinds_service.update_with_user(
+            test_db,
+            bot_id=bot.id,
+            user_id=test_user.id,
+            obj_in=BotUpdate(agent_config=config),
+        )
+
+    assert creation.value.status_code == update.value.status_code == 400
+    assert "non-empty model env" in creation.value.detail
+    assert "non-empty model env" in update.value.detail
 
 
 @pytest.mark.parametrize("operation", ["bot_update", "team_update", "team_create"])
