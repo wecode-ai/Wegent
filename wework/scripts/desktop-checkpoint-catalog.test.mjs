@@ -424,12 +424,13 @@ test('database counters exclude the sampler and enforce declared limits', async 
       { snapshotResourceUsage: async () => snapshots.shift() },
       directory
     )
-    await assert.rejects(finish(), /Invalid or reset resource counter: a/)
+    const resetError = 'Invalid or reset resource counter: COUNT_STAR a (before=3, after=2)'
+    await assert.rejects(finish(), { message: resetError })
     const report = JSON.parse(
       readFileSync(join(directory, `resource-budget-${checkpoint}.json`), 'utf8')
     )
     assert.equal(report.status, 'invalid')
-    assert.match(report.error, /Invalid or reset resource counter: a/)
+    assert.equal(report.error, `Error: ${resetError}`)
     assert.deepEqual(report.counterSnapshots, { before: after, after: before })
   } finally {
     rmSync(directory, { recursive: true, force: true })
