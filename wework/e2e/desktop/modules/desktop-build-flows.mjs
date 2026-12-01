@@ -29,7 +29,12 @@ import {
 } from './conversation-layout.mjs'
 
 import {
+  activeTranscriptSelector,
+  assertConversationTextOccurrences,
+  assertConversationTextOrder,
   sendPrompt,
+  verifyQueuedFollowUpNavigation,
+  verifyUserMessageNavigation,
   sendPromptWithButton,
   verifyMultimodalVision,
   verifyVisionSidecar,
@@ -1566,6 +1571,14 @@ async function verifyCloudProjectFlow(
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
 
+  const projectRowSelector = `[data-testid="project-row-${preservedProjectId}"]`
+  await verifyQueuedFollowUpNavigation({
+    composerSelector,
+    control,
+    projectRowSelector,
+    runningTaskRowTestId: taskRowTestId,
+  })
+
   control.releaseCloudInitialResponse()
   await waitForSnapshot(
     control,
@@ -1639,6 +1652,14 @@ async function verifyCloudProjectFlow(
     text: CLOUD_FOLLOW_UP_COMPLETION_TEXT,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+  await verifyUserMessageNavigation({
+    assistantText: CLOUD_FOLLOW_UP_COMPLETION_TEXT,
+    control,
+    projectRowSelector,
+    screenshotPrefix: 'cloud-follow-up-streaming',
+    taskRowTestId,
+    userText: CLOUD_FOLLOW_UP_PROMPT,
+  })
   control.releaseCloudFollowUpResponse()
   await control.command('click', `[data-testid="${taskRowTestId}"]`)
   await control.command('waitFor', '[data-testid="message-assistant"]', {
@@ -1650,6 +1671,22 @@ async function verifyCloudProjectFlow(
     value => !value.testIds.includes(runningTaskTestId),
     'The cloud follow-up task did not settle before project removal'
   )
+  await verifyUserMessageNavigation({
+    assistantText: CLOUD_FOLLOW_UP_COMPLETION_TEXT,
+    control,
+    projectRowSelector,
+    screenshotPrefix: 'cloud-follow-up-completed',
+    taskRowTestId,
+    userText: CLOUD_FOLLOW_UP_PROMPT,
+  })
+  const expectedHistory = [
+    CLOUD_TASK_PROMPT,
+    CLOUD_COMPLETION_TEXT,
+    CLOUD_FOLLOW_UP_PROMPT,
+    CLOUD_FOLLOW_UP_COMPLETION_TEXT,
+  ]
+  await assertConversationTextOccurrences(control, Object.fromEntries(expectedHistory.map(text => [text, 1])))
+  assertConversationTextOrder(await control.command('getText', activeTranscriptSelector()), expectedHistory)
   await captureVerificationScreenshot(control, 'cloud-06-follow-up-completed.png')
 
   await verifyActiveGoalIdleUnreadLifecycle({
