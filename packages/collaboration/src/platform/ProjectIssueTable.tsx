@@ -6,6 +6,7 @@ import { Button as ControlButton } from '../markdown/Button'
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { SelectTrigger as UiSelectTrigger } from '@ui-sdk/react/select'
 import { Archive, ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, Search } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 
@@ -87,6 +88,39 @@ export function ProjectIssueTable<Issue extends CollaborationIssue>(
   props: ProjectIssueTableProps<Issue>
 ) {
   return <ProjectIssueTableContent key={props.projectKey} {...props} />
+}
+
+function IssueTableFilter({
+  label,
+  testId,
+  value,
+  onChange,
+  children,
+}: {
+  label: string
+  testId: string
+  value: string
+  onChange(value: string): void
+  children: ReactNode
+}) {
+  return (
+    <SelectRoot
+      value={value}
+      onValueChange={selectedValue => {
+        if (selectedValue !== null) onChange(selectedValue)
+      }}
+    >
+      <UiSelectTrigger
+        aria-label={label}
+        className="collaboration-issue-table-header-filter"
+        data-testid={testId}
+        data-filter-active={value ? true : undefined}
+      >
+        <ChevronDown aria-hidden="true" />
+      </UiSelectTrigger>
+      <SelectContent>{children}</SelectContent>
+    </SelectRoot>
+  )
 }
 
 function ProjectIssueTableContent<Issue extends CollaborationIssue>({
@@ -478,103 +512,61 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                 <th aria-sort={ariaSort('status')}>
                   <div className="collaboration-issue-table-header-controls">
                     {sortButton('status', statusLabel)}
-                    <label
-                      className={`collaboration-issue-table-header-filter ${
-                        statusFilter ? 'is-active' : ''
-                      }`}
+                    <IssueTableFilter
+                      label={statusLabel}
+                      testId="collaboration-issue-table-status-filter"
+                      value={statusFilter}
+                      onChange={setStatusFilter}
                     >
-                      <ChevronDown aria-hidden="true" />
-                      <SelectRoot
-                        value={String(statusFilter)}
-                        onValueChange={selectedValue => {
-                          if (selectedValue === null) return
-                          return setStatusFilter(selectedValue)
-                        }}
-                      >
-                        <SelectTrigger
-                          aria-label={statusLabel}
-                          data-testid="collaboration-issue-table-status-filter"
-                        />
-                        <SelectContent>
-                          <SelectItem value="">
-                            {allLabel} {statusLabel}
-                          </SelectItem>
-                          {filterOptions.statuses.map(status => (
-                            <SelectItem key={status} value={String(status)}>
-                              {statusName(status)}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </SelectRoot>
-                    </label>
+                      <SelectItem value="">
+                        {allLabel} {statusLabel}
+                      </SelectItem>
+                      {filterOptions.statuses.map(status => (
+                        <SelectItem key={status} value={String(status)}>
+                          {statusName(status)}
+                        </SelectItem>
+                      ))}
+                    </IssueTableFilter>
                   </div>
                 </th>
                 <th aria-sort={ariaSort('assignee')}>
                   <div className="collaboration-issue-table-header-controls">
                     {sortButton('assignee', assignmentsLabel)}
-                    <label
-                      className={`collaboration-issue-table-header-filter ${
-                        assigneeFilter ? 'is-active' : ''
-                      }`}
+                    <IssueTableFilter
+                      label={assignmentsLabel}
+                      testId="collaboration-issue-table-assignee-filter"
+                      value={assigneeFilter}
+                      onChange={setAssigneeFilter}
                     >
-                      <ChevronDown aria-hidden="true" />
-                      <SelectRoot
-                        value={String(assigneeFilter)}
-                        onValueChange={selectedValue => {
-                          if (selectedValue === null) return
-                          return setAssigneeFilter(selectedValue)
-                        }}
-                      >
-                        <SelectTrigger
-                          aria-label={assignmentsLabel}
-                          data-testid="collaboration-issue-table-assignee-filter"
-                        />
-                        <SelectContent>
-                          <SelectItem value="">
-                            {allLabel} {assignmentsLabel}
-                          </SelectItem>
-                          {filterOptions.assignees.map(([id, name]) => (
-                            <SelectItem key={id} value={String(id)}>
-                              {name}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </SelectRoot>
-                    </label>
+                      <SelectItem value="">
+                        {allLabel} {assignmentsLabel}
+                      </SelectItem>
+                      {filterOptions.assignees.map(([id, name]) => (
+                        <SelectItem key={id} value={String(id)}>
+                          {name}
+                        </SelectItem>
+                      ))}
+                    </IssueTableFilter>
                   </div>
                 </th>
                 <th className="collaboration-issue-table-secondary" aria-sort={ariaSort('tags')}>
                   <div className="collaboration-issue-table-header-controls">
                     {sortButton('tags', tagLabel)}
-                    <label
-                      className={`collaboration-issue-table-header-filter ${
-                        tagFilter ? 'is-active' : ''
-                      }`}
+                    <IssueTableFilter
+                      label={tagLabel}
+                      testId="collaboration-issue-table-tag-filter"
+                      value={tagFilter}
+                      onChange={setTagFilter}
                     >
-                      <ChevronDown aria-hidden="true" />
-                      <SelectRoot
-                        value={String(tagFilter)}
-                        onValueChange={selectedValue => {
-                          if (selectedValue === null) return
-                          return setTagFilter(selectedValue)
-                        }}
-                      >
-                        <SelectTrigger
-                          aria-label={tagLabel}
-                          data-testid="collaboration-issue-table-tag-filter"
-                        />
-                        <SelectContent>
-                          <SelectItem value="">
-                            {allLabel} {tagLabel}
-                          </SelectItem>
-                          {filterOptions.tags.map(tag => (
-                            <SelectItem key={tag} value={String(tag)}>
-                              {tag}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </SelectRoot>
-                    </label>
+                      <SelectItem value="">
+                        {allLabel} {tagLabel}
+                      </SelectItem>
+                      {filterOptions.tags.map(tag => (
+                        <SelectItem key={tag} value={String(tag)}>
+                          {tag}
+                        </SelectItem>
+                      ))}
+                    </IssueTableFilter>
                   </div>
                 </th>
                 <th

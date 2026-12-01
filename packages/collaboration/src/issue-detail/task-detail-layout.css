@@ -837,11 +837,6 @@
   padding: 0 8px;
 }
 
-.task-detail-pill > button[data-testid$='-assignee'] {
-  margin: -6px -12px;
-  padding: 6px 12px;
-}
-
 .task-detail-meta-item > button[data-testid$='-assignee'] {
   min-height: 24px;
 }
@@ -1413,6 +1408,16 @@
   background: rgb(var(--color-bg-muted));
   font-size: var(--text-xs);
   white-space: nowrap;
+}
+
+.task-detail-create-options:has(> :not(:empty)) {
+  border-top: 1px solid rgb(var(--color-border));
+  padding-block: 0.75rem;
+}
+
+.task-detail-create-description > textarea,
+.task-detail-create-description .task-description-editor .bn-editor {
+  min-height: 160px;
 }
 
 .task-detail-tag-editor input:focus-visible {
@@ -2975,6 +2980,11 @@
   border-radius: 12px;
   background: rgb(var(--color-bg-base));
   box-shadow: none;
+}
+
+/* The sticky composer must remain inside its own focused scrollport. */
+.task-detail-left:has(.task-detail-comment-bar:focus-within) {
+  --task-comment-focused-scroll-inset: 0px;
 }
 
 .task-detail-comment-bar::after {

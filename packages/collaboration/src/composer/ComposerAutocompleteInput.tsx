@@ -491,9 +491,10 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       if (autocompleteState.isRestored(current.value)) return
       autocompleteState.clearRestoredValue()
 
+      const previousMenu = autocompleteState.getSnapshot().activeMenu
       const { nextTrigger: resolvedTrigger, triggerUnchanged } = resolveComposerAutocompleteTrigger(
         current,
-        autocompleteState.getSnapshot().activeMenu,
+        previousMenu,
         Boolean(onListLocalSkills),
         cloudProjectScopeLabels,
         mentionScope === 'external'
@@ -520,6 +521,8 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       if (
         mentionScope === 'all' &&
         nextTrigger &&
+        (nextTrigger.kind !== previousMenu?.kind ||
+          nextTrigger.start !== previousMenu.trigger.start) &&
         (nextTrigger.kind === 'skill' ||
           nextTrigger.kind === 'mention' ||
           onListLocalSkills ||

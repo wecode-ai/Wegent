@@ -119,7 +119,7 @@ Prepare a voice input model: **bottom-left account menu → Settings → Persona
 
 To report a problem or export runtime logs, select **Report a problem** in the upper-right corner of any Wework desktop page. Plugins, My assistants, Scheduled and Settings use the same entry; task pages can also include task context. See [Getting help](./troubleshooting.md#getting-help).
 
-In the feedback dialog, select **Troubleshoot with AI** to open a local troubleshooting draft or **Report manually** to open the feedback form. See [Ask the local AI to troubleshoot Wework](./troubleshooting.md#ai-troubleshooting).
+Each of these entries opens the same feedback dialog. Select **Troubleshoot with AI** to open a local troubleshooting draft or **Report manually** to open the feedback form. See [Ask the local AI to troubleshoot Wework](./troubleshooting.md#ai-troubleshooting).
 
 If the page error or startup error screen appears, select **Copy debug info** next to **Refresh page**. See [Getting help](./troubleshooting.md#getting-help).
 
@@ -196,6 +196,8 @@ Model selection during template import: [Collaboration templates and configurati
 
 ## Settings quick reference
 
+On desktop, open **bottom-left account menu → Settings → Personal → General → Import work from other AI apps → Import**. Select **Codex** to reveal **Sign in to Codex in model settings**, then click it to open **Models**. See [General controls](./settings.md#settings-controls).
+
 Open **bottom-left account menu → Settings**, then select the group and page below. The macOS default shortcut is `Command+,`. The Plugins settings page configures Codex plugin runtime behavior, unlike the sidebar plugin marketplace; Runtime is not the Node.js executable setting.
 
 | Group → page                    | What to find / visibility                                                                                    | Internal route                          |
@@ -204,7 +206,7 @@ Open **bottom-left account menu → Settings**, then select the group and page b
 | Personal → Cloud connection     | Wegent sign-in, connections, devices and [Personal default environment](./devices.md#collaboration-device-defaults) | `/settings/connections`                 |
 | Personal → Appearance           | Theme and background                                                                                         | `/settings/appearance`                  |
 | Personal → Context              | Personality and task context preferences                                                                     | `/settings/personal/context`            |
-| Personal → Models               | Codex sign-in, custom models, Catalog. See [Model settings](./user-guide/model-settings.md)                  | `/settings/personal/models`             |
+| Personal → Models               | Codex subscription → Manage account → Sign in. For custom models and Catalog, see [Model settings](./user-guide/model-settings.md)                  | `/settings/personal/models`             |
 | Personal → Proxy                | Local and cloud model network proxies                                                                        | `/settings/personal/proxy`              |
 | Personal → Shortcuts            | View and customize keyboard bindings; desktop only                                                           | `/settings/personal/keyboard-shortcuts` |
 | Personal → Quick phrases        | Reusable prompts                                                                                             | `/settings/personal/quick-phrases`      |

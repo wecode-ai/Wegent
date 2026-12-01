@@ -270,7 +270,9 @@ The AI uses those controlled tools to open, inspect, and operate the Wework buil
 without launching an external browser. Restored sessions reuse the plugin set recorded when they
 were created, so restarting Wework does not remove their plugin capabilities.
 
-Type `/` in the composer to choose a Skill, or name the Skill in your request. Wework supplies its instructions to AI for that task.
+Type `$` or `/` in the composer to choose a Skill, or name the Skill in your request. Wework supplies its instructions to AI for that task.
+
+After installing a Skill in a Codex conversation, type `$` again to open the refreshed Skill list in the same conversation.
 
 The collaboration home uses the same slash picker when creating an Issue task. Skills become selectable once their catalog is available, without waiting for plugin icons to load.
 

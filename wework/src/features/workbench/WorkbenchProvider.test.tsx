@@ -59,6 +59,7 @@ import {
 } from '@/lib/local-runtime-sidebar-identity'
 import {
   buildRuntimeTaskRoute,
+  navigateTo,
   parseRuntimeTaskRoute,
   WORKSPACE_NAVIGATION_EVENT,
 } from '@/lib/navigation'
@@ -67,6 +68,7 @@ import {
   appendRuntimeTerminalContext,
   resetRuntimeTerminalContextForTests,
 } from '@/lib/runtime-terminal-context'
+import { requestWorkbenchNewChat } from '@/lib/workbenchComposerFocus'
 import type { ChatStreamHandlers } from '@/stream/chatStream'
 import type {
   Attachment,
@@ -7735,58 +7737,73 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
   })
 
-  test('starts a new task in the destination tab when requested from the plugin tab', async () => {
-    let activeTabId = 'task'
-    const user = { id: 1, user_name: 'alice', email: 'a@b.c' }
-    const taskServices = createWorkbenchServices()
-    const pluginServices = createWorkbenchServices()
-    render(
-      <WorkspaceTabActivityContext.Provider value={tabId => tabId === activeTabId}>
-        <section data-testid="destination-task-tab">
-          <WorkbenchProvider
-            taskRouteActive
-            user={user}
-            services={taskServices}
-            workspaceTabId="task"
-          >
-            <WorkbenchProbeSessionProvider>
-              <ProjectSendProbe />
-            </WorkbenchProbeSessionProvider>
-          </WorkbenchProvider>
-        </section>
-        <section data-testid="source-plugin-tab">
-          <WorkbenchProvider
-            taskRouteActive
-            user={user}
-            services={pluginServices}
-            workspaceTabId="plugins"
-          >
-            <WorkbenchProbeSessionProvider>
-              <ProjectSendProbe />
-            </WorkbenchProbeSessionProvider>
-          </WorkbenchProvider>
-        </section>
-      </WorkspaceTabActivityContext.Provider>
-    )
-    const taskTab = within(screen.getByTestId('destination-task-tab'))
-    const pluginTab = within(screen.getByTestId('source-plugin-tab'))
-    await userEvent.click(await taskTab.findByText('open project runtime task'))
-    expect(taskTab.getByTestId('current-runtime-task-address')).toHaveTextContent(
-      'device-1:runtime-a'
-    )
-    activeTabId = 'plugins'
-    const selectDestination = () => {
-      activeTabId = 'task'
+  test.each(['regular', 'local troubleshooting'])(
+    'opens a %s chat in the destination task tab',
+    async mode => {
+      let activeTabId = 'task'
+      const user = { id: 1, user_name: 'alice', email: 'a@b.c' }
+      const taskServices = createWorkbenchServices()
+      const pluginServices = createWorkbenchServices()
+      render(
+        <WorkspaceTabActivityContext.Provider value={tabId => tabId === activeTabId}>
+          <section data-testid="destination-task-tab">
+            <WorkbenchProvider
+              taskRouteActive
+              user={user}
+              services={taskServices}
+              workspaceTabId="task"
+            >
+              <WorkbenchProbeSessionProvider>
+                <ProjectSendProbe />
+              </WorkbenchProbeSessionProvider>
+            </WorkbenchProvider>
+          </section>
+          <section data-testid="source-plugin-tab">
+            <WorkbenchProvider
+              taskRouteActive
+              user={user}
+              services={pluginServices}
+              workspaceTabId="plugins"
+            >
+              <WorkbenchProbeSessionProvider>
+                <ProjectSendProbe />
+              </WorkbenchProbeSessionProvider>
+            </WorkbenchProvider>
+          </section>
+        </WorkspaceTabActivityContext.Provider>
+      )
+      const taskTab = within(screen.getByTestId('destination-task-tab'))
+      const pluginTab = within(screen.getByTestId('source-plugin-tab'))
+      await userEvent.click(await taskTab.findByText('open project runtime task'))
+      expect(taskTab.getByTestId('current-runtime-task-address')).toHaveTextContent(
+        'device-1:runtime-a'
+      )
+      activeTabId = 'plugins'
+      const selectDestination = () => {
+        activeTabId = 'task'
+      }
+      window.addEventListener(WORKSPACE_NAVIGATION_EVENT, selectDestination)
+      try {
+        if (mode === 'local troubleshooting') {
+          const initialInput = 'Troubleshoot this desktop problem'
+          act(() => {
+            navigateTo('/')
+            requestWorkbenchNewChat({ initialInput, localDeviceId: 'device-1' })
+          })
+          expect(taskTab.getByTestId('current-project-name')).toHaveTextContent('none')
+          expect(taskTab.getByTestId('standalone-device-id')).toHaveTextContent('device-1')
+          expect(taskTab.getByTestId('composer-input')).toHaveTextContent(initialInput)
+          expect(pluginTab.getByTestId('composer-input')).toBeEmptyDOMElement()
+        } else {
+          await userEvent.click(pluginTab.getByText('start new chat'))
+          expect(taskTab.getByTestId('current-project-name')).toHaveTextContent('Wegent')
+        }
+        expect(taskTab.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
+      } finally {
+        window.removeEventListener(WORKSPACE_NAVIGATION_EVENT, selectDestination)
+      }
     }
-    window.addEventListener(WORKSPACE_NAVIGATION_EVENT, selectDestination)
-    try {
-      await userEvent.click(pluginTab.getByText('start new chat'))
-      expect(taskTab.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
-      expect(taskTab.getByTestId('current-project-name')).toHaveTextContent('Wegent')
-    } finally {
-      window.removeEventListener(WORKSPACE_NAVIGATION_EVENT, selectDestination)
-    }
-  })
+  )
 
   test('keeps a standalone new task unassigned when starting another new task', async () => {
     renderWorkbench(<ProjectSendProbe />)
@@ -19939,7 +19956,7 @@ describe('WorkbenchProvider runtime tasks', () => {
           method: 'skills/list',
           params: {
             cwds: ['/workspace/runtime-device'],
-            forceReload: false,
+            forceReload: true,
           },
         }
       )

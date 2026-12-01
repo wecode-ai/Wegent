@@ -45,6 +45,77 @@ projectTest(
 )
 
 projectTest(
+  'keeps the Milestone Issue table and create dialog compact',
+  async ({ page, scheduledProject: { path } }) => {
+    const projectId = path.split('/').at(-1)!
+    const projectApi = `/api/v1/cloud-projects/${projectId}`
+    const milestone = await webApi<Resource>(page, `${projectApi}/milestones`, {
+      method: 'POST',
+      body: { title: 'Filter controls' },
+    })
+    const issue = await webApi<Resource>(page, `${projectApi}/loop-items`, {
+      method: 'POST',
+      body: { title: 'Milestone Issue', milestone_id: milestone.id, status: 'completed' },
+    })
+    await page.goto(`${path}?view=milestones`)
+    await page.getByTestId(`milestone-open-${milestone.id}`).click()
+
+    const row = page.getByTestId(`collaboration-issue-table-row-${issue.id}`)
+    await expect(row).toBeVisible()
+    for (const [filter, sort] of [
+      ['status', 'status'],
+      ['assignee', 'assignee'],
+      ['tag', 'tags'],
+    ]) {
+      const trigger = page.getByTestId(`collaboration-issue-table-${filter}-filter`)
+      const header = page
+        .getByRole('columnheader')
+        .filter({ has: page.getByTestId(`collaboration-issue-table-sort-${sort}`) })
+      await expect(trigger).toBeVisible()
+      await expect(trigger).toHaveCSS('border-top-width', '0px')
+      await expect(header.locator('svg')).toHaveCount(2)
+      const label = header.getByTestId(`collaboration-issue-table-sort-${sort}`).locator('span')
+      await expect
+        .poll(() => label.evaluate(element => element.scrollWidth <= element.clientWidth))
+        .toBe(true)
+    }
+
+    const status = page.getByTestId('collaboration-issue-table-status-filter')
+    await chooseCollaborationOption(page, status, { value: 'pending' })
+    await expect(row).toBeHidden()
+    await chooseCollaborationOption(page, status, { value: '' })
+    await expect(row).toBeVisible()
+
+    await page.getByTestId('collaboration-issue-table-create').click()
+    const dialog = page.getByTestId('cloud-todo-create-panel')
+    const title = dialog.getByTestId('cloud-todo-title')
+    const description = dialog.getByTestId('cloud-todo-detail-description')
+    const assignee = dialog.getByTestId('cloud-todo-create-assignee')
+    const milestonePicker = dialog.getByTestId('issue-milestone')
+    const attachments = dialog
+      .locator('section')
+      .filter({ has: page.getByTestId('cloud-todo-attachment-input') })
+    await expect(title).toBeVisible()
+    await expect(milestonePicker).toBeEnabled()
+    await expect(milestonePicker).toHaveAttribute('data-value', milestone.id)
+    await expect(assignee).toHaveCSS('border-top-width', '1px')
+    await expect(assignee.locator('..')).toHaveCSS('border-top-width', '0px')
+    const tagInput = dialog.getByTestId('cloud-todo-create-tag-input')
+    await expect(tagInput).toBeVisible()
+    await tagInput.fill('regression')
+    await tagInput.press('Enter')
+    await expect(dialog.getByTestId('cloud-todo-create-tag-tag-regression')).toBeVisible()
+    await dialog.getByTestId('cloud-todo-create-tag-tag-remove-regression').click()
+    await expect(dialog.getByTestId('cloud-todo-create-tag-tag-regression')).toHaveCount(0)
+    await expect(attachments).toBeVisible()
+    const descriptionBox = (await description.boundingBox())!
+    expect(descriptionBox.height).toBeGreaterThanOrEqual(160)
+    const attachmentsBox = (await attachments.boundingBox())!
+    expect(attachmentsBox.y - (descriptionBox.y + descriptionBox.height)).toBeLessThan(64)
+  }
+)
+
+projectTest(
   'counts authoritative root completions and exposes the personal project breakdown',
   async ({ page, scheduledProject: { path, issueId } }) => {
     const projectId = path.split('/').at(-1)!
