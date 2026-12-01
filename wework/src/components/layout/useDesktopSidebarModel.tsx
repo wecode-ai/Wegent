@@ -74,6 +74,7 @@ import {
 import { useSidebarRelativeTimeRefresh } from './runtimeSidebarTime'
 import { useResizableSidebar } from './useResizableSidebar'
 import type { DesktopSidebarProps, RuntimePriorityTaskItem } from './desktopSidebarTypes'
+import { useAutoCollapseRunningProjects } from './useAutoCollapseRunningProjects'
 import {
   EMPTY_RUNTIME_TASK_KEYS,
   EMPTY_SPLIT_GROUP_MEMBERSHIPS,
@@ -299,6 +300,12 @@ export function useDesktopSidebarModel({
     waitingTaskKeys,
     storageScope,
   })
+  const { autoCollapsedProjectIds, runningProjectIds, setProjectAutoCollapsed } =
+    useAutoCollapseRunningProjects({
+      scope: storageScope,
+      projects: allSidebarRuntimeProjects,
+      runningTaskKeys,
+    })
   const priorityInventory = useMemo<Omit<RuntimePriorityTaskItem, 'reason'>[]>(() => {
     const projectTasks = sidebarRuntimeProjects.flatMap(projectWork =>
       getRuntimeSidebarTaskItems(projectWork.deviceWorkspaces).map(({ workspace, task }) => ({
@@ -650,7 +657,17 @@ export function useDesktopSidebarModel({
     projectSectionArchiveCount,
     chatSectionArchiveCount,
   })
-  const displayedExpandedProjectIds = visibleExpandedProjectIds
+  const displayedExpandedProjectIds = useMemo(
+    () =>
+      autoCollapsedProjectIds.size === 0
+        ? visibleExpandedProjectIds
+        : new Set(
+            [...visibleExpandedProjectIds].filter(
+              projectId => !autoCollapsedProjectIds.has(projectId)
+            )
+          ),
+    [autoCollapsedProjectIds, visibleExpandedProjectIds]
+  )
   const currentRuntimeTaskKey = currentRuntimeTask
     ? getRuntimeNotificationKey(currentRuntimeTask)
     : null
@@ -673,12 +690,14 @@ export function useDesktopSidebarModel({
     )
     const hasCollapsedReadTasks = [...projectTaskKeys].some(key => collapsedReadTaskKeys.has(key))
     if (hasCollapsedReadTasks) expandReadConversations(projectTaskKeys)
+    const nextExpanded = !displayedExpandedProjectIds.has(projectId)
+    setProjectAutoCollapsed(projectId, !nextExpanded && runningProjectIds.has(projectId))
     setExpandedProjectIds(previous => {
       const next = new Set(previous)
-      if (next.has(projectId) && !hasCollapsedReadTasks) {
-        next.delete(projectId)
-      } else {
+      if (nextExpanded) {
         next.add(projectId)
+      } else {
+        next.delete(projectId)
       }
       return next
     })
