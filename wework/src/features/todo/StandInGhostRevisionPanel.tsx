@@ -1,15 +1,15 @@
+import { AssistantMarkdown } from '@/components/chat/AssistantMarkdown'
+import { useRuntimeConversationSnapshot } from '@/features/workbench/useRuntimeConversationSnapshot'
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { ArrowRight, RotateCw } from 'lucide-react'
+import { ArrowRight, LoaderCircle, RotateCw } from 'lucide-react'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
-import type {
-  StandInExecutorApi,
-  StandInGhostRevision,
-  StandInLearningReport,
-  StandInLearningRunStatus,
-} from '@/api/standIn'
+import type { StandInExecutorApi, StandInGhostRevision, StandInLearningReport } from '@/api/standIn'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import { Button } from '@wegent/collaboration/markdown/Button'
+import { StandInReviewAdoption } from './StandInReviewAdoption'
+import { standInReviewCandidate, standInReviewSummary } from './standInReviewText'
+import { useReferencedTeamPrompt } from './useReferencedTeamPrompt'
 import { StandInLearningDimensions } from './StandInLearningDimensions'
 import { StandInSettingsError } from './StandInSettingsLayout'
 
@@ -70,7 +70,13 @@ function LearningSummary({
           </div>
         )}
         {!latest && (
-          <p className="text-text-secondary">{t('standIn.workspace.learning_report.empty')}</p>
+          <p className="text-text-secondary">
+            {report.independentCases == null
+              ? t('standIn.workspace.learning_report.empty')
+              : t('standIn.workspace.learning_report.case_progress', {
+                  total: report.independentCases,
+                })}
+          </p>
         )}
         <div className="relative">
           <dl className={change == null ? 'grid grid-cols-2 gap-3' : 'grid grid-cols-2 gap-10'}>
@@ -188,16 +194,67 @@ export function StandInGhostRevisionPanel({
   identityName,
   requestLeave,
   pendingProposal,
+  onReviewHistory,
+  currentPrompt,
+  version,
+  teamRef,
+  onApply,
+  onOpenConversation,
+  conversationTaskId,
 }: {
   api: StandInExecutorApi
   userId: number
   deviceId: string
   roleId?: string
   identityName: string
+  conversationTaskId: string
+  onReviewHistory(prompt: string): Promise<void>
+  version: number
+  currentPrompt: string
+  teamRef?: string | null
+  onApply(before: string, after: string): Promise<number>
+  onOpenConversation(): void
   requestLeave(action: () => void): void
   pendingProposal?: { id: string; open(): void }
 }) {
   const { t } = useTranslation('common')
+  const address = useMemo(
+    () => ({ deviceId, taskId: conversationTaskId }),
+    [deviceId, conversationTaskId]
+  )
+  const { messages, turns } = useRuntimeConversationSnapshot(address)
+  const teamPrompt = useReferencedTeamPrompt(api, userId, deviceId, roleId ?? '@primary', teamRef)
+  const effectivePrompt = teamPrompt.linked ? teamPrompt.prompt : currentPrompt
+  const request = useMemo(() => {
+    const prompts = ['zh-CN', 'en'].map(lng =>
+      t('standIn.workspace.learning_report.review_request', { lng })
+    )
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i]
+      if (message.role !== 'user') continue
+      const prompt = prompts.find(prompt => message.content.includes(prompt))
+      if (prompt)
+        return {
+          message,
+          baseline: message.content
+            .slice(message.content.indexOf(prompt) + prompt.length)
+            .replace(/^\n\n/, ''),
+        }
+    }
+  }, [messages, t])
+  const reviewTurn = request?.message.turnId
+    ? turns.findLast(turn => turn.id === request.message.turnId)
+    : undefined
+  const review = reviewTurn?.id
+    ? messages.findLast(message => message.role === 'assistant' && message.turnId === reviewTurn.id)
+    : undefined
+  const candidate = useMemo(
+    () =>
+      reviewTurn?.status === 'done' && review?.content
+        ? standInReviewCandidate(review.content, request?.baseline ?? '')
+        : undefined,
+    [reviewTurn?.status, review?.content, request?.baseline]
+  )
   const resource = useMemo(
     () =>
       createAsyncResource(JSON.stringify([userId, deviceId, roleId]), () =>
@@ -214,16 +271,28 @@ export function StandInGhostRevisionPanel({
   const [busy, setBusy] = useState(false)
   const [undoError, setUndoError] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
-  const [runStatus, setRunStatus] = useState<StandInLearningRunStatus | null>(null)
   const [runError, setRunError] = useState<string | null>(null)
+  const [previousTurn, setPreviousTurn] = useState<string | null | undefined>()
+  const awaitingTurn = previousTurn !== undefined && previousTurn === (reviewTurn?.id ?? null)
+  const reviewing =
+    starting ||
+    awaitingTurn ||
+    reviewTurn?.status === 'pending' ||
+    reviewTurn?.status === 'streaming'
   const runLearning = async () => {
+    setPreviousTurn(reviewTurn?.id ?? null)
     setStarting(true)
-    setRunStatus(null)
     setRunError(null)
     try {
       const result = await api.runLearning(userId, deviceId, roleId)
-      setRunStatus(result.status)
+      if (result.status !== 'disabled') {
+        await onReviewHistory(effectivePrompt ?? currentPrompt)
+      } else {
+        setRunError(t('standIn.workspace.learning_report.run_status.disabled'))
+        setPreviousTurn(undefined)
+      }
     } catch (cause) {
+      setPreviousTurn(undefined)
       setRunError(getStandInErrorMessage(cause))
     } finally {
       setStarting(false)
@@ -254,14 +323,66 @@ export function StandInGhostRevisionPanel({
       />
       <StandInSettingsError error={undoError} />
       <StandInSettingsError error={runError} />
-      {runStatus && (
-        <p
-          role="status"
-          className="text-sm text-text-secondary"
-          data-testid="stand-in-learning-run-status"
+      {reviewing && (
+        <div
+          className="flex items-center gap-2 py-2 text-sm"
+          data-testid="stand-in-review-progress"
         >
-          {t(`standIn.workspace.learning_report.run_status.${runStatus}`)}
-        </p>
+          <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
+          <span role="status">
+            {t('standIn.workspace.learning_report.' + (starting ? 'submitting' : 'reviewing'))}
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            data-testid="stand-in-review-open-chat"
+            onClick={onOpenConversation}
+          >
+            {t('standIn.workspace.learning_report.open_conversation')}
+          </Button>
+        </div>
+      )}
+      {!awaitingTurn && (reviewTurn?.status === 'failed' || reviewTurn?.status === 'cancelled') && (
+        <StandInSettingsError
+          error={reviewTurn.error || t('standIn.workspace.learning_report.interrupted')}
+        />
+      )}
+      {teamPrompt.error != null && (
+        <StandInSettingsError
+          error={getStandInErrorMessage(teamPrompt.error)}
+          retry={{ testId: 'stand-in-review-team-retry', onClick: teamPrompt.retry }}
+        />
+      )}
+      {!reviewing && candidate != null && request && candidate !== request.baseline && (
+        <StandInReviewAdoption
+          key={request.message.id}
+          name={identityName}
+          baseline={request.baseline}
+          current={effectivePrompt}
+          candidate={candidate}
+          version={version}
+          receiptKey={JSON.stringify([
+            'stand-in-review-receipt',
+            userId,
+            deviceId,
+            roleId,
+            request.message.id,
+          ])}
+          linked={teamPrompt.linked}
+          save={onApply}
+        />
+      )}
+      {candidate === null && (
+        <StandInSettingsError error={t('standIn.workspace.learning_report.invalid_patch')} />
+      )}
+      {!awaitingTurn && review?.content && (
+        <section data-testid="stand-in-history-review" className="mt-3">
+          <AssistantMarkdown
+            content={standInReviewSummary(review.content)}
+            isStreaming={reviewing}
+          />
+        </section>
       )}
       {report && (
         <LearningSummary
@@ -280,10 +401,14 @@ export function StandInGhostRevisionPanel({
                 variant="outline"
                 className="min-h-11 md:min-h-8"
                 data-testid="stand-in-learning-run-now"
-                disabled={starting || busy}
+                disabled={reviewing || busy || !teamPrompt.ready}
                 onClick={() => void runLearning()}
               >
-                {t('standIn.workspace.learning_report.run_now')}
+                {t(
+                  reviewing
+                    ? 'standIn.workspace.learning_report.in_progress'
+                    : 'standIn.workspace.learning_report.run_now'
+                )}
               </Button>
               <Button
                 type="button"
@@ -293,7 +418,6 @@ export function StandInGhostRevisionPanel({
                 data-testid="stand-in-learning-report-refresh"
                 disabled={busy || status === 'loading'}
                 onClick={() => {
-                  setRunStatus(null)
                   void resource.reload()
                 }}
               >
