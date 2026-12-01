@@ -1176,6 +1176,18 @@ path = "/api/v1/cloud-projects/:project_id/coordinator-bindings/:group_id/comman
 methods = ["POST"]
 path = "/api/runtime-work/transcript/search"
 
+[[routes]]
+methods = ["POST"]
+path = "/api/runtime-work/goal/get"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/runtime-work/goal/set"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/runtime-work/goal/clear"
+
 # Additional recorded METHOD/path cutovers with a registered Rust handler and passing replay.
 [[routes]]
 methods = ["GET"]

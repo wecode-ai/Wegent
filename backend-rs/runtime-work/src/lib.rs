@@ -24,6 +24,7 @@ mod runtime_rpc;
 mod runtime_rpc_policy;
 mod runtime_transcript_search;
 mod runtime_work;
+mod runtime_work_goal;
 mod runtime_work_im_notification_sessions;
 mod runtime_work_im_notifications;
 mod runtime_work_projection;
@@ -80,7 +81,8 @@ pub struct RuntimeRequestServices<'a> {
 pub struct RuntimeWorkState {
     pub devices: Arc<DevicesState>,
     pub issue_http: brz_http::Client,
-    pub jwt_key: String,
+    pub auth: wegent_identity::config::AuthConfig,
+    pub proxy: Arc<dyn RuntimeExecutionProxy>,
 }
 
 brz_http_server::registry!(
