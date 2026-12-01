@@ -166,15 +166,20 @@ async fn poll_provider(
     continuation(poll)
 }
 
-async fn request(poll: &Poll) -> Result<Value> {
-    let base = poll.model_config["base_url"]
-        .as_str()
-        .unwrap_or("")
-        .trim_end_matches('/');
-    let mut url = url::Url::parse(&format!("{base}/contents/generations/tasks/"))?;
+fn provider_status_url(base: &str, job_id: &str) -> Result<url::Url> {
+    let base = base.trim_end_matches('/');
+    let mut url = url::Url::parse(&format!("{base}/contents/generations/tasks"))?;
     url.path_segments_mut()
         .map_err(|_| anyhow::anyhow!("Invalid video provider URL"))?
-        .push(&poll.job_id);
+        .push(job_id);
+    Ok(url)
+}
+
+async fn request(poll: &Poll) -> Result<Value> {
+    let url = provider_status_url(
+        poll.model_config["base_url"].as_str().unwrap_or(""),
+        &poll.job_id,
+    )?;
     let http = brz_http::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(10))
