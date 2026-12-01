@@ -42,9 +42,17 @@ if isolated:
     os.environ["GIT_CONFIG_GLOBAL"] = str(root / "current" / "gitconfig")
 elif not (root / "current").is_dir():
     root = home / ".wecode" / "git-auth"
-if isolated or (root / "current").is_dir():
-    os.environ["GH_CONFIG_DIR"] = str(root / "current" / "gh")
-    os.environ["GLAB_CONFIG_DIR"] = str(root / "current" / "glab")
+current = root / "current"
+if isolated or current.is_dir():
+    # Managed devices stay pinned to the synchronized store. Unmanaged desktops
+    # only override providers that were actually configured in that store.
+    for key, directory in (
+        ("GH_CONFIG_DIR", "gh"),
+        ("GLAB_CONFIG_DIR", "glab"),
+    ):
+        config_dir = current / directory
+        if managed_device or config_dir.is_dir():
+            os.environ[key] = str(config_dir)
 os.execvp(sys.argv[1], sys.argv[1:])
 ' python3 -c 'import json
 import re
@@ -162,9 +170,17 @@ if isolated:
     os.environ["GIT_CONFIG_GLOBAL"] = str(root / "current" / "gitconfig")
 elif not (root / "current").is_dir():
     root = home / ".wecode" / "git-auth"
-if isolated or (root / "current").is_dir():
-    os.environ["GH_CONFIG_DIR"] = str(root / "current" / "gh")
-    os.environ["GLAB_CONFIG_DIR"] = str(root / "current" / "glab")
+current = root / "current"
+if isolated or current.is_dir():
+    # Managed devices stay pinned to the synchronized store. Unmanaged desktops
+    # only override providers that were actually configured in that store.
+    for key, directory in (
+        ("GH_CONFIG_DIR", "gh"),
+        ("GLAB_CONFIG_DIR", "glab"),
+    ):
+        config_dir = current / directory
+        if managed_device or config_dir.is_dir():
+            os.environ[key] = str(config_dir)
 os.execvp(sys.argv[1], sys.argv[1:])
 ' python3 -c 'import json
 import re

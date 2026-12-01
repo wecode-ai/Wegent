@@ -65,15 +65,16 @@ pub(super) fn environment_for(
         // Old devices retain their account store until an explicit successful sync.
         root = home.join(".wecode").join("git-auth");
     }
-    if isolated || root.join("current").is_dir() {
+    let current = root.join("current");
+    if isolated || current.is_dir() {
+        // Managed devices stay pinned to the synchronized store even before a
+        // provider directory exists. Unmanaged desktops only override providers
+        // that were actually configured in that store.
         for (key, directory) in [("GH_CONFIG_DIR", "gh"), ("GLAB_CONFIG_DIR", "glab")] {
-            values.insert(
-                key.into(),
-                root.join("current")
-                    .join(directory)
-                    .to_string_lossy()
-                    .into_owned(),
-            );
+            let config_dir = current.join(directory);
+            if managed_device || config_dir.is_dir() {
+                values.insert(key.into(), config_dir.to_string_lossy().into_owned());
+            }
         }
     }
     values
@@ -253,6 +254,29 @@ mod tests {
         }
         assert_eq!(values.len(), 3);
         assert!(!root.exists());
+    }
+
+    #[test]
+    fn unmanaged_legacy_store_overrides_only_configured_cli_providers() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".wegent").join("workbench");
+        let legacy = home.path().join(".wecode").join("git-auth").join("current");
+        fs::create_dir_all(legacy.join("glab")).unwrap();
+
+        let values = environment_for(&root, home.path(), false);
+        assert!(!values.contains_key("GH_CONFIG_DIR"));
+        assert_eq!(
+            values["GLAB_CONFIG_DIR"],
+            legacy.join("glab").to_str().unwrap()
+        );
+
+        fs::create_dir_all(legacy.join("gh")).unwrap();
+        let values = environment_for(&root, home.path(), false);
+        assert_eq!(values["GH_CONFIG_DIR"], legacy.join("gh").to_str().unwrap());
+        assert_eq!(
+            values["GLAB_CONFIG_DIR"],
+            legacy.join("glab").to_str().unwrap()
+        );
     }
 
     #[test]
