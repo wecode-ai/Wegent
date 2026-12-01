@@ -91,6 +91,14 @@ sidebar_position: 80
 
 ## 分片执行证据
 
+提交 `dd4b69e443` 的平台结果。Linux 和 Windows 按桌面分片计数，macOS 按桌面作业计数。checkpoint 次数取自 runner 的终态日志，同一分片内按名称去重。[三平台运行记录](https://github.com/wecode-ai/Wegent/actions/runs/46692726747)
+
+| 平台 | 通过作业 / 总数 | PASS 次数 | FAIL 次数 | 失败 checkpoint |
+| --- | --- | --- | --- | --- |
+| Windows | 12 / 15 | 120 | 7 | bulk-worktree-archive、collaboration-remote-agent-dispatch、device-artifact-declaration、collaboration-worktree-policy、workbench-mode、idle-filesystem-io、human-interactions-issue |
+| Linux | 26 / 27 | 209 | 1 | collaboration-remote-agent-dispatch |
+| macOS | 1 / 1 | 3 | 0 | 无 |
+
 提交 `f29423ec93` 的真实远端小组用例确认，停止负责人会话后，派发记录已持久化为取消状态。 [Core 分片 9 日志](https://github.com/wecode-ai/Wegent/actions/runs/46688267618/job/142791985298)
 
 提交 `1e576ee5a9` 的设备归属断言已随以下 checkpoint 在 Linux Cloud 分片通过，包含全部 11 个模型组合及六种恢复和队列故事。
@@ -287,6 +295,7 @@ sidebar_position: 80
 | `wework/e2e/desktop/catalog/plugin-uninstall-unknown-result.json` | 随场景 | 场景入口 `scenarios/plugin-uninstall-resilience.scenario.mjs` |
 | `wework/e2e/desktop/catalog/plugin-workspace-publication.json` | 随场景 | 由共享 runner 按 checkpoint ID `plugin-workspace-publication` 分派 |
 | `wework/e2e/desktop/catalog/plugin-write-coordination.json` | 随场景 | 场景入口 `scenarios/plugin-uninstall-resilience.scenario.mjs` |
+| `wework/e2e/desktop/modules/process-explorer-observation.mjs` | 无需独立执行 | 仅读取进程管理器宿主窗口快照，等待指定的进程观测条件。 |
 | `wework/e2e/desktop/catalog/process-explorer-lifecycle.json` | 随场景 | 场景入口 `scenarios/process-explorer-lifecycle.scenario.mjs` |
 | `wework/e2e/desktop/catalog/project-ai-settings.json` | 随场景 | 由共享 runner 按 checkpoint ID `project-ai-settings` 分派 |
 | `wework/e2e/desktop/catalog/project-assignment-notification.json` | 随场景 | 场景入口 `scenarios/project-assignment-notification.scenario.mjs` |

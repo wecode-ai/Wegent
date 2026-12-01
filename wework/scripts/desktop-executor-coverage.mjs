@@ -71,6 +71,18 @@ for (const path of files) {
 if (decisions.size) throw new Error(`Stale review paths: ${[...decisions.keys()].join(', ')}`)
 console.error(`${files.length} tracked files`)
 
+const scenarioDirectory = desktop + '/scenarios/'
+const pendingScenarios = new Set(
+  files.filter(path => path.startsWith(scenarioDirectory)).map(path => path.slice(scenarioDirectory.length))
+)
+for (const range of ['a-h', 'i-p', 'q-z']) {
+  const audit = readFileSync(resolve(root, 'docs/zh/wework/developer-guide/audit-' + range + '-executor.md'), 'utf8')
+  for (const [, name] of audit.matchAll(/^\| `([^`]+)` \|/gm)) {
+    if (!pendingScenarios.delete(name)) throw new Error('Unexpected or duplicate scenario audit: ' + name)
+  }
+}
+if (pendingScenarios.size) throw new Error('Missing scenario audits: ' + [...pendingScenarios].join(', '))
+
 const storyTable = ledger.split('## 已追踪到执行断言的用户故事\n')[1].split('\n## ')[0]
 const stories = storyTable.split('\n').filter(line => line.startsWith('| ')).slice(2)
 const storyTitles = new Set()
