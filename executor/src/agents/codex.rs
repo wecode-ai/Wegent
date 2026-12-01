@@ -475,6 +475,14 @@ impl CodexAppServerClient {
         self.home.is_some()
     }
 
+    pub(crate) fn binary(&self) -> &str {
+        &self.binary
+    }
+
+    pub(crate) async fn binary_available(&self) -> bool {
+        Path::new(&self.binary).is_file() || self.state.lock().await.process.is_some()
+    }
+
     fn process_environment(
         &self,
         runtime: &BTreeMap<String, String>,
