@@ -19,6 +19,35 @@ use super::mcp_environment::bind_context;
 use super::mcp_environment::context_variable;
 use super::mcp_environment::{bind_available_context, retain_available_servers, visit_strings};
 
+pub(super) async fn validate_role_runtime(binary: &str) -> Result<(), String> {
+    // Older runtimes accept the role definition but do not enforce MCP exclusions.
+    let mut command = tokio::process::Command::new(binary);
+    command.arg("--version").kill_on_drop(true);
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), command.output()).await;
+    if result.is_ok_and(|output| {
+        output.is_ok_and(|output| {
+            output.status.success()
+                && supports_mcp_exclusions(&String::from_utf8_lossy(&output.stdout))
+        })
+    }) {
+        return Ok(());
+    }
+    Err("ClaudeCode Coordinate MCP roles require ClaudeCode 2.1.310 or later".into())
+}
+
+fn supports_mcp_exclusions(output: &str) -> bool {
+    let Some(version) = output.split_whitespace().next() else {
+        return false;
+    };
+    let mut parts = version.split('.').map(str::parse::<u64>);
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch)), None) => {
+            (major, minor, patch) >= (2, 1, 310)
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn prepare(
     home: &Path,
     request: &ExecutionRequest,
@@ -91,6 +120,9 @@ pub(super) fn prepare(
         bind_transport_environment(name, server, &["url", "headers"], &mut environment)?;
     }
     servers.extend(managed);
+    if !manager && super::cloud_coordinate_roles(request)?.is_some() {
+        spec = bind_cloud_roles(request, spec, &servers)?;
+    }
     let config = json!({"mcpServers": servers});
     let persisted = !isolated && persistable && {
         let previous = fs::read(&path)
@@ -181,58 +213,129 @@ fn bind_manager_roles(
         let role_name = super::native_role_name(bot);
         let role = &mut roles[&role_name];
         member.bot = json!([bot]);
-        let mut servers = extract_codex_mcp_templates(&member, &BTreeMap::new());
-        servers.retain(|_, server| server["enabled"] != false);
-        for (name, server) in &mut servers {
-            if name.is_empty()
-                || name.contains("__")
-                || !name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                || matches!(
-                    name.as_str(),
-                    crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME
-                        | crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME
-                        | crate::task_runtime::mcp::NOTIFICATIONS_MCP_SERVER_NAME
-                        | crate::workbench_control::SERVER_NAME
-                )
-            {
-                return Err(format!("Invalid native member MCP server name: {name}"));
-            }
-            validate_tool_policy(name, server)?;
-            *server = crate::agents::claude_options::normalize_mcp_server_for_claude(server);
-        }
-        let mut bindings = BTreeMap::new();
-        bind_available_context(&mut servers, &member, &mut bindings);
-        let mut member_mcps = Vec::new();
-        let mut tools = Vec::new();
-        for (name, mut server) in servers {
-            super::mcp_environment::resolve_context(&mut server, &bindings)?;
-            crate::mcp_utils::validate_mcp_server_definition(&server)?;
-            if parent.get(&name) == Some(&server) {
-                tools.push(format!("mcp__{name}"));
-                continue;
-            }
-            // Role-local definitions keep names unless another transport owns them.
-            let alias = if parent.contains_key(&name) {
-                use sha2::{Digest, Sha256};
-                let scope = Sha256::digest(role_name.as_bytes());
-                let alias = format!("bot_{}_{name}", &format!("{scope:x}")[..12]);
-                if parent.contains_key(&alias) {
-                    return Err("Conflicting native role MCP namespace".into());
-                }
-                alias
-            } else {
-                name
-            };
-            tools.push(format!("mcp__{alias}"));
-            member_mcps.push(json!({(alias): server}));
-        }
+        let (member_mcps, shared) = role_transports(member_servers(&member)?, &role_name, parent)?;
         if role.get("tools").is_some() {
-            role["tools"] = json!(tools);
+            let names = shared.iter().map(String::as_str).chain(
+                member_mcps
+                    .iter()
+                    .filter_map(|server| server.as_object()?.keys().next().map(String::as_str)),
+            );
+            role["tools"] = json!(names.map(|name| format!("mcp__{name}")).collect::<Vec<_>>());
         }
         role["mcpServers"] = json!(member_mcps);
     }
+    initialize_roles(spec, roles)
+}
+
+pub(super) fn validate_cloud_member(request: &ExecutionRequest, bot: &Value) -> Result<(), String> {
+    member_servers(&cloud_member_request(request, bot)).map(|_| ())
+}
+
+fn cloud_member_request(request: &ExecutionRequest, bot: &Value) -> ExecutionRequest {
+    let mut member = crate::agents::manager_tools::shell_request(request);
+    member.bot = json!([bot]);
+    member.mcp_servers.clear();
+    member
+}
+
+fn bind_cloud_roles(
+    request: &ExecutionRequest,
+    spec: CommandSpec,
+    parent: &BTreeMap<String, Value>,
+) -> Result<CommandSpec, String> {
+    let mut args = spec.args().to_owned();
+    let Some(index) = args.windows(2).position(|pair| pair[0] == "--agents") else {
+        return Ok(spec);
+    };
+    let mut roles: Value = serde_json::from_str(&args[index + 1]).map_err(|e| e.to_string())?;
+    args.drain(index..index + 2);
+    for bot in request.bot.as_array().into_iter().flatten().skip(1) {
+        let name = super::native_role_name(bot);
+        if let Some(role) = roles.get_mut(&name) {
+            let member = cloud_member_request(request, bot);
+            let (mcp, shared) = role_transports(member_servers(&member)?, &name, parent)?;
+            let mut excluded = Vec::new();
+            for server_name in parent.keys().filter(|server| !shared.contains(*server)) {
+                if !valid_mcp_alias(server_name) {
+                    return Err(
+                        "ClaudeCode cannot reliably exclude a parent MCP with an unsupported name"
+                            .into(),
+                    );
+                }
+                excluded.push(format!("mcp__{server_name}__*"));
+            }
+            // Keep the CLI's effective built-in tools and permission mode.
+            role["disallowedTools"] = json!(excluded);
+            role["mcpServers"] = json!(mcp);
+        }
+    }
+    initialize_roles(spec.with_args(args), roles)
+}
+
+fn valid_mcp_alias(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains("__")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn member_servers(member: &ExecutionRequest) -> Result<BTreeMap<String, Value>, String> {
+    let mut servers = extract_codex_mcp_templates(member, &BTreeMap::new());
+    servers.retain(|_, server| server["enabled"] != false);
+    for (name, server) in &mut servers {
+        if !valid_mcp_alias(name)
+            || matches!(
+                name.as_str(),
+                crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME
+                    | crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME
+                    | crate::task_runtime::mcp::NOTIFICATIONS_MCP_SERVER_NAME
+                    | crate::workbench_control::SERVER_NAME
+            )
+        {
+            return Err(format!("Invalid native member MCP server name: {name}"));
+        }
+        validate_tool_policy(name, server)?;
+        *server = crate::agents::claude_options::normalize_mcp_server_for_claude(server);
+    }
+    let mut bindings = BTreeMap::new();
+    bind_available_context(&mut servers, member, &mut bindings);
+    for server in servers.values_mut() {
+        super::mcp_environment::resolve_context(server, &bindings)?;
+        crate::mcp_utils::validate_mcp_server_definition(server)?;
+    }
+    Ok(servers)
+}
+
+fn role_transports(
+    servers: BTreeMap<String, Value>,
+    role_name: &str,
+    parent: &BTreeMap<String, Value>,
+) -> Result<(Vec<Value>, std::collections::BTreeSet<String>), String> {
+    let mut member_mcps = Vec::new();
+    let mut shared = std::collections::BTreeSet::new();
+    for (name, server) in servers {
+        if parent.get(&name) == Some(&server) {
+            shared.insert(name);
+            continue;
+        }
+        let alias = if parent.contains_key(&name) {
+            use sha2::{Digest, Sha256};
+            let scope = format!("{:x}", Sha256::digest(role_name.as_bytes()));
+            let alias = format!("bot_{}_{name}", &scope[..12]);
+            if parent.contains_key(&alias) {
+                return Err("Conflicting native role MCP namespace".into());
+            }
+            alias
+        } else {
+            name
+        };
+        member_mcps.push(json!({(alias): server}));
+    }
+    Ok((member_mcps, shared))
+}
+
+fn initialize_roles(spec: CommandSpec, roles: Value) -> Result<CommandSpec, String> {
     let initialize = json!({"type":"control_request","request_id":"wegent_roles","request":{"subtype":"initialize","agents":roles}});
     let input = format!(
         "{initialize}\n{}",
@@ -685,6 +788,40 @@ mod tests {
         assert!(root["mcpServers"]
             .get(crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME)
             .is_none());
+    }
+
+    #[test]
+    fn cloud_member_keeps_native_tools_and_uses_its_own_mcp_transport() {
+        let root = json!({"type":"http","url":"https://fixture.invalid/mcp",
+            "headers":{"Authorization":"root-fixture"}});
+        let member = json!({"type":"http","url":"https://fixture.invalid/mcp",
+            "headers":{"Authorization":"member-fixture"}});
+        let request = ExecutionRequest {
+            bot: json!([{}, {"name":"reviewer","mcp_servers":{"review":member}}]),
+            ..ExecutionRequest::default()
+        };
+        let spec = CommandSpec::new("claude")
+            .arg("--disallowedTools")
+            .arg("EnterWorktree")
+            .arg("--agents")
+            .arg(json!({"reviewer":{"prompt":"Role prompt"}}).to_string())
+            .stdin("user input");
+        let spec =
+            bind_cloud_roles(&request, spec, &BTreeMap::from([("review".into(), root)])).unwrap();
+        assert_eq!(spec.args(), &["--disallowedTools", "EnterWorktree"]);
+        let input = spec.stdin_input().unwrap();
+        let init: Value = serde_json::from_str(input.lines().next().unwrap()).unwrap();
+        let role = &init["request"]["agents"]["reviewer"];
+        assert!(role.get("tools").is_none());
+        assert_eq!(role["disallowedTools"], json!(["mcp__review__*"]));
+        let record = role["mcpServers"][0].as_object().unwrap();
+        let (alias, config) = record.iter().next().unwrap();
+        assert_ne!(alias, "review");
+        assert_eq!(config["headers"]["Authorization"], "member-fixture");
+        assert!(!input.contains("root-fixture"));
+        assert_eq!(input.lines().nth(1), Some("user input"));
+        assert!(!supports_mcp_exclusions("2.1.143 (Claude Code)"));
+        assert!(supports_mcp_exclusions("2.1.310 (Claude Code)"));
     }
 
     #[test]

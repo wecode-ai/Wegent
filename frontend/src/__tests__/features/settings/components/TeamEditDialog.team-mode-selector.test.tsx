@@ -21,13 +21,14 @@ jest.mock('next/image', () => ({
 }))
 
 jest.mock('@/hooks/useTranslation', () => {
-  const t = (key: string) =>
+  const t = (key: string, options?: { members?: string }) =>
     ({
       'team.model': 'Collaboration mode',
       'common:actions.save': 'Save',
       'common:common.confirm': 'Confirm',
       'common:common.cancel': 'Cancel',
       'common:team.mode_change_confirm_title': 'Change mode?',
+      'common:team.member_shell_mismatch': `Different execution type: ${options?.members}`,
       'common:teams.create_title': 'Create agent',
       'common:teams.description': 'Agent settings',
       'team_model.solo': 'Solo',
@@ -494,6 +495,31 @@ describe('TeamEditDialog team mode selector', () => {
     jest.clearAllMocks()
     jest.mocked(createTeam).mockResolvedValue(existingTeam)
     jest.mocked(updateTeam).mockResolvedValue(existingTeam)
+  })
+
+  it('keeps conflicting members selected and names them when saving is blocked', async () => {
+    const team: Team = {
+      ...existingTeam,
+      workflow: { mode: 'coordinate', leader_bot_id: '10' },
+      bots: [...existingTeam.bots, { bot_id: 20, role: 'worker', bot_prompt: '' }],
+    }
+    const props = {
+      ...createProps(),
+      editingTeamId: team.id,
+      teams: [team],
+      bots: [bots[0], { ...bots[1], shell_type: 'ClaudeCode' }],
+    }
+    render(<TeamEditDialog {...props} />)
+    await act(async () => {})
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(props.toast).toHaveBeenCalledWith({
+      variant: 'destructive',
+      title: 'Different execution type: bot-20 (ClaudeCode)',
+    })
+    expect(screen.getByTestId('selected-members')).toHaveTextContent(/^10:10,20$/)
+    expect(updateTeam).not.toHaveBeenCalled()
   })
 
   it('defaults to solo and passes the supported modes into the simple form', () => {

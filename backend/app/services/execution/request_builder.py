@@ -2416,6 +2416,7 @@ class TaskRequestBuilder:
             ghost_skills = []
             ghost_skill_refs = {}
             ghost_plugins = []
+            ghost_exclusive_resources = []
 
             if (
                 bot_spec
@@ -2433,6 +2434,7 @@ class TaskRequestBuilder:
                 ]
                 ghost_skills = list(merged.skills)
                 ghost_plugins = list(merged.plugins)
+                ghost_exclusive_resources = merged.exclusive_resources
 
             # Resolve agent_config from model binding
             if runtime_model_config:
@@ -2479,6 +2481,7 @@ class TaskRequestBuilder:
                 ),
                 "mcp_servers": ghost_mcp_servers,
                 "plugins": ghost_plugins,
+                "exclusive_resources": ghost_exclusive_resources,
                 "skills": ghost_skills,
                 "skill_refs": ghost_skill_refs,
                 "preload_skills": (list(merged.preload_skills) if ghost_skills else []),

@@ -29,6 +29,7 @@ pub(crate) use codex::ModelActionRegistration;
 pub(crate) const AUTOMATIC_INPUT_WAITING_FOR_HUMAN: &str = "automatic_input_waiting_for_human";
 mod dify;
 pub(crate) use wegent_workspace::environment_setup;
+mod coordinate_dispatch;
 pub(crate) mod git_auth;
 pub(crate) mod git_workspace;
 mod image_validator;
@@ -194,6 +195,16 @@ fn request_process_engine(
             std::sync::Arc::new(crate::process_environment::ManagerEnvironment),
         ))
     } else {
+        if *kind == AgentKind::ClaudeCode {
+            let dispatch = runtime_capabilities::cloud_coordinate_roles(request)?
+                .and_then(|plan| coordinate_dispatch::DeferredRoles::new(plan.isolated));
+            if let Some(dispatch) = dispatch {
+                return Ok(stream_process_engine_for(kind, spec).with_manager(
+                    std::sync::Arc::new(dispatch),
+                    std::sync::Arc::new(crate::process_environment::CredentialEnvironment),
+                ));
+            }
+        }
         Ok(stream_process_engine_for(kind, spec))
     }
 }

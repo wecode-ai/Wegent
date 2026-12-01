@@ -2,28 +2,33 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import pytest
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.models.kind import Kind
 from app.models.user import User
+from app.schemas.team import TeamCreate, TeamUpdate
 from app.services.adapters.team_kinds import team_kinds_service
 
 
-def _create_public_shell(db: Session) -> Kind:
+def _create_public_shell(
+    db: Session, name: str = "ClaudeCode", runtime: str = "ClaudeCode"
+) -> Kind:
     shell = Kind(
         user_id=0,
         kind="Shell",
-        name="ClaudeCode",
+        name=name,
         namespace="default",
         json={
             "apiVersion": "agent.wecode.io/v1",
             "kind": "Shell",
             "metadata": {
-                "name": "ClaudeCode",
+                "name": name,
                 "namespace": "default",
                 "labels": {"type": "local_engine"},
             },
-            "spec": {"shellType": "ClaudeCode", "baseImage": "test-image:latest"},
+            "spec": {"shellType": runtime, "baseImage": "test-image:latest"},
             "status": {"state": "Available"},
         },
         is_active=True,
@@ -34,7 +39,7 @@ def _create_public_shell(db: Session) -> Kind:
     return shell
 
 
-def _create_bot(db: Session, user: User, name: str) -> Kind:
+def _create_bot(db: Session, user: User, name: str, shell: str = "ClaudeCode") -> Kind:
     bot = Kind(
         user_id=user.id,
         kind="Bot",
@@ -46,7 +51,7 @@ def _create_bot(db: Session, user: User, name: str) -> Kind:
             "metadata": {"name": name, "namespace": "default"},
             "spec": {
                 "ghostRef": {"name": f"ghost-{name}", "namespace": "default"},
-                "shellRef": {"name": "ClaudeCode", "namespace": "default"},
+                "shellRef": {"name": shell, "namespace": "default"},
             },
         },
         is_active=True,
@@ -120,3 +125,46 @@ def test_get_user_teams_preserves_pipeline_context_passing(
     listed_team = next(item for item in teams if item["id"] == team.id)
     assert listed_team["bots"][0]["contextPassing"] == "previous_bot"
     assert listed_team["bots"][1]["contextPassing"] == "none"
+
+
+def test_save_rejects_mixed_runtime_and_accepts_same_runtime_aliases(
+    test_db: Session, test_user: User
+) -> None:
+    _create_public_shell(test_db)
+    _create_public_shell(test_db, "wrapper")
+    _create_public_shell(test_db, "Codex", "Codex")
+    leader = _create_bot(test_db, test_user, "orchestrator", "wrapper")
+    reviewer = _create_bot(test_db, test_user, "reviewer", "Codex")
+    planner = _create_bot(test_db, test_user, "planner")
+    workflow = {"mode": "coordinate"}
+    with pytest.raises(HTTPException, match=r"reviewer \(Codex\)") as exc:
+        team_kinds_service.create_with_user(
+            test_db,
+            obj_in=TeamCreate(
+                name="mixed",
+                bots=[{"bot_id": leader.id}, {"bot_id": reviewer.id}],
+                workflow=workflow,
+            ),
+            user_id=test_user.id,
+        )
+    assert exc.value.status_code == 400
+
+    team = _create_pipeline_team(test_db, test_user, leader, reviewer)
+    with pytest.raises(HTTPException, match=r"reviewer \(Codex\)") as exc:
+        team_kinds_service.update_with_user(
+            test_db,
+            team_id=team.id,
+            obj_in=TeamUpdate(workflow=workflow),
+            user_id=test_user.id,
+        )
+    assert exc.value.status_code == 400
+    saved = team_kinds_service.update_with_user(
+        test_db,
+        team_id=team.id,
+        obj_in=TeamUpdate(
+            bots=[{"bot_id": leader.id}, {"bot_id": planner.id}],
+            workflow=workflow,
+        ),
+        user_id=test_user.id,
+    )
+    assert [member["bot_id"] for member in saved["bots"]] == [leader.id, planner.id]

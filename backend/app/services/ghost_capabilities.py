@@ -26,6 +26,7 @@ class MergedGhostCapabilities:
     preload_skills: list[str] = field(default_factory=list)
     preload_skill_refs: dict[str, SkillRefMeta] = field(default_factory=dict)
     plugins: list[dict[str, Any]] = field(default_factory=list)
+    exclusive_resources: list[str] = field(default_factory=list)
 
 
 def load_ghost_chain(
@@ -83,6 +84,7 @@ def merge_ghost_capabilities(
     seen_skills: set[str] = set()
     seen_preload_skills: set[str] = set()
     plugins_by_key: dict[str, dict[str, Any]] = {}
+    exclusive_resources: dict[str, None] = {}
 
     for ghost, ghost_crd in ghost_chain:
         merged.mcp_servers.update(ghost_crd.spec.mcpServers or {})
@@ -99,8 +101,10 @@ def merge_ghost_capabilities(
         merged.preload_skill_refs.update(ghost_crd.spec.preload_skill_refs or {})
         for plugin in ghost_crd.spec.plugins or []:
             plugins_by_key[_plugin_merge_key(plugin)] = plugin
+        exclusive_resources.update(dict.fromkeys(ghost_crd.spec.exclusive_resources))
 
     merged.plugins = list(plugins_by_key.values())
+    merged.exclusive_resources = list(exclusive_resources)
     return merged
 
 

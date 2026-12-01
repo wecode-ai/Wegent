@@ -388,12 +388,31 @@ pub async fn prepare_claude_runtime(
     write_claude_user_config(&config_dir);
     install_deferred_mcp_hook(&config_dir);
     prepare_project_custom_instructions(&task_dir);
-    spec = bind_claude_roles(spec, request, &config_dir)?;
-    let skills_dir = spec
-        .envs()
-        .get("SKILLS_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| config_dir.join("skills"));
+    let cloud_roles = cloud_coordinate_roles(request)?;
+    if cloud_roles.is_some() {
+        claude_mcp::validate_role_runtime(spec.program()).await?;
+        clear_shared_role_skill_links(&task_dir)?;
+    }
+    let shared_role_skills = cloud_roles.as_ref().is_some_and(|plan| {
+        request
+            .bot
+            .as_array()
+            .into_iter()
+            .flatten()
+            .skip(1)
+            .any(|bot| {
+                plan.native.contains_key(&native_role_name(bot))
+                    && nonempty_grant(bot.get("skills"))
+            })
+    });
+    let skills_dir = if shared_role_skills {
+        task_dir.join(".claude/skills")
+    } else {
+        spec.envs()
+            .get("SKILLS_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| config_dir.join("skills"))
+    };
     if has_task_skill_names(request) && skills_dir.starts_with(&task_dir) {
         if skills_dir.exists() {
             fs::remove_dir_all(&skills_dir).map_err(|error| {
@@ -411,6 +430,14 @@ pub async fn prepare_claude_runtime(
         })?;
     }
     deploy_request_skills(request, &skills_dir).await?;
+    let mut aliases = BTreeMap::new();
+    if let Some(plan) = cloud_roles {
+        if shared_role_skills {
+            fs::create_dir_all(&skills_dir).map_err(|error| error.to_string())?;
+        }
+        aliases = deploy_shared_role_skills(request, &skills_dir, &plan).await?;
+    }
+    spec = bind_claude_roles(spec, request, &config_dir, &aliases)?;
 
     let global_mcps = if request.project_group_execution()
         || super::instance_home::request_home(request).is_some()
@@ -633,6 +660,98 @@ async fn deploy_request_skills(
     }
     if let Some(home_skills) = home_skills {
         home_skills.activate()?;
+    }
+    Ok(())
+}
+
+async fn deploy_shared_role_skills(
+    request: &ExecutionRequest,
+    skills_dir: &Path,
+    roles: &CoordinateRolePlan<'_>,
+) -> Result<BTreeMap<String, BTreeMap<String, String>>, String> {
+    use sha2::{Digest, Sha256};
+
+    let mut aliases = BTreeMap::new();
+    for bot in request.bot.as_array().into_iter().flatten().skip(1) {
+        let role = native_role_name(bot);
+        if !roles.native.contains_key(&role) || !nonempty_grant(bot.get("skills")) {
+            continue;
+        }
+        let mut member = request.clone();
+        member.bot = json!([bot]);
+        // Task-level references belong to the lead. Let the existing downloader
+        // resolve each member's exact references in the original Team context.
+        member.extra.clear();
+        let stage = tempfile::tempdir_in(skills_dir).map_err(|error| error.to_string())?;
+        let Some(plan) = build_skill_deployment_plan(
+            bot,
+            &member,
+            SkillDeploymentOptions {
+                skills_dir: stage.path().to_owned(),
+                clear_cache: false,
+                skip_existing: false,
+            },
+        ) else {
+            return Err(format!(
+                "Missing shared Skill download credentials for member {role}"
+            ));
+        };
+        let report = deploy_skills(&plan, &request_api_base_url(request)).await?;
+        let unavailable = missing_required_skills(&plan.skills, &plan, &report);
+        if !unavailable.is_empty() {
+            return Err(format!(
+                "Member {role}: {}",
+                required_skill_failure_message(&unavailable, &report)
+            ));
+        }
+        let mut names = BTreeMap::new();
+        for name in &plan.skills {
+            let input = json!([
+                role,
+                name,
+                plan.resolved_skill_map.get(name).map(|reference| (
+                    reference.skill_id,
+                    &reference.namespace,
+                    &reference.content_hash,
+                ))
+            ]);
+            let digest = format!("{:x}", Sha256::digest(input.to_string().as_bytes()));
+            let alias = format!("wegent-role-{}", &digest[..24]);
+            fs::rename(stage.path().join(name), skills_dir.join(&alias))
+                .map_err(|_| format!("Cannot publish shared Skill {name} for member {role}"))?;
+            names.insert(name.clone(), alias);
+        }
+        aliases.insert(role, names);
+    }
+    Ok(aliases)
+}
+
+fn clear_shared_role_skill_links(task_dir: &Path) -> Result<(), String> {
+    let config_dir = task_dir.join(".claude");
+    let skills_dir = config_dir.join("skills");
+    for dir in [&config_dir, &skills_dir] {
+        match fs::symlink_metadata(dir) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            _ => {
+                return Err(
+                    "The shared role Skill path must be a directory in the task workspace".into(),
+                )
+            }
+        }
+    }
+    for entry in fs::read_dir(skills_dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let generated = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("wegent-role-"))
+            .is_some_and(|suffix| {
+                suffix.len() == 24 && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+            });
+        if generated && entry.file_type().map_err(|e| e.to_string())?.is_symlink() {
+            fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
+        }
     }
     Ok(())
 }
@@ -1723,6 +1842,7 @@ fn bind_claude_roles(
     mut spec: CommandSpec,
     request: &ExecutionRequest,
     config_dir: &Path,
+    skill_aliases: &BTreeMap<String, BTreeMap<String, String>>,
 ) -> Result<CommandSpec, String> {
     // Older executors put Team roles in the account-wide config directory.
     // Retire only the directory marked as generated by Wegent.
@@ -1738,11 +1858,36 @@ fn bind_claude_roles(
     if crate::task_runtime::mcp::native_project_manager(request)? {
         return Ok(spec);
     }
-    let roles = coordinate_roles(request, "ClaudeCode")?;
+    let roles = match cloud_coordinate_roles(request)? {
+        Some(plan) => {
+            if let Some(dispatch) = super::coordinate_dispatch::DeferredRoles::new(plan.isolated) {
+                spec = dispatch.configure(spec);
+            }
+            plan.native
+        }
+        None => coordinate_roles(request, "ClaudeCode")?,
+    };
     if !roles.is_empty() {
-        spec = spec
-            .arg("--agents")
-            .arg(serde_json::to_string(&roles).map_err(|e| e.to_string())?);
+        let mut definitions = serde_json::to_value(&roles).map_err(|e| e.to_string())?;
+        for (role, aliases) in skill_aliases {
+            if let Some(skills) = definitions[role]["skills"].as_array_mut() {
+                for skill in skills {
+                    if let Some(alias) = skill.as_str().and_then(|name| aliases.get(name)) {
+                        *skill = json!(alias);
+                    }
+                }
+            }
+            if let Some(prompt) = definitions[role]["prompt"].as_str() {
+                let aliases = aliases
+                    .iter()
+                    .map(|(name, alias)| format!("{name} = {alias}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                definitions[role]["prompt"] =
+                    json!(format!("{prompt}\n\nYour team Skill names: {aliases}"));
+            }
+        }
+        spec = spec.arg("--agents").arg(definitions.to_string());
     }
     Ok(spec)
 }
@@ -1754,6 +1899,8 @@ pub(super) struct NativeRole<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<&'a str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<&'a str>,
 }
 
@@ -1761,8 +1908,38 @@ pub(super) fn coordinate_roles<'a>(
     request: &'a ExecutionRequest,
     shell: &str,
 ) -> Result<BTreeMap<String, NativeRole<'a>>, String> {
+    Ok(plan_coordinate_roles(request, shell, false)?.native)
+}
+
+#[derive(Default)]
+pub(super) struct CoordinateRolePlan<'a> {
+    pub native: BTreeMap<String, NativeRole<'a>>,
+    pub isolated: BTreeMap<String, String>,
+}
+
+pub(super) fn cloud_coordinate_roles(
+    request: &ExecutionRequest,
+) -> Result<Option<CoordinateRolePlan<'_>>, String> {
+    // Enable the native role preparation in development until the full
+    // shared-Skill and per-role MCP path has passed the cloud task contract.
+    if std::env::var("WEGENT_COORDINATE_DISPATCH_PROBE").as_deref() != Ok("1")
+        || !is_docker_mode()
+        || !wegent_execution_contracts::is_coordinate_team(request)
+        || crate::task_runtime::mcp::has_manager_grant(request)?
+        || request.project_group_execution()
+    {
+        return Ok(None);
+    }
+    plan_coordinate_roles(request, "ClaudeCode", true).map(Some)
+}
+
+fn plan_coordinate_roles<'a>(
+    request: &'a ExecutionRequest,
+    shell: &str,
+    defer_isolated: bool,
+) -> Result<CoordinateRolePlan<'a>, String> {
     validate_coordinate_grant_source(request)?;
-    let mut roles = BTreeMap::new();
+    let mut roles = CoordinateRolePlan::default();
     if !wegent_execution_contracts::is_coordinate_team(request) {
         return Ok(roles);
     }
@@ -1777,19 +1954,6 @@ pub(super) fn coordinate_roles<'a>(
         return Err("Native subagents cannot isolate the Issue manager grant".into());
     }
     for bot in members {
-        // Both native engines inherit the parent process's MCP credentials.
-        // Compare the whole transport, including headers and approval modes.
-        let tools = if shell == "ClaudeCode"
-            && project_manager
-            && bot["capability_mode"] != "follow_device"
-            && !["plugins", "skills", "preload_skills", "skill_refs"]
-                .iter()
-                .any(|field| nonempty_grant(bot.get(*field)))
-        {
-            Some(Vec::new()) // Filled from role-owned MCP registrations on native stdin.
-        } else {
-            native_role_tools(leader, bot, shell)?
-        };
         if bot
             .get("shell_type")
             .and_then(Value::as_str)
@@ -1798,8 +1962,45 @@ pub(super) fn coordinate_roles<'a>(
             return Err(format!("{shell} native subagents require {shell} Bots"));
         }
         let name = native_role_name(bot);
+        if roles.native.contains_key(&name) || roles.isolated.contains_key(&name) {
+            return Err(format!("Duplicate native subagent name: {name}"));
+        }
+        let skills = if shell == "ClaudeCode" {
+            claude_role_preload_skills(bot)
+        } else {
+            None
+        };
+        // Both native engines inherit the parent process's MCP credentials.
+        // Compare the whole transport, including headers and approval modes.
+        let tools = if shell == "ClaudeCode"
+            && project_manager
+            && bot["capability_mode"] != "follow_device"
+            && !["plugins", "skills", "skill_refs"]
+                .iter()
+                .any(|field| nonempty_grant(bot.get(*field)))
+        {
+            Some(Vec::new()) // Filled from role-owned MCP registrations on native stdin.
+        } else {
+            let capability = native_role_tools(leader, bot, shell, defer_isolated);
+            let capability = if defer_isolated {
+                capability.and_then(|tools| {
+                    claude_mcp::validate_cloud_member(request, bot).map(|_| tools)
+                })
+            } else {
+                capability
+            };
+            match capability {
+                Ok(tools) => tools,
+                Err(error) if defer_isolated => {
+                    roles.isolated.insert(name, error);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        };
         let role = NativeRole {
             tools,
+            skills,
             description: ["description", "name"]
                 .iter()
                 .filter_map(|field| bot.get(*field).and_then(Value::as_str))
@@ -1816,9 +2017,7 @@ pub(super) fn coordinate_roles<'a>(
                 .map(str::trim)
                 .filter(|s| !s.is_empty()),
         };
-        if roles.insert(name.clone(), role).is_some() {
-            return Err(format!("Duplicate native subagent name: {name}"));
-        }
+        roles.native.insert(name, role);
     }
     Ok(roles)
 }
@@ -1831,6 +2030,24 @@ const BOT_GRANT_FIELDS: &[&str] = &[
     "preload_skills",
     "skill_refs",
 ];
+
+fn claude_role_preload_skills(bot: &Value) -> Option<Vec<&str>> {
+    let preloads = bot["preload_skills"].as_array()?;
+    let granted = bot["skills"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<BTreeSet<_>>();
+    // Older Bot updates could remove a Skill while retaining its preload.
+    // A preload only selects context from this Bot's current Skill grants.
+    let skills = preloads
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|name| granted.contains(name))
+        .collect::<Vec<_>>();
+    (!skills.is_empty()).then_some(skills)
+}
 
 fn nonempty_grant(value: Option<&Value>) -> bool {
     value.is_some_and(|value| match value {
@@ -1869,25 +2086,53 @@ fn native_role_tools(
     leader: &Value,
     bot: &Value,
     shell: &str,
+    shared_skills: bool,
 ) -> Result<Option<Vec<String>>, String> {
-    let differs = BOT_GRANT_FIELDS.iter().any(|key| {
+    if shared_skills {
+        for owner in [bot, leader] {
+            let Some(resources) = owner.get("exclusive_resources").and_then(Value::as_array) else {
+                continue;
+            };
+            if !resources.is_empty() {
+                let resources = resources
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>();
+                return Err(format!(
+                    "ClaudeCode cannot enforce exclusive resources for member {} (resource owner: {}, resources: {})",
+                    native_role_name(bot), native_role_name(owner), resources.join(", ")
+                ));
+            }
+        }
+    }
+    let differing_field = BOT_GRANT_FIELDS.iter().copied().find(|key| {
+        // Cloud Claude roles bind shared Skills and ordinary MCPs separately.
+        if (shell == "ClaudeCode" && *key == "preload_skills")
+            || (shared_skills
+                && matches!(*key, "skills" | "skill_refs" | "mcpServers" | "mcp_servers"))
+        {
+            return false;
+        }
         let parent = leader.get(key);
         let member = bot.get(key);
         (nonempty_grant(parent) || nonempty_grant(member)) && parent != member
     });
-    if !differs && leader["capability_mode"] == bot["capability_mode"] {
+    if differing_field.is_none() && leader["capability_mode"] == bot["capability_mode"] {
         return Ok(None);
     }
     if shell == "ClaudeCode"
         && bot["capability_mode"] != "follow_device"
         && BOT_GRANT_FIELDS
             .iter()
+            .filter(|key| **key != "preload_skills")
             .all(|key| !nonempty_grant(bot.get(key)))
     {
         return Ok(Some(Vec::new()));
     }
+    let member = native_role_name(bot);
+    let field = differing_field.unwrap_or("capability_mode");
     Err(format!(
-        "{shell} native subagents cannot isolate distinct Bot tool grants"
+        "{shell} native subagents cannot isolate distinct Bot tool grants (member: {member}, field: {field})"
     ))
 }
 
@@ -2527,6 +2772,81 @@ mod tests {
     };
 
     #[test]
+    fn cloud_coordinate_defers_incompatible_members_without_registering_them() {
+        let mut request = ExecutionRequest {
+            bot: json!([
+                {"native_capability_scope":"bot","mcp_servers":[{"name":"leader","type":"http","url":"https://example.invalid/shared"}]},
+                {"name":"research","mcp_servers":[{"name":"leader","type":"http","url":"https://example.invalid/shared"}]},
+                {"name":"review","mcp_servers":[{"name":"private","type":"http","url":"https://example.invalid/mcp","enabled_tools":["restrict"]}]}
+            ]),
+            ..Default::default()
+        };
+        request.extra.insert("mode".into(), json!("coordinate"));
+        assert!(coordinate_roles(&request, "ClaudeCode").is_err());
+        let plan = plan_coordinate_roles(&request, "ClaudeCode", true).unwrap();
+        assert_eq!(
+            plan.native.keys().map(String::as_str).collect::<Vec<_>>(),
+            vec!["research"]
+        );
+        assert_eq!(
+            plan.isolated.keys().map(String::as_str).collect::<Vec<_>>(),
+            vec!["review"]
+        );
+        assert!(plan.isolated["review"].contains("MCP tool policy for private"));
+        assert!(!serde_json::to_string(&plan.native)
+            .unwrap()
+            .contains("private"));
+    }
+
+    #[test]
+    fn cloud_coordinate_separates_shared_skill_configuration_from_exclusive_resources() {
+        let mut request = ExecutionRequest {
+            bot: json!([
+                {"name":"lead","native_capability_scope":"bot","skills":["review"],
+                    "skill_refs":{"review":{"skill_id":41}}},
+                {"name":"reviewer","skills":["review"],"preload_skills":["review", "stale"],
+                    "skill_refs":{"review":{"skill_id":42}}},
+                {"name":"private","skills":["report"],"exclusive_resources":["report"]}
+            ]),
+            ..Default::default()
+        };
+        request.extra.insert("mode".into(), json!("coordinate"));
+        let plan = plan_coordinate_roles(&request, "ClaudeCode", true).unwrap();
+        assert_eq!(plan.native["reviewer"].skills, Some(vec!["review"]));
+        assert!(plan.isolated["private"].contains("resources: report"));
+        assert!(!plan.native.contains_key("private"));
+    }
+
+    #[test]
+    fn claude_roles_preload_their_own_selection_from_shared_skill_grants() {
+        let mut request = ExecutionRequest {
+            bot: json!([
+                {"native_capability_scope":"bot","skills":["plan","review"],"preload_skills":["review"]},
+                {"name":"planner","skills":["plan","review"],"preload_skills":["plan"]}
+            ]),
+            ..Default::default()
+        };
+        request.extra.insert("mode".into(), json!("coordinate"));
+        let roles = coordinate_roles(&request, "ClaudeCode").unwrap();
+        assert_eq!(roles["planner"].skills, Some(vec!["plan"]));
+        assert!(coordinate_roles(&request, "Codex").is_err());
+
+        request.bot[1]["skill_refs"] = json!({"plan":{"skill_id":42}});
+        let error = coordinate_roles(&request, "ClaudeCode").err().unwrap();
+        assert!(error.contains("member: planner, field: skill_refs"));
+
+        request.bot[1]["skill_refs"] = Value::Null;
+        request.bot[1]["preload_skills"] = json!(["restricted", "plan"]);
+        let roles = coordinate_roles(&request, "ClaudeCode").unwrap();
+        assert_eq!(roles["planner"].skills, Some(vec!["plan"]));
+
+        request.bot[1]["skills"] = json!([]);
+        let roles = coordinate_roles(&request, "ClaudeCode").unwrap();
+        assert_eq!(roles["planner"].skills, None);
+        assert_eq!(roles["planner"].tools, Some(Vec::new()));
+    }
+
+    #[test]
     fn native_roles_isolate_bot_credentials_and_accept_host_scoped_manager_authority() {
         let mut request = ExecutionRequest {
             bot: json!([
@@ -2539,7 +2859,9 @@ mod tests {
         assert!(validate_coordinate_grant_source(&request).is_err());
         request.bot[0]["native_capability_scope"] = json!("bot");
         for shell in ["Codex", "ClaudeCode"] {
-            assert!(coordinate_roles(&request, shell).is_err());
+            let error = coordinate_roles(&request, shell).err().unwrap();
+            assert!(error.contains("cannot isolate distinct Bot tool grants"));
+            assert!(error.contains("member: child, field: mcp_servers"));
         }
         request.bot[1]["mcp_servers"] = json!([]);
         let roles = coordinate_roles(&request, "ClaudeCode").unwrap();
@@ -2582,8 +2904,13 @@ mod tests {
             request
                 .extra
                 .insert(strategy_field.into(), json!("coordinate"));
-            let spec =
-                bind_claude_roles(CommandSpec::new("claude"), &request, shared.path()).unwrap();
+            let spec = bind_claude_roles(
+                CommandSpec::new("claude"),
+                &request,
+                shared.path(),
+                &BTreeMap::new(),
+            )
+            .unwrap();
             assert_eq!(spec.args()[0], "--agents");
             serde_json::from_str::<Value>(&spec.args()[1]).unwrap()
         };
