@@ -377,7 +377,10 @@ def _rate_limit_error(
 ) -> httpx.HTTPStatusError:
     request = httpx.Request("POST", "https://race.example.test/token")
     response = httpx.Response(
-        status_code, headers={"Retry-After": "1"}, request=request, json=payload
+        status_code,
+        headers={"Retry-After": "1", "X-Request-ID": "upstream-429-test"},
+        request=request,
+        json=payload,
     )
     return httpx.HTTPStatusError("limited", request=response.request, response=response)
 
@@ -387,12 +390,13 @@ async def test_rate_limited_refresh_keeps_the_grant_for_a_successful_retry(
     test_db: Session,
     test_user: User,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A 429 is temporary throttling, not a revoked refresh token."""
     _create_app(test_db, test_user)
     stale = _connect(test_db, test_user, access="A0", refresh="R0")
     responses = [
-        _rate_limit_error(429),
+        _rate_limit_error(429, {"error": "invalid_grant"}),
         {
             "access_token": "A1",
             "refresh_token": "R1",
@@ -413,6 +417,9 @@ async def test_rate_limited_refresh_keeps_the_grant_for_a_successful_retry(
     assert throttled is not None
     assert throttled.status == "expired"
     assert throttled.refresh_token() == "R0"
+    assert f"connector={SLUG} upstream_http_status=429" in caplog.text
+    assert "upstream_request_id=upstream-429-test" in caplog.text
+    assert "invalid_grant" not in caplog.text
 
     refreshed = await ConnectorOAuthService.refresh_connection(test_db, throttled)
 

@@ -16,7 +16,7 @@
 
 use std::time::Duration;
 
-use brz_http::Client as HttpClient;
+use brz_http::{Client as HttpClient, StatusCode};
 use brz_mysql::{Mysql, MysqlError};
 use chrono::{Duration as ChronoDuration, Utc};
 use serde::Deserialize;
@@ -348,15 +348,19 @@ async fn request_tokens(
         .await
         .map_err(|error| RefreshError::Provider(error.to_string()))?;
     let status = response.status();
-    if !status.is_success() && (!status.is_client_error() || status.as_u16() == 429) {
-        return Err(RefreshError::Provider(format!(
-            "token endpoint answered {status}"
-        )));
-    }
     let upstream_request_id = ["x-acs-request-id", "x-request-id"]
         .iter()
         .find_map(|name| crate::log_safe_request_id(response.headers().get(*name)?.to_str().ok()?))
         .map(str::to_owned);
+    if !status.is_success()
+        && (!status.is_client_error() || status == StatusCode::TOO_MANY_REQUESTS)
+    {
+        return Err(report_token_endpoint_failure(
+            connector,
+            status,
+            upstream_request_id.as_deref(),
+        ));
+    }
     let payload = response.json::<Value>().await;
     if let Ok(payload) = &payload
         && let Some(oauth_error_code) = rejected_grant(payload)
@@ -372,11 +376,28 @@ async fn request_tokens(
         return Err(RefreshError::Rejected);
     }
     if !status.is_success() {
-        return Err(RefreshError::Provider(format!(
-            "token endpoint answered {status}"
-        )));
+        return Err(report_token_endpoint_failure(
+            connector,
+            status,
+            upstream_request_id.as_deref(),
+        ));
     }
     payload.map_err(|error| RefreshError::Provider(error.to_string()))
+}
+
+fn report_token_endpoint_failure(
+    connector: &str,
+    status: StatusCode,
+    upstream_request_id: Option<&str>,
+) -> RefreshError {
+    tracing::warn!(
+        connector,
+        request_id = crate::request_id().as_deref(),
+        upstream_http_status = status.as_u16(),
+        upstream_request_id,
+        "connector token endpoint returned an unsuccessful response"
+    );
+    RefreshError::Provider(format!("token endpoint answered {status}"))
 }
 
 fn rejected_grant(payload: &Value) -> Option<&'static str> {

@@ -2,8 +2,11 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use std::sync::{Arc, Mutex};
+
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tracing::instrument::WithSubscriber;
 
 use super::*;
 
@@ -555,25 +558,88 @@ fn grant_scopes_split_on_commas_and_whitespace() {
     );
 }
 
-/// A payload carrying `error` is the source's rejected grant.
+#[derive(Clone, Default)]
+struct RefreshLogCapture(Arc<Mutex<Vec<String>>>);
+
+struct RefreshLogFields<'a>(&'a mut Vec<String>);
+
+impl tracing::field::Visit for RefreshLogFields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.push(format!("{}={value:?}", field.name()));
+    }
+}
+
+impl tracing::Subscriber for RefreshLogCapture {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut fields = Vec::new();
+        event.record(&mut RefreshLogFields(&mut fields));
+        self.0.lock().unwrap().push(fields.join(" "));
+    }
+}
+
+/// Check the observable log against HTTP and OAuth failures without leaking the
+/// request form, transport URL, or provider response.
 #[tokio::test]
-async fn token_endpoint_rejects_grants_on_both_success_and_client_error_responses() {
-    for (status, code) in [
-        ("200 OK", "bad_refresh_token"),
-        ("400 Bad Request", "invalid_grant"),
+async fn token_endpoint_rejects_grants_and_logs_safe_diagnostics() {
+    // Keep a second registered dispatcher so other tests cannot cache this
+    // callsite as disabled under their unscoped default.
+    let _inactive = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    for (status, status_code, code) in [
+        ("200 OK", 200, "bad_refresh_token"),
+        ("400 Bad Request", 400, "invalid_grant"),
     ] {
-        let body = json!({"error": code}).to_string();
+        let body = json!({
+            "error": code,
+            "error_description": "private-provider-response",
+            "access_token": "private-response-token"
+        })
+        .to_string();
         let endpoint = serve_owned_response(format!(
             "HTTP/1.1 {status}\r\ncontent-type: application/json\r\nx-acs-request-id: upstream-42\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         ))
         .await;
+        let capture = RefreshLogCapture::default();
         let result = crate::with_request_id(
-            Some("1234abcd"),
-            request_tokens("documents", &endpoint, &[("grant_type", "refresh_token")]),
+            Some(crate::LogRequestId(Some("1234abcd"))),
+            request_tokens(
+                "documents",
+                &endpoint,
+                &[("refresh_token", "private-request-token")],
+            ),
         )
+        .with_subscriber(capture.clone())
         .await;
         assert!(matches!(result, Err(RefreshError::Rejected)));
+        let events = capture.0.lock().unwrap();
+        let log = events
+            .iter()
+            .find(|event| event.contains("oauth_error_code="))
+            .expect("the rejection emitted a structured event");
+        for field in [
+            "connector=\"documents\"".to_owned(),
+            format!("upstream_http_status={status_code}"),
+            format!("oauth_error_code=\"{code}\""),
+            "request_id=\"1234abcd\"".to_owned(),
+            "upstream_request_id=\"upstream-42\"".to_owned(),
+        ] {
+            assert!(log.split_whitespace().any(|entry| entry == field), "{log}");
+        }
+        assert!(!events.iter().any(|event| event.contains("private-")));
+        assert!(!log.contains(&endpoint));
     }
 }
 

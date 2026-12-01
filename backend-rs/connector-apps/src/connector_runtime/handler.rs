@@ -21,7 +21,7 @@ async fn list_connector_tools(
     #[auth] user: super::auth::ConnectorUser,
     #[header("x-connector-app")] app_scope: Option<&str>,
     #[header("x-connector-loading")] loading: Option<&str>,
-    #[header("x-request-id")] request_id: Option<&str>,
+    #[header("x-request-id")] request_id: Option<crate::LogRequestId<'_>>,
 ) -> Result<ConnectorToolListResponse, FastApiError> {
     crate::with_request_id(
         request_id,

@@ -68,12 +68,14 @@ class _RejectedRefresh(ValueError):
     """The provider explicitly rejected the stored refresh grant."""
 
 
-def _report_refresh_rejection(
-    slug: str, response: httpx.Response, payload: object
-) -> bool:
+def _refresh_rejection_code(payload: object) -> str | None:
     code = payload.get("error") if isinstance(payload, dict) else None
-    if not isinstance(code, str) or code not in REJECTED_REFRESH_ERRORS:
-        return False
+    return code if isinstance(code, str) and code in REJECTED_REFRESH_ERRORS else None
+
+
+def _report_refresh_response_failure(
+    slug: str, response: httpx.Response, code: str | None
+) -> None:
     upstream_request_id = next(
         (
             value
@@ -84,15 +86,19 @@ def _report_refresh_rejection(
         None,
     )
     logger.warning(
-        "connector token endpoint rejected the refresh token "
+        "%s "
         "connector=%s upstream_http_status=%d oauth_error_code=%s "
         "upstream_request_id=%s trigger=automatic",
+        (
+            "connector token endpoint rejected the refresh token"
+            if code is not None
+            else "connector token endpoint returned an unsuccessful response"
+        ),
         slug,
         response.status_code,
         code,
         upstream_request_id,
     )
-    return True
 
 
 def _session_key(session_id: str) -> str:
@@ -607,7 +613,8 @@ class ConnectorOAuthService:
                 )
                 response.raise_for_status()
                 payload = response.json()
-            if _report_refresh_rejection(connection.slug, response, payload):
+            if code := _refresh_rejection_code(payload):
+                _report_refresh_response_failure(connection.slug, response, code)
                 raise _RejectedRefresh("Connector rejected the refresh grant")
             if not isinstance(payload, dict):
                 raise ValueError("Connector returned an invalid token payload")
@@ -647,21 +654,18 @@ class ConnectorOAuthService:
         except httpx.HTTPStatusError as error:
             # Rate limiting and other transient answers must not invalidate a
             # refresh token the user could reuse once the upstream recovers.
-            try:
-                rejected = (
-                    error.response.status_code < 500
-                    and error.response.status_code != 429
-                    and _report_refresh_rejection(
-                        connection.slug, error.response, error.response.json()
-                    )
-                )
-            except ValueError:
-                rejected = False
+            code = None
+            if error.response.status_code < 500 and error.response.status_code != 429:
+                try:
+                    code = _refresh_rejection_code(error.response.json())
+                except ValueError:
+                    pass
+            _report_refresh_response_failure(connection.slug, error.response, code)
             return ConnectorOAuthService._record_refresh_failure(
                 db,
                 connection,
                 grant=grant,
-                clear_refresh_token=rejected,
+                clear_refresh_token=code is not None,
             )
         except _RejectedRefresh:
             return ConnectorOAuthService._record_refresh_failure(

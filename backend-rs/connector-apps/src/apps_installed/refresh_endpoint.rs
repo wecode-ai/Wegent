@@ -33,7 +33,7 @@ const NOT_OAUTH: &str = "Connector app does not use OAuth";
 async fn refresh_connector_connection(
     #[inject(state)] state: &Arc<ConnectorState>,
     #[auth] principal: InstalledAppsUser,
-    #[header("x-request-id")] request_id: Option<&str>,
+    #[header("x-request-id")] request_id: Option<crate::LogRequestId<'_>>,
     slug: String,
 ) -> Result<super::models::ConnectionResponse, FastApiError> {
     crate::with_request_id(

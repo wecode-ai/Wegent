@@ -90,7 +90,7 @@ async fn installed_apps(
     #[inject(state)] state: &Arc<ConnectorState>,
     #[auth] user: InstalledAppsUser,
     #[header("x-connector-loading")] loading: Option<&str>,
-    #[header("x-request-id")] request_id: Option<&str>,
+    #[header("x-request-id")] request_id: Option<crate::LogRequestId<'_>>,
 ) -> Result<super::models::InstalledResponse, crate::http_compat::FastApiError> {
     crate::with_request_id(request_id, apps(state, user.0, loading == Some("compact"))).await
 }

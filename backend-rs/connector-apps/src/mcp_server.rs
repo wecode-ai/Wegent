@@ -66,7 +66,7 @@ async fn connectors_sse_post(
     #[header("authorization")] authorization: Option<&str>,
     #[header("x-connector-app")] app_scope: Option<&str>,
     #[header("x-connector-loading")] loading: Option<&str>,
-    #[header("x-request-id")] request_id: Option<&str>,
+    #[header("x-request-id")] request_id: Option<crate::LogRequestId<'_>>,
     body: &[u8],
 ) -> Response {
     let message = match transport::prepare_message(accept, content_type, protocol_version, body) {
