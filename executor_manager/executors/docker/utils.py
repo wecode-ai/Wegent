@@ -256,7 +256,10 @@ def count_running_containers(label_selector: str = None) -> dict:
 
 
 def get_running_task_details(
-    label_selector: str = None, *, include_stopped: bool = False
+    label_selector: str = None,
+    *,
+    include_stopped: bool = False,
+    container_id: Optional[str] = None,
 ) -> dict:
     """
     Get detailed information about running tasks from Docker containers.
@@ -267,6 +270,7 @@ def get_running_task_details(
     Args:
         label_selector (str, optional): Additional label selector for filtering
         include_stopped: Include exited containers for runtime cleanup.
+        container_id: Limit the lookup to a specific container.
 
     Returns:
         dict: Result with status, task_details and optional error message
@@ -280,6 +284,8 @@ def get_running_task_details(
         # Add additional label selector if provided
         if label_selector:
             cmd.extend(["--filter", f"label={label_selector}"])
+        if container_id:
+            cmd.extend(["--filter", f"id={container_id}"])
 
         # Format to get task_id, subtask_id, subtask_next_id and container name
         # Using go template formatting to get multiple fields
@@ -618,33 +624,26 @@ def _inspect_docker_callback_bindings(
     return bindings
 
 
-def get_container_task_identity(container_name: str) -> Optional[tuple[str, bool]]:
-    """Read the task ID and whether the container belongs to a sandbox."""
+def get_container_task_id(container_name: str) -> Optional[str]:
+    """Read the task ID from the container label."""
     try:
         cmd = [
             "docker",
             "inspect",
             "--format",
-            '{{index .Config.Labels "task_id"}}|'
-            '{{index .Config.Labels "aigc.weibo.com/task-type"}}',
+            '{{index .Config.Labels "task_id"}}',
             container_name,
         ]
         result = subprocess.run(cmd, capture_output=True, text=True)
 
         if result.returncode == 0:
-            task_id, _, task_type = result.stdout.strip().partition("|")
+            task_id = result.stdout.strip()
             if task_id and task_id != "<no value>":
-                return task_id, task_type == "sandbox"
+                return task_id
         return None
     except Exception as e:
         logger.warning(f"Error getting task_id for container '{container_name}': {e}")
         return None
-
-
-def get_container_task_id(container_name: str) -> Optional[str]:
-    """Read the task ID from the container label."""
-    identity = get_container_task_identity(container_name)
-    return identity[0] if identity else None
 
 
 if __name__ == "__main__":

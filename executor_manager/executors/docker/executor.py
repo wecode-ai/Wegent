@@ -48,7 +48,6 @@ from executor_manager.executors.docker.utils import (
     find_owned_container_id,
     get_container_ports,
     get_container_status,
-    get_container_task_identity,
     get_running_task_details,
     renew_running_docker_callback_bindings,
 )
@@ -1384,11 +1383,17 @@ class DockerExecutor(Executor):
         container_id = find_owned_container_id(executor_name)
         if container_id is None:
             return None
-        identity = get_container_task_identity(container_id)
-        if identity is None:
-            raise RuntimeError("Could not confirm the Docker container task ID")
-        task_id, sandbox = identity
-        return int(task_id), container_id, sandbox
+        details = get_running_task_details(
+            include_stopped=True, container_id=container_id
+        )
+        for container in details["containers"]:
+            if container["container_id"] == container_id and container["task_id"]:
+                return (
+                    int(container["task_id"]),
+                    container_id,
+                    container["task_type"] == "sandbox",
+                )
+        raise RuntimeError("Could not confirm the Docker container task ID")
 
     def delete_executor(
         self, executor_name: str, *, expected_container_id: Optional[str] = None
