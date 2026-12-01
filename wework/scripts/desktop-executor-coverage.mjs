@@ -93,3 +93,19 @@ for (const row of stories) {
 for (const [executor, entries] of Object.entries(executorCases)) {
   console.error(`${executor}: ${entries.length} traced user stories, ${new Set(entries).size} entry files`)
 }
+
+if (process.argv.includes('--by-file')) {
+  const counts = new Map()
+  for (const [executor, entries] of Object.entries(executorCases)) {
+    for (const entry of entries) {
+      const row = counts.get(entry) ?? { local: 0, cloud: 0 }
+      row[executor] += 1
+      counts.set(entry, row)
+    }
+  }
+  console.error('entry file\tlocal stories\tcloud stories')
+  for (const entry of [...counts.keys()].sort()) {
+    const { local, cloud } = counts.get(entry)
+    console.error([entry, local, cloud].join('\t'))
+  }
+}
