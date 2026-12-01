@@ -385,10 +385,9 @@ export function createWorkbenchSession(
     consumeQueuedPluginTrial: () => {
       if (canNavigate() && input?.consumePluginTrials) operations.stableConsumeQueuedPluginTrial()
     },
-    invalidatePluginCatalog: () => {
+    invalidatePluginApps: () => {
       if (!isHeld() || !input) return
       const resources = state.resources
-      resources.localSkillsCacheRef.current.clear()
       resources.localAppsLoadGenerationRef.current += 1
       resources.localAppsInflightRef.current = null
       if (!resources.localAppsRequestedRef.current) return

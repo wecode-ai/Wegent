@@ -121,7 +121,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 
 需要反馈问题或导出运行日志时，打开任意 Wework 桌面页面右上角的 **反馈问题** 图标。插件、我的助理、已安排和设置页面都提供同一入口；任务页面还可以附加当前任务上下文。详见[获取帮助](./troubleshooting.md#getting-help)。
 
-在反馈对话框中，选择 **让 AI 排查** 可打开本机排障草稿，选择 **人工反馈** 可打开反馈表单。详见[让本机 AI 排查 Wework](./troubleshooting.md#ai-troubleshooting)。
+从这些入口打开的反馈对话框均提供两个选项。选择 **让 AI 排查** 可打开本机排障草稿，选择 **人工反馈** 可打开反馈表单。详见[让本机 AI 排查 Wework](./troubleshooting.md#ai-troubleshooting)。
 
 如果看到页面错误或启动失败界面，可在 **刷新页面** 旁选择 **复制调试信息**。详见[获取帮助](./troubleshooting.md#getting-help)。
 
@@ -200,6 +200,8 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 
 ## 设置入口速查
 
+桌面端从 **左下角账户菜单 → 设置 → 个人 → 通用 → 从其他 AI 应用导入工作内容 → 导入** 进入。选择 **Codex** 后，点击显示的 **前往模型设置登录 Codex** 打开模型页。见[通用设置](./settings.md#settings-controls)。
+
 先点击 **左下角账户菜单 → 设置**，再按表中的分组和页面名称选择。macOS 默认快捷键为 `Command+,`。设置的“插件”页用于 Codex 插件运行配置，与侧栏的插件市场不同；“Runtime”也不是 Node.js 执行文件设置。
 
 | 分组 → 页面         | 查找什么 / 显示条件                                                                   | 内部路由                                |
@@ -208,7 +210,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 个人 → 云端连接     | Wegent 登录、连接与设备，以及[个人默认执行环境](./devices.md#collaboration-device-defaults) | `/settings/connections`                 |
 | 个人 → 外观         | 主题、背景                                                                            | `/settings/appearance`                  |
 | 个人 → 上下文       | 个性与任务上下文偏好                                                                  | `/settings/personal/context`            |
-| 个人 → 模型         | Codex 登录、自定义模型、Catalog，见[模型设置](./user-guide/model-settings.md)         | `/settings/personal/models`             |
+| 个人 → 模型         | Codex 订阅 → 管理账号 → 登录；自定义模型、Catalog，见[模型设置](./user-guide/model-settings.md)         | `/settings/personal/models`             |
 | 个人 → 代理         | 本地与云端模型网络代理                                                                | `/settings/personal/proxy`              |
 | 个人 → 快捷键       | 查看、修改快捷键；仅桌面                                                              | `/settings/personal/keyboard-shortcuts` |
 | 个人 → 快捷短语     | 管理常用提示词                                                                        | `/settings/personal/quick-phrases`      |

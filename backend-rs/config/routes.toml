@@ -482,6 +482,14 @@ path = "/api/work-queues/messages/unread-count"
 [[routes]]
 methods = ["GET"]
 path = "/api/apps/installed"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/users/me/mcps/providers/:provider_id/services/:service_id/authorization"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/connector-apps/:slug/authorization-target"
 #[[routes]]
 #methods = ["GET"]
 #path = "/api/knowledge/documents/:document_id/content"

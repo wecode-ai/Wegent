@@ -776,6 +776,7 @@ impl RuntimeWorkRpcHandler {
         self.current_training_binding(store, identity.user, &run, source)
             .await?;
         let next = next_cursor(&page, cursor)?;
+        self.save_quoted_owner_demonstrations(store, identity.user, &binding, source, &page)?;
         let state = store
             .record_memory_review_page(
                 identity.user,

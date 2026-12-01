@@ -8,6 +8,7 @@ import { verifyIssueWebLink, verifyLocalIssueHasNoWebLink } from '../modules/iss
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { createLocalCollaborationProject, reloadMainWindow } from '../modules/workspace-flows.mjs'
 import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
+import { until } from '../modules/plugin-regression-fixture.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const PROJECT_NAME = '负责人分配动态验收'
@@ -127,6 +128,60 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       scoped(`[data-testid="cloud-task-activity-${issue.id}"] > header`),
       { text: '共 7 条', timeoutMs: uiTimeoutMs }
     )
+  }
+
+  async function verifyCommentTypingKeepsReadingPosition(control) {
+    const viewport = scoped('[data-testid="cloud-todo-detail-scroll"]')
+    const composer = scoped('.task-detail-comment-bar')
+    const editor = `${composer} [data-testid="cloud-task-activity-composer"][contenteditable="true"]`
+    const close = scoped('[data-testid="cloud-todo-detail-close"]')
+    const metrics = async () => JSON.parse(await control.command('getElementMetrics', viewport))[0]
+    const padding = () =>
+      control.command('getComputedStyleValue', viewport, { value: 'scroll-padding-bottom' })
+    const previousSize = await control.command('setMainWindowSize', 'body', {
+      value: JSON.stringify({ width: 900, height: 560 }),
+    })
+    try {
+      await control.command('waitFor', editor, { visible: true })
+      await until(
+        metrics,
+        value => value.scrollHeight - value.clientHeight > 100,
+        'The Issue must have enough history to scroll while writing a comment'
+      )
+      await control.command('focusMainWindow', 'body')
+      await control.command('focus', close)
+      await control.command('scrollToRatioAsUser', viewport, { value: '0.25' })
+      assert.equal(
+        await control.command('getComputedStyleValue', composer, { value: 'position' }),
+        'sticky'
+      )
+      assert.ok(Number.parseFloat(await padding()) > 0)
+      await control.command('focus', editor)
+      await control.command('waitFor', `${editor}:focus`)
+      assert.equal(await padding(), '0px')
+      const before = await metrics()
+      assert.ok(before.scrollHeight - before.clientHeight - before.scrollTop > 50)
+      let draft = ''
+      for (const key of ['A', 'B', 'C']) {
+        draft += key
+        await control.command('pressWindowKey', editor, { key })
+        await until(
+          () => control.command('getValue', editor),
+          value => value === draft,
+          'The native keystroke must reach the Issue comment draft'
+        )
+        const after = await metrics()
+        assert.ok(
+          Math.abs(after.scrollTop - before.scrollTop) <= 1,
+          `Writing a comment must preserve the reading position: ${JSON.stringify({ before, after })}`
+        )
+      }
+      await control.command('fill', editor, { value: '' })
+      await control.command('focus', close)
+      assert.ok(Number.parseFloat(await padding()) > 0)
+    } finally {
+      await control.command('setMainWindowSize', 'body', { value: previousSize })
+    }
   }
 
   async function verifyLocalProject(control) {
@@ -319,6 +374,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       assert.equal(String(persisted.assignee_user_id), String(owner.id))
       assert.deepEqual(await request(`/api/v1/loop-items/${issue.id}/tasks`), [])
       await captureScreenshot(control, 'assignment-activity-01-cloud-persisted.png', CONTENT)
+      await verifyCommentTypingKeepsReadingPosition(control)
       await verifyIssueWebLink(control, { request, project, issue })
       await verifyCommentAssignment(control, {
         request,

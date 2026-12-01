@@ -379,9 +379,9 @@ export function createDesktopScenario(options) {
         for (const period of ['today', 'week']) {
           await control.command('clickWhenEnabled', testId('stand-in-review-' + period))
           await control.command('waitFor', review + ' h4', { text: '我的示范' })
-          for (const [, scene] of DEMONSTRATIONS)
+          for (const [, , expected] of DEMONSTRATIONS)
             await control.command('waitFor', review, {
-              text: 'Ask about onset when handling ' + scene,
+              text: expected,
             })
           assert.equal(await control.command('getElementCount', review + ' li'), '3')
         }

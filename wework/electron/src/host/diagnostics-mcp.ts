@@ -28,7 +28,7 @@ const tools = [
   {
     name: 'submit_feedback_report',
     description:
-      'Send a reviewed text-only report to the configured manual feedback service. Shows a desktop confirmation before submitting.',
+      'Send a reviewed report with a redacted runtime log and system information bundle to the configured manual feedback board. The desktop asks for confirmation before uploading.',
     annotations: { readOnlyHint: false, openWorldHint: true },
     inputSchema: {
       type: 'object',

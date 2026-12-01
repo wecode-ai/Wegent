@@ -1,3 +1,4 @@
+import { openFeedbackRepairChat } from './openFeedbackRepairChat'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { getComposerDiagnosticsSnapshot } from '@/components/chat/composer/composerDiagnostics'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -72,7 +73,7 @@ interface TaskFeedbackDialogProps {
   hasActiveTask: boolean
   getTaskContext: () => Promise<Record<string, unknown>>
   feedbackApi?: FeedbackApi
-  startRepairChat?: (initialText: string) => Promise<boolean>
+  conversationReference?: string
   onClose: () => void
 }
 
@@ -112,7 +113,7 @@ export function TaskFeedbackDialog({
   hasActiveTask,
   getTaskContext,
   feedbackApi,
-  startRepairChat,
+  conversationReference,
   onClose,
 }: TaskFeedbackDialogProps) {
   if (!open) return null
@@ -121,7 +122,7 @@ export function TaskFeedbackDialog({
       hasActiveTask={hasActiveTask}
       getTaskContext={getTaskContext}
       feedbackApi={feedbackApi}
-      startRepairChat={startRepairChat}
+      conversationReference={conversationReference}
       onClose={onClose}
     />
   )
@@ -131,7 +132,7 @@ function TaskFeedbackDialogContent({
   hasActiveTask,
   getTaskContext,
   feedbackApi,
-  startRepairChat,
+  conversationReference,
   onClose,
 }: Omit<TaskFeedbackDialogProps, 'open'>) {
   const { t, i18n } = useTranslation('common')
@@ -142,7 +143,7 @@ function TaskFeedbackDialogContent({
   const [openingRepairChat, setOpeningRepairChat] = useState(false)
   const [capturingScreenshot, setCapturingScreenshot] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [phase, setPhase] = useState<DialogPhase>(startRepairChat ? 'choose' : 'configure')
+  const [phase, setPhase] = useState<DialogPhase>('choose')
   const [preview, setPreview] = useState<FeedbackPreviewResult | null>(null)
   const [result, setResult] = useState<FeedbackExportResult | null>(null)
   const [submitted, setSubmitted] = useState<FeedbackSubmitResult | null>(null)
@@ -207,11 +208,12 @@ function TaskFeedbackDialogContent({
   }
 
   const openRepairChat = async () => {
-    if (!startRepairChat) return
     setOpeningRepairChat(true)
     setError(null)
     try {
-      if (await startRepairChat(t('workbench.feedback_repair_prompt'))) {
+      if (
+        await openFeedbackRepairChat(t('workbench.feedback_repair_prompt'), conversationReference)
+      ) {
         onClose()
         return
       }
@@ -764,7 +766,7 @@ function TaskFeedbackDialogContent({
           </p>
         ) : null}
         <div className="mt-4 flex shrink-0 justify-end gap-2">
-          {phase === 'preview' || (phase === 'configure' && startRepairChat) ? (
+          {phase === 'preview' || phase === 'configure' ? (
             <ControlButton
               variant="unstyled"
               type="button"
