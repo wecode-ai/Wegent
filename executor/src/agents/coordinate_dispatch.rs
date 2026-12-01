@@ -31,7 +31,7 @@ pub(super) fn prepare(request: &mut ExecutionRequest) -> Result<Vec<String>, Str
             if !declared.is_empty() {
                 let name = bot["name"].as_str().unwrap_or("unnamed");
                 warnings.push(format!(
-                    "{name}: exclusive resources omitted because ClaudeCode could not isolate them ({})",
+                    "{name}: ClaudeCode cannot isolate the declared exclusive resources ({}). Matching configuration is excluded from this execution.",
                     declared.join(", ")
                 ));
             }
@@ -40,7 +40,10 @@ pub(super) fn prepare(request: &mut ExecutionRequest) -> Result<Vec<String>, Str
     let mut fields = crate::logging::task_fields(&request.task_id, &request.subtask_id);
     for warning in &warnings {
         fields.push(("reason", warning.clone()));
-        crate::logging::log_executor_event("WARN ClaudeCode Coordinate resource omitted", &fields);
+        crate::logging::log_executor_event(
+            "WARN ClaudeCode Coordinate capability limited",
+            &fields,
+        );
         fields.pop();
     }
     Ok(warnings)

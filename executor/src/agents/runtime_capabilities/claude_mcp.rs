@@ -351,12 +351,8 @@ fn member_servers(member: &ExecutionRequest) -> Result<BTreeMap<String, Value>, 
     for (name, server) in &mut servers {
         normalize_member_server(name, server)?;
     }
-    let configured_count = servers.len();
     let mut bindings = BTreeMap::new();
     bind_context(&mut servers, member, &mut bindings)?;
-    if servers.len() != configured_count {
-        return Err("Missing MCP execution context for a configured member server".into());
-    }
     for server in servers.values_mut() {
         super::mcp_environment::resolve_context(server, &bindings)?;
         crate::mcp_utils::validate_mcp_server_definition(server)?;
@@ -808,12 +804,15 @@ mod tests {
     }
 
     #[test]
-    fn manager_registers_member_only_transport_on_native_stdin() {
+    fn manager_registers_member_transport_even_when_an_optional_mcp_is_unconfigured() {
         let home = tempfile::tempdir().unwrap();
         let mut request = ExecutionRequest {
             auth_token: Some("host-manager-secret".into()),
             bot: json!([{"native_capability_scope":"bot"}, {"name":"member",
-                "mcp_servers":{"private":{"command":"member-command","env":{"KEY":"member-secret"}}}}]),
+            "mcp_servers":{
+                "private":{"command":"member-command","env":{"KEY":"member-secret"}},
+                "optional":{"url":"${{task_data.user_mcps.fixture.url}}"}
+            }}]),
             ..Default::default()
         };
         request.extra.insert("mode".into(), json!("coordinate"));
@@ -835,6 +834,7 @@ mod tests {
         assert_eq!(roles.len(), 1);
         let role = roles.values().next().unwrap();
         assert_eq!(role["tools"], json!(["mcp__private"]));
+        assert_eq!(role["mcpServers"].as_array().unwrap().len(), 1);
         assert_eq!(
             role["mcpServers"][0]["private"]["env"]["KEY"],
             "member-secret"

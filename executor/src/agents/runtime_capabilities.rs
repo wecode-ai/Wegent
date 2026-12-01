@@ -2923,7 +2923,7 @@ mod tests {
                     "skill_refs":{"review":{"skill_id":41}}},
                 {"name":"reviewer","skills":["review"],"preload_skills":["review", "stale"],
                     "skill_refs":{"review":{"skill_id":42}}},
-                {"name":"private","skills":["report"],"exclusive_resources":["report"]}
+                {"name":"private","skills":["report"],"exclusive_resources":["report","stale"]}
             ]),
             ..Default::default()
         };
@@ -2939,6 +2939,8 @@ mod tests {
         assert!(required_skill_names(&request).is_empty());
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("report"));
+        assert!(warnings[0].contains("declared exclusive resources (report, stale)"));
+        assert!(warnings[0].contains("Matching configuration is excluded"));
         let result = super::super::coordinate_dispatch::summarize(
             crate::runner::ExecutionOutcome::Completed {
                 content: "Task done".into(),
