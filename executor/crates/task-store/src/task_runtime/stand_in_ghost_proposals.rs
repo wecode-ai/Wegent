@@ -273,8 +273,13 @@ pub(super) fn forget_evidence(
     case_id: &str,
 ) -> Result<(), TaskRuntimeError> {
     connection.execute(
-        "UPDATE loop_items SET status='obsolete',metadata=json_object('roleId',json_extract(metadata,'$.roleId')),updated_at=?3
-        WHERE resource_type='ghost_evaluation' AND user_id=?1 AND status='pending' AND EXISTS (
+        "UPDATE loop_items
+        SET status=CASE WHEN status='pending' THEN 'obsolete' ELSE status END,
+            metadata=CASE WHEN status='pending' THEN json_object('roleId',json_extract(metadata,'$.roleId'))
+                ELSE json_remove(metadata,'$.judgments','$.evidence') END,updated_at=?3
+        WHERE resource_type='ghost_evaluation' AND user_id=?1
+            AND (status='pending' OR (status='unchanged' AND json_type(metadata,'$.judgments')='array'))
+            AND EXISTS (
         SELECT 1 FROM json_each(metadata,'$.evidence') WHERE json_extract(value,'$.id')=?2)",
         params![user, case_id, now()],
     )?;
@@ -353,6 +358,7 @@ impl LocalTaskStore {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn record_ghost_evaluation_no_change(
         &self,
         user: i64,
@@ -361,18 +367,17 @@ impl LocalTaskStore {
         base_version: i64,
         evidence: &Value,
         tied_samples: Option<usize>,
+        judgments: &[Value],
     ) -> Result<(), TaskRuntimeError> {
         let comparison = tied_samples
             .map(|count| json!({"sampleCount":count,"baselineScore":50.0,"candidateScore":50.0}));
-        self.record_ghost_evaluation(
-            user,
-            device,
-            role,
-            base_version,
-            evidence,
-            json!({"comparison":comparison}),
-        )
-        .map(|_| ())
+        let mut data = json!({"comparison":comparison});
+        if !judgments.is_empty() {
+            data["judgments"] = json!(judgments);
+            data["evidence"] = evidence.clone();
+        }
+        self.record_ghost_evaluation(user, device, role, base_version, evidence, data)
+            .map(|_| ())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -507,6 +512,13 @@ impl LocalTaskStore {
         } else {
             &data["comparison"]
         };
+        let judgments = if data["judgments"].is_array()
+            && visible_cases(&tx, user, device, role, &data["evidence"])?.is_some()
+        {
+            &data["judgments"]
+        } else {
+            &Value::Null
+        };
         let current = prompt_digest(&identity(&mut settings, role)?["prompt"]);
         let current_score = if comparison["baselinePrompt"] == current {
             comparison["baselineScore"].as_f64()
@@ -520,7 +532,7 @@ impl LocalTaskStore {
             "latest":{"status":status,"evaluatedAt":row.evaluated_at,"currentScore":current_score,
                 "pendingProposalId":(status == "pending").then_some(row.id),
                 "baselineScore":comparison["baselineScore"],"candidateScore":comparison["candidateScore"],
-                "sampleCount":comparison["sampleCount"],"dimensions":comparison["dimensions"]}
+                "sampleCount":comparison["sampleCount"],"dimensions":comparison["dimensions"],"judgments":judgments}
         }))
     }
 
@@ -701,8 +713,7 @@ impl LocalTaskStore {
                 &profile_device,
                 settings,
                 super::personal_stand_in::StandInSaveOptions {
-                    direct_save: false,
-                    verified_account: None,
+                    workspace_owner: false,
                     backend,
                 },
             )?;
@@ -806,6 +817,10 @@ mod tests {
             .unwrap();
         assert_eq!(get()["latest"]["currentScore"], 75.0);
         assert_eq!(get()["latest"]["dimensions"], dimensions);
+        let judgments = [json!({
+            "caseId":evidence[0]["id"],"round":"initial","verdict":"baseline_better",
+            "reason":"The revised responsibilities omit a required verification."
+        })];
         store
             .record_ghost_evaluation_no_change(
                 7,
@@ -814,6 +829,7 @@ mod tests {
                 settings["version"].as_i64().unwrap(),
                 &json!([evidence[0], extra]),
                 None,
+                &judgments,
             )
             .unwrap();
         let report = get();
@@ -822,6 +838,7 @@ mod tests {
         assert_eq!(report["latest"]["currentScore"], 75.0);
         assert!(report["latest"]["candidateScore"].is_null());
         assert!(report["latest"]["dimensions"].is_null());
+        assert_eq!(report["latest"]["judgments"], json!(judgments));
         store
             .undo_trained_ghost(
                 7,
@@ -832,6 +849,13 @@ mod tests {
             .unwrap();
         assert_eq!(get()["latest"]["currentScore"], 25.0);
         assert!(get()["revision"].is_null());
+        forget_evidence(
+            &store.connection().unwrap(),
+            7,
+            evidence[0]["id"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert!(get()["latest"]["judgments"].is_null());
     }
 
     #[test]

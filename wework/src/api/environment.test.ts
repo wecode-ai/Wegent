@@ -1,5 +1,19 @@
 import { describe, expect, test, vi } from 'vitest'
-import { loadProjectEnvironment, type DeviceCommandApi } from './environment'
+import { loadProjectEnvironment, parseGitRemote, type DeviceCommandApi } from './environment'
+
+test.each([
+  'github.com:owner/repo.git',
+  'git@github.com:owner/repo.git',
+  'custom@github.com:owner/repo.git',
+  'https://github.com/owner/repo.git',
+])('parses Git hosting remote %s', url => {
+  expect(parseGitRemote(url)).toEqual({ host: 'github.com', repoPath: 'owner/repo' })
+})
+
+test.each(['/tmp/local/repo', 'C:/local/repo', 'file:///tmp/local/repo'])(
+  'rejects local repository path %s',
+  url => expect(parseGitRemote(url)).toBeNull()
+)
 
 describe('workspace diff summary', () => {
   test.each([

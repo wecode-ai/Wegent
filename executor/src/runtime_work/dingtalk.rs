@@ -3,11 +3,6 @@ use crate::local::app_ipc::AppIpcError;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-mod delivery;
-pub(crate) use delivery::{
-    prepare_delegated_reply, verify_delegated_reply, PreparedDelegatedReply,
-};
-
 pub(crate) async fn reply(
     source: &Value,
     message: &Value,
@@ -17,6 +12,29 @@ pub(crate) async fn reply(
 ) -> Result<Value, AppIpcError> {
     let args = reply_arguments(source, message, work, text, mentions)?;
     super::local_connector_auth::run_declared_plugin_tool("dingtalk", "dws", &args).await
+}
+
+pub(crate) async fn reply_send_status(profile: &str, task_id: &str) -> Result<Value, AppIpcError> {
+    let args = [
+        "chat",
+        "message",
+        "query-send-status",
+        "--open-task-id",
+        task_id,
+        "--profile",
+        profile,
+        "--format",
+        "json",
+    ]
+    .map(str::to_owned);
+    super::local_connector_auth::run_declared_plugin_tool("dingtalk", "dws", &args).await
+}
+
+pub(crate) fn status_matches_reply(status: &Value, thread: &str, native_id: &str) -> bool {
+    status["success"] == true
+        && status["result"]["sendStatus"] == "SUCCESS"
+        && status["result"]["openConversationId"] == thread
+        && status["result"]["openMessageId"] == native_id
 }
 
 fn reply_arguments(
@@ -133,7 +151,7 @@ pub(crate) fn runtime_work_summaries(user: i64, role: Option<&str>) -> Vec<Value
             let origin = &task.runtime_handle["origin"];
             origin["initiatedBy"] == "stand_in"
                 && origin["userId"] == user
-                && role.map_or(true, |role| origin["standInId"] == role)
+                && role.is_none_or(|role| origin["standInId"] == role)
         })
         .map(super::response::local_task_json)
         .collect()
@@ -152,6 +170,18 @@ mod tests {
             &mentions,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn successful_dingtalk_send_status_matches_only_the_exact_message_and_conversation() {
+        let mut status = json!({"success":true,"result":{
+            "sendStatus":"SUCCESS","openConversationId":"thread","openMessageId":"sent"
+        }});
+        assert!(status_matches_reply(&status, "thread", "sent"));
+        assert!(!status_matches_reply(&status, "other-thread", "sent"));
+        assert!(!status_matches_reply(&status, "thread", "other-message"));
+        status["result"]["sendStatus"] = json!("PENDING");
+        assert!(!status_matches_reply(&status, "thread", "sent"));
     }
 
     fn flag<'a>(args: &'a [String], key: &str) -> &'a str {

@@ -146,7 +146,13 @@ pub(super) fn configure(
         &config.thread_config,
     )?;
     config.config_overrides.extend(overrides);
-    config.thread_config.extend(permission_config(request));
+    // A private Codex process can reload config before applying thread overrides.
+    // Supply the same named profiles at launch and through thread RPC.
+    config.config_overrides.extend(
+        permission_config(request)
+            .into_iter()
+            .map(|(key, value)| format!("{key}={}", toml_json_value(&value))),
+    );
     config
         .thread_config
         .insert("approvals_reviewer".into(), json!(reviewer(request)));
@@ -228,7 +234,10 @@ mod tests {
                 permission_config(&request)["default_permissions"],
                 expected_profile
             );
-            assert!(!codex_auto_approve_mcp_tool_calls(&request));
+            assert!(matches!(
+                codex_mcp_tool_approval(&request),
+                McpToolApproval::Native
+            ));
             assert_eq!(
                 codex_auto_approve_commands(&request),
                 command_approval == Some(StandInCommandApproval::Automatic)
@@ -405,9 +414,6 @@ mod tests {
                 );
             }
         }
-        assert!(thread_start_params(&ExecutionRequest::default(), &launch)
-            .get("approvalsReviewer")
-            .is_none());
     }
 
     #[test]

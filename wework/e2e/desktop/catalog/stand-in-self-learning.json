@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 884,
+      "max": 1326
+    },
+    "mysqlRowsExamined": {
+      "expected": 276,
+      "max": 414
+    },
+    "redisCommands": {
+      "expected": 10762,
+      "max": 16143
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 35600,
   "scenario": "./scenarios/stand-in-self-learning.scenario.mjs",
   "scenarioOnly": true,
@@ -16,9 +32,9 @@
     "wework/src/features/todo/StandInGhostEvidence.tsx"
   ],
   "ci": {
-    "core": {
+    "cloud": {
       "order": 40600,
-      "shard": 3,
+      "shard": 4,
       "position": 11600
     }
   }

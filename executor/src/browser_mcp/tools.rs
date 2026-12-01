@@ -216,8 +216,8 @@ pub(crate) fn tools() -> Vec<Value> {
         ),
         tool(
             "browser_resize",
-            "Resize the embedded browser viewport.",
-            &[],
+            "Set the embedded browser's CSS viewport to width and height in pixels, or use reset=true to follow the Wework panel. Returns the actual viewport dimensions.",
+            &["width", "height", "reset", "includeJson"],
             &[],
         ),
         tool(
@@ -322,7 +322,34 @@ fn tool(name: &str, description: &str, properties: &[&str], required: &[&str]) -
             "properties": properties,
             "required": required,
             "additionalProperties": false
-        }
+        },
+        "annotations": tool_annotations(name)
+    })
+}
+
+fn tool_annotations(name: &str) -> Value {
+    let read_only = matches!(
+        name,
+        "browser_inspect"
+            | "browser_snapshot"
+            | "browser_capabilities"
+            | "browser_native_input_probe"
+            | "browser_ax_probe"
+            | "browser_present_probe"
+    );
+    let destructive = name == "browser_clear_data";
+    let open_world = !matches!(
+        name,
+        "browser_resize"
+            | "browser_capabilities"
+            | "browser_native_input_probe"
+            | "browser_ax_probe"
+            | "browser_present_probe"
+    );
+    json!({
+        "readOnlyHint": read_only,
+        "destructiveHint": destructive,
+        "openWorldHint": open_world
     })
 }
 
@@ -344,9 +371,12 @@ fn property_schema(name: &str) -> Value {
         "text" => json!({ "type": "string" }),
         "value" => json!({ "type": "string" }),
         "values" => json!({ "type": "array", "items": { "type": "string" } }),
-        "checked" | "interactiveOnly" | "includeTextBlocks" | "includeHidden" | "includeJson" => {
+        "checked" | "interactiveOnly" | "includeTextBlocks" | "includeHidden" | "includeJson"
+        | "reset" => {
             json!({ "type": "boolean" })
         }
+        "width" => json!({ "type": "integer", "minimum": 240, "maximum": 4096 }),
+        "height" => json!({ "type": "integer", "minimum": 160, "maximum": 4096 }),
         "x" | "y" | "amount" | "maxNodes" | "maxTextChars" | "maxNameChars" | "maxValueChars"
         | "viewportMargin" | "pollMs" | "quietMs" | "timeoutMs" | "inspectTimeoutMs" => {
             json!({ "type": "number" })

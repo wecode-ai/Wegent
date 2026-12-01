@@ -239,17 +239,18 @@ export async function cleanupStaleTemporaryImages(
   nowMs = Date.now()
 ): Promise<void> {
   const cutoff = nowMs - minimumAgeMs
-  const entries = await readdir(tmpdir(), { withFileTypes: true })
-  await Promise.all(
-    entries
-      .filter(
-        entry => entry.isDirectory() && entry.name.startsWith(TEMPORARY_IMAGE_DIRECTORY_PREFIX)
-      )
-      .map(async entry => {
-        const directory = join(tmpdir(), entry.name)
-        const metadata = await stat(directory)
-        if (metadata.mtimeMs > cutoff) return
-        await rm(directory, { force: true, recursive: true })
-      })
-  )
+  const root = tmpdir()
+  const entries = await readdir(root, { withFileTypes: true })
+  let cleanupError: unknown
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !entry.name.startsWith(TEMPORARY_IMAGE_DIRECTORY_PREFIX)) continue
+    const directory = join(root, entry.name)
+    try {
+      const metadata = await stat(directory)
+      if (metadata.mtimeMs <= cutoff) await rm(directory, { force: true, recursive: true })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') cleanupError ??= error
+    }
+  }
+  if (cleanupError) throw cleanupError
 }

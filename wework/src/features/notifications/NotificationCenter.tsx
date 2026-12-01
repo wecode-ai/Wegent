@@ -648,12 +648,11 @@ function ConnectedNotificationCenter({
               )}
               {!settingsOpen && (
                 <ControlButton
-                  variant="outline"
-                  size="sm"
+                  variant="unstyled"
                   type="button"
                   data-testid="wework-notifications-refresh"
                   aria-label={t('notifications.refresh')}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border-l border-border text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus disabled:opacity-50 md:h-7 md:w-7"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus disabled:opacity-50 md:h-7 md:w-7"
                   disabled={busy || !api}
                   onClick={() => void refresh()}
                 >
@@ -665,7 +664,7 @@ function ConnectedNotificationCenter({
                   variant="unstyled"
                   type="button"
                   data-testid="wework-notifications-settings"
-                  className="flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:h-7 md:w-7"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:h-7 md:w-7"
                   aria-label={t('notifications.settings')}
                   onClick={openSettings}
                 >
@@ -704,15 +703,14 @@ function ConnectedNotificationCenter({
             <div data-testid="wework-notifications-categories">
               {interactions && (
                 <ControlButton
-                  variant="outline"
-                  size="sm"
+                  variant="unstyled"
                   type="button"
                   data-testid="wework-notifications-pending"
                   onClick={() => {
                     close()
                     interactions.open()
                   }}
-                  className="flex min-h-16 w-full items-center gap-3 border-b border-border/60 px-3 py-2 text-left hover:bg-muted"
+                  className="flex min-h-11 w-full items-center gap-3 border-b border-border/60 px-3 py-2 text-left hover:bg-muted"
                 >
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-medium">{t('interactions.title')}</span>
@@ -733,12 +731,11 @@ function ConnectedNotificationCenter({
                 const Icon = row.icon
                 return (
                   <ControlButton
-                    variant="outline"
-                    size="sm"
+                    variant="unstyled"
                     key={row.id}
                     type="button"
                     data-testid={'wework-notifications-category-' + row.id}
-                    className="flex min-h-16 w-full items-center gap-2 border-b border-border/60 px-3 py-2 text-left last:border-b-0 hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
+                    className="flex min-h-11 w-full items-center gap-2 border-b border-border/60 px-3 py-2 text-left last:border-b-0 hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
                     onClick={() => setCategory(row.id)}
                   >
                     <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted text-text-primary">

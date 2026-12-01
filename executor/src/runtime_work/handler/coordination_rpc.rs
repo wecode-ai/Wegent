@@ -41,6 +41,37 @@ fn context_user(payload: &Value) -> Result<i64, AppIpcError> {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(in crate::runtime_work::handler) async fn personal_coordination_rpc(
+        &self,
+        owner: i64,
+        method: &str,
+        payload: Value,
+    ) -> Result<Value, AppIpcError> {
+        let connection = self.require_runtime_connection()?;
+        if Self::local_connection_user(&connection)? != owner {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "The coordination worker belongs to another account",
+            ));
+        }
+        if method == "runtime.coordination.contexts" {
+            let store =
+                LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+            let settings = store
+                .personal_stand_in(owner, &self.device_id)
+                .map_err(settings_error)?;
+            let context = self.personal_coordination_context(&store, owner, &settings)?;
+            return Ok(json!({"contexts":[context]}));
+        }
+        if payload["contextId"] != format!("personal:{owner}") {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "The coordination worker can only process its owner's personal context",
+            ));
+        }
+        self.coordination_rpc(method, payload).await
+    }
+
     pub(in crate::runtime_work::handler) async fn coordination_rpc(
         &self,
         method: &str,
@@ -138,13 +169,22 @@ impl RuntimeWorkRpcHandler {
                 let user = settings["userId"]
                     .as_i64()
                     .ok_or_else(|| AppIpcError::new("bad_request", "Invalid stand-in owner"))?;
-                let enabled = enabled(&settings);
-                let needs_processing = enabled && self.personal_coordination_due(store, user)?;
-                Ok(json!({"id":format!("personal:{user}"),
-                    "revision":LocalTaskStore::coordination_configuration_version(&settings),
-                    "enabled":enabled,"needsProcessing":needs_processing}))
+                self.personal_coordination_context(store, user, &settings)
             })
             .collect()
+    }
+
+    fn personal_coordination_context(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+        settings: &Value,
+    ) -> Result<Value, AppIpcError> {
+        let enabled = enabled(settings);
+        let needs_processing = enabled && self.personal_coordination_due(store, user)?;
+        Ok(json!({"id":format!("personal:{user}"),
+            "revision":LocalTaskStore::coordination_configuration_version(settings),
+            "enabled":enabled,"needsProcessing":needs_processing}))
     }
 
     fn personal_coordination_due(
@@ -547,7 +587,7 @@ impl RuntimeWorkRpcHandler {
             } else if receipt["state"] == "awaiting_user" {
                 let link = self.local_task_link(&task_id(user));
                 if self.is_busy_local_task(&task_id(user))
-                    || link.as_ref().map_or(true, waits_for_user)
+                    || link.as_ref().is_none_or(waits_for_user)
                 {
                     return Err(AppIpcError::new("work_awaiting_user", "Answer the question or approval in the original coordinator task before checking again"));
                 }

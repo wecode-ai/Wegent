@@ -282,14 +282,16 @@ export function createProjectChatClient(
                 row.projectId === projectId &&
                 (row.taskId ?? undefined) === taskId,
             )
-            console.debug('[Project chat source] Exact message read', {
+            console.debug('[Project chat source] Exact message read', JSON.stringify({
               messageId: message.messageId,
               matched: Boolean(resolved),
               superseded,
               traceMatches: resolved?.traceRef === message.traceRef,
               traceState: resolved?.traceState,
               hasRuntimeAddress: Boolean(resolved?.runtimeAddress),
-            })
+              hasWorkflowTitle: Boolean(resolved?.metadata.workflow_task_title),
+              liveSequence: latestMessages.get(message.messageId)?.metadata.runtime_event_sequence,
+            }))
             if (superseded) return
             const latest = latestMessages.get(message.messageId)
             if (resolved && latest && latest.traceRef === message.traceRef) {
@@ -333,7 +335,20 @@ export function createProjectChatClient(
       const handler = (message: ProjectChatMessage) => {
         if (!inScope(message)) return
         const previous = latestMessages.get(message.messageId)
-        if (previous && !acceptsProjectChatMessage(previous, message)) return
+        const accepted = !previous || acceptsProjectChatMessage(previous, message)
+        if (message.metadata.externalInvocation === true) {
+          console.debug(
+            '[Project chat] External reply received',
+            JSON.stringify({
+              messageId: message.messageId,
+              revision: message.metadata.externalReplyRevision,
+              previousRevision: previous?.metadata.externalReplyRevision,
+              contentLength: message.content.length,
+              accepted,
+            }),
+          )
+        }
+        if (!accepted) return
         const revision = (revisions.get(message.messageId) ?? 0) + 1
         revisions.set(message.messageId, revision)
         resolvedSources.delete(message.messageId)

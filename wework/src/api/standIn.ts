@@ -31,8 +31,11 @@ export interface StandInBindingTarget {
 
 export interface StandInInstanceBinding {
   version: number
-  status: 'unbound' | 'activating' | 'active' | 'stopping' | 'stopped'
+  // Account-backed workspaces also use unavailable when no lifecycle read has succeeded.
+  status: 'unbound' | 'activating' | 'active' | 'stopping' | 'stopped' | 'unavailable'
   target: StandInBindingTarget | null
+  stoppingTargets?: string[]
+  stoppingTargetGenerations?: Record<string, number>
 }
 
 export function isStandInBindingOwner(targetUserId: number, userId: number): boolean {
@@ -102,20 +105,6 @@ export interface ConnectionReadiness {
   authTarget?: ConnectionProviderDescriptor['authTarget']
 }
 
-export interface StandInDelegationResult {
-  action: 'reply' | 'needs_user' | 'skip'
-  status: 'complete' | 'submitting' | 'sent' | 'failed' | 'unknown'
-  reason: string
-  reasonCode?: 'owner_intervened' | 'model_skipped'
-  deliveryReason?: string
-  deliveryReasonCode?: string
-  attemptId?: string
-  recordId?: string
-  channelTaskId?: string
-  receiptId?: string
-  takenOver?: boolean
-}
-
 export interface StandInInboxMessage {
   id: string
   recordId: string
@@ -123,7 +112,6 @@ export interface StandInInboxMessage {
   senderId: string
   at: string
   source: StandInSourceConnection
-  delegationResult?: StandInDelegationResult
 }
 
 export interface StandInInboxWork {
@@ -137,8 +125,6 @@ export interface StandInInboxWork {
   refreshVersion?: string
   messageCount: number
   latestMessage: StandInInboxMessage | null
-  delegationResult?: StandInDelegationResult
-  takenOverAt?: string
   task?: RuntimeTaskSummary | null
   error?: string | null
 }
@@ -432,14 +418,20 @@ export interface StandInExecutorApi {
       | 'completeStop'
       | 'prepareBind'
       | 'prepareReplacement'
-      | 'completeActivation',
+      | 'completeActivation'
+      | 'cancelActivation'
+      | 'markStopping'
+      | 'clearStopping'
+      | 'markStoppingWithGeneration'
+      | 'clearStoppingIfGeneration',
     version?: number,
     target?: StandInBindingTarget
   ): Promise<StandInInstanceBinding>
   lifecycle(
     userId: number,
     deviceId: string,
-    operation: 'start' | 'stop'
+    operation: 'start' | 'stop',
+    expectedVersion?: number
   ): Promise<PersonalStandInSettings>
   taskCommands: RuntimeTaskCommandsApi
   setTaskPermissions(
@@ -522,13 +514,6 @@ export interface StandInExecutorApi {
     deviceId: string,
     workId: string
   ): Promise<{ messages: StandInInboxMessage[] }>
-  takeOverWork(userId: number, deviceId: string, workId: string): Promise<void>
-  verifyWorkDelivery(
-    userId: number,
-    deviceId: string,
-    workId: string,
-    recordId: string
-  ): Promise<void>
   runWork(
     userId: number,
     deviceId: string,
@@ -612,14 +597,26 @@ export interface StandInExecutorApi {
   personalGet(
     userId: number,
     deviceId: string,
-    options?: { deviceSettingsOnly?: boolean; roleDirectory?: boolean }
+    options?: {
+      deviceSettingsOnly?: boolean
+      roleDirectory?: boolean
+      includeTeams?: boolean
+      promptTeamRoleId?: string
+      exportTeamRoleId?: string
+    }
   ): Promise<PersonalStandInSettings>
   personalSave(
     userId: number,
     settings: PersonalStandInSettings,
     deviceId: string,
     transferRoleId?: string,
-    definitionChange?: { kind: 'create' | 'update' | 'delete'; roleId: string }
+    definitionChange?: {
+      kind: 'create' | 'update' | 'delete'
+      roleId: string
+      copyTeam?: boolean
+      copyTeamPrompt?: boolean
+    },
+    portableTeam?: PersonalStandInSettings['portableTeam']
   ): Promise<PersonalStandInSettings>
   saveDelegationRoute(
     userId: number,
@@ -631,10 +628,11 @@ export interface StandInExecutorApi {
   readTask(
     deviceId: string,
     taskId: string,
-    options?: { resolveActiveProvider?: boolean }
+    options?: { resolveActiveProvider?: boolean; resolveIdentityConversation?: boolean }
   ): Promise<{
     success: boolean
     deviceId?: string
+    conversationTaskId?: string
     task?: RuntimeTaskSummary
     code?: string
     error?: string
@@ -841,12 +839,6 @@ export function createStandInExecutorApi(
     },
     workMessages: (userId, deviceId, workId) =>
       request('runtime.stand_in.work.messages', { userId, workId }, deviceId),
-    takeOverWork: async (userId, deviceId, workId) => {
-      await request('runtime.stand_in.work.takeover', { userId, workId }, deviceId)
-    },
-    verifyWorkDelivery: async (userId, deviceId, workId, recordId) => {
-      await request('runtime.stand_in.work.verify_delivery', { userId, workId, recordId }, deviceId)
-    },
     runWork: (userId, deviceId, workId, options) =>
       request('runtime.stand_in.work.run', { userId, workId, ...options }, deviceId),
     organizeWork: (userId, deviceId, workId, messageIds, targetWorkId, telemetryAction) =>
@@ -993,13 +985,24 @@ export function createStandInExecutorApi(
       },
     },
     deviceIdentity: deviceId => request('runtime.stand_in.device_identity', {}, deviceId),
-    personalGet: (userId, deviceId) => {
-      const key = JSON.stringify([userId, deviceId])
+    personalGet: (userId, deviceId, options) => {
+      const key = JSON.stringify([
+        userId,
+        deviceId,
+        Boolean(options?.includeTeams),
+        options?.promptTeamRoleId,
+        options?.exportTeamRoleId,
+      ])
       const pending = personalReads.get(key)
       if (pending) return pending
       const result = request<PersonalStandInSettings>(
         'runtime.stand_in.personal.get',
-        { userId },
+        {
+          userId,
+          ...(options?.promptTeamRoleId ? { promptTeamRoleId: options.promptTeamRoleId } : {}),
+          ...(options?.includeTeams ? { includeTeams: true } : {}),
+          ...(options?.exportTeamRoleId ? { exportTeamRoleId: options.exportTeamRoleId } : {}),
+        },
         deviceId
       )
       personalReads.set(key, result)
@@ -1011,19 +1014,56 @@ export function createStandInExecutorApi(
     },
     binding: (deviceId, operation = 'get', version, target) =>
       request('runtime.stand_in.binding', { operation, version, target }, deviceId),
-    lifecycle: async (userId, deviceId, operation) => {
+    lifecycle: async (userId, deviceId, operation, expectedVersion) => {
       const saved = await request<PersonalStandInSettings>(
         'runtime.stand_in.personal.lifecycle',
-        { userId, operation },
+        expectedVersion === undefined
+          ? { userId, operation }
+          : {
+              userId,
+              operation: operation === 'stop' ? 'stopIfVersion' : 'startIfVersion',
+              expectedVersion,
+            },
         deviceId
       )
       publishPersonalStandIn(saved)
       return saved
     },
-    personalSave: async (userId, settings, deviceId, transferRoleId) => {
+    personalSave: async (userId, settings, deviceId, transferRoleId, change, portableTeam) => {
+      const configuration = { ...settings }
+      delete configuration.bindableTeams
+      delete configuration.portableTeam
+      delete configuration.teamImportVersion
+      if (portableTeam && !settings.teamImportVersion) {
+        throw Object.assign(new Error('The target Executor cannot import this Team'), {
+          code: 'stand_in_team_import_unsupported',
+        })
+      }
+      if (change?.copyTeam) {
+        const capabilities = await request<PersonalStandInSettings>(
+          'runtime.stand_in.personal.get',
+          { userId, checkTeamCopy: true },
+          deviceId
+        )
+        if (!capabilities.teamCopyVersion) {
+          throw Object.assign(new Error('The target Executor cannot copy an assistant Team'), {
+            code: 'stand_in_team_copy_unsupported',
+          })
+        }
+      }
+      delete configuration.teamCopyVersion
       const saved = await request<PersonalStandInSettings>(
         'runtime.stand_in.personal.save',
-        { userId, settings, ...(transferRoleId !== undefined ? { transferRoleId } : {}) },
+        {
+          userId,
+          settings: configuration,
+          ...(change?.copyTeamPrompt !== undefined
+            ? { copyTeamPrompt: change.copyTeamPrompt }
+            : {}),
+          ...(change?.copyTeam ? { copyTeamRoleId: change.roleId } : {}),
+          ...(transferRoleId !== undefined ? { transferRoleId } : {}),
+          ...(portableTeam ? { portableTeam } : {}),
+        },
         deviceId
       )
       publishPersonalStandIn(saved)
@@ -1042,7 +1082,7 @@ export function createStandInExecutorApi(
       try {
         return await request<Awaited<ReturnType<StandInExecutorApi['readTask']>>>(
           'runtime.tasks.get',
-          { taskId, ...(options?.resolveActiveProvider ? { resolveActiveProvider: true } : {}) },
+          { taskId, ...options },
           deviceId
         )
       } catch (error) {

@@ -80,6 +80,10 @@ mod session_policy;
 mod tests;
 
 #[cfg(test)]
+#[path = "stand_in_remote_worker_tests.rs"]
+mod remote_worker_tests;
+
+#[cfg(test)]
 #[path = "stand_in_scheduler_tests.rs"]
 mod scheduler_tests;
 
@@ -140,7 +144,7 @@ fn due(event: &Value, now: chrono::DateTime<chrono::Utc>) -> bool {
         && event["notBefore"]
             .as_str()
             .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-            .map_or(true, |at| at <= now)
+            .is_none_or(|at| at <= now)
 }
 
 impl RuntimeWorkRpcHandler {

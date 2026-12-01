@@ -81,7 +81,10 @@ export async function handleConnectionRpc(req, res, token, request) {
     collection = body.method === 'collectObservation'
     response = {
       ok: true,
-      result: await request(body, collection ? controller.signal : undefined),
+      result: await request(
+        body,
+        collection || body.method === 'readSource' ? controller.signal : undefined
+      ),
     }
   } catch (error) {
     if (status === 200) status = error.code === 'request_too_large' ? 413 : 400

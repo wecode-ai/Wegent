@@ -38,7 +38,7 @@ pub const NOTE_LIMIT: usize = 500;
 pub const AUTOMATION_RUN_TERMINAL_STATUSES: [&str; 3] = ["succeeded", "failed", "cancelled"];
 
 /// One execution row resolved by `execution_for_runtime`.
-#[derive(Debug, FromMysqlRow)]
+#[derive(Debug, Clone, FromMysqlRow)]
 pub struct ExecutionRow {
     #[mysql(rename = "loop_item_executions_id")]
     pub id: i64,

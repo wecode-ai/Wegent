@@ -8,6 +8,20 @@ struct IdentityConversationTarget<'a> {
 }
 use sha2::{Digest, Sha256};
 
+pub(super) fn automatic_result_target(user: i64, origin: &Value) -> (String, Option<&str>) {
+    use crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER;
+
+    let dingtalk = origin["type"] == "dingtalk_work"
+        || (origin["type"] == "connection_work" && origin["sourceProvider"] == DINGTALK_PROVIDER);
+    let role = origin["standInId"]
+        .as_str()
+        .filter(|id| dingtalk && *id != "@primary");
+    (
+        super::stand_in_conversations::conversation_task_id(user, role),
+        role,
+    )
+}
+
 pub(super) fn completion_generation(handle: &Value) -> Value {
     let request = &handle["executionRequest"];
     json!({"nativeTurnId":handle["lastTurnId"],
@@ -136,17 +150,25 @@ impl RuntimeWorkRpcHandler {
         expected: Option<&Value>,
     ) -> Result<Option<Value>, AppIpcError> {
         let IdentityConversationTarget { user, role, task } = target;
+        let identity = super::stand_in_conversations::conversation_task_id(user, role);
         let source = task
             .map(str::to_owned)
-            .unwrap_or_else(|| super::stand_in_conversations::conversation_task_id(user, role));
+            .unwrap_or_else(|| self.store.current_identity_conversation(&identity));
         let parent = self.local_task_link(&source);
+        let prospective =
+            parent.is_none() && source == self.store.identity_conversation_target(&identity);
+        if self.store.is_deleted_archived_task_id(&source)
+            || (parent.is_none()
+                && !prospective
+                && source != self.store.current_identity_conversation(&identity))
+        {
+            return Ok(None);
+        }
         let scope = parent
             .as_ref()
             .map(|parent| parent.runtime_handle["origin"]["conversationScope"].clone())
             .unwrap_or(Value::Null);
-        if super::stand_in_conversations::scoped_conversation_task_id(user, role, &scope)?.as_str()
-            != source
-        {
+        if !prospective && !self.matches_identity_conversation(user, role, &scope, &source) {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Conversation activity target does not match its identity",
@@ -181,7 +203,7 @@ impl RuntimeWorkRpcHandler {
             "userId":user,"roleId":role,"expectedOwnerRequest":expected,"message":message,"commandId":command,
             "options":options,
             "userMessagePresentation":{"content":preview,"source":{"source":"stand_in_activity"}}
-        }), true))
+        }), Some(&source)))
         .await
         .map(Some)
     }
@@ -210,15 +232,33 @@ impl RuntimeWorkRpcHandler {
         if child.runtime_handle["standInResultReceipt"] == command {
             return None;
         }
-        let source = if origin["type"] == "stand_in_task" && origin["userId"] == user {
-            origin["sourceTaskId"].as_str()?
-        } else if saved["standInDelegation"]["userId"] == user {
-            saved["standInDelegation"]["sourceTaskId"].as_str()?
-        } else if saved["standInReportTo"]["userId"] == user {
-            saved["standInReportTo"]["taskId"].as_str()?
-        } else {
-            return None;
-        };
+        let (source, recipient_role) =
+            if origin["type"] == "stand_in_task" && origin["userId"] == user {
+                (origin["sourceTaskId"].as_str()?.to_owned(), None)
+            } else if saved["standInDelegation"]["userId"] == user {
+                (
+                    saved["standInDelegation"]["sourceTaskId"]
+                        .as_str()?
+                        .to_owned(),
+                    None,
+                )
+            } else if saved["standInReportTo"]["userId"] == user {
+                let recorded = saved["standInReportTo"]["taskId"].as_str()?;
+                let (task, role) = automatic_result_target(user, origin);
+                let primary = super::stand_in_conversations::conversation_task_id(user, None);
+                if (role.is_some() && recorded == primary)
+                    || (saved["standInReportTo"]["resolveIdentityConversation"] == true
+                        && recorded == task)
+                {
+                    // Resolve uncreated conversations at delivery time, including legacy DingTalk reports.
+                    (self.store.identity_conversation_target(&task), role)
+                } else {
+                    (recorded.to_owned(), role)
+                }
+            } else {
+                return None;
+            };
+        let source = source.as_str();
         let parent = self.local_task_link(source);
         let role_branch = &origin["roleDelegation"];
         let role_task = role_branch.is_object();
@@ -281,7 +321,7 @@ impl RuntimeWorkRpcHandler {
         let source_parent = saved["standInDelegation"]["sourceMessageId"].is_string();
         if source_parent {
             self.source_task_parent(child).ok()?;
-            if parent.as_ref().map_or(true, |parent| {
+            if parent.as_ref().is_none_or(|parent| {
                 parent.thread_id.is_none() || parent.interaction_status.is_some()
             }) {
                 return None;
@@ -291,12 +331,16 @@ impl RuntimeWorkRpcHandler {
             .as_ref()
             .map(|parent| parent.runtime_handle["origin"]["conversationScope"].clone())
             .unwrap_or(Value::Null);
+        let prospective_report = parent.is_none()
+            && saved["standInReportTo"]["userId"] == user
+            && source
+                == self.store.identity_conversation_target(
+                    &super::stand_in_conversations::conversation_task_id(user, recipient_role),
+                );
         if !role_task
             && !source_parent
-            && super::stand_in_conversations::scoped_conversation_task_id(user, None, &scope)
-                .ok()
-                .as_deref()
-                != Some(source)
+            && !prospective_report
+            && !self.matches_identity_conversation(user, recipient_role, &scope, source)
         {
             return None;
         }
@@ -305,13 +349,13 @@ impl RuntimeWorkRpcHandler {
             && parent.as_ref().is_some_and(|parent| {
                 parent.status == "archived"
                     || parent.interaction_status.is_some()
-                    || parent.thread_id.is_none()
+                    || (parent.thread_id.is_none()
+                        && (parent.status != "failed"
+                            || saved["standInReportTo"]["userId"] != user))
                     || parent.runtime_handle["origin"]["type"] != "stand_in_identity"
                     || parent.runtime_handle["origin"]["userId"].as_i64() != Some(user)
                     || parent.runtime_handle["executionRequest"]["user_id"].as_i64() != Some(user)
-                    || parent.runtime_handle["origin"]["standInId"]
-                        .as_str()
-                        .is_some()
+                    || parent.runtime_handle["origin"]["standInId"].as_str() != recipient_role
             })
         {
             return None;
@@ -322,7 +366,7 @@ impl RuntimeWorkRpcHandler {
             .unwrap_or_else(|| json!({"user_id":user}));
         let message = if role_task {
             request["standInRoleResultRoot"] = role_branch["root"].clone();
-            format!("{message}\nCheck list_role_tasks for related specialist branches. If any required branch is still pending, continue coordination and wait before presenting the final result. Describe work using task titles and role names. Keep internal identifiers out of the user response. A cancelled branch needs a new owner request before restarting.")
+            format!("{message}\nCheck list_role_tasks for related specialist branches. For revisions to this completed branch, pass its taskId and roleId={} to delegate_role_task. Use this same pair when the owner later asks in this conversation to continue this work. If any required branch is still pending, continue coordination and wait before presenting the final result. Describe work using task titles and role names. Keep internal identifiers out of the user response. A cancelled branch needs a new owner request before restarting.", origin["standInId"])
         } else if source_parent {
             format!("{message}\nThis result belongs to the owner self-channel request with immutable recordId={}. Use current scoped provider assistance and the original source reply operation to report the verified outcome there under unchanged native approvals. A private Wework response alone is not a source reply. Do not repeat a reply already sent or retry an uncertain send.", saved["standInDelegation"]["sourceMessageId"].as_str()?)
         } else {
@@ -331,24 +375,81 @@ impl RuntimeWorkRpcHandler {
         request["prompt"] = json!(message);
         let manual = source_parent && request["origin"]["manual"] == true;
         Some(
-            json!({"taskId":source,"userId":user,"message":message,"executionRequest":request,
+            json!({"taskId":source,"userId":user,"roleId":recipient_role,"message":message,"executionRequest":request,
             "commandId":command,"clientUserMessageId":command,"queueIfBusy":true,"automaticStandIn":source_parent || role_task,"manualStandInConfirmation":manual,
             "userMessagePresentation":{"content":format!("委派任务「{}」已结束（{}）",child.title,status),"source":{"source":"stand_in_activity","taskId":child.local_task_id}}}),
         )
     }
 
+    // The caller holds the role processing gate and has not advanced the reservation yet.
+    pub(super) async fn ensure_role_result_delivered_before_continuation(
+        &self,
+        link: &RuntimeTaskLink,
+    ) -> Result<(), AppIpcError> {
+        let pending = || AppIpcError::new("conflict", "The previous specialist result is pending");
+        let Some((status, completed)) = stand_in_result_completion(link) else {
+            // Old tasks without a terminal timestamp have no identifiable result to deliver.
+            return if link.runtime_handle["standInResult"].is_null() && link.completed_at.is_none()
+            {
+                Ok(())
+            } else {
+                Err(pending())
+            };
+        };
+        let command = stand_in_result_command(link, completed, status);
+        if link.runtime_handle["standInResultReceipt"] == command {
+            return Ok(());
+        }
+        let payload = self.stand_in_result_delivery(link).ok_or_else(pending)?;
+        self.deliver_local_role_result(&link.local_task_id, payload)
+            .await
+    }
+
+    async fn deliver_local_role_result(&self, id: &str, payload: Value) -> Result<(), AppIpcError> {
+        let command = payload["commandId"].clone();
+        let result = Box::pin(self.send_stand_in_role_result(payload)).await?;
+        if result["success"] == false
+            || result["accepted"] == false
+            || (result["accepted"] != true && result["success"] != true)
+        {
+            return Err(AppIpcError::new(
+                result["code"].as_str().unwrap_or("not_accepted"),
+                "The parent did not accept the specialist result",
+            ));
+        }
+        let mut recorded = false;
+        self.store
+            .try_update_task(id, |current| {
+                if stand_in_result_completion(current).is_some_and(|(status, completed)| {
+                    command == stand_in_result_command(current, completed, status)
+                }) {
+                    current.runtime_handle["standInResultReceipt"] = command;
+                    recorded = true;
+                }
+            })
+            .map_err(|error| AppIpcError::new("runtime_task_save_failed", error.to_string()))?;
+        if recorded {
+            Ok(())
+        } else {
+            Err(AppIpcError::new(
+                "conflict",
+                "The specialist result changed during delivery",
+            ))
+        }
+    }
+
     pub(super) async fn flush_stand_in_task_results(&self) {
         for child in self.local_task_links(false) {
-            let Some(mut payload) = self.stand_in_result_delivery(&child) else {
+            let Some(payload) = self.stand_in_result_delivery(&child) else {
                 continue;
             };
             let role_task = child.runtime_handle["origin"]["roleDelegation"].is_object();
             // Local retry admission changes the durable attempt before the link
             // is updated. Share its gate until the parent accepts the result.
-            let _processing = if role_task {
+            if role_task {
                 let user = payload["userId"].as_i64().unwrap();
                 let gate = self.task_send_gate(&format!("stand-in-processing:{user}"));
-                let guard = gate.lock_owned().await;
+                let _guard = gate.lock().await;
                 let Some(current) = self.local_task_link(&child.local_task_id).filter(|link| {
                     link.runtime_handle["origin"]["roleDelegation"].is_object()
                         && link.runtime_handle["executionRequest"]["user_id"] == user
@@ -358,17 +459,19 @@ impl RuntimeWorkRpcHandler {
                 let Some(current_payload) = self.stand_in_result_delivery(&current) else {
                     continue;
                 };
-                payload = current_payload;
-                Some(guard)
-            } else {
-                None
-            };
-            let command = payload["commandId"].clone();
-            let result = if role_task {
-                Box::pin(self.send_stand_in_role_result(payload.clone()))
+                if let Err(error) = self
+                    .deliver_local_role_result(&child.local_task_id, current_payload)
                     .await
-                    .map(Some)
-            } else if child.runtime_handle["executionRequest"]["standInDelegation"]
+                {
+                    log_executor_event(
+                        "stand-in result delivery not accepted",
+                        &[("task_id", child.local_task_id), ("error", error.code)],
+                    );
+                }
+                continue;
+            }
+            let command = payload["commandId"].clone();
+            let result = if child.runtime_handle["executionRequest"]["standInDelegation"]
                 ["sourceMessageId"]
                 .is_string()
             {
@@ -379,7 +482,7 @@ impl RuntimeWorkRpcHandler {
                 self.deliver_identity_activity_to(
                     IdentityConversationTarget {
                         user: payload["userId"].as_i64().unwrap(),
-                        role: None,
+                        role: payload["roleId"].as_str(),
                         task: payload["taskId"].as_str(),
                     },
                     command.as_str().unwrap(),
@@ -394,15 +497,7 @@ impl RuntimeWorkRpcHandler {
             match result {
                 Ok(Some(result)) if result["success"] != false && result["accepted"] != false => {
                     self.store.update_task(&child.local_task_id, |link| {
-                        if !role_task
-                            || stand_in_result_completion(link).is_some_and(
-                                |(status, completed)| {
-                                    command == stand_in_result_command(link, completed, status)
-                                },
-                            )
-                        {
-                            link.runtime_handle["standInResultReceipt"] = command;
-                        }
+                        link.runtime_handle["standInResultReceipt"] = command;
                     });
                 }
                 Ok(None) => {}
@@ -490,6 +585,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pending_stand_in_role_completion_reaches_the_parent_queue_before_a_followup() {
+        let (root, handler, _) = completion_fixture();
+        let parent = "stand-in-chat-7-primary";
+        let branch = json!({"root":"root","ancestors":[parent]});
+        handler.upsert_local_task(RuntimeTaskLink {
+            local_task_id: parent.into(),
+            runtime: "codex".into(),
+            thread_id: Some("parent-thread".into()),
+            workspace_path: root.path().display().to_string(),
+            runtime_handle: json!({"origin":{"type":"stand_in_identity","userId":7,"deviceId":"mac"},
+                "executionRequest":{"user_id":7}}),
+            ..Default::default()
+        });
+        handler.store.update_task("child", |link| {
+            link.status = "done".into();
+            link.completed_at = Some(123);
+            link.runtime_handle["origin"]["standInId"] = json!("writer");
+            link.runtime_handle["origin"]["roleDelegation"] = branch.clone();
+            link.runtime_handle["executionRequest"]["standInDelegation"] =
+                json!({"userId":7,"sourceTaskId":parent,"roleDelegation":branch});
+        });
+        let completed = handler.local_task_link("child").unwrap();
+        assert!(completed.runtime_handle["standInResult"].is_null());
+        let command = handler.stand_in_result_delivery(&completed).unwrap()["commandId"].clone();
+        let (cancel, _cancelled) = oneshot::channel();
+        let (_stopped, stopped) = oneshot::channel();
+        let execution = handler.start_local_task_execution(parent.into(), cancel, stopped);
+        handler
+            .ensure_role_result_delivered_before_continuation(&completed)
+            .await
+            .unwrap();
+        let delivered = handler.local_task_link("child").unwrap();
+        assert_eq!(delivered.runtime_handle["standInResultReceipt"], command);
+        handler
+            .ensure_role_result_delivered_before_continuation(&delivered)
+            .await
+            .unwrap();
+        // Only the parent receipt survived. Recover it with the parent's new model.
+        handler.store.update_task("child", |child| {
+            child.runtime_handle["standInResultReceipt"] = Value::Null;
+        });
+        handler.store.update_task(parent, |link| {
+            link.runtime_handle["executionRequest"]["model_config"] = json!({"model_id":"model-2"});
+        });
+        let child = handler.local_task_link("child").unwrap();
+        assert_eq!(
+            handler.stand_in_result_delivery(&child).unwrap()["executionRequest"]["model_config"]
+                ["model_id"],
+            "model-2"
+        );
+        handler
+            .ensure_role_result_delivered_before_continuation(&child)
+            .await
+            .unwrap();
+        assert_eq!(
+            handler.local_task_link("child").unwrap().runtime_handle["standInResultReceipt"],
+            command
+        );
+        let queued = handler.turn_scheduler.lock().unwrap().queued_turns.clone();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].local_task_id, parent);
+        assert_eq!(queued[0].request.extra["runtime_command_id"], command);
+        assert_ne!(queued[0].request.model_config["model_id"], "model-2");
+        assert!(handler.finish_local_task_execution(parent, execution));
+    }
+
+    #[tokio::test]
     async fn queued_role_retry_supersedes_the_failed_local_result_and_status() {
         use crate::task_runtime::mcp::StandInMcpIdentity;
 
@@ -530,7 +692,7 @@ mod tests {
             )
             .unwrap();
         store
-            .record_stand_in_role_task_address("child", 7, "mac")
+            .record_stand_in_role_task_address("child", 7, 0, "mac")
             .unwrap();
         let identity = StandInMcpIdentity {
             task_id: parent.into(),
@@ -547,7 +709,7 @@ mod tests {
         };
         let read_row = || async {
             let result = handler
-                .role_delegation_operation(&identity, "list_role_tasks", &json!({}))
+                .role_delegation_operation(&identity, "list_role_tasks", &json!({}), None)
                 .await
                 .unwrap();
             let tasks = result["tasks"].as_array().unwrap();
@@ -584,7 +746,7 @@ mod tests {
         assert_eq!(retrying["status"], "retrying");
         assert!(retrying["errorCode"].is_null());
         store
-            .record_stand_in_role_task_address("child", 7, "mac")
+            .record_stand_in_role_task_address("child", 7, 1, "mac")
             .unwrap();
         assert_eq!(read_row().await["status"], "retrying");
 
@@ -605,6 +767,7 @@ mod tests {
         apply_runtime_payload_metadata(&mut accepted_request, &normalized_delivery);
         let command = super::super::command_journal::RuntimeCommand::from_turn(
             &SpawnTurnRequest {
+                platform_command: None,
                 task_kind: None,
                 local_task_id: parent.into(),
                 runtime: "codex".into(),
@@ -1036,6 +1199,110 @@ mod tests {
     }
 
     #[test]
+    fn dingtalk_completion_reports_to_the_handling_assistant() {
+        let (_root, handler, _) = completion_fixture();
+        let primary = super::super::stand_in_conversations::conversation_task_id(7, None);
+        let assistant =
+            super::super::stand_in_conversations::conversation_task_id(7, Some("support"));
+        let mut child = RuntimeTaskLink {
+            local_task_id: "dingtalk-work".into(),
+            status: "done".into(),
+            completed_at: Some(123),
+            runtime_handle: json!({
+                "origin":{"type":"connection_work","deviceId":"mac","userId":7,
+                    "standInId":"support","sourceProvider":crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER},
+                "executionRequest":{"user_id":7,"standInReportTo":{"userId":7,"taskId":primary}}
+            }),
+            ..Default::default()
+        };
+        let delivery = handler.stand_in_result_delivery(&child).unwrap();
+        assert_eq!(delivery["taskId"], assistant);
+        assert_eq!(delivery["roleId"], "support");
+
+        child.runtime_handle["standInResultReceipt"] = delivery["commandId"].clone();
+        assert!(handler.stand_in_result_delivery(&child).is_none());
+        child.runtime_handle["standInResultReceipt"] = Value::Null;
+        child.runtime_handle["executionRequest"]["standInReportTo"]["taskId"] = json!(assistant);
+        let delivery = handler.stand_in_result_delivery(&child).unwrap();
+        assert_eq!(delivery["taskId"], assistant);
+        assert_eq!(delivery["roleId"], "support");
+
+        handler.upsert_local_task(RuntimeTaskLink {
+            local_task_id: assistant,
+            thread_id: Some("support-thread".into()),
+            runtime_handle: json!({"origin":{"type":"stand_in_identity","userId":7,
+                "standInId":"other-role"},"executionRequest":{"user_id":7}}),
+            ..Default::default()
+        });
+        assert!(handler.stand_in_result_delivery(&child).is_none());
+
+        child.runtime_handle["origin"]["standInId"] = json!("@primary");
+        child.runtime_handle["executionRequest"]["standInReportTo"]["taskId"] = json!(primary);
+        let delivery = handler.stand_in_result_delivery(&child).unwrap();
+        assert_eq!(delivery["taskId"], primary);
+        assert!(delivery["roleId"].is_null());
+    }
+
+    #[test]
+    fn automatic_report_can_target_the_next_identity_conversation() {
+        let root = tempfile::tempdir().unwrap();
+        let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        let identity = super::super::stand_in_conversations::conversation_task_id(7, None);
+        handler.upsert_local_task(RuntimeTaskLink {
+            local_task_id: identity.clone(),
+            thread_id: Some("archived-thread".into()),
+            status: "archived".into(),
+            runtime_handle: json!({"origin":{"type":"stand_in_identity","userId":7,"deviceId":"mac"},"executionRequest":{"user_id":7}}),
+            ..Default::default()
+        });
+        let target = handler.store.identity_conversation_target(&identity);
+        assert_ne!(target, identity);
+        let child = RuntimeTaskLink {
+            local_task_id: "scheduled-work".into(),
+            status: "done".into(),
+            completed_at: Some(123),
+            runtime_handle: json!({"origin":{"type":"stand_in_schedule","deviceId":"mac","userId":7},"executionRequest":{"user_id":7,"standInReportTo":{"userId":7,"taskId":identity,"resolveIdentityConversation":true}}}),
+            ..Default::default()
+        };
+        assert_eq!(
+            handler.stand_in_result_delivery(&child).unwrap()["taskId"],
+            target
+        );
+        assert_eq!(
+            handler.store.current_identity_conversation(&identity),
+            identity
+        );
+        handler
+            .store
+            .update_task(&identity, |link| link.status = "done".into());
+        assert_eq!(
+            handler.stand_in_result_delivery(&child).unwrap()["taskId"],
+            identity
+        );
+        handler
+            .store
+            .update_task(&identity, |link| link.status = "archived".into());
+        assert_eq!(
+            handler
+                .store
+                .reserve_identity_conversation(&identity)
+                .unwrap(),
+            target
+        );
+        handler.upsert_local_task(RuntimeTaskLink {
+            local_task_id: target.clone(),
+            status: "failed".into(),
+            runtime_handle: json!({"origin":{"type":"stand_in_identity","userId":7,"deviceId":"mac","conversationIdentityTaskId":identity},"executionRequest":{"user_id":7}}),
+            ..Default::default()
+        });
+        assert_eq!(
+            handler.stand_in_result_delivery(&child).unwrap()["taskId"],
+            target
+        );
+    }
+
+    #[test]
     fn result_identity_survives_reload_and_changes_for_each_execution() {
         let (_root, mut handler, path) = completion_fixture();
         let mut child = handler.local_task_link("child").unwrap();
@@ -1122,6 +1389,7 @@ mod tests {
         let mut accepted_request = ExecutionRequest::default();
         accepted_request.extra.insert("user_id".into(), json!(7));
         let command = super::super::command_journal::RuntimeCommand {
+            pending_terminal: None,
             id: payload["commandId"].as_str().unwrap().into(),
             fingerprint: "accepted-before-parent-model-change".into(),
             state: super::super::command_journal::CommandState::Settled,
@@ -1130,18 +1398,7 @@ mod tests {
             resource_event_keys: Vec::new(),
             native: None,
             guidance_turn_id: None,
-            turn: SpawnTurnRequest {
-                task_kind: None,
-                local_task_id: source.clone(),
-                runtime: "codex".into(),
-                request: accepted_request,
-                send_payload: None,
-                direct_thread_id: None,
-                fork_thread_id: None,
-                fork_thread_path: None,
-                resume_thread_id: None,
-                initial_thread_goal: None,
-            },
+            turn: SpawnTurnRequest::new(source.clone(), "codex".into(), accepted_request),
         };
         handler
             .command_journal

@@ -73,6 +73,7 @@ export interface RuntimeTaskSummary {
   parent?: Record<string, unknown> | null
   children?: Record<string, unknown>[]
   supervisor?: RuntimeSupervisorState | null
+  supervisorCompletionPending?: boolean
 }
 
 export interface RuntimeProjectRef {
@@ -173,6 +174,8 @@ export interface RuntimeWorkListResponse {
 }
 
 export interface RuntimeSendRequest {
+  action?: 'pipeline:confirm'
+  expectedStage?: [string, number]
   address: RuntimeTaskAddress
   message: string
   clientUserMessageId?: string

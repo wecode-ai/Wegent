@@ -1,9 +1,6 @@
 import {
   accountProfiles,
   activeAccountIdentity,
-  boundAccount,
-  delegatedMessageContext,
-  delegatedRecoveryEvents,
   exactConversation,
   validateDelegatedSource,
   verifiedProfile,
@@ -14,12 +11,6 @@ import { readImages } from './read-images.js'
 
 const PROVIDER_ID = '@wegent/dsh-connection-dingtalk/dingtalk'
 const GROUP_CATCH_UP_WINDOW_MINUTES = 15
-const DELEGATION_CATCH_UP_MS = 30 * 60_000
-const DELEGATION_CATCH_UP_MESSAGES = 50
-// A durable checkpoint older than four normal 15s polls also detects a restart
-// or a missed poll when the process could not persist a transient error.
-const DELEGATION_MISSED_POLLS_MS = 60_000
-const MAX_DELEGATION_CATCH_UP_PAGES = 8
 const COMPONENT_ERROR_CODES = new Set([
   'connection_cli_unavailable',
   'connection_cli_request_unavailable',
@@ -129,8 +120,8 @@ export function createProvider() {
       required(input, 'profile')
       if (!['group', 'direct'].includes(input.kind)) throw invalid('Invalid conversation kind')
       validateCollection(input)
-      if (input.delegated === true) validateDelegatedSource(input)
-      else await ownIdentity(ctx, input, identities)
+      if (input.delegated === true) throw invalid('DingTalk delegation has been removed')
+      await ownIdentity(ctx, input, identities)
       return input
     },
     async initialize(_ctx, input) {
@@ -146,45 +137,17 @@ export function createProvider() {
         /[,\r\n]/.test(source.id)
       )
         throw invalid('Read an exact connected conversation')
-      if (input.query?.delegatedMessage !== undefined) {
-        if (
-          source.delegated !== true ||
-          input.cursor !== undefined ||
-          Object.keys(input.query).length !== 1
-        )
-          throw invalid('The exact delegated message read does not take additional options')
-        const selfId = await ownIdentity(ctx, source, identities)
-        const result = await delegatedMessageContext(
-          ctx,
-          source,
-          input.query.delegatedMessage,
-          selfId,
-          { readTool, validateNativePage, normalizeMessages }
-        )
-        await boundAccount(ctx, source, readTool)
-        return result
-      }
+      if (source.delegated === true) throw invalid('DingTalk delegation has been removed')
       const state =
         input.cursor === undefined
           ? { ...readWindow(input.query ?? {}), issuedAt: Date.now() }
           : readCursors.decode(source, { ...input.query, cursor: input.cursor })
-      const selfId = await ownIdentity(ctx, source, identities)
       if (state.training) {
-        const result = await trainingHistory(ctx, source, state, selfId, readCursors)
-        if (source.delegated === true) await boundAccount(ctx, source, readTool)
-        return result
+        const selfId = await reviewOwnerId(ctx, source, identities)
+        return trainingHistory(ctx, source, state, selfId, readCursors)
       }
-      const page = await readTool(
-        ctx,
-        source.kind === 'group' ? 'listConversation' : 'listDirectConversation',
-        {
-          [source.kind === 'group' ? 'group' : 'peer']: source.id,
-          profile: source.profile,
-          time: state.time ?? state.end,
-          limit: String(state.limit),
-        }
-      )
-      validateNativePage(page, state.limit)
+      const selfId = await ownIdentity(ctx, source, identities)
+      const page = await readNativePage(ctx, source, state)
       const since = Date.parse(state.start)
       const until = Date.parse(state.end)
       const messages = page.messages.map(message =>
@@ -201,10 +164,7 @@ export function createProvider() {
           item.images = await readImages(ctx, source, original, readTool)
         }
       }
-      const time = hasMore ? required(page.nextPage, 'time') : undefined
-      if (hasMore && (!Number.isFinite(Date.parse(time)) || time === (state.time ?? state.end)))
-        throw invalid('Invalid native conversation pagination')
-      if (source.delegated === true) await boundAccount(ctx, source, readTool)
+      const time = hasMore ? nextNativeTime(page, state) : undefined
       return {
         items,
         range: { since: state.start, until: state.end },
@@ -215,15 +175,11 @@ export function createProvider() {
       }
     },
     async collect(ctx, { source, checkpoint }) {
+      if (source.delegated === true) throw invalid('DingTalk delegation has been removed')
       validateCollection(source)
       const selfId = await ownIdentity(ctx, source, identities)
       const start = checkpoint?.after ?? required(source, 'enabledAfter')
       const now = Date.now()
-      if (source.delegated === true) {
-        const page = await collectDelegatedMessages(ctx, source, start, now, selfId, checkpoint)
-        await boundAccount(ctx, source, readTool)
-        return page
-      }
       const boundedGroup = source.collectionKey === 'all-messages'
       const windowMinutes = boundedGroup ? checkpoint?.windowMinutes : undefined
       const windowEnd = boundedGroup
@@ -252,72 +208,6 @@ export function createProvider() {
       }
     },
   }
-}
-
-async function collectDelegatedMessages(ctx, source, from, now, ownId, checkpoint) {
-  const fromTime = Date.parse(from)
-  if (!Number.isFinite(fromTime) || fromTime > now)
-    throw invalid('Invalid DingTalk delegation checkpoint')
-  const until = new Date(now).toISOString()
-  const nextCheckpoint = { after: until, cursor: '0' }
-  const gap = reason => ({
-    events: [],
-    hasMore: false,
-    nextCheckpoint: { ...nextCheckpoint, delegationGap: { reason, from, until } },
-  })
-  if (now - fromTime > DELEGATION_CATCH_UP_MS) return gap('duration')
-  if (source.kind === 'direct' && source.id === ownId)
-    return { events: [], hasMore: false, nextCheckpoint }
-  if (
-    checkpoint?.recover === true ||
-    (fromTime !== Date.parse(source.enabledAfter) && now - fromTime > DELEGATION_MISSED_POLLS_MS)
-  ) {
-    const { events, reason } = await delegatedRecoveryEvents(
-      ctx,
-      source,
-      { start: from, end: until, after: fromTime, limit: DELEGATION_CATCH_UP_MESSAGES },
-      ownId,
-      { readTool, validateNativePage, normalizeMessages }
-    )
-    return reason
-      ? gap(reason)
-      : { events: chronologicalEvents(events), hasMore: false, nextCheckpoint }
-  }
-
-  const events = new Map()
-  const cursors = new Set()
-  let cursor = '0'
-  // No page may enter the inbox before the entire bounded window is checked.
-  for (let page = 0; page < MAX_DELEGATION_CATCH_UP_PAGES; page++) {
-    if (cursors.has(cursor)) throw invalid('DingTalk delegation pagination repeated a cursor')
-    cursors.add(cursor)
-    const result = await readMessagePage(
-      ctx,
-      source,
-      { start: from, end: until, limit: DELEGATION_CATCH_UP_MESSAGES + 1, cursor },
-      ownId
-    )
-    for (const event of result.events) {
-      const at = Date.parse(event.at)
-      if (at <= fromTime || at > now || event.recalled) continue
-      events.set(event.id, event)
-      if (events.size > DELEGATION_CATCH_UP_MESSAGES) return gap('volume')
-    }
-    if (!result.hasMore)
-      return {
-        events: chronologicalEvents([...events.values()]),
-        nextCheckpoint,
-        hasMore: false,
-      }
-    cursor = result.nextCursor
-  }
-  throw invalid('DingTalk delegation collection could not complete within the page limit')
-}
-
-function chronologicalEvents(events) {
-  return [...events].sort(
-    (left, right) => Date.parse(left.at) - Date.parse(right.at) || left.id.localeCompare(right.id)
-  )
 }
 
 function messageSentAt(message) {
@@ -386,7 +276,25 @@ function readWindow(input) {
   return { start, end: new Date(now).toISOString(), limit, includeImages }
 }
 
-// Read exact, attributed native records separately from the incoming-work collector.
+async function readNativePage(ctx, source, state) {
+  const group = source.kind === 'group'
+  const page = await readTool(ctx, group ? 'listConversation' : 'listDirectConversation', {
+    [group ? 'group' : 'peer']: source.id,
+    profile: source.profile,
+    time: state.time ?? state.end,
+    limit: String(state.limit),
+  })
+  validateNativePage(page, state.limit)
+  return page
+}
+
+function nextNativeTime(page, state) {
+  const time = required(page.nextPage, 'time')
+  if (!Number.isFinite(Date.parse(time)) || time === (state.time ?? state.end))
+    throw invalid('Invalid native conversation pagination')
+  return time
+}
+
 async function trainingHistory(ctx, source, state, ownId, readCursors) {
   const mentions = source.kind === 'group' && source.collectionKey !== 'all-messages'
   const coverage = {
@@ -395,99 +303,128 @@ async function trainingHistory(ctx, source, state, ownId, readCursors) {
   }
   if (Date.parse(state.start) >= Date.parse(state.end))
     return { items: [], hasMore: false, ...coverage }
-  let conversationId = state.conversationId
-  if (!conversationId && source.kind === 'direct') {
-    const page = await readTool(ctx, 'listDirectConversation', {
-      profile: source.profile,
-      peer: source.id,
-      time: state.end,
-      limit: '1',
-    })
-    validateNativePage(page, 1)
-    if (!page.messages.length) {
-      if (page.hasMore) throw invalid('Missing peer conversation identity')
-      return { items: [], hasMore: false, ...coverage }
-    }
-    conversationId = page.messages[0].conversationId
+  const { rows, conversationId, continuation } = mentions
+    ? await trainingMentions(ctx, source, state)
+    : await trainingConversation(ctx, source, state)
+  const budget = Math.min(20000, Math.floor(24000 / Math.max(1, rows.length)))
+  const items = rows.map(message =>
+    trainingItem(message, source, state, ownId, conversationId, budget)
+  )
+  return {
+    items,
+    hasMore: Boolean(continuation),
+    ...coverage,
+    ...(continuation
+      ? { nextCursor: readCursors.encode(source, { ...state, ...continuation }) }
+      : {}),
   }
-  if (source.kind === 'group') conversationId = source.id
-  if (typeof conversationId !== 'string' || !conversationId || /[,\r\n]/.test(conversationId))
-    throw invalid('Invalid training conversation identity')
-  const response = await readTool(ctx, mentions ? 'listMentions' : 'searchMessages', {
+}
+
+async function trainingConversation(ctx, source, state) {
+  const page = await readNativePage(ctx, source, state)
+  const start = Date.parse(state.start)
+  const end = Date.parse(state.end)
+  const conversationId =
+    source.kind === 'group' ? source.id : (page.messages[0]?.conversationId ?? state.conversationId)
+  if (state.conversationId && conversationId !== state.conversationId)
+    throw invalid('Native conversation changed between review pages')
+  const ids = new Set()
+  let reachedStart = false
+  for (const message of page.messages) {
+    if (!conversationId || message.conversationId !== conversationId)
+      throw invalid('Native message belongs to another conversation')
+    const at = Date.parse(messageSentAt(message))
+    if (at < start) reachedStart = true
+    if (at < start || at >= end) continue
+    const id = required(message, 'messageId')
+    if (/[,\r\n]/.test(id) || ids.has(id)) throw invalid('Invalid native message identity')
+    ids.add(id)
+  }
+  const continuation =
+    page.hasMore && !reachedStart ? { time: nextNativeTime(page, state), conversationId } : null
+  if (!ids.size) return { rows: [], conversationId, continuation }
+  const response = await readTool(ctx, 'listMessagesByIds', {
     profile: source.profile,
-    [mentions ? 'group' : 'conversationIds']: conversationId,
+    ids: [...ids].join(','),
+  })
+  const details = response.result?.messages
+  if (!Array.isArray(details) || details.length !== ids.size)
+    throw invalid('Incomplete native message details')
+  for (const message of details) {
+    if (message.openConversationId !== conversationId || !ids.delete(message.openMessageId))
+      throw invalid('Message details do not match the native page')
+  }
+  return { rows: details, conversationId, continuation }
+}
+
+async function trainingMentions(ctx, source, state) {
+  const cursor = state.nativeCursor ?? '0'
+  const response = await readTool(ctx, 'listMentions', {
+    group: source.id,
+    profile: source.profile,
     start: state.start,
     end: state.end,
     limit: String(state.limit),
-    cursor: state.nativeCursor ?? '0',
+    cursor,
   })
   const { conversationMessagesList, hasMore, nextCursor } = response.result ?? {}
-  if (
-    conversationMessagesList === undefined &&
-    response.success === true &&
-    hasMore === false &&
-    typeof nextCursor === 'string'
-  )
-    return { items: [], hasMore: false, ...coverage }
+  if (conversationMessagesList === undefined && response.success === true && hasMore === false)
+    return { rows: [], conversationId: source.id, continuation: null }
   if (
     typeof hasMore !== 'boolean' ||
     !Array.isArray(conversationMessagesList) ||
-    (hasMore &&
-      (!nextCursor || typeof nextCursor !== 'string' || nextCursor === state.nativeCursor))
+    (hasMore && (typeof nextCursor !== 'string' || !nextCursor || nextCursor === cursor))
   )
-    throw invalid('Incomplete attributed history')
-  const items = []
+    throw invalid('Incomplete attributed mention history')
+  const rows = []
   for (const conversation of conversationMessagesList) {
     if (
-      conversation.openConversationId !== conversationId ||
-      conversation.singleChat !== (source.kind === 'direct') ||
+      conversation.openConversationId !== source.id ||
+      conversation.singleChat !== false ||
       !Array.isArray(conversation.messages)
     )
-      throw invalid('Attributed history belongs to another conversation')
-    for (const message of conversation.messages) {
-      const at = Date.parse(message.createTime)
-      if (
-        !Number.isFinite(at) ||
-        typeof message.openMessageId !== 'string' ||
-        typeof message.content !== 'string'
-      )
-        throw invalid('Invalid training message')
-      if (at < Date.parse(state.start) || at >= Date.parse(state.end)) continue
-      const own = message.senderOpenDingTalkId === ownId
-      const tagged = message.messageAiSendFlag !== undefined
-      let author = 'unknown'
-      if (own && tagged) author = 'accountAutomation'
-      else if (!tagged && message.sendType === 'user' && message.senderOpenDingTalkId)
-        author = own ? 'owner' : 'participant'
-      const budget = Math.min(20000, Math.floor(24000 / state.limit))
-      items.push({
-        id: message.openMessageId,
-        at: message.createTime,
-        text: message.content.slice(0, budget),
-        truncated: message.content.length > budget,
-        author,
-        ...(author === 'participant' ? { participantId: message.senderOpenDingTalkId } : {}),
-        conversationId,
-        isSelfConversation: source.kind === 'direct' && source.id === ownId,
-        quotedMessageId: message.quotedMessage?.openMessageId ?? null,
-        topicId: message.openConvThreadId ?? null,
+      throw invalid('Attributed mentions belong to another conversation')
+    rows.push(
+      ...conversation.messages.filter(message => {
+        const at = Date.parse(messageSentAt(message))
+        return at >= Date.parse(state.start) && at < Date.parse(state.end)
       })
-    }
+    )
   }
-  if (items.length > state.limit) throw invalid('Training page exceeds its declared limit')
+  if (rows.length > state.limit) throw invalid('Training page exceeds its declared limit')
   return {
-    items,
-    hasMore,
-    ...coverage,
-    ...(hasMore
-      ? {
-          nextCursor: readCursors.encode(source, {
-            ...state,
-            conversationId,
-            nativeCursor: nextCursor,
-          }),
-        }
-      : {}),
+    rows,
+    conversationId: source.id,
+    continuation: hasMore ? { nativeCursor: nextCursor } : null,
+  }
+}
+
+function trainingItem(message, source, state, ownId, conversationId, budget) {
+  const at = Date.parse(messageSentAt(message))
+  if (at < Date.parse(state.start) || at >= Date.parse(state.end))
+    throw invalid('Attributed message lies outside the native review window')
+  const own = message.senderOpenDingTalkId === ownId
+  const tagged = message.messageAiSendFlag !== undefined
+  let author = 'unknown'
+  if (own && tagged) author = 'accountAutomation'
+  else if (
+    !tagged &&
+    message.sendType === 'user' &&
+    typeof message.senderOpenDingTalkId === 'string'
+  )
+    author = own ? 'owner' : 'participant'
+  if (typeof message.content !== 'string') throw invalid('Missing attributed message content')
+  return {
+    id: required(message, 'openMessageId'),
+    at: new Date(at).toISOString(),
+    text: message.content.slice(0, budget),
+    truncated: message.content.length > budget,
+    author,
+    ...(author === 'participant' ? { participantId: message.senderOpenDingTalkId } : {}),
+    conversationId,
+    isSelfConversation: source.kind === 'direct' && source.id === ownId,
+    quotedMessageId: message.quotedMessage?.openMessageId ?? null,
+    topicId: message.openConvThreadId ?? null,
   }
 }
 
@@ -512,16 +449,6 @@ async function delegatedMessagePageRequest(ctx, source, window) {
 }
 
 async function readMessagePage(ctx, source, window, ownId) {
-  if (source.delegated === true) {
-    if (source.kind === 'direct' && source.id === ownId)
-      return { events: [], hasMore: false, nextCursor: '0' }
-    const request = await delegatedMessagePageRequest(ctx, source, window)
-    if (!request) return { events: [], hasMore: false, nextCursor: '0' }
-    return readCollectedMessagePage(ctx, source, window, ownId, request, {
-      delegated: true,
-      conversationId: request.conversationId,
-    })
-  }
   let selfConversationId
   if (source.kind === 'direct' && source.scope !== 'all' && source.id === ownId) {
     const page = await readTool(ctx, 'listDirectConversation', {
@@ -613,7 +540,7 @@ function validateCollection(source) {
     source.collectionKey !== 'all-messages' ||
     source.kind !== 'group' ||
     (source.scope === 'all'
-      ? source.delegated === true || required(source, 'id') !== '*'
+      ? required(source, 'id') !== '*'
       : source.scope !== undefined || required(source, 'id') === '*') ||
     /[,\r\n]/.test(source.id)
   )
@@ -644,9 +571,6 @@ function messagePage(source, response, ownId, cursor, options) {
 
 export function normalizeMessages(source, response, ownId, selfConversationId, options = {}) {
   const { reportFilter } = options
-  const strictScope =
-    (options.conversationId && verifyScopedMessagePage(response, options.conversationId)) ||
-    options.sourceEvents
   if (
     response.success === true &&
     response.result?.hasMore === false &&
@@ -661,7 +585,6 @@ export function normalizeMessages(source, response, ownId, selfConversationId, o
     if (typeof conversation.singleChat !== 'boolean') throw invalid('Missing conversation kind')
     const direct = conversation.singleChat
     if (direct !== (source.kind === 'direct')) {
-      if (strictScope) throw invalid('Search events belong to another conversation kind')
       reportFilter?.({
         conversationId: diagnosticId(conversation.openConversationId),
         reason: 'conversation_kind_mismatch',
@@ -669,24 +592,15 @@ export function normalizeMessages(source, response, ownId, selfConversationId, o
       continue
     }
     const conversationId = required(conversation, 'openConversationId')
-    if (strictScope && conversationId !== options.conversationId)
-      throw invalid('Search events belong to another conversation')
     if (!direct && source.scope !== 'all' && conversationId !== source.id) {
       reportFilter?.({ conversationId, reason: 'group_mismatch' })
-      continue
-    }
-    if (options.conversationId && conversationId !== options.conversationId) {
-      reportFilter?.({
-        conversationId,
-        reason: direct ? 'conversation_mismatch' : 'group_mismatch',
-      })
       continue
     }
     if (!Array.isArray(conversation.messages)) throw invalid('Missing messages')
     for (const message of conversation.messages) {
       // Bot notifications can come from another account and feed our own task output back in.
       const automated = message.sendType === 'robot' || message.messageAiSendFlag !== undefined
-      if (automated && !options.sourceEvents) {
+      if (automated) {
         reportFilter?.({
           conversationId,
           messageId: diagnosticId(message.openMessageId),
@@ -700,23 +614,20 @@ export function normalizeMessages(source, response, ownId, selfConversationId, o
         message.sendType === 'user' &&
         (!direct ||
           (source.scope !== 'all' && source.id === ownId && conversationId === selfConversationId))
-      const filteredOwn = isOwn && (options.delegated ? !options.includeOwn : !manualSelfMessage)
-      const outsideIntake =
-        filteredOwn ||
-        (direct && source.scope !== 'all' && sender !== source.id && !(isOwn && options.includeOwn))
-      if (outsideIntake && !options.sourceEvents) {
+      const filteredOwn = isOwn && !manualSelfMessage
+      if (filteredOwn || (direct && source.scope !== 'all' && sender !== source.id)) {
         if (filteredOwn)
           reportFilter?.({
             conversationId,
             messageId: diagnosticId(message.openMessageId),
-            reason: options.delegated ? 'own_delegated_message' : 'non_manual_own_message',
+            reason: 'non_manual_own_message',
           })
         continue
       }
       const at = messageSentAt(message)
       const content =
         typeof message.content === 'string' && message.content.trim() ? message.content : undefined
-      if (!content && !options.delegated && isTextMessage(message)) throw invalid('Missing content')
+      if (!content && isTextMessage(message)) throw invalid('Missing content')
       events.push({
         id: required(message, 'openMessageId'),
         eventType: 'message.received',
@@ -725,15 +636,10 @@ export function normalizeMessages(source, response, ownId, selfConversationId, o
         senderName: message.sender ?? null,
         isOwn,
         isSelfConversation: direct && manualSelfMessage && isOwn,
-        at: options.delegated ? new Date(Date.parse(at)).toISOString() : at,
+        at,
         conversationId,
         quotedMessageId: message.quotedMessage?.openMessageId ?? null,
         topicId: message.openConvThreadId ?? null,
-        ...(options.delegated && {
-          textMessage: content !== undefined && isTextMessage(message),
-          recalled: message.recalled === true || message.isRecalled === true,
-        }),
-        ...(options.sourceEvents && { eligible: !automated && !isOwn && !outsideIntake }),
         ...(source.scope === 'all'
           ? {
               resource: {
@@ -899,28 +805,36 @@ async function requireAuthentication(ctx) {
   return response
 }
 
+async function reviewOwnerId(ctx, source, cache) {
+  const profile = required(source, 'profile')
+  const cached = cache.get(profile)
+  if (cached && cached.expiresAt > Date.now()) return cached.id
+  const result = await readTool(ctx, 'getSelf', { profile })
+  if (!Array.isArray(result.result) || result.result.length !== 1)
+    throw invalid('Cannot verify the connected DingTalk account')
+  const id = required(result.result[0].orgEmployeeModel, 'openDingTalkId')
+  cache.set(profile, { id, expiresAt: Date.now() + 60_000 })
+  return id
+}
+
 async function ownIdentity(ctx, source, cache) {
   const profile = required(source, 'profile')
-  const delegated = source.delegated === true
-  const bound = delegated ? await boundAccount(ctx, source, readTool) : null
-  const key = bound?.accountId ?? profile
-  const cached = cache.get(key)
+  const cached = cache.get(profile)
   if (cached && cached.expiresAt > Date.now()) return cached.id
-  const account =
-    bound ?? (await readTool(ctx, 'listProfiles')).profiles?.find(row => row.profile === profile)
+  const account = (await readTool(ctx, 'listProfiles')).profiles?.find(
+    row => row.profile === profile
+  )
   if (!account)
     throw Object.assign(new Error('Authorize the account'), {
       code: 'connector_auth_required',
     })
   const users = await readTool(ctx, 'searchUsers', {
-    query: required(account, bound ? 'accountName' : 'userName'),
+    query: required(account, 'userName'),
     profile,
   })
-  // A profile can be reassigned while the contact lookup is in flight.
-  if (delegated) await boundAccount(ctx, source, readTool)
   const user = users.result?.find(row => row.userId === account.userId)
   const id = required(user, 'openDingTalkId')
-  cache.set(key, { id, expiresAt: Date.now() + 60_000 })
+  cache.set(profile, { id, expiresAt: Date.now() + 60_000 })
   return id
 }
 

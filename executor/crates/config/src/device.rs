@@ -75,6 +75,10 @@ pub struct ConnectionConfig {
     pub auth_token: String,
     #[serde(skip)]
     pub authenticated_user_id: Option<i64>,
+    /// Display name of the authenticated account. Required for reporting code
+    /// attribution when an execution is created by the Runtime itself.
+    #[serde(skip)]
+    pub authenticated_user_name: Option<String>,
     #[serde(default)]
     pub runtime_auth_token: String,
 }
@@ -280,7 +284,7 @@ fn worktree_persistent_storage_verified_for(device_type: &str, verification: Opt
         "local" | "app" | "" => true,
         "cloud" | "remote" => verification
             .map(str::trim)
-            .map_or(true, |value| value.eq_ignore_ascii_case("true")),
+            .is_none_or(|value| value.eq_ignore_ascii_case("true")),
         _ => false,
     }
 }

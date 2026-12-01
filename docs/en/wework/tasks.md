@@ -6,6 +6,12 @@ sidebar_position: 4
 
 <a id="task-controls"></a>
 
+<a id="platform-task-continuation"></a>
+
+## Continue a device task in Wework
+
+Open a device task in the Wegent web app and select **Continue in Wework** above the conversation. Wegent task cards in Issue activity also offer this action alongside **Open in task page**. Connect Wework to the same backend and sign in with the same account. The original conversation opens when you have access to the execution device, it is online, and the task has a resumable session.
+
 ## Individual composer controls
 
 When a red error notice appears above the task composer, select **Dismiss notice** on its right. Dismissing it leaves the draft and task run in place. If a plugin login check fails, the notice identifies the plugin to check.
@@ -303,6 +309,8 @@ Open the composer's **+** menu in a new Codex conversation or an existing Codex 
 
 - **Suggest** shows a correction above the composer for you to approve or dismiss.
 - **Auto-correct** steers an active response when a clear deviation is found, or starts a normal follow-up just as if you had sent the instruction from the composer.
+
+With auto-correct enabled, a background task sends its completion notification after the supervisor confirms that its latest response needs no correction. If the supervisor starts a follow-up, the notification waits for that response and its review.
 
 Supervision settings belong to the current task. Select an independent review model and a review frequency of 10 seconds, 30 seconds, 1 minute, or 5 minutes. Wework remembers the most recently saved review model and frequency on the current device and restores them when supervision is configured for a new task. Set default supervisor principles under **Settings → Context**; they are prefilled when supervision is first enabled and can then be customized for that task.
 

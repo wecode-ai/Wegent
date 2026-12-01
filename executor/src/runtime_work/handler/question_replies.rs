@@ -140,7 +140,7 @@ impl RuntimeWorkRpcHandler {
         let scoped_to_other_turn = response.get("interactionScope").is_some_and(|scope| {
             active_turn
                 .as_ref()
-                .map_or(true, |turn| scope.as_str() != Some(turn.turn_id.as_str()))
+                .is_none_or(|turn| scope.as_str() != Some(turn.turn_id.as_str()))
         }) || active_turn
             .as_ref()
             .is_some_and(|turn| turn.execution_id != pending_request.execution_id);
@@ -154,9 +154,12 @@ impl RuntimeWorkRpcHandler {
             }));
         }
 
-        if !self.is_current_local_task_execution(local_task_id, pending_request.execution_id) {
+        if !self.is_local_task_execution_accepting_notifications(
+            local_task_id,
+            pending_request.execution_id,
+        ) {
             return Err(
-                json!({"success":false,"code":"stale_request_user_input","error":"The question execution changed"}),
+                json!({"success":false,"code":"stale_request_user_input","error":"The question execution changed or was stopped"}),
             );
         }
         let key = active_turn.as_ref().and_then(|turn| {
@@ -224,7 +227,7 @@ impl RuntimeWorkRpcHandler {
         self.send_prepared_question_response(task, response, prepared)
     }
 
-    pub(super) async fn respond_to_child_mcp_approval(
+    pub(super) async fn respond_to_child_approval(
         &self,
         local_task_id: &str,
         response: &Value,
@@ -242,7 +245,7 @@ impl RuntimeWorkRpcHandler {
         }
         let accepted = self
             .codex_app_server
-            .answer_child_mcp_approval(request_id, response, |thread| {
+            .answer_child_approval(request_id, response, |thread| {
                 if !self.is_local_task_execution_accepting_notifications(
                     local_task_id,
                     turn.execution_id,
@@ -258,7 +261,7 @@ impl RuntimeWorkRpcHandler {
                     .then(|| crate::runtime_work::stand_in_requires_confirmation(&route.request))
             })
             .await
-            .map_err(|error| AppIpcError::new("mcp_approval_delivery_failed", error))?;
+            .map_err(|error| AppIpcError::new("child_approval_delivery_failed", error))?;
         Ok(accepted.map(|accepted| {
             if accepted {
                 json!({"success":true,"accepted":true,"deviceId":self.device_id,"taskId":local_task_id,"runtime":"codex"})

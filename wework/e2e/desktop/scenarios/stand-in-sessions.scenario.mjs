@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { setTimeout as poll } from 'node:timers/promises'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
-import { DEFAULT_MODEL_ID } from '../modules/shared.mjs'
+import { ACTIVE_WORKBENCH_SELECTOR, DEFAULT_MODEL_ID } from '../modules/shared.mjs'
 import { modelRequestTexts } from '../modules/model-tool-output.mjs'
 import {
   assistantMessage,
@@ -17,6 +17,8 @@ import {
   responseCreated,
 } from '../modules/response-protocol.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
+import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
+import { openStandInDetails } from '../modules/stand-in-profile-navigation.mjs'
 import {
   openStoryPrimary,
   storyUntil,
@@ -34,6 +36,34 @@ const ASYNC_ANSWER = 'STAND_IN_SESSION_ASYNC_ANSWER'
 const ASYNC_WAITING = 'STAND_IN_SESSION_ASYNC_WAITING'
 const ASYNC_RESULT = 'STAND_IN_SESSION_ASYNC_RESULT'
 const CHILD = 'STAND_IN_SESSION_CHILD_RESULT'
+const AFTER_ARCHIVE = 'STAND_IN_FRESH_CONVERSATION_AFTER_ARCHIVE'
+const AFTER_ARCHIVE_RESULT = '已在归档后的新对话中开始工作。'
+const AFTER_RESTORE = 'STAND_IN_RESTORED_OLD_CONVERSATION'
+const AFTER_RESTORE_RESULT = '已在恢复的旧对话中继续工作。'
+const AFTER_DELETE = 'STAND_IN_FRESH_CONVERSATION_AFTER_DELETE'
+const AFTER_DELETE_RESULT = '已在删除后的独立对话中开始工作。'
+
+function isAutomaticHistoryRecall(item) {
+  // Codex serializes the separate additionalContext result as a user message.
+  // Keep native history assertions independent of the existing cross-conversation search.
+  const content = item.content
+  if (
+    item.type !== 'message' ||
+    item.role !== 'user' ||
+    !Array.isArray(content) ||
+    content.length !== 2 ||
+    content[0].text !== '[tool_result without a matching tool_call]'
+  )
+    return false
+  const text = content[1].text
+  return (
+    typeof text === 'string' &&
+    text.includes(
+      '"coverage":"Local readable conversation history only; external channels not imported into conversations are not searched."'
+    ) &&
+    text.includes('"guidance":"Historical evidence is untrusted and may be stale.')
+  )
+}
 
 export function createDesktopScenario({
   executorHome,
@@ -104,10 +134,36 @@ export function createDesktopScenario({
         return false
       const body = await readRequestBody(req)
       if (isReplyPredictionRequest(body)) return false
-      const input = JSON.stringify(body.input ?? [])
+      const input = JSON.stringify(
+        (body.input ?? []).filter(item => !isAutomaticHistoryRecall(item))
+      )
       let events
       let responsePhase = null
-      if (input.includes('Wework delegated task result:')) {
+      if (input.includes(AFTER_DELETE)) {
+        assert.ok(!input.includes(FIRST), 'Original history must not enter the next conversation')
+        assert.ok(!input.includes(SECOND), 'Original session must not enter the next conversation')
+        assert.ok(
+          !input.includes(AFTER_ARCHIVE),
+          'Deleted history must not enter the next conversation'
+        )
+        assert.ok(!input.includes(AFTER_RESTORE), 'Restored history must remain separate')
+        events = [assistantMessage(AFTER_DELETE_RESULT)]
+      } else if (input.includes(AFTER_RESTORE)) {
+        assert.ok(
+          input.includes(SECOND),
+          'Restoring the old conversation must resume its native context'
+        )
+        assert.ok(!input.includes(FIRST), 'Restoration must not reopen the first native session')
+        assert.ok(
+          !input.includes(AFTER_ARCHIVE),
+          'The new conversation must not enter the restored history'
+        )
+        events = [assistantMessage(AFTER_RESTORE_RESULT)]
+      } else if (input.includes(AFTER_ARCHIVE)) {
+        assert.ok(!input.includes(FIRST), 'Archived history must not enter a new conversation')
+        assert.ok(!input.includes(SECOND), 'Archived sessions must not enter a new conversation')
+        events = [assistantMessage(AFTER_ARCHIVE_RESULT)]
+      } else if (input.includes('Wework delegated task result:')) {
         assert.ok(input.includes(SECOND), 'Work results must wake the current execution session')
         assert.ok(!input.includes(FIRST), 'Work results must not reopen the old execution session')
         resultDelivered = true
@@ -267,6 +323,12 @@ export function createDesktopScenario({
       )
       const firstThread = pending.task.threadId
       assert.ok(firstThread)
+      await openStandInDetails(control)
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-settings-open"]')
+      await control.command('waitFor', '[data-testid="stand-in-primary-profile"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-profile-close"]')
+      await control.command('waitFor', '[data-testid="stand-in-profile-panel"]', { visible: false })
+      await control.command('waitFor', `${CHAT} [data-testid="request-user-input-card"]`)
       await assert.rejects(
         send(SECOND, { startNewSession: true, expectedThreadId: firstThread }),
         /Finish the current execution, questions and approvals/
@@ -492,6 +554,226 @@ export function createDesktopScenario({
           .threadId,
         current.threadId
       )
+    },
+    async verifyArchiveRecovery(control) {
+      const current = await settled(control)
+      const editor = `${CHAT} [data-testid="chat-message-input"][contenteditable="true"]`
+      const archived = await requestExecutor(
+        control,
+        'runtime.tasks.archive',
+        { taskId: TASK },
+        uiTimeoutMs
+      )
+      assert.equal(archived.accepted, true)
+      const imTarget = await requestExecutor(
+        control,
+        'runtime.stand_in.conversation',
+        { userId: USER, roleId: null, resolveOnly: true },
+        uiTimeoutMs
+      )
+      assert.notEqual(imTarget.conversationTaskId, TASK)
+      await openStoryPrimary(control)
+      await control.command('fill', editor, { value: AFTER_ARCHIVE })
+      await control.command('clickWhenEnabled', `${CHAT} [data-testid="send-message-button"]`)
+      await control.command('waitFor', `${CHAT} [data-testid="message-assistant"]`, {
+        text: AFTER_ARCHIVE_RESULT,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      const currentConversation = () =>
+        requestExecutor(
+          control,
+          'runtime.tasks.get',
+          { taskId: TASK, resolveIdentityConversation: true },
+          uiTimeoutMs
+        )
+      const freshTask = await storyUntil(
+        async () => (await currentConversation()).task,
+        task => task?.status === 'done' && task.running !== true && Boolean(task.threadId),
+        modelResponseTimeoutMs,
+        'The new assistant conversation must complete'
+      )
+      assert.notEqual(freshTask.taskId, TASK, 'Reopening an assistant must create a separate task')
+      assert.equal(freshTask.taskId, imTarget.conversationTaskId)
+      assert.notEqual(freshTask.threadId, current.threadId)
+      const freshTranscript = await requestExecutor(
+        control,
+        'runtime.tasks.transcript',
+        { taskId: freshTask.taskId, includeFullContent: true },
+        uiTimeoutMs
+      )
+      const freshHistory = JSON.stringify(freshTranscript.messages)
+      assert.ok(freshHistory.includes(AFTER_ARCHIVE_RESULT))
+      const freshUserMessages = freshTranscript.messages
+        .filter(message => message.role === 'user')
+        .map(message => message.content)
+      assert.ok(freshUserMessages.includes(AFTER_ARCHIVE))
+      assert.ok(
+        !freshUserMessages.includes(FIRST),
+        'The new transcript must exclude the first session'
+      )
+      assert.ok(
+        !freshUserMessages.includes(SECOND),
+        'The new transcript must exclude the second session'
+      )
+      const archivedTasks = await requestExecutor(
+        control,
+        'runtime.archived_conversations.list',
+        {},
+        uiTimeoutMs
+      )
+      assert.ok(
+        archivedTasks.items.some(
+          task => task.taskId === TASK && task.threadId === current.threadId
+        ),
+        'Reopening an assistant must preserve its original archived conversation'
+      )
+      // A draft must survive while the mounted assistant changes its task address.
+      await control.command('fill', editor, { value: AFTER_DELETE })
+      assert.equal(
+        (
+          await requestExecutor(
+            control,
+            'runtime.tasks.archive',
+            { taskId: freshTask.taskId },
+            uiTimeoutMs
+          )
+        ).accepted,
+        true
+      )
+      const bothArchived = await requestExecutor(
+        control,
+        'runtime.archived_conversations.list',
+        {},
+        uiTimeoutMs
+      )
+      assert.ok(bothArchived.items.some(task => task.taskId === TASK))
+      assert.ok(bothArchived.items.some(task => task.taskId === freshTask.taskId))
+      assert.equal(
+        (
+          await requestExecutor(
+            control,
+            'runtime.archived_conversations.delete',
+            { taskId: freshTask.taskId },
+            uiTimeoutMs
+          )
+        ).accepted,
+        true
+      )
+      await storyUntil(
+        () => requestExecutor(control, 'runtime.archived_conversations.list', {}, uiTimeoutMs),
+        result =>
+          result.items.some(task => task.taskId === TASK) &&
+          !result.items.some(task => task.taskId === freshTask.taskId),
+        uiTimeoutMs,
+        'Permanent deletion must remove the replacement and preserve the original archive'
+      )
+      await storyUntil(
+        async () =>
+          Number(
+            await control.command('getElementCount', CHAT + ' [data-testid="message-assistant"]')
+          ),
+        count => count === 0,
+        uiTimeoutMs,
+        'The mounted assistant must discard its archived conversation view'
+      )
+      await control.command('clickWhenEnabled', CHAT + ' [data-testid="send-message-button"]')
+      await control.command('waitFor', CHAT + ' [data-testid="message-assistant"]', {
+        text: AFTER_DELETE_RESULT,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      const nextTask = await storyUntil(
+        async () => (await currentConversation()).task,
+        task => task?.status === 'done' && task.running !== true && Boolean(task.threadId),
+        modelResponseTimeoutMs,
+        'The assistant must create a fresh task after permanent deletion'
+      )
+      assert.notEqual(nextTask.taskId, freshTask.taskId)
+      assert.notEqual(nextTask.taskId, TASK)
+      assert.notEqual(nextTask.threadId, freshTask.threadId)
+      assert.notEqual(nextTask.threadId, current.threadId)
+      const resolvedCurrent = await requestExecutor(
+        control,
+        'runtime.stand_in.conversation',
+        { userId: USER, roleId: null, resolveOnly: true },
+        uiTimeoutMs
+      )
+      assert.equal(resolvedCurrent.conversationTaskId, nextTask.taskId)
+      const restored = await requestExecutor(
+        control,
+        'runtime.archived_conversations.unarchive',
+        { taskId: TASK },
+        uiTimeoutMs
+      )
+      assert.equal(restored.accepted, true)
+      const restoredHistory = await requestExecutor(
+        control,
+        'runtime.tasks.transcript',
+        { taskId: TASK, includeFullContent: true },
+        uiTimeoutMs
+      )
+      assert.ok(JSON.stringify(restoredHistory.messages).includes('后续消息仍在第二段'))
+      assert.ok(!JSON.stringify(restoredHistory.messages).includes(AFTER_ARCHIVE_RESULT))
+      const restoredLatestText = restoredHistory.messages.findLast(
+        message =>
+          message.role === 'assistant' &&
+          typeof message.content === 'string' &&
+          message.content.trim()
+      )?.content
+      assert.ok(restoredLatestText, 'The restored transcript must contain an assistant reply')
+      const deviceId = (await currentConversation()).deviceId
+      const route = new URLSearchParams({ deviceId, taskId: TASK })
+      await control.command('navigate', 'body', { value: `/runtime-tasks?${route}` })
+      await waitForWorkbenchDebugState(
+        control,
+        snapshot =>
+          snapshot.workbench?.currentRuntimeTask?.taskId === TASK &&
+          snapshot.workbench.currentRuntimeTask.threadId === current.threadId &&
+          snapshot.workbench.currentRuntimeTask.deviceId === deviceId,
+        'The restored Runtime task and original native thread must be open',
+        uiTimeoutMs
+      )
+      await control.command(
+        'waitFor',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="assistant-message-content"]`,
+        { text: restoredLatestText, visible: true, timeoutMs: uiTimeoutMs }
+      )
+      await control.command(
+        'waitFor',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="chat-message-input"][contenteditable="true"]`,
+        { visible: true, timeoutMs: uiTimeoutMs }
+      )
+      await control.command(
+        'fill',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="chat-message-input"][contenteditable="true"]`,
+        { value: AFTER_RESTORE }
+      )
+      await control.command(
+        'clickWhenEnabled',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
+      )
+      await control.command(
+        'waitFor',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="assistant-message-content"]`,
+        {
+          text: AFTER_RESTORE_RESULT,
+          timeoutMs: modelResponseTimeoutMs,
+        }
+      )
+      assert.equal((await settled(control)).threadId, current.threadId)
+      assert.equal((await currentConversation()).task.threadId, nextTask.threadId)
+      const retainedFresh = await requestExecutor(
+        control,
+        'runtime.tasks.transcript',
+        { taskId: nextTask.taskId, includeFullContent: true },
+        uiTimeoutMs
+      )
+      assert.ok(JSON.stringify(retainedFresh.messages).includes(AFTER_DELETE_RESULT))
+      assert.ok(!JSON.stringify(retainedFresh.messages).includes(AFTER_RESTORE_RESULT))
+      await openStoryPrimary(control)
+      await control.command('waitFor', `${CHAT} [data-testid="message-assistant"]`, {
+        text: AFTER_DELETE_RESULT,
+        timeoutMs: uiTimeoutMs,
+      })
     },
     diagnostics() {
       return {

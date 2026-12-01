@@ -88,6 +88,16 @@ impl RuntimeWorkRpcHandler {
                     move || async move { self.project_coordinator_conversation(payload).await },
                 )
             }
+            "runtime.project_coordinator.adopt_personal_team" => {
+                boxed_rpc(move || async move { self.adopt_local_personal_team(payload).await })
+            }
+            "runtime.issue_coordination.get"
+            | "runtime.issue_coordination.submit"
+            | "runtime.issue_coordination.decide" => {
+                boxed_rpc(
+                    move || async move { self.local_issue_coordination(method, payload).await },
+                )
+            }
             "runtime.project_coordinator.binding.get"
             | "runtime.project_coordinator.binding.save" => boxed_rpc(move || async move {
                 self.project_coordination_binding(method, payload).await
@@ -259,14 +269,6 @@ impl RuntimeWorkRpcHandler {
             "runtime.stand_in.work.run" => {
                 boxed_rpc(move || async move { self.run_connection_stand_in_work(payload).await })
             }
-            "runtime.stand_in.work.takeover" => {
-                boxed_rpc(move || async move { self.take_over_delegated_dingtalk_work(payload) })
-            }
-            "runtime.stand_in.work.verify_delivery" => {
-                boxed_rpc(
-                    move || async move { self.verify_delegated_dingtalk_delivery(payload).await },
-                )
-            }
             "runtime.stand_in.work.adjust" => {
                 boxed_rpc(move || async move { self.adjust_connection_stand_in_work(payload) })
             }
@@ -303,6 +305,9 @@ impl RuntimeWorkRpcHandler {
             "runtime.tasks.permissions.set" => {
                 boxed_rpc(move || async move { self.set_stand_in_task_permissions(payload).await })
             }
+            "runtime.tasks.inspect_live_diagnostics" => {
+                boxed_rpc(move || async move { self.inspect_live_conversation(&payload).await })
+            }
             "runtime.tasks.running_count" => {
                 boxed_rpc(move || async move { Ok(self.running_task_count()) })
             }
@@ -326,6 +331,9 @@ impl RuntimeWorkRpcHandler {
             }
             "runtime.tasks.transcript.acknowledge" => {
                 boxed_rpc(move || async move { self.acknowledge_transcript_turn(payload) })
+            }
+            "runtime.tasks.open_platform_task" => {
+                boxed_rpc(move || async move { self.open_platform_task(payload).await })
             }
             "runtime.tasks.create" => {
                 boxed_rpc(move || async move { self.create_task(payload).await })
@@ -483,9 +491,12 @@ impl RuntimeWorkRpcHandler {
                 boxed_rpc(move || async move { self.reveal_hook(payload).await })
             }
             "runtime.hooks.test" => boxed_rpc(move || async move { self.test_hook(payload).await }),
-            "runtime.runner.catalog" => {
-                boxed_rpc(move || async move { self.runner_catalog().await })
-            }
+            "runtime.runner.catalog" => boxed_rpc(move || async move {
+                if let Some(projects) = payload.get("codeProjects") {
+                    return self.control_list_projects(projects);
+                }
+                self.runner_catalog().await
+            }),
             "runtime.models.sync_creation_profiles" => {
                 boxed_rpc(move || async move { self.sync_creation_model_profiles(payload) })
             }

@@ -1,3 +1,4 @@
+import { parseRedisUsage } from '../resource-usage.mjs'
 import { writeCodexConfig, setMatrixUpstreamProtocol } from './desktop-build-flows.mjs'
 import { remoteDeviceE2EExtension } from '../remote-device-extension.mjs'
 import { createPreparationObserver } from './preparation-progress.mjs'
@@ -51,6 +52,8 @@ const BACKEND_PORT_CONFLICT_PATTERN = /Address already in use|AddrInUse/
 const REDIS_START_ATTEMPTS = 5
 const REDIS_READY_PATTERN = /Ready to accept connections/
 const REDIS_PORT_CONFLICT_PATTERN = /Address already in use|Failed listening on port/
+export const CLOUD_DEVICE_LIFECYCLE_THRESHOLD = '998.0.0'
+const CLOUD_DEVICE_LIFECYCLE_SIBLING_VERSION = '998.0.2'
 export const MANAGED_CLOUD_SANDBOX_ID = 'wework-e2e-managed-cloud-sandbox'
 const MYSQL_READY_TIMEOUT_MS = 60_000
 const MYSQL_HELPER = join(repoDir, 'wework', 'e2e', 'desktop', 'support', 'mysql-helper.py')
@@ -123,6 +126,7 @@ async function startMysqlServer(logPath) {
     '--bind-address=127.0.0.1',
     `--port=${port}`,
     '--mysqlx=0',
+    '--performance-schema=ON',
     '--skip-log-bin',
     '--max-connections=64',
     '--innodb-buffer-pool-size=64M',
@@ -606,6 +610,11 @@ class RealCloudEnvironment {
         WEGENT_PYTHON_UPSTREAM_URL: `http://127.0.0.1:${this.pythonBackendPort}`,
         WEGENT_RS_ROUTES_FILE: join(repoDir, 'backend-rs', 'config', 'routes.toml'),
         WEGENT_BACKEND_RS_ENV_FILE: join(repoDir, 'backend', '.env.example'),
+        ...(this.cloudLifecycle
+          ? {
+              CLOUD_DEVICE_UPGRADE_THRESHOLD: CLOUD_DEVICE_LIFECYCLE_THRESHOLD,
+            }
+          : {}),
         BREEZE_LOG_DIR: rustLogDirectory,
         RUST_LOG: `${this.backendEnv.RUST_LOG ?? 'info'},brz_http_gateway::proxy=debug,hyper::proto::h1::conn=debug,wegent_backend_rs::socketio::terminal_attach=info`,
       },
@@ -643,6 +652,54 @@ class RealCloudEnvironment {
     await stopProcessGroup(this.pythonBackend)
     this.rustBackend = null
     this.pythonBackend = null
+  }
+
+  resourceSamples = 0
+
+  async snapshotResourceUsage() {
+    const [rows, info] = await Promise.all([
+      mysqlRequest({
+        ...this.mysqlConnectionOptions,
+        operation: 'query',
+        sql: `SELECT DIGEST AS digest, COUNT_STAR AS statements,
+                     SUM_ROWS_EXAMINED AS rowsExamined
+              FROM performance_schema.events_statements_summary_by_digest
+              WHERE SCHEMA_NAME = %s AND DIGEST IS NOT NULL
+              UNION ALL
+              SELECT NULL, VARIABLE_VALUE, 0
+              FROM performance_schema.global_status
+              WHERE VARIABLE_NAME = 'Performance_schema_digest_lost'
+                AND EXISTS (SELECT 1 FROM performance_schema.setup_consumers
+                            WHERE NAME = 'statements_digest' AND ENABLED = 'YES')`,
+        params: [this.databaseName],
+      }),
+      commandOutputAsync(redisCliBinary(), [
+        '-h',
+        '127.0.0.1',
+        '-p',
+        String(this.redisPort),
+        'INFO',
+        'all',
+      ]),
+    ])
+    const status = rows.find(row => row.digest === null)
+    if (!status || this.mysql.exitCode !== null || this.mysql.signalCode !== null) {
+      throw new Error('MySQL statement digest instrumentation is unavailable')
+    }
+    return {
+      mysql: {
+        processId: this.mysql.pid,
+        lost: Number(status.statements),
+        digests: rows
+          .filter(row => row.digest !== null)
+          .map(row => ({
+            digest: row.digest,
+            statements: Number(row.statements),
+            rowsExamined: Number(row.rowsExamined),
+          })),
+      },
+      redis: parseRedisUsage(info, ++this.resourceSamples),
+    }
   }
 
   async queryDatabase(sql, params = []) {
@@ -970,6 +1027,8 @@ class RealCloudEnvironment {
       logFile: 'remote-docker-executor-runtime.log',
     })
     if (this.cloudLifecycle) {
+      this.remoteExecutorEnv.WEGENT_EXECUTOR_VERSION = CLOUD_DEVICE_LIFECYCLE_THRESHOLD
+      this.remoteDockerExecutorEnv.WEGENT_EXECUTOR_VERSION = CLOUD_DEVICE_LIFECYCLE_SIBLING_VERSION
       await this.provisionLifecycleSandbox()
     }
     this.remoteExecutor = await this.spawnExecutor(
@@ -1301,7 +1360,7 @@ class RealCloudEnvironment {
       matching = (await this.devices()).filter(
         device =>
           device.device_type === 'app' &&
-          device.device_id === appDevice.device_id &&
+          device.app_device_id === appDevice.app_device_id &&
           device.status === 'online'
       )
       if (matching.length === 2) break
@@ -1318,7 +1377,11 @@ class RealCloudEnvironment {
       'The real app Executors did not receive independent record-scoped routes'
     )
     assert.equal(new Set(matching.map(device => device.runtime_instance_id)).size, 2)
-    assert.ok(matching.every(device => device.app_device_id === appDevice.app_device_id))
+    assert.ok(matching.some(device => device.device_id === appDevice.device_id))
+    assert.ok(
+      matching.some(device => device.device_id.startsWith(`${appDevice.device_id}-`)),
+      'The second installation must receive a derived Kind name'
+    )
     return appDevice
   }
 
@@ -1498,7 +1561,7 @@ class RealCloudEnvironment {
     )
   }
 
-  async restartCloudExecutor({ beforeSpawn } = {}) {
+  async restartCloudExecutor({ beforeSpawn, version } = {}) {
     assert.ok(this.remoteExecutorEnv, 'The cloud Executor environment is not initialized')
     const previousDevice = await this.device(CLOUD_DEVICE_ID)
     const previousInstanceId = previousDevice?.runtime_instance_id
@@ -1507,7 +1570,9 @@ class RealCloudEnvironment {
     await this.waitForDeviceStatus(CLOUD_DEVICE_ID, 'offline', this.remoteExecutorLogPath)
     await beforeSpawn?.()
     this.remoteExecutor = await this.spawnExecutor(
-      this.remoteExecutorEnv,
+      version
+        ? { ...this.remoteExecutorEnv, WEGENT_EXECUTOR_VERSION: version }
+        : this.remoteExecutorEnv,
       this.remoteExecutorLogPath
     )
     const device = await this.waitForDeviceStatus(
@@ -1575,8 +1640,8 @@ class RealCloudEnvironment {
     return this.nevisSandboxService.restartRequests.length
   }
 
-  async waitForSandboxRestartRequest() {
-    return this.nevisSandboxService.waitForRestartRequest(0)
+  async waitForSandboxRestartRequest(afterCount = 0) {
+    return this.nevisSandboxService.waitForRestartRequest(afterCount)
   }
 
   async startGeneratedRemoteDevice({

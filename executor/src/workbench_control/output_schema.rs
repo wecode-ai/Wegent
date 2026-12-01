@@ -176,10 +176,32 @@ pub(super) fn capability(name: &str) -> Value {
         "cancel_connection_event_subscription" => {
             object(json!({"subscription":{"type":"object"}}), &["subscription"])
         }
-        "get_current_context" => object(
+        "get_control_context" => object(
             json!({"conversation_id":string(),"device_id":string(),
             "scope":string(),"continuation_scope":string(),"other_tools":array(string())}),
             &["conversation_id", "device_id", "scope"],
+        ),
+        "list_devices" => object(
+            json!({"items":array(object(json!({
+                "device_id":string(),"name":string(),"status":string(),"device_type":string(),
+                "bind_shell":string(),"is_default":{"type":"boolean"},"current":{"type":"boolean"},
+                "runtime_instance_id":nullable(string()),"app_device_id":nullable(string()),
+                "capabilities":array(string())
+            }), &["device_id","name","status","device_type","current"])),"total":{"type":"integer"}}),
+            &["items", "total"],
+        ),
+        "list_projects" => object(
+            json!({"items":array(object(json!({
+                "key":string(),"name":string(),"workspace_path":string(),
+                "roots":array(string()),"active":{"type":"boolean"}
+            }), &["key","name","workspace_path"])),"total":{"type":"integer"}}),
+            &["items", "total"],
+        ),
+        "resolve_model" => object(
+            json!({"device_id":string(),"name":string(),
+            "resolution":{"enum":["unique","missing","ambiguous"]},
+            "model":{"type":["object","null"]},"candidates":array(json!({"type":"object"}))}),
+            &["device_id", "name", "resolution", "model", "candidates"],
         ),
         "list_conversations" | "search_conversations" => conversation_page(),
         "get_conversation" | "bind_change_request" => conversation(),
@@ -200,25 +222,6 @@ pub(super) fn capability(name: &str) -> Value {
             json!({"operation":receipt(),"current_conversation":nullable(conversation()),
             "completion":{"const":"inspect_original_conversation"}}),
             &["operation", "current_conversation", "completion"],
-        ),
-        "get_conversation_creation_options" => object(
-            json!({"device_id":string(),"scope":string(),
-            "parameters":{"type":"object","description":"JSON Schema for create_conversation arguments."},
-            "models":model_catalog(),"configured_models":array(object(json!({"runtime":string(),
-                "modelName":string(),"modelType":{"const":"runtime"},"label":nullable(string()),
-                "source":{"const":"model_interface"}}), &["runtime","modelName","modelType","source"])),
-            "projects":array(object(json!({"key":string(),"name":string(),"workspace_path":string(),
-                "roots":array(string()),"active":{"type":"boolean"}}), &["key","name","workspace_path"])),
-            "composer_catalog":{"type":"object"},"composer_catalog_unavailable":{"type":"boolean"},
-            "execution_environments":{},"cloud_models":{}}),
-            &[
-                "device_id",
-                "scope",
-                "parameters",
-                "models",
-                "configured_models",
-                "projects",
-            ],
         ),
         "create_conversation" => {
             let mut result = action();

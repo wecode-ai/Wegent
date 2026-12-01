@@ -541,15 +541,23 @@ export function createElectronCapabilityRouter(
     attachments.finish(stringParam(params, 'uploadId'))
   )
   router.register('attachment.abort', params => attachments.abort(stringParam(params, 'uploadId')))
-  router.register('browser.open', params =>
-    browser.open({
+  router.register('browser.open', params => {
+    const observer =
+      params.viewportObserver === undefined ? undefined : recordParam(params, 'viewportObserver')
+    return browser.open({
       label: stringParam(params, 'label'),
       url: stringParam(params, 'url'),
       bounds: browserBoundsParam(params),
       visible: booleanParam(params, 'visible') ?? true,
       navigateExisting: booleanParam(params, 'navigateExisting') ?? true,
+      ...(observer && {
+        viewportObserver: {
+          id: stringParam(observer, 'id'),
+          windowLabel: stringParam(observer, 'windowLabel'),
+        },
+      }),
     })
-  )
+  })
   router.register('browser.openExternal', params =>
     openInExternalBrowser(stringParam(params, 'url'))
   )
@@ -576,6 +584,21 @@ export function createElectronCapabilityRouter(
         : null
     )
   })
+  router.register('browser.completeViewportResize', params =>
+    browser.completeViewportResize(
+      stringParam(params, 'label'),
+      stringParam(params, 'id'),
+      optionalStringParam(params, 'error')
+    )
+  )
+  router.register('browser.setViewportObserver', params =>
+    browser.setViewportObserver(
+      stringParam(params, 'label'),
+      stringParam(params, 'observerId'),
+      stringParam(params, 'windowLabel'),
+      requiredBooleanParam(params, 'observed')
+    )
+  )
   router.register('browser.navigate', params =>
     browser.navigate(stringParam(params, 'label'), stringParam(params, 'url'))
   )
@@ -1260,7 +1283,15 @@ export function createElectronCapabilityRouter(
   router.register('notification.acknowledgeReply', params =>
     acknowledgeNotificationReply(stringParam(params, 'id'), stringParam(params, 'accountKey'))
   )
-  router.register('preferences.get', () => preferences.read())
+  router.register('preferences.get', async params => {
+    const snapshot = await preferences.readSnapshot()
+    if (params.requireReadable === true && !snapshot.readable)
+      throw new HostCapabilityError(
+        'preferences_unreadable',
+        'Application preferences are unreadable'
+      )
+    return snapshot.preferences
+  })
   const updatePreferences = async (
     preferencePatch: Record<string, unknown>,
     expectedTelemetryConsentRevision?: number
@@ -1694,7 +1725,11 @@ export function registerDesktopServiceCapabilities(
     developer.setProcessExplorerAlwaysOnTop(booleanParam(params, 'alwaysOnTop') ?? false)
   )
   router.register('diagnostics.processSnapshot', async (options: ProcessSnapshotOptions = {}) => {
-    const snapshotOptions = { waitForSystemProcesses: options?.waitForSystemProcesses !== false }
+    if (options?.fresh !== undefined && typeof options.fresh !== 'boolean') invalidParam('fresh')
+    const snapshotOptions = {
+      waitForSystemProcesses: options?.waitForSystemProcesses !== false,
+      ...(options?.fresh === undefined ? {} : { fresh: options.fresh }),
+    }
     if (process.env.VITE_WEWORK_E2E !== 'true')
       return services.processExplorer.snapshot(snapshotOptions)
     const startedAt = Date.now()
@@ -1729,6 +1764,14 @@ export function registerDesktopServiceCapabilities(
   router.register('feedback.confirmBundle', params =>
     services.feedback.confirm(feedbackDecisionParam(params))
   )
+  router.register('feedback.submitBundle', params => {
+    const request = recordParam(params, 'request')
+    return services.feedback.submit(
+      requiredStringValue(request.stagingId, 'request.stagingId'),
+      requiredStringValue(request.title, 'request.title'),
+      requiredStringValue(request.description, 'request.description')
+    )
+  })
   router.register('feedback.discardBundle', params =>
     services.feedback.discard(feedbackDecisionParam(params))
   )

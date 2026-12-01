@@ -35,10 +35,7 @@ use wegent_executor::{
 #[cfg(unix)]
 use wegent_executor::{
     emitter::EventEnvelope,
-    local::backend::{
-        DeviceExtensionHandler, DeviceExtensionRunner, LocalRunningTaskTracker,
-        ManagedLocalTaskRunner,
-    },
+    local::backend::{DeviceExtensionHandler, DeviceExtensionRunner, PlatformTaskAdapter},
     process::{CommandSpec, StreamProcessEngine},
     runner::EventSink,
 };
@@ -142,11 +139,17 @@ async fn capability_sync_event_returns_ack_and_heartbeat_uses_reporter() {
         "mcps": [],
         "last_sync_at": "2026-06-26T00:00:00Z"
     }));
-    let client = LocalBackendClient::with_capability_reporter(
-        local_backend_config(),
-        transport.clone(),
-        reporter,
-    );
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let mut config = local_backend_config();
+    config.backend_url = serve_one_http_response(
+        json!({"protocolVersion":1,"contractRevision":3,"accountId":42})
+            .to_string()
+            .into_bytes(),
+        requests.clone(),
+    )
+    .await;
+    let backend_url = config.backend_url.clone();
+    let client = LocalBackendClient::with_capability_reporter(config, transport.clone(), reporter);
     let runner =
         LocalBackendRunner::from_client_and_runner(client.clone(), RecordingTaskRunner::default())
             .with_capability_sync_handler(sync.clone());
@@ -161,6 +164,7 @@ async fn capability_sync_event_returns_ack_and_heartbeat_uses_reporter() {
     .await
     .unwrap();
     assert_eq!(ack["success"], true, "{ack}");
+    assert_eq!(*sync.scopes.lock().unwrap(), vec![(backend_url, 42)]);
     assert_eq!(
         sync.payloads(),
         vec![json!({
@@ -170,6 +174,37 @@ async fn capability_sync_event_returns_ack_and_heartbeat_uses_reporter() {
             "mcps": []
         })]
     );
+    let repeated =
+        transport.handler("device:sync_capabilities").unwrap()(sync.payloads()[0].clone())
+            .await
+            .unwrap();
+    assert_eq!(repeated["success"], true, "{repeated}");
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert_eq!(sync.scopes.lock().unwrap().len(), 1);
+
+    let rejected_transport = RecordingTransport::default();
+    let mut rejected_config = local_backend_config();
+    rejected_config.backend_url = serve_one_http_response(
+        json!({"protocolVersion":1,"contractRevision":3,"accountId":0})
+            .to_string()
+            .into_bytes(),
+        Arc::new(Mutex::new(Vec::new())),
+    )
+    .await;
+    let rejected = LocalBackendRunner::from_client_and_runner(
+        LocalBackendClient::new(rejected_config, rejected_transport.clone()),
+        RecordingTaskRunner::default(),
+    )
+    .with_capability_sync_handler(sync.clone());
+    rejected.register_handlers();
+    let ack = rejected_transport
+        .handler("device:sync_capabilities")
+        .unwrap()(json!({"accountId":42,"mode":"replace","plugins":[]}))
+    .await
+    .unwrap();
+    assert_eq!(ack["success"], false, "{ack}");
+    assert_eq!(sync.payloads().len(), 2);
+    assert_eq!(sync.scopes.lock().unwrap().len(), 1);
 
     assert!(client.send_heartbeat(Duration::from_secs(1)).await.unwrap());
     let calls = transport.calls();
@@ -192,7 +227,14 @@ async fn default_local_backend_runner_wires_capability_sync_and_code_server_sess
     );
     let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", &codex_home.display().to_string());
     let transport = RecordingTransport::default();
-    let config = local_backend_config();
+    let mut config = local_backend_config();
+    config.backend_url = serve_one_http_response(
+        json!({"protocolVersion":1,"contractRevision":3,"accountId":42})
+            .to_string()
+            .into_bytes(),
+        Arc::new(Mutex::new(Vec::new())),
+    )
+    .await;
     let session_dir = config.local_workspace_root.join("code-session");
     let runner = LocalBackendRunner::new(config, transport.clone());
     runner.register_handlers();
@@ -1067,6 +1109,8 @@ async fn managed_local_task_runner_tracks_running_tasks_and_cancel_aborts_child_
     ));
     let _ = std::fs::remove_dir_all(&temp);
     std::fs::create_dir_all(&temp).unwrap();
+    let _lock = env_lock().await;
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", temp.to_str().unwrap());
     let pid_file = temp.join("child.pid");
     let script = temp.join("long-running.sh");
     std::fs::write(
@@ -1078,13 +1122,27 @@ async fn managed_local_task_runner_tracks_running_tasks_and_cancel_aborts_child_
     )
     .unwrap();
 
-    let tracker = LocalRunningTaskTracker::default();
     let sink = RecordingEventSink::default();
     let heartbeat_transport = RecordingTransport::with_responses(vec![
         json!({"success": true}),
         json!({"success": true}),
     ]);
-    let heartbeat_client = LocalBackendClient::with_capability_reporter_and_tracker(
+    let runner = PlatformTaskAdapter::new(
+        StreamProcessEngine::new(
+            // Execute the installed interpreter so macOS does not scan a fresh executable.
+            CommandSpec::new("/bin/sh").arg(script.display().to_string()),
+            TEST_PROCESS_TIMEOUT_SECONDS,
+            std::sync::Arc::new(wegent_executor::process_environment::CredentialEnvironment),
+            env!("CARGO_PKG_VERSION"),
+        ),
+        sink.clone(),
+        std::sync::Arc::new(wegent_executor::runtime_work::RuntimeWorkRpcHandler::new(
+            "test", "unused",
+        )),
+        uuid::Uuid::new_v4().to_string(),
+    );
+    let heartbeat_runner = runner.clone();
+    let heartbeat_client = LocalBackendClient::with_capability_reporter(
         local_backend_config(),
         heartbeat_transport.clone(),
         StaticCapabilityReporter::new(json!({
@@ -1096,19 +1154,8 @@ async fn managed_local_task_runner_tracks_running_tasks_and_cancel_aborts_child_
             "mcps": [],
             "last_sync_at": null
         })),
-        tracker.clone(),
-    );
-    let runner = ManagedLocalTaskRunner::new(
-        StreamProcessEngine::new(
-            // Execute the installed interpreter so macOS does not scan a fresh executable.
-            CommandSpec::new("/bin/sh").arg(script.display().to_string()),
-            TEST_PROCESS_TIMEOUT_SECONDS,
-            std::sync::Arc::new(wegent_executor::process_environment::CredentialEnvironment),
-            env!("CARGO_PKG_VERSION"),
-        ),
-        sink.clone(),
-        tracker.clone(),
-    );
+    )
+    .with_running_task_ids(move || heartbeat_runner.running_task_ids());
     let request = ExecutionRequest {
         task_id: "501".to_owned(),
         subtask_id: "502".to_owned(),
@@ -1124,13 +1171,13 @@ async fn managed_local_task_runner_tracks_running_tasks_and_cancel_aborts_child_
             format!(
                 "Child did not write {}: running={:?}, events={:?}",
                 pid_file.display(),
-                tracker.running_task_ids(),
+                runner.running_task_ids(),
                 sink.events()
             )
         },
     )
     .await;
-    assert_eq!(tracker.running_task_ids(), vec!["501".to_owned()]);
+    assert_eq!(runner.running_task_ids(), vec!["501".to_owned()]);
     assert!(heartbeat_client
         .send_heartbeat(Duration::from_secs(1))
         .await
@@ -1150,7 +1197,7 @@ async fn managed_local_task_runner_tracks_running_tasks_and_cancel_aborts_child_
         .parse::<u32>()
         .unwrap();
     wait_until(|| !process_is_alive(pid)).await;
-    assert!(tracker.running_task_ids().is_empty());
+    assert!(runner.running_task_ids().is_empty());
     assert!(heartbeat_client
         .send_heartbeat(Duration::from_secs(1))
         .await
@@ -1449,6 +1496,7 @@ impl LocalTaskController for FailingCancelTaskController {
 #[derive(Clone, Default)]
 struct RecordingCapabilitySync {
     payloads: Arc<Mutex<Vec<Value>>>,
+    scopes: Arc<Mutex<Vec<(String, i64)>>>,
 }
 
 impl RecordingCapabilitySync {
@@ -1458,6 +1506,13 @@ impl RecordingCapabilitySync {
 }
 
 impl CapabilitySyncRpcHandler for RecordingCapabilitySync {
+    fn bind_account_scope(&self, backend_url: &str, user_id: i64) -> Result<(), String> {
+        self.scopes
+            .lock()
+            .unwrap()
+            .push((backend_url.to_owned(), user_id));
+        Ok(())
+    }
     fn handle_sync_capabilities<'a>(
         &'a self,
         payload: Value,
@@ -1573,6 +1628,7 @@ impl LocalUpgradeService for RecordingUpgradeService {
 
 fn local_backend_config() -> LocalBackendConfig {
     LocalBackendConfig {
+        authenticated_user_id: None,
         backend_url: "http://localhost:8000".to_owned(),
         socket_url: "http://localhost:8000".to_owned(),
         auth_token: "wg-token".to_owned(),

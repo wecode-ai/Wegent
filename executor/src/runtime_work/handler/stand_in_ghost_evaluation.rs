@@ -237,8 +237,8 @@ struct Evaluation<'a> {
 
 enum ComparisonOutcome {
     Improvement(Vec<Value>),
-    Tied(usize),
-    Incomplete,
+    Tied(Vec<Value>),
+    Incomplete(Vec<Value>),
 }
 
 impl Evaluation<'_> {
@@ -277,14 +277,17 @@ impl Evaluation<'_> {
         let mut request = self.model.clone();
         request.task_id = format!("ghost-evaluation-{}", uuid::Uuid::new_v4());
         request.subtask_id = request.task_id.clone();
-        request.prompt = if instruction == JUDGE {
-            json!(format!("{instruction}\n{SCORE_DIMENSIONS}\n{input}"))
+        let schema = output_schema(fields);
+        let scoring = if instruction == JUDGE {
+            SCORE_DIMENSIONS
         } else {
-            json!(format!("{instruction}\n{input}"))
+            ""
         };
-        request
-            .extra
-            .insert("output_schema".into(), output_schema(fields));
+        // Some compatible model routes do not forward the transport output schema.
+        request.prompt = json!(format!(
+            "{instruction}\n{scoring}\nReturn exactly one JSON object matching this schema. Do not include markdown fences or surrounding prose. Schema: {schema}\n\n{input}"
+        ));
+        request.extra.insert("output_schema".into(), schema);
         let (stop, cancellation) = oneshot::channel();
         let options = CodexAppServerTurnOptions {
             cancellation: Some(cancellation),
@@ -319,13 +322,29 @@ impl Evaluation<'_> {
                 "Ghost evaluation did not complete",
             ));
         };
-        let value: Value = serde_json::from_str(&content).map_err(|_| invalid_response())?;
+        let value: Value = serde_json::from_str(&content).map_err(|error| {
+            log_executor_event(
+                "Stand-in evaluation result is not JSON",
+                &[
+                    ("role", self.role.to_owned()),
+                    ("category", format!("{:?}", error.classify())),
+                ],
+            );
+            invalid_response()
+        })?;
         if !fields
             .iter()
             .all(|field| value[*field].as_str().is_some_and(|s| !s.trim().is_empty()))
         {
             // The original prompt may legitimately be empty when there is no change.
             if !(instruction == PROPOSE && value["prompt"] == "" && value["reason"].is_string()) {
+                log_executor_event(
+                    "Stand-in evaluation result missing required fields",
+                    &[
+                        ("role", self.role.to_owned()),
+                        ("expected", fields.join(",")),
+                    ],
+                );
                 return Err(invalid_response());
             }
         }
@@ -400,16 +419,17 @@ impl Evaluation<'_> {
             let mut answers = json!({"caseId":case["id"],"baseline":baseline["answer"],"candidate":candidate["answer"]});
             let (verdict, reason, dimensions) =
                 self.judge(samples, case, &answers, index % 2 == 1).await?;
-            if verdict.blocks_proposal() {
-                return Ok(ComparisonOutcome::Incomplete);
-            }
             answers["reason"] = reason;
+            answers["verdict"] = json!(verdict.as_str());
             answers["dimensionRounds"] = json!([dimensions]);
             evaluations.push(answers);
+            if verdict.blocks_proposal() {
+                return Ok(ComparisonOutcome::Incomplete(evaluations));
+            }
             outcomes.push(verdict);
         }
         if !improved(&outcomes) {
-            return Ok(ComparisonOutcome::Tied(outcomes.len()));
+            return Ok(ComparisonOutcome::Tied(evaluations));
         }
         // Reuse the exact answers. Only prospective suggestions incur a second adjudication.
         for (index, ((case, answers), first)) in samples
@@ -424,17 +444,18 @@ impl Evaluation<'_> {
             }
             let (reverse, reason, dimensions) =
                 self.judge(samples, case, answers, index % 2 == 0).await?;
-            *first = first.confirmed_by(reverse);
-            if first.blocks_proposal() {
-                return Ok(ComparisonOutcome::Incomplete);
-            }
             answers["confirmationReason"] = reason;
+            answers["confirmationVerdict"] = json!(reverse.as_str());
             if let Some(rounds) = answers["dimensionRounds"].as_array_mut() {
                 rounds.push(dimensions);
             }
+            *first = first.confirmed_by(reverse);
+            if first.blocks_proposal() {
+                return Ok(ComparisonOutcome::Incomplete(evaluations));
+            }
         }
         if !improved(&outcomes) {
-            return Ok(ComparisonOutcome::Tied(outcomes.len()));
+            return Ok(ComparisonOutcome::Tied(evaluations));
         }
         for (answer, outcome) in evaluations.iter_mut().zip(outcomes) {
             answer["candidateWon"] = json!(outcome == Preference::Better);
@@ -467,40 +488,54 @@ impl Evaluation<'_> {
         let outcome = if !new.is_empty() && old.trim() != new {
             self.confirmed_improvements(&samples, old, new).await?
         } else {
-            ComparisonOutcome::Incomplete
+            ComparisonOutcome::Incomplete(Vec::new())
         };
         self.current()?;
         let device = self.device;
         let role = (self.role != "@primary").then_some(self.role);
-        let ComparisonOutcome::Improvement(evaluations) = outcome else {
-            let tied_samples = match outcome {
-                ComparisonOutcome::Tied(count) => Some(count),
-                _ => None,
-            };
-            return self
-                .store
-                .record_ghost_evaluation_no_change(
-                    self.user,
-                    device,
-                    role,
-                    self.version,
-                    &self.evidence,
-                    tied_samples,
-                )
-                .map_err(settings_error);
+        let (tied_samples, comparisons) = match outcome {
+            ComparisonOutcome::Improvement(evaluations) => {
+                return self
+                    .store
+                    .propose_trained_ghost(
+                        self.user,
+                        device,
+                        role,
+                        self.version,
+                        new,
+                        reason,
+                        &self.evidence,
+                        &json!(evaluations),
+                    )
+                    .map(|_| ())
+                    .map_err(settings_error);
+            }
+            ComparisonOutcome::Tied(rows) => (Some(rows.len()), rows),
+            ComparisonOutcome::Incomplete(rows) => (None, rows),
         };
+        let mut judgments = Vec::new();
+        for row in comparisons {
+            judgments.push(json!({
+                "caseId":row["caseId"],"round":"initial",
+                "verdict":row["verdict"],"reason":row["reason"]
+            }));
+            if row["confirmationVerdict"].is_string() {
+                judgments.push(json!({
+                    "caseId":row["caseId"],"round":"confirmation",
+                    "verdict":row["confirmationVerdict"],"reason":row["confirmationReason"]
+                }));
+            }
+        }
         self.store
-            .propose_trained_ghost(
+            .record_ghost_evaluation_no_change(
                 self.user,
                 device,
                 role,
                 self.version,
-                new,
-                reason,
                 &self.evidence,
-                &json!(evaluations),
+                tied_samples,
+                &judgments,
             )
-            .map(|_| ())
             .map_err(settings_error)
     }
 }
@@ -521,6 +556,15 @@ enum Preference {
 }
 
 impl Preference {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Better => "candidate_better",
+            Self::Equal => "tie",
+            Self::Worse => "baseline_better",
+            Self::Insufficient => "insufficient",
+        }
+    }
+
     fn blocks_proposal(self) -> bool {
         matches!(self, Self::Worse | Self::Insufficient)
     }
@@ -748,12 +792,14 @@ impl RuntimeWorkRpcHandler {
         evidence: Value,
     ) -> Result<(), AppIpcError> {
         let (user, version, role_id, device) = Self::training_identity(settings, role)?;
-        let config =
-            json!({"model":role["model"],"modelOptions":role["modelOptions"],"userId":user});
+        let mut config = json!({"model":role["model"],"modelOptions":role["modelOptions"],"userId":user,"teamRef":role["teamRef"]});
+        if role_id == "@primary" {
+            config["reviewModel"] = role["reviewModel"].clone();
+        }
         let payload = self
-            .prepare_background_stand_in_execution(
+            .prepare_stand_in_review_execution(
                 json!({"message":"Evaluate role behavior"}),
-                &config,
+                &mut config,
             )
             .await?;
         let mut model = execution_request(&payload)
