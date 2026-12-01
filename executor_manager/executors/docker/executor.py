@@ -552,7 +552,7 @@ class DockerExecutor(Executor):
             if base_image:
                 try:
                     self._check_container_health(
-                        task, executor_name, is_validation_task
+                        task, executor_name, container_id, is_validation_task
                     )
                 except RuntimeError:
                     if not self._should_keep_failed_validation_container(task):
@@ -835,7 +835,11 @@ class DockerExecutor(Executor):
         )
 
     def _check_container_health(
-        self, task: Dict[str, Any], executor_name: str, is_validation_task: bool
+        self,
+        task: Dict[str, Any],
+        executor_name: str,
+        container_id: str,
+        is_validation_task: bool,
     ) -> None:
         """
         Check if container is still running after startup.
@@ -847,7 +851,8 @@ class DockerExecutor(Executor):
 
         Args:
             task: Task data
-            executor_name: Name of the container to check
+            executor_name: Display name for diagnostics
+            container_id: Immutable ID of the container just started
             is_validation_task: Whether this is a validation task
         """
         # Wait a short time for container to potentially fail
@@ -856,7 +861,7 @@ class DockerExecutor(Executor):
         try:
             # Check container status
             inspect_result = self.subprocess.run(
-                ["docker", "inspect", "--format", "{{.State.Status}}", executor_name],
+                ["docker", "inspect", "--format", "{{.State.Status}}", container_id],
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -871,7 +876,7 @@ class DockerExecutor(Executor):
             if container_status == "exited":
                 # Container has exited, get logs to understand why
                 logs_result = self.subprocess.run(
-                    ["docker", "logs", "--tail", "50", executor_name],
+                    ["docker", "logs", "--tail", "50", container_id],
                     capture_output=True,
                     text=True,
                     timeout=10,
@@ -884,7 +889,7 @@ class DockerExecutor(Executor):
                         "inspect",
                         "--format",
                         "{{.State.ExitCode}}",
-                        executor_name,
+                        container_id,
                     ],
                     capture_output=True,
                     text=True,

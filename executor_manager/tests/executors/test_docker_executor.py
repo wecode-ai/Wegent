@@ -1029,6 +1029,9 @@ class TestDockerExecutor:
         for report in validation_report.call_args_list:
             assert "issued-token" not in report.kwargs["message"]
             assert "issued-token" not in report.kwargs.get("error_message", "")
+        diagnostics = [call.args[0] for call in mock_subprocess.run.call_args_list[-3:]]
+        assert [command[1] for command in diagnostics] == ["inspect", "logs", "inspect"]
+        assert {command[-1] for command in diagnostics} == {"validation-container-id"}
 
         if keep_failed:
             delete.assert_not_called()
