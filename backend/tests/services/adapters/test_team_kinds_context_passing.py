@@ -127,7 +127,7 @@ def test_get_user_teams_preserves_pipeline_context_passing(
     assert listed_team["bots"][1]["contextPassing"] == "none"
 
 
-def test_save_rejects_mixed_runtime_and_accepts_same_runtime_aliases(
+def test_pipeline_accepts_mixed_runtime_and_coordinate_requires_same_runtime(
     test_db: Session, test_user: User
 ) -> None:
     _create_public_shell(test_db)
@@ -137,30 +137,47 @@ def test_save_rejects_mixed_runtime_and_accepts_same_runtime_aliases(
     reviewer = _create_bot(test_db, test_user, "reviewer", "Codex")
     planner = _create_bot(test_db, test_user, "planner")
     workflow = {"mode": "coordinate"}
+    mixed_bots = [{"bot_id": leader.id}, {"bot_id": reviewer.id}]
     with pytest.raises(HTTPException, match=r"reviewer \(Codex\)") as exc:
         team_kinds_service.create_with_user(
             test_db,
             obj_in=TeamCreate(
                 name="mixed",
-                bots=[{"bot_id": leader.id}, {"bot_id": reviewer.id}],
+                bots=mixed_bots,
                 workflow=workflow,
             ),
             user_id=test_user.id,
         )
     assert exc.value.status_code == 400
 
-    team = _create_pipeline_team(test_db, test_user, leader, reviewer)
+    team = team_kinds_service.create_with_user(
+        test_db,
+        obj_in=TeamCreate(
+            name="mixed-pipeline",
+            bots=mixed_bots,
+            workflow={"mode": "pipeline"},
+        ),
+        user_id=test_user.id,
+    )
+    team_id = team["id"]
+    updated = team_kinds_service.update_with_user(
+        test_db,
+        team_id=team_id,
+        obj_in=TeamUpdate(description="Updated pipeline description"),
+        user_id=test_user.id,
+    )
+    assert updated["description"] == "Updated pipeline description"
     with pytest.raises(HTTPException, match=r"reviewer \(Codex\)") as exc:
         team_kinds_service.update_with_user(
             test_db,
-            team_id=team.id,
+            team_id=team_id,
             obj_in=TeamUpdate(workflow=workflow),
             user_id=test_user.id,
         )
     assert exc.value.status_code == 400
     saved = team_kinds_service.update_with_user(
         test_db,
-        team_id=team.id,
+        team_id=team_id,
         obj_in=TeamUpdate(
             bots=[{"bot_id": leader.id}, {"bot_id": planner.id}],
             workflow=workflow,

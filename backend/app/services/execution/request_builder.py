@@ -2418,23 +2418,20 @@ class TaskRequestBuilder:
             ghost_plugins = []
             ghost_exclusive_resources = []
 
-            if (
-                bot_spec
-                and bot_spec.ghostRef
-                and bot_spec.capability_mode != "follow_device"
-            ):
+            if bot_spec.ghostRef:
                 merged = self._get_bot_ghost_capabilities(bot, team)
-                ghost_skill_refs = {
-                    name: ref.model_dump() for name, ref in merged.skill_refs.items()
-                }
-
-                ghost_mcp_servers = [
-                    {"name": name, **config}
-                    for name, config in merged.mcp_servers.items()
-                ]
-                ghost_skills = list(merged.skills)
-                ghost_plugins = list(merged.plugins)
                 ghost_exclusive_resources = merged.exclusive_resources
+                if bot_spec.capability_mode != "follow_device":
+                    ghost_skill_refs = {
+                        name: ref.model_dump()
+                        for name, ref in merged.skill_refs.items()
+                    }
+                    ghost_mcp_servers = [
+                        {"name": name, **config}
+                        for name, config in merged.mcp_servers.items()
+                    ]
+                    ghost_skills = list(merged.skills)
+                    ghost_plugins = list(merged.plugins)
 
             # Resolve agent_config from model binding
             if runtime_model_config:

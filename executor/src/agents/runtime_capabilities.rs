@@ -390,7 +390,6 @@ pub async fn prepare_claude_runtime(
     prepare_project_custom_instructions(&task_dir);
     let cloud_roles = cloud_coordinate_roles(request)?;
     if cloud_roles.is_some() {
-        claude_mcp::validate_role_runtime(spec.program()).await?;
         clear_shared_role_skills(
             &task_dir,
             &super::coordinate_dispatch::exclusive_resources(request),
@@ -473,7 +472,12 @@ pub async fn prepare_claude_runtime(
     {
         mcp_environment::log_server_unavailable(request, "wework_space", "endpoint");
     }
-    spec = claude_mcp::prepare(&config_dir, request, &global_mcps, spec)?;
+    let (prepared_spec, requires_role_exclusions) =
+        claude_mcp::prepare(&config_dir, request, &global_mcps, spec)?;
+    spec = prepared_spec;
+    if requires_role_exclusions {
+        claude_mcp::validate_role_runtime(spec.program()).await?;
+    }
     log_runtime_event(
         request,
         "claude mcp config prepared",
@@ -880,11 +884,13 @@ fn missing_required_skills(
     plan: &SkillDeploymentPlan,
     report: &SkillDeploymentReport,
 ) -> Vec<String> {
+    let planned = plan.skills.iter().collect::<BTreeSet<_>>();
+    let failed = report.failed_skills.iter().collect::<BTreeSet<_>>();
     required_skills
         .iter()
         .filter(|skill| {
-            !plan.skills.contains(skill)
-                || report.failed_skills.contains(skill)
+            !planned.contains(skill)
+                || failed.contains(skill)
                 || !plan.skills_dir.join(skill).join("SKILL.md").is_file()
         })
         .cloned()

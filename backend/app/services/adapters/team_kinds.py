@@ -209,7 +209,9 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
             )
 
         collaboration_model = (obj_in.workflow or {}).get("mode", "pipeline")
-        self._validate_bots(db, obj_in.bots, user_id)
+        self._validate_bots(
+            db, obj_in.bots, user_id, collaboration_model=collaboration_model
+        )
 
         # Convert bots to members format
         members = []
@@ -1400,7 +1402,13 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
 
         if "bots" in update_data:
             # Validate bots
-            self._validate_bots(db, update_data["bots"], user_id, team=team)
+            self._validate_bots(
+                db,
+                update_data["bots"],
+                user_id,
+                collaboration_model=team_crd.spec.collaborationModel,
+                team=team,
+            )
 
             # Convert bots to members format
             from app.schemas.kind import BotTeamRef, TeamMember
@@ -1450,7 +1458,10 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
                 )
                 members.append(member)
             team_crd.spec.members = members
-        elif len(team_crd.spec.members) > 1:
+        elif (
+            team_crd.spec.collaborationModel != "pipeline"
+            and len(team_crd.spec.members) > 1
+        ):
             self._validate_member_shells(
                 self._shells_for_saved_members(db, team, team_crd)
             )
@@ -1632,6 +1643,7 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
         bots: List[BotInfo],
         user_id: int,
         *,
+        collaboration_model: str,
         team: Optional[Kind] = None,
     ) -> None:
         """
@@ -1680,7 +1692,9 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
                     detail=f"Teams using external API shells ({runtime}) must have exactly one bot. Found {len(bots)} bots.",
                 )
             shells[bot.id] = (bot.name, runtime)
-        self._validate_member_shells([shells[bot_id] for bot_id in bot_id_list])
+        # Pipeline dispatches each stage through the stage Bot's own Shell.
+        if collaboration_model != "pipeline":
+            self._validate_member_shells([shells[bot_id] for bot_id in bot_id_list])
 
     def _shells_for_saved_members(
         self, db: Session, team: Kind, team_crd: Team

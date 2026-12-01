@@ -1247,7 +1247,7 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
       })
     }
 
-    if (allBotIds.length > 1) {
+    if (mode !== 'pipeline' && allBotIds.length > 1) {
       const botsById = new Map(bots.map(bot => [bot.id, bot]))
       const leader = botsById.get(leaderBotId)
       const leaderShell = leader && getActualShellType(leader.shell_type, shellMap)

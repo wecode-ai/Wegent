@@ -4,12 +4,21 @@
 
 """Pipeline prompt resolution tests for TaskRequestBuilder."""
 
+import pytest
+
 from app.schemas.kind import Team
 from app.services.execution.request_builder import TaskRequestBuilder
 from shared.models.db import Kind
 
 
-def _create_ghost(test_db, *, user_id: int, name: str, system_prompt: str) -> Kind:
+def _create_ghost(
+    test_db,
+    *,
+    user_id: int,
+    name: str,
+    system_prompt: str,
+    capabilities: dict | None = None,
+) -> Kind:
     ghost = Kind(
         user_id=user_id,
         kind="Ghost",
@@ -19,7 +28,12 @@ def _create_ghost(test_db, *, user_id: int, name: str, system_prompt: str) -> Ki
             "apiVersion": "agent.wecode.io/v1",
             "kind": "Ghost",
             "metadata": {"name": name, "namespace": "default"},
-            "spec": {"systemPrompt": system_prompt, "mcpServers": {}, "skills": []},
+            "spec": {
+                "systemPrompt": system_prompt,
+                "mcpServers": {},
+                "skills": [],
+                **(capabilities or {}),
+            },
         },
         is_active=True,
     )
@@ -29,7 +43,14 @@ def _create_ghost(test_db, *, user_id: int, name: str, system_prompt: str) -> Ki
     return ghost
 
 
-def _create_bot(test_db, *, user_id: int, name: str, ghost_name: str) -> Kind:
+def _create_bot(
+    test_db,
+    *,
+    user_id: int,
+    name: str,
+    ghost_name: str,
+    capability_mode: str = "manual",
+) -> Kind:
     bot = Kind(
         user_id=user_id,
         kind="Bot",
@@ -42,6 +63,7 @@ def _create_bot(test_db, *, user_id: int, name: str, ghost_name: str) -> Kind:
             "spec": {
                 "ghostRef": {"name": ghost_name, "namespace": "default"},
                 "shellRef": {"name": "ClaudeCode", "namespace": "default"},
+                "capability_mode": capability_mode,
             },
         },
         is_active=True,
@@ -98,7 +120,10 @@ def _create_pipeline_team(
     return team
 
 
-def test_pipeline_bot_config_uses_current_stage_member_prompt(test_db, mocker):
+@pytest.mark.parametrize("capability_mode", ["manual", "follow_device"])
+def test_pipeline_bot_config_uses_current_stage_member_prompt(
+    test_db, mocker, capability_mode
+):
     """Pipeline stage two uses stage two bot and member prompt in runtime config."""
     user_id = 7
     _create_ghost(
@@ -112,6 +137,11 @@ def test_pipeline_bot_config_uses_current_stage_member_prompt(test_db, mocker):
         user_id=user_id,
         name="stage-two-ghost",
         system_prompt="STAGE_TWO_GHOST_PROMPT",
+        capabilities={
+            "exclusive_resources": ["stage-two"],
+            "skills": ["stage-two"],
+            "mcpServers": {"stage-two": {"url": "https://example.test/mcp"}},
+        },
     )
     first_bot = _create_bot(
         test_db,
@@ -124,6 +154,7 @@ def test_pipeline_bot_config_uses_current_stage_member_prompt(test_db, mocker):
         user_id=user_id,
         name="stage-two-bot",
         ghost_name="stage-two-ghost",
+        capability_mode=capability_mode,
     )
     team = _create_pipeline_team(
         test_db, user_id=user_id, first_bot=first_bot, second_bot=second_bot
@@ -154,6 +185,12 @@ def test_pipeline_bot_config_uses_current_stage_member_prompt(test_db, mocker):
     assert bot_configs[0]["role"] == "worker"
     assert "STAGE_TWO_GHOST_PROMPT" in bot_configs[0]["system_prompt"]
     assert "STAGE_TWO_MEMBER_PROMPT" in bot_configs[0]["system_prompt"]
+    assert bot_configs[0]["exclusive_resources"] == ["stage-two"]
+    expected_names = [] if capability_mode == "follow_device" else ["stage-two"]
+    assert bot_configs[0]["skills"] == expected_names
+    assert [
+        server["name"] for server in bot_configs[0]["mcp_servers"]
+    ] == expected_names
     assert "STAGE_ONE_MEMBER_PROMPT" not in bot_configs[0]["system_prompt"]
 
 
