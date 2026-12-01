@@ -2177,7 +2177,7 @@ class TaskRequestBuilder:
                 # configuration working instead of forcing a re-authorization.
                 configured_server = None
                 connector_connected = False
-                skill_data["connector_slug"] = str(service["connector_slug"])
+                slug = str(service["connector_slug"])
                 if user:
                     configured_server = user_mcp_service.get_enabled_mcp_server(
                         getattr(user, "preferences", None),
@@ -2187,13 +2187,18 @@ class TaskRequestBuilder:
                 user_id = getattr(user, "id", None)
                 if user_id is not None:
                     from app.services.connector_apps import connector_app_service
+                    from app.services.connector_builtin_apps import (
+                        resolve_builtin_connector_slug,
+                    )
 
-                    available, _ = connector_app_service.split_by_availability(
+                    available, pending = connector_app_service.split_by_availability(
                         self.db, user
                     )
-                    connector_connected = any(
-                        app.slug == str(service["connector_slug"]) for app in available
+                    slug = resolve_builtin_connector_slug(
+                        self.db, slug, [*available, *pending]
                     )
+                    connector_connected = any(app.slug == slug for app in available)
+                skill_data["connector_slug"] = slug
                 skill_data["connector_available"] = connector_connected
                 # Once the connector app is authorized it owns the tool surface;
                 # keeping both paths would expose every tool twice.
@@ -2870,6 +2875,7 @@ class TaskRequestBuilder:
             return [], [], []
         from app.services.execution.connector_guidance import (
             connector_authorization_link,
+            connector_keywords_match,
         )
 
         skill_apps = self._authorized_lazy_connector_apps(user)
@@ -2889,7 +2895,7 @@ class TaskRequestBuilder:
             if app.description:
                 description = f"{description} {app.description}"
             authorization_link = connector_authorization_link(app.slug)
-            matched = self._connector_keywords_match(prompt_text, app.keywords)
+            matched = connector_keywords_match(app, prompt_text)
             config = {
                 "name": skill_name,
                 "sandbox_deploy": False,
@@ -3035,6 +3041,8 @@ class TaskRequestBuilder:
         Placeholders match the runtime Skill pattern, so the executor resolves
         the backend URL and task token for its own network position.
         """
+        from app.services.execution.connector_guidance import connector_keywords_match
+
         headers = {"Authorization": "Bearer ${{task_token}}"}
         # Compact lazy discovery belongs to the Rust-owned public MCP route,
         # not the Python internal alias, which exposes direct tools only.
@@ -3066,7 +3074,7 @@ class TaskRequestBuilder:
                 }
             )
         for app in lazy_apps:
-            matched = self._connector_keywords_match(prompt_text, app.keywords)
+            matched = connector_keywords_match(app, prompt_text)
             if shell_type == "ClaudeCode" and not matched:
                 continue
             app_headers = {**headers, "X-Connector-App": app.slug}
@@ -3084,15 +3092,6 @@ class TaskRequestBuilder:
                 }
             )
         return servers
-
-    @staticmethod
-    def _connector_keywords_match(text: str, keywords: list[str]) -> bool:
-        """Match one keyword phrase; spaces require every term to be present."""
-        for keyword in keywords or []:
-            terms = [term for term in keyword.casefold().split() if term]
-            if terms and all(term in text for term in terms):
-                return True
-        return False
 
     @staticmethod
     def _extract_prompt_text(message: Union[str, list]) -> str:
