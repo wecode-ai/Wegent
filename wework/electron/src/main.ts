@@ -1477,7 +1477,10 @@ async function openProcessExplorerWindow(): Promise<void> {
     await window.loadURL(target.toString(), {
       extraHeaders: 'X-Wework-Window-Label: process-explorer',
     })
-    await waitForRendererSelector(window.webContents, '[data-testid="process-explorer-window"]')
+    await waitForRendererSelector(
+      window.webContents,
+      '[data-testid="process-explorer-window"], [data-testid="standalone-route-unavailable"]'
+    )
     window.show()
     window.focus()
   } catch (error) {

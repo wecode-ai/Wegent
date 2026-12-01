@@ -31,7 +31,7 @@
   },
   "paths": [
     "shared/assets/calendars/**",
-    "wework/src/features/automations/**",
+    "wework/dsh/ui-automations/src/**",
     "wework/src/types/automation.ts",
     "wework/src/api/projectAutomations.ts",
     "packages/collaboration/src/project-manage/automaticProcessing.ts",

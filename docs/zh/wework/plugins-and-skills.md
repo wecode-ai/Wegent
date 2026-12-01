@@ -22,7 +22,7 @@ Skill 为 AI 提供特定任务的操作说明和资源；插件可以组合 Ski
 
 出现“已安装，可在插件详情中完成授权”时，表示插件包已经安装；需要登录的应用仍须在插件详情完成连接后使用。刷新不会替你授权或切换账号。中断后可重新打开插件页并刷新，恢复尚未完成的本机操作。
 
-<!-- ui-source: src/components/settings/PluginSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-plugin-center/src/PluginSettingsPage.tsx -->
 
 ### 插件页逐项操作
 

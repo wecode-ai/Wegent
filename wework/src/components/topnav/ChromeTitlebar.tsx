@@ -7,7 +7,8 @@ import { TitlebarExtensionSlot } from '@extensions/titlebar'
 import { MacOSTitleBarDragRegion } from '@/components/layout/MacOSTitleBarDragRegion'
 import { WindowFrameControls } from '@/components/layout/WindowFrameControls'
 import { ApplicationMenuButton } from './ApplicationMenuButton'
-import { GlobalFeedbackButton } from '@/features/feedback/GlobalFeedbackButton'
+import { DshMenuActions } from '@/features/dsh-runtime/DshMenuActions'
+import { DESKTOP_TOP_BAR_BUTTON_CLASS } from '@/components/layout/DesktopTopBar'
 import type { CSSProperties, ReactNode } from 'react'
 import { useElementWidth } from '@wegent/collaboration/dom-events'
 import { WorkspaceTabStrip } from '@/features/workspace-tabs/WorkspaceTabStrip'
@@ -15,7 +16,6 @@ import type { WorkspaceTabKind } from '@/features/workspace-tabs/workspaceTabs'
 
 interface ChromeTitlebarProps {
   beforeTabs?: ReactNode
-  afterTabs?: ReactNode
   className?: string
   showWorkspacePortals?: boolean
   availableWorkspaceTabKinds?: readonly WorkspaceTabKind[]
@@ -23,7 +23,6 @@ interface ChromeTitlebarProps {
 
 export function ChromeTitlebar({
   beforeTabs,
-  afterTabs,
   className,
   showWorkspacePortals = true,
   availableWorkspaceTabKinds,
@@ -80,14 +79,11 @@ export function ChromeTitlebar({
             : undefined
         }
       />
-      {afterTabs && (
-        <div
-          data-testid="chrome-titlebar-after-tabs"
-          className="electron-titlebar-interactive-region ml-3 flex shrink-0 items-center"
-        >
-          {afterTabs}
-        </div>
-      )}
+      <div
+        id="titlebar-after-tabs-portal"
+        data-testid="chrome-titlebar-after-tabs"
+        className="electron-titlebar-interactive-region flex shrink-0 items-center"
+      />
 
       {showWorkspacePortals && isDesktop && <TitlebarExtensionSlot />}
       {showWorkspacePortals && (
@@ -139,9 +135,12 @@ export function ChromeTitlebar({
           {isDesktop && (
             <div
               data-testid="titlebar-feedback"
-              className="electron-titlebar-interactive-region pointer-events-auto flex h-full w-11 shrink-0 items-center justify-center md:w-7"
+              className="electron-titlebar-interactive-region pointer-events-auto flex h-full min-w-11 shrink-0 items-center justify-center empty:hidden md:min-w-7"
             >
-              <GlobalFeedbackButton />
+              <DshMenuActions
+                location="titlebar.actions"
+                buttonClassName={DESKTOP_TOP_BAR_BUTTON_CLASS}
+              />
             </div>
           )}
         </div>

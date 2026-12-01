@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act } from '@testing-library/react'
 import { toWegentStoreInstalledPlugin } from '@wegent/chat-core/codex-installed-plugins'
-import { createPluginRecoveryNotice } from '@/components/plugins/workspace/pluginRecoveryNotice'
-import type { PluginOperationNoticeState } from '@/components/plugins/PluginOperationNotice'
+import { createPluginRecoveryNotice } from '../../../dsh/ui-plugin-center/src/workspace/pluginRecoveryNotice'
+import type { PluginOperationNoticeState } from '../../../dsh/ui-plugin-center/src/PluginOperationNotice'
 import { pluginMarketplaceCacheKey } from './pluginMarketplaceCache'
 import {
   createLocalFirstPluginApi,

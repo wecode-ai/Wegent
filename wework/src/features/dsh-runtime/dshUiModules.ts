@@ -33,6 +33,11 @@ export function importDshUiModule<T>(module: string): Promise<T> {
   return loaded as Promise<T>
 }
 
+export function retryUnloadedDshUiModule(module: string): void {
+  const url = dshUiModuleUrl(module)
+  if (!loadedModules.has(url)) modulePromises.delete(url)
+}
+
 export function getLoadedDshUiModule<T>(module: string): T | null {
   return (loadedModules.get(dshUiModuleUrl(module)) as T | undefined) ?? null
 }

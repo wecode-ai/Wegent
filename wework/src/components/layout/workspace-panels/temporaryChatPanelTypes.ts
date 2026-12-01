@@ -1,7 +1,7 @@
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import type { AssistantInteractionRequest } from '@wegent/collaboration'
 import type { WorkspaceFileOpenOptions } from '@/types/workspace-files'
-import { type PrivateHistorySource } from '@/features/collaboration-exp/private/privateConversationHistory'
+import { type PrivateHistorySource } from '@/lib/privateConversationHistory'
 import type { ConversationModelControls } from './conversationModelControls'
 import { type ReactNode } from 'react'
 import { type RequestUserInputPayload } from '@/components/chat/RequestUserInputCard'

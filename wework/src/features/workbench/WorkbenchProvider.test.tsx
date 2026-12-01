@@ -28,7 +28,7 @@ import {
   getArchivedCleanupError,
   resetArchivedConversationsSettingsStateForTest,
 } from '@/components/settings/archivedConversationsSettingsState'
-import { buildAutomationTaskOptions } from '@/features/automations/automationDraft'
+import { buildAutomationTaskOptions } from '../../../dsh/ui-automations/src/automationDraft'
 import {
   CloudConnectionContext,
   DISCONNECTED_STATE,

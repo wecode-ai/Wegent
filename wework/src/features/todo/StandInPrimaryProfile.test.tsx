@@ -1,3 +1,5 @@
+import * as automationModule from '../../../dsh/ui-automations/src/route'
+import { installDshUiTestContributions } from '@/test/setup.dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createRef } from 'react'
@@ -268,6 +270,7 @@ test('keeps a schedule draft within its device scope and clears its editor after
       </WorkbenchContext.Provider>
     </AuthContext.Provider>
   )
+  await installDshUiTestContributions({}, { 'plugins/wework-ui-automations.js': automationModule })
   const view = render(profile(settings))
   fireEvent.click(await screen.findByTestId('create-automation-button'))
   fireEvent.change(await screen.findByTestId('automation-name-input'), {

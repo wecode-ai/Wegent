@@ -9,5 +9,11 @@
       "shard": 6,
       "position": 7000
     }
-  }
+  },
+  "paths": [
+    "wework/dsh/ui-reply-predictions/**",
+    "wework/src/features/reply-predictions/**",
+    "wework/src/api/runtime/replyPredictionApi.ts",
+    "wework/src/api/runtime/textGenerationCancellation.ts"
+  ]
 }

@@ -3,6 +3,7 @@ export const WEWORK_DSH_SLOTS = {
   app: 'wework.app',
   pluginsAction: 'wework.plugins.action',
   boardCardStatus: 'wework.board.card.status',
+  composerPrediction: 'wework.composer.prediction',
   composerAction: 'wework.composer.action',
   conversationSummary: 'wework.conversation.summary',
   home: 'wework.home',
