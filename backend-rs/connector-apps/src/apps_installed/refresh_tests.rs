@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use serde_json::json;
@@ -80,14 +81,41 @@ async fn token_endpoint_rate_limits_keep_the_grant() {
 
 #[tokio::test]
 async fn a_rate_limited_grant_is_reused_for_a_successful_retry() {
-    let limited = serve_response(
-        "HTTP/1.1 429 Too Many Requests\r\nretry-after: 1\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
-    )
+    let body = r#"{"error":"invalid_grant","error_description":"private-throttle-body"}"#;
+    let limited = serve_owned_response(format!(
+        "HTTP/1.1 429 Too Many Requests\r\nretry-after: 1\r\nx-acs-request-id: private/request/id\r\nx-request-id: retry-42\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    ))
     .await;
-    let error = request_tokens("documents", &limited, &[("grant_type", "refresh_token")])
+    let capture = RefreshLogCapture::default();
+    let error = capture
+        .capture(crate::with_request_id(
+            Some(crate::LogRequestId(Some("retry-client-42"))),
+            request_tokens(
+                "documents",
+                &limited,
+                &[("refresh_token", "original-refresh")],
+            ),
+        ))
         .await
         .unwrap_err();
     assert!(matches!(error, RefreshError::Provider(_)));
+    {
+        let events = capture.0.lock().unwrap();
+        let log = events
+            .iter()
+            .find(|event| event.contains("upstream_http_status=429"))
+            .expect("throttling emitted a structured event");
+        let fields = log.split_whitespace().collect::<Vec<_>>();
+        assert!(fields.contains(&"connector=\"documents\""));
+        assert!(fields.contains(&"request_id=\"retry-client-42\""));
+        assert!(fields.contains(&"upstream_request_id=\"retry-42\""));
+        assert!(!events.iter().any(|event| {
+            event.contains("private")
+                || event.contains("invalid_grant")
+                || event.contains("original-refresh")
+        }));
+    }
 
     let body =
         r#"{"access_token":"renewed-access","refresh_token":"renewed-refresh","expires_in":3600}"#;
@@ -561,6 +589,15 @@ fn grant_scopes_split_on_commas_and_whitespace() {
 #[derive(Clone, Default)]
 struct RefreshLogCapture(Arc<Mutex<Vec<String>>>);
 
+impl RefreshLogCapture {
+    async fn capture<F: Future>(&self, future: F) -> F::Output {
+        // Keep a second registered dispatcher so other tests cannot cache this
+        // callsite as disabled under their unscoped default.
+        let _inactive = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        future.with_subscriber(self.clone()).await
+    }
+}
+
 struct RefreshLogFields<'a>(&'a mut Vec<String>);
 
 impl tracing::field::Visit for RefreshLogFields<'_> {
@@ -594,9 +631,6 @@ impl tracing::Subscriber for RefreshLogCapture {
 /// request form, transport URL, or provider response.
 #[tokio::test]
 async fn token_endpoint_rejects_grants_and_logs_safe_diagnostics() {
-    // Keep a second registered dispatcher so other tests cannot cache this
-    // callsite as disabled under their unscoped default.
-    let _inactive = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     for (status, status_code, code) in [
         ("200 OK", 200, "bad_refresh_token"),
         ("400 Bad Request", 400, "invalid_grant"),
@@ -613,16 +647,16 @@ async fn token_endpoint_rejects_grants_and_logs_safe_diagnostics() {
         ))
         .await;
         let capture = RefreshLogCapture::default();
-        let result = crate::with_request_id(
-            Some(crate::LogRequestId(Some("1234abcd"))),
-            request_tokens(
-                "documents",
-                &endpoint,
-                &[("refresh_token", "private-request-token")],
-            ),
-        )
-        .with_subscriber(capture.clone())
-        .await;
+        let result = capture
+            .capture(crate::with_request_id(
+                Some(crate::LogRequestId(Some("1234abcd"))),
+                request_tokens(
+                    "documents",
+                    &endpoint,
+                    &[("refresh_token", "private-request-token")],
+                ),
+            ))
+            .await;
         assert!(matches!(result, Err(RefreshError::Rejected)));
         let events = capture.0.lock().unwrap();
         let log = events
