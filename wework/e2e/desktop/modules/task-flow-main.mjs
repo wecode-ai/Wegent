@@ -153,6 +153,7 @@ import {
 } from './windows-network-diagnostics.mjs'
 import { collectCodexSqliteDiagnostics } from './codex-sqlite-diagnostics.mjs'
 import { collectPluginRuntimeDiagnostics } from './plugin-runtime-diagnostics.mjs'
+import { captureMacCommandDeliveryStacks } from './startup-native-stack.mjs'
 import { captureFailureFollowup, failedWaitCondition } from './failure-followup.mjs'
 import { startRendererCpuProfile } from './renderer-cpu-profile.mjs'
 import { verifyWorkspaceReviewRefresh } from './workspace-review-refresh-flow.mjs'
@@ -4874,6 +4875,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     finishResourceBudget = undefined
     await finish?.({ failed: true }).catch(console.error)
     if (String(error).includes('Timed out delivering UI action')) {
+      await captureMacCommandDeliveryStacks(app)
       // Sample the stalled renderer without retrying or relaxing the failed command.
       const stopProfile = await startRendererCpuProfile(
         resultDir,
