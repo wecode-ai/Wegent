@@ -32,7 +32,7 @@ async fn token_endpoint_unstructured_4xx_keeps_the_grant() {
         "HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
     )
     .await;
-    let error = request_tokens(&endpoint, &[("grant_type", "refresh_token")])
+    let error = request_tokens("documents", &endpoint, &[("grant_type", "refresh_token")])
         .await
         .unwrap_err();
     assert!(matches!(error, RefreshError::Provider(_)));
@@ -45,7 +45,7 @@ async fn token_endpoint_invalid_client_keeps_the_grant() {
         "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     )).await;
-    let error = request_tokens(&endpoint, &[("grant_type", "refresh_token")])
+    let error = request_tokens("documents", &endpoint, &[("grant_type", "refresh_token")])
         .await
         .unwrap_err();
     assert!(matches!(error, RefreshError::Provider(_)));
@@ -57,7 +57,7 @@ async fn token_endpoint_5xx_answers_keep_the_grant() {
         "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
     )
     .await;
-    let error = request_tokens(&endpoint, &[("grant_type", "refresh_token")])
+    let error = request_tokens("documents", &endpoint, &[("grant_type", "refresh_token")])
         .await
         .unwrap_err();
     assert!(matches!(error, RefreshError::Provider(_)));
@@ -69,7 +69,7 @@ async fn token_endpoint_rate_limits_keep_the_grant() {
         "HTTP/1.1 429 Too Many Requests\r\nretry-after: 1\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
     )
     .await;
-    let error = request_tokens(&endpoint, &[("grant_type", "refresh_token")])
+    let error = request_tokens("documents", &endpoint, &[("grant_type", "refresh_token")])
         .await
         .unwrap_err();
     assert!(matches!(error, RefreshError::Provider(_)));
@@ -81,7 +81,7 @@ async fn a_rate_limited_grant_is_reused_for_a_successful_retry() {
         "HTTP/1.1 429 Too Many Requests\r\nretry-after: 1\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
     )
     .await;
-    let error = request_tokens(&limited, &[("grant_type", "refresh_token")])
+    let error = request_tokens("documents", &limited, &[("grant_type", "refresh_token")])
         .await
         .unwrap_err();
     assert!(matches!(error, RefreshError::Provider(_)));
@@ -94,6 +94,7 @@ async fn a_rate_limited_grant_is_reused_for_a_successful_retry() {
     ))
     .await;
     let payload = request_tokens(
+        "documents",
         &endpoint,
         &[
             ("grant_type", "refresh_token"),
@@ -282,9 +283,13 @@ async fn github_exchanges_a_valid_grant_over_http() {
     };
     let request = token_request(&github_app(), &config).expect("GitHub is configured");
 
-    let payload = request_tokens(request.endpoint(&config), &request.form("ghr-old"))
-        .await
-        .expect("the GitHub endpoint issued a grant");
+    let payload = request_tokens(
+        "github",
+        request.endpoint(&config),
+        &request.form("ghr-old"),
+    )
+    .await
+    .expect("the GitHub endpoint issued a grant");
     let grant = parse_grant(&payload).expect("the grant decodes");
 
     assert_eq!(grant.access_token, "gh-access");
@@ -312,9 +317,13 @@ async fn github_reports_a_revoked_grant_as_rejected() {
     };
     let request = token_request(&github_app(), &config).expect("GitHub is configured");
 
-    let error = request_tokens(request.endpoint(&config), &request.form("ghr-old"))
-        .await
-        .unwrap_err();
+    let error = request_tokens(
+        "github",
+        request.endpoint(&config),
+        &request.form("ghr-old"),
+    )
+    .await
+    .unwrap_err();
 
     assert!(matches!(error, RefreshError::Rejected));
 }
@@ -547,12 +556,25 @@ fn grant_scopes_split_on_commas_and_whitespace() {
 }
 
 /// A payload carrying `error` is the source's rejected grant.
-#[test]
-fn grant_with_error_member_is_rejected() {
-    assert!(matches!(
-        parse_grant(&json!({"error": "invalid_grant"})),
-        Err(RefreshError::Rejected)
-    ));
+#[tokio::test]
+async fn token_endpoint_rejects_grants_on_both_success_and_client_error_responses() {
+    for (status, code) in [
+        ("200 OK", "bad_refresh_token"),
+        ("400 Bad Request", "invalid_grant"),
+    ] {
+        let body = json!({"error": code}).to_string();
+        let endpoint = serve_owned_response(format!(
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\nx-acs-request-id: upstream-42\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        ))
+        .await;
+        let result = crate::with_request_id(
+            Some("1234abcd"),
+            request_tokens("documents", &endpoint, &[("grant_type", "refresh_token")]),
+        )
+        .await;
+        assert!(matches!(result, Err(RefreshError::Rejected)));
+    }
 }
 
 /// A malformed response must not destroy a renewable grant.

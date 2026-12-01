@@ -33,9 +33,14 @@ const NOT_OAUTH: &str = "Connector app does not use OAuth";
 async fn refresh_connector_connection(
     #[inject(state)] state: &Arc<ConnectorState>,
     #[auth] principal: InstalledAppsUser,
+    #[header("x-request-id")] request_id: Option<&str>,
     slug: String,
 ) -> Result<super::models::ConnectionResponse, FastApiError> {
-    refresh_for(&state.mysql, &principal.into_row(), &slug).await
+    crate::with_request_id(
+        request_id,
+        refresh_for(&state.mysql, &principal.into_row(), &slug),
+    )
+    .await
 }
 
 /// Handler body shared with the compatibility tests.
@@ -75,7 +80,16 @@ where
     if connection::response(Some(&ConnectorConnection::from_row(&row))).status == "expired" {
         refresh::refresh(mysql, app, user.users_id)
             .await
-            .map_err(map_refresh_error)?;
+            .map_err(|error| {
+                tracing::warn!(
+                    connector = %app.slug,
+                    request_id = crate::request_id().as_deref(),
+                    failure = error.kind(),
+                    trigger = "manual",
+                    "connector grant refresh failed"
+                );
+                map_refresh_error(error)
+            })?;
         row = db::find_connector_connection(mysql, slug, user.users_id)
             .await
             .map_err(internal_error)?
@@ -222,10 +236,7 @@ fn map_refresh_error(error: RefreshError) -> FastApiError {
         RefreshError::Unavailable => {
             FastApiError::detail(StatusCode::NOT_FOUND, CONNECTION_NOT_FOUND)
         }
-        other => {
-            tracing::warn!(%other, "connector grant refresh failed");
-            FastApiError::internal()
-        }
+        _ => FastApiError::internal(),
     }
 }
 

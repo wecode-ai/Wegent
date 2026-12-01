@@ -21,8 +21,13 @@ async fn list_connector_tools(
     #[auth] user: super::auth::ConnectorUser,
     #[header("x-connector-app")] app_scope: Option<&str>,
     #[header("x-connector-loading")] loading: Option<&str>,
+    #[header("x-request-id")] request_id: Option<&str>,
 ) -> Result<ConnectorToolListResponse, FastApiError> {
-    connector_tools(state, &user, app_scope, loading).await
+    crate::with_request_id(
+        request_id,
+        connector_tools(state, &user, app_scope, loading),
+    )
+    .await
 }
 
 /// Handler body for `GET /api/connector-runtime/tools`.

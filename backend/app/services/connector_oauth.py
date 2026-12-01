@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import secrets
 import time
 import uuid
@@ -18,6 +19,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import httpx
 from fastapi import HTTPException, status
 from jose import JWTError, jwt
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -66,12 +68,31 @@ class _RejectedRefresh(ValueError):
     """The provider explicitly rejected the stored refresh grant."""
 
 
-def _refresh_is_rejected(payload: object) -> bool:
-    return (
-        isinstance(payload, dict)
-        and isinstance(payload.get("error"), str)
-        and payload.get("error") in REJECTED_REFRESH_ERRORS
+def _report_refresh_rejection(
+    slug: str, response: httpx.Response, payload: object
+) -> bool:
+    code = payload.get("error") if isinstance(payload, dict) else None
+    if not isinstance(code, str) or code not in REJECTED_REFRESH_ERRORS:
+        return False
+    upstream_request_id = next(
+        (
+            value
+            for name in ("x-acs-request-id", "x-request-id")
+            if (value := response.headers.get(name))
+            and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value)
+        ),
+        None,
     )
+    logger.warning(
+        "connector token endpoint rejected the refresh token "
+        "connector=%s upstream_http_status=%d oauth_error_code=%s "
+        "upstream_request_id=%s trigger=automatic",
+        slug,
+        response.status_code,
+        code,
+        upstream_request_id,
+    )
+    return True
 
 
 def _session_key(session_id: str) -> str:
@@ -586,7 +607,7 @@ class ConnectorOAuthService:
                 )
                 response.raise_for_status()
                 payload = response.json()
-            if _refresh_is_rejected(payload):
+            if _report_refresh_rejection(connection.slug, response, payload):
                 raise _RejectedRefresh("Connector rejected the refresh grant")
             if not isinstance(payload, dict):
                 raise ValueError("Connector returned an invalid token payload")
@@ -630,7 +651,9 @@ class ConnectorOAuthService:
                 rejected = (
                     error.response.status_code < 500
                     and error.response.status_code != 429
-                    and _refresh_is_rejected(error.response.json())
+                    and _report_refresh_rejection(
+                        connection.slug, error.response, error.response.json()
+                    )
                 )
             except ValueError:
                 rejected = False
@@ -669,12 +692,26 @@ class ConnectorOAuthService:
         use the credentials another request just committed; the refresh that
         actually failed returns ``None`` and lets the caller ask for consent.
         """
-        recorded = connector_connection_service.reject_refresh_if_current(
-            db,
-            connection=connection,
-            expected_refresh_token_encrypted=grant,
-            clear_refresh_token=clear_refresh_token,
-        )
+        try:
+            recorded = connector_connection_service.reject_refresh_if_current(
+                db,
+                connection=connection,
+                expected_refresh_token_encrypted=grant,
+                clear_refresh_token=clear_refresh_token,
+            )
+        except SQLAlchemyError:
+            if clear_refresh_token:
+                logger.error(
+                    "could not clear rejected connector refresh token connector=%s",
+                    connection.slug,
+                )
+            raise
+        if clear_refresh_token:
+            logger.info(
+                "rejected connector refresh token cleanup completed connector=%s cleared=%s",
+                connection.slug,
+                recorded is not None,
+            )
         if recorded is not None:
             return None
         return connector_connection_service.get(

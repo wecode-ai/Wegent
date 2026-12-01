@@ -51,6 +51,18 @@ pub(crate) enum RefreshError {
     Database(MysqlError),
 }
 
+impl RefreshError {
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::Unavailable => "unavailable",
+            Self::Crypto(_) => "crypto",
+            Self::Provider(_) => "provider",
+            Self::Rejected => "rejected",
+            Self::Database(_) => "database",
+        }
+    }
+}
+
 impl std::fmt::Display for RefreshError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -201,7 +213,7 @@ where
     let form = request.form(&refresh_token);
     // A rejected request and a rejected payload both mean the stored grant is
     // unusable, so both must clear it before reporting the rejection.
-    let payload = match request_tokens(request.endpoint(config), &form).await {
+    let payload = match request_tokens(&app.slug, request.endpoint(config), &form).await {
         Ok(payload) => payload,
         Err(RefreshError::Rejected) => {
             return reject_grant(mysql, &row, expected, app, user_id).await;
@@ -228,7 +240,6 @@ where
             }
             reload(mysql, &app.slug, user_id).await
         }
-        Err(RefreshError::Rejected) => reject_grant(mysql, &row, expected, app, user_id).await,
         Err(error) => Err(error),
     }
 }
@@ -245,7 +256,23 @@ async fn reject_grant<M>(
 where
     M: Mysql,
 {
-    if reject_if_grant(mysql, row.kinds_id, expected).await? == 0 {
+    let rows_affected = reject_if_grant(mysql, row.kinds_id, expected)
+        .await
+        .inspect_err(|error| {
+            tracing::error!(
+                connector = %app.slug,
+                request_id = crate::request_id().as_deref(),
+                failure = error.kind(),
+                "could not clear rejected connector refresh token"
+            );
+        })?;
+    tracing::info!(
+        connector = %app.slug,
+        request_id = crate::request_id().as_deref(),
+        cleared = rows_affected > 0,
+        "rejected connector refresh token cleanup completed"
+    );
+    if rows_affected == 0 {
         let current = reload(mysql, app.slug.as_str(), user_id).await?;
         return if super::connection::is_usable(Some(&current)) {
             Ok(current)
@@ -302,7 +329,11 @@ fn refresh_form<'a>(client: &'a StoredClient, refresh_token: &'a str) -> Vec<(&'
 /// POST the form to the token endpoint.
 ///
 /// Configuration errors and malformed responses do not revoke a grant.
-async fn request_tokens(endpoint: &str, form: &[(&str, &str)]) -> Result<Value, RefreshError> {
+async fn request_tokens(
+    connector: &str,
+    endpoint: &str,
+    form: &[(&str, &str)],
+) -> Result<Value, RefreshError> {
     let client = HttpClient::builder()
         .connect_timeout(REFRESH_TIMEOUT)
         .read_timeout(REFRESH_TIMEOUT)
@@ -317,36 +348,47 @@ async fn request_tokens(endpoint: &str, form: &[(&str, &str)]) -> Result<Value, 
         .await
         .map_err(|error| RefreshError::Provider(error.to_string()))?;
     let status = response.status();
-    if !status.is_success() {
-        if status.is_client_error()
-            && status.as_u16() != 429
-            && let Ok(payload) = response.json::<Value>().await
-            && rejected_grant(&payload)
-        {
-            return Err(RefreshError::Rejected);
-        }
+    if !status.is_success() && (!status.is_client_error() || status.as_u16() == 429) {
         return Err(RefreshError::Provider(format!(
             "token endpoint answered {status}"
         )));
     }
-    response
-        .json::<Value>()
-        .await
-        .map_err(|error| RefreshError::Provider(error.to_string()))
+    let upstream_request_id = ["x-acs-request-id", "x-request-id"]
+        .iter()
+        .find_map(|name| crate::log_safe_request_id(response.headers().get(*name)?.to_str().ok()?))
+        .map(str::to_owned);
+    let payload = response.json::<Value>().await;
+    if let Ok(payload) = &payload
+        && let Some(oauth_error_code) = rejected_grant(payload)
+    {
+        tracing::warn!(
+            connector,
+            request_id = crate::request_id().as_deref(),
+            upstream_http_status = status.as_u16(),
+            oauth_error_code,
+            upstream_request_id = upstream_request_id.as_deref(),
+            "connector token endpoint rejected the refresh token"
+        );
+        return Err(RefreshError::Rejected);
+    }
+    if !status.is_success() {
+        return Err(RefreshError::Provider(format!(
+            "token endpoint answered {status}"
+        )));
+    }
+    payload.map_err(|error| RefreshError::Provider(error.to_string()))
 }
 
-fn rejected_grant(payload: &Value) -> bool {
-    matches!(
-        payload.get("error").and_then(Value::as_str),
-        Some("invalid_grant" | "bad_refresh_token")
-    )
+fn rejected_grant(payload: &Value) -> Option<&'static str> {
+    match payload.get("error").and_then(Value::as_str) {
+        Some("invalid_grant") => Some("invalid_grant"),
+        Some("bad_refresh_token") => Some("bad_refresh_token"),
+        _ => None,
+    }
 }
 
 /// Read a grant without mistaking protocol/configuration faults for revocation.
 fn parse_grant(payload: &Value) -> Result<TokenGrant, RefreshError> {
-    if rejected_grant(payload) {
-        return Err(RefreshError::Rejected);
-    }
     if payload.get("error").is_some_and(|error| !error.is_null()) {
         return Err(RefreshError::Provider("OAuth token endpoint error".into()));
     }

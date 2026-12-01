@@ -87,16 +87,6 @@ def _install_token_endpoint(
     monkeypatch: pytest.MonkeyPatch,
     on_post: Callable[[dict[str, Any]], dict[str, Any]],
 ) -> None:
-    class Response:
-        def __init__(self, payload: dict[str, Any]) -> None:
-            self._payload = payload
-
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> dict[str, Any]:
-            return self._payload
-
     class Client:
         async def __aenter__(self) -> "Client":
             return self
@@ -104,8 +94,12 @@ def _install_token_endpoint(
         async def __aexit__(self, *_args) -> None:
             return None
 
-        async def post(self, _url: str, **kwargs: Any) -> Response:
-            return Response(on_post(kwargs["data"]))
+        async def post(self, url: str, **kwargs: Any) -> httpx.Response:
+            return httpx.Response(
+                200,
+                request=httpx.Request("POST", url),
+                json=on_post(kwargs["data"]),
+            )
 
     monkeypatch.setattr(
         "app.services.connector_oauth.httpx.AsyncClient",

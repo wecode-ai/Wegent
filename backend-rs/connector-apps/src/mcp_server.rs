@@ -66,6 +66,7 @@ async fn connectors_sse_post(
     #[header("authorization")] authorization: Option<&str>,
     #[header("x-connector-app")] app_scope: Option<&str>,
     #[header("x-connector-loading")] loading: Option<&str>,
+    #[header("x-request-id")] request_id: Option<&str>,
     body: &[u8],
 ) -> Response {
     let message = match transport::prepare_message(accept, content_type, protocol_version, body) {
@@ -79,28 +80,35 @@ async fn connectors_sse_post(
         }
     };
     let app_scope = app_scope.map(str::trim).filter(|slug| !slug.is_empty());
-    match request.method.as_str() {
-        "tools/list" => {
-            let tools = if loading == Some("lazy") {
-                list_deferred_tools(state, authorization, app_scope).await
-            } else {
-                list_tools(state, authorization, app_scope).await
-            };
-            transport::json_response(
-                StatusCode::OK,
-                protocol::success_body(&request.id, &json!({ "tools": tools })),
-            )
+    crate::with_request_id(request_id, async {
+        match request.method.as_str() {
+            "tools/list" => {
+                let tools = if loading == Some("lazy") {
+                    list_deferred_tools(state, authorization, app_scope).await
+                } else {
+                    list_tools(state, authorization, app_scope).await
+                };
+                transport::json_response(
+                    StatusCode::OK,
+                    protocol::success_body(&request.id, &json!({ "tools": tools })),
+                )
+            }
+            "tools/call" => {
+                let result = if loading == Some("lazy") {
+                    call_deferred_tool(state, authorization, app_scope, request.params.as_ref())
+                        .await
+                } else {
+                    call_tool(state, authorization, app_scope, request.params.as_ref()).await
+                };
+                transport::json_response(
+                    StatusCode::OK,
+                    protocol::success_body(&request.id, &result),
+                )
+            }
+            _ => transport::json_response(StatusCode::OK, dispatch(&request)),
         }
-        "tools/call" => {
-            let result = if loading == Some("lazy") {
-                call_deferred_tool(state, authorization, app_scope, request.params.as_ref()).await
-            } else {
-                call_tool(state, authorization, app_scope, request.params.as_ref()).await
-            };
-            transport::json_response(StatusCode::OK, protocol::success_body(&request.id, &result))
-        }
-        _ => transport::json_response(StatusCode::OK, dispatch(&request)),
-    }
+    })
+    .await
 }
 
 /// Builds the JSON-RPC reply for one request.
