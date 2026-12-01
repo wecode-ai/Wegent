@@ -89,6 +89,11 @@ pub struct ExecutionApp {
 }
 
 impl ExecutionApp {
+    pub fn normalized_endpoint(&self) -> Option<String> {
+        let endpoint = self.config.mcp_url.trim_end_matches('/');
+        (!endpoint.is_empty()).then(|| endpoint.to_ascii_lowercase())
+    }
+
     pub fn represents_builtin(&self, slug: &str) -> bool {
         self.config.slug == slug
             || builtin_endpoints().get(slug).is_some_and(|endpoint| {

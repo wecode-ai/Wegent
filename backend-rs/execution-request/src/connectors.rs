@@ -331,11 +331,21 @@ fn connector_guidance(
         .filter(|skill| skill.get("mcpServers").is_some())
         .filter_map(|skill| skill["connector_slug"].as_str())
         .collect();
+    let selected_endpoints: HashSet<_> = apps
+        .iter()
+        .filter(|app| selected_slugs.contains(app.config.slug.as_str()))
+        .filter_map(App::normalized_endpoint)
+        .collect();
     let pending: Vec<_> = apps
         .iter()
         .filter(|app| {
             !app.available
                 && !personal_slugs.contains(app.config.slug.as_str())
+                && (selected_slugs.contains(app.config.slug.as_str())
+                    || selected_endpoints.is_empty()
+                    || app
+                        .normalized_endpoint()
+                        .is_none_or(|endpoint| !selected_endpoints.contains(&endpoint)))
                 && (app.config.tool_loading_mode == "static"
                     || selected_slugs.contains(app.config.slug.as_str())
                     || message.contains(&app.config.slug.to_lowercase())

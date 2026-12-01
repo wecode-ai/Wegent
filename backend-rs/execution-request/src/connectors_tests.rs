@@ -420,6 +420,49 @@ fn explicitly_selected_provider_skill_uses_published_alias_with_no_keyword_match
 }
 
 #[test]
+fn provider_guidance_only_requests_authorization_for_the_selected_publication() {
+    let endpoint = "https://mcp-gw.dingtalk.com/oauth/server/aitable";
+    let chosen = "published-ai-table";
+    let duplicate = "published_ai_table";
+    for available in [false, true] {
+        let mut request = request("Chat");
+        request.prompt = json!("Create a DingTalk AI Table");
+        request.skill_configs = vec![json!({
+            "name": "dingtalk-ai-table", "connector_slug": "dingtalk_aitable"
+        })];
+        request.user_selected_skills = vec![json!("dingtalk-ai-table")];
+        let mut chosen_app = app(chosen, "lazy", available);
+        chosen_app.provider_slug = Some("dingtalk_aitable");
+        chosen_app.config = row_to_app(&row(
+            chosen,
+            json!({
+                "toolLoadingMode": "lazy", "mcpUrl": endpoint
+            }),
+        ));
+        let mut duplicate_app = app(duplicate, "lazy", false);
+        duplicate_app.keywords = vec!["ai table".into()];
+        duplicate_app.config = row_to_app(&row(
+            duplicate,
+            json!({
+                "toolLoadingMode": "lazy", "mcpUrl": format!("{endpoint}/")
+            }),
+        ));
+        assemble(&mut request, &[duplicate_app, chosen_app], false);
+        assert!(
+            !request
+                .system_prompt
+                .contains(&format!("connector-oauth?slug={duplicate}"))
+        );
+        assert_eq!(
+            request
+                .system_prompt
+                .contains(&format!("connector-oauth?slug={chosen}")),
+            !available,
+        );
+    }
+}
+
+#[test]
 fn unauthorized_apps_have_guidance_but_no_callable_tools() {
     let mut request = request("Chat");
     let user_message = request.prompt.clone();

@@ -101,6 +101,10 @@ def _has_personal_mcp_config(user: User, provider_slug: str) -> bool:
     return configured is not None
 
 
+def _normalized_endpoint(app: ConnectorApp) -> str:
+    return (app.mcp_url or "").rstrip("/").casefold()
+
+
 def _dedupe_by_endpoint(apps: list[ConnectorApp]) -> list[ConnectorApp]:
     """Keep one entry per upstream URL.
 
@@ -111,7 +115,7 @@ def _dedupe_by_endpoint(apps: list[ConnectorApp]) -> list[ConnectorApp]:
     seen: set[str] = set()
     unique: list[ConnectorApp] = []
     for app in apps:
-        key = (app.mcp_url or app.slug).rstrip("/").casefold()
+        key = _normalized_endpoint(app) or app.slug.casefold()
         if key in seen:
             continue
         seen.add(key)
@@ -197,10 +201,20 @@ def build_connector_guidance_section(
     # Static apps are expected to be directly available, so a pending static
     # app always warrants an authorization hint. Lazy apps are only surfaced
     # when the current message explicitly mentions or matches one of them.
+    selected_endpoints = {
+        _normalized_endpoint(app)
+        for app in visible_apps
+        if app.slug in provider_connectors and app.mcp_url
+    }
     selected = [
         app
         for app in pending
-        if not _has_personal_mcp_config(
+        if (
+            app.slug in provider_connectors
+            or not selected_endpoints
+            or _normalized_endpoint(app) not in selected_endpoints
+        )
+        and not _has_personal_mcp_config(
             user, provider_connectors.get(app.slug, app.slug)
         )
         and (app.slug in provider_connectors or _is_in_use(app, mention))

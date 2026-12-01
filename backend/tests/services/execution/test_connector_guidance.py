@@ -374,6 +374,34 @@ def test_apps_sharing_an_endpoint_are_listed_once(
     assert section.count("wegent://modal/connector-oauth") == 1
 
 
+@pytest.mark.parametrize("connected", [False, True])
+def test_selected_provider_alias_owns_its_endpoint_guidance(
+    test_db: Session, test_admin_user: User, test_user: User, connected: bool
+) -> None:
+    endpoint = "https://mcp-gw.dingtalk.com/oauth/server/aitable"
+    chosen, duplicate = "published-ai-table", "published_ai_table"
+    for slug, url in [(chosen, endpoint), (duplicate, endpoint + "/")]:
+        _create_app(
+            test_db,
+            test_admin_user,
+            slug=slug,
+            mcp_url=url,
+            tool_loading_mode="lazy",
+            keywords=["ai table"],
+        )
+    if connected:
+        _connect(test_db, chosen, test_user.id)
+
+    guidance = connector_guidance.build_connector_guidance_section(
+        test_db,
+        test_user,
+        mention="Create a DingTalk AI Table",
+        provider_skills={"dingtalk-ai-table"},
+    )
+    assert f"connector-oauth?slug={duplicate}" not in guidance
+    assert (f"connector-oauth?slug={chosen}" in guidance) is not connected
+
+
 def test_apps_with_a_personal_url_are_not_prompted_for_oauth(
     test_db: Session, test_admin_user: User, test_user: User
 ) -> None:
