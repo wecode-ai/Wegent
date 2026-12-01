@@ -693,6 +693,7 @@ export function createDesktopScenario({
   let readSingleTaskRendererMetrics
   let singleTaskStartMetrics
   let markSingleTask
+  const warmupModelRequest = Promise.withResolvers()
   const singleModelRequest = Promise.withResolvers()
   const singleStreamCompletion = Promise.withResolvers()
   const concurrentResponses = new Map()
@@ -748,6 +749,7 @@ export function createDesktopScenario({
       const modelRequest = JSON.parse(body)
       if (handleModelMaintenanceRequest(modelRequest, response)) return true
       if (body.includes(warmupPrompt)) {
+        warmupModelRequest.resolve()
         const id = 'wework-profile-warmup'
         response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
         response.end(
@@ -1014,7 +1016,12 @@ export function createDesktopScenario({
         }
         await control.command('fill', composer, { value: warmupPrompt })
         await control.command('press', composer, { key: 'Enter' })
-        await observeText(client, target, warmupText, textTimeoutMs)
+        await withTimeout(
+          warmupModelRequest.promise,
+          modelResponseTimeoutMs,
+          'The renderer warmup task did not reach the isolated model service'
+        )
+        await observeText(client, target, warmupText, uiTimeoutMs)
         await waitForWorkbenchDebugState(
           control,
           ({ isBusy }) => isBusy === false,
