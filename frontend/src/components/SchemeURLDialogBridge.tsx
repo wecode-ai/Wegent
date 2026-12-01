@@ -42,6 +42,7 @@ export default function SchemeURLDialogBridge() {
   const [activeModal, setActiveModal] = useState<OpenDialogDetail | null>(null)
   const authorizationRequest = useRef(0)
   const dismissAuthorizationToast = useRef<(() => void) | null>(null)
+  const personalOAuthRuns = useRef(new Map<string, Promise<void>>())
 
   useEffect(
     () => () => {
@@ -349,6 +350,7 @@ export default function SchemeURLDialogBridge() {
           onOpenChange={setIsMcpProviderConfigOpen}
           providerId={mcpProviderId}
           serviceId={mcpProviderServiceId}
+          pendingOAuthRuns={personalOAuthRuns.current}
         />
       ) : null}
       <ConnectorOAuthDialog

@@ -29,6 +29,7 @@ interface McpProviderConfigDialogProps {
   onOpenChange: (open: boolean) => void
   providerId: string
   serviceId?: string
+  pendingOAuthRuns?: Map<string, Promise<void>>
 }
 
 export function McpProviderConfigDialog({
@@ -36,6 +37,7 @@ export function McpProviderConfigDialog({
   onOpenChange,
   providerId,
   serviceId = 'docs',
+  pendingOAuthRuns,
 }: McpProviderConfigDialogProps) {
   const { t } = useTranslation('common')
   const { toast } = useToast()
@@ -52,6 +54,9 @@ export function McpProviderConfigDialog({
   const oauthRunRef = useRef<{ id: number; active: boolean } | null>(null)
   const oauthRunIdRef = useRef(0)
   const oauthWindowRef = useRef<Window | null>(null)
+  const localOAuthRuns = useRef(new Map<string, Promise<void>>())
+  const oauthRuns = pendingOAuthRuns ?? localOAuthRuns.current
+  const serviceKey = `${providerId}/${serviceId}`
 
   const resolvedServiceName = useMemo(() => {
     const translated = t(`${providerId}.services.${serviceId}.default_name`)
@@ -67,12 +72,18 @@ export function McpProviderConfigDialog({
 
   useEffect(() => {
     if (!open) return
+    let cancelled = false
 
     const loadConfig = async () => {
       try {
         setLoading(true)
         setSaved(false)
+        // A closed dialog can still be restoring this service's configuration.
+        const pending = oauthRuns.get(serviceKey)
+        if (pending) await pending
+        if (cancelled) return
         const config = await userApis.getMcpProviderService(providerId, serviceId)
+        if (cancelled) return
         setService(config)
         setDraftUrl(config.auth_mode === 'oauth' ? '' : config.url)
         setDraftOAuthUrl(config.auth_mode === 'oauth' ? config.url : '')
@@ -80,17 +91,21 @@ export function McpProviderConfigDialog({
           config.oauth_supported && !config.enabled ? 'oauth' : (config.auth_mode ?? 'url')
         )
       } catch {
+        if (cancelled) return
         toast({
           variant: 'destructive',
           title: t(`${providerId}.load_failed`),
         })
       } finally {
-        setLoading(false)
+        if (!cancelled) setLoading(false)
       }
     }
 
-    loadConfig()
-  }, [open, providerId, serviceId, toast, t])
+    void loadConfig()
+    return () => {
+      cancelled = true
+    }
+  }, [open, providerId, serviceId, oauthRuns, serviceKey, toast, t])
 
   useEffect(() => {
     if (open) return
@@ -110,6 +125,7 @@ export function McpProviderConfigDialog({
   )
 
   const handleSave = async () => {
+    if (oauthRuns.has(serviceKey)) return
     try {
       setSaving(true)
       setSaved(false)
@@ -130,15 +146,12 @@ export function McpProviderConfigDialog({
     }
   }
 
-  const handleConnect = async () => {
-    if (!service?.oauth_supported) return
-
+  const connect = async (previous: NonNullable<typeof service>) => {
     if (oauthRunRef.current) oauthRunRef.current.active = false
     const run = { id: ++oauthRunIdRef.current, active: true }
     oauthRunRef.current = run
     const isCurrentRun = () => oauthRunRef.current?.id === run.id
     const isActiveRun = () => isCurrentRun() && run.active
-    const previous = { ...service }
     let authorizationSucceeded = false
     let session: Awaited<ReturnType<typeof userApis.createMcpProviderOAuthSession>> | null = null
 
@@ -166,6 +179,7 @@ export function McpProviderConfigDialog({
     // persisted before session discovery, so open a placeholder immediately.
     const popup = window.open('/mcp-oauth-pending.html', '_blank')
     if (popup) popup.opener = null
+    oauthWindowRef.current = popup
     let authorizationWindow: Window | null = popup
 
     try {
@@ -250,6 +264,17 @@ export function McpProviderConfigDialog({
       })
     } finally {
       if (isCurrentRun()) setConnecting(false)
+    }
+  }
+
+  const handleConnect = async () => {
+    if (!service?.oauth_supported || oauthRuns.has(serviceKey)) return
+    const pending = connect(service)
+    oauthRuns.set(serviceKey, pending)
+    try {
+      await pending
+    } finally {
+      oauthRuns.delete(serviceKey)
     }
   }
 
@@ -414,7 +439,9 @@ export function McpProviderConfigDialog({
               variant="primary"
               type="button"
               onClick={handleSave}
-              disabled={loading || saving || !currentDraftUrl.trim() || saveRequiresOAuth}
+              disabled={
+                loading || saving || connecting || !currentDraftUrl.trim() || saveRequiresOAuth
+              }
               data-testid={`save-${providerId}-mcp-dialog-button`}
             >
               {saving ? (

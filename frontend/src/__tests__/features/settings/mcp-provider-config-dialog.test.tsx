@@ -406,8 +406,9 @@ describe('McpProviderConfigDialog', () => {
     expect(userApis.pollMcpProviderOAuthSession).toHaveBeenCalledTimes(2)
   })
 
-  it('keeps reconnect disabled until a cancelled OAuth attempt finishes rollback', async () => {
+  it('waits for rollback before loading configuration after dismissing and reopening', async () => {
     const popup = { close: jest.fn(), location: { replace: jest.fn() } }
+    const pendingOAuthRuns = new Map<string, Promise<void>>()
     let resolveRollback!: (value: ReturnType<typeof serviceConfig>) => void
     const rollbackPromise = new Promise<ReturnType<typeof serviceConfig>>(resolve => {
       resolveRollback = resolve
@@ -436,6 +437,7 @@ describe('McpProviderConfigDialog', () => {
         onOpenChange={jest.fn()}
         providerId="dingtalk"
         serviceId="ai_table"
+        pendingOAuthRuns={pendingOAuthRuns}
       />
     )
 
@@ -443,31 +445,24 @@ describe('McpProviderConfigDialog', () => {
     await waitFor(() => expect(connectButton).toBeEnabled())
     fireEvent.click(connectButton)
 
-    view.rerender(
-      <McpProviderConfigDialog
-        open={false}
-        onOpenChange={jest.fn()}
-        providerId="dingtalk"
-        serviceId="ai_table"
-      />
-    )
-    view.rerender(
+    view.unmount()
+    render(
       <McpProviderConfigDialog
         open
         onOpenChange={jest.fn()}
         providerId="dingtalk"
         serviceId="ai_table"
+        pendingOAuthRuns={pendingOAuthRuns}
       />
     )
 
-    await waitFor(() =>
-      expect(screen.getByTestId('dingtalk-ai_table-oauth-connect')).toBeDisabled()
-    )
     await waitFor(() => expect(userApis.updateMcpProviderService).toHaveBeenCalledTimes(2))
+    expect(userApis.getMcpProviderService).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('dingtalk-ai_table-oauth-connect')).toBeDisabled()
 
     resolveRollback(serviceConfig({ url: OAUTH_URL, auth_mode: 'oauth' }))
     await waitFor(() => expect(screen.getByTestId('dingtalk-ai_table-oauth-connect')).toBeEnabled())
+    expect(userApis.getMcpProviderService).toHaveBeenCalledTimes(2)
   })
 
   it('keeps API Key mode available when OAuth is unsupported', async () => {
