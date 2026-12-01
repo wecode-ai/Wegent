@@ -280,7 +280,13 @@ function classifyByMessage(
     /\bexit code\s*:?\s*-?\d+/.test(outerMessage) ||
     /\bexited(?: immediately)? with (?:code|status)\s*:?\s*-?\d+/.test(outerMessage)
   if (hasDatabaseDriverMarker) {
-    return outerMessage.includes('traceback (most recent call last):') && hasExecutorExitMarker
+    // Docker emits this prefix before log excerpts, which may lack a traceback.
+    const hasDockerExitPrefix =
+      /^(?:container exited immediately: )?container exited with code (?:-?\d+|unknown)\. logs:/.test(
+        outerMessage.trimStart()
+      )
+    return hasDockerExitPrefix ||
+      (outerMessage.includes('traceback (most recent call last):') && hasExecutorExitMarker)
       ? 'container_error'
       : 'generic_error'
   }

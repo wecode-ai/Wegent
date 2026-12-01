@@ -56,6 +56,23 @@ describe('errorParser', () => {
         expect(parseError(error).type).toBe('container_error')
       })
 
+      it.each(['', 'Container exited immediately: '])(
+        'uses the container retry policy for Docker exit logs without a traceback (%s)',
+        prefix => {
+          const error =
+            prefix +
+            'Container exited with code 1. Logs: sqlalchemy.exc.OperationalError: connection lost'
+          expect(parseError(error, 'generic_error')).toMatchObject({
+            type: 'container_error',
+            category: 'runtime',
+            retryPolicy: 'after_change',
+            retryable: false,
+            originalError: error,
+          })
+          expect(parseError(error, 'storage_error').type).toBe('storage_error')
+        }
+      )
+
       it('should keep database service errors as generic_error', () => {
         const error = '(pymysql.err.OperationalError) (2003, "Can not connect to MySQL server")'
         expect(parseError(error).type).toBe('generic_error')
@@ -65,7 +82,7 @@ describe('errorParser', () => {
         const error =
           "(pymysql.err.OperationalError) (1064, 'syntax error')\n" +
           '[SQL: INSERT INTO logs (executor_name, message) VALUES ' +
-          "('worker', 'Traceback (most recent call last): exit code 1')]"
+          "('worker', '\nContainer exited with code 1. Logs: Traceback (most recent call last): exit code 1')]"
         expect(parseError(error).type).toBe('generic_error')
       })
     })

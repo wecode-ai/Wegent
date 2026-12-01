@@ -486,6 +486,12 @@ jobs:
           PLUGIN_AUTH_REDIS_TEST_URL: redis://127.0.0.1:6379/15
         run: uv run pytest integration_checks/test_plugin_account_auth_mysql.py integration_checks/test_plugin_write_races_mysql.py integration_checks/test_plugin_connection_requests_mysql.py integration_checks/test_plugin_policy_bootstrap_mysql.py integration_checks/test_plugin_batch_reads_mysql.py integration_checks/test_streaming_block_index_redis.py -n 0
 
+      - name: Verify atomic subtask reads with InnoDB
+        working-directory: backend
+        env:
+          SUBTASK_TEST_MYSQL_URL: mysql+pymysql://root:plugin_auth_test@127.0.0.1:3306/plugin_auth_test
+        run: uv run pytest integration_checks/test_subtask_reads_mysql.py -n 0
+
       - name: Verify MCP OAuth refresh and authorization races with InnoDB and Redis
         working-directory: backend
         env:

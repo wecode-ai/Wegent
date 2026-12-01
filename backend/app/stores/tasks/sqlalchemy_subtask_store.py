@@ -633,15 +633,24 @@ class SqlAlchemySubtaskStore(SubtaskRuntimeReads):
             Subtask.status.in_(statuses),
         )
         query = self._filter_owner_user_id(query, owner_user_id=owner_user_id)
+        query = query.order_by(Subtask.message_id.desc(), Subtask.id.desc())
         if for_update:
-            query = query.with_for_update()
-        row = query.order_by(Subtask.message_id.desc(), Subtask.id.desc()).first()
-        if row is None:
-            return None
-        subtasks = self._load_ordered(
-            db, [row[0]], include_contexts=False, for_update=for_update
+            row = query.with_for_update().first()
+            if row is None:
+                return None
+            subtasks = self._load_ordered(
+                db, [row[0]], include_contexts=False, for_update=True
+            )
+            return subtasks[0] if subtasks else None
+
+        # LIMIT prevents MySQL from merging the narrow sort into the payload
+        # query. The join reads both from the same statement snapshot.
+        latest_id = query.limit(1).subquery()
+        return (
+            db.query(Subtask)
+            .join(latest_id, Subtask.id == latest_id.c.id)
+            .one_or_none()
         )
-        return subtasks[0] if subtasks else None
 
     def get_latest_running_assistant_by_task(
         self, db: Session, *, task_id: int, owner_user_id: Optional[int] = None
@@ -679,11 +688,13 @@ class SqlAlchemySubtaskStore(SubtaskRuntimeReads):
     def list_by_task_desc(
         self, db: Session, *, task_id: int, owner_user_id: Optional[int] = None
     ) -> list[Subtask]:
-        # Sort ids only: MySQL filesorts whole rows otherwise (error 1038).
-        query = db.query(Subtask.id).filter(Subtask.task_id == task_id)
+        query = db.query(Subtask, Subtask.message_id).filter(Subtask.task_id == task_id)
         query = self._filter_owner_user_id(query, owner_user_id=owner_user_id)
-        rows = query.order_by(Subtask.message_id.desc(), Subtask.id.desc()).all()
-        return self._load_ordered(db, [row[0] for row in rows], include_contexts=False)
+        # This list is unbounded. Sort snapshot keys in Python so MySQL does
+        # not filesort the payload, even when ORM objects are already cached.
+        rows = query.all()
+        rows.sort(key=lambda row: (row.message_id, row.Subtask.id), reverse=True)
+        return [subtask for subtask, _ in rows]
 
     def list_completed_before_message_id(
         self,

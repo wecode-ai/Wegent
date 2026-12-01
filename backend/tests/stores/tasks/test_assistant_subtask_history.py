@@ -158,7 +158,7 @@ def test_ordered_task_history_preserves_filters_without_sorting_large_payloads(
 
 
 @pytest.mark.parametrize("owner_id", [None, 10, 20])
-def test_list_by_task_desc_sorts_ids_without_sorting_large_payloads(
+def test_list_by_task_desc_returns_ordered_payloads_without_a_database_sort(
     test_db: Session,
     assistant_history: dict,
     history_statements: list[str],
@@ -177,7 +177,24 @@ def test_list_by_task_desc_sorts_ids_without_sorting_large_payloads(
         assert subtask.prompt == "original prompt"
         assert subtask.error_message == "Task output exceeded the device callback limit"
     assert not any("subtask_contexts" in s for s in history_statements)
-    _assert_id_sort_projection(history_statements)
+    assert len(history_statements) == 1
+    assert "ORDER BY" not in history_statements[0]
+
+
+def test_list_by_task_desc_orders_by_database_keys_with_cached_rows(
+    test_db: Session,
+    assistant_history: dict,
+) -> None:
+    cached = test_db.get(Subtask, 44)
+    assert cached is not None and cached.message_id == 1
+    test_db.query(Subtask).filter(Subtask.id == 44).update(
+        {Subtask.message_id: 5}, synchronize_session=False
+    )
+    assert cached.message_id == 1
+
+    rows = SqlAlchemySubtaskStore().list_by_task_desc(test_db, task_id=42)
+
+    assert [row.id for row in rows] == [44, 41, 42]
 
 
 @pytest.mark.parametrize("for_update", [False, True])
@@ -216,7 +233,10 @@ def test_latest_assistant_by_statuses_sorts_ids_without_sorting_large_payloads(
         assert latest.prompt == "original prompt"
         assert latest.error_message == "Task output exceeded the device callback limit"
     assert not any("subtask_contexts" in s for s in history_statements)
-    _assert_id_sort_projection(history_statements)
+    if for_update:
+        _assert_id_sort_projection(history_statements)
+    else:
+        assert len(history_statements) == 1
 
 
 def test_locked_latest_assistant_refreshes_cached_state_without_sorting_payloads(
