@@ -8,6 +8,23 @@ sidebar_position: 80
 
 下表的“随场景”表示文件本身没有独立运行要求。分片注册不证明远端任务执行，例如 embedded-browser 在 Cloud 分片中明确创建本地项目。“待审”表示尚缺执行路径证据。
 
+## 已追踪到执行断言的用户故事
+
+下面记录代码能验证的行为。CI 执行结果需要对应提交的 checkpoint 日志。每条记录都应能从用户操作追踪到设备标识、任务标识和验收结果。
+
+| 用户目标 | 在 Wework 中的操作 | 执行归属和结果的证据 | CI checkpoint |
+| --- | --- | --- | --- |
+| 第一次接入一台远端机器并让它创建文件 | 在设备设置中添加设备，复制接入命令，等待新设备在线，在该设备创建文件夹项目，发送创建文件的请求，再追问 | 测试用命令中的 ID 和凭据启动真实执行器。工作台任务的 deviceId 等于新生成的 ID，工作区路径匹配，目标文件内容正确。追问后校验设备身份请求 | remote-device-onboarding |
+| 在写文件的过程中排队一条追问，又决定取消 | 打开云端项目并发送请求，回复尚在流式输出时提交追问，切到另一会话，再切回取消排队 | 其他会话不显示源队列，返回原任务后队列项仍在，取消后消失；首轮工具输出及写入文件已核验 | core-task-flow |
+| 继续已有的云端对话并读回两轮消息 | 在原任务中追问，回复期间离开并返回，结束后再次切换和返回 | 原会话恢复首轮与追问的用户和助手消息，逐项核对顺序及出现次数 | core-task-flow |
+| 从一条已完成的回复派生任务，独立探索另一方案 | 在云端项目选择源回复的派生按钮，在新会话发送请求，再打开源会话 | 从目标执行器的任务索引检查父任务 ID 与工作目录，派生会话收到回复，源会话没有派生消息 | core-task-flow |
+| 从同一分支并行处理两个任务 | 选中远端设备、目录和起始分支，分别发起两个工作树任务 | 两个工作树的 HEAD 均为所选提交，目录及标记文件隔离，远端 runtime 日志记录各自的 cwd | cloud-worktree-create |
+| 撤回还没轮到的云端工作树任务 | 在已占满执行槽的云端设备上发起第二个任务，看到排队后归档取消 | 该任务 ID 的远端索引标记已归档，取消前后均无模型调用、工作树目录或容器目录 | cloud-worktree-queued-cancel |
+| 查看云端任务改动的文件并在相同目录使用终端 | 在远端工作树任务打开文件、Git 面板和终端 | 目标设备记录的终端目录等于任务的工作树，文件面板与 Git 面板展示该工作树专属的变更 | cloud-worktree-tools |
+| 归档后恢复尚有本地改动的云端工作树 | 归档运行中的任务，撤销后再归档，从归档设置恢复 | 远端工作树记录包含快照引用和提交，恢复后的标记文件内容与归档前一致 | cloud-worktree-archive-restore |
+
+## 文件清单
+
 | 文件 | 云端执行器验证 | 判断依据 |
 | --- | --- | --- |
 | `wework/e2e/desktop/bombadil/appearance.ts` | 无需 | 断言外观选择和 DOM 主题 |
@@ -158,7 +175,7 @@ sidebar_position: 80
 | `wework/e2e/desktop/catalog/question-discussion.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
 | `wework/e2e/desktop/catalog/quota-recovery.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
 | `wework/e2e/desktop/catalog/release-package-startup.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/remote-device-onboarding.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
+| `wework/e2e/desktop/catalog/remote-device-onboarding.json` | 需要 | verifyDisabledRemoteSessionCapabilities 检查界面接入的设备、任务和产物 |
 | `wework/e2e/desktop/catalog/remote-task-access.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
 | `wework/e2e/desktop/catalog/renderer-storage.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
 | `wework/e2e/desktop/catalog/reply-prediction-auth.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
