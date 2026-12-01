@@ -2043,15 +2043,34 @@ function installApplicationMenu(): void {
 
 /**
  * Offers to reclaim the managed-component blobs that the committed component
- * state no longer references. The dialog only reports what the manager itself
- * measured, so a stale menu entry can never claim space it will not free.
+ * state no longer references. Every failure surfaces as a native dialog, so the
+ * entry never becomes a click that silently does nothing; the menu stays
+ * available and the user can retry.
  */
 async function cleanupComponentCacheFromMenu(): Promise<void> {
-  const controller = componentUpdates
-  if (!controller) throw new Error('The desktop components are not prepared yet')
   const window = applicationMenuWindow()
   if (!window || window.isDestroyed()) return
   const copy = await readNativeDialogCopy(nativeDialogLanguage)
+  try {
+    await offerComponentCacheCleanup(window, copy)
+  } catch (error) {
+    console.error('[component-cache] cleanup failed', error)
+    await dialog.showMessageBox(window, {
+      type: 'error',
+      message: copy.component_cache_failed,
+      buttons: [copy.component_cache_dismiss],
+      defaultId: 0,
+      cancelId: 0,
+    })
+  }
+}
+
+async function offerComponentCacheCleanup(
+  window: BrowserWindow,
+  copy: Record<string, string>
+): Promise<void> {
+  const controller = componentUpdates
+  if (!controller) throw new Error('The desktop components are not prepared yet')
   const usage = await controller.componentCacheUsage()
   if (usage.directories === 0) {
     await dialog.showMessageBox(window, {
@@ -2075,18 +2094,7 @@ async function cleanupComponentCacheFromMenu(): Promise<void> {
     cancelId: 0,
   })
   if (response !== 1) return
-  const reclaimed = await controller.pruneCache().catch(async (error: unknown) => {
-    console.error('[component-cache] cleanup failed', error)
-    await dialog.showMessageBox(window, {
-      type: 'error',
-      message: copy.component_cache_failed,
-      buttons: [copy.component_cache_dismiss],
-      defaultId: 0,
-      cancelId: 0,
-    })
-    return null
-  })
-  if (!reclaimed) return
+  const reclaimed = await controller.pruneCache()
   await dialog.showMessageBox(window, {
     type: 'info',
     message: nativeDialogTemplate(copy.component_cache_done, {
