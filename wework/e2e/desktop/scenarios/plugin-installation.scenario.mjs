@@ -67,16 +67,17 @@ async function publishPersonalWarningFixture(cloud, slug) {
   return { pluginId: initialized.pluginId, slug }
 }
 
-async function verifyOfficialWorkspaceInstall(control, cloud, timeoutMs) {
-  const slug = 'official-workspace-install-warning-e2e'
+async function verifyWeworkMarketplaceInstall(control, cloud, timeoutMs, visibility) {
+  const slug = `official-${visibility}-install-warning-e2e`
   const release = await cloud.publishPluginRelease({
     slug,
     version: '1.0.0',
-    skills: { [slug]: 'Verify Wegent official workspace plugin installation' },
+    visibility,
+    skills: { [slug]: 'Verify Wework official and internal plugin installation' },
   })
   const listing = await pluginApi(cloud, `/plugins/marketplace/${release.pluginId}`)
   assert.equal(listing.sourceProvider, 'wegent')
-  assert.equal(listing.visibility, 'workspace')
+  assert.equal(listing.visibility, visibility)
   try {
     await openPlugin(control, { ...release, slug })
     await control.command('clickWhenEnabled', testId('plugins-refresh-button'), { timeoutMs })
@@ -89,7 +90,7 @@ async function verifyOfficialWorkspaceInstall(control, cloud, timeoutMs) {
     assert.equal(
       dialog.testIds.includes('plugin-install-unofficial-warning'),
       false,
-      'Wegent official workspace plugins must not show the personal-plugin warning'
+      `${visibility} Wework plugins must not show the unofficial-plugin warning`
     )
     assert.equal(await accountPlugin(cloud, slug), undefined)
     await control.command('clickWhenEnabled', testId('install-plugin-dialog-confirm'), {
@@ -167,7 +168,14 @@ export function createDesktopScenario(options) {
           release.pluginId
         )
       }
-      await verifyOfficialWorkspaceInstall(control, cloud, options.workbenchReadyTimeoutMs)
+      for (const visibility of ['workspace', 'public']) {
+        await verifyWeworkMarketplaceInstall(
+          control,
+          cloud,
+          options.workbenchReadyTimeoutMs,
+          visibility
+        )
+      }
       await verifyPersonalPluginVersionSubmission({
         cloudEnvironment: cloud,
         control,

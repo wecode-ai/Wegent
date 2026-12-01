@@ -14,15 +14,10 @@ export function normalizedMarketplaceId(value: string | null | undefined): strin
 }
 
 export function requiresPluginInstallWarning(plugin: PluginMarketplaceItem): boolean {
-  return plugin.sourceProvider === 'user' || marketplacePluginDistribution(plugin) === 'personal'
-}
-
-export function isOfficialMarketplacePlugin(plugin: PluginMarketplaceItem): boolean {
   const distribution = marketplacePluginDistribution(plugin)
   return (
-    distribution === 'official' ||
-    ((distribution === 'workspace' || distribution === 'public') &&
-      plugin.sourceProvider === 'wegent')
+    distribution !== 'workspace' &&
+    (distribution !== 'public' || plugin.sourceProvider !== 'wegent')
   )
 }
 

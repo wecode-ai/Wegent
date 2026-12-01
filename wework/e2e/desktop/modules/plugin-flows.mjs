@@ -708,6 +708,9 @@ async function installOfficialPluginFixture({
   await control.command('waitFor', '[data-testid="install-plugin-dialog-confirm"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
+  await control.command('waitFor', '[data-testid="plugin-install-unofficial-warning"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   // Reproduce a background local-only reconciliation after the shared catalog
   // item was selected. Installation must keep the selected item's identity.
   const scopedCatalogIds = JSON.parse(
@@ -1281,23 +1284,11 @@ async function verifyMarketplacePluginLifecycle({
   await control.command('waitFor', '[data-testid="plugin-detail-get-started"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
-  // External marketplace examples require installation consent before opening the chat trial.
+  // Unofficial examples require installation consent before opening the chat trial.
   await control.command('click', '[data-testid="plugin-prompt-0"]')
-  await control.command('waitFor', '[data-testid="install-plugin-dialog"]', {
+  await control.command('waitFor', '[data-testid="plugin-install-unofficial-warning"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
-  await control.command('waitFor', '[data-testid="install-plugin-dialog-confirm"]', {
-    enabled: true,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  const externalInstallDialog = JSON.parse(
-    await control.command('snapshot', '[data-testid="install-plugin-dialog"]')
-  )
-  assert.equal(
-    externalInstallDialog.testIds.includes('plugin-install-unofficial-warning'),
-    false,
-    'External marketplace plugins must not show the personal-plugin warning'
-  )
   await control.command('clickWhenEnabled', '[data-testid="install-plugin-dialog-confirm"]', {
     stableMs: COMPOSER_READY_STABILITY_MS,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
