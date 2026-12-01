@@ -23,7 +23,7 @@ impl SharedTurnPreparations {
     }
 }
 
-pub(super) struct SharedTurnPreparation(Arc<AtomicUsize>);
+pub(crate) struct SharedTurnPreparation(Arc<AtomicUsize>);
 
 impl Drop for SharedTurnPreparation {
     fn drop(&mut self) {

@@ -13,6 +13,7 @@ import logging
 import time
 from enum import Enum
 from hashlib import sha256
+from ipaddress import ip_address
 from typing import Optional
 
 from fastapi import Request
@@ -88,16 +89,24 @@ def hash_rate_limit_value(value: str) -> str:
     return sha256(value.encode("utf-8")).hexdigest()[:32]
 
 
-def _build_external_mcp_rate_limit_keys(request: Request) -> list[str]:
-    client_ip = request.client.host if request.client else "unknown"
-    keys = [f"ip:{hash_rate_limit_value(client_ip)}"]
+def get_external_mcp_client_ip(request: Request) -> str:
+    """Use the ASGI client or a single address set by a configured gateway."""
+    header = settings.EXTERNAL_KNOWLEDGE_MCP_TRUSTED_CLIENT_IP_HEADER
+    if header:
+        values = request.headers.getlist(header)
+        if len(values) == 1 and "%" not in values[0]:
+            try:
+                return str(ip_address(values[0].strip()))
+            except ValueError:
+                pass
+    return request.client.host if request.client else "unknown"
 
-    auth_header = request.headers.get("authorization", "")
-    token = extract_token_from_header(auth_header)
-    if token:
-        keys.append(f"token:{hash_rate_limit_value(token)}")
 
-    return keys
+def external_mcp_rate_limit_retry_after(window_seconds: int) -> int:
+    """Return seconds until the current fixed rate-limit window resets."""
+    if window_seconds <= 0:
+        return 1
+    return max(1, window_seconds - int(time.time()) % window_seconds)
 
 
 def is_external_mcp_rate_limited(
@@ -105,18 +114,21 @@ def is_external_mcp_rate_limited(
     *,
     namespace: str,
     limit: int,
+    token_limit: int,
     window_seconds: int,
 ) -> bool:
     """Apply Redis-backed fixed-window rate limiting to external MCP requests.
 
-    The limiter checks both IP and token dimensions. Any exceeded dimension blocks
-    the request. Raw tokens are never stored in Redis keys.
+    The limiter checks forwarded-client and token dimensions independently.
+    Any exceeded dimension blocks the request. Raw tokens and addresses are never
+    stored in Redis keys.
     """
     return (
         check_external_mcp_rate_limit(
             request,
             namespace=namespace,
             limit=limit,
+            token_limit=token_limit,
             window_seconds=window_seconds,
         )
         == ExternalMcpRateLimitStatus.LIMITED
@@ -128,16 +140,26 @@ def check_external_mcp_rate_limit(
     *,
     namespace: str,
     limit: int,
+    token_limit: int,
     window_seconds: int,
 ) -> ExternalMcpRateLimitStatus:
     """Apply external MCP rate limiting and report limiter availability."""
-    if limit <= 0 or window_seconds <= 0:
-        return ExternalMcpRateLimitStatus.ALLOWED
-
-    return check_external_mcp_dimension_rate_limit(
-        dimensions=_build_external_mcp_rate_limit_keys(request),
-        namespace=namespace,
+    client_ip = get_external_mcp_client_ip(request)
+    client_status = check_external_mcp_dimension_rate_limit(
+        dimensions=[f"ip:{hash_rate_limit_value(client_ip)}"],
+        namespace=f"{namespace}:client",
         limit=limit,
+        window_seconds=window_seconds,
+    )
+    if client_status != ExternalMcpRateLimitStatus.ALLOWED:
+        return client_status
+    token = extract_token_from_header(request.headers.get("authorization", ""))
+    if token is None:
+        return ExternalMcpRateLimitStatus.ALLOWED
+    return check_external_mcp_dimension_rate_limit(
+        dimensions=[f"token:{hash_rate_limit_value(token)}"],
+        namespace=f"{namespace}:token",
+        limit=token_limit,
         window_seconds=window_seconds,
     )
 

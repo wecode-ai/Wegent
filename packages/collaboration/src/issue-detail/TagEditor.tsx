@@ -1,4 +1,4 @@
-import { X } from 'lucide-react'
+import { Tag, X } from 'lucide-react'
 import { useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import {
   Combobox,
@@ -22,6 +22,7 @@ interface TagEditorProps {
   onChange: (tags: string[]) => void
   draftStore?: TagDraftStore
   disabled?: boolean
+  compact?: boolean
   placeholder?: string
   removeLabel?: (tag: string) => string
   lengthErrorLabel: string
@@ -39,6 +40,7 @@ export function TagEditor({
   onChange,
   draftStore,
   disabled = false,
+  compact = false,
   placeholder = '添加标签',
   removeLabel = (tag) => `移除标签 ${tag}`,
   lengthErrorLabel,
@@ -136,9 +138,17 @@ export function TagEditor({
     >
       <span
         ref={containerRef}
-        className="task-detail-tag-editor relative flex min-w-0 flex-1 flex-wrap items-center gap-1.5 rounded-md"
+        className={cn(
+          'task-detail-tag-editor relative flex min-w-0 flex-wrap items-center gap-1.5',
+          compact
+            ? 'max-w-full rounded-full border border-border bg-background px-3 text-xs hover:bg-muted'
+            : 'flex-1 rounded-md'
+        )}
         onClick={() => inputRef.current?.focus()}
       >
+        {compact ? (
+          <Tag aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-text-muted" />
+        ) : null}
         {tags.map((tag) => (
           <span
             key={tag}
@@ -182,7 +192,11 @@ export function TagEditor({
               commit(draft)
             }}
             placeholder={placeholder}
-            className={cn(controlInput, 'min-w-16 flex-1')}
+            className={
+              compact
+                ? 'min-h-11 w-20 min-w-0 rounded-md bg-transparent text-xs text-text-primary outline-none placeholder:text-text-secondary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/40 md:min-h-8'
+                : cn(controlInput, 'min-w-16 flex-1')
+            }
           />
         )}
         {errorLabel && (
