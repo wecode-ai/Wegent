@@ -1,5 +1,6 @@
 import { dshRpcTimeoutMs, scheduleDshRequest, executorRequestPriority } from './backgroundRequests'
 import { createRequestId } from '@/lib/request-id'
+import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import { deliverRuntimeTransport, gateRuntimeResponse } from '@/e2e/runtime-transport-gates'
 
 export interface DesktopHostErrorPayload {
@@ -37,6 +38,13 @@ interface DesktopHostEventBatch {
   events: DesktopHostEvent[]
   latestSequence: number
   historyLost: boolean
+}
+
+interface DesktopHostEventBatchTiming {
+  startedAt: number
+  parsedAt: number
+  preparedAt: number
+  dispatchedAt: number
 }
 
 type DesktopHostEventHandler = (event: DesktopHostEvent) => void
@@ -231,6 +239,10 @@ function connectDesktopHostEvents(): () => void {
     socket = next
     next.onmessage = message => {
       if (closed || socket !== next) return
+      const timing: DesktopHostEventBatchTiming | null =
+        import.meta.env.VITE_WEWORK_E2E === 'true'
+          ? { startedAt: performance.now(), parsedAt: 0, preparedAt: 0, dispatchedAt: 0 }
+          : null
       try {
         const batch = JSON.parse(String(message.data)) as DesktopHostEventBatch
         if (!Array.isArray(batch.events) || !Number.isSafeInteger(batch.latestSequence))
@@ -239,15 +251,20 @@ function connectDesktopHostEvents(): () => void {
           recoverFromDesktopHostEventHistoryLoss(batch.latestSequence)
           return
         }
+        if (timing) timing.parsedAt = performance.now()
         retryMs = 500
         desktopHostEventAfter = batch.latestSequence
-        for (const event of coalesceDesktopHostEvents(batch.events)) {
+        const events = coalesceDesktopHostEvents(batch.events)
+        if (timing) timing.preparedAt = performance.now()
+        for (const event of events) {
           desktopHostEventHistory.push(event)
           if (desktopHostEventHistory.length > MAX_DESKTOP_HOST_EVENT_HISTORY)
             desktopHostEventHistory.shift()
           desktopHostEventHandlers.forEach(handler => dispatchDesktopHostEvent(handler, event))
         }
+        if (timing) timing.dispatchedAt = performance.now()
         saveDesktopHostEventCursor(desktopHostEventAfter)
+        if (timing) recordDesktopHostEventBatchDiagnostic(batch, events, timing)
       } catch (error) {
         console.error('[Wework] Invalid Electron host event stream', error)
         next.close()
@@ -267,6 +284,48 @@ function connectDesktopHostEvents(): () => void {
     clearTimeout(timer)
     socket?.close()
   }
+}
+
+function recordDesktopHostEventBatchDiagnostic(
+  batch: DesktopHostEventBatch,
+  events: readonly DesktopHostEvent[],
+  timing: DesktopHostEventBatchTiming
+): void {
+  const completedAt = performance.now()
+  const eventKinds: Record<string, number> = {}
+  // Only fixed event kinds are diagnostic metadata; event payloads can contain secrets.
+  for (const event of batch.events) {
+    const kind =
+      event.type === 'browser.event' &&
+      (event.payload.type === 'page-state' ||
+        event.payload.type === 'agent-state' ||
+        event.payload.type === 'agent-cursor' ||
+        event.payload.type === 'local-file-preview' ||
+        event.payload.type === 'open-request' ||
+        event.payload.type === 'resize-request' ||
+        event.payload.type === 'close-request' ||
+        event.payload.type === 'download')
+        ? event.payload.type
+        : 'other'
+    eventKinds[kind] = (eventKinds[kind] ?? 0) + 1
+  }
+  if (completedAt - timing.startedAt < 50 && !eventKinds['agent-cursor']) return
+  logRuntimeTaskCreateStage('desktop-host-event-batch', {
+    latestSequence: batch.latestSequence,
+    eventCount: batch.events.length,
+    dispatchedEventCount: events.length,
+    listenerCount: desktopHostEventHandlers.size,
+    eventKinds,
+    parseMs: timing.parsedAt - timing.startedAt,
+    coalesceMs: timing.preparedAt - timing.parsedAt,
+    dispatchMs: timing.dispatchedAt - timing.preparedAt,
+    persistMs: completedAt - timing.dispatchedAt,
+    elapsedMs: completedAt - timing.startedAt,
+    monotonicMs: timing.startedAt,
+    timeOrigin: performance.timeOrigin,
+    visibility: document.visibilityState,
+    focused: document.hasFocus(),
+  })
 }
 
 function dispatchDesktopHostEvent(handler: DesktopHostEventHandler, event: DesktopHostEvent): void {

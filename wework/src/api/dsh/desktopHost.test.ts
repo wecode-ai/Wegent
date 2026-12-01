@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import type { DesktopHostEvent } from './desktopHost'
 
 describe('desktop host events', () => {
   beforeEach(() => {
@@ -273,47 +274,90 @@ describe('desktop host events', () => {
     expect(sockets).toHaveLength(2)
   })
 
-  test('keeps only the latest browser page state for each browser in a batch', async () => {
-    const sockets: FakeSocket[] = []
-    vi.stubGlobal(
-      'WebSocket',
-      class extends FakeSocket {
-        constructor(url: URL) {
-          super(url)
-          sockets.push(this)
+  test.each(['true', 'false'])(
+    'coalesces browser page state with private E2E timing metadata only: %s',
+    async e2e => {
+      vi.stubEnv('VITE_WEWORK_E2E', e2e)
+      let now = 0
+      vi.spyOn(performance, 'now').mockImplementation(() => now)
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+      const sockets: FakeSocket[] = []
+      vi.stubGlobal(
+        'WebSocket',
+        class extends FakeSocket {
+          constructor(url: URL) {
+            super(url)
+            sockets.push(this)
+          }
         }
-      }
-    )
-    const { subscribeDesktopHostEvents } = await import('./desktopHost')
-    const handler = vi.fn()
-    const unsubscribe = subscribeDesktopHostEvents(handler)
-    sockets[0].deliver({
-      events: [
-        {
-          sequence: 1,
-          type: 'browser.event',
-          payload: {
-            type: 'page-state',
-            payload: { label: 'workspace-browser', url: 'https://stale.example' },
+      )
+      const { subscribeDesktopHostEvents } = await import('./desktopHost')
+      const handler = vi.fn<(event: DesktopHostEvent) => void>(() => {
+        now += 100
+      })
+      const unsubscribe = subscribeDesktopHostEvents(handler)
+      sockets[0].deliver({
+        events: [
+          {
+            sequence: 1,
+            type: 'browser.event',
+            payload: {
+              type: 'page-state',
+              payload: { label: 'workspace-browser', url: 'https://stale.example' },
+            },
           },
-        },
-        { sequence: 2, type: 'tray.action', payload: { type: 'open-settings' } },
-        {
-          sequence: 3,
-          type: 'browser.event',
-          payload: {
-            type: 'page-state',
-            payload: { label: 'workspace-browser', url: 'https://current.example' },
+          { sequence: 2, type: 'tray.action', payload: { type: 'open-settings' } },
+          {
+            sequence: 3,
+            type: 'browser.event',
+            payload: {
+              type: 'page-state',
+              payload: {
+                label: 'workspace-browser',
+                url: 'https://current.example',
+                token: 'private-event-key',
+                contents: 'private-file-body',
+              },
+            },
           },
-        },
-      ],
-      latestSequence: 3,
-      historyLost: false,
-    })
-    expect(handler.mock.calls.map(([event]) => event.sequence)).toEqual([2, 3])
-    expect(window.sessionStorage.getItem('wework.desktopHostEventCursor')).toBe('3')
-    unsubscribe()
-  })
+        ],
+        latestSequence: 3,
+        historyLost: false,
+      })
+      expect(handler.mock.calls.map(([event]) => event.sequence)).toEqual([2, 3])
+      expect(window.sessionStorage.getItem('wework.desktopHostEventCursor')).toBe('3')
+      if (e2e === 'true') {
+        expect(info).toHaveBeenCalledTimes(1)
+        const diagnostic = JSON.parse(info.mock.calls[0][1])
+        expect(diagnostic).toMatchObject({
+          stage: 'desktop-host-event-batch',
+          latestSequence: 3,
+          eventCount: 3,
+          dispatchedEventCount: 2,
+          listenerCount: 1,
+          eventKinds: { 'page-state': 2, other: 1 },
+          parseMs: 0,
+          coalesceMs: 0,
+          dispatchMs: 200,
+          persistMs: 0,
+          elapsedMs: 200,
+          monotonicMs: 0,
+          visibility: document.visibilityState,
+          focused: document.hasFocus(),
+        })
+        const logged = JSON.stringify(info.mock.calls)
+        for (const privateValue of [
+          'workspace-browser',
+          'https://stale.example',
+          'https://current.example',
+          'private-event-key',
+          'private-file-body',
+        ])
+          expect(logged).not.toContain(privateValue)
+      } else expect(info).not.toHaveBeenCalled()
+      unsubscribe()
+    }
+  )
 })
 
 class FakeSocket {
