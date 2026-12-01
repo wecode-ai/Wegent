@@ -34,7 +34,7 @@ import { connectorDisplayName } from '../connectorDisplayName'
 import { isLocalMarketplaceItem } from '../marketplaceCatalogMerge'
 import { humanizeMarketplaceInstallError } from '../marketplaceInstallError'
 import { marketplacePluginLockLabel, resolveMarketplacePluginLock } from '../marketplacePluginLock'
-import { isOfficialMarketplacePlugin } from '../pluginDistribution'
+import { requiresPluginInstallWarning } from '../pluginDistribution'
 import {
   currentDeviceInstallation,
   findInstalledPluginForMarketplaceItem,
@@ -410,7 +410,7 @@ export function usePluginWorkspaceInstallation({
 
     // Open the confirm dialog immediately. Do not wait on plugin/read, connector-apps,
     // or health probes — that made Install feel broken (no UI for seconds).
-    const requiresConfirmation = !promptAfterInstall || !isOfficialMarketplacePlugin(item)
+    const requiresConfirmation = !promptAfterInstall || requiresPluginInstallWarning(item)
     if (requiresConfirmation) {
       setPendingInstall({
         item,

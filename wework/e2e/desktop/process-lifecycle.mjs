@@ -312,6 +312,8 @@ export async function stopOwnedProcessTree(
     errors.push(error)
   }
   throwShutdownErrors(errors)
+  // Native identity can disappear before Node reaps a macOS zombie.
+  await waitForProcessExit(child, PROCESS_STOP_TIMEOUT_MS, { requireExitEvent: true })
 }
 
 function throwShutdownErrors(errors) {

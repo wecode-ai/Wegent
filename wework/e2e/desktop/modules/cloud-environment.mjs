@@ -810,7 +810,14 @@ class RealCloudEnvironment {
     }
   }
 
-  async publishPluginRelease({ slug, version, packageRoot: providedRoot, prebuilt, skills = {} }) {
+  async publishPluginRelease({
+    slug,
+    version,
+    packageRoot: providedRoot,
+    prebuilt,
+    skills = {},
+    visibility = 'workspace',
+  }) {
     const packageRoot =
       providedRoot ?? join(resultDir, 'plugin-auto-update-fixtures', `${slug}-${version}`)
     if (!providedRoot && !prebuilt) {
@@ -851,7 +858,7 @@ class RealCloudEnvironment {
         '--slug',
         slug,
         '--visibility',
-        'workspace',
+        visibility,
         '--created-by-user-id',
         '1',
         '--publisher',
