@@ -496,12 +496,14 @@ mod tests {
         local::app_ipc::AppIpcError,
     };
 
+    type RecordedRequest = (String, Option<String>, Option<String>);
+
     #[derive(Clone)]
     struct MockServerState {
         expected_auth: String,
         expires_in: i64,
         fail_catalog: bool,
-        requests: Arc<Mutex<Vec<(String, Option<String>, Option<String>)>>>,
+        requests: Arc<Mutex<Vec<RecordedRequest>>>,
         token_calls: Arc<AtomicU64>,
     }
 

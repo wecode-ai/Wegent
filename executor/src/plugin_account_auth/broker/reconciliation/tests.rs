@@ -58,13 +58,15 @@ async fn lifecycle_and_inventory_events_run_before_the_long_audit() {
     let logins = Arc::new(PendingLogins::default());
     let task = tokio::spawn(run(
         Transport(calls),
-        home.path().to_owned(),
-        Arc::new(AtomicBool::new(true)),
-        false,
-        cancelled,
-        requested,
-        logins.clone(),
-        Duration::from_secs(3600),
+        Config {
+            home: home.path().to_owned(),
+            connected: Arc::new(AtomicBool::new(true)),
+            cloud: false,
+            cancel: cancelled,
+            requested,
+            pending_logins: logins.clone(),
+            interval: Duration::from_secs(3600),
+        },
     ));
     assert_eq!(
         next(&mut received).await["installed_plugin_ids"],
@@ -144,13 +146,15 @@ async fn login_dispatch_does_not_wait_for_the_active_audit_batch() {
             calls,
             gates: Arc::new(Mutex::new(VecDeque::from([blocked, login_blocked]))),
         },
-        home.path().to_owned(),
-        Arc::new(AtomicBool::new(true)),
-        false,
-        cancelled,
-        requested,
-        logins.clone(),
-        Duration::from_secs(3600),
+        Config {
+            home: home.path().to_owned(),
+            connected: Arc::new(AtomicBool::new(true)),
+            cloud: false,
+            cancel: cancelled,
+            requested,
+            pending_logins: logins.clone(),
+            interval: Duration::from_secs(3600),
+        },
     ));
     assert_eq!(
         next(&mut received).await["installed_plugin_ids"],
@@ -338,13 +342,15 @@ async fn successful_partial_events_preserve_a_failed_full_cycle_retry() {
             calls,
             first: Arc::new(AtomicBool::new(true)),
         },
-        home.path().to_owned(),
-        Arc::new(AtomicBool::new(true)),
-        false,
-        cancelled,
-        requested,
-        Arc::default(),
-        Duration::from_secs(3600),
+        Config {
+            home: home.path().to_owned(),
+            connected: Arc::new(AtomicBool::new(true)),
+            cloud: false,
+            cancel: cancelled,
+            requested,
+            pending_logins: Arc::default(),
+            interval: Duration::from_secs(3600),
+        },
     ));
     assert_eq!(
         next(&mut received).await["installed_plugin_ids"],

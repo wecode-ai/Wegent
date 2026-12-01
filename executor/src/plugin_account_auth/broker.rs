@@ -256,13 +256,15 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
     });
     let automation = tokio::spawn(reconciliation::run(
         transport.clone(),
-        endpoint_value.home.clone(),
-        connected.clone(),
-        cloud,
-        cancel.subscribe(),
-        requested,
-        pending_logins,
-        reconciliation::audit_interval(nonce[0]),
+        reconciliation::Config {
+            home: endpoint_value.home.clone(),
+            connected: connected.clone(),
+            cloud,
+            cancel: cancel.subscribe(),
+            requested,
+            pending_logins,
+            interval: reconciliation::audit_interval(nonce[0]),
+        },
     ));
     let state = BrokerState {
         transport,
