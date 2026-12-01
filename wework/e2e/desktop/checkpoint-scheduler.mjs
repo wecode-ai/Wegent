@@ -52,6 +52,10 @@ const PYTHON_RUNTIME_STARTUP_PEERS = [
   'desktop-device-identity',
   'stand-in',
   'goal-state-sync',
+  // These three were active during the descriptor body timeout in run 46648011939.
+  'claude-runtime-personal-team',
+  'project-automation',
+  'collaboration-personal-issues',
 ]
 
 export function linuxCoreCheckpointResources(checkpoint) {

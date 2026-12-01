@@ -230,6 +230,8 @@ async fn require_comment_scope(
 /// `on_project_chat_subscribe`.
 pub(crate) async fn subscribe(
     state: &AppState,
+    runtime: &SocketRuntime,
+    socket_id: &str,
     user_id: i64,
     data: Value,
 ) -> Result<Reply<Value>, ClientError> {
@@ -249,6 +251,27 @@ pub(crate) async fn subscribe(
         Ok(scope) => scope,
         Err(scope) => return Ok(Reply::payload(scope.ack())),
     };
+    let room = project_chat_room(&request.project_id, request.task_id.as_deref());
+    let issue = request.task_id.is_some();
+    if issue
+        && runtime
+            .emitters()
+            .join_issue_chat(socket_id, &room)
+            .is_none()
+    {
+        return Ok(Reply::payload(ack_error(
+            "DISCONNECTED",
+            "Socket disconnected",
+        )));
+    }
+    let rollback = |ack| {
+        let reply = Reply::payload(ack);
+        if issue {
+            reply.leave(room.clone())
+        } else {
+            reply
+        }
+    };
     let messages = match load_messages(
         &state.mysql,
         user_id,
@@ -261,14 +284,13 @@ pub(crate) async fn subscribe(
     .await
     {
         Ok(messages) => messages,
-        Err(failure) => return Ok(Reply::payload(failure)),
+        Err(failure) => return Ok(rollback(failure)),
     };
     let latest_sequence = messages
         .last()
         .and_then(|message| message.get("sequenceNumber"))
         .and_then(Value::as_i64)
         .unwrap_or(request.after_sequence);
-    let room = project_chat_room(&request.project_id, request.task_id.as_deref());
     if let Err(scope) = require_comment_scope(
         state,
         user_id,
@@ -278,12 +300,13 @@ pub(crate) async fn subscribe(
     )
     .await
     {
-        return Ok(Reply::payload(scope.ack()));
+        return Ok(rollback(scope.ack()));
     }
-    Ok(Reply::payload(json!({
+    let reply = Reply::payload(json!({
         "ok": true,
         "result": { "messages": messages, "currentUserId": user_id.to_string(), "latestSequence": latest_sequence },
-    })).join(room))
+    }));
+    Ok(if issue { reply } else { reply.join(room) })
 }
 
 /// `ProjectChatSubscribe`.
