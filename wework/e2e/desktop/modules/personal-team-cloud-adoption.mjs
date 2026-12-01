@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { until } from './plugin-regression-fixture.mjs'
 import { fetchJson } from './shared.mjs'
 
 export async function createPersonalTeamCloudAdoption(cloud, userId, model) {
@@ -76,7 +77,7 @@ export async function createPersonalTeamCloudAdoption(cloud, userId, model) {
         mode === 'pipeline' ? 'Review both release stages' : 'Coordinate release verification'
       return definition
     },
-    async adopt(roles) {
+    async adopt(roles, saveSourceTeam) {
       const sources = Object.entries(members)
       assert.equal(sources.length, 2)
       const binding = {
@@ -88,11 +89,21 @@ export async function createPersonalTeamCloudAdoption(cloud, userId, model) {
       }
       const path = projectPath + '/personal-team-bindings/' + id
       const lead = root.leadId
+      const initial = { ...root, members: { [lead]: root.members[lead] } }
+      await saveSourceTeam(initial)
       const original = await request(path, 'PUT', {
-        root: { kind: 'team', definition: { ...root, members: { [lead]: root.members[lead] } } },
+        root: { kind: 'team', definition: initial },
         member_agent_ids: { [lead]: binding.member_agent_ids[lead] },
         member_team_definitions: { [lead]: binding.member_team_definitions[lead] },
       })
+      await saveSourceTeam(root)
+      await until(
+        () => request('/api/v1/assistant-shares/owner-sync'),
+        sources =>
+          sources.some(source => source.source === id && source.revision > original.revision),
+        'The updated source roster must reach its project binding before rebinding',
+        40_000
+      )
       const adoption = await request(path, 'PUT', binding)
       assert.equal(
         adoption.group_id,

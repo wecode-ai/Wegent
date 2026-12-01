@@ -44,7 +44,7 @@ export async function verifyCloudTeamConversation({
   await clickTeam(`stand-in-team-open-${cloudTeam.id}`)
   const teamTaskId = `stand-in-team-chat-${userId}-${cloudTeam.id}-${role.id}`
   await sendChat(control, testId('stand-in-conversation'), prompt)
-  await verifyStandInDeviceTurn(
+  const first = await verifyStandInDeviceTurn(
     remoteRpc,
     teamTaskId,
     prompt,
@@ -69,17 +69,40 @@ export async function verifyCloudTeamConversation({
     readCloudProfile().teams.find(row => row.id === cloudTeam.id).name,
     teamName + ' renamed'
   )
-  await clickTeam(`stand-in-team-remove-${cloudTeam.id}`)
-  await clickTeam('stand-in-team-remove-confirm')
-  await control.command('waitFor', testId('stand-in-team-create'), {
-    visible: true,
-    timeoutMs: uiTimeoutMs,
-  })
-  assert.ok(!readCloudProfile().teams.some(row => row.id === cloudTeam.id))
-  assert.ok(
-    (await localRpc('runtime.stand_in.personal.get', { userId })).teams.some(
-      row => row.id === localTeam.id
-    )
-  )
   await clickTeam('stand-in-teams-dialog-close')
+  await clickTeam('stand-in-back-to-assistants')
+
+  return async function reopenAfterDeviceRecovery() {
+    await clickTeam('stand-in-teams-open')
+    await clickTeam(`stand-in-team-open-${cloudTeam.id}`)
+    const chat = testId('stand-in-conversation')
+    await control.command('waitFor', chat, { text: completion, timeoutMs: uiTimeoutMs })
+    const nextPrompt = prompt + '_AFTER_DEVICE_RECOVERY'
+    await sendChat(control, chat, nextPrompt)
+    const next = await verifyStandInDeviceTurn(
+      remoteRpc,
+      teamTaskId,
+      nextPrompt,
+      completion,
+      'Recovered cloud team',
+      modelResponseTimeoutMs
+    )
+    assert.equal(next.threadId, first.threadId)
+    assert.notEqual(next.turnId, first.turnId)
+    await clickTeam('stand-in-teams-open')
+    await clickTeam(`stand-in-team-remove-${cloudTeam.id}`)
+    await clickTeam('stand-in-team-remove-confirm')
+    await control.command('waitFor', testId('stand-in-team-create'), {
+      visible: true,
+      timeoutMs: uiTimeoutMs,
+    })
+    assert.ok(!readCloudProfile().teams.some(row => row.id === cloudTeam.id))
+    assert.ok(
+      (await localRpc('runtime.stand_in.personal.get', { userId })).teams.some(
+        row => row.id === localTeam.id
+      )
+    )
+    await clickTeam('stand-in-teams-dialog-close')
+    await clickTeam('stand-in-primary-open')
+  }
 }

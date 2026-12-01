@@ -97,7 +97,17 @@ export function createCloudTeamMemberStory() {
           userId,
           settings: {
             ...settings,
-            primary: { ...settings.primary, enabled: true, model },
+            ...(device === CLOUD_DEVICE_ID
+              ? {
+                  primary: {
+                    prompt: '',
+                    preferences: '',
+                    ...settings.primary,
+                    enabled: true,
+                    model,
+                  },
+                }
+              : {}),
             roles: [...settings.roles, role],
           },
         })

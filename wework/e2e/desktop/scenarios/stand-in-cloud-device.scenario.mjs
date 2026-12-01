@@ -783,7 +783,7 @@ export function createDesktopScenario({
       const role = readProfile(remoteHome, USER).roles.find(row => row.name === CLOUD_NAME)
       assert.ok(role, 'The bound real cloud Executor must persist the role')
       assert.equal(role.executionDeviceId, CLOUD_DEVICE_ID)
-      await verifyCloudTeamConversation({
+      const reopenTeam = await verifyCloudTeamConversation({
         control,
         role,
         localTeam,
@@ -956,6 +956,7 @@ export function createDesktopScenario({
         observeDevice,
         sendChat,
         localPrimaryThreadId: localTurn.task.threadId,
+        reopenTeam,
       })
       const retainedBinding = await readStandInBinding(control, uiTimeoutMs)
       for (const key of ['target', 'version', 'status']) {

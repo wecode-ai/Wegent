@@ -79,6 +79,7 @@ export function createDesktopScenario({
 
   return {
     requiresCloudEnvironment: true,
+    requiresNativeCloudAuthorization: true,
     setCloudEnvironment(environment) {
       cloud = environment
     },
