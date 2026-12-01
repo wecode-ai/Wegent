@@ -272,7 +272,6 @@ fn bind_member_server(
 
 pub(super) fn cloud_member_request(request: &ExecutionRequest) -> ExecutionRequest {
     let mut member = crate::agents::manager_tools::shell_request(request);
-    member.extra.remove("task_token");
     member.bot = Value::Null;
     member.mcp_servers.clear();
     member
@@ -852,11 +851,16 @@ mod tests {
                 "optional":{"url":"${{task_data.user_mcps.fixture.url}}"},
                 "required":{"url":"https://fixture.invalid/${{task_data.required_context}}"},
                 "host_grant":{"url":"https://fixture.invalid/mcp",
-                    "headers":{"Authorization":"Bearer ${{auth_token}}"}}
+                    "headers":{"Authorization":"Bearer ${{auth_token}}"}},
+                "stale_grant":{"url":"https://fixture.invalid/mcp",
+                    "headers":{"Authorization":"Bearer ${{task_token}}"}}
             }}]),
             ..Default::default()
         };
         request.extra.insert("mode".into(), json!("coordinate"));
+        request
+            .extra
+            .insert("task_token".into(), json!("stale-host-fixture"));
         request.extra.insert(
             "origin".into(),
             json!({"type":"issue_dispatch","dispatchRole":"manager",
@@ -881,6 +885,7 @@ mod tests {
             "member-secret"
         );
         assert!(!input.contains("host-manager-secret"));
+        assert!(!input.contains("stale-host-fixture"));
         assert!(!spec
             .args()
             .iter()
