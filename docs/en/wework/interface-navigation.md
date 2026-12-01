@@ -196,7 +196,7 @@ Model selection during template import: [Collaboration templates and configurati
 
 ## Settings quick reference
 
-On desktop, go to **General → Import work from other AI apps → Import → Codex** to open model settings for sign-in. See [General controls](./settings.md#settings-controls).
+On desktop, open **bottom-left account menu → Settings → Personal → General → Import work from other AI apps → Import**. Select **Codex** to reveal **Sign in to Codex in model settings**, then click it to open **Models**. See [General controls](./settings.md#settings-controls).
 
 Open **bottom-left account menu → Settings**, then select the group and page below. The macOS default shortcut is `Command+,`. The Plugins settings page configures Codex plugin runtime behavior, unlike the sidebar plugin marketplace; Runtime is not the Node.js executable setting.
 
