@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createDesktopScenario as createToggleScenario } from './plugin-toggle-persistence.scenario.mjs'
 import {
@@ -8,18 +8,113 @@ import {
   verifyPersonalPluginVersionSubmission,
 } from '../modules/plugin-personal-version-flow.mjs'
 import {
+  deletePersonalPluginListing,
+  uploadPersonalVersionFixture,
   verifyInstalledPersonalPluginDeletion,
   verifyPersonalPublicationDeletion,
 } from '../modules/plugin-personal-uninstall-flow.mjs'
-import { resultDir } from '../modules/shared.mjs'
+import { DEFAULT_STEP_TIMEOUT_MS, fetchJson, resultDir } from '../modules/shared.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 import { signInDesktopCloud } from '../modules/desktop-cloud-login.mjs'
+import { createZipFixture } from '../modules/zip-fixtures.mjs'
 import {
   accountPlugin,
   openPlugin,
   pluginApi,
   testId,
 } from '../modules/plugin-regression-fixture.mjs'
+
+async function personalPluginRequest(cloud, path, method = 'GET', body) {
+  try {
+    return await fetchJson(`${cloud.backendUrl}/api${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${cloud.authToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(DEFAULT_STEP_TIMEOUT_MS),
+    })
+  } catch (error) {
+    throw new Error(`Personal plugin fixture ${method} ${path} failed`, { cause: error })
+  }
+}
+
+async function publishPersonalWarningFixture(cloud, slug) {
+  const root = join(resultDir, slug)
+  const archivePath = join(root, `${slug}.zip`)
+  await mkdir(root, { recursive: true })
+  await createZipFixture(archivePath, {
+    '.codex-plugin/plugin.json': JSON.stringify({
+      name: slug,
+      version: '1.0.0',
+      description: 'Verify personal plugin installation confirmation',
+      skills: './skills/',
+    }),
+    [`skills/${slug}/SKILL.md`]: `---\nname: ${slug}\ndescription: Verify personal plugin installation.\n---\n`,
+  })
+  const request = (...args) => personalPluginRequest(cloud, ...args)
+  const initialized = await uploadPersonalVersionFixture({
+    request,
+    backendUrl: cloud.backendUrl,
+    packageBytes: await readFile(archivePath),
+    version: '1.0.0',
+    pluginSlug: slug,
+    targets: [],
+  })
+  const completed = await request(
+    `/plugins/submissions/${initialized.submissionId}/complete`,
+    'POST'
+  )
+  assert.equal(completed.submission.status, 'approved')
+  assert.equal(completed.plugin.sourceProvider, 'user')
+  assert.equal(completed.plugin.visibility, 'personal')
+  return { pluginId: initialized.pluginId, slug }
+}
+
+async function verifyWeworkMarketplaceInstall(control, cloud, timeoutMs, visibility) {
+  const slug = `official-${visibility}-install-warning-e2e`
+  const release = await cloud.publishPluginRelease({
+    slug,
+    version: '1.0.0',
+    visibility,
+    skills: { [slug]: 'Verify Wework official and internal plugin installation' },
+  })
+  const listing = await pluginApi(cloud, `/plugins/marketplace/${release.pluginId}`)
+  assert.equal(listing.sourceProvider, 'wegent')
+  assert.equal(listing.visibility, visibility)
+  try {
+    await openPlugin(control, { ...release, slug })
+    await control.command('clickWhenEnabled', testId('plugins-refresh-button'), { timeoutMs })
+    await control.command(
+      'clickWhenEnabled',
+      testId(`plugin-marketplace-install-${release.pluginId}`)
+    )
+    await control.command('waitFor', testId('install-plugin-dialog-confirm'), { enabled: true })
+    const dialog = JSON.parse(await control.command('snapshot', testId('install-plugin-dialog')))
+    assert.equal(
+      dialog.testIds.includes('plugin-install-unofficial-warning'),
+      false,
+      `${visibility} Wework plugins must not show the unofficial-plugin warning`
+    )
+    assert.equal(await accountPlugin(cloud, slug), undefined)
+    await control.command('clickWhenEnabled', testId('install-plugin-dialog-confirm'), {
+      timeoutMs,
+    })
+    await control.command('waitFor', testId(`plugin-marketplace-actions-${release.pluginId}`), {
+      timeoutMs,
+    })
+    assert.ok(
+      await accountPlugin(cloud, slug),
+      'Official plugin confirmation must install the plugin'
+    )
+  } finally {
+    const installed = await accountPlugin(cloud, slug)
+    if (installed) {
+      await pluginApi(cloud, `/plugins/installed/${installed.metadata.labels.id}`, 'DELETE')
+    }
+  }
+}
 
 // Extend the CI-covered installation checkpoint without changing its existing assertions.
 export function createDesktopScenario(options) {
@@ -41,11 +136,7 @@ export function createDesktopScenario(options) {
     async verify(control) {
       await cloud.waitForConnectedAppDevice()
       const slug = 'unofficial-install-warning-e2e'
-      const release = await cloud.publishPluginRelease({
-        slug,
-        version: '1.0.0',
-        skills: { [slug]: 'Verify unofficial plugin installation confirmation' },
-      })
+      const release = await publishPersonalWarningFixture(cloud, slug)
       const fixture = { ...release, slug }
       try {
         await openPlugin(control, fixture)
@@ -77,6 +168,18 @@ export function createDesktopScenario(options) {
         if (installed) {
           await pluginApi(cloud, `/plugins/installed/${installed.metadata.labels.id}`, 'DELETE')
         }
+        await deletePersonalPluginListing(
+          (...args) => personalPluginRequest(cloud, ...args),
+          release.pluginId
+        )
+      }
+      for (const visibility of ['workspace', 'public']) {
+        await verifyWeworkMarketplaceInstall(
+          control,
+          cloud,
+          options.workbenchReadyTimeoutMs,
+          visibility
+        )
       }
       await verifyPersonalPluginVersionSubmission({
         cloudEnvironment: cloud,

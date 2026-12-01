@@ -13,7 +13,7 @@ import { InstallPluginDialog } from '../plugin-dialogs/InstallPluginDialog'
 import { DeletePersonalPluginDialog } from '../plugin-dialogs/DeletePersonalPluginDialog'
 import { UninstallPluginDialog } from '../plugin-dialogs/UninstallPluginDialog'
 import { resolvePluginLogo } from '../plugin-assets'
-import { isOfficialMarketplacePlugin, marketplacePluginDistribution } from '../pluginDistribution'
+import { marketplacePluginDistribution, requiresPluginInstallWarning } from '../pluginDistribution'
 import {
   localMarketplaceKey,
   marketplaceComponentCount,
@@ -213,7 +213,7 @@ export function renderPluginWorkspaceDialogs({
             logoContrastPad: pendingInstallLogo?.contrastPad,
             useLogoInitial: pendingInstallLogo?.source === 'fallback',
             logoDistribution: marketplacePluginDistribution(pendingInstall.item),
-            isOfficial: isOfficialMarketplacePlugin(pendingInstall.item),
+            showUnofficialWarning: requiresPluginInstallWarning(pendingInstall.item),
             componentCount: marketplaceComponentCount(pendingInstall.item),
             requiredConnectionNames: pendingInstall.requiredConnectionNames,
           }}
