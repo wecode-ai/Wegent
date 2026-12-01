@@ -36,6 +36,8 @@ flowchart LR
 - `edit` 必须提供非空 `image` 数组，元素是原始图片的绝对文件路径。宿主保持数组顺序，向 `<baseUrl>/images/edits` 发送 `multipart/form-data`，图片字段为重复的 `image[]`。可选 `mask` 是原始遮罩文件路径。
 - 可选参数包括 `size`、`n`、`quality`、`background`、`output_format`、`output_compression`、`moderation`、`input_fidelity`、`response_format`、`user` 和 `safety_identifier`。宿主传递显式参数，具体支持范围由服务和模型决定；插件必须准确转换或明确报错，不能静默忽略。
 
+编辑工具沿用本地执行器的文件读取权限，允许任务工作区外的原图和遮罩，例如附件存储目录中的上传图片或用户选择的截图。任务工作区不是输入读取的隔离边界；调用方应只传用户为本次编辑提供或授权使用的文件，这些文件会上传给所选服务。该工具通过任务的本地 MCP stdio 连接调用，不提供公共文件上传入口；新增输出仍限定保存在当前任务工作区。
+
 工具调用示例：
 
 ```json
@@ -75,7 +77,11 @@ HTTP 成功响应遵循 OpenAI Images 的 `created` 和 `data[]` 结构。每张
   "displayName": "Custom Images",
   "defaultModel": "default",
   "command": "${WEGENT_EXECUTOR_BINARY}",
-  "args": ["plugin-python", "--mcp", "${PLUGIN_ROOT}/scripts/openai_image_adapter.py"],
+  "args": [
+    "plugin-python",
+    "--mcp",
+    "${PLUGIN_ROOT}/scripts/openai_image_adapter.py"
+  ],
   "envVars": ["IMAGE_PLUGIN_CONFIG", "IMAGE_PLUGIN_API_KEY"]
 }
 ```

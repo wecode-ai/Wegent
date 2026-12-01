@@ -349,12 +349,12 @@ async fn image_processing_failure_preserves_completed_images_and_never_regenerat
                 created,
                 images,
                 total,
-                failed_index,
+                image_index,
                 cause,
             } => {
                 assert_eq!(created, Some(7));
                 assert_eq!((images.len(), total), (1, 2));
-                assert_eq!(failed_index, if failed_first { 1 } else { 2 });
+                assert_eq!(image_index, if failed_first { 1 } else { 2 });
                 assert_eq!(std::fs::read(&images[0].absolute_path).unwrap(), bytes);
                 assert!(if invalid_item {
                     matches!(*cause, ImageGenerationError::InvalidResponse(_))
@@ -477,11 +477,11 @@ async fn image_processing_deadline_preserves_saved_images_and_stops_remaining_do
             created,
             images,
             total,
-            failed_index,
+            image_index,
             cause,
         } => {
             assert_eq!(created, Some(7));
-            assert_eq!((images.len(), total, failed_index), (2, 4, 3));
+            assert_eq!((images.len(), total, image_index), (2, 4, 3));
             assert_eq!(
                 std::fs::read(&images[0].absolute_path).unwrap(),
                 inline_bytes
@@ -491,7 +491,7 @@ async fn image_processing_deadline_preserves_saved_images_and_stops_remaining_do
                 downloaded_bytes
             );
             assert!(cause.to_string().contains("total budget"));
-            assert!(cause.to_string().contains("remaining image results"));
+            assert!(matches!(*cause, ImageGenerationError::OutputTimeout { .. }));
         }
         other => panic!("Expected saved results at the aggregate deadline, got {other}"),
     }
@@ -511,4 +511,94 @@ async fn expired_prepared_image_is_discarded_without_publishing_or_leaving_stagi
         .unwrap_err();
     assert!(error.to_string().contains("total budget"));
     assert_eq!(std::fs::read_dir(output).unwrap().count(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn image_output_deadline_reports_keep_committed_files_and_original_error_types() {
+    let workspace = tempfile::tempdir().unwrap();
+    let path = artifacts::canonical_workspace(workspace.path()).unwrap();
+    let bytes = png(2, 3);
+    let prepared = artifacts::prepare_generated_image(&bytes, &path).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    let committed = client::publish_prepared(prepared, deadline).await.unwrap();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    let mut images = Vec::new();
+    let (image_index, cause) = client::record_output_result(
+        &mut images,
+        None,
+        Ok(committed),
+        1,
+        tokio::time::Instant::now() >= deadline,
+    )
+    .unwrap();
+    assert_eq!((images.len(), image_index), (1, 1));
+    assert_eq!(std::fs::read(&images[0].absolute_path).unwrap(), bytes);
+    assert!(matches!(
+        cause,
+        ImageGenerationError::OutputTimeout { cause: None }
+    ));
+    let reported = ImageGenerationError::OutputProcessing {
+        created: Some(7),
+        images,
+        total: 1,
+        image_index,
+        cause: Box::new(cause),
+    }
+    .to_string();
+    assert!(reported.contains("saved 1 of 1"));
+    assert!(reported.contains("Processing image 1 reported"));
+    assert!(reported.contains("total budget"));
+    assert!(!reported.contains("remaining"));
+
+    let originals = [
+        ImageGenerationError::Artifact("disk failure".into()),
+        ImageGenerationError::InvalidResponse("bad item".into()),
+        ImageGenerationError::Api {
+            status: 504,
+            error: Box::new(OpenAiImageError {
+                message: "gateway receipt".into(),
+                error_type: Some("gateway_error".into()),
+                param: Some("n".into()),
+                code: Some(json!("gateway_timeout")),
+            }),
+        },
+    ];
+    for (kind, original) in originals.into_iter().enumerate() {
+        let original_message = original.to_string();
+        let mut images = Vec::new();
+        let (index, failure) =
+            client::record_output_result(&mut images, None, Err(original), 3, true).unwrap();
+        let message = failure.to_string();
+        assert!(message.ends_with(&original_message));
+        assert_eq!(message.matches("total budget").count(), 1);
+        let (repeated_index, repeated) = client::record_output_result(
+            &mut images,
+            Some((index, failure)),
+            Err(ImageGenerationError::InvalidResponse(
+                "later failure".into(),
+            )),
+            4,
+            true,
+        )
+        .unwrap();
+        assert_eq!(repeated_index, 3);
+        assert_eq!(repeated.to_string(), message);
+        let ImageGenerationError::OutputTimeout {
+            cause: Some(source),
+        } = repeated
+        else {
+            panic!("Expected one deadline report with the original typed source");
+        };
+        match (kind, *source) {
+            (0, ImageGenerationError::Artifact(message)) => assert_eq!(message, "disk failure"),
+            (1, ImageGenerationError::InvalidResponse(message)) => assert_eq!(message, "bad item"),
+            (2, ImageGenerationError::Api { status, error }) => {
+                assert_eq!(status, 504);
+                assert_eq!(error.error_type.as_deref(), Some("gateway_error"));
+                assert_eq!(error.param.as_deref(), Some("n"));
+                assert_eq!(error.code, Some(json!("gateway_timeout")));
+            }
+            _ => panic!("The original image error type changed"),
+        }
+    }
 }

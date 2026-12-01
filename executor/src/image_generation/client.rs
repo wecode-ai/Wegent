@@ -162,24 +162,18 @@ impl ImageGenerationClient {
             }
             let outcome = self.materialize_image(image, workspace, deadline).await;
             let expired = Instant::now() >= deadline;
-            match outcome {
-                Ok(image) => images.push(image),
-                Err(cause) if first_failure.is_none() && !expired => {
-                    first_failure = Some((index + 1, cause));
-                }
-                Err(_) => {}
-            }
+            first_failure =
+                record_output_result(&mut images, first_failure, outcome, index + 1, expired);
             if expired {
-                first_failure = Some(output_timeout_failure(first_failure, index + 1));
                 break;
             }
         }
-        if let Some((failed_index, cause)) = first_failure {
+        if let Some((image_index, cause)) = first_failure {
             return Err(ImageGenerationError::OutputProcessing {
                 created: response.created,
                 images,
                 total,
-                failed_index,
+                image_index,
                 cause: Box::new(cause),
             });
         }
@@ -534,10 +528,28 @@ fn uncertain_generation_outcome(error: ImageGenerationError) -> ImageGenerationE
 }
 
 fn output_processing_timeout() -> ImageGenerationError {
-    invalid_response(&format!(
-        "Image output processing exceeded its {}-second total budget; saved images were retained and any remaining image results were not processed",
-        OUTPUT_PROCESSING_TIMEOUT.as_secs()
-    ))
+    ImageGenerationError::OutputTimeout { cause: None }
+}
+
+pub(super) fn record_output_result(
+    images: &mut Vec<super::GeneratedImageArtifact>,
+    previous: Option<(usize, ImageGenerationError)>,
+    outcome: Result<super::GeneratedImageArtifact, ImageGenerationError>,
+    index: usize,
+    expired: bool,
+) -> Option<(usize, ImageGenerationError)> {
+    let failure = match outcome {
+        Ok(image) => {
+            images.push(image);
+            previous
+        }
+        Err(cause) => previous.or(Some((index, cause))),
+    };
+    if expired {
+        Some(output_timeout_failure(failure, index))
+    } else {
+        failure
+    }
 }
 
 fn output_timeout_failure(
@@ -545,9 +557,12 @@ fn output_timeout_failure(
     index: usize,
 ) -> (usize, ImageGenerationError) {
     match previous {
+        Some((index, cause @ ImageGenerationError::OutputTimeout { .. })) => (index, cause),
         Some((index, cause)) => (
             index,
-            invalid_response(&format!("{cause}; {}", output_processing_timeout())),
+            ImageGenerationError::OutputTimeout {
+                cause: Some(Box::new(cause)),
+            },
         ),
         None => (index, output_processing_timeout()),
     }

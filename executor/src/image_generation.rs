@@ -94,14 +94,23 @@ pub enum ImageGenerationError {
     #[error("Failed to save generated image: {0}")]
     Artifact(String),
     #[error(
-        "Image provider completed; saved {saved} of {total} images. Processing image {failed_index} reported: {cause}. Do not submit generation again",
+        "Image output processing exceeded its {seconds}-second total budget{detail}",
+        seconds = OUTPUT_PROCESSING_TIMEOUT.as_secs(),
+        detail = .cause.as_ref().map(|cause| format!("; {cause}")).unwrap_or_default()
+    )]
+    OutputTimeout {
+        #[source]
+        cause: Option<Box<ImageGenerationError>>,
+    },
+    #[error(
+        "Image provider completed; saved {saved} of {total} images. Processing image {image_index} reported: {cause}. Do not submit generation again",
         saved = .images.len()
     )]
     OutputProcessing {
         created: Option<u64>,
         images: Vec<GeneratedImageArtifact>,
         total: usize,
-        failed_index: usize,
+        image_index: usize,
         #[source]
         cause: Box<ImageGenerationError>,
     },

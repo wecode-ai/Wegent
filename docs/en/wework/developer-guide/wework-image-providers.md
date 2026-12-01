@@ -36,6 +36,8 @@ Both tools accept `provider`, `model`, and `prompt`. `provider` is the host's lo
 - `edit` requires a nonempty `image` array of absolute original-image file paths. The host preserves their order and sends `multipart/form-data` to `<baseUrl>/images/edits`, using repeated `image[]` parts. Optional `mask` is an original mask-file path.
 - Optional arguments include `size`, `n`, `quality`, `background`, `output_format`, `output_compression`, `moderation`, `input_fidelity`, `response_format`, `user`, and `safety_identifier`. The host forwards explicit values. Actual support depends on the provider and model; plugins must translate them correctly or return an explicit error, rather than silently ignore them.
 
+Editing uses the local executor's file-read authority and accepts originals and masks outside the task workspace, such as uploaded images in the attachment store or user-selected screenshots. The workspace is not an input-read isolation boundary; callers must use files the user supplied or authorized for this edit, and these files are uploaded to the selected provider. The tool is called through the task's local MCP stdio connection, rather than a public file-upload endpoint. New output files remain confined to the current task workspace.
+
 Example tool arguments:
 
 ```json
@@ -75,7 +77,11 @@ Add the optional `wework.image-provider.json` file at the standard Codex plugin 
   "displayName": "Custom Images",
   "defaultModel": "default",
   "command": "${WEGENT_EXECUTOR_BINARY}",
-  "args": ["plugin-python", "--mcp", "${PLUGIN_ROOT}/scripts/openai_image_adapter.py"],
+  "args": [
+    "plugin-python",
+    "--mcp",
+    "${PLUGIN_ROOT}/scripts/openai_image_adapter.py"
+  ],
   "envVars": ["IMAGE_PLUGIN_CONFIG", "IMAGE_PLUGIN_API_KEY"]
 }
 ```
