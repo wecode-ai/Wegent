@@ -3105,6 +3105,14 @@ class TestSandboxManager:
         mock_redis_client.hget.return_value = None  # No sandbox data
         mock_redis_client.zscore.return_value = 1.0
         mock_executor = MagicMock()
+        owner = {
+            "executor_name": "removed-runtime",
+            "container_id": "a" * 64,
+            "callback_token_digest": "b" * 64,
+        }
+        mock_redis_client.get.side_effect = lambda key: (
+            json.dumps(owner) if key == "sandbox_executor:12345:owner" else None
+        )
         mock_executor.delete_executor_by_task_id.side_effect = [
             {"status": "success"},
             {"status": "not_found"},
@@ -3124,10 +3132,10 @@ class TestSandboxManager:
         )
         revoke.assert_called_once_with(
             12345,
-            expected_executor_name="",
+            expected_executor_name="removed-runtime",
             expected_callback_token="",
-            expected_container_id="",
-            expect_missing=True,
+            expected_container_id="a" * 64,
+            expect_missing=False,
             sandbox=True,
         )
         mock_redis_client.zrem.assert_not_called()

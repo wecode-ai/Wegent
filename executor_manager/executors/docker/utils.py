@@ -120,7 +120,6 @@ def delete_container(container_name: str) -> dict:
     try:
         subprocess.run(
             ["docker", "stop", "--", container_name],
-            check=True,
             capture_output=True,
             text=True,
         )
@@ -133,13 +132,29 @@ def delete_container(container_name: str) -> dict:
         logger.info(f"Deleted Docker container '{container_name}'")
         return {"status": "success"}
     except subprocess.CalledProcessError as e:
-        if get_container_status(container_name).get("status") == "not_found":
+        if _container_absent_after_delete(container_name):
             return {"status": "not_found"}
         logger.error(f"Docker error deleting container '{container_name}': {e.stderr}")
         return {"status": "failed", "error_msg": f"Docker error: {e.stderr}"}
     except Exception as e:
         logger.error(f"Error deleting Docker container '{container_name}': {e}")
         return {"status": "failed", "error_msg": f"Error: {e}"}
+
+
+def _container_absent_after_delete(container_name: str) -> bool:
+    if not re.fullmatch(r"[0-9a-f]{64}", container_name):
+        return get_container_status(container_name).get("status") == "not_found"
+    try:
+        result = subprocess.run(
+            ["docker", "ps", "-aq", "--no-trunc", "--filter", f"id={container_name}"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return not result.stdout.strip()
 
 
 def pause_container(container_name: str) -> dict:
@@ -477,7 +492,9 @@ def get_container_status(container_name: str) -> dict:
 
         if result.returncode != 0:
             # Container doesn't exist or other error
-            if "No such object" in result.stderr or "Error: No such" in result.stderr:
+            if "no such object" in result.stderr.lower() or "no such container" in (
+                result.stderr.lower()
+            ):
                 return {
                     "exists": False,
                     "status": "not_found",

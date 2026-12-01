@@ -146,6 +146,7 @@ class TestDockerUtils:
     def test_delete_container_error(self, mock_run, inspect_error, status):
         """A delete failure is conclusive only when Docker confirms absence."""
         mock_run.side_effect = [
+            MagicMock(returncode=1),
             subprocess.CalledProcessError(1, "docker", stderr="error"),
             MagicMock(returncode=1, stderr=inspect_error),
         ]
@@ -153,6 +154,25 @@ class TestDockerUtils:
         assert result["status"] == status
         if status == "failed":
             assert "error" in result["error_msg"]
+
+    @patch("subprocess.run")
+    def test_delete_retry_confirms_absence_by_full_container_id(self, mock_run):
+        container_id = "a" * 64
+        mock_run.side_effect = [
+            MagicMock(returncode=1),
+            subprocess.CalledProcessError(1, "docker", stderr="container missing"),
+            MagicMock(stdout="", returncode=0),
+        ]
+
+        assert delete_container(container_id)["status"] == "not_found"
+        assert mock_run.call_args.args[0] == [
+            "docker",
+            "ps",
+            "-aq",
+            "--no-trunc",
+            "--filter",
+            f"id={container_id}",
+        ]
 
     @patch("subprocess.run")
     def test_get_container_ports_success(self, mock_run):
@@ -313,6 +333,7 @@ def test_running_docker_callback_renewal_recovers_only_owned_runtime(mocker):
                 )
             ),
             mocker.Mock(
+                returncode=1,
                 stdout="\n".join(
                     [
                         f'true {container_id} /active executor_manager 42 ["EXECUTOR_CALLBACK_TOKEN={token}", "EXECUTOR_CALLBACK_SCOPE=task", "HEARTBEAT_TYPE=sandbox"]',
@@ -323,7 +344,7 @@ def test_running_docker_callback_renewal_recovers_only_owned_runtime(mocker):
                         f'true {container_id} /foreign other-owner 44 ["EXECUTOR_CALLBACK_TOKEN={token}"]',
                         f'true {container_id} /legacy executor_manager 45 ["OTHER=true"]',
                     ]
-                )
+                ),
             ),
         ],
     )

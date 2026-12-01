@@ -811,29 +811,40 @@ class SandboxRepository(metaclass=SingletonMeta):
         return binding.get("callback_token")
 
     def load_executor_binding_full(
-        self, task_id: int, *, sandbox: bool = False
+        self,
+        task_id: int,
+        *,
+        sandbox: bool = False,
+        include_expired_owner: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """Load full executor binding info for task continuity.
 
         Args:
             task_id: Task ID
             sandbox: Read the isolated sandbox binding for the task.
+            include_expired_owner: Require a definitive result for runtime cleanup.
 
         Returns:
             Binding dict with executor_name, sandbox_claim_name, etc. if found
         """
         if self.redis_client is None:
+            if include_expired_owner:
+                raise redis.RedisError("Executor binding storage is unavailable")
             return None
 
         try:
             binding_key = self._executor_binding_key(task_id, sandbox)
             binding_json = self.redis_client.get(binding_key)
+            if not binding_json and include_expired_owner:
+                binding_json = self.redis_client.get(f"{binding_key}:owner")
 
             if not binding_json:
                 return None
             binding = json.loads(binding_json)
             return None if binding.get("revoked") else binding
         except Exception as e:
+            if include_expired_owner:
+                raise
             logger.warning(f"[SandboxRepository] Failed to load executor binding: {e}")
             return None
 

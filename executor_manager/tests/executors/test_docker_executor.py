@@ -552,6 +552,27 @@ class TestDockerExecutor:
             assert "executor_callback_token" not in sample_task
             mock_dispatch.assert_called_once_with(sample_task, "new-executor", 8080)
 
+    def test_rejected_queued_turn_does_not_start_replacement(
+        self, executor, sample_task, mocker
+    ):
+        task = {"metadata": {**sample_task, "executor_binding_token": "queued"}}
+        bind = mocker.patch.object(
+            docker_executor_module,
+            "bind_executor_for_dispatch",
+            side_effect=docker_executor_module.ObsoleteExecutorDispatch,
+        )
+        create = mocker.patch.object(executor, "create_instance")
+
+        with pytest.raises(docker_executor_module.ObsoleteExecutorDispatch):
+            executor._create_new_container(
+                task,
+                executor._extract_task_info(task),
+                {"executor_name": "new-executor"},
+            )
+
+        bind.assert_called_once_with(task, "new-executor", "")
+        create.assert_not_called()
+
     @pytest.mark.parametrize("task_type", ["online", "sandbox"])
     @pytest.mark.parametrize("nested_metadata", [False, True])
     def test_create_new_container_prepares_callback_token_before_creation(
@@ -633,15 +654,7 @@ class TestDockerExecutor:
         assert result["confirmed_container_ids"] == (
             {"sandbox": "b" * 64} if delete_status != "failed" else {}
         )
-        if delete_status in {"success", "not_found"}:
-            repository.delete_executor_binding.assert_called_once_with(
-                123,
-                expected_executor_name="sandbox",
-                expected_container_id="b" * 64,
-                sandbox=True,
-            )
-        else:
-            repository.delete_executor_binding.assert_not_called()
+        repository.delete_executor_binding.assert_not_called()
 
     @pytest.mark.parametrize("task_type", ["validation", "sandbox"])
     @pytest.mark.parametrize("delete_status", ["success", "failed"])

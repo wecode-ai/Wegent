@@ -1056,6 +1056,7 @@ class SandboxManager(metaclass=SingletonMeta):
         if lease is None:
             return {**result, "skipped": True, "reason": "sandbox_lifecycle_busy"}
         try:
+            sandbox_id = str(int(sandbox_id))
             if lease.lost.is_set():
                 return {
                     **result,
@@ -2026,6 +2027,14 @@ class SandboxManager(metaclass=SingletonMeta):
                 if sandbox is not None or lease.lost.is_set():
                     return
                 activity = self._repository.get_sandbox_activity_score(task_id)
+                if activity is None or activity > idle_before:
+                    return
+                binding = (
+                    self._repository.load_executor_binding_full(
+                        int(task_id), sandbox=True, include_expired_owner=True
+                    )
+                    or {}
+                )
             except Exception as error:
                 logger.warning(
                     "Could not verify orphaned Sandbox %s: %s",
@@ -2033,12 +2042,6 @@ class SandboxManager(metaclass=SingletonMeta):
                     type(error).__name__,
                 )
                 return
-            if activity is None or activity > idle_before:
-                return
-            binding = (
-                self._repository.load_executor_binding_full(int(task_id), sandbox=True)
-                or {}
-            )
             cleanup = asyncio.create_task(
                 self._delete_orphaned_executor(task_id, lease)
             )

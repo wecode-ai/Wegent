@@ -22,6 +22,7 @@ import httpx
 import requests
 
 from executor_manager.clients.executor_binding import (
+    BINDING_TOKEN,
     CALLBACK_TOKEN,
     ObsoleteExecutorDispatch,
     bind_executor_for_dispatch,
@@ -425,6 +426,11 @@ class DockerExecutor(Executor):
         is_sandbox_task = get_metadata_field(task, "type") == "sandbox"
         prepare_only = bool(get_metadata_field(task, "prepare_only", False))
         executor_name = status["executor_name"]
+        if not (is_sandbox_task or prepare_only) and (
+            get_metadata_field(task, BINDING_TOKEN) is not None
+        ):
+            namespace = get_metadata_field(task, "executor_namespace") or ""
+            task = bind_executor_for_dispatch(task, executor_name, namespace)
         callback_token = generate_callback_token()
         startup_task = task.copy()
         metadata = task.get("metadata")
@@ -1767,8 +1773,6 @@ class DockerExecutor(Executor):
         Returns:
             Dict with status and error_msg if failed
         """
-        from executor_manager.services.sandbox.repository import get_sandbox_repository
-
         try:
             # Find containers with the matching task_id label
             result = get_running_task_details(
@@ -1809,14 +1813,6 @@ class DockerExecutor(Executor):
                     failed_containers.append(container_name)
                     continue
                 confirmed_container_ids[container_name] = container_id
-
-                if container.get("task_type") == "sandbox":
-                    get_sandbox_repository().delete_executor_binding(
-                        int(task_id),
-                        expected_executor_name=container_name,
-                        expected_container_id=container_id,
-                        sandbox=True,
-                    )
 
             outcomes = {
                 "deleted_containers": deleted_containers,

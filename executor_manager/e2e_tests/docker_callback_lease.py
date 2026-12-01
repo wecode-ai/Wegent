@@ -169,7 +169,8 @@ def delete_executor(client: httpx.Client, name: str) -> None:
     response = client.post(
         "/executor/delete", json={"executor_name": name}, timeout=20
     ).raise_for_status()
-    assert response.json()["status"] == "success"
+    status = response.json()["status"]
+    assert status == "success", f"Docker deletion returned {status!r}"
 
 
 def verify_delete_retry(
