@@ -976,6 +976,9 @@ export function createDesktopScenario({
       const command = (method, params) => client({ action: 'command', target, method, params })
       let probingTurnUpdates = false
       try {
+        // Bundled plugin synchronization can restart the shared app-server during warmup.
+        const readCatalogActivity = () => evaluate(`(${readRendererCatalogActivity.toString()})()`)
+        const startupMaintenance = await waitForBundledStartup(control, readCatalogActivity)
         if (measureHistory) {
           const taskIds = new Set()
           while (taskIds.size < historyTaskCount) {
@@ -1026,9 +1029,6 @@ export function createDesktopScenario({
           uiTimeoutMs
         )
         assert.equal(running.runningCount, 0, 'The idle profile requires zero running tasks')
-        // Startup cache upgrades run independently of task admission and window availability.
-        const readCatalogActivity = () => evaluate(`(${readRendererCatalogActivity.toString()})()`)
-        const startupMaintenance = await waitForBundledStartup(control, readCatalogActivity)
         const before = await windowState()
         assert.equal(before.activity, 'foreground', 'Measure the foreground presentation path')
         if (capture) {
