@@ -90,9 +90,8 @@ export function useAutoCollapseRunningProjects({
     }
   }
   if (current.observedSelectionKey !== selectionKey) {
-    let collapsedProjectIds = current.collapsedProjectIds
+    const collapsedProjectIds = new Set(current.collapsedProjectIds)
     if (selectedProjectId !== null && collapsedProjectIds.has(selectedProjectId)) {
-      collapsedProjectIds = new Set(collapsedProjectIds)
       collapsedProjectIds.delete(selectedProjectId)
     }
     current = { ...current, observedSelectionKey: selectionKey, collapsedProjectIds }
