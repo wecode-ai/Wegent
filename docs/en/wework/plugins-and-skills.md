@@ -22,7 +22,7 @@ On versions that support local execution, when the capability is enabled for you
 
 An installed plugin can still require account authorization. Open its details and connect the required apps before using their protected capabilities. Refreshing does not authorize apps or switch accounts. After an interruption, reopen the plugin page and refresh to recover unfinished local work.
 
-<!-- ui-source: src/components/settings/PluginSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-plugin-center/src/PluginSettingsPage.tsx -->
 
 ### Individual plugin operations
 

@@ -25,6 +25,17 @@ function increment(before, after, label) {
   return after - before
 }
 
+function totalsByDigest(rows) {
+  const totals = new Map()
+  for (const { digest, statementPattern, statements, rowsExamined } of rows) {
+    const total = totals.get(digest) ?? { digest, statementPattern, statements: 0, rowsExamined: 0 }
+    total.statements += increment(0, statements, `COUNT_STAR ${digest}`)
+    total.rowsExamined += increment(0, rowsExamined, `SUM_ROWS_EXAMINED ${digest}`)
+    totals.set(digest, total)
+  }
+  return totals
+}
+
 export function measureResourceUsage(before, after) {
   if (
     before.redis.identity !== after.redis.identity ||
@@ -35,9 +46,9 @@ export function measureResourceUsage(before, after) {
   if (before.mysql.lost !== 0 || after.mysql.lost !== 0) {
     throw new Error('MySQL Performance Schema lost statement digests')
   }
-  const previous = new Map(before.mysql.digests.map(row => [row.digest, row]))
+  const previous = totalsByDigest(before.mysql.digests)
   const digests = []
-  for (const row of after.mysql.digests) {
+  for (const row of totalsByDigest(after.mysql.digests).values()) {
     const old = previous.get(row.digest)
     const statements = increment(old?.statements ?? 0, row.statements, `COUNT_STAR ${row.digest}`)
     const rowsExamined = increment(

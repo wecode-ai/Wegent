@@ -97,7 +97,7 @@ wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-3","name":"Cloud / shar
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
   "wework/src/components/settings/ConnectionsSettingsPage.tsx" \
-  "wework/src/components/settings/DeviceVersionBadge.tsx" \
+  "wework/dsh/ui-cloud-work/src/DeviceVersionBadge.tsx" \
   "wework/src/features/cloud-devices/useDeviceOfflineLifecycleAction.ts" \
   "wework/e2e/desktop/modules/cloud-device-lifecycle-flow.mjs"
 
@@ -296,7 +296,7 @@ wework_desktop_other_e2e_matrix={"include":[]}' \
   "wework/e2e/desktop/scenarios/system-pac.scenario.mjs" \
   "wework/e2e/desktop/scenarios/system-proxy.scenario.mjs" \
   "wework/electron/src/host/system-proxy.ts" \
-  "wework/src/components/settings/ProxySettingsPage.tsx" \
+  "wework/dsh/ui-core-settings/src/ProxySettingsPage.tsx" \
   "wework/src/desktop/systemProxy.ts"
 
 assert_desktop_case "Codex startup history regression independently selects its CI shards" \
@@ -384,7 +384,7 @@ wework_desktop_cloud_e2e=true
 wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-2","name":"Cloud / shard 2","segments":"plugin-toggle-persistence"},{"id":"cloud-3","name":"Cloud / shard 3","segments":"plugin-workspace-publication"}]}
 wework_desktop_other_e2e=true
 wework_desktop_other_e2e_matrix={"include":[{"id":"plugins","name":"Plugins","command":"e2e:desktop:plugins","segment":"plugin-lifecycle"}]}' \
-  "wework/src/components/plugins/PluginDetailView.tsx"
+  "wework/dsh/ui-plugin-center/src/PluginDetailView.tsx"
 
 assert_desktop_case "plugin owner actions retain lifecycle and publication coverage" \
   'wework_desktop_e2e=true
@@ -394,7 +394,7 @@ wework_desktop_cloud_e2e=true
 wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-2","name":"Cloud / shard 2","segments":"plugin-toggle-persistence"},{"id":"cloud-3","name":"Cloud / shard 3","segments":"plugin-workspace-publication"}]}
 wework_desktop_other_e2e=true
 wework_desktop_other_e2e_matrix={"include":[{"id":"plugins","name":"Plugins","command":"e2e:desktop:plugins","segment":"plugin-lifecycle"}]}' \
-  "wework/src/components/plugins/pluginOwnerActions.ts"
+  "wework/dsh/ui-plugin-center/src/pluginOwnerActions.ts"
 
 assert_desktop_case "plugin owner local package retains lifecycle and publication coverage" \
   'wework_desktop_e2e=true
@@ -404,7 +404,7 @@ wework_desktop_cloud_e2e=true
 wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-2","name":"Cloud / shard 2","segments":"plugin-toggle-persistence"},{"id":"cloud-3","name":"Cloud / shard 3","segments":"plugin-workspace-publication"}]}
 wework_desktop_other_e2e=true
 wework_desktop_other_e2e_matrix={"include":[{"id":"plugins","name":"Plugins","command":"e2e:desktop:plugins","segment":"plugin-lifecycle"}]}' \
-  "wework/src/components/plugins/pluginOwnerLocalPackage.ts"
+  "wework/dsh/ui-plugin-center/src/pluginOwnerLocalPackage.ts"
 
 assert_desktop_case "plugin uninstall implementation retains lifecycle and publication coverage" \
   'wework_desktop_e2e=true
@@ -414,13 +414,13 @@ wework_desktop_cloud_e2e=true
 wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-2","name":"Cloud / shard 2","segments":"plugin-toggle-persistence"},{"id":"cloud-3","name":"Cloud / shard 3","segments":"plugin-workspace-publication"}]}
 wework_desktop_other_e2e=true
 wework_desktop_other_e2e_matrix={"include":[{"id":"plugins","name":"Plugins","command":"e2e:desktop:plugins","segment":"plugin-lifecycle"}]}' \
-  "wework/src/components/plugins/pluginUninstall.ts"
+  "wework/dsh/ui-plugin-center/src/pluginUninstall.ts"
 
 for personal_plugin_dependency_path in \
   wework/src/components/plugins/findMarketplaceItemForInstalled.ts \
   wework/src/components/plugins/marketplaceCatalogMerge.ts \
-  wework/src/components/plugins/plugin-dialogs/InstallPluginDialog.tsx \
-  wework/src/components/plugins/plugin-dialogs/UninstallPluginDialog.tsx; do
+  wework/dsh/ui-plugin-center/src/plugin-dialogs/InstallPluginDialog.tsx \
+  wework/dsh/ui-plugin-center/src/plugin-dialogs/UninstallPluginDialog.tsx; do
   assert_desktop_case "Personal plugin dependency retains lifecycle and publication coverage: $personal_plugin_dependency_path" \
     'wework_desktop_e2e=true
 wework_desktop_core_e2e=true
@@ -450,7 +450,7 @@ wework_desktop_cloud_e2e=true
 wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-1","name":"Cloud / shard 1","segments":"plugin-uninstall-restart-recovery,plugin-uninstall-lost-response"},{"id":"cloud-2","name":"Cloud / shard 2","segments":"plugin-toggle-persistence"},{"id":"cloud-3","name":"Cloud / shard 3","segments":"plugin-workspace-publication,plugin-write-coordination,plugin-account-auth-coordination"},{"id":"cloud-4","name":"Cloud / shard 4","segments":"plugin-uninstall-unknown-result,plugin-registration-coordination"},{"id":"cloud-5","name":"Cloud / shard 5","segments":"plugin-uninstall-reinstall-race"},{"id":"cloud-6","name":"Cloud / shard 6","segments":"plugin-account-auth-password,plugin-account-auth-transfer,plugin-account-auth-oauth"},{"id":"cloud-7","name":"Cloud / shard 7","segments":"plugin-runtime-route-refresh,plugin-background-sync-isolation"},{"id":"cloud-8","name":"Cloud / shard 8","segments":"plugin-account-auth-dws,plugin-account-auth-conversation,plugin-account-auth-github"}]}
 wework_desktop_other_e2e=true
 wework_desktop_other_e2e_matrix={"include":[{"id":"plugins","name":"Plugins","command":"e2e:desktop:plugins","segment":"plugin-lifecycle"}]}' \
-  "wework/src/components/plugins/PluginsWorkspace.tsx"
+  "wework/dsh/ui-plugin-center/src/PluginsWorkspace.tsx"
 
 assert_desktop_case "Core DSH plugin files select their desktop checkpoint" \
   'wework_desktop_e2e=true
