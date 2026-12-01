@@ -225,36 +225,32 @@ export function StandInGhostRevisionPanel({
   const { messages, turns } = useRuntimeConversationSnapshot(address)
   const teamPrompt = useReferencedTeamPrompt(api, userId, deviceId, roleId ?? '@primary', teamRef)
   const effectivePrompt = teamPrompt.linked ? teamPrompt.prompt : currentPrompt
-  const request = useMemo(() => {
-    const prompts = ['zh-CN', 'en'].map(lng =>
-      t('standIn.workspace.learning_report.review_request', { lng })
-    )
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const message = messages[i]
-      if (message.role !== 'user') continue
-      const prompt = prompts.find(prompt => message.content.includes(prompt))
-      if (prompt)
-        return {
+  const prompts = ['zh-CN', 'en'].map(lng =>
+    t('standIn.workspace.learning_report.review_request', { lng })
+  )
+  const message = messages.findLast(
+    item => item.role === 'user' && prompts.some(prompt => item.content.includes(prompt))
+  )
+  const prompt = message && prompts.find(value => message.content.includes(value))
+  const request =
+    message && prompt
+      ? {
           message,
           baseline: message.content
             .slice(message.content.indexOf(prompt) + prompt.length)
             .replace(/^\n\n/, ''),
         }
-    }
-  }, [messages, t])
+      : undefined
   const reviewTurn = request?.message.turnId
     ? turns.findLast(turn => turn.id === request.message.turnId)
     : undefined
   const review = reviewTurn?.id
     ? messages.findLast(message => message.role === 'assistant' && message.turnId === reviewTurn.id)
     : undefined
-  const candidate = useMemo(
-    () =>
-      reviewTurn?.status === 'done' && review?.content
-        ? standInReviewCandidate(review.content, request?.baseline ?? '')
-        : undefined,
-    [reviewTurn?.status, review?.content, request?.baseline]
-  )
+  const candidate =
+    reviewTurn?.status === 'done' && review?.content
+      ? standInReviewCandidate(review.content, request?.baseline ?? '')
+      : undefined
   const resource = useMemo(
     () =>
       createAsyncResource(JSON.stringify([userId, deviceId, roleId]), () =>
