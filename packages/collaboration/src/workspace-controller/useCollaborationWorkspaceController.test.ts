@@ -826,6 +826,57 @@ describe("collaboration workspace controller", () => {
     expect(state.comments).toEqual([comment]);
   });
 
+  it("retries a failed description load and shows the body before comments finish", async () => {
+    const summary = { ...issue, description: "", detail_loaded: false };
+    const detail = { ...summary, description: "Issue body", detail_loaded: true };
+    const comments = deferred<CollaborationComment[]>();
+    const api = createApi();
+    vi.mocked(api.issues.get)
+      .mockRejectedValueOnce(new Error("Detail unavailable"))
+      .mockResolvedValueOnce(detail);
+    vi.mocked(api.comments.list).mockReturnValueOnce(comments.promise);
+    const { commands } = createController(api);
+    state = { ...state, project, issues: [summary] };
+
+    await commands.loadSelectedIssue(issue.id);
+    expect(state.selectedIssue).toEqual(summary);
+    expect(state.selectedIssueLoad).toEqual({ issueId: issue.id, status: "failed" });
+
+    vi.mocked(api.comments.list).mockReturnValueOnce(comments.promise);
+    const retry = commands.loadSelectedIssue(issue.id);
+    expect(state.selectedIssueLoad).toEqual({ issueId: issue.id, status: "loading" });
+    await vi.waitFor(() => expect(state.selectedIssue).toEqual(detail));
+    expect(state.comments).toEqual([]);
+
+    comments.resolve([comment]);
+    await retry;
+    expect(state.comments).toEqual([comment]);
+  });
+
+  it("keeps the loaded description when an external board refresh returns only a summary", async () => {
+    const externalProject = { ...project, task_provider: "gitlab" as const };
+    const summary = { ...issue, description: "", detail_loaded: false };
+    const detail = { ...summary, description: "Issue body", detail_loaded: true };
+    const api = createApi();
+    api.projects.get = vi.fn().mockResolvedValue(externalProject);
+    api.issues.listPage = vi.fn().mockImplementation((_id, options) =>
+      Promise.resolve({
+        items: options.status === summary.status ? [summary] : [],
+        taskBindings: [],
+        nextCursor: null,
+      }),
+    );
+    vi.mocked(api.issues.get).mockResolvedValue(detail);
+    const { commands } = createController(api);
+
+    await commands.loadProject(project.id, false);
+    await commands.loadSelectedIssue(issue.id);
+    await commands.loadProject(project.id, false);
+
+    expect(state.selectedIssue).toEqual(detail);
+    expect(api.issues.get).toHaveBeenCalledTimes(1);
+  });
+
   it("does not let a stale detail load overwrite a comment changed while it was loading", async () => {
     state = {
       ...state,

@@ -32,6 +32,7 @@ export const initialCollaborationWorkspaceControllerState: CollaborationWorkspac
   externalPageLoading: {},
   boardLoadRevision: 0,
   selectedIssue: null,
+  selectedIssueLoad: null,
   attachments: [],
   comments: [],
   assignments: [],
@@ -183,7 +184,18 @@ function reduceWorkspaceState(
         error: null,
         errorSource: null,
       }
-    case 'project-loaded':
+    case 'project-loaded': {
+      const current = state.selectedIssue
+      const listed = current && action.snapshot.items.find(item => item.id === current.id)
+      const externalSelection =
+        action.externalBoard && current?.cloud_project_id === action.project.id
+      const selectedIssue =
+        listed?.detail_loaded === false &&
+        listed.can_view_detail !== false &&
+        externalSelection &&
+        current.detail_loaded !== false
+          ? newestIssue(listed, current)
+          : (listed ?? (externalSelection ? current : null))
       return {
         ...state,
         projects: state.projects.some(item => item.id === action.project.id)
@@ -207,12 +219,7 @@ function reduceWorkspaceState(
         },
         project: action.project,
         issues: action.snapshot.items,
-        selectedIssue: state.selectedIssue
-          ? (action.snapshot.items.find(item => item.id === state.selectedIssue?.id) ??
-            (action.externalBoard && state.selectedIssue.cloud_project_id === action.project.id
-              ? state.selectedIssue
-              : null))
-          : null,
+        selectedIssue,
         members: action.snapshot.members,
         agents: action.snapshot.agents,
         taskBindings: action.snapshot.taskBindings,
@@ -223,6 +230,7 @@ function reduceWorkspaceState(
         error: null,
         errorSource: null,
       }
+    }
     case 'replace-project-agents':
       return {
         ...state,
@@ -268,32 +276,36 @@ function reduceWorkspaceState(
         },
       }
     }
-    case 'issue-loaded':
-      return {
-        ...state,
-        selectedIssue: resolveLoadedIssue(state, action.issue),
-        attachments:
-          action.preserveAttachments && state.selectedIssue?.id === action.issue.id
-            ? state.attachments
-            : action.attachments,
-        comments:
-          action.preserveComments && state.selectedIssue?.id === action.issue.id
-            ? state.comments
-            : action.comments,
-        assignments:
-          action.preserveAssignments && state.selectedIssue?.id === action.issue.id
-            ? state.assignments
-            : action.assignments,
-        executions: action.executions,
+    case 'issue-load-started': {
+      const loading = { issueId: action.issueId, status: 'loading' as const }
+      if (state.selectedIssue?.id === action.issueId) {
+        return { ...state, selectedIssueLoad: loading }
       }
-    case 'issue-selected':
       return {
         ...state,
-        selectedIssue: action.issue,
+        selectedIssue: action.summary,
+        selectedIssueLoad: loading,
         attachments: [],
         comments: [],
         assignments: [],
         executions: [],
+      }
+    }
+    case 'issue-detail-loaded':
+      return { ...state, selectedIssue: action.issue, selectedIssueLoad: null }
+    case 'issue-load-failed':
+      return {
+        ...state,
+        selectedIssueLoad: { issueId: action.issueId, status: 'failed' },
+      }
+    case 'issue-collections-loaded':
+      if (state.selectedIssue?.id !== action.issueId) return state
+      return {
+        ...state,
+        attachments: action.preserveAttachments ? state.attachments : action.attachments,
+        comments: action.preserveComments ? state.comments : action.comments,
+        assignments: action.preserveAssignments ? state.assignments : action.assignments,
+        executions: action.executions,
       }
     case 'clear-project':
       return {
@@ -307,6 +319,7 @@ function reduceWorkspaceState(
         externalPageCursors: {},
         externalPageLoading: {},
         selectedIssue: null,
+        selectedIssueLoad: null,
         attachments: [],
         comments: [],
         assignments: [],
@@ -316,6 +329,7 @@ function reduceWorkspaceState(
       return {
         ...state,
         selectedIssue: null,
+        selectedIssueLoad: null,
         attachments: [],
         comments: [],
         assignments: [],

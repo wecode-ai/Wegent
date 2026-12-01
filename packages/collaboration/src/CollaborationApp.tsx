@@ -26,6 +26,10 @@ import { useMemo } from 'react'
 import { collaborationMessages, createCollaborationTranslator } from './i18n'
 import { collaborationTestIds } from './testIds'
 import { IssueDetail } from './IssueDetail'
+import {
+  IssueDescriptionLoadContext,
+  IssueDescriptionLoadNotice,
+} from './issue-detail/IssueDescriptionLoad'
 import { IssueExecutionEnvironmentNotice } from './execution-environment/IssueExecutionEnvironmentNotice'
 import { useProjectExecutionEnvironmentReadiness } from './execution-environment/issueEnvironmentReadiness'
 import { renderCollaborationAppArchiveDialogs } from './collaborationAppArchiveDialogs'
@@ -89,6 +93,7 @@ export function CollaborationApp({
     members,
     agents,
     selectedIssue,
+    selectedIssueLoad,
     comments,
     assignments,
     executions,
@@ -96,6 +101,12 @@ export function CollaborationApp({
     loading,
     error,
   } = state
+  const openingIssue =
+    !selectedIssue && selectedIssueLoad?.issueId === host.location.issueId
+      ? selectedIssueLoad
+      : null
+  const openIssueFailed =
+    selectedIssueLoad?.status === 'failed' && selectedIssueLoad.issueId === selectedIssue?.id
   const milestonesEnabled = Boolean(
     api.milestones && project && ['local', 'backend'].includes(project.task_provider)
   )
@@ -415,6 +426,17 @@ export function CollaborationApp({
               {error}
             </div>
           )}
+          {openingIssue ? (
+            <IssueDescriptionLoadNotice
+              className="collaboration-alert"
+              translate={translate}
+              retry={
+                openingIssue.status === 'failed'
+                  ? () => void commands.loadSelectedIssue(openingIssue.issueId)
+                  : null
+              }
+            />
+          ) : null}
           {!project && host.capabilities.myWork === true && host.location.rootView === 'my-work' ? (
             <MyWorkAdapter
               items={myWork}
@@ -878,102 +900,116 @@ export function CollaborationApp({
             createIssueDefaults,
           })}
           {selectedIssue && project ? (
-            renderIssueDetail ? (
-              renderIssueDetail({
-                commentBoard:
-                  issueBoard?.issueId === selectedIssue.id && issueBoard.projectId === project.id
-                    ? issueBoard.board
-                    : undefined,
-                api,
-                project,
-                issue: selectedIssue,
-                allIssues: issues,
-                assignments,
-                taskBindings: taskBindings.filter(binding => binding.issueId === selectedIssue.id),
-                defaultAssistant: host.defaultAssistant,
-                onClose: () => {
-                  commands.clearSelectedIssue()
-                  host.navigate({
-                    projectId: project.id,
-                    issueId: null,
-                    view: host.location.view,
-                  })
-                },
-                onChange: commands.replaceIssue,
-                onRead: commands.confirmIssueRead,
-                onOpenRelatedIssue: related => {
-                  if (related.can_view_detail === false || related.cloud_project_id !== project.id)
-                    return
-                  host.navigate({
-                    projectId: project.id,
-                    issueId: related.id,
-                    view: host.location.view,
-                  })
-                },
-                onAddChild: canEditCollaborationIssue(selectedIssue)
-                  ? () => {
-                      setCreateIssueDefaults({
-                        status: projectStatuses(project, messages, translate)[0]?.id ?? 'inbox',
-                        tags: [],
-                        draftScope: `child:${selectedIssue.id}`,
-                        parent: selectedIssue,
-                      })
-                      setCreateIssueOpen(true)
+            <IssueDescriptionLoadContext.Provider
+              value={
+                selectedIssue.detail_loaded === false || openIssueFailed
+                  ? {
+                      issueId: selectedIssue.id,
+                      bodyMissing: selectedIssue.detail_loaded === false,
+                      retry: openIssueFailed
+                        ? () => void commands.loadSelectedIssue(selectedIssue.id)
+                        : null,
                     }
-                  : undefined,
-                onCreateTask: onCreateTask ? () => onCreateTask(project, selectedIssue) : undefined,
-                onDelete:
-                  issueArchiveAvailable && canEditCollaborationIssue(selectedIssue)
-                    ? () => requestIssueArchive(selectedIssue)
+                  : null
+              }
+            >
+              {renderIssueDetail ? (
+                renderIssueDetail({
+                  commentBoard:
+                    issueBoard?.issueId === selectedIssue.id && issueBoard.projectId === project.id
+                      ? issueBoard.board
+                      : undefined,
+                  api,
+                  project,
+                  issue: selectedIssue,
+                  allIssues: issues,
+                  assignments,
+                  taskBindings: taskBindings.filter(binding => binding.issueId === selectedIssue.id),
+                  defaultAssistant: host.defaultAssistant,
+                  onClose: () => {
+                    commands.clearSelectedIssue()
+                    host.navigate({
+                      projectId: project.id,
+                      issueId: null,
+                      view: host.location.view,
+                    })
+                  },
+                  onChange: commands.replaceIssue,
+                  onRead: commands.confirmIssueRead,
+                  onOpenRelatedIssue: related => {
+                    if (related.can_view_detail === false || related.cloud_project_id !== project.id)
+                      return
+                    host.navigate({
+                      projectId: project.id,
+                      issueId: related.id,
+                      view: host.location.view,
+                    })
+                  },
+                  onAddChild: canEditCollaborationIssue(selectedIssue)
+                    ? () => {
+                        setCreateIssueDefaults({
+                          status: projectStatuses(project, messages, translate)[0]?.id ?? 'inbox',
+                          tags: [],
+                          draftScope: `child:${selectedIssue.id}`,
+                          parent: selectedIssue,
+                        })
+                        setCreateIssueOpen(true)
+                      }
                     : undefined,
-              })
-            ) : (
-              <IssueDetail
-                commentBoard={
-                  issueBoard?.issueId === selectedIssue.id && issueBoard.projectId === project.id
-                    ? issueBoard.board
-                    : undefined
-                }
-                api={api}
-                project={project}
-                issue={selectedIssue}
-                allIssues={issues}
-                comments={comments}
-                assignments={assignments}
-                executions={executions}
-                members={members}
-                agents={agents}
-                defaultAssistant={host.defaultAssistant}
-                messages={messages}
-                translate={translate}
-                normalizePastedFiles={normalizePastedFiles}
-                onClose={() => {
-                  commands.clearSelectedIssue()
-                  host.navigate({
-                    projectId: project.id,
-                    issueId: null,
-                    view: host.location.view,
-                  })
-                }}
-                onChange={commands.replaceIssue}
-                onRead={commands.confirmIssueRead}
-                onCommentsChange={nextComments =>
-                  commands.replaceComments(selectedIssue.id, nextComments)
-                }
-                onAssignmentsChange={nextAssignments => {
-                  commands.replaceAssignments(selectedIssue.id, nextAssignments)
-                  replaceIssueAssignments(selectedIssue.id, nextAssignments)
-                }}
-                onCreateTask={onCreateTask ? () => onCreateTask(project, selectedIssue) : undefined}
-                onDelete={
-                  issueArchiveAvailable && canEditCollaborationIssue(selectedIssue)
-                    ? () => requestIssueArchive(selectedIssue)
-                    : undefined
-                }
-                onConflict={commands.refreshSelectedIssue}
-                onError={() => commands.reportError(messages.saveFailed)}
-              />
-            )
+                  onCreateTask: onCreateTask ? () => onCreateTask(project, selectedIssue) : undefined,
+                  onDelete:
+                    issueArchiveAvailable && canEditCollaborationIssue(selectedIssue)
+                      ? () => requestIssueArchive(selectedIssue)
+                      : undefined,
+                })
+              ) : (
+                <IssueDetail
+                  commentBoard={
+                    issueBoard?.issueId === selectedIssue.id && issueBoard.projectId === project.id
+                      ? issueBoard.board
+                      : undefined
+                  }
+                  api={api}
+                  project={project}
+                  issue={selectedIssue}
+                  allIssues={issues}
+                  comments={comments}
+                  assignments={assignments}
+                  executions={executions}
+                  members={members}
+                  agents={agents}
+                  defaultAssistant={host.defaultAssistant}
+                  messages={messages}
+                  translate={translate}
+                  normalizePastedFiles={normalizePastedFiles}
+                  onClose={() => {
+                    commands.clearSelectedIssue()
+                    host.navigate({
+                      projectId: project.id,
+                      issueId: null,
+                      view: host.location.view,
+                    })
+                  }}
+                  onChange={commands.replaceIssue}
+                  onRead={commands.confirmIssueRead}
+                  onCommentsChange={nextComments =>
+                    commands.replaceComments(selectedIssue.id, nextComments)
+                  }
+                  onAssignmentsChange={nextAssignments => {
+                    commands.replaceAssignments(selectedIssue.id, nextAssignments)
+                    replaceIssueAssignments(selectedIssue.id, nextAssignments)
+                  }}
+                  onCreateTask={onCreateTask ? () => onCreateTask(project, selectedIssue) : undefined}
+                  onDelete={
+                    issueArchiveAvailable && canEditCollaborationIssue(selectedIssue)
+                      ? () => requestIssueArchive(selectedIssue)
+                      : undefined
+                  }
+                  onConflict={commands.refreshSelectedIssue}
+                  onError={() => commands.reportError(messages.saveFailed)}
+                />
+              )}
+            </IssueDescriptionLoadContext.Provider>
           ) : null}
           {renderCollaborationAppArchiveDialogs({
             archiveIssueTargets,

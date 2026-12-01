@@ -86,6 +86,61 @@ export function createDesktopScenario({ uiTimeoutMs, workbenchReadyTimeoutMs }) 
     return request(`/api/v1/loop-items/${id}`, 'PATCH', { version: current.version, ...values })
   }
 
+  async function verifyDescriptionRetry(control) {
+    const timeoutMs = 5_000
+    const description = 'Body loaded from the real Issue detail endpoint'
+    let detailPath
+    let detailFault = 'drop-response'
+    proxy.rule = entry => {
+      if (entry.method !== 'GET') return null
+      if (entry.path === detailPath) return detailFault
+      if (entry.path === snapshotPath()) return 'hold-response'
+      return null
+    }
+    try {
+      const issue = await request(`/api/v1/cloud-projects/${project.id}/loop-items`, 'POST', {
+        title: 'Issue description retry',
+        description,
+      })
+      detailPath = `/api/v1/loop-items/${issue.id}`
+      const notice = scoped('[data-testid="issue-description-load"]')
+      const retry = `${notice} [data-testid="issue-description-retry"]`
+      await control.command('openWeworkScheme', 'body', {
+        value: `wework://boards/${project.id}/issues/${issue.id}`,
+      })
+      await control.command('waitFor', notice, { text: '描述加载失败', timeoutMs })
+      assert.ok(
+        proxy.requests.some(entry => entry.path === detailPath && entry.committedResponseDropped)
+      )
+
+      detailFault = 'hold-response'
+      await control.command('clickWhenEnabled', retry, { timeoutMs })
+      const heldDetail = () =>
+        proxy.requests.find(entry => entry.path === detailPath && entry.committedResponseHeld)
+      await waitForBoardValue(
+        () => Boolean(heldDetail()),
+        true,
+        'The retried Issue detail response did not reach the transport gate',
+        timeoutMs
+      )
+      const second = heldDetail()
+      await control.command('waitFor', notice, { text: '正在加载描述', timeoutMs })
+      assert.doesNotMatch(await control.command('getText', notice), /添加描述/)
+      assert.equal(second.status, 200)
+      assert.equal(await second.release(), true)
+      await control.command('waitFor', scoped('[data-testid="collaboration-issue-detail"]'), {
+        text: description,
+        timeoutMs,
+      })
+      await control.command('waitFor', notice, { visible: false, timeoutMs })
+    } finally {
+      proxy.rule = () => null
+      for (const entry of proxy.requests) {
+        if (entry.committedResponseHeld && !entry.released) await entry.release()
+      }
+    }
+  }
+
   return {
     requiresCloudEnvironment: true,
     appEnvironment,
@@ -291,6 +346,7 @@ export function createDesktopScenario({ uiTimeoutMs, workbenchReadyTimeoutMs }) 
         text: 'Card A confirmed',
         timeoutMs: uiTimeoutMs,
       })
+      await verifyDescriptionRetry(control)
     },
     diagnostics: () => ({ projectId: project?.id, requests: proxy?.requests }),
     async cleanup() {

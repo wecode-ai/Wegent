@@ -237,19 +237,34 @@ export function createCollaborationWorkspaceControllerCommands(
         externalBoard?.snapshot ?? homeSnapshot ?? (await loadStandardSnapshot(projectId))
       if (!isCurrent() || mutationGeneration !== projectMutationGeneration(projectId)) return
       const selected = getSelectedIssue()
-      if (
-        externalBoard &&
-        selected?.cloud_project_id === project.id &&
-        !snapshot.items.some(item => item.id === selected.id)
-      ) {
-        try {
-          const currentIssue = await api.issues.get(selected.id)
-          if (!isCurrent() || mutationGeneration !== projectMutationGeneration(projectId)) return
-          if (getSelectedIssue()?.id === selected.id)
-            dispatch({ type: 'replace-issue', issue: currentIssue })
-        } catch {
-          if (!isCurrent() || mutationGeneration !== projectMutationGeneration(projectId)) return
-          if (getSelectedIssue()?.id === selected.id) dispatch({ type: 'clear-selected-issue' })
+      if (externalBoard && selected?.cloud_project_id === project.id) {
+        const listed = snapshot.items.find(item => item.id === selected.id)
+        const newerSummary =
+          listed?.detail_loaded === false &&
+          listed.can_view_detail !== false &&
+          selected.detail_loaded !== false &&
+          listed.version > selected.version
+        if (!listed || newerSummary) {
+          try {
+            const currentIssue = await api.issues.get(selected.id)
+            if (!isCurrent() || mutationGeneration !== projectMutationGeneration(projectId)) return
+            if (getSelectedIssue()?.id === selected.id) {
+              if (
+                currentIssue.detail_loaded === false ||
+                (listed && currentIssue.version < listed.version)
+              ) {
+                throw new Error(messages.loadFailed)
+              }
+              dispatch({ type: 'replace-issue', issue: currentIssue })
+            }
+          } catch {
+            if (!isCurrent() || mutationGeneration !== projectMutationGeneration(projectId)) return
+            if (getSelectedIssue()?.id === selected.id) {
+              if (newerSummary) {
+                dispatch({ type: 'issue-load-failed', issueId: selected.id })
+              } else dispatch({ type: 'clear-selected-issue' })
+            }
+          }
         }
       }
       if (!isCurrent() || mutationGeneration !== projectMutationGeneration(projectId)) return
@@ -512,21 +527,34 @@ export function createCollaborationWorkspaceControllerCommands(
       const attachmentsRevision = collectionRevision(selectedIssueAttachmentsRevisions, issueId)
       const commentsRevision = collectionRevision(selectedIssueCommentsRevisions, issueId)
       const assignmentsRevision = collectionRevision(selectedIssueAssignmentsRevisions, issueId)
-      const cachedIssue = getExternalBoardState().issues.find(issue => issue.id === issueId)
-      if (cachedIssue) {
-        if (getSelectedIssue()?.id !== issueId) {
-          dispatch({ type: 'issue-selected', issue: cachedIssue })
-        }
-      } else {
-        dispatch({ type: 'clear-selected-issue' })
-      }
+      const snapshot = getExternalBoardState()
+      const summary = snapshot.issues.find(issue => issue.id === issueId) ?? null
+      dispatch({ type: 'issue-load-started', issueId, summary })
+
+      const isCurrent = () => ownerIsCurrent() && revision === selectedIssueLoadRevision
+      const activity = Promise.allSettled([api.attachments.list(issueId), api.comments.list(issueId)])
+      let issue: CollaborationIssue
       try {
-        const [issue, attachments, comments] = await Promise.all([
-          api.issues.get(issueId),
-          api.attachments.list(issueId),
-          api.comments.list(issueId),
-        ])
-        if (!ownerIsCurrent() || revision !== selectedIssueLoadRevision) return null
+        const detail = await api.issues.get(issueId)
+        if (!isCurrent()) return null
+        issue = resolveLoadedIssue(
+          { issues: getExternalBoardState().issues, selectedIssue: getSelectedIssue() },
+          detail
+        )
+        if (detail.detail_loaded === false || issue.detail_loaded === false) {
+          throw new Error(messages.loadFailed)
+        }
+        dispatch({ type: 'issue-detail-loaded', issue })
+      } catch {
+        if (isCurrent()) dispatch({ type: 'issue-load-failed', issueId })
+        return null
+      }
+
+      try {
+        const [attachments, comments] = await activity
+        if (!isCurrent()) return null
+        if (attachments.status === 'rejected') throw attachments.reason
+        if (comments.status === 'rejected') throw comments.reason
         const [loadedAssignments, executions] = await Promise.all([
           api.assignments ? api.assignments.list(issueId) : Promise.resolve([]),
           api.executions && !issue.invited_only
@@ -535,19 +563,12 @@ export function createCollaborationWorkspaceControllerCommands(
                 .then(items => items.filter(execution => execution.loop_item_id === issueId))
             : Promise.resolve([]),
         ])
-        if (!ownerIsCurrent() || revision !== selectedIssueLoadRevision) return null
-        const resolvedIssue = resolveLoadedIssue(
-          {
-            issues: getExternalBoardState().issues,
-            selectedIssue: getSelectedIssue(),
-          },
-          issue
-        )
+        if (!isCurrent()) return null
         dispatch({
-          type: 'issue-loaded',
-          issue: resolvedIssue,
-          attachments,
-          comments,
+          type: 'issue-collections-loaded',
+          issueId,
+          attachments: attachments.value,
+          comments: comments.value,
           assignments: loadedAssignments,
           executions,
           preserveAttachments:
@@ -557,12 +578,10 @@ export function createCollaborationWorkspaceControllerCommands(
           preserveAssignments:
             assignmentsRevision !== collectionRevision(selectedIssueAssignmentsRevisions, issueId),
         })
-        return resolvedIssue
       } catch {
-        if (!ownerIsCurrent() || revision !== selectedIssueLoadRevision) return null
-        reportError(messages.loadFailed, 'load')
-        return null
+        if (isCurrent()) reportError(messages.loadFailed, 'load')
       }
+      return isCurrent() ? getSelectedIssue() : null
     },
     clearProject: () => {
       if (!ownerIsCurrent()) return
