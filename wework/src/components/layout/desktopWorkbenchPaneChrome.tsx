@@ -6,13 +6,9 @@ import {
 } from '@/components/topnav/TitlebarActionsPortal'
 import { Tooltip } from '@/components/ui/tooltip'
 import { DshMenuActions } from '@/features/dsh-runtime/DshMenuActions'
-import {
-  openFeedbackDialog,
-  withLatestFeedbackDialogContext,
-} from '@/features/feedback/feedbackDialogStore'
 import { cn } from '@/lib/utils'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Archive, ArrowLeftRight, MessageSquareWarning, X } from 'lucide-react'
+import { Archive, ArrowLeftRight, X } from 'lucide-react'
 import { BackgroundTerminalsSummary } from './BackgroundTerminalsSummary'
 import { ConversationHeaderTitle } from './ConversationHeaderTitle'
 import { DESKTOP_TOP_BAR_BUTTON_CLASS } from './DesktopTopBar'
@@ -48,7 +44,6 @@ export function createDesktopWorkbenchPaneChrome(
     runtimeTaskSummary,
     currentRuntimeConversationSource,
     workbenchTitle,
-    feedbackDialogRequest,
     activeDeliveryItem,
     boundCloudItem,
     boundCloudProject,
@@ -69,7 +64,6 @@ export function createDesktopWorkbenchPaneChrome(
     checkoutEnvironmentBranch,
     createEnvironmentBranch,
     devices,
-    feedbackDialogRequestRef,
     rightPanelOpen,
     rightPanelExpanded,
     subagentConversations,
@@ -265,32 +259,6 @@ export function createDesktopWorkbenchPaneChrome(
       </ControlButton>
     </Tooltip>
   ) : undefined
-  const feedbackButton = isDesktop ? (
-    <Tooltip
-      label={t('workbench.feedback_button')}
-      side="bottom"
-      align="end"
-      testId="task-feedback-button-tooltip"
-    >
-      <ControlButton
-        variant="unstyled"
-        type="button"
-        data-testid="task-feedback-button"
-        className={DESKTOP_TOP_BAR_BUTTON_CLASS}
-        aria-label={t('workbench.feedback_button')}
-        onClick={() =>
-          openFeedbackDialog(
-            withLatestFeedbackDialogContext(
-              feedbackDialogRequest,
-              () => feedbackDialogRequestRef.current
-            )
-          )
-        }
-      >
-        <MessageSquareWarning />
-      </ControlButton>
-    </Tooltip>
-  ) : undefined
   const closeHarnessButton =
     activeLocalHarnessSession?.harnessId === 'opencode' ? (
       <Tooltip label={t('workbench.archive_harness', '归档编码会话')} side="bottom" align="end">
@@ -327,7 +295,6 @@ export function createDesktopWorkbenchPaneChrome(
         </ControlButton>
       </Tooltip>
     ) : undefined
-  const feedbackInChromeTitlebar = isDesktop
   const mainHeaderActions = activeLocalHarnessSession ? (
     <>
       {workspaceToolbarExtensions}
@@ -337,7 +304,6 @@ export function createDesktopWorkbenchPaneChrome(
     <>
       {forkTaskButton}
 
-      {!feedbackInChromeTitlebar && feedbackButton}
       {workspaceToolbarExtensions}
       {mainHeaderProjectAction}
       {mainHeaderEnvironmentAction}
