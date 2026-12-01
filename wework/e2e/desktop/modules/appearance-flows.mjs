@@ -1,4 +1,5 @@
 import { tmpdir } from 'node:os'
+import { waitForValue } from './wait.mjs'
 
 import {
   DEFAULT_STEP_TIMEOUT_MS,
@@ -99,13 +100,14 @@ async function assertClassAndAlpha(control, selector, expectedClass, description
     String(classes).split(/\s+/).includes(expectedClass),
     `${description} does not use ${expectedClass}: ${classes}`
   )
-  const backgroundColor = await control.command('getComputedStyleValue', selector, {
-    value: 'background-color',
-  })
-  const alpha = cssAlpha(backgroundColor)
-  assert.ok(
-    expectedClass === 'bg-transparent' ? alpha === 0 : alpha > 0 && alpha < 1,
-    `${description} is not translucent (${backgroundColor})`
+  await waitForValue(
+    () => control.command('getComputedStyleValue', selector, { value: 'background-color' }),
+    color => {
+      const alpha = cssAlpha(color)
+      return expectedClass === 'bg-transparent' ? alpha === 0 : alpha > 0 && alpha < 1
+    },
+    `${description} did not settle at its expected background opacity`,
+    DEFAULT_STEP_TIMEOUT_MS
   )
 }
 
@@ -283,6 +285,8 @@ async function verifyWorkbenchBackgroundSurfaces({ control }) {
       'bg-background/25',
       'The desktop sidebar'
     )
+    // The resting card is transparent; hovering it intentionally adds a 30% fill.
+    await control.command('hover', WORKBENCH_SIDEBAR_SELECTOR)
     await assertClassAndAlpha(
       control,
       `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="task-suggestion-category-explore"]`,
