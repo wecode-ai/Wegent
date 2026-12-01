@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createCloudTeamMemberStory } from '../modules/cloud-team-member-devices.mjs'
 import { openStandInManualCreate } from '../modules/stand-in-profile-navigation.mjs'
 import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -20,6 +21,11 @@ import {
   responseCreated,
 } from '../modules/response-protocol.mjs'
 
+const TEAM_NAME = '异地发布验收'
+const TEAM_REQUEST = '请组内发布工程验收周五上线计划。'
+const TEAM_BRIEF = '核对周五的发布编号并回传。'
+const TEAM_RESULT = '本次发布编号为 T-715。'
+const TEAM_QUEUED = '团队任务等待云设备上线。'
 const REQUEST = '请交给跨设备发布工程，核实周五的发布窗口。'
 const BRIEF = '核实周五发布窗口，并回报环境及可用时间。'
 const QUEUED = '跨设备发布工程的任务已排队，设备上线后自动开始。'
@@ -52,9 +58,11 @@ export function createDesktopScenario({
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
 }) {
+  const cloudTeam = createCloudTeamMemberStory()
   let cloud
   let roleId
   let taskId
+  let teamChildId
   let workerTurns = 0
   let deliveries = 0
   let sequence = 0
@@ -91,6 +99,47 @@ export function createDesktopScenario({
       }
       const input = Array.isArray(body.input) ? body.input : []
       const latest = JSON.stringify(input.filter(item => item.role === 'user').at(-1) ?? '')
+      const cloudTeamEvents = cloudTeam.model(body, latest)
+      if (cloudTeamEvents) {
+        reply(response, cloudTeamEvents)
+        return true
+      }
+      if (latest.includes(TEAM_REQUEST)) {
+        const id = 'team-cloud-review'
+        if (requestContainsToolOutput(body, id)) {
+          const receipt = JSON.parse(readMcpToolOutput(body, id))
+          assert.equal(receipt.status, 'waiting_for_device')
+          assert.equal(receipt.deviceId, CLOUD_DEVICE_ID)
+          teamChildId = receipt.taskId
+          assert.ok(teamChildId)
+          reply(response, [assistantMessage(TEAM_QUEUED)])
+        } else {
+          reply(
+            response,
+            mcpToolRequestEvents(body, {
+              toolName: 'delegate_role_task',
+              directToolName: 'mcp__wework_stand_in__delegate_role_task',
+              argumentsValue: { roleId, requestId: id, title: TEAM_NAME, message: TEAM_BRIEF },
+              toolCallId: id,
+              searchCallId: id + '-search',
+            }).events
+          )
+        }
+        return true
+      }
+      if (
+        latest.includes('A specialist task on another device has finished.') &&
+        latest.includes(TEAM_RESULT)
+      ) {
+        assert.ok(latest.includes(teamChildId))
+        reply(response, [assistantMessage(TEAM_RESULT)])
+        return true
+      }
+      if (latest.includes(TEAM_BRIEF)) {
+        assert.ok(JSON.stringify(input).includes(dirname(cloud.remoteCodexHome)))
+        reply(response, [assistantMessage(TEAM_RESULT)])
+        return true
+      }
       assert.ok(!latest.includes(CANCEL_BRIEF), 'The cancelled offline task must never start')
       if (latest.includes('A specialist task on another device has finished.')) {
         if (latest.includes(DEPENDENCY_WORK[1].title)) {
@@ -349,6 +398,21 @@ export function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
       await control.command('waitFor', input, { visible: true, timeoutMs: uiTimeoutMs })
+      const click = id =>
+        control.command('clickWhenEnabled', testId(id), { timeoutMs: uiTimeoutMs })
+      await click('stand-in-teams-open')
+      await click('stand-in-team-create')
+      await control.command('fill', testId('stand-in-team-name'), { value: TEAM_NAME })
+      await click(`stand-in-team-member-${roleId}`)
+      await click('stand-in-team-save')
+      await control.command('waitFor', testId('stand-in-teams-dialog'), {
+        text: TEAM_NAME,
+        timeoutMs: uiTimeoutMs,
+      })
+      const { teams } = await rpc('runtime.stand_in.personal.get', { userId })
+      const sourceTeam = teams.find(team => team.name === TEAM_NAME)
+      assert.equal(sourceTeam.memberRoutes[roleId].executionDeviceId, CLOUD_DEVICE_ID)
+      await click('stand-in-teams-dialog-close')
       await cloud.restartCloudExecutor({
         async beforeSpawn() {
           await control.command('fill', input, { value: REQUEST })
@@ -366,6 +430,16 @@ export function createDesktopScenario({
             timeoutMs: uiTimeoutMs,
           })
           await captureScreenshot(control, '01-role-device-offline.png', ROOT)
+          await click('stand-in-teams-open')
+          await click(`stand-in-team-open-${sourceTeam.id}`)
+          await control.command('fill', input, { value: TEAM_REQUEST })
+          await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
+          await control.command('waitFor', CHAT, {
+            text: TEAM_QUEUED,
+            timeoutMs: modelResponseTimeoutMs,
+          })
+          await click('stand-in-back-to-assistants')
+          await click('stand-in-primary-open')
         },
       })
       try {
@@ -522,6 +596,29 @@ export function createDesktopScenario({
       assert.ok(answers.includes(REWORK_RESULT))
       await expandDelegation()
       await captureScreenshot(control, '08-cross-device-prerequisite-retry-result.png', ROOT)
+      assert.ok(!(await control.command('getText', CHAT)).includes(TEAM_RESULT))
+      await click('stand-in-teams-open')
+      await click(`stand-in-team-open-${sourceTeam.id}`)
+      await control.command('waitFor', `${CHAT} ${testId('assistant-message-content')}`, {
+        text: TEAM_RESULT,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      const teamBranches = await rpc('runtime.stand_in.role_task.branches', {
+        userId,
+        taskId: `stand-in-team-chat-${userId}-${sourceTeam.id}-@primary`,
+      })
+      assert.ok(
+        teamBranches.items.some(branch => branch.taskId === teamChildId && branch.status === 'done')
+      )
+      await withCloudRuntimeRequest(cloud, remoteRpc =>
+        cloudTeam.verify({
+          localRpc: rpc,
+          remoteRpc,
+          localDevice: original.executionDeviceId,
+          userId,
+          timeoutMs: modelResponseTimeoutMs,
+        })
+      )
     },
   }
 }

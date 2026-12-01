@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { reloadMainWindow } from '../modules/workspace-flows.mjs'
+import { verifyTeamWriteRecovery } from '../modules/stand-in-team-storage-story.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
@@ -49,7 +52,12 @@ const OVERVIEW = '[data-testid="stand-in-overview"]'
 const CHAT = `${OVERVIEW} [data-testid="stand-in-conversation"]`
 const testId = id => `[data-testid="${id}"]`
 
-export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, modelResponseTimeoutMs }) {
+export function createDesktopScenario({
+  captureScreenshot,
+  executorHome,
+  uiTimeoutMs,
+  modelResponseTimeoutMs,
+}) {
   let sequence = 0
   return {
     async handleHttp(request, response, url) {
@@ -108,8 +116,26 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, modelRes
         control.command('clickWhenEnabled', testId(id), { timeoutMs: uiTimeoutMs })
       const fill = (id, value) =>
         control.command('fill', testId(id), { value, timeoutMs: uiTimeoutMs })
+      const failedWrite = action =>
+        verifyTeamWriteRecovery({
+          control,
+          executorHome,
+          userId: USER,
+          click,
+          read,
+          testId,
+          uiTimeoutMs,
+          action,
+        })
       await click('personal-stand-in-button')
       await click('stand-in-teams-open')
+
+      const lang = await control.command('getAttribute', 'html', { value: 'lang' })
+      const empty = lang.startsWith('en') ? 'No teams yet.' : '还没有团队。'
+      await control.command('waitFor', testId('stand-in-teams-dialog'), {
+        text: empty,
+        timeoutMs: uiTimeoutMs,
+      })
 
       for (const { name, duty } of STORIES) {
         await click('stand-in-team-create')
@@ -223,6 +249,8 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, modelRes
       await click('stand-in-team-member-data')
       await click('stand-in-team-member-review')
       await fill('stand-in-team-duty-review', HANDOVER.duty)
+      await failedWrite('stand-in-team-save')
+      assert.equal(await control.command('getValue', testId('stand-in-team-name')), HANDOVER.name)
       await click('stand-in-team-save')
       const handover = await readAfterTeamSave(control, read, HANDOVER.name, uiTimeoutMs)
       const renamed = handover.teams.find(row => row.id === team.id)
@@ -277,6 +305,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, modelRes
       await captureScreenshot(control, '07-back-to-assistants.png', OVERVIEW)
       await click('stand-in-teams-open')
       await click(`stand-in-team-remove-${release.id}`)
+      await failedWrite('stand-in-team-remove-confirm')
       await click('stand-in-team-remove-confirm')
       await control.command('waitFor', testId(`stand-in-team-open-${release.id}`), {
         visible: false,
@@ -298,6 +327,52 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, modelRes
         timeoutMs: uiTimeoutMs,
       })
       assert.deepEqual((await read()).teams ?? [], [])
+
+      // A previously saved team may outlive its lead's local profile.
+      const formerLead = 'former-lead'
+      const legacy = {
+        id: randomUUID(),
+        name: '待交接团队',
+        leadId: formerLead,
+        members: { [formerLead]: '', data: '统计', review: '复核' },
+        memberRoutes: {
+          data: { name: '原统计助理', executionDeviceId: 'previous-device' },
+          review: { name: '原复核助理', executionDeviceId: 'previous-device' },
+        },
+      }
+      await rpc('runtime.stand_in.personal.save', {
+        userId: USER,
+        settings: { ...(await read()), teams: [legacy] },
+      })
+      await reloadMainWindow(control)
+      await control.command('navigate', 'body', { value: '/stand-in' })
+      await click('stand-in-teams-open')
+      await click(`stand-in-team-edit-${legacy.id}`)
+      await click('stand-in-team-lead')
+      await control.command('waitFor', testId(`stand-in-team-lead-option-${formerLead}`), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await click('stand-in-team-lead-option-@primary')
+      await click(`stand-in-team-member-${formerLead}`)
+      await click('stand-in-team-member-device-data')
+      await click(`stand-in-team-member-device-data-option-${before.executionDeviceId}`)
+      await click('stand-in-team-member-review')
+      await click('stand-in-team-save')
+      const repaired = await readAfterTeamSave(control, read, legacy.name, uiTimeoutMs)
+      assert.equal(repaired.teams[0].leadId, '@primary')
+      assert.deepEqual(repaired.teams[0].members, { '@primary': '', data: '统计' })
+      assert.deepEqual(repaired.teams[0].memberRoutes, {})
+      await click(`stand-in-team-edit-${legacy.id}`)
+      await click('stand-in-team-member-data')
+      await click('stand-in-team-save')
+      const single = await readAfterTeamSave(control, read, legacy.name, uiTimeoutMs)
+      assert.deepEqual(single.teams[0].members, { '@primary': '' })
+      await click(`stand-in-team-open-${legacy.id}`)
+      await control.command('waitFor', testId('stand-in-role-help'), {
+        text: legacy.name,
+        timeoutMs: uiTimeoutMs,
+      })
     },
   }
 }

@@ -86,7 +86,19 @@ export async function createPersonalTeamCloudAdoption(cloud, userId, model) {
           sources.map(([role, m]) => [role, m.definition])
         ),
       }
-      const adoption = await request(projectPath + '/personal-team-bindings/' + id, 'PUT', binding)
+      const path = projectPath + '/personal-team-bindings/' + id
+      const lead = root.leadId
+      const original = await request(path, 'PUT', {
+        root: { kind: 'team', definition: { ...root, members: { [lead]: root.members[lead] } } },
+        member_agent_ids: { [lead]: binding.member_agent_ids[lead] },
+        member_team_definitions: { [lead]: binding.member_team_definitions[lead] },
+      })
+      const adoption = await request(path, 'PUT', binding)
+      assert.equal(
+        adoption.group_id,
+        original.group_id,
+        'Adding a mapped role must update the existing project group'
+      )
       const groups = await request(projectPath + '/collaboration-groups')
       const group = groups.items.find(item => item.id === adoption.group_id)
       assert.equal(group.personal_team_managed, true)
