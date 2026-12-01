@@ -40,7 +40,9 @@ fn host_control_routing_reaches_native_start_fork_resume_and_turn_policy() {
     ] {
         let instructions = params["developerInstructions"].as_str().unwrap();
         assert!(instructions.contains("Standalone Wework tasks are conversations"));
-        assert!(instructions.contains("conversations skill and wework_control"));
+        assert!(instructions
+            .contains("conversations skill for the four-scenario task-creation routing"));
+        assert!(instructions.contains("wework_control for task lookup"));
         assert!(instructions.contains("Discover those tools before claiming they are unavailable"));
         assert!(instructions.contains("subscribe_connection_events with wait_for_event:true"));
         assert!(instructions.contains("Do not use CLI watch commands or status polling to wait."));
