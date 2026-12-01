@@ -738,6 +738,7 @@ export function WeworkSharedProject({
       label={createCollaborationTranslator(locale)('todo.issue_details')}
       conversation={taskComposer?.issue.id === context.issue.id ? conversationPanel : null}
       conversationKey={taskComposer?.conversationKey}
+      openRequestKey={focusedItemId === context.issue.id ? focusedCommentRequestKey : undefined}
       onClose={() => {
         closeTaskConversation()
         context.onClose()
