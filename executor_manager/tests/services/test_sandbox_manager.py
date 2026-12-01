@@ -1713,8 +1713,16 @@ class TestSandboxManager:
             outcome_key: [target_name],
             "confirmed_container_ids": {target_name: "a" * 64},
         }
-        mock_executor.delete_executor_by_task_id.return_value = label_result
         revoke = mocker.spy(manager._repository, "delete_executor_binding")
+        loop = asyncio.get_running_loop()
+
+        def delete_by_label(task_id: str, *, sandbox_only: bool) -> dict:
+            loop_advanced = Event()
+            loop.call_soon_threadsafe(loop_advanced.set)
+            assert loop_advanced.wait(2), "Container lookup blocked the event loop"
+            return label_result
+
+        mock_executor.delete_executor_by_task_id.side_effect = delete_by_label
         mocker.patch(
             "executor_manager.services.sandbox.manager.ExecutorDispatcher.get_executor",
             return_value=mock_executor,
