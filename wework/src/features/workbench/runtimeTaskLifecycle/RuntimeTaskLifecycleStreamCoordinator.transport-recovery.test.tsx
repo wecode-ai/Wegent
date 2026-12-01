@@ -146,30 +146,41 @@ test('keeps checking an active turn without loading its transcript early', async
   expect(store.getTask(address)?.turn.phase).toBe('idle')
 })
 
-test('clears both Goal views when the active turn lookup sees the clear first', async () => {
-  vi.useFakeTimers()
-  const { store, runtime, mount } = setup()
-  const goal = {
-    threadId: 'thread-1',
-    objective: 'Finish the task',
-    status: 'active' as const,
-    tokenBudget: null,
-    tokensUsed: 0,
-    timeUsedSeconds: 0,
-    createdAt: 1,
-    updatedAt: 1,
+test.each([false, true])(
+  'clears both Goal views when the active turn lookup sees the clear first (retry: %s)',
+  async retry => {
+    vi.useFakeTimers()
+    const { store, runtime, mount } = setup()
+    const goal = {
+      threadId: 'thread-1',
+      objective: 'Finish the task',
+      status: 'active' as const,
+      tokenBudget: null,
+      tokensUsed: 0,
+      timeUsedSeconds: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    store.syncRuntimeTask(address, { ...nativeTask(true, '1'), goalStatus: goal.status })
+    setRuntimeConversationGoal(address, goal)
+    runtime.getRuntimeTask.mockResolvedValue({ ...nativeTask(!retry, '2'), goalStatus: null })
+    if (retry) {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      runtime.getRuntimeGoal.mockRejectedValueOnce(new Error('Goal owner unavailable'))
+    }
+    mount()
+
+    await act(() => vi.advanceTimersByTimeAsync(5_000))
+
+    expect(store.getTask(address)?.turn.phase).toBe(retry ? 'idle' : 'streaming')
+    expect(store.getTask(address)?.goalStatus).toBeNull()
+    if (retry) {
+      expect(getRuntimeConversationMetadata(address).goal).toEqual(goal)
+      await act(() => vi.advanceTimersByTimeAsync(1_000))
+    }
+    expect(getRuntimeConversationMetadata(address).goal).toBeNull()
   }
-  store.syncRuntimeTask(address, { ...nativeTask(true, '1'), goalStatus: goal.status })
-  setRuntimeConversationGoal(address, goal)
-  runtime.getRuntimeTask.mockResolvedValue({ ...nativeTask(true, '2'), goalStatus: null })
-  mount()
-
-  await act(() => vi.advanceTimersByTimeAsync(5_000))
-
-  expect(store.getTask(address)?.turn.phase).toBe('streaming')
-  expect(store.getTask(address)?.goalStatus).toBeNull()
-  expect(getRuntimeConversationMetadata(address).goal).toBeNull()
-})
+)
 
 test.each([
   ['completion', false],

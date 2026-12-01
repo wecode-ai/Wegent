@@ -100,7 +100,12 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
     let retryWorkList = interruptedRecovery.refreshWorkList
     let refreshingWorkList = false
     interruptedRecovery.refreshWorkList = false
-    const replacedAddresses = interruptedRecovery.addresses.splice(0)
+    const retainedAddresses = new Map(
+      interruptedRecovery.addresses
+        .splice(0)
+        .map(address => [runtimeConversationKey(address), address])
+    )
+    const settlementGoalReads = new Map<string, RuntimeTaskAddress>()
     const diagnose = (stage: string, details: Record<string, unknown> = {}) => {
       if (import.meta.env.VITE_WEWORK_E2E === 'true') {
         logRuntimeTaskCreateStage('lifecycle-reconciliation', { phase: stage, ...details }, 'debug')
@@ -128,6 +133,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
         syncRuntimeGoal(store, address, goal)
         return true
       } catch (error) {
+        if (disposed || !isRuntimeGoalSnapshotCurrent(address, snapshotVersion)) return true
         console.warn('[Wework] Runtime Goal reconciliation failed', {
           reason,
           deviceId: address.deviceId,
@@ -210,7 +216,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
             })
           }
         }
-        return reconcileRuntimeGoal(address, reason)
+        return true
       } catch (error) {
         if (disposed) return true
         console.warn('[Wework] Runtime transcript reconciliation failed', {
@@ -223,13 +229,26 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       }
     }
 
+    const scheduleReconciliationRetry = () => {
+      if (disposed || pendingReason || retryTimer !== null) return
+      const delay = Math.min(
+        RECOVERY_RETRY_DELAY_MS * 2 ** Math.min(retryAttempt++, 5),
+        RECOVERY_MAX_RETRY_DELAY_MS
+      )
+      retryTimer = setTimeout(() => {
+        retryTimer = null
+        reconcile('retry')
+      }, delay)
+    }
+
     const runReconciliation = async (initialReason: ReconciliationReason) => {
       let reason: typeof pendingReason = initialReason
       while (!disposed && reason) {
         const reconciliationReason = reason
         activeReason = reason
         pendingReason = null
-        const retained = replacedAddresses.splice(0)
+        const retained = [...retainedAddresses.values()]
+        retainedAddresses.clear()
         const recoveryAddresses =
           reason === 'retry' ? retained : runtimeRecoveryAddresses(store, retained)
         recoveringAddresses = []
@@ -272,6 +291,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
               const results = await Promise.all([
                 reconcileRuntimeTask(address, reconciliationReason),
                 reconcileRuntimeTranscript(address, reconciliationReason),
+                reconcileRuntimeGoal(address, reconciliationReason),
               ])
               if (results.includes(false)) failed.push(address)
             }
@@ -283,18 +303,11 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
         await recoverAddresses(recoveryAddresses)
         await recoverAddresses(await workList)
         recoveringAddresses = []
-        if (!disposed && (failed.length || retryWorkList)) {
-          replacedAddresses.push(...failed)
-          if (!pendingReason) {
-            const delay = Math.min(
-              RECOVERY_RETRY_DELAY_MS * 2 ** Math.min(retryAttempt++, 5),
-              RECOVERY_MAX_RETRY_DELAY_MS
-            )
-            retryTimer = setTimeout(() => {
-              retryTimer = null
-              reconcile('retry')
-            }, delay)
+        if (!disposed && (failed.length || retryWorkList || retainedAddresses.size)) {
+          for (const address of failed) {
+            retainedAddresses.set(runtimeConversationKey(address), address)
           }
+          scheduleReconciliationRetry()
         } else {
           retryAttempt = 0
         }
@@ -474,8 +487,14 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
           ) {
             // A task lookup can see a clear before the Goal notification reaches the pane.
             const paneGoal = getRuntimeConversationMetadata(address).goal
-            if (paneGoal && paneGoal.threadId !== 'pending') {
-              void reconcileRuntimeGoal(address, 'active_turn_lookup')
+            if (paneGoal && paneGoal.threadId !== 'pending' && !settlementGoalReads.has(key)) {
+              settlementGoalReads.set(key, address)
+              void reconcileRuntimeGoal(address, 'active_turn_lookup').then(settled => {
+                settlementGoalReads.delete(key)
+                if (disposed || settled) return
+                retainedAddresses.set(key, address)
+                if (!reconciliation) scheduleReconciliationRetry()
+              })
             }
           }
           if (current?.turn.active) return
@@ -585,7 +604,9 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
         reconcile('event_lagged')
       },
       onRuntimeTransportReplaced: () => {
-        replacedAddresses.push(...store.invalidateNativeExecutions())
+        for (const address of store.invalidateNativeExecutions()) {
+          retainedAddresses.set(runtimeConversationKey(address), address)
+        }
         reconcile('runtime_replaced')
       },
     })
@@ -598,9 +619,13 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
 
     return () => {
       diagnose('disposed', { reconciliationPending: Boolean(reconciliation), pendingReason })
-      if (activeReason || pendingReason || retryTimer !== null) {
+      if (activeReason || pendingReason || retryTimer !== null || settlementGoalReads.size) {
         interruptedRecovery.reason = pendingReason ?? activeReason ?? 'retry'
-        interruptedRecovery.addresses = [...recoveringAddresses, ...replacedAddresses]
+        interruptedRecovery.addresses = [
+          ...recoveringAddresses,
+          ...retainedAddresses.values(),
+          ...settlementGoalReads.values(),
+        ]
         interruptedRecovery.refreshWorkList = retryWorkList || refreshingWorkList
       }
       disposed = true
