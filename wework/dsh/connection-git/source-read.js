@@ -1,10 +1,26 @@
 import { randomUUID } from 'node:crypto'
-import { initialReview, readActivityPage, readReviewPage, reviewQuery } from './review-history.js'
+import {
+  initialReview,
+  privateGitLabPost,
+  readActivityPage,
+  readReviewPage,
+  reviewQuery,
+} from './review-history.js'
 
 const PAGE_SIZE = 100
 const TTL_MS = 30 * 60 * 1000
 const SHA = /^[a-fA-F0-9]{40}$/
-const VIEWS = ['details', 'comments', 'checks', 'statuses', 'reviews', 'logs']
+const VIEWS = [
+  'details',
+  'comments',
+  'checks',
+  'statuses',
+  'reviews',
+  'logs',
+  'review_comments',
+  'review_threads',
+  'reviewers',
+]
 const invalid = message => Object.assign(new Error(message), { code: 'git_connection_invalid' })
 const cursorInvalid = () =>
   Object.assign(
@@ -58,7 +74,7 @@ export function createGitSourceReader(platform, parseProfile, canonicalCommentId
         ? state.query
         : input.query?.trainingUntil !== undefined
           ? reviewQuery(input.query)
-          : normalizedQuery(validateQuery(input.query))
+          : normalizedQuery(validateQuery(input.query, platform))
     if (state && JSON.stringify(query) !== JSON.stringify(state.query)) throw cursorInvalid()
     const personal =
       query.trainingUntil !== undefined &&
@@ -119,15 +135,43 @@ export function createGitSourceReader(platform, parseProfile, canonicalCommentId
           await read({ operation: 'object', entityKind: query.entityKind, number: query.number })
         )
     if (state.sha) state.sha = state.sha.toLowerCase()
-    const data = await read(readArguments(platform, query, state))
+    const data = await read({
+      ...readArguments(platform, query, state),
+      ...(['review_threads', 'reviewers'].includes(query.view) ? { repositoryId: source.id } : {}),
+    })
     if (
       query.view === 'details' &&
       data?.[platform === 'github' ? 'number' : 'iid'] !== query.number
     )
       throw invalid('Native Git details do not match the requested object')
-    const rows = readRows(platform, query, data)
+    const threads = platform === 'github' && query.view === 'review_threads'
+    if (threads && data?.number !== query.number)
+      throw invalid('Native review threads do not match the requested object')
+    const reviewerRows = query.view === 'reviewers'
+    const rows = readRows(
+      platform,
+      query,
+      threads
+        ? data?.reviewThreads?.nodes
+        : reviewerRows && Array.isArray(data)
+          ? data
+              .slice((state.page - 1) * PAGE_SIZE, state.page * PAGE_SIZE)
+              .map(row => ({ ...row, id: row?.user?.id }))
+          : data
+    )
     if (rows.length > PAGE_SIZE) throw invalid('Native Git page exceeds its declared page size')
-    const hasMore = isList(platform, query.view) && rows.length === PAGE_SIZE
+    const hasMore = threads
+      ? data.reviewThreads.pageInfo?.hasNextPage === true
+      : reviewerRows
+        ? data.length > state.page * PAGE_SIZE
+        : isList(platform, query.view) && rows.length === PAGE_SIZE
+    const nativeCursor = threads ? data.reviewThreads.pageInfo?.endCursor : undefined
+    if (
+      threads &&
+      hasMore &&
+      (typeof nativeCursor !== 'string' || !nativeCursor || nativeCursor === state.nativeCursor)
+    )
+      throw invalid('Invalid native review thread cursor')
     if (hasMore && state.page >= 10000) throw invalid('Native Git page limit reached')
     if (
       query.view === 'checks' &&
@@ -144,7 +188,16 @@ export function createGitSourceReader(platform, parseProfile, canonicalCommentId
       platform === 'gitlab' && query.view === 'checks'
         ? rows.filter(row => row.sha.toLowerCase() === state.sha)
         : rows
-    const items = selected.map(row => ({
+    const visible =
+      platform === 'gitlab' && query.view === 'review_threads'
+        ? selected
+            .map(row => {
+              if (!Array.isArray(row.notes)) throw invalid('Invalid GitLab discussion')
+              return { ...row, notes: row.notes.filter(note => !privateGitLabPost(note)) }
+            })
+            .filter(row => row.notes.length)
+        : selected
+    const items = visible.map(row => ({
       id: JSON.stringify([
         platform,
         source.profile,
@@ -159,7 +212,9 @@ export function createGitSourceReader(platform, parseProfile, canonicalCommentId
     return {
       items,
       hasMore,
-      ...(hasMore ? { nextCursor: continuation({ ...state, page: state.page + 1 }) } : {}),
+      ...(hasMore
+        ? { nextCursor: continuation({ ...state, page: state.page + 1, nativeCursor }) }
+        : {}),
       query: structuredClone(state.query),
       ...(state.sha ? { commitSha: state.sha } : {}),
       page: state.page,
@@ -184,7 +239,7 @@ function validateSource(platform, source) {
     throw invalid('Read one exact connected Git repository')
 }
 
-function validateQuery(query) {
+function validateQuery(query, platform) {
   if (
     !query ||
     typeof query !== 'object' ||
@@ -194,6 +249,8 @@ function validateQuery(query) {
     !Number.isSafeInteger(query.number) ||
     query.number < 1 ||
     !VIEWS.includes(query.view) ||
+    (platform !== 'github' && query.view === 'review_comments') ||
+    (platform !== 'gitlab' && query.view === 'reviewers') ||
     (query.entityKind === 'job'
       ? query.view !== 'logs'
       : query.view === 'logs' ||
@@ -219,6 +276,22 @@ function headSha(platform, data) {
 function readArguments(platform, query, state) {
   if (query.view === 'logs') return { operation: 'job_log', jobId: query.number }
   const common = { entityKind: query.entityKind, number: query.number, page: state.page }
+  if (query.view === 'review_comments')
+    return {
+      ...common,
+      operation: 'api',
+      path: `pulls/${query.number}/comments?per_page=100&page=${state.page}`,
+    }
+  if (query.view === 'review_threads')
+    return platform === 'github'
+      ? { ...common, operation: 'change_request_review_threads', cursor: state.nativeCursor }
+      : {
+          ...common,
+          operation: 'api',
+          path: `merge_requests/${query.number}/discussions?per_page=100&page=${state.page}`,
+        }
+  if (query.view === 'reviewers')
+    return { ...common, operation: 'api', path: `merge_requests/${query.number}/reviewers` }
   if (query.view === 'statuses')
     return {
       ...common,

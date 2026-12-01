@@ -348,7 +348,17 @@ export function createProvider(platform) {
         ...(boundary ? { partition: boundary.partition, activationBoundary: boundary } : {}),
       }
     },
-    async collect(ctx, { source, checkpoint, committedCheckpoint = checkpoint, force = false }) {
+    async collect(
+      ctx,
+      {
+        source,
+        checkpoint,
+        committedCheckpoint = checkpoint,
+        force = false,
+        includeReviewFeedback = false,
+        reviewFeedbackSince,
+      }
+    ) {
       if (source.branch !== undefined) {
         if (!force && checkpoint.nextCheckAt > Date.now())
           return { events: [], nextCheckpoint: checkpoint, hasMore: false }
@@ -360,7 +370,27 @@ export function createProvider(platform) {
           canonicalTopic,
           parseProfile,
         })
-      if (!force && checkpoint.nextCheckAt && Date.now() < checkpoint.nextCheckAt)
+      if (!includeReviewFeedback && checkpoint.reviewFeedback) {
+        checkpoint = structuredClone(checkpoint)
+        delete checkpoint.reviewFeedback
+        for (const state of Object.values(checkpoint.resourceStates ?? {}))
+          delete state.reviewFeedbackErrorCode
+        checkpoint.nextCheckAt = Math.min(
+          checkpoint.statusDueAt ?? Date.now(),
+          checkpoint.nextStatusChecksAt ?? Infinity
+        )
+      }
+      const reviewActivationChanged =
+        includeReviewFeedback &&
+        (!checkpoint.reviewFeedback ||
+          Date.parse(reviewFeedbackSince ?? source.enabledAfter) >
+            Date.parse(checkpoint.reviewFeedback.activationAfter))
+      if (
+        !force &&
+        checkpoint.nextCheckAt &&
+        Date.now() < checkpoint.nextCheckAt &&
+        !reviewActivationChanged
+      )
         return { events: [], nextCheckpoint: checkpoint, hasMore: false }
       if (selection) {
         const next = structuredClone(checkpoint)
@@ -388,7 +418,12 @@ export function createProvider(platform) {
           selection.monitoredObjects.length === 1 &&
           selection.monitoredObjects[0].entityKind === 'change_request'
         )
-          return collectTracked(ctx, platform, source, next, { statusWait: true, force })
+          return collectTracked(ctx, platform, source, next, {
+            statusWait: true,
+            force,
+            includeReviewFeedback,
+            reviewFeedbackSince,
+          })
         if ((next.trackIndex ?? 0) === 0 && (next.trackStep ?? 0) === 0 && (next.page ?? 1) === 1) {
           const repository = await ctx.git.read({
             ...parseProfile(source.profile),

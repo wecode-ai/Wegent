@@ -433,29 +433,52 @@ impl RuntimeWorkRpcHandler {
         let mut migrated_key = None;
         let merge = args["git_wait"] == "merge";
         if let Some(record) = records.get(&id) {
-            if record["intent"] == intent || record["intent"] == previous_intent {
-                session::validate(record, link)?;
-                return Ok(public_subscription(record));
-            }
-            if !merge
-                || !conditions::legacy_merge_retry(&record["intent"], &intent, &previous_intent)
+            let same_intent = record["intent"] == intent || record["intent"] == previous_intent;
+            if !same_intent
+                && (!merge
+                    || !conditions::legacy_merge_retry(
+                        &record["intent"],
+                        &intent,
+                        &previous_intent,
+                    ))
             {
                 return Err(invalid(
                     "subscription_key already belongs to different subscription arguments",
                 ));
             }
             session::validate(record, link)?;
-            // Cloud registrations are immutable and keyed by the subscription key.
-            let replacement = format!("merge-wait-v2:{id}");
+            if !merge {
+                return Ok(public_subscription(record));
+            }
+            // Cloud registrations are immutable. Reuse the active compatible intent, or
+            // derive a successor from the current wait so multiple SHA changes can be applied.
+            let active = records
+                .iter()
+                .filter(|(_, candidate)| {
+                    conditions::same_merge_wait(candidate, &intent, &record["session"])
+                })
+                .max_by_key(|(_, candidate)| {
+                    candidate["intent"] == intent || candidate["intent"] == previous_intent
+                });
+
+            let Some((active_id, active)) = active else {
+                return Ok(public_subscription(record));
+            };
+            if active["intent"] == intent || active["intent"] == previous_intent {
+                session::validate(active, link)?;
+                return Ok(public_subscription(active));
+            }
+            let digest = format!(
+                "{:x}",
+                Sha256::digest(wegent_protocol::connection_events::canonical_json(&intent))
+            );
+            let replacement = format!("merge-wait-v2:{active_id}:{digest}");
             if let Some(migrated) = records.get(&self.subscription_id(task, &replacement)) {
                 if migrated["intent"] != intent {
                     return Err(invalid("Merge wait replacement key already exists"));
                 }
                 session::validate(migrated, link)?;
                 return Ok(public_subscription(migrated));
-            }
-            if !conditions::same_merge_wait(record, &intent, &record["session"]) {
-                return Ok(public_subscription(record));
             }
             migrated_key = Some(replacement);
         }
