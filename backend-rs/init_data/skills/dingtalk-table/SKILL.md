@@ -15,7 +15,7 @@ mcpServers:
 
 # DingTalk Tables
 
-DingTalk spreadsheets are reachable through the tools exposed in this session. When the application connector `dingtalk_sheet` requires authorization, use the authorization link supplied by the current session or end the turn with `connector_auth_required` and `connectorSlug=dingtalk_sheet`. Use personal MCP setup guidance only if the current session supplies it for an unpublished connector. Never request credentials or infer an authorization URL from chat history.
+Use the `wegent-connectors` bridge for the published DingTalk spreadsheet connector, or the `dingtalk_table` personal MCP if the session already exposes it. When the application connector `dingtalk_sheet` requires authorization, use the authorization link supplied by the current session or end the turn with `connector_auth_required` and `connectorSlug=dingtalk_sheet`. Use personal MCP setup guidance only if the current session supplies it for an unpublished connector. Never request credentials or infer an authorization URL from chat history.
 
 Operate only on the spreadsheet explicitly identified by the user.
 

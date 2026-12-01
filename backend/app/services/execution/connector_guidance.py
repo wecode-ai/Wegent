@@ -66,15 +66,12 @@ def _matches_mention(app: ConnectorApp, mention: str) -> bool:
 
 def connector_keywords_match(app: ConnectorApp, folded_text: str) -> bool:
     normalized_text = None
-    ordinary_sheet = app.slug == "dingtalk_sheet" or uses_builtin_connector_endpoint(
-        app, "dingtalk_sheet"
-    )
     for keyword in app.keywords or []:
         terms = keyword.casefold().split()
         # Disjoint terms in these ordinary-sheet aliases also match AI tables.
-        if ordinary_sheet and terms in (
-            ["钉钉", "表格"],
-            ["dingtalk", "table"],
+        if terms in (["钉钉", "表格"], ["dingtalk", "table"]) and (
+            app.slug == "dingtalk_sheet"
+            or uses_builtin_connector_endpoint(app, "dingtalk_sheet")
         ):
             if normalized_text is None:
                 normalized_text = " ".join(folded_text.split())
