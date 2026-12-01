@@ -147,11 +147,14 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     completedChildCount,
     workspaceProperties,
     fullScreenReadingColumn,
+    fullScreenSectionPadding,
     personalTaskAction,
     milestonePicker,
   } = model
   const loadNotice = descriptionLoad?.issueId === item?.id ? descriptionLoad : null
   const draftForm = props.mode === 'create' ? props.draftForm : undefined
+  const showStandaloneTags = !twoColumn && (!draftForm || Boolean(project))
+  const showInlineCreateTags = isCreate && showStandaloneTags && !draftForm?.propertiesDisclosure
   return (
     <div
       ref={twoColumn ? detailScrollRef : undefined}
@@ -162,7 +165,9 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
           ? 'task-detail-left md:min-h-0'
           : draftForm?.renderParticipants
             ? 'min-w-0'
-            : 'px-14',
+            : isCreate
+              ? fullScreenSectionPadding
+              : 'px-14',
         workspacePanel && 'task-detail-workspace-panel'
       )}
     >
@@ -226,6 +231,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
               placeholder={t('todo.issue_title_placeholder', '目标或事项标题')}
               className={cn(
                 twoColumn ? 'task-detail-title' : 'py-1.5 text-heading-lg',
+                isCreate && 'min-h-0 px-0 md:min-h-0',
                 readFirst && !editingContent && 'task-detail-content-readonly',
                 readFirst && editable && !editingContent && 'task-detail-content-clickable'
               )}
@@ -409,9 +415,9 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                 </span>
               ) : null}
             </section>
-          ) : (
-            <div>{milestonePicker}</div>
-          )}
+          ) : !isCreate ? (
+            milestonePicker
+          ) : null}
         </div>
         {!workspacePanel && !draftForm?.propertiesDisclosure ? (
           <div
@@ -429,12 +435,16 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                 {tagControls}
               </>
             ) : (
-              propChips
+              <>
+                {propChips}
+                {isCreate ? milestonePicker : null}
+                {showInlineCreateTags ? tagControls : null}
+              </>
             )}
           </div>
         ) : null}
 
-        {!twoColumn && (!draftForm || project) ? (
+        {showStandaloneTags && !showInlineCreateTags ? (
           <div className="mt-2.5 flex items-center gap-2">
             <span className="flex shrink-0 select-none items-center gap-1.5 text-xs text-text-secondary">
               <Tag className="h-3.5 w-3.5" />
@@ -489,7 +499,8 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
               beginContentEditing('description')
             }}
             className={cn(
-              twoColumn ? 'mt-0' : 'mt-3 min-h-[240px]',
+              !twoColumn && 'mt-3',
+              !twoColumn && !isCreate && 'min-h-[240px]',
               workspacePanel && 'task-detail-workspace-description',
               readFirst && !editingContent && 'task-detail-content-readonly',
               readFirst && editable && !editingContent && 'task-detail-content-clickable'
@@ -501,6 +512,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
               data-repeated-heading={repeatedDescriptionHeading || undefined}
               data-overflowing={descriptionOverflowing ? 'true' : 'false'}
               className={cn(
+                isCreate && 'task-detail-create-description',
                 twoColumn && 'task-detail-desc',
                 twoColumn && !editingContent && !descriptionExpanded && 'is-collapsed'
               )}
@@ -549,7 +561,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                   }}
                   className={cn(
                     'w-full resize-y rounded-lg border border-border bg-transparent p-3 text-sm text-text-primary outline-none focus:border-text-muted',
-                    draftForm ? 'min-h-20' : 'min-h-[240px]',
+                    !isCreate && 'min-h-[240px]',
                     readFirst && !editingContent && 'task-detail-description-readonly'
                   )}
                 />
@@ -560,7 +572,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
             editingContent ||
             descriptionCanExpand ||
             descriptionExpanded ? (
-              <div className="task-detail-desc-footer">
+              <div className={cn('task-detail-desc-footer', isCreate && 'mt-1.5')}>
                 {twoColumn && !editingContent && (descriptionCanExpand || descriptionExpanded) ? (
                   <ControlButton
                     variant="unstyled"
@@ -645,7 +657,10 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
               {draftForm.propertiesDisclosure.label}
             </CollapsibleTrigger>
             <CollapsiblePanel>
-              <div className="flex flex-wrap items-center gap-2 py-2">{propChips}</div>
+              <div className="flex flex-wrap items-center gap-2 py-2">
+                {propChips}
+                {milestonePicker}
+              </div>
             </CollapsiblePanel>
           </CollapsibleRoot>
         ) : null}

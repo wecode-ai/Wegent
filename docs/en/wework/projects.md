@@ -170,6 +170,8 @@ Type **#** and select a matching Issue from this project. After switching projec
 
 Open **Milestones** in the project. The Issue-detail selector only associates existing milestones and is not the management page.
 
+Open a milestone and use the dropdown arrow next to **Status**, **Assignments**, or **Tags** to filter linked Issues. Select **All** to clear that filter. **New Issue** preselects the current milestone. Add tags in the properties under the title and enter the description in the body field.
+
 | Feature         | Steps                                                                                                                                                                  |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Browse/filter   | Switch Open/Closed, select a milestone for its Issues and use Back to leave details                                                                                    |
