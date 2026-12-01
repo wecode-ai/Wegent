@@ -2,9 +2,11 @@ ARG DEPS_IMAGE=dependency-sources
 FROM ubuntu:24.04 AS toolchain
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 COPY .github/ci/rust-toolchain /tmp/rust-toolchain
-RUN sed -i -E 's#http://(archive|security)\.ubuntu\.com/ubuntu#https://azure.archive.ubuntu.com/ubuntu#g' \
-      /etc/apt/sources.list.d/ubuntu.sources \
-    && apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any update \
+RUN for attempt in 1 2 3; do \
+      apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any update && break; \
+      if [ "$attempt" = 3 ]; then exit 1; fi; \
+      sleep 10; \
+    done \
     && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
     build-essential ca-certificates cmake curl nasm pkg-config libssl-dev zlib1g-dev \
     && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
@@ -35,9 +37,11 @@ RUN mkdir -p be-server/src be-server/examples \
 
 FROM ${DEPS_IMAGE} AS build
 # Preserve mtimes of identical inputs so Cargo can reuse unchanged local crates.
-RUN sed -i -E 's#http://(archive|security)\.ubuntu\.com/ubuntu#https://azure.archive.ubuntu.com/ubuntu#g' \
-      /etc/apt/sources.list.d/ubuntu.sources \
-    && apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any update \
+RUN for attempt in 1 2 3; do \
+      apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any update && break; \
+      if [ "$attempt" = 3 ]; then exit 1; fi; \
+      sleep 10; \
+    done \
     && apt-get -o Acquire::Retries=5 install -y --no-install-recommends rsync \
     && rm -rf /var/lib/apt/lists/*
 COPY shared/rust /source/shared/rust
