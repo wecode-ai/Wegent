@@ -234,21 +234,30 @@ class SandboxSkillSynchronizer:
         # Backend for this chat turn and arrive through bot_config. Merge only
         # currently required Skills so inactive candidates are not deployed.
         for skill_name in required:
-            request_ref = request_preload_refs.get(skill_name) or request_refs.get(
-                skill_name
+            if skill_name not in request_skills:
+                continue
+            request_ref = next(
+                (
+                    ref
+                    for ref in (
+                        request_preload_refs.get(skill_name),
+                        request_refs.get(skill_name),
+                    )
+                    if isinstance(ref, dict)
+                    and type(ref.get("skill_id")) is int
+                    and ref["skill_id"] > 0
+                ),
+                None,
             )
-            if (
-                skill_name not in request_skills
-                or not isinstance(request_ref, dict)
-                or not isinstance(request_ref.get("skill_id"), int)
-            ):
+            if request_ref is None:
                 continue
             if skill_name not in skills:
                 skills.append(skill_name)
             skill_refs[skill_name] = request_ref
-            if skill_name in request_preload:
-                if skill_name not in preload_skills:
-                    preload_skills.append(skill_name)
+            if skill_name in request_preload and skill_name not in preload_skills:
+                preload_skills.append(skill_name)
+            # The executor prefers the preload map over the regular map.
+            if skill_name in preload_skills or skill_name in preload_skill_refs:
                 preload_skill_refs[skill_name] = request_ref
 
         skills.sort()

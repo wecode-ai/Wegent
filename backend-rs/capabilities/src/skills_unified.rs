@@ -248,9 +248,7 @@ fn extract_skill_id(input: Option<&SkillDisplayInput>) -> Option<i32> {
     } else {
         &reference.legacy_skill_id
     };
-    id.as_ref()?
-        .integer_or_truncated_float()
-        .map(|id| id as i32)
+    i32::try_from(id.as_ref()?.integer_or_truncated_float()?).ok()
 }
 
 /// Escape one string literal for an inline `IN` list.
@@ -598,6 +596,42 @@ where
     let mut groups: Vec<String> = roles.into_keys().collect();
     groups.sort();
     Ok(groups)
+}
+
+/// Check the current Reporter grant through an active group binding for one Skill.
+pub async fn can_resolve_group_bound_skill<M: Mysql, R: brz_redis::Redis>(
+    mysql: &M,
+    erp: &ErpContext<'_, R>,
+    user_id: i64,
+    skill_id: i64,
+) -> MysqlResult<bool> {
+    let (Ok(user_id), Ok(skill_id)) = (i32::try_from(user_id), i32::try_from(skill_id)) else {
+        return Ok(false);
+    };
+    let bindings: Vec<KindRow> = mysql
+        .fetch_all(
+            format!(
+                "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.name = ? \
+                 AND kinds.kind = 'SkillBinding' AND kinds.namespace != 'default' \
+                 AND kinds.is_active = true AND EXISTS (SELECT 1 FROM namespace \
+                 WHERE namespace.name = kinds.namespace AND namespace.is_active = true)"
+            ),
+            (format!("group-skill-{skill_id}"),),
+        )
+        .await?;
+    for binding in bindings {
+        let namespace = &binding.kinds_namespace;
+        if is_group_binding(binding.input(), namespace)
+            && extract_skill_id(binding.input()) == Some(skill_id)
+            && effective_role_in_group(mysql, erp, user_id, namespace)
+                .await?
+                .as_deref()
+                .is_some_and(reporter_or_above)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// `list_group_skill_ids_for_authorized_namespaces`: active SkillBinding

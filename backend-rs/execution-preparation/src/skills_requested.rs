@@ -33,15 +33,34 @@ pub async fn append_requested_skills<M: Mysql, T: UserMcpAccessTokens>(
                 let Some(skill) = skill else {
                     continue;
                 };
-                if let Some(access) = access
-                    && !access
+                if let Some(access) = access {
+                    let direct_access = access
                         .can_user_access_skill(user, &skill)
                         .await
-                        .map_err(super::dependency)?
-                {
-                    continue;
+                        .map_err(super::dependency)?;
+                    if !direct_access
+                        && !(reference.skill_id.is_some()
+                            && wegent_capabilities::skills_unified::can_resolve_group_bound_skill(
+                                mysql,
+                                &access.erp_context(),
+                                user,
+                                skill.kinds_id,
+                            )
+                            .await
+                            .map_err(super::dependency)?)
+                    {
+                        continue;
+                    }
                 }
-                if !ghost_resolved {
+                if ghost_resolved {
+                    if let Some(config) =
+                        result.skills.iter_mut().find(|entry| entry["name"] == name)
+                        && config["skill_id"].as_i64() != Some(skill.kinds_id)
+                    {
+                        *config =
+                            build_skill_data_with_oauth(&skill, user_preferences, tokens).await?;
+                    }
+                } else {
                     // `_get_bot_skills` resolves the caller's preloaded Skills
                     // between the Ghost's and the injected available ones, so a
                     // requested entry lands at the Ghost boundary instead of
@@ -57,12 +76,12 @@ pub async fn append_requested_skills<M: Mysql, T: UserMcpAccessTokens>(
                         build_skill_data_with_oauth(&skill, user_preferences, tokens).await?,
                     );
                     result.preload_insert_at = at + 1;
+                    existing.push(name.to_string());
                 }
                 result.skill_refs.insert(
                     name.into(),
                     serde_json::to_value(SkillRefMeta::from_kind(&skill)).unwrap_or(Value::Null),
                 );
-                existing.push(name.to_string());
                 record_requested_skill(result, name);
             }
         }

@@ -181,6 +181,7 @@ pub async fn resolve_task_skills<M: Mysql>(
         Some(team) if team.kinds_user_id != 0 => team.kinds_user_id,
         _ => task.team_ref_user_id.unwrap_or(task.owner_user_id),
     };
+    let requested_refs = parse_requested_skill_refs_from_labels(task.labels.as_ref());
 
     let Some(team) = team else {
         // Team-not-found fallback: user-selected labels + user defaults +
@@ -189,7 +190,15 @@ pub async fn resolve_task_skills<M: Mysql>(
         let mut skill_refs: HashMap<String, SkillRefMeta> = HashMap::new();
         let mut preload_skills: HashSet<String> = HashSet::new();
         let mut preload_skill_refs: HashMap<String, SkillRefMeta> = HashMap::new();
+        let exact_names: HashSet<&str> = requested_refs
+            .iter()
+            .filter(|reference| reference.skill_id.is_some())
+            .map(|reference| reference.name.as_str())
+            .collect();
         for name in parse_additional_skill_names_from_labels(task.labels.as_ref()) {
+            if exact_names.contains(name.as_str()) {
+                continue;
+            }
             skills.insert(name.clone());
             preload_skills.insert(name);
         }
@@ -208,21 +217,17 @@ pub async fn resolve_task_skills<M: Mysql>(
             &mut preload_skill_refs,
         )
         .await?;
-        for requested in parse_requested_skill_refs_from_labels(task.labels.as_ref()) {
-            skills.insert(requested.name.clone());
-            if let Some(row) = find_skill_by_ref(
-                mysql,
-                &requested.name,
-                &requested.namespace,
-                requested.is_public,
-                team_owner_id,
-            )
-            .await?
+        for requested in requested_refs {
+            if let Some(row) =
+                find_requested_skill(kinds_cache, &requested, user_id, team_owner_id).await?
             {
                 let meta = SkillRefMeta::from_kind(&row);
+                skills.insert(requested.name.clone());
                 skill_refs.insert(requested.name.clone(), meta.clone());
                 preload_skills.insert(requested.name.clone());
                 preload_skill_refs.insert(requested.name, meta);
+            } else if requested.skill_id.is_none() {
+                skills.insert(requested.name);
             }
         }
         merge_provider_skill_refs(
@@ -389,21 +394,15 @@ pub async fn resolve_task_skills<M: Mysql>(
     .await?;
 
     // Requested task refs (labels) or legacy additional skills.
-    let requested_refs = parse_requested_skill_refs_from_labels(task.labels.as_ref());
     let user_selected = parse_additional_skill_names_from_labels(task.labels.as_ref());
     if !requested_refs.is_empty() {
         for requested in requested_refs {
-            skills.insert(requested.name.clone());
-            preload_skills.insert(requested.name.clone());
-            if let Some(row) = find_skill_by_ref(
-                mysql,
-                &requested.name,
-                &requested.namespace,
-                requested.is_public,
-                team_owner_id,
-            )
-            .await?
-            {
+            let row = find_requested_skill(kinds_cache, &requested, user_id, team_owner_id).await?;
+            if row.is_some() || requested.skill_id.is_none() {
+                skills.insert(requested.name.clone());
+                preload_skills.insert(requested.name.clone());
+            }
+            if let Some(row) = row {
                 let meta = SkillRefMeta::from_kind(&row);
                 skill_refs.insert(requested.name.clone(), meta.clone());
                 preload_skill_refs.insert(requested.name, meta);
@@ -519,6 +518,43 @@ pub async fn find_skill_by_name<M: Mysql, R: brz_redis::Redis>(
         return Ok(Some(skill));
     }
     repo::kinds_public(mysql, "Skill", "default", skill_name).await
+}
+
+/// Resolve a persisted selection under the requesting user's current skill grants.
+async fn find_requested_skill<M: Mysql, R: brz_redis::Redis>(
+    kinds: &KindCacheStore<'_, M, R>,
+    requested: &RequestedSkillRef,
+    user_id: i64,
+    team_owner_id: i64,
+) -> Result<Option<repo::KindRow>, brz_mysql::MysqlError> {
+    let Some(skill_id) = requested.skill_id else {
+        return find_skill_by_ref(
+            kinds.mysql,
+            &requested.name,
+            &requested.namespace,
+            requested.is_public,
+            team_owner_id,
+        )
+        .await;
+    };
+    let Some(skill) = repo::active_skill_by_id(kinds.mysql, skill_id).await? else {
+        return Ok(None);
+    };
+    if skill.kinds_name != requested.name || skill.kinds_namespace != requested.namespace {
+        return Ok(None);
+    }
+    if can_user_access_skill(kinds, &skill, user_id).await?
+        || crate::skills_unified::can_resolve_group_bound_skill(
+            kinds.mysql,
+            &kinds.erp_context(),
+            user_id,
+            skill_id,
+        )
+        .await?
+    {
+        return Ok(Some(skill));
+    }
+    Ok(None)
 }
 
 /// `skill_resolution.find_skill_by_ref` (no `skill_id`): public -> personal

@@ -166,18 +166,22 @@ async def test_resolve_rejects_required_skill_missing_from_task(mocker):
 
 @pytest.mark.asyncio
 async def test_resolve_merges_required_request_scoped_skill(mocker):
-    """A Backend-resolved request Skill may extend persistent task Skills."""
+    """Current Skill references also replace an older saved preload identity."""
     _mock_client(
         mocker,
         lambda request: httpx.Response(
             200,
             json={
                 "team_namespace": "team-a",
-                "skills": ["sandbox"],
-                "preload_skills": ["sandbox"],
-                "skill_refs": {"sandbox": {"skill_id": 1, "namespace": "default"}},
+                "skills": ["sandbox", "report-export"],
+                "preload_skills": ["sandbox", "report-export"],
+                "skill_refs": {
+                    "sandbox": {"skill_id": 1, "namespace": "default"},
+                    "report-export": {"skill_id": 6, "namespace": "default"},
+                },
                 "preload_skill_refs": {
-                    "sandbox": {"skill_id": 1, "namespace": "default"}
+                    "sandbox": {"skill_id": 1, "namespace": "default"},
+                    "report-export": {"skill_id": 6, "namespace": "default"},
                 },
             },
         ),
@@ -185,12 +189,17 @@ async def test_resolve_merges_required_request_scoped_skill(mocker):
     sandbox = _sandbox(
         {
             "auth_token": "task-jwt",
-            "required_skills": ["wegent-knowledge"],
+            "required_skills": ["wegent-knowledge", "report-export"],
             "bot_config": json.dumps(
                 [
                     {
                         "team_namespace": "team-a",
-                        "skills": ["sandbox", "wegent-knowledge", "inactive"],
+                        "skills": [
+                            "sandbox",
+                            "wegent-knowledge",
+                            "report-export",
+                            "inactive",
+                        ],
                         "preload_skills": ["sandbox", "wegent-knowledge"],
                         "skill_refs": {
                             "wegent-knowledge": {
@@ -202,13 +211,15 @@ async def test_resolve_merges_required_request_scoped_skill(mocker):
                                 "skill_id": 43,
                                 "namespace": "default",
                             },
+                            "report-export": {"skill_id": 44, "namespace": "default"},
                         },
                         "preload_skill_refs": {
                             "wegent-knowledge": {
                                 "skill_id": 42,
                                 "namespace": "default",
                                 "is_public": True,
-                            }
+                            },
+                            "report-export": {"namespace": "default"},
                         },
                     }
                 ]
@@ -218,9 +229,11 @@ async def test_resolve_merges_required_request_scoped_skill(mocker):
 
     resolved = await SandboxSkillSynchronizer().resolve(sandbox)
 
-    assert resolved.skills == ["sandbox", "wegent-knowledge"]
-    assert resolved.preload_skills == ["sandbox", "wegent-knowledge"]
+    assert resolved.skills == ["report-export", "sandbox", "wegent-knowledge"]
+    assert resolved.preload_skills == ["report-export", "sandbox", "wegent-knowledge"]
     assert resolved.skill_refs["wegent-knowledge"]["skill_id"] == 42
+    assert resolved.skill_refs["report-export"]["skill_id"] == 44
+    assert resolved.preload_skill_refs["report-export"]["skill_id"] == 44
     assert "inactive" not in resolved.skills
 
 

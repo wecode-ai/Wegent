@@ -6,6 +6,148 @@
 //! including the user-default skill-binding merge.
 
 use super::*;
+use crate::sql_test_support::mysql_rows::{MysqlRows, Row, Value};
+
+fn kind_result(id: i64, owner: i64, kind: &str, name: &str, namespace: &str, json: &str) -> Row {
+    vec![
+        ("kinds_id", Value::I64(id)),
+        ("kinds_user_id", Value::I64(owner)),
+        ("kinds_kind", Value::Text(kind.to_owned())),
+        ("kinds_name", Value::Text(name.to_owned())),
+        ("kinds_namespace", Value::Text(namespace.to_owned())),
+        ("kinds_json", Value::Text(json.to_owned())),
+        ("kinds_is_active", Value::I8(1)),
+        ("kinds_created_at", Value::DateTime),
+        ("kinds_updated_at", Value::DateTime),
+    ]
+}
+
+#[tokio::test]
+async fn requested_personal_skill_resolves_through_its_current_group_share() {
+    const NAME: &str = "report-export";
+    for (team_id, role, bound_id, requested_name, allowed) in [
+        (Some(8), "Reporter", 42, NAME, true),
+        (Some(8), "RestrictedAnalyst", 42, NAME, false),
+        (None, "Reporter", 42, NAME, true),
+        (None, "Reporter", 99, NAME, false),
+        (None, "Reporter", 42, "another-report", false),
+    ] {
+        let fixture = MysqlRows::start_results(move |sql| {
+            if sql.contains("kinds.user_id = 0 AND kinds.kind = ?")
+                && let Some(team_id) = team_id
+            {
+                let team = kind_result(
+                    team_id,
+                    0,
+                    "Team",
+                    "workspace-assistant",
+                    "default",
+                    r#"{"spec":{"members":[]}}"#,
+                );
+                return (team.clone(), vec![team]);
+            }
+            if sql.contains("kinds.kind = 'SkillBinding'") && sql.contains("kinds.name = ?") {
+                let binding = kind_result(
+                    51,
+                    7,
+                    "SkillBinding",
+                    "group-skill-42",
+                    "reporting",
+                    &serde_json::json!({
+                        "spec": {"targetType": "group", "targetId": "reporting",
+                                 "skillRef": {"skillId": bound_id}}
+                    })
+                    .to_string(),
+                );
+                return (binding.clone(), vec![binding]);
+            }
+            if sql.contains("FROM namespace") {
+                let row = vec![("namespace_id", Value::I64(20))];
+                return (row.clone(), vec![row]);
+            }
+            if sql.contains("FROM resource_members") {
+                let row = vec![
+                    (
+                        "resource_members_entity_type",
+                        Value::Text("user".to_owned()),
+                    ),
+                    ("resource_members_entity_id", Value::Text("17".to_owned())),
+                    ("resource_members_role", Value::Text(role.to_owned())),
+                ];
+                let rows = if sql.contains("resource_type = 'Namespace'") {
+                    vec![row.clone()]
+                } else {
+                    vec![]
+                };
+                return (row, rows);
+            }
+            let row = kind_result(
+                42,
+                7,
+                "Skill",
+                NAME,
+                "default",
+                r#"{"status":{"fileHash":"report-hash"}}"#,
+            );
+            let rows = if sql.contains("kinds.id = ?") && sql.contains("kinds.kind = 'Skill'") {
+                vec![row.clone()]
+            } else {
+                vec![]
+            };
+            (row, rows)
+        })
+        .await;
+        let store: KindCacheStore<'_, _> = KindCacheStore::sql(&fixture.mysql);
+        let task = TaskContext {
+            task_id: 1,
+            owner_user_id: 17,
+            project_id: None,
+            team_name: "workspace-assistant".to_owned(),
+            team_namespace: "default".to_owned(),
+            team_ref_user_id: None,
+            labels: Some(CrdLabels {
+                requested_skill_refs: Some(
+                    serde_json::json!([{
+                        "skill_id": 42, "name": requested_name, "namespace": "default"
+                    }])
+                    .to_string(),
+                ),
+                additional_skills: Some(serde_json::json!([requested_name]).to_string()),
+                ..Default::default()
+            }),
+            external_knowledge_providers: vec![],
+        };
+
+        let response = resolve_task_skills(&fixture.mysql, &store, &store.kind_store(), &task, 17)
+            .await
+            .unwrap();
+        assert_eq!(response.team_id, team_id);
+        assert_eq!(
+            response.skills.iter().any(|name| name == requested_name),
+            allowed
+        );
+        assert_eq!(
+            response
+                .preload_skills
+                .iter()
+                .any(|name| name == requested_name),
+            allowed
+        );
+        assert_eq!(
+            response.preload_skill_refs.contains_key(requested_name),
+            allowed
+        );
+
+        assert_eq!(
+            response.skill_refs.get(requested_name).map(|meta| (
+                meta.skill_id,
+                meta.namespace.as_str(),
+                meta.content_hash.as_deref(),
+            )),
+            allowed.then_some((42, "default", Some("sha256:report-hash")))
+        );
+    }
+}
 
 fn skill_row(user_id: i64, spec: serde_json::Value) -> repo::KindRow {
     skill_row_in_namespace(user_id, "default", spec)
