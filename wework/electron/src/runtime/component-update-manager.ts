@@ -834,8 +834,14 @@ export class ComponentUpdateManager {
    * materializes a new directory and nothing else ever removes the old ones.
    * They dominate the managed-component cache, so drop every blob the committed
    * state no longer references while keeping the rollback set intact.
+   *
+   * An activation in progress is deliberately skipped: it runs on the startup
+   * path, where a large first sweep would stall the launch, and it is the one
+   * window where the set that survives depends on how the trial resolves. The
+   * settled states written on staging, confirmation and rollback all reclaim.
    */
   private async pruneSupersededBlobs(state: ComponentState): Promise<void> {
+    if (state.activationInProgress) return
     for (const [id, keep] of retainedBlobs(state)) {
       const directory = join(this.root, 'blobs', id)
       let entries

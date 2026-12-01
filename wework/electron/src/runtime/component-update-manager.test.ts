@@ -287,6 +287,38 @@ describe('ComponentUpdateManager', () => {
     await expect(lstat(superseded)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
+  test('keeps the rollback component set until the activation settles', async () => {
+    const fixture = await createFixture()
+    const first = await createExecutorUpdate(fixture.root, 'executor-a')
+    const firstManager = createManager(
+      fixture,
+      componentFetch(first.manifest, first.assetName, first.archive)
+    )
+    expect(await firstManager.stageUpdateForApp(appVersion, 'beta')).toBe(true)
+    await firstManager.prepareStartup()
+    await firstManager.confirmStartup()
+
+    const second = await createExecutorUpdate(fixture.root, 'executor-b')
+    const manager = createManager(
+      fixture,
+      componentFetch(second.manifest, second.assetName, second.archive)
+    )
+    expect(await manager.stageUpdateForApp(appVersion, 'beta')).toBe(true)
+
+    const blobs = join(fixture.data, 'managed-components', 'blobs', 'executor')
+    const previous = first.manifest.components.executor.archiveSha256
+    const next = second.manifest.components.executor.archiveSha256
+    expect(await readdir(blobs)).toEqual(expect.arrayContaining([previous, next]))
+
+    await manager.prepareStartup()
+    expect(await readdir(blobs)).toEqual(expect.arrayContaining([previous, next]))
+
+    await manager.confirmStartup()
+    const settled = await readdir(blobs)
+    expect(settled).toContain(next)
+    expect(settled).not.toContain(previous)
+  })
+
   test('downloads only changed plugin code and composes it with unchanged static resources', async () => {
     const fixture = await createFixture()
     const update = await createCorePluginUpdate(fixture.root, 'updated plugin code')
