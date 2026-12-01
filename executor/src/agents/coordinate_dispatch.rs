@@ -2,125 +2,135 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{collections::BTreeMap, future::Future, pin::Pin};
+use std::collections::BTreeSet;
 
-use serde_json::{json, Value};
-use wegent_claude_harness::process::ManagerOperations;
-use wegent_subprocess::CommandSpec;
+use serde_json::Value;
 
-/// A root-only catalog for roles that cannot inherit the native Claude tools.
-pub(super) struct DeferredRoles {
-    roles: BTreeMap<String, String>,
-}
+use crate::runner::ExecutionOutcome;
+use wegent_protocol::ExecutionRequest;
 
-impl std::fmt::Debug for DeferredRoles {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DeferredRoles").finish_non_exhaustive()
-    }
-}
-
-impl DeferredRoles {
-    pub(super) fn new(roles: BTreeMap<String, String>) -> Option<Self> {
-        (!roles.is_empty()).then_some(Self { roles })
-    }
-
-    pub(super) fn configure(&self, mut spec: CommandSpec) -> CommandSpec {
-        let roles = self.roles.keys().cloned().collect::<Vec<_>>().join(", ");
-        let instructions = format!(
-            "You are the team lead. Reply directly to ordinary messages using the finish operation. \
-             Continue to use native Agent for registered native roles when needed. Only when you \
-             actually need one of these separately authorized roles ({roles}), use delegate_member \
-             with its exact role name and a work brief. If the executor reports that role cannot \
-             run, tell the user when it blocks their request."
-        );
-        if let Some(index) = spec
-            .args()
-            .windows(2)
-            .position(|pair| pair[0] == "--append-system-prompt")
-        {
-            let prompt = format!("{}\n\n{instructions}", spec.args()[index + 1]);
-            spec.replace_arg(index + 1, prompt);
-            spec
-        } else {
-            spec.arg("--append-system-prompt").arg(instructions)
+pub(super) fn prepare(request: &mut ExecutionRequest) -> Result<Vec<String>, String> {
+    let Some(plan) = super::runtime_capabilities::cloud_coordinate_roles(request)? else {
+        return Ok(Vec::new());
+    };
+    let resources = exclusive_resources(request);
+    let mut capability_warnings = plan.warnings;
+    if !resources.is_empty() {
+        omit_exclusive_resources(request, &resources);
+        if let Some(plan) = super::runtime_capabilities::cloud_coordinate_roles(request)? {
+            capability_warnings = plan.warnings;
         }
     }
-}
-
-impl ManagerOperations for DeferredRoles {
-    fn schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "operation": {"type": "string", "enum": ["finish", "delegate_member"]},
-                "message": {"type": "string", "description": "User-facing reply when finishing"},
-                "arguments": {
-                    "type": "object",
-                    "description": "Member and work brief when delegating, otherwise empty",
-                    "properties": {
-                        "role": {"type": "string", "enum": self.roles.keys().collect::<Vec<_>>()},
-                        "brief": {"type": "string"}
-                    }
-                }
-            },
-            "required": ["operation", "arguments", "message"]
-        })
-    }
-
-    fn call<'a>(
-        &'a self,
-        name: &'a str,
-        arguments: Value,
-    ) -> Pin<Box<dyn Future<Output = Value> + Send + 'a>> {
-        Box::pin(async move {
-            let selected = arguments["role"]
-                .as_str()
-                .filter(|_| name == "delegate_member")
-                .and_then(|role| self.roles.get(role).map(|reason| (role, reason)));
-            if let Some((role, reason)) = selected {
-                return json!({
-                    "isError": true,
-                    "code": "role_isolation_unavailable",
-                    "role": role,
-                    "message": reason,
-                });
+    let mut warnings = capability_warnings
+        .into_iter()
+        .map(|(role, reason)| format!("{role}: {reason}"))
+        .collect::<Vec<_>>();
+    if !resources.is_empty() {
+        for bot in request.bot.as_array().into_iter().flatten() {
+            let declared = declared_exclusive_resources(bot).collect::<Vec<_>>();
+            if !declared.is_empty() {
+                let name = bot["name"].as_str().unwrap_or("unnamed");
+                warnings.push(format!(
+                    "{name}: exclusive resources omitted because ClaudeCode could not isolate them ({})",
+                    declared.join(", ")
+                ));
             }
-            json!({"isError": true, "code": "unknown_coordinate_role"})
-        })
+        }
+    }
+    let mut fields = crate::logging::task_fields(&request.task_id, &request.subtask_id);
+    for warning in &warnings {
+        fields.push(("reason", warning.clone()));
+        crate::logging::log_executor_event("WARN ClaudeCode Coordinate resource omitted", &fields);
+        fields.pop();
+    }
+    Ok(warnings)
+}
+
+pub(super) fn exclusive_resources(request: &ExecutionRequest) -> BTreeSet<String> {
+    request
+        .bot
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(declared_exclusive_resources)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn declared_exclusive_resources(bot: &Value) -> impl Iterator<Item = &str> {
+    bot["exclusive_resources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+}
+
+fn omit_exclusive_resources(request: &mut ExecutionRequest, resources: &BTreeSet<String>) {
+    if let Some(bots) = request.bot.as_array_mut() {
+        for bot in bots {
+            for field in [
+                "skills",
+                "preload_skills",
+                "skill_refs",
+                "preload_skill_refs",
+                "mcp_servers",
+                "mcpServers",
+                "plugins",
+            ] {
+                if let Some(value) = bot.get_mut(field) {
+                    omit_names(value, resources);
+                }
+            }
+        }
+    }
+    for field in [
+        "skill_names",
+        "skill_configs",
+        "additional_skills",
+        "required_skills",
+        "preload_skills",
+        "skill_refs",
+        "preload_skill_refs",
+        "user_selected_skills",
+        "userSelectedSkills",
+    ] {
+        if let Some(value) = request.extra.get_mut(field) {
+            omit_names(value, resources);
+        }
+    }
+    request
+        .mcp_servers
+        .retain(|server| !is_exclusive(server, resources));
+}
+
+fn omit_names(value: &mut Value, resources: &BTreeSet<String>) {
+    match value {
+        Value::Array(entries) => entries.retain(|entry| !is_exclusive(entry, resources)),
+        Value::Object(entries) => entries.retain(|name, _| !resources.contains(name)),
+        _ => {}
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+fn is_exclusive(value: &Value, resources: &BTreeSet<String>) -> bool {
+    value
+        .as_str()
+        .or_else(|| value["name"].as_str())
+        .or_else(|| value["pluginName"].as_str())
+        .is_some_and(|name| resources.contains(name.trim()))
+}
 
-    #[tokio::test]
-    async fn deferred_roles_report_only_a_known_members_isolation_requirement() {
-        let catalog = DeferredRoles::new(BTreeMap::from([(
-            "review".into(),
-            "member: review, field: mcp_servers".into(),
-        )]))
-        .unwrap();
-        let spec = catalog.configure(
-            CommandSpec::new("claude")
-                .arg("--append-system-prompt")
-                .arg("Existing role instructions"),
-        );
-        assert_eq!(spec.args().len(), 2);
-        assert!(spec.args()[1].starts_with("Existing role instructions"));
-        let denied = catalog
-            .call(
-                "delegate_member",
-                json!({"role":"review","brief":"Review the patch"}),
-            )
-            .await;
-        assert_eq!(denied["code"], "role_isolation_unavailable");
-        assert_eq!(denied["role"], "review");
-        assert_eq!(
-            catalog
-                .call("delegate_member", json!({"role":"unknown"}))
-                .await["code"],
-            "unknown_coordinate_role"
-        );
+pub(super) fn summarize(mut outcome: ExecutionOutcome, warnings: Vec<String>) -> ExecutionOutcome {
+    if let ExecutionOutcome::Completed { content } = &mut outcome {
+        if !warnings.is_empty() {
+            content.push_str("\n\n**ClaudeCode team capability warning**\n\n");
+            for warning in warnings {
+                content.push_str("- ");
+                content.push_str(&warning);
+                content.push('\n');
+            }
+        }
     }
+    outcome
 }

@@ -104,6 +104,12 @@ pub(super) fn prepare(
     ] {
         servers.remove(name);
     }
+    if !manager {
+        let exclusive = super::super::coordinate_dispatch::exclusive_resources(request);
+        if !exclusive.is_empty() && super::cloud_coordinate_roles(request)?.is_some() {
+            servers.retain(|name, _| !exclusive.contains(name));
+        }
+    }
     let configured = servers.keys().cloned().collect::<Vec<_>>();
     let mut environment = BTreeMap::new();
     retain_available_servers(&mut servers, request, "configuration", |_, server| {
@@ -120,8 +126,10 @@ pub(super) fn prepare(
         bind_transport_environment(name, server, &["url", "headers"], &mut environment)?;
     }
     servers.extend(managed);
-    if !manager && super::cloud_coordinate_roles(request)?.is_some() {
-        spec = bind_cloud_roles(request, spec, &servers)?;
+    if !manager {
+        if let Some(plan) = super::cloud_coordinate_roles(request)? {
+            spec = bind_cloud_roles(request, spec, &servers, &plan.unavailable_mcps)?;
+        }
     }
     let config = json!({"mcpServers": servers});
     let persisted = !isolated && persistable && {
@@ -242,6 +250,7 @@ fn bind_cloud_roles(
     request: &ExecutionRequest,
     spec: CommandSpec,
     parent: &BTreeMap<String, Value>,
+    unavailable_mcps: &std::collections::BTreeSet<String>,
 ) -> Result<CommandSpec, String> {
     let mut args = spec.args().to_owned();
     let Some(index) = args.windows(2).position(|pair| pair[0] == "--agents") else {
@@ -252,8 +261,12 @@ fn bind_cloud_roles(
     for bot in request.bot.as_array().into_iter().flatten().skip(1) {
         let name = super::native_role_name(bot);
         if let Some(role) = roles.get_mut(&name) {
-            let member = cloud_member_request(request, bot);
-            let (mcp, shared) = role_transports(member_servers(&member)?, &name, parent)?;
+            let (mcp, shared) = if unavailable_mcps.contains(&name) {
+                (Vec::new(), std::collections::BTreeSet::new())
+            } else {
+                let member = cloud_member_request(request, bot);
+                role_transports(member_servers(&member)?, &name, parent)?
+            };
             let mut excluded = Vec::new();
             for server_name in parent.keys().filter(|server| !shared.contains(*server)) {
                 if !valid_mcp_alias(server_name) {
@@ -806,8 +819,13 @@ mod tests {
             .arg("--agents")
             .arg(json!({"reviewer":{"prompt":"Role prompt"}}).to_string())
             .stdin("user input");
-        let spec =
-            bind_cloud_roles(&request, spec, &BTreeMap::from([("review".into(), root)])).unwrap();
+        let spec = bind_cloud_roles(
+            &request,
+            spec.clone(),
+            &BTreeMap::from([("review".into(), root.clone())]),
+            &std::collections::BTreeSet::new(),
+        )
+        .unwrap();
         assert_eq!(spec.args(), &["--disallowedTools", "EnterWorktree"]);
         let input = spec.stdin_input().unwrap();
         let init: Value = serde_json::from_str(input.lines().next().unwrap()).unwrap();
@@ -820,6 +838,25 @@ mod tests {
         assert_eq!(config["headers"]["Authorization"], "member-fixture");
         assert!(!input.contains("root-fixture"));
         assert_eq!(input.lines().nth(1), Some("user input"));
+
+        let degraded = bind_cloud_roles(
+            &request,
+            CommandSpec::new("claude")
+                .arg("--agents")
+                .arg(json!({"reviewer":{"prompt":"Role prompt"}}).to_string())
+                .stdin("user input"),
+            &BTreeMap::from([("review".into(), root)]),
+            &std::collections::BTreeSet::from(["reviewer".into()]),
+        )
+        .unwrap();
+        let input = degraded.stdin_input().unwrap();
+        let init: Value = serde_json::from_str(input.lines().next().unwrap()).unwrap();
+        let role = &init["request"]["agents"]["reviewer"];
+        assert_eq!(role["prompt"], "Role prompt");
+        assert_eq!(role["mcpServers"], json!([]));
+        assert_eq!(role["disallowedTools"], json!(["mcp__review__*"]));
+        assert!(!input.contains("root-fixture"));
+        assert!(!input.contains("member-fixture"));
         assert!(!supports_mcp_exclusions("2.1.143 (Claude Code)"));
         assert!(supports_mcp_exclusions("2.1.310 (Claude Code)"));
     }
