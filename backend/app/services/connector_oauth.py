@@ -682,8 +682,14 @@ class ConnectorOAuthService:
             return ConnectorOAuthService._record_refresh_failure(
                 db, connection, grant=grant, clear_refresh_token=False
             )
-        except httpx.HTTPError:
+        except httpx.HTTPError as error:
             # Transport failures are transient; keep the refresh token for a retry.
+            logger.warning(
+                "connector token endpoint request failed "
+                "connector=%s failure=%s trigger=automatic",
+                connection.slug,
+                type(error).__name__,
+            )
             return ConnectorOAuthService._record_refresh_failure(
                 db, connection, grant=grant, clear_refresh_token=False
             )

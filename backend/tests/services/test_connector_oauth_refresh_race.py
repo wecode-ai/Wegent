@@ -429,6 +429,30 @@ async def test_rate_limited_refresh_keeps_the_grant_for_a_successful_retry(
 
 
 @pytest.mark.asyncio
+async def test_refresh_transport_failure_logs_only_safe_diagnostics(
+    test_db: Session,
+    test_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _create_app(test_db, test_user)
+    stale = _connect(test_db, test_user, access="A0", refresh="private-refresh")
+
+    def time_out(_data: dict[str, Any]) -> dict[str, Any]:
+        raise httpx.ReadTimeout("private-provider-detail")
+
+    _install_token_endpoint(monkeypatch, time_out)
+
+    assert await ConnectorOAuthService.refresh_connection(test_db, stale) is None
+
+    current = _current(test_db, test_user)
+    assert current is not None
+    assert current.refresh_token() == "private-refresh"
+    assert f"connector={SLUG} failure=ReadTimeout trigger=automatic" in caplog.text
+    assert "private-" not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_oauth_error_in_success_response_logs_safe_diagnostics(
     test_db: Session,
     test_user: User,
