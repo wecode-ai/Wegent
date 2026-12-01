@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useWindowEvent } from '@wegent/collaboration/dom-events'
 import { stripAppBasePath } from '@/config/runtime'
-import { canonicalAssistantRoute } from '@/features/collaboration-exp/integration/deepLinks'
+import { canonicalAssistantRoute } from '../dsh/ui-collaboration-exp/routing'
 import { toBrowserPath } from '@/lib/navigation'
 
 function readCurrentRoute() {

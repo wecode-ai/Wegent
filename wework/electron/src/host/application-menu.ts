@@ -36,6 +36,7 @@ export type ApplicationMenuAction =
 
 export const APPLICATION_MENU_CAPABILITIES = {
   canCloseTab: 'canCloseTab',
+  feedback: 'feedback',
   taskSurface: 'taskSurface',
 } as const
 
@@ -197,6 +198,7 @@ const ZH_LABELS: typeof EN_LABELS = {
  */
 const CAPABILITY_ITEM_IDS: ReadonlyArray<[string, ApplicationMenuCapability]> = [
   ['file.closeTab', APPLICATION_MENU_CAPABILITIES.canCloseTab],
+  ['help.issues', APPLICATION_MENU_CAPABILITIES.feedback],
   ['view.search', APPLICATION_MENU_CAPABILITIES.taskSurface],
   ['view.sidebar', APPLICATION_MENU_CAPABILITIES.taskSurface],
   ['view.sidePanel', APPLICATION_MENU_CAPABILITIES.taskSurface],

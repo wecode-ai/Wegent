@@ -17,15 +17,17 @@ import { parseWeworkScheme, weworkDestinationRoute } from './scheme'
 import { standInConversationTaskId } from '@/api/personalStandIn'
 import { isStandInConversationInstance } from '@/lib/runtime-task-visibility'
 import { openRuntimeInteractionsTab } from './runtimeInteractionsNavigation'
+import { resolveDshRoute } from '@/features/dsh-runtime/dshRoutes'
 import { getDshApps, resolveDshApp } from '@/features/dsh-runtime/dshApps'
 import { subscribeDshSlot, WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { openHarnessAppTab } from '@/features/harness-apps/harnessAppTabs'
 import type { AppPreferenceFeatureState } from '@/features/experimental-features/useAppPreferenceFeatureState'
-import { isCollaborationExpPath } from '@/features/collaboration-exp/collaborationExpFeature'
 import {
+  COLLABORATION_EXP_PATH,
   buildCollaborationExpRoute,
+  isCollaborationExpPath,
   canonicalAssistantRoute,
-} from '@/features/collaboration-exp/integration/deepLinks'
+} from '../../../dsh/ui-collaboration-exp/routing'
 
 function openAuxiliaryRoute(tabs: WorkspaceTabsContextValue, title: string, contentRoute: string) {
   const pathname = new URL(contentRoute, 'https://wework.invalid').pathname
@@ -98,7 +100,7 @@ export function createWeworkSchemeService() {
         if (deferInRenderer) pendingUrls.add(url)
         return false
       }
-      if (!input.experiment.enabled) return true
+      if (!input.experiment.enabled || !resolveDshRoute(COLLABORATION_EXP_PATH)) return true
       const params = new URLSearchParams(destination.contentRoute.split('?')[1])
       if (
         params.get('projectStore') === 'backend' &&
@@ -254,7 +256,9 @@ export function createWeworkSchemeService() {
       }
     }
     const experimentTab =
-      destination.kind === 'board' && input.experiment.enabled
+      destination.kind === 'board' &&
+      input.experiment.enabled &&
+      resolveDshRoute(COLLABORATION_EXP_PATH)
         ? input.tabs.tabs.find(tab => isCollaborationExpPath(tab.contentRoute))
         : undefined
     if (destination.kind === 'board' && experimentTab) {

@@ -13,7 +13,7 @@ import { RequestUserInputComposer } from '@/components/chat/RequestUserInputComp
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { conversationOutcomePresentation } from './conversationOutcomePresentation'
-import { selectPrivateHistory } from '@/features/collaboration-exp/private/privateConversationHistory'
+import { selectPrivateHistory } from '@/lib/privateConversationHistory'
 import { useRuntimeInteractionInputHost } from '@/features/notifications/useRuntimeInteractionInputHost'
 
 import { modelSelectionKey } from '@wegent/collaboration/controls/model-ui'

@@ -410,4 +410,4 @@ No. It accepts only `restricted_share + personal` and rejects `workspace/public`
 | Release service abstraction           | `backend/app/services/official_plugin_publisher.py`    |
 | Shared package scanner                | `backend/app/services/plugin_package_scanner.py`       |
 | Marketplace control plane             | `backend/app/services/plugin_marketplace_service.py`   |
-| Wework marketplace UI                 | `wework/src/components/plugins/`                       |
+| Wework marketplace UI                 | `wework/dsh/ui-plugin-center/src/`                       |

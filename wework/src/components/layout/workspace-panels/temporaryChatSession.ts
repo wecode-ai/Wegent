@@ -18,10 +18,7 @@ import {
 import { pendingTerminalTranscriptTurn } from '@/features/workbench/runtimeConversationCacheStore'
 import { createAppliedRuntimeGuidanceMessage } from '@/features/workbench/runtimeGuidanceMessages'
 import { deriveRuntimePaneStatus } from '@/features/workbench/runtimePaneStatus'
-import {
-  selectPrivateHistory,
-  type PrivateHistorySource,
-} from '@/features/collaboration-exp/private/privateConversationHistory'
+import { selectPrivateHistory, type PrivateHistorySource } from '@/lib/privateConversationHistory'
 import { conversationOutcomePresentation } from './conversationOutcomePresentation'
 import { isMainWindowFocused, subscribeMainWindowFocus } from '@/desktop/windowFocus'
 
