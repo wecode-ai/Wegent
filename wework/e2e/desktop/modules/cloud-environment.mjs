@@ -662,11 +662,11 @@ class RealCloudEnvironment {
         ...this.mysqlConnectionOptions,
         operation: 'query',
         sql: `SELECT DIGEST AS digest, COUNT_STAR AS statements,
-                     SUM_ROWS_EXAMINED AS rowsExamined
+                     SUM_ROWS_EXAMINED AS rowsExamined, FIRST_SEEN AS firstSeen
               FROM performance_schema.events_statements_summary_by_digest
               WHERE SCHEMA_NAME = %s AND DIGEST IS NOT NULL
               UNION ALL
-              SELECT NULL, VARIABLE_VALUE, 0
+              SELECT NULL, VARIABLE_VALUE, 0, NULL
               FROM performance_schema.global_status
               WHERE VARIABLE_NAME = 'Performance_schema_digest_lost'
                 AND EXISTS (SELECT 1 FROM performance_schema.setup_consumers
@@ -696,6 +696,7 @@ class RealCloudEnvironment {
             digest: row.digest,
             statements: Number(row.statements),
             rowsExamined: Number(row.rowsExamined),
+            firstSeen: row.firstSeen,
           })),
       },
       redis: parseRedisUsage(info, ++this.resourceSamples),

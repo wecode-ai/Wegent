@@ -378,7 +378,7 @@ test('database counters exclude the sampler and enforce declared limits', () => 
     mysql: {
       processId: 1,
       lost: 0,
-      digests: [{ digest: 'a', statements: 2, rowsExamined: 10 }],
+      digests: [{ digest: 'a', statements: 2, rowsExamined: 10, firstSeen: '2026-12-01T10:00:00' }],
     },
     redis: parseRedisUsage('run_id:abc\r\n# Commandstats\r\ncmdstat_info:calls=2,usec=0\r\n', 1),
   }
@@ -386,7 +386,7 @@ test('database counters exclude the sampler and enforce declared limits', () => 
     mysql: {
       ...before.mysql,
       digests: [
-        { digest: 'a', statements: 3, rowsExamined: 14 },
+        { ...before.mysql.digests[0], statements: 3, rowsExamined: 14 },
         { digest: 'b', statements: 2, rowsExamined: 7 },
       ],
     },
@@ -408,7 +408,10 @@ test('database counters exclude the sampler and enforce declared limits', () => 
     redisCommands: { expected: 4, max: 4 },
   }
   assert.deepEqual(summarizeResourceBudget(budget, actual, true).exceeded, ['mysqlStatements'])
-  assert.throws(() => measureResourceUsage(after, before), /reset resource counter/)
+  assert.throws(
+    () => measureResourceUsage(after, before),
+    /reset resource counter: MySQL digest a \(firstSeen before=2026-12-01T10:00:00, after=2026-12-01T10:00:00\) COUNT_STAR \(before=3, after=2\)/
+  )
   assert.throws(
     () => measureResourceUsage(before, { ...after, redis: { ...after.redis, identity: 'new' } }),
     /service restarted/
