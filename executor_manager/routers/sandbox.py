@@ -105,6 +105,8 @@ async def create_sandbox(request: CreateSandboxRequest, http_request: Request):
         metadata=request.metadata,
     )
 
+    if isinstance(error, SandboxLifecycleUnavailable):
+        raise HTTPException(status_code=503, detail=error)
     if sandbox is None:
         raise HTTPException(status_code=500, detail=error)
 

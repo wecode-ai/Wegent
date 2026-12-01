@@ -329,7 +329,7 @@ async def create_sandbox(
         metadata=metadata,
     )
 
-    if sandbox is None:
+    if sandbox is None and not isinstance(error, SandboxLifecycleUnavailable):
         raise HTTPException(
             status_code=500,
             detail={"code": "creation_failed", "message": error or "Unknown error"},
