@@ -2,9 +2,11 @@ ARG DEPS_IMAGE=dependency-sources
 FROM ubuntu:24.04 AS toolchain
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 COPY .github/ci/rust-toolchain /tmp/rust-toolchain
-RUN apt-get -o APT::Update::Error-Mode=any update \
+RUN sed -i -E 's#http://(archive|security)\.ubuntu\.com/ubuntu#http://mirrors.edge.kernel.org/ubuntu#g' \
+      /etc/apt/sources.list.d/ubuntu.sources \
+    && apt-get -o APT::Update::Error-Mode=any update \
     && apt-get install -y --no-install-recommends \
-    build-essential ca-certificates cmake curl nasm pkg-config rsync libssl-dev zlib1g-dev \
+    build-essential ca-certificates cmake curl nasm pkg-config libssl-dev rsync zlib1g-dev \
     && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
       | sh -s -- -y --profile minimal --default-toolchain "$(cat /tmp/rust-toolchain)" \
     && rm -rf /var/lib/apt/lists/*
