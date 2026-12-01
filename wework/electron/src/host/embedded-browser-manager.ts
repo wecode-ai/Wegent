@@ -4,6 +4,11 @@ import {
 } from '../runtime/dsh-browser-auth.js'
 import { BrowserWindow, WebContentsView, session, shell, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
+import {
+  BrowserViewportResizeSupersededError,
+  type BrowserViewportResizeRequest,
+  type BrowserViewportSize,
+} from '../shared/browser-viewport.js'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
@@ -97,6 +102,7 @@ interface BrowserOpenInput {
   bounds: BrowserBounds
   visible: boolean
   navigateExisting: boolean
+  viewportObserver?: { id: string; windowLabel: string }
 }
 
 export interface BrowserHostEvent {
@@ -108,6 +114,7 @@ export interface BrowserHostEvent {
     | 'download'
     | 'local-file-preview'
     | 'open-request'
+    | 'resize-request'
     | 'page-state'
     | 'popup'
     | 'annotation-request'
@@ -124,6 +131,11 @@ interface BrowserAgentCursorArrivalWaiter {
   moveSequence: number
   resolve: (arrived: boolean) => void
   timeout: NodeJS.Timeout
+}
+
+interface PendingViewportResize {
+  request: BrowserViewportResizeRequest
+  finish: (result: BrowserViewportSize | Error) => void
 }
 
 export interface BrowserRequestHeaderRule {
@@ -171,6 +183,8 @@ export class EmbeddedBrowserManager {
     }>
   >()
   private readonly activeTabs = new Map<string, string>()
+  private readonly viewportResizes = new Map<string, PendingViewportResize>()
+  private readonly viewportObservers = new Map<string, Map<string, string>>()
   readonly downloads: BrowserDownloads
   private readonly agentControlPaused = new Set<string>()
   private readonly agentActive = new Set<string>()
@@ -479,6 +493,14 @@ export class EmbeddedBrowserManager {
 
   async open(input: BrowserOpenInput): Promise<BrowserPageState> {
     const label = requiredLabel(input.label)
+    if (input.viewportObserver) {
+      this.setViewportObserver(
+        label,
+        input.viewportObserver.id,
+        input.viewportObserver.windowLabel,
+        true
+      )
+    }
     const existing = this.entries.get(label)
     if (existing) return this.openExisting(existing, input)
     const contents = await this.waitForAttachedContents(label)
@@ -697,6 +719,127 @@ export class EmbeddedBrowserManager {
     await this.required(label).deviceMetrics.set(metrics)
   }
 
+  setViewportObserver(
+    label: string,
+    observerId: string,
+    windowLabel: string,
+    observed: boolean
+  ): void {
+    const key = requiredLabel(label)
+    const observers = this.viewportObservers.get(key)
+    if (observed) {
+      const active = observers ?? new Map<string, string>()
+      active.set(observerId, windowLabel)
+      this.viewportObservers.set(key, active)
+    } else if (
+      observers?.get(observerId) === windowLabel &&
+      observers.delete(observerId) &&
+      observers.size === 0
+    ) {
+      this.viewportObservers.delete(key)
+      this.viewportResizes
+        .get(key)
+        ?.finish(new Error('Browser viewport controls detached during resize'))
+    }
+  }
+
+  clearViewportObserversForWindow(windowLabel: string): void {
+    for (const [label, observers] of this.viewportObservers) {
+      for (const [observerId, ownerWindow] of observers) {
+        if (ownerWindow === windowLabel)
+          this.setViewportObserver(label, observerId, windowLabel, false)
+      }
+    }
+  }
+
+  async requestViewportResize(
+    label: string,
+    size: BrowserViewportSize | null,
+    signal: AbortSignal
+  ): Promise<BrowserViewportSize> {
+    const entry = this.required(label)
+    const key = entry.label
+    if (!this.viewportObservers.get(key)?.size) {
+      throw new Error(
+        'Browser viewport controls are detached. Open the browser tab before resizing.'
+      )
+    }
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)])
+    deadline.throwIfAborted()
+    this.viewportResizes.get(key)?.finish(new BrowserViewportResizeSupersededError())
+    const request = { id: randomUUID(), label: key, nativeLabel: entry.nativeLabel, size }
+    return new Promise((resolve, reject) => {
+      const cancel = () => finish(new Error('Browser viewport resize was cancelled or timed out'))
+      const finish = (result: BrowserViewportSize | Error) => {
+        if (this.viewportResizes.get(key)?.request !== request) return
+        this.viewportResizes.delete(key)
+        deadline.removeEventListener('abort', cancel)
+        if (result instanceof Error) reject(result)
+        else resolve(result)
+      }
+      this.viewportResizes.set(key, { request, finish })
+      deadline.addEventListener('abort', cancel, { once: true })
+      this.emit('resize-request', { ...request })
+    })
+  }
+
+  async completeViewportResize(label: string, id: string, error?: string): Promise<void> {
+    const key = requiredLabel(label)
+    const pending = this.viewportResizes.get(key)
+    if (!pending || pending.request.id !== id) return
+    if (error) {
+      pending.finish(new Error(error))
+      return
+    }
+    try {
+      const entry = this.required(key)
+      const { size, nativeLabel } = pending.request
+      let viewport: BrowserViewportSize | null = null
+      await waitForState(
+        async () => {
+          if (this.viewportResizes.get(key) !== pending) return true
+          const measured = (await this.evaluate(
+            key,
+            '({ width: window.innerWidth, height: window.innerHeight })',
+            { readOnly: true }
+          )) as BrowserViewportSize | null
+          if (this.viewportResizes.get(key) !== pending) return true
+          if (this.entries.get(key) !== entry || entry.nativeLabel !== nativeLabel) {
+            throw new Error('Browser viewport changed before resize completed')
+          }
+          if (
+            !measured ||
+            !Number.isInteger(measured.width) ||
+            !Number.isInteger(measured.height)
+          ) {
+            throw new Error('Could not read the actual browser viewport dimensions')
+          }
+          if (size && (measured.width !== size.width || measured.height !== size.height)) {
+            throw new Error(
+              `Browser viewport is ${measured.width}×${measured.height}, expected ${size.width}×${size.height}`
+            )
+          }
+          viewport = measured
+          if (size) return true
+          const transform = entry.deviceMetrics.inputTransform()
+          if (!transform) return false
+          if (transform.emulated) throw new Error('Browser device settings changed during reset')
+          if (!entry.visible) return true
+          const zoom = entry.contents.getZoomFactor()
+          return (
+            Math.abs(measured.width - entry.bounds.width / zoom) <= 1 &&
+            Math.abs(measured.height - entry.bounds.height / zoom) <= 1
+          )
+        },
+        10_000,
+        'Browser viewport did not return to the panel dimensions'
+      )
+      if (viewport) pending.finish(viewport)
+    } catch (error) {
+      pending.finish(error instanceof Error ? error : new Error(String(error)))
+    }
+  }
+
   async evaluate(
     label: string,
     expression: string,
@@ -905,6 +1048,7 @@ export class EmbeddedBrowserManager {
       if (activeLabel === entry.label) this.activeTabs.set(baseLabel, target)
     }
     if (this.agentControlPaused.delete(entry.label)) this.agentControlPaused.add(target)
+    this.viewportResizes.get(entry.label)?.finish(new Error('Browser tab moved during resize'))
     this.agentApprovals.cancelLabel(entry.label)
     this.downloads.relabel(entry.label, target)
     this.entries.delete(entry.label)
@@ -1159,6 +1303,7 @@ export class EmbeddedBrowserManager {
   }
 
   private clearLabelScopedState(label: string): void {
+    this.viewportResizes.get(label)?.finish(new Error('Browser tab closed during resize'))
     this.agentControlPaused.delete(label)
     this.agentActive.delete(label)
     this.clearAgentCursorHide(label)
@@ -1360,6 +1505,7 @@ export class EmbeddedBrowserManager {
     for (const id of [...this.backgroundPages.keys()]) this.closeBackgroundPage(id)
     this.requestHeaderRules.clear()
     this.closeMany([...this.entries.keys()])
+    this.viewportObservers.clear()
     for (const [label, waiters] of this.attachmentWaiters) {
       for (const waiter of waiters) {
         clearTimeout(waiter.timeout)
@@ -1564,13 +1710,13 @@ function browserFrame(bounds: BrowserBounds): number[] {
 }
 
 async function waitForState(
-  predicate: () => boolean,
+  predicate: () => boolean | Promise<boolean>,
   timeoutMs: number,
   message: string
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() <= deadline) {
-    if (predicate()) return
+    if (await predicate()) return
     await new Promise(resolve => setTimeout(resolve, 50))
   }
   throw new Error(message)

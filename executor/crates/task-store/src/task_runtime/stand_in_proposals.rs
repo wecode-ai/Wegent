@@ -26,7 +26,7 @@ pub(super) fn manual_proposal_on(
 }
 
 fn preserve_owner_choices(before: &Value, draft: &mut Value) {
-    const OWNER_CHOICES: &[&str] = &["selfLearningEnabled", "taskPermissions"];
+    const OWNER_CHOICES: &[&str] = &["selfLearningEnabled", "taskPermissions", "reviewModel"];
     fn preserve(before: &Value, draft: &mut Value) {
         if let Some(fields) = draft.as_object_mut() {
             for key in OWNER_CHOICES {

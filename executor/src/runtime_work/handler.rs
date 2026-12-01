@@ -189,7 +189,7 @@ mod stand_in_assignment_intake;
 mod stand_in_calendar;
 mod stand_in_connection_guidance;
 mod stand_in_context;
-mod stand_in_conversations;
+pub(in crate::runtime_work) mod stand_in_conversations;
 mod stand_in_diagnostics;
 mod stand_in_dispatches;
 mod stand_in_events;
@@ -1423,6 +1423,23 @@ impl RuntimeWorkRpcHandler {
     }
 
     async fn dispatch(&self, method: &str, payload: Value) -> Result<Value, AppIpcError> {
+        if method.starts_with("runtime.codex.plugin.")
+            || method.starts_with("runtime.codex.marketplace.")
+            || method.starts_with("runtime.connections.dependencies.")
+            || method.starts_with("runtime.local_connector_auth.")
+            || matches!(
+                method,
+                "runtime.codex.app_server.request"
+                    | "runtime.composer.catalog.read"
+                    | "runtime.connections.catalog"
+                    | "runtime.connections.readiness"
+                    | "runtime.connections.resources"
+                    | "runtime.connections.mcp"
+                    | "runtime.connections.cli"
+            )
+        {
+            drop(crate::services::capability_activation::begin_execution().await);
+        }
         let configure_before_startup_recovery = method == "runtime.codex.runtime_config.update";
         let startup_recovery_deferred = self.startup_recovery_deferred.load(Ordering::Acquire);
         if !startup_recovery_deferred

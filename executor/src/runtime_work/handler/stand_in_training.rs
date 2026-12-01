@@ -2,6 +2,7 @@
 use super::*;
 use crate::task_runtime::mcp::StandInMcpIdentity;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use wegent_local_task_store::store::IdentityReplyItem;
 
 fn invalid(message: &str) -> AppIpcError {
@@ -248,6 +249,77 @@ fn observation_evidence(
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn save_quoted_owner_demonstrations(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+        binding: &Value,
+        task: &str,
+        page: &Value,
+    ) -> Result<(), AppIpcError> {
+        use crate::task_runtime::personal_stand_in::{training_memory_scope, DINGTALK_PROVIDER};
+
+        let source = &binding["source"];
+        if source["providerId"] != DINGTALK_PROVIDER || source["kind"] != "group" {
+            return Ok(());
+        }
+        let messages = page["messages"].as_array().into_iter().flatten();
+        let mut by_id = BTreeMap::new();
+        for message in messages.clone() {
+            if let Some(id) = message["id"].as_str() {
+                by_id
+                    .entry(id)
+                    .and_modify(|value| *value = None)
+                    .or_insert(Some(message));
+            }
+        }
+        let settings = store
+            .configured_personal_stand_in(user, &self.device_id)
+            .map_err(super::stand_in::settings_error)?;
+        let role = binding["roleId"]
+            .as_str()
+            .ok_or_else(|| invalid("Missing case role"))?;
+        let device = self
+            .local_stand_in_role_device(&settings, role)
+            .ok_or_else(|| invalid("Learning role moved to another device"))?;
+        let scope = training_memory_scope(source);
+        for reply in messages.filter(|message| message["author"] == "owner") {
+            let Some(scene) = reply["quotedMessageId"]
+                .as_str()
+                .and_then(|id| by_id.get(id).copied().flatten())
+                .filter(|scene| {
+                    scene["content"]
+                        .as_str()
+                        .is_some_and(|text| !text.trim().is_empty())
+                })
+            else {
+                continue;
+            };
+            let Ok(mut evidence) =
+                case_evidence(binding, task, "demonstration", scene, None, reply)
+            else {
+                continue;
+            };
+            let Some(content) = reply["content"].as_str() else {
+                continue;
+            };
+            evidence["trainingCase"]["evidenceOnly"] = json!(true);
+            if LocalTaskStore::training_memory_write_key(user, content, &evidence).is_err() {
+                continue;
+            }
+            super::stand_in_memory_review::memory_review_save_result(
+                store.save_verified_training_memory(
+                    user,
+                    &device,
+                    json!({
+                        "evidence":evidence,"content":content,"sourceTaskId":task,"scope":scope
+                    }),
+                ),
+            )?;
+        }
+        Ok(())
+    }
+
     async fn training_message(
         &self,
         identity: &StandInMcpIdentity,

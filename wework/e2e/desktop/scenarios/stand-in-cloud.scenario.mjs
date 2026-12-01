@@ -2,12 +2,12 @@ import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import { waitForStandInSchedulerCycle } from '../modules/stand-in-flows.mjs'
 import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import { verifyCloudAssignmentReceipts } from '../modules/issue-assignment-receipts.mjs'
-import { verifyLocalCloudStandInReceipt } from '../modules/stand-in-local-cloud-receipts.mjs'
+import { verifyStandInAssignmentDelivery } from '../modules/stand-in-assignment-delivery.mjs'
 import { openProjectStandIn } from '../modules/stand-in-flows.mjs'
 import { verifyRemoteStandInProjectScope } from '../modules/stand-in-project-connections.mjs'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { REMOTE_DOCKER_DEVICE_ID } from '../modules/shared.mjs'
+import { CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID } from '../modules/shared.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import {
   assertStandInAccountDevice,
@@ -59,6 +59,7 @@ export function createDesktopScenario({
   let socket
   let requests = 0
   let agentRequests = 0
+  let assignmentDelivery
   let user
   let project
   let workspace
@@ -74,13 +75,13 @@ export function createDesktopScenario({
     assert.equal(response.ok, true, `${path}: ${JSON.stringify(result)}`)
     return result
   }
-  const rpc = async (method, params) => {
+  const rpc = async (method, params, deviceId = REMOTE_DOCKER_DEVICE_ID) => {
     const ack = await socket.timeout(uiTimeoutMs).emitWithAck('runtime:request', {
       type: 'request',
-      id: `${MARKER}-${method}`,
+      id: crypto.randomUUID(),
       method,
       params,
-      device_id: REMOTE_DOCKER_DEVICE_ID,
+      device_id: deviceId,
       timeout_seconds: uiTimeoutMs / 1000,
     })
     assert.equal(ack.ok, true, `${method}: ${JSON.stringify(ack.error)}`)
@@ -469,17 +470,63 @@ export function createDesktopScenario({
           ...settingsParams(),
           settings: { ...remoteSettings, enabled: false },
         })
-        await verifyLocalCloudStandInReceipt(
-          control,
-          { request, settingsParams, userId: user.id },
-          { workspacePath, marker: MARKER, uiTimeoutMs, modelResponseTimeoutMs, until }
+        const localRpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
+        const localIdentity = await localRpc('runtime.stand_in.device_identity', {})
+        assert.ok(
+          localIdentity.backendDeviceId,
+          'The local App must expose its unique Backend route'
         )
+        const projectKey = `local-cloud-receipt-${process.pid}`
+        await control.command('seedLocalProject', 'body', {
+          value: JSON.stringify({ projectKey, name: projectKey, path: workspacePath }),
+        })
+        const cloudDevice = onlineDevices.items.find(device => device.device_id === CLOUD_DEVICE_ID)
+        assert.ok(cloudDevice, 'The real cloud Executor must be registered')
+        assert.equal(cloudDevice.device_type, 'cloud')
+        for (const scope of [`workspaces/${workspace.id}`, `cloud-projects/${project.id}`]) {
+          await request(`/v1/${scope}/execution-environments`, { device_id: cloudDevice.id })
+        }
+        const cloudRpc = (method, params) => rpc(method, params, CLOUD_DEVICE_ID)
+        await seedStandInRoleFixture(cloudRpc, user.id)
+        await cloudRpc('runtime.stand_in.onboarding.complete', {
+          userId: user.id,
+          weeklyReview: false,
+          language: 'zh-CN',
+        })
+        const context = {
+          request,
+          params: settingsParams(),
+          marker: MARKER,
+          uiTimeoutMs,
+          modelResponseTimeoutMs,
+          until,
+        }
+        const local = await verifyStandInAssignmentDelivery(
+          {
+            label: 'local',
+            rpc: localRpc,
+            deviceId: localIdentity.backendDeviceId,
+            workspace: { projectKey, workspacePath, executionMode: 'current_workspace' },
+          },
+          context
+        )
+        const cloud = await verifyStandInAssignmentDelivery(
+          { label: 'cloud', rpc: cloudRpc, deviceId: CLOUD_DEVICE_ID },
+          context
+        )
+        assignmentDelivery = { local, cloud }
       } finally {
         socket.disconnect()
       }
     },
     diagnostics() {
-      return { projectId: project?.id, remoteDeviceId: remote?.device_id, requests, agentRequests }
+      return {
+        projectId: project?.id,
+        remoteDeviceId: remote?.device_id,
+        requests,
+        agentRequests,
+        assignmentDelivery,
+      }
     },
   }
 }

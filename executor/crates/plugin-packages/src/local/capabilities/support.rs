@@ -146,7 +146,13 @@ pub(super) fn extract_plugin_zip(
             }
             let target = temp_path.join(relative);
             let Some(bytes) = bytes else {
-                fs::create_dir_all(&target)?;
+                // These paths are reserved for real or synthesized manifest files.
+                if !PLUGIN_MANIFEST_PATHS
+                    .iter()
+                    .any(|path| relative == Path::new(path))
+                {
+                    fs::create_dir_all(&target)?;
+                }
                 continue;
             };
             if let Some(parent) = target.parent() {
@@ -548,6 +554,9 @@ pub(super) fn plugin_manifest_entry(
     entry.insert("managed".to_owned(), json!(true));
     entry.insert("name".to_owned(), json!(spec.name));
     entry.insert("key".to_owned(), json!(spec.key));
+    if spec.personal_source_owner {
+        entry.insert("personal_source_owner".to_owned(), json!(true));
+    }
     if let Some(id) = spec.installed_plugin_id {
         entry.insert("installed_plugin_id".to_owned(), json!(id));
     }

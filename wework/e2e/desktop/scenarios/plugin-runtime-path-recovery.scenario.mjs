@@ -56,6 +56,7 @@ import {
   commandOutputAsync,
   repoDir,
   selectE2EModel,
+  waitForLogPattern,
 } from '../modules/shared.mjs'
 
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`
@@ -321,8 +322,11 @@ export async function createDesktopScenario({
 
     await cloud.stopBackend()
     backendStopped = true
+    const executorLog = join(resultDir, 'executor.log')
+    let restartLogOffset
     await restartDesktopApp({
       async afterStop() {
+        restartLogOffset = (await readFile(executorLog, 'utf8')).length
         for (const value of [original, retained]) {
           recordFormatting(
             'format-only-before-relocation',
@@ -386,6 +390,7 @@ export async function createDesktopScenario({
     await control.command('waitFor', testId('new-chat-button'), {
       timeoutMs: workbenchReadyTimeoutMs,
     })
+    assert.deepEqual(await requestExecutor(control, 'executor.health'), { status: 'healthy' })
     const configuration = await requestExecutor(control, 'executor.codex_home.config.read')
     assert.equal(configuration.codexHome, join(nextExecutor, 'codex'))
     const startup = await requestExecutor(control, 'runtime.codex.ensure_started')
@@ -408,6 +413,11 @@ export async function createDesktopScenario({
       codexHome: configuration.codexHome,
     })
     const recovered = await waitRuntime(primary, '2.0.0')
+    await waitForLogPattern(
+      executorLog,
+      /app IPC local endpoint listening[\s\S]*plugin runtime recovery completed/,
+      { fromOffset: restartLogOffset, timeoutMs: 5_000 }
+    )
     assertCurrentRuntime(recovered, { home: nextHome, executorHome: nextExecutor })
     assert.equal(recovered.installed_plugin_id, original.installed_plugin_id)
     assert.equal(recovered.cloud_plugin_id, original.cloud_plugin_id)

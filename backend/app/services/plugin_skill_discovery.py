@@ -114,6 +114,10 @@ def _read_skill_frontmatter(archive: ZipFile, path: str) -> dict[str, str]:
     try:
         with archive.open(path) as file:
             lines = file.read().decode("utf-8").splitlines()
+    except UnicodeDecodeError as error:
+        raise HTTPException(
+            400, f"Plugin Skill file {path} must be UTF-8. Save it as UTF-8 and retry."
+        ) from error
     except Exception:
         return {}
     if not lines or lines[0].strip() != "---":

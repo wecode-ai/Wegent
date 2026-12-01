@@ -91,7 +91,7 @@ interface ProjectChatComposerProps {
   workspaceTarget?: WorkspaceTarget | null
   workspaceFileApi?: WorkspaceFileApi
   cloudMentionCandidates?: ComposerCloudMentionCandidate[]
-  conversationMentionCandidates?: ComposerConversationMentionCandidate[]
+  getConversationMentionCandidates?: () => ComposerConversationMentionCandidate[]
   externalMentionCandidates?: ComposerExternalMentionCandidate[]
   mentionScope?: 'all' | 'external'
   cloudProjectCandidates?: ComposerCloudMentionCandidate[]
@@ -185,7 +185,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       workspaceTarget,
       workspaceFileApi,
       cloudMentionCandidates,
-      conversationMentionCandidates,
+      getConversationMentionCandidates,
       externalMentionCandidates,
       mentionScope,
       cloudProjectCandidates,
@@ -407,7 +407,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               workspaceTarget={workspaceTarget}
               workspaceFileApi={workspaceFileApi}
               cloudMentionCandidates={cloudMentionCandidates}
-              conversationMentionCandidates={conversationMentionCandidates}
+              getConversationMentionCandidates={getConversationMentionCandidates}
               externalMentionCandidates={externalMentionCandidates}
               mentionScope={mentionScope}
               cloudProjectCandidates={cloudProjectCandidates}

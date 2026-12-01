@@ -92,6 +92,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 检查助理后台评估的账号连接 | 我的助理 → 助理详情 → 待处理事项的详情 → 检查云端连接 | 后台评估因账号不匹配被拒绝时显示，打开连接设置。见[助理详情](./personal-stand-in.md)。 |
 | 恢复已归档的助理来源工作        | 我的助理 → 助理详情 → 近期活动 → 查看全部活动 → 对应工作 → 取消归档                                 | 仅在工作已归档时显示；恢复不自动执行，见[来源会话策略](./personal-stand-in.md#stand-in-source-session-policy)                                                                                                                                                   |
 | 修改默认助理模型 | 我的助理 → 右上角助理详情 → 管理助理 → 运行环境 | 默认助理配置执行设备后可用。打开运行环境行，选择模型后保存。见[模型选择](./personal-stand-in.md#stand-in-model-selection)。 |
+| 选择后台复盘模型 | 我的助理 → 默认助理 → 助理详情 → 管理助理 → 运行环境 → 复盘模型 | 选择 Codex 模型后保存，下一次后台记忆整理和默认助理的学习评估生效。见[助理自主学习](./personal-stand-in.md#assistant-learning)。 |
 | 配置助理任务权限 | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 运行环境 → 任务默认权限；单条任务在其对话底部调整 | 适用于你主动交办后由助理创建的 Codex 任务。见[助理任务权限](./personal-stand-in.md#stand-in-task-permissions)。 |
 | 配置助理运行环境                | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 运行环境                        | 默认助理在运行环境页选择执行设备，选择后立即生效，点击运行环境行可配置模型、思考档位和工作目录。见[助理档案逐项操作](./personal-stand-in.md#role-execution-device)                                                                                                                                                          |
 | 停止助理 / 切换设备 | 左侧栏 → 我的助理 → 助理中心顶部“停止助理”（开启预览），或 默认助理 → 助理详情 → 管理助理 → 设置面板左下角“停止助理”（关闭预览） | 停止默认助理当前执行设备上的助理接收与任务。设备离线且绑定仍处于运行状态时，可在离线提示中停止。停止后可恢复启用或切换设备，停止中也可切换到其他在线执行设备。见[执行设备与旧档案恢复](./personal-stand-in.md#instance-binding-and-stopping)。 |
@@ -120,7 +121,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 
 需要反馈问题或导出运行日志时，打开任意 Wework 桌面页面右上角的 **反馈问题** 图标。插件、我的助理、已安排和设置页面都提供同一入口；任务页面还可以附加当前任务上下文。详见[获取帮助](./troubleshooting.md#getting-help)。
 
-在反馈对话框中，选择 **让 AI 排查** 可打开本机排障草稿，选择 **人工反馈** 可打开反馈表单。详见[让本机 AI 排查 Wework](./troubleshooting.md#ai-troubleshooting)。
+从这些入口打开的反馈对话框均提供两个选项。选择 **让 AI 排查** 可打开本机排障草稿，选择 **人工反馈** 可打开反馈表单。详见[让本机 AI 排查 Wework](./troubleshooting.md#ai-troubleshooting)。
 
 如果看到页面错误或启动失败界面，可在 **刷新页面** 旁选择 **复制调试信息**。详见[获取帮助](./troubleshooting.md#getting-help)。
 
@@ -162,7 +163,11 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 项目菜单、成员、转派、归档所有聊天、归档恢复、看板和执行环境                        | [项目操作](./projects.md#project-controls)                                                                 |
 | 文件路径菜单、IDE、终端、消息操作、Diff 审核、标签页                                | [工作台操作](./workbench.md#workspace-controls)                                                            |
 
+恢复个人插件账号同步：**左侧栏 → 插件 → 个人创建 → 自己的插件 → 更多操作 → 同步到当前账号**。仅当前账号拥有云端版本且本机有原件时显示，见[同步个人插件到当前账号](./plugins-and-skills.md#sync-personal-plugin-to-account)。
+
 插件安装、单个 Skill、应用授权在[插件与 Skills](./plugins-and-skills.md)。**插件 → 管理插件 → Codex 插件 → 插件名称** 与插件市场打开同一详情页。设备管理在[设备与云端工作](./devices.md)；助理角色与来源在[我的助理](./personal-stand-in.md)。详细流程由专题维护，本页不复制多份。
+
+在桌面端浏览 **插件** 或 **应用** 时，可点击左侧栏的 [**我的助理**](./personal-stand-in.md) 直接打开助理页面。
 
 下表的内部路由仅用于版本维护和自动校验，不是网页网址。用户操作时按“点击路径”进入。
 
@@ -200,7 +205,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 分组 → 页面         | 查找什么 / 显示条件                                                                   | 内部路由                                |
 | ------------------- | ------------------------------------------------------------------------------------- | --------------------------------------- |
 | 个人 → 通用         | 语言、功能模式、实验性功能、启动行为、任务运行、上报诊断细节、存储清理                              | `/settings`                             |
-| 个人 → 云端连接     | Wegent 登录、连接与设备，见[设备与云端工作](./devices.md)                             | `/settings/connections`                 |
+| 个人 → 云端连接     | Wegent 登录、连接与设备，以及[个人默认执行环境](./devices.md#collaboration-device-defaults) | `/settings/connections`                 |
 | 个人 → 外观         | 主题、背景                                                                            | `/settings/appearance`                  |
 | 个人 → 上下文       | 个性与任务上下文偏好                                                                  | `/settings/personal/context`            |
 | 个人 → 模型         | Codex 登录、自定义模型、Catalog，见[模型设置](./user-guide/model-settings.md)         | `/settings/personal/models`             |

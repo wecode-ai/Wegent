@@ -1,7 +1,6 @@
 import type { SetStateAction } from 'react'
 import type {
   LocalDeviceApp,
-  LocalDeviceSkill,
   ProjectExecutionMode,
   RuntimeContextUsage,
   RuntimeTaskAddress,
@@ -153,12 +152,10 @@ export function createWorkbenchSessionState(
     projectActivationSignatureRef: { current: '' },
     lastProjectRestoreAttemptedRef: { current: false },
     projectSelectionStartedRef: { current: false },
-    localSkillsCacheRef: {
-      current: new Map<string, { expiresAt: number; skills: LocalDeviceSkill[] }>(),
-    },
     localAppsInflightRef: { current: null as Promise<LocalDeviceApp[]> | null },
     localAppsLoadGenerationRef: { current: 0 },
     localAppsRefreshTimerRef: { current: null as number | null },
+    localAppsRefreshObservationRef: { current: null as (() => void) | null },
     localAppsRequestedRef: { current: false },
     activeProjectWorkPreferenceKeyRef: {
       get current() {
@@ -243,6 +240,8 @@ export function createWorkbenchSessionState(
       if (resources.localAppsRefreshTimerRef.current !== null)
         window.clearTimeout(resources.localAppsRefreshTimerRef.current)
       resources.localAppsRefreshTimerRef.current = null
+      resources.localAppsRefreshObservationRef.current?.()
+      resources.localAppsRefreshObservationRef.current = null
     },
   }
 }

@@ -296,3 +296,18 @@ def test_authorization_group_survives_package_parsing_without_merging_accounts()
             if key != "accountAuth":
                 assert result[key] == value
         assert actual.accountAuth.adapter == expected["accountAuth"]["adapter"]
+
+
+def test_managed_package_rejects_non_utf8_skill_with_actionable_path() -> None:
+    buffer = io.BytesIO(
+        _skill_plugin_zip({"manifest": {"name": "example", "skills": "review"}})
+    )
+    with zipfile.ZipFile(buffer, "a") as archive:
+        archive.writestr("review/SKILL.md", b"---\nname: review\n---\n\xff")
+
+    with pytest.raises(HTTPException) as error:
+        PluginPackageParser().normalize_and_parse(buffer.getvalue())
+
+    assert error.value.status_code == 400
+    assert "review/SKILL.md" in error.value.detail
+    assert "UTF-8" in error.value.detail

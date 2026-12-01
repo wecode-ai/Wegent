@@ -1,4 +1,4 @@
-"""Verify recovery using only existing Kind tables and an unchanged migration head."""
+"""Verify plugin recovery uses existing Kind rows across schema upgrades."""
 
 import os
 import uuid
@@ -80,11 +80,17 @@ def verify(engine, url):
     with patch.object(
         settings, "DATABASE_URL", url.render_as_string(hide_password=False)
     ):
-        # Include the historical table consumed by later share-token migrations;
-        # a two-table fixture stamped at an old head is not a valid upgrade input.
+        # Provide the tables consumed by migrations after the fixture's revision.
         User.__table__.create(engine)
         Kind.__table__.create(engine)
         create_legacy_share_links(engine)
+        with engine.begin() as db:
+            db.exec_driver_sql(
+                "CREATE TABLE loop_item_executions ("
+                "id BIGINT NOT NULL PRIMARY KEY,"
+                "status VARCHAR(24) NOT NULL,"
+                "execution_environment VARCHAR(16) NOT NULL)"
+            )
         command.stamp(config, "f3a7c9e1b2d4")
         tables = set(inspect(engine).get_table_names())
         command.upgrade(config, "head")

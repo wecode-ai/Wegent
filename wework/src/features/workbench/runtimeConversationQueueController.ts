@@ -263,7 +263,14 @@ class RuntimeConversationQueueController {
     this.scheduled = true
     queueMicrotask(() => {
       this.scheduled = false
+      const startedAt = import.meta.env.VITE_WEWORK_E2E === 'true' ? performance.now() : null
       this.pump()
+      if (startedAt !== null) {
+        const durationMs = performance.now() - startedAt
+        if (durationMs >= 16) {
+          this.log('queue-slow-pump', null, { durationMs, startedAt })
+        }
+      }
     })
   }
 

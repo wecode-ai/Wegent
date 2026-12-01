@@ -34,6 +34,10 @@ import {
   stopPerformanceRecording,
   writeDiagnosticFile,
 } from './ai-verify-devtools.mjs'
+import {
+  readRendererCatalogActivity,
+  sanitizeRendererCpuProfile,
+} from './renderer-profile-diagnostics.mjs'
 
 const run = promisify(execFile)
 const prompt = 'WEWORK_CPU_BENCHMARK_SINGLE_TASK'
@@ -94,13 +98,17 @@ const rendererTimingMarkers = new Set([
   'wework-profile:single-task-end',
   'wework-profile:turn-started',
   'wework-profile:turn-settled',
+  'wework-profile:concurrent-conversation-start',
+  'wework-profile:concurrent-conversation-end',
+  'wework-profile:concurrent-pending-start',
+  'wework-profile:concurrent-pending-end',
 ])
 const rendererThreadName =
   /^(?:CrRendererMain|Compositor|CompositorTileWorker\d*|ThreadPool(?:Foreground|Background)Worker|V8Worker|DedicatedWorker thread|ServiceWorkerThread|Chrome_ChildIOThread)$/
 
-// Export only renderer timing data. The source trace and CDP events can
+// Export only renderer timing and static asset locations. The source trace and CDP events can
 // contain request headers, application data, and arbitrary script arguments.
-export function formatRendererThreadTiming(trace, rendererPids) {
+export function formatRendererThreadTiming(trace, rendererPids, profile, rendererOrigin) {
   const rendererEvents = trace.traceEvents.filter(({ pid }) => rendererPids.includes(pid))
   const markers = rendererEvents.filter(
     ({ name, ph, ts }) => ph === 'I' && rendererTimingMarkers.has(name) && Number.isFinite(ts)
@@ -113,25 +121,30 @@ export function formatRendererThreadTiming(trace, rendererPids) {
   const turnEnd = markers.findLast(({ name }) => name === 'wework-profile:turn-settled')?.ts
   const evidenceStart = turnStart === undefined ? start : Math.min(turnStart, start ?? turnStart)
   const evidenceEnd = turnEnd === undefined ? end : Math.max(turnEnd, end ?? turnEnd)
+  const concurrentWindow = phase => ({
+    start: markers.find(({ name }) => name === `wework-profile:${phase}-start`)?.ts ?? null,
+    end: markers.findLast(({ name }) => name === `wework-profile:${phase}-end`)?.ts ?? null,
+  })
+  const concurrentConversationWindowUs = concurrentWindow('concurrent-conversation')
+  const concurrentPendingWindowUs = concurrentWindow('concurrent-pending')
+  const windows = [
+    { start: idleStart, end: idleEnd },
+    { start: evidenceStart, end: evidenceEnd },
+    concurrentConversationWindowUs,
+    concurrentPendingWindowUs,
+  ].filter(window => Number.isFinite(window.start) && Number.isFinite(window.end))
   const traceEvents = rendererEvents.flatMap(({ name, ph, pid, tid, ts, dur, tdur, tts, args }) => {
     if (!Number.isInteger(tid)) return []
     if (ph === 'M' && name === 'thread_name' && rendererThreadName.test(args?.name))
       return [{ name, ph, pid, tid, ts: 0, args: { name: args.name } }]
     if (ph === 'I' && rendererTimingMarkers.has(name) && Number.isFinite(ts))
       return [{ name, ph, pid, tid, ts, s: 't' }]
-    const overlapsIdle =
-      idleStart !== undefined && idleEnd !== undefined && ts + dur >= idleStart && ts <= idleEnd
-    const overlapsTurn =
-      evidenceStart !== undefined &&
-      evidenceEnd !== undefined &&
-      ts + dur >= evidenceStart &&
-      ts <= evidenceEnd
     if (
       ph !== 'X' ||
       (!rendererTimingEvents.has(name) && !/^V8\.GC[A-Z0-9_a-z]+$/.test(name)) ||
       !Number.isFinite(ts) ||
       !Number.isFinite(dur) ||
-      (!overlapsIdle && !overlapsTurn)
+      !windows.some(window => ts + dur >= window.start && ts <= window.end)
     )
       return []
     // Keep only packaged renderer bundle coordinates so hot callbacks can be located.
@@ -163,8 +176,43 @@ export function formatRendererThreadTiming(trace, rendererPids) {
   return {
     idleWindowUs: { start: idleStart ?? null, end: idleEnd ?? null },
     singleTaskWindowUs: { start: start ?? null, end: end ?? null },
+    concurrentConversationWindowUs,
+    concurrentPendingWindowUs,
     traceEvents,
+    ...(profile && { cpuProfile: sanitizeRendererCpuProfile(profile, rendererOrigin) }),
   }
+}
+
+async function readStartupMaintenance(control, readCatalogActivity) {
+  const { marketplace, states } = JSON.parse(
+    await control.command('getBundledPluginUpdates', 'body', { timeoutMs: 10_000 })
+  )
+  const plugins = (marketplace?.defaultPluginNames ?? []).map(name => ({
+    name,
+    status: ['ready', 'updating', 'deferred', 'failed'].includes(states?.[name]?.status)
+      ? states[name].status
+      : 'missing',
+  }))
+  return {
+    atUnixMs: Date.now(),
+    initialized: Boolean(marketplace),
+    plugins,
+    catalog: await readCatalogActivity(),
+  }
+}
+
+async function waitForBundledStartup(control, readCatalogActivity) {
+  const startedAtUnixMs = Date.now()
+  const result = await waitForValue(
+    () => readStartupMaintenance(control, readCatalogActivity),
+    state =>
+      state.initialized &&
+      state.plugins.every(plugin => plugin.status === 'ready') &&
+      state.catalog.pending === 0,
+    'Renderer idle startup maintenance did not settle',
+    10_000
+  )
+  return { ...result, startedAtUnixMs, settledAtUnixMs: Date.now() }
 }
 
 export function installTurnUpdateProbe() {
@@ -249,12 +297,14 @@ export function installTurnUpdateProbe() {
             }),
             ...(frame && {
               frame: {
+                startMs: frame.startTime,
                 durationMs: frame.duration,
                 scripts: frame.scripts
                   .map(script => ({
                     source: script.sourceURL,
                     functionName: script.sourceFunctionName,
                     position: script.sourceCharPosition,
+                    startMs: script.startTime,
                     durationMs: script.duration,
                     forcedLayoutMs: script.forcedStyleAndLayoutDuration,
                   }))
@@ -295,7 +345,7 @@ async function cpuSnapshot(pids) {
     })
   }
   const [seconds, userSeconds, systemSeconds] = totals
-  return { seconds, userSeconds, systemSeconds, time: performance.now() }
+  return { seconds, userSeconds, systemSeconds, time: performance.now(), atUnixMs: Date.now() }
 }
 
 function cpuPercent(before, after) {
@@ -573,6 +623,7 @@ async function measureConcurrentTasks({
       pendingIssues: cpuPercent(pendingSamples[0], pendingEnd),
       pendingPeakTenSecondCpu: peakTenSecondCpu(pendingSamples),
     },
+    concurrentCpuSamples: { foreground: foregroundSamples, pending: pendingSamples },
     foregroundWindow: { before: foregroundBefore, after: foregroundAfter },
   }
 }
@@ -851,13 +902,15 @@ export function createDesktopScenario({
       const textTimeoutMs = uiTimeoutMs + concurrentStreamPieces * streamIntervalMs
       const client = await createDevtoolsClient(resultDir, textTimeoutMs + 5000)
       const targets = await client({ action: 'targets' })
-      const target = targets.find(
+      const rendererTarget = targets.find(
         entry =>
           entry.type === 'window' &&
           !entry.url.startsWith('devtools:') &&
           !entry.url.includes('startup-splash')
-      )?.id
+      )
+      const target = rendererTarget?.id
       assert.ok(target, 'The isolated main renderer was not found')
+      const rendererOrigin = new URL(rendererTarget.url).origin
       const evaluate = async expression => {
         const { result, exceptionDetails } = await client({
           action: 'command',
@@ -889,13 +942,19 @@ export function createDesktopScenario({
         resultDir,
         threadTiming ? 'renderer-performance-timing.json' : 'renderer-performance.json'
       )
+      let concurrentCpuEvidence = null
       const finishRecording = () =>
         stopPerformanceRecording(
           client,
           resultDir,
           target,
           reportPath,
-          threadTiming ? trace => formatRendererThreadTiming(trace, pids) : undefined
+          threadTiming
+            ? (trace, profile) => ({
+                ...formatRendererThreadTiming(trace, pids, profile, rendererOrigin),
+                concurrentCpuSamples: concurrentCpuEvidence,
+              })
+            : undefined
         )
       const sampleProcesses = async phase => {
         const snapshot = JSON.parse(await control.command('getOwnedProcessSnapshot', 'body'))
@@ -968,8 +1027,6 @@ export function createDesktopScenario({
           timeoutMs: uiTimeoutMs,
         })
         await control.command('waitFor', composer, { visible: true, timeoutMs: uiTimeoutMs })
-        const before = await windowState()
-        assert.equal(before.activity, 'foreground', 'Measure the foreground presentation path')
         const running = await requestExecutor(
           control,
           'runtime.tasks.running_count',
@@ -977,6 +1034,11 @@ export function createDesktopScenario({
           uiTimeoutMs
         )
         assert.equal(running.runningCount, 0, 'The idle profile requires zero running tasks')
+        // Startup cache upgrades run independently of task admission and window availability.
+        const readCatalogActivity = () => evaluate(`(${readRendererCatalogActivity.toString()})()`)
+        const startupMaintenance = await waitForBundledStartup(control, readCatalogActivity)
+        const before = await windowState()
+        assert.equal(before.activity, 'foreground', 'Measure the foreground presentation path')
         if (capture) {
           await startPerformanceRecording(client, resultDir, target, {
             samplingIntervalUs: threadTiming ? 2000 : 100,
@@ -992,6 +1054,7 @@ export function createDesktopScenario({
         }
         const idleEnd = await cpuSnapshot(pids)
         await mark('idle-end')
+        const idleMaintenanceEnd = await readStartupMaintenance(control, readCatalogActivity)
         if (measureProcesses) await sampleProcesses('idle')
         assert.ok(
           await evaluate("PerformanceObserver.supportedEntryTypes.includes('longtask')"),
@@ -1100,21 +1163,23 @@ export function createDesktopScenario({
         )
         await sampleHeap('settled')
         if (measureProcesses) await sampleProcesses('settled')
-        const { concurrentCpuPercent, foregroundWindow } = await measureConcurrentTasks({
-          control,
-          workspacePath,
-          uiTimeoutMs,
-          modelResponseTimeoutMs,
-          observeForegroundText: text => observeText(client, target, text, textTimeoutMs),
-          mark,
-          windowState,
-          pids,
-          concurrentResponses,
-          getForegroundToolsSent: () => foregroundToolsSent,
-          startConcurrent,
-          finishConcurrent,
-          streamMilestones,
-        })
+        const { concurrentCpuPercent, concurrentCpuSamples, foregroundWindow } =
+          await measureConcurrentTasks({
+            control,
+            workspacePath,
+            uiTimeoutMs,
+            modelResponseTimeoutMs,
+            observeForegroundText: text => observeText(client, target, text, textTimeoutMs),
+            mark,
+            windowState,
+            pids,
+            concurrentResponses,
+            getForegroundToolsSent: () => foregroundToolsSent,
+            startConcurrent,
+            finishConcurrent,
+            streamMilestones,
+          })
+        concurrentCpuEvidence = concurrentCpuSamples
         await sampleHeap('ten-tasks')
         const measuredToolsSent = [...measuredBatches.values()].reduce(
           (sum, count) => sum + count * measuredToolBatch,
@@ -1145,12 +1210,15 @@ export function createDesktopScenario({
         ].every(state => state.activity === 'foreground')
         const report = {
           measurements,
+          startupMaintenance,
+          idleMaintenanceEnd,
           idleWindow: { start: idleStart, end: idleEnd },
           singleTaskWindow: {
             start: { ...start, ...singleTaskStartMetrics },
             end: { ...end, ...endMetrics },
           },
           concurrentCpuPercent,
+          concurrentCpuSamples,
           turnUpdates,
           heapSamples: samples,
           processSamples,

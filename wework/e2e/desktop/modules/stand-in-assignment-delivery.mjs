@@ -1,44 +1,37 @@
 import assert from 'node:assert/strict'
-import { requestExecutor } from './executor-rpc.mjs'
 
-export async function verifyLocalCloudStandInReceipt(
-  control,
-  { request, settingsParams, userId },
-  { workspacePath, marker, uiTimeoutMs, modelResponseTimeoutMs, until }
+export async function verifyStandInAssignmentDelivery(
+  { rpc, deviceId, workspace, label },
+  { request, params, marker, uiTimeoutMs, modelResponseTimeoutMs, until }
 ) {
-  const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
   const catalog = await rpc('runtime.runner.catalog', {})
   const model = catalog.models.find(row => row.runtime === 'codex' && row.is_default)
-  assert.ok(model, 'The local App must expose its real default Codex model')
-  const projectKey = `local-cloud-receipt-${process.pid}`
-  await control.command('seedLocalProject', 'body', {
-    value: JSON.stringify({ projectKey, name: projectKey, path: workspacePath }),
-  })
-  const previous = await rpc('runtime.stand_in.get', settingsParams())
-  const identity = await rpc('runtime.stand_in.device_identity', {})
-  assert.ok(identity.backendDeviceId, 'The local App must expose its unique Backend route')
+  assert.ok(model, `${label} Executor must expose its real default Codex model`)
+  const previous = await rpc('runtime.stand_in.get', params)
+  const tag = `assignment-delivery-${label}`
   await rpc('runtime.stand_in.save', {
-    ...settingsParams(),
+    ...params,
     settings: {
       ...previous,
       enabled: true,
-      tags: ['local-receipt'],
+      tags: [tag],
       model,
-      workspace: { projectKey, workspacePath, executionMode: 'current_workspace' },
+      workspace,
     },
   })
   try {
-    const issue = await request(`/v1/cloud-projects/${settingsParams().projectId}/loop-items`, {
-      title: `${marker}_LOCAL_APP_RECEIPT`,
-      assignee_user_id: userId,
-      tags: ['local-receipt'],
+    const issue = await request(`/v1/cloud-projects/${params.projectId}/loop-items`, {
+      title: `${marker}_${label}_RECEIPT`,
+      assignee_user_id: params.userId,
+      tags: [tag],
     })
     const binding = await until(
       () => request(`/v1/loop-items/${issue.id}/tasks`),
-      rows => rows.find(row => row.device_id === identity.backendDeviceId),
+      rows => rows.length === 1 && rows[0],
       modelResponseTimeoutMs,
-      'The local App did not bind its cloud assignment'
+      `${label} Executor did not bind its cloud assignment`
     )
+    assert.equal(binding.device_id, deviceId)
     await until(
       () => rpc('runtime.tasks.get', { taskId: binding.task_id }),
       result => {
@@ -46,15 +39,15 @@ export async function verifyLocalCloudStandInReceipt(
         return result.task?.status === 'done'
       },
       modelResponseTimeoutMs,
-      'The local App did not complete its assigned work'
+      `${label} Executor did not complete its assigned work`
     )
     const assignment = await until(
       () => request(`/v1/loop-items/${issue.id}/assignments`),
       result => result.items.find(row => row.stand_in_received_at),
       uiTimeoutMs,
-      'A started local-App task must persist its cloud reception receipt'
+      'A started task must persist its cloud reception receipt'
     )
-    assert.equal(String(assignment.target_id), String(userId))
+    assert.equal(String(assignment.target_id), String(params.userId))
     assert.equal(assignment.human_read_at, null, 'Background execution is not a human detail read')
     const pending = await until(
       () => request(`/v1/loop-items/${issue.id}/assignments`),
@@ -73,7 +66,7 @@ export async function verifyLocalCloudStandInReceipt(
     assert.equal(pending.dispatch_receipt.state, 'waiting_user')
     assert.equal(pending.dispatch_receipt.confirmedMessageId, null)
     assert.equal(pending.dispatch_receipt.deliveryId, null)
-    const commentPath = `/v1/cloud-projects/${settingsParams().projectId}/loop-items/${issue.id}/activity-comments`
+    const commentPath = `/v1/cloud-projects/${params.projectId}/loop-items/${issue.id}/activity-comments`
     const comments = await request(commentPath)
     const result = comments.find(comment => comment.id === pending.dispatch_receipt.publicMessageId)
     assert.ok(
@@ -106,7 +99,7 @@ export async function verifyLocalCloudStandInReceipt(
     assert.equal(confirmed.dispatch_receipt.confirmedMessageId, publication.id)
     assert.equal(confirmed.dispatch_receipt.deliveryId, null)
     const draft = await request(`/v1/loop-items/${issue.id}/deliveries`, {
-      title: `${marker}_LOCAL_APP_DELIVERY`,
+      title: `${marker}_${label}_DELIVERY`,
       markdown: result.body,
       source_task: { device_id: binding.device_id, task_id: binding.task_id },
     })
@@ -126,7 +119,7 @@ export async function verifyLocalCloudStandInReceipt(
     )
     const receipt = completed.dispatch_receipt
     assert.equal(receipt.issueId, issue.id)
-    assert.equal(String(receipt.ownerUserId), String(userId))
+    assert.equal(String(receipt.ownerUserId), String(params.userId))
     assert.equal(receipt.runtimeTaskId, binding.task_id)
     assert.ok(receipt.humanAssignmentId)
     assert.equal(receipt.publicMessageId, result.id)
@@ -143,10 +136,11 @@ export async function verifyLocalCloudStandInReceipt(
       receipt,
       'Refreshing must preserve the completed receipt without restarting execution'
     )
+    return { issueId: issue.id, deviceId, taskId: binding.task_id, deliveryId: delivery.id }
   } finally {
-    const latest = await rpc('runtime.stand_in.get', settingsParams())
+    const latest = await rpc('runtime.stand_in.get', params)
     await rpc('runtime.stand_in.save', {
-      ...settingsParams(),
+      ...params,
       settings: { ...latest, enabled: false },
     })
   }

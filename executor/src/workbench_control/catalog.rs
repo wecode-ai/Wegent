@@ -1,5 +1,6 @@
 use crate::local::app_ipc::AppIpcError;
 use serde_json::{json, Value};
+use std::sync::OnceLock;
 
 fn text() -> Value {
     json!({"type":"string","minLength":1})
@@ -34,7 +35,7 @@ fn operation(
 
 fn query_properties(search: bool) -> Value {
     let mut properties = json!({"limit":integer(1,100),"after":text(),"include_archived":{"type":"boolean","description":"Include archived standalone tasks/conversations. Set true when finding a missing, archived or accidentally deleted task."},"workspace_path":text(),"project_key":text(),
-        "device_id":{"type":"string","minLength":1,"description":"Query only this owned device; resolve its ID from conversation creation options. Omit to query all sources."},
+        "device_id":{"type":"string","minLength":1,"description":"Query only this owned device; resolve its ID from list_devices. Omit to query all sources."},
         "scope":{"type":"string","enum":["all","current_device"],"description":"Defaults to all: current device, cloud history and other owned devices."},
         "updated_after":{"type":"string","format":"date-time"},"updated_before":{"type":"string","format":"date-time"}});
     if search {
@@ -43,10 +44,18 @@ fn query_properties(search: bool) -> Value {
     properties
 }
 
-pub(crate) fn capabilities() -> Vec<Value> {
+pub(crate) fn capabilities() -> &'static [Value] {
+    static CACHE: OnceLock<Vec<Value>> = OnceLock::new();
+    CACHE.get_or_init(build_capabilities)
+}
+
+fn build_capabilities() -> Vec<Value> {
     let id = || json!({"conversation_id":text()});
     let mut ops = vec![
-        operation("get_current_context", "Get the calling conversation, owning device and available control scope.", json!({}), &[], true),
+        operation("get_control_context", "Get the calling conversation, owning device and available control scope.", json!({}), &[], true),
+        operation("list_devices", "List the current user's personal execution devices. Returns identity, status, type and runtime capability only. This is the authoritative source for a personal device_id.", json!({}), &[], true),
+        operation("list_projects", "List local code projects and workspace directories known on this device. Use wework_space list_spaces for project spaces. Use only when the user asks for local projects or directories.", json!({"query":{"type":"string","minLength":1}}), &[], true),
+        operation("resolve_model", "Resolve one model by name on a specific device. Returns the exact modelSelection needed by create_conversation, or explicit missing and ambiguous candidates.", json!({"device_id":text(),"name":text(),"runtime":{"type":"string","enum":["codex","claude_code"]}}), &["name"], true),
         operation("list_connection_event_providers", "List installed event providers with their IDs, names, resource kinds and availability. Pass provider_id to read one provider's query schema, event types and assistance before choosing match fields for a subscription.", json!({"provider_id":text()}), &[], true),
         operation("list_connection_event_resources", "Discover resources using an installed provider's resourceQuerySchema. Use the returned resource as source when subscribing.", json!({"provider_id":text(),"kind":text(),"query":{"type":"string"},"cursor":text()}), &["provider_id","kind","query"], true),
         operation("subscribe_connection_events", "Arm a durable one-shot wait for THIS conversation. Discover providers/resources and read current state first; handle existing blockers immediately. For a PR/MR, discover that exact PR/MR and set git_wait:merge. One wait covers CI failures, final check results, merge conflicts even while CI is pending, and PR/MR closure or merge. The wait follows head changes and reuses any active wait for the same PR/MR. After wake, use a fresh wait if follow-up still requires waiting. Use git_wait:checks for terminal checks only, or git_wait:run for completion of a particular CI run. On GitHub a run wait can also wake on a conflict in the single PR associated with that exact run head. Checks and run waits require exact head_sha. Use the returned subscription_key to cancel or refresh. Omit match with git_wait. For other conditions, custom match maps RFC6901 event pointers to exact values; common fields are AND, optional $any contains OR alternatives of AND maps. Maximum 32 comparisons, no nesting. continuation describes work after wake; it does not filter. A wake requires inspecting current checks, reviews and protection rules; it never proves merge readiness or grants permission. wait_for_event=true blocks an active Goal. After arming, confirm current state once to close the activation gap; if satisfied handle it and cancel only the corresponding wait if still armed, otherwise finish the turn. Do not poll. Owning device must remain running. Reuse subscription_key for idempotency; use a new key after delivery.", json!({"subscription_key":text(),"source":{"type":"object"},"git_wait":{"type":"string","enum":["merge","checks","run"]},"head_sha":{"type":"string","pattern":"^[a-fA-F0-9]{40}$"},"match":{"type":"object","maxProperties":32},"continuation":text(),"wait_for_event":boolean()}), &["subscription_key","source","continuation"], false),
@@ -57,7 +66,6 @@ pub(crate) fn capabilities() -> Vec<Value> {
         operation("get_conversation", "Read conversation metadata, original workspace, model, origin, PR bindings, queue and execution state.", id(), &["conversation_id"], true),
         operation("read_conversation", "Read native or cloud conversation history with cursor pagination. Use either before_cursor or after_cursor, and follow every page needed for the requested time period.", json!({"conversation_id":text(),"limit":integer(1,200),"before_cursor":text(),"after_cursor":text()}), &["conversation_id"], true),
         operation("continue_conversation", "Send a message to the original native conversation and workspace, including other owned devices permitted by existing device policy. Queues when busy. Supply a stable request_key to prevent duplicate delivery, including repeated CI failures.", json!({"conversation_id":text(),"message":text(),"request_key":text(),"queue_if_busy":boolean()}), &["conversation_id","message","request_key"], false),
-        operation("get_conversation_creation_options", "Discover creation parameter schemas, this device's projects, models, skills and plugins, plus authorized remote execution environments. Use wework_space to select an Issue binding.", json!({"workspace_path":text(),"include_remote":boolean()}), &[], true),
         operation("create_conversation", "Create a conversation with Wework composer options: device, runtime, model and reasoning, permissions, project/workspace/worktree, skills/plugins, attachments, context, goal and supervisor. Omitted local settings inherit the caller. Returns the actual target conversation address.", super::creation_schema::creation_properties(), &["message"], false),
         operation("bind_change_request", "Persist an explicit PR/MR URL binding to a conversation. Use only a confirmed relationship.", json!({"conversation_id":text(),"url":text(),"remove":boolean()}), &["conversation_id","url"], false),
         operation("find_conversations_by_change_request", "Find confirmed conversation bindings by canonical PR/MR URL. Returns unique, missing or ambiguous; never guesses from a branch.", json!({"url":text()}), &["url"], true),
@@ -105,18 +113,26 @@ pub(crate) fn capabilities() -> Vec<Value> {
 
 pub(crate) fn validate_arguments(name: &str, arguments: &Value) -> Result<(), AppIpcError> {
     let definition = capabilities()
-        .into_iter()
+        .iter()
         .find(|op| op["name"] == name)
         .ok_or_else(|| AppIpcError::new("not_found", "Unknown Wework capability"))?;
     validate_schema(&definition["inputSchema"], arguments)
 }
 
 pub(super) fn validate_tool_arguments(name: &str, arguments: &Value) -> Result<(), AppIpcError> {
-    let definition = super::tools()
-        .into_iter()
-        .find(|tool| tool["name"] == name)
-        .ok_or_else(|| AppIpcError::new("not_found", "Unknown Wework tool"))?;
-    validate_schema(&definition["inputSchema"], arguments)
+    let schema = match name {
+        "list_capabilities" => {
+            json!({"type":"object","properties":{},"additionalProperties":false})
+        }
+        "describe_capability" => {
+            json!({"type":"object","properties":{"name":text()},"required":["name"],"additionalProperties":false})
+        }
+        "invoke_capability" => {
+            json!({"type":"object","properties":{"name":text(),"arguments":{"type":"object"}},"required":["name","arguments"],"additionalProperties":false})
+        }
+        _ => return validate_arguments(name, arguments),
+    };
+    validate_schema(&schema, arguments)
 }
 
 fn validate_schema(schema: &Value, arguments: &Value) -> Result<(), AppIpcError> {

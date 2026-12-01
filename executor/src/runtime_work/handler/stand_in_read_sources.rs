@@ -70,14 +70,7 @@ impl RuntimeWorkRpcHandler {
     fn primary_read_sources(&self, user: i64, parent: &str) -> Result<Vec<Value>, AppIpcError> {
         let actor = self.local_task_link(parent).ok_or_else(denied)?;
         let origin = &actor.runtime_handle["origin"];
-        if super::stand_in_conversations::scoped_conversation_task_id(
-            user,
-            None,
-            &origin["conversationScope"],
-        )
-        .ok()
-        .as_deref()
-            != Some(parent)
+        if !self.matches_identity_conversation(user, None, &origin["conversationScope"], parent)
             || actor.ephemeral
             || actor.status == "archived"
             || self.archived_link_is_deleted(&actor)
@@ -340,6 +333,10 @@ mod tests {
     ) {
         let root = tempfile::tempdir().unwrap();
         let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+        super::super::tests::native_history_test_support::install_native_model_discovery(
+            &mut handler,
+            root.path(),
+        );
         handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
         handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
         handler.turn_queue_path = Arc::new(root.path().join("turn-queue.json"));
@@ -428,6 +425,8 @@ mod tests {
     fn native_create_captures_only_selected_refs_and_never_inherits_new_connections() {
         let _lock = crate::test_env::lock();
         let (root, handler, parent, source) = fixture();
+        let _homes = ["WEGENT_EXECUTOR_HOME", "WEGENT_CODEX_HOME"]
+            .map(|key| super::super::tests::ScalarEnv::set(key, root.path().to_str().unwrap()));
         let _workspace = super::super::tests::ScalarEnv::set(
             "WEGENT_STANDALONE_WORKSPACE_ROOT",
             root.path().to_str().unwrap(),
@@ -500,6 +499,7 @@ mod tests {
         settings["primary"]["connections"] = json!([]);
         store.save_personal_stand_in(7, "mac", settings).unwrap();
         assert!(handler.delegated_read_sources(&child).is_err());
+        handler.codex_app_server.request("test/stop", json!({})).await.unwrap();
         });
     }
 
@@ -507,6 +507,8 @@ mod tests {
     fn each_read_rechecks_child_parent_owner_role_device_and_exact_scope() {
         let _lock = crate::test_env::lock();
         let (root, handler, parent, source) = fixture();
+        let _homes = ["WEGENT_EXECUTOR_HOME", "WEGENT_CODEX_HOME"]
+            .map(|key| super::super::tests::ScalarEnv::set(key, root.path().to_str().unwrap()));
         let _workspace = super::super::tests::ScalarEnv::set(
             "WEGENT_STANDALONE_WORKSPACE_ROOT",
             root.path().to_str().unwrap(),
@@ -565,6 +567,11 @@ mod tests {
                         .await
                         .is_err());
                 }
+                handler
+                    .codex_app_server
+                    .request("test/stop", json!({}))
+                    .await
+                    .unwrap();
             });
     }
 

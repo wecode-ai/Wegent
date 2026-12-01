@@ -9,6 +9,7 @@ Knowledge base and document service using kinds table.
 import asyncio
 import logging
 from dataclasses import dataclass, field
+from time import perf_counter
 from typing import Any, Optional
 
 from sqlalchemy import and_, case, func, or_
@@ -2177,6 +2178,7 @@ class KnowledgeService:
                 document is kept so the caller can retry.
         """
         logger = logging.getLogger(__name__)
+        started_at = perf_counter()
 
         from app.services.knowledge.attachment_cleanup import (
             delete_attachment_best_effort,
@@ -2209,7 +2211,9 @@ class KnowledgeService:
         # the row deletion: a starting task blocks and then finds no row, and a
         # finishing task blocks and then matches nothing, which routes it into the
         # existing late-index compensation.
+        lock_started_at = perf_counter()
         locked_doc = KnowledgeService._lock_document_row(db, document_id)
+        lock_finished_at = perf_counter()
         if locked_doc is None:
             return DocumentDeleteResult(success=False, kb_id=None)
         doc = locked_doc
@@ -2309,7 +2313,9 @@ class KnowledgeService:
         # Update cached document count in knowledge base spec
         KnowledgeService._update_document_count_cache(db, kind_id)
 
+        commit_started_at = perf_counter()
         db.commit()
+        commit_finished_at = perf_counter()
         emit_binding_snapshot(binding_snapshot)
         emit_document_deleted(
             kb_id=kind_id,
@@ -2319,6 +2325,7 @@ class KnowledgeService:
             had_active_index=had_active_index,
         )
 
+        attachment_cleanup_started_at = perf_counter()
         # Delete associated attachment (context) if exists
         if attachment_id:
             delete_attachment_best_effort(
@@ -2336,6 +2343,21 @@ class KnowledgeService:
                 attachment_id=converted_attachment_id,
                 retry_orphan_cleanup=retry_orphan_cleanup,
             )
+
+        finished_at = perf_counter()
+        logger.info(
+            "[Knowledge] Document delete timings: document_id=%s kb_id=%s "
+            "total_ms=%.1f before_row_lock_ms=%.1f row_lock_ms=%.1f "
+            "prepare_commit_ms=%.1f commit_ms=%.1f attachment_cleanup_ms=%.1f",
+            document_id,
+            kind_id,
+            (finished_at - started_at) * 1000,
+            (lock_started_at - started_at) * 1000,
+            (lock_finished_at - lock_started_at) * 1000,
+            (commit_started_at - lock_finished_at) * 1000,
+            (commit_finished_at - commit_started_at) * 1000,
+            (finished_at - attachment_cleanup_started_at) * 1000,
+        )
 
         cleanup.content_deleted = True
         return DocumentDeleteResult(success=True, kb_id=kind_id, cleanup=cleanup)

@@ -38,6 +38,35 @@ fn scan_plugin_skills_with_inventory(
     let declarations = manifest
         .as_ref()
         .and_then(|manifest| manifest.get("skills"));
+    let root_name = manifest
+        .as_ref()
+        .and_then(|manifest| manifest["name"].as_str());
+    let mut files: Vec<_> = discover_skill_files(plugin_path, declarations, inventory)?
+        .into_iter()
+        .collect();
+    files.sort_by_cached_key(|path| path.to_string_lossy().replace('\\', "/"));
+    files
+        .iter()
+        .map(|path| read_plugin_skill(plugin_path, path, root_name, inventory.is_some()))
+        .collect()
+}
+
+/// Return the actual files selected by the managed package layout for selector migration.
+pub(super) fn managed_plugin_skill_files(
+    plugin_path: &Path,
+) -> Result<BTreeSet<PathBuf>, CapabilitySyncError> {
+    let manifest = skill_manifest(plugin_path)?;
+    let declarations = manifest
+        .as_ref()
+        .and_then(|manifest| manifest.get("skills"));
+    discover_skill_files(plugin_path, declarations, None)
+}
+
+fn discover_skill_files(
+    plugin_path: &Path,
+    declarations: Option<&Value>,
+    inventory: Option<&HashSet<PathBuf>>,
+) -> Result<BTreeSet<PathBuf>, CapabilitySyncError> {
     let default = plugin_path.join("skills");
     safe_managed_path(plugin_path, &default, false)?;
     let mut pending = vec![default.clone()];
@@ -59,15 +88,7 @@ fn scan_plugin_skills_with_inventory(
         }
     }
     collect_skill_files(plugin_path, pending, &mut files, inventory)?;
-    let root_name = manifest
-        .as_ref()
-        .and_then(|manifest| manifest["name"].as_str());
-    let mut files: Vec<_> = files.into_iter().collect();
-    files.sort_by_cached_key(|path| path.to_string_lossy().replace('\\', "/"));
-    files
-        .iter()
-        .map(|path| read_plugin_skill(plugin_path, path, root_name, inventory.is_some()))
-        .collect()
+    Ok(files)
 }
 
 fn owned_by_child_plugin(
@@ -396,6 +417,41 @@ mod tests {
                     case["name"]
                 );
             }
+        }
+    }
+
+    #[test]
+    fn extraction_keeps_real_empty_directories_but_synthesizes_alternate_manifest() {
+        for (present, alternate) in [
+            (PLUGIN_MANIFEST_PATHS[0], PLUGIN_MANIFEST_PATHS[1]),
+            (PLUGIN_MANIFEST_PATHS[1], PLUGIN_MANIFEST_PATHS[0]),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("plugin");
+            let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            let options = zip::write::FileOptions::default();
+            for directory in [
+                "package/skills/".to_owned(),
+                format!("package/{alternate}/"),
+            ] {
+                archive.add_directory(directory, options).unwrap();
+            }
+            for (path, bytes) in [
+                (present, br#"{"name":"demo"}"#.as_slice()),
+                ("SKILL.md", b"# Root"),
+            ] {
+                archive
+                    .start_file(format!("package/{path}"), options)
+                    .unwrap();
+                archive.write_all(bytes).unwrap();
+            }
+
+            extract_plugin_zip(&archive.finish().unwrap().into_inner(), &root).unwrap();
+
+            assert!(root.join(present).is_file());
+            assert!(root.join(alternate).is_file());
+            assert!(root.join("skills").is_dir());
+            assert!(scanned_paths(&root).is_empty());
         }
     }
 

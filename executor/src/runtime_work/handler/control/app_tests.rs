@@ -105,7 +105,7 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
                     );
                 }
             }
-            let current = tool(&runtime, &context, "get_current_context", json!({})).await;
+            let current = tool(&runtime, &context, "get_control_context", json!({})).await;
             assert_eq!(current["device_id"], "control-test-device");
             let address = json!({"conversation_id":crate::workbench_control::conversation_id("control-test-device","candidate")});
             let renamed = tool(
@@ -147,7 +147,6 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
                 "get_runtime_settings",
                 "get_runtime_capacity",
                 "list_models",
-                "get_conversation_creation_options",
             ] {
                 tool(&runtime, &context, name, json!({})).await;
             }

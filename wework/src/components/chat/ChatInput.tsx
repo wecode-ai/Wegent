@@ -50,9 +50,9 @@ import type { ProjectWorkBarProps } from '@wegent/collaboration/controls/Project
 import type { ModelSelectorCloseReason } from '@wegent/collaboration/controls/model-selector-types'
 import {
   forwardRef,
+  useCallback,
   useContext,
   useImperativeHandle,
-  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -494,7 +494,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     onChange(next)
     editor.focus()
   }
-  const conversationMentionCandidates = useMemo(
+  const getConversationMentionCandidates = useCallback(
     () =>
       buildConversationMentionCandidates(
         projectWork?.runtimeWork,
@@ -643,7 +643,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     cloudMentionCandidates,
     externalMentionCandidates,
     mentionScope,
-    conversationMentionCandidates,
+    getConversationMentionCandidates,
     cloudProjectCandidates,
     cloudSpaceEnabled,
     onSelectExternalMention,
