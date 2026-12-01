@@ -796,6 +796,39 @@ export function createDesktopScenario({
       const role = readProfile(remoteHome).roles.find(row => row.name === CLOUD_NAME)
       assert.ok(role, 'The bound real cloud Executor must persist the role')
       assert.equal(role.executionDeviceId, CLOUD_DEVICE_ID)
+      const clickTeam = id =>
+        control.command('clickWhenEnabled', testId(id), { timeoutMs: uiTimeoutMs })
+      await clickTeam('stand-in-teams-open')
+      await clickTeam('stand-in-team-create')
+      const teamName = 'Cloud release team'
+      await control.command('fill', testId('stand-in-team-name'), { value: teamName })
+      await clickTeam('stand-in-team-lead')
+      await clickTeam(`stand-in-team-lead-option-${role.id}`)
+      await clickTeam('stand-in-team-save')
+      await control.command('waitFor', testId('stand-in-teams-dialog'), {
+        text: teamName,
+        timeoutMs: uiTimeoutMs,
+      })
+      const cloudTeam = readProfile(remoteHome).teams.find(team => team.name === teamName)
+      assert.equal(cloudTeam?.leadId, role.id)
+      await clickTeam(`stand-in-team-open-${cloudTeam.id}`)
+      const teamTaskId = `stand-in-team-chat-${USER}-${cloudTeam.id}-${role.id}`
+      const teamPrompt = PROMPT + '_TEAM'
+      await sendChat(control, testId('stand-in-conversation'), teamPrompt)
+      await verifyStandInDeviceTurn(
+        remoteRpc,
+        teamTaskId,
+        teamPrompt,
+        COMPLETE,
+        'Cloud team executor',
+        modelResponseTimeoutMs
+      )
+      const localProfile = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
+      assert.ok(!localProfile.teams?.some(team => team.id === cloudTeam.id))
+      const localTeamTasks = await rpc(control, 'runtime.tasks.list', {})
+      assert.equal(localTeamTasks.coverage.authorized_index_complete, true)
+      assert.equal(findRuntimeWorkTask(localTeamTasks, teamTaskId), undefined)
+      await clickTeam('stand-in-back-to-assistants')
       const taskId = `stand-in-chat-${USER}-role-${role.id}`
       const issuesBefore = readConversationIssueState(remoteHome, taskId)
       assert.deepEqual(issuesBefore.bindings, [])

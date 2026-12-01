@@ -5,6 +5,7 @@ import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import {
   assistantMessage,
   createSse,
+  delegatedTaskResultEvents,
   mcpToolRequestEvents,
   readRequestBody,
   requestContainsToolOutput,
@@ -16,14 +17,34 @@ const USER = 9001
 const TEAM = '周报团队'
 const RELEASE_TEAM = '发布团队'
 const STORIES = [
-  { name: TEAM, duty: '核对周报指标', reply: '周报指标由数据助理核对。' },
-  { name: RELEASE_TEAM, duty: '核对发布指标', reply: '发布指标由数据助理核对。' },
+  {
+    directory: 'weekly-directory',
+    name: TEAM,
+    duty: '核对周报指标',
+    reply: '周报指标由数据助理核对。',
+  },
+  {
+    directory: 'release-directory',
+    name: RELEASE_TEAM,
+    duty: '核对发布指标',
+    reply: '发布指标由数据助理核对。',
+  },
 ].map(story => ({ ...story, request: `请查看${story.name}的分工。` }))
 const FOLLOWUP = {
   ...STORIES[1],
+  directory: 'release-follow-up',
   request: '请再确认发布团队的分工。',
   reply: '已再次确认，数据助理仍负责核对发布指标。',
 }
+const HANDOVER = {
+  directory: 'monthly-directory',
+  name: '月报团队',
+  duty: '核对月报指标',
+  request: '请新负责人确认月报团队分工。',
+  reply: '月报指标由复核助理核对。',
+}
+const reviewBrief = '请核对月报中的结算笔数。'
+const reviewed = '月报结算笔数已核对为 318 笔。'
 const OVERVIEW = '[data-testid="stand-in-overview"]'
 const CHAT = `${OVERVIEW} [data-testid="stand-in-conversation"]`
 const testId = id => `[data-testid="${id}"]`
@@ -36,34 +57,8 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, modelRes
         return false
       }
       const body = await readRequestBody(request)
-      const latest = (body.input ?? []).filter(item => item.role === 'user').at(-1)
-      const story = [...STORIES, FOLLOWUP].find(entry =>
-        JSON.stringify(latest ?? '').includes(entry.request)
-      )
-      if (!story) return false
-      const directory =
-        story === FOLLOWUP
-          ? 'release-follow-up'
-          : story === STORIES[0]
-            ? 'weekly-directory'
-            : 'release-directory'
-      let events
-      if (requestContainsToolOutput(body, directory)) {
-        const { roles } = JSON.parse(readMcpToolOutput(body, directory))
-        assert.deepEqual(
-          roles.map(role => [role.id, role.teamDuty]),
-          [['data', story.duty]]
-        )
-        events = [assistantMessage(story.reply)]
-      } else {
-        events = mcpToolRequestEvents(body, {
-          toolName: 'list_delegate_roles',
-          directToolName: 'mcp__wework_stand_in__list_delegate_roles',
-          argumentsValue: {},
-          searchCallId: `${directory}-discovery`,
-          toolCallId: directory,
-        }).events
-      }
+      const events = teamModelEvents(body)
+      if (!events) return false
       const id = `assistant-team-${++sequence}`
       response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
       response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
@@ -86,6 +81,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, modelRes
       const roles = [
         { id: 'data', name: '数据助理' },
         { id: 'outside', name: '公告助理' },
+        { id: 'review', name: '复核助理' },
       ].map(role => ({
         ...role,
         enabled: true,
@@ -141,6 +137,18 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, modelRes
       }
       const beforeDiscard = await read()
       await click('stand-in-team-create')
+      await fill('stand-in-team-name', '   ')
+      assert.equal(
+        await control.command('getElementCount', testId('stand-in-team-save') + ':disabled'),
+        '1'
+      )
+      assert.equal(
+        await control.command(
+          'getElementCount',
+          testId('stand-in-team-member-@primary') + ':disabled'
+        ),
+        '1'
+      )
       await fill('stand-in-team-name', '将放弃的团队')
       await click('stand-in-team-edit-cancel')
       await click('stand-in-team-discard')
@@ -208,6 +216,29 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, modelRes
       assert.equal(edited.teams.find(row => row.id === team.id).members.data, '核对周报同比指标')
       const release = edited.teams.find(row => row.name === RELEASE_TEAM)
       assert.equal(release.members.data, '核对发布指标')
+      await click(`stand-in-team-edit-${team.id}`)
+      await fill('stand-in-team-name', HANDOVER.name)
+      await click('stand-in-team-lead')
+      await click('stand-in-team-lead-option-outside')
+      await click('stand-in-team-member-data')
+      await click('stand-in-team-member-review')
+      await fill('stand-in-team-duty-review', HANDOVER.duty)
+      await click('stand-in-team-save')
+      const handover = await readAfterTeamSave(control, read, HANDOVER.name, uiTimeoutMs)
+      const renamed = handover.teams.find(row => row.id === team.id)
+      assert.equal(renamed.name, HANDOVER.name)
+      assert.equal(renamed.leadId, 'outside')
+      assert.deepEqual(renamed.members, { outside: '', review: HANDOVER.duty })
+      await click(`stand-in-team-remove-${team.id}`)
+      await click('stand-in-team-remove-cancel')
+      await click(`stand-in-team-open-${team.id}`)
+      const afterHandover = await send(HANDOVER)
+      await waitForReply(reviewed)
+      assert.ok(
+        !afterHandover.includes(STORIES[0].reply),
+        'The new lead starts a fresh conversation'
+      )
+      await click('stand-in-teams-open')
       await click(`stand-in-team-remove-${team.id}`)
       await captureScreenshot(
         control,
@@ -244,6 +275,29 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, modelRes
         '0'
       )
       await captureScreenshot(control, '07-back-to-assistants.png', OVERVIEW)
+      await click('stand-in-teams-open')
+      await click(`stand-in-team-remove-${release.id}`)
+      await click('stand-in-team-remove-confirm')
+      await control.command('waitFor', testId(`stand-in-team-open-${release.id}`), {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', testId('stand-in-team-create'), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.deepEqual((await read()).teams ?? [], [])
+      await click('stand-in-team-create')
+      await click('stand-in-team-edit-cancel')
+      await click('stand-in-team-create')
+      await fill('stand-in-team-name', '临时团队')
+      await click('stand-in-teams-dialog-close')
+      await click('stand-in-team-discard')
+      await control.command('waitFor', testId('stand-in-teams-dialog'), {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.deepEqual((await read()).teams ?? [], [])
     },
   }
 }
@@ -251,4 +305,45 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, modelRes
 async function readAfterTeamSave(control, read, name, timeoutMs) {
   await control.command('waitFor', testId('stand-in-teams-dialog'), { text: name, timeoutMs })
   return read()
+}
+
+function teamModelEvents(body) {
+  const result = delegatedTaskResultEvents(body, { includeExecutionMetadata: false })
+  if (result) return result
+  const latest = JSON.stringify(
+    (body.input ?? []).filter(item => item.role === 'user').at(-1) ?? ''
+  )
+  if (latest.includes(reviewBrief)) return [assistantMessage(reviewed)]
+  const story = [...STORIES, FOLLOWUP, HANDOVER].find(entry => latest.includes(entry.request))
+  if (!story) return null
+
+  const { directory } = story
+  const tool = (name, id, args) =>
+    mcpToolRequestEvents(body, {
+      toolName: name,
+      directToolName: 'mcp__wework_stand_in__' + name,
+      argumentsValue: args,
+      searchCallId: id + '-discovery',
+      toolCallId: id,
+    }).events
+  if (!requestContainsToolOutput(body, directory)) return tool('list_delegate_roles', directory, {})
+
+  const { roles } = JSON.parse(readMcpToolOutput(body, directory))
+  assert.deepEqual(
+    roles.map(role => [role.id, role.teamDuty]),
+    [[story === HANDOVER ? 'review' : 'data', story.duty]]
+  )
+  if (story === HANDOVER) {
+    const id = 'monthly-review'
+    if (!requestContainsToolOutput(body, id)) {
+      return tool('delegate_role_task', id, {
+        roleId: 'review',
+        requestId: id,
+        title: '月报复核',
+        message: reviewBrief,
+      })
+    }
+    assert.ok(JSON.parse(readMcpToolOutput(body, id)).taskId)
+  }
+  return [assistantMessage(story.reply)]
 }
