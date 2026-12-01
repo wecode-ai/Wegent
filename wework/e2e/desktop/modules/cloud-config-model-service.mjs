@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { lstat, mkdir, readFile, readlink, rm, writeFile } from 'node:fs/promises'
+import { lstat, readFile, readlink, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { rejectModelWebSocketUpgrade } from './reject-model-upgrade.mjs'
@@ -131,7 +131,6 @@ export function createCloudConfigModelService({ readUsage } = {}) {
       await once(server, 'listening')
 
       nativeHome = join(appEnvironment.HOME, '.codex')
-      await mkdir(nativeHome, { recursive: true })
       const claims = Buffer.from(
         JSON.stringify({
           email: 'cloud-config-recovery@example.test',
@@ -144,8 +143,9 @@ export function createCloudConfigModelService({ readUsage } = {}) {
           },
         })
       ).toString('base64url')
+      // The scenario starts with a subscription already signed in to Wework.
       await writeFile(
-        join(nativeHome, 'auth.json'),
+        join(codexHome, 'auth.json'),
         JSON.stringify({
           auth_mode: 'chatgpt',
           tokens: {
@@ -157,10 +157,6 @@ export function createCloudConfigModelService({ readUsage } = {}) {
           last_refresh: new Date().toISOString(),
         })
       )
-      // Let production create and own the managed link/copy on every platform.
-      await rm(join(codexHome, 'auth.json'), { force: true })
-      appEnvironment.CODEX_HOME = nativeHome
-      appEnvironment.WEWORK_E2E_NATIVE_CODEX_HOME = nativeHome
       appEnvironment.CODEX_REFRESH_TOKEN_URL_OVERRIDE = `http://127.0.0.1:${server.address().port}/oauth/token`
       // This checkpoint selects its configured native provider through real RPC.
       // Avoid unrelated custom catalog reconciliation: its restart endpoint must

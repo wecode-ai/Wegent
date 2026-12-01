@@ -8,6 +8,11 @@ pub(crate) enum CodexAppToolError {
 }
 
 impl CodexAppServerClient {
+    pub(crate) async fn begin_mcp_app_opening(&self) -> startup::SharedTurnPreparation {
+        // Keep idle restarts out of the gaps between RPCs until the app is open.
+        self.state.lock().await.preparing_turns.begin()
+    }
+
     pub(crate) async fn call_mcp_app_tool(
         &self,
         params: Value,
@@ -87,6 +92,33 @@ impl CodexAppServerSharedState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn mcp_app_opening_blocks_idle_restart_until_the_session_takes_over() {
+        let client = CodexAppServerClient::new("unused-mcp-app-opening-test");
+        let opening = client.begin_mcp_app_opening().await;
+        let cancelled_opening = client.begin_mcp_app_opening().await;
+        assert_eq!(client.restart_if_idle().await, Err((2, 0)));
+        assert!(client
+            .state
+            .lock()
+            .await
+            .active_threads_snapshot()
+            .is_empty());
+        drop(cancelled_opening);
+        assert_eq!(client.restart_if_idle().await, Err((1, 0)));
+
+        client
+            .set_mcp_app_session("thread-1", "call", "instance", true)
+            .await;
+        drop(opening);
+        assert_eq!(client.restart_if_idle().await, Err((1, 0)));
+
+        client
+            .set_mcp_app_session("thread-1", "call", "instance", false)
+            .await;
+        assert_eq!(client.restart_if_idle().await, Ok(()));
+    }
 
     #[tokio::test]
     async fn mcp_app_session_prevents_idle_eviction_without_marking_a_model_turn_active() {

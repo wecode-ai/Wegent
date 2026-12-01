@@ -102,9 +102,11 @@ pub(crate) fn origin_restriction(origin: Option<&Value>) -> Option<&'static str>
     if crate::task_runtime::mcp::is_independent_issue_origin(origin) {
         return Some("projectStore");
     }
+    // A stand-in chat is the owner talking to their own assistant, so it keeps
+    // personal control. Work triggered by external sources stays restricted.
     if matches!(
         origin["type"].as_str(),
-        Some("stand_in_identity" | "connection_work" | "dingtalk_work")
+        Some("connection_work" | "dingtalk_work")
     ) {
         return Some("type");
     }
@@ -338,7 +340,7 @@ mod tests {
             (Value::Null, None),
             (json!({}), None),
             (json!({"type":"personal","dispatchRole":null}), None),
-            (json!({"type":"stand_in_identity"}), Some("type")),
+            (json!({"type":"stand_in_identity"}), None),
             (json!({"type":"connection_work"}), Some("type")),
             (json!({"type":"dingtalk_work"}), Some("type")),
             (json!({"dispatchRole":"executor"}), Some("dispatchRole")),

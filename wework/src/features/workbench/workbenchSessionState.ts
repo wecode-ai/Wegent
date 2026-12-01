@@ -1,7 +1,6 @@
 import type { SetStateAction } from 'react'
 import type {
   LocalDeviceApp,
-  LocalDeviceSkill,
   ProjectExecutionMode,
   RuntimeContextUsage,
   RuntimeTaskAddress,
@@ -153,9 +152,6 @@ export function createWorkbenchSessionState(
     projectActivationSignatureRef: { current: '' },
     lastProjectRestoreAttemptedRef: { current: false },
     projectSelectionStartedRef: { current: false },
-    localSkillsCacheRef: {
-      current: new Map<string, { expiresAt: number; skills: LocalDeviceSkill[] }>(),
-    },
     localAppsInflightRef: { current: null as Promise<LocalDeviceApp[]> | null },
     localAppsLoadGenerationRef: { current: 0 },
     localAppsRefreshTimerRef: { current: null as number | null },

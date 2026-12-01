@@ -86,12 +86,7 @@ export class FeedbackBundleManager {
 
   async preview(request: FeedbackExportRequest): Promise<FeedbackPreviewResult> {
     const bundle = await this.buildBundle(request)
-    const stagingId = `${Date.now().toString(16)}-${process.pid.toString(16)}-${randomToken()}`
-    const stagingDirectory = join(this.options.cacheDirectory, 'feedback-staging')
-    const stagingPath = join(stagingDirectory, `${stagingId}.zip`)
-    await mkdir(stagingDirectory, { recursive: true })
-    await writeBundleArchive(bundle, stagingPath)
-    this.staged.set(stagingId, { path: stagingPath, reportId: bundle.reportId })
+    const stagingId = await this.stageBundle(bundle)
     return {
       stagingId,
       reportId: bundle.reportId,
@@ -120,9 +115,15 @@ export class FeedbackBundleManager {
     throw new Error('Could not verify the configured feedback channel')
   }
 
-  async submit(stagingIdInput: string, title: string, description: string) {
+  async submit(
+    stagingIdInput: string,
+    title: string,
+    description: string,
+    expectedProjectId?: string
+  ) {
     const { stagingId, staged } = await this.resolveStaged(stagingIdInput)
     const form = new FormData()
+    if (expectedProjectId !== undefined) form.set('expected_project_id', expectedProjectId)
     form.set('report_id', staged.reportId)
     form.set('title', title)
     form.set('description', description)
@@ -137,12 +138,27 @@ export class FeedbackBundleManager {
   }
 
   async submitReport(projectId: string, reportId: string, title: string, description: string) {
-    const form = new FormData()
-    form.set('expected_project_id', projectId)
-    form.set('report_id', reportId)
-    form.set('title', title)
-    form.set('description', description)
-    return this.sendReport(reportId, form)
+    const bundle = await this.buildBundle(
+      {
+        includeRuntimeLogs: true,
+        includeSystemInfo: true,
+        includeTaskInfo: false,
+        includeScreenshot: false,
+        note: description,
+        taskContext: null,
+        screenshotDataUrl: null,
+        composerDiagnostics: null,
+        attachments: [],
+      },
+      reportId
+    )
+    const stagingId = await this.stageBundle(bundle)
+    try {
+      return await this.submit(stagingId, title, description, projectId)
+    } catch (error) {
+      await this.discard(stagingId).catch(() => undefined)
+      throw error
+    }
   }
 
   private async sendReport(reportId: string, form: FormData) {
@@ -248,10 +264,23 @@ export class FeedbackBundleManager {
     return { stagingId, staged }
   }
 
-  private async buildBundle(request: FeedbackExportRequest): Promise<PendingBundle> {
+  private async stageBundle(bundle: PendingBundle): Promise<string> {
+    const stagingId = `${Date.now().toString(16)}-${process.pid.toString(16)}-${randomToken()}`
+    const stagingDirectory = join(this.options.cacheDirectory, 'feedback-staging')
+    const stagingPath = join(stagingDirectory, `${stagingId}.zip`)
+    await mkdir(stagingDirectory, { recursive: true })
+    await writeBundleArchive(bundle, stagingPath)
+    this.staged.set(stagingId, { path: stagingPath, reportId: bundle.reportId })
+    return stagingId
+  }
+
+  private async buildBundle(
+    request: FeedbackExportRequest,
+    requestedReportId?: string
+  ): Promise<PendingBundle> {
     validateRequest(request)
     const createdAtUnixMs = Date.now()
-    const reportId = `WF-${createdAtUnixMs.toString(16).toUpperCase()}`
+    const reportId = requestedReportId ?? `WF-${createdAtUnixMs.toString(16).toUpperCase()}`
     const included: string[] = []
     const skipped: string[] = []
     const warnings: string[] = []

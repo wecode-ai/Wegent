@@ -329,7 +329,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
         {!twoColumn ? (
           <>
             {isCreate && extensions?.renderCreateOptions ? (
-              <div className={cn('shrink-0 border-t border-border py-3', fullScreenSectionPadding)}>
+              <div className={cn('task-detail-create-options shrink-0', fullScreenSectionPadding)}>
                 <div data-testid="cloud-todo-create-options" className={fullScreenReadingColumn}>
                   {extensions.renderCreateOptions({ saving })}
                 </div>

@@ -93,7 +93,6 @@ fn control_context_preserves_personal_authority_and_denies_all_dispatch_aliases(
         assert!(ControlContext::from_request(&delegated).is_none(), "{key}");
     }
     for origin_type in [
-        "stand_in_identity",
         "connection_work",
         "dingtalk_work",
         "stand_in_coordinator",
