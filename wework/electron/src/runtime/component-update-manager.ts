@@ -819,6 +819,38 @@ export class ComponentUpdateManager {
     const temporary = `${path}.${process.pid}.tmp`
     await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 })
     await rename(temporary, path)
+    // Reclaiming superseded blobs is best effort: the committed state is already
+    // durable, so a cleanup failure must never fail the transition that wrote it.
+    await this.pruneSupersededBlobs(state).catch(error => {
+      this.log({
+        event: 'component-blob-prune-failed',
+        reason: error instanceof Error ? error.message : String(error),
+      })
+    })
+  }
+
+  /**
+   * Component blobs are keyed by archive checksum, so every published version
+   * materializes a new directory and nothing else ever removes the old ones.
+   * They dominate the managed-component cache, so drop every blob the committed
+   * state no longer references while keeping the rollback set intact.
+   */
+  private async pruneSupersededBlobs(state: ComponentState): Promise<void> {
+    for (const [id, keep] of retainedBlobs(state)) {
+      const directory = join(this.root, 'blobs', id)
+      let entries
+      try {
+        entries = await readdir(directory, { withFileTypes: true })
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+        throw error
+      }
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !isSha256(entry.name) || keep.has(entry.name)) continue
+        await rm(join(directory, entry.name), { recursive: true, force: true })
+        this.log({ event: 'component-blob-pruned', id, archiveSha256: entry.name })
+      }
+    }
   }
 }
 
@@ -982,6 +1014,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isText(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
+}
+
+function retainedBlobs(state: ComponentState): Map<ManagedComponentId, Set<string>> {
+  const retained = new Map<ManagedComponentId, Set<string>>()
+  for (const set of [state.current, state.previous, state.pending]) {
+    if (!set) continue
+    for (const [id, component] of Object.entries(set.components) as [
+      ManagedComponentId,
+      RemoteComponent,
+    ][]) {
+      if (!isSha256(component?.archiveSha256)) continue
+      const keep = retained.get(id) ?? new Set<string>()
+      keep.add(component.archiveSha256)
+      retained.set(id, keep)
+    }
+  }
+  return retained
 }
 
 function isSha256(value: unknown): value is string {

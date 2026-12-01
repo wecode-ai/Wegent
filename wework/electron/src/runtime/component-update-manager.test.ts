@@ -269,6 +269,24 @@ describe('ComponentUpdateManager', () => {
     expect(await readFile((await restarted.prepareStartup()).executor, 'utf8')).toBe('executor-v2')
   })
 
+  test('removes component blobs that the committed state no longer references', async () => {
+    const fixture = await createFixture()
+    const update = await createExecutorUpdate(fixture.root, 'executor-v3')
+    const fetch = componentFetch(update.manifest, update.assetName, update.archive)
+    const manager = createManager(fixture, fetch)
+
+    const blobs = join(fixture.data, 'managed-components', 'blobs', 'executor')
+    const superseded = join(blobs, 'a'.repeat(64))
+    await mkdir(superseded, { recursive: true })
+    await writeFile(join(superseded, 'payload'), 'superseded component')
+
+    expect(await manager.stageUpdateForApp(appVersion, 'beta')).toBe(true)
+
+    const retained = update.manifest.components.executor.archiveSha256
+    expect(await readdir(blobs)).toContain(retained)
+    await expect(lstat(superseded)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
   test('downloads only changed plugin code and composes it with unchanged static resources', async () => {
     const fixture = await createFixture()
     const update = await createCorePluginUpdate(fixture.root, 'updated plugin code')
