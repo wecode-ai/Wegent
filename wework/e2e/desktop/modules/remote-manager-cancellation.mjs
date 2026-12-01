@@ -32,7 +32,7 @@ export function createRemoteManagerCancellation() {
             row =>
               issueExecution(row, issueId) &&
               row.executorType === 'collaboration_group_dispatch' &&
-              row.status === 'running' &&
+              ['claimed', 'running'].includes(row.status) &&
               row.runtimeTaskId
           ),
         'The cancellation Issue did not acquire a remote manager task',
