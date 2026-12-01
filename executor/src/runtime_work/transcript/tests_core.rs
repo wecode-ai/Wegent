@@ -274,7 +274,10 @@ fn image_generation_mcp_results_materialize_ordered_files_only_in_their_workspac
     assert_eq!(rendered.len(), 2);
     assert_eq!(rendered[0]["width"], 1);
     assert_eq!(rendered[1]["width"], 2);
+    assert_eq!(rendered[0]["source"]["path"], "0.png");
+    assert_eq!(rendered[1]["source"]["path"], "1.png");
     assert_eq!(rendered[0]["source"]["deviceId"], "device");
+    assert!(!workspace.path().join("outputs").exists());
     assert!(!block.to_string().contains("imageBase64"));
     let mut thin = item;
     thin["result"] = Value::Null;

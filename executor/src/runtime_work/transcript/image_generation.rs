@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{item_type, string_field};
-use crate::{image_generation::materialize_generated_image, logging::log_executor_event};
+use crate::{
+    image_generation::{existing_image_artifact, materialize_generated_image},
+    logging::log_executor_event,
+};
 use serde_json::{json, Map, Value};
 
 pub(super) struct ImageGenerationRenderContext<'a> {
@@ -105,19 +108,7 @@ fn insert_mcp_images(
         let Some(path) = image["absolute_path"].as_str() else {
             continue;
         };
-        let authorized = std::path::Path::new(path)
-            .canonicalize()
-            .ok()
-            .zip(
-                std::path::Path::new(context.workspace_path)
-                    .canonicalize()
-                    .ok(),
-            )
-            .is_some_and(|(file, workspace)| file.starts_with(workspace));
-        if !authorized {
-            continue;
-        }
-        match materialize_generated_image(path, context.workspace_path) {
+        match existing_image_artifact(path, context.workspace_path) {
             Ok(artifact) => images.push(json!({
                 "kind":"image_generation", "mimeType":artifact.mime_type, "size":artifact.size,
                 "width":artifact.width, "height":artifact.height, "revisedPrompt":image["revised_prompt"],

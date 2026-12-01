@@ -5,12 +5,16 @@
 mod artifacts;
 mod client;
 
+pub(crate) use artifacts::existing_image_artifact;
 pub use artifacts::{materialize_generated_image, GeneratedImageArtifact};
 pub use client::{generate_images, ImageGenerationClient};
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use serde::{Deserialize, Serialize};
+
+pub const IMAGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
+pub const OUTPUT_PROCESSING_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// An OpenAI Images endpoint, independent of the conversation's text model.
 #[derive(Clone, Deserialize, Serialize)]

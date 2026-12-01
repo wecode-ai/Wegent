@@ -94,11 +94,16 @@ pub(crate) fn definition(request: &ExecutionRequest) -> Result<Option<Value>, St
                 .flat_map(|plugin| plugin.env_vars.iter().map(String::as_str)),
         );
     }
+    // Cover every sequential stage plus completion/cleanup time, including saved partial results.
+    let tool_timeout = providers::HANDSHAKE_TIMEOUT
+        + crate::image_generation::IMAGE_REQUEST_TIMEOUT
+        + crate::image_generation::OUTPUT_PROCESSING_TIMEOUT
+        + std::time::Duration::from_secs(30);
     Ok(Some(json!({
         "command": executable, "args": ["image-generation-mcp-server"],
         "env_vars": environment_names,
         "env": environment, "required": false,
-        "tool_timeout_sec": crate::python_runtime::PYTHON_RUNTIME_ENSURE_TIMEOUT_SECONDS + 620,
+        "tool_timeout_sec": tool_timeout.as_secs(),
         "default_tools_approval_mode": "writes",
     })))
 }
@@ -108,16 +113,7 @@ pub(crate) fn uses_default_images_provider(model: &Value) -> bool {
 }
 
 fn default_provider(model: &Value) -> Option<ImageProvider> {
-    let enabled = [
-        "image_generation",
-        "imageGeneration",
-        "image_generation_enabled",
-        "imageGenerationEnabled",
-    ]
-    .iter()
-    .find_map(|key| model[*key].as_bool())
-    .unwrap_or(false);
-    if !enabled {
+    if !crate::agents::codex_image_generation_enabled(model).unwrap_or(false) {
         return None;
     }
     let base_url = model["base_url"].as_str()?;
@@ -133,13 +129,13 @@ fn default_provider(model: &Value) -> Option<ImageProvider> {
     if !format.starts_with("openai") && format != "responses" {
         return None;
     }
-    let key = model["api_key"].as_str()?.trim();
-    if key.is_empty() || key == "dummy" {
+    let key = crate::agents::codex_api_key(model)?;
+    if key.trim() == "dummy" {
         return None;
     }
     Some(ImageProvider {
         base_url: base_url.to_owned(),
-        api_key: Some(key.to_owned()),
+        api_key: Some(key),
         default_model: Some(
             model["image_model"]
                 .as_str()
@@ -172,6 +168,7 @@ mod tests {
 
     #[test]
     fn standard_image_credentials_never_use_subscription_or_other_protocols() {
+        let _lock = crate::test_env::lock();
         let base = json!({"image_generation":true,"api_key":"test-key", "base_url":"https://api.openai.com/v1", "upstream_api_format":"openai-responses"});
         assert!(default_provider(&base).is_some());
         for patch in [
@@ -180,6 +177,7 @@ mod tests {
             json!({"api_key":"dummy"}),
             json!({"image_generation":false}),
             json!({"image_generation":false,"image_generation_enabled":true}),
+            json!({"image_generation":"false","image_generation_enabled":true}),
         ] {
             let mut value = base.clone();
             value
@@ -188,6 +186,24 @@ mod tests {
                 .extend(patch.as_object().unwrap().clone());
             assert!(default_provider(&value).is_none());
         }
+        let mut value = base;
+        value["image_generation"] = json!("yes");
+        assert!(default_provider(&value).is_some());
+        value["api_key"] = json!("${WEWORK_IMAGE_HOST_TEST_KEY}");
+        let configured =
+            crate::test_env::ScalarEnv::set("WEWORK_IMAGE_HOST_TEST_KEY", "resolved-image-key");
+        assert_eq!(
+            default_provider(&value).unwrap().api_key.as_deref(),
+            Some("resolved-image-key"),
+        );
+        drop(configured);
+        let _empty = crate::test_env::ScalarEnv::set("WEWORK_IMAGE_HOST_TEST_KEY", "");
+        assert!(default_provider(&value).is_none());
+        value["api_key"] = json!(format!(
+            "${{WEWORK_IMAGE_HOST_MISSING_{}}}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        assert!(default_provider(&value).is_none());
     }
 
     #[test]

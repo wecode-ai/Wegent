@@ -143,6 +143,13 @@ describe('generated image history reconciliation', () => {
         )
       ).toEqual([])
     }
+    let retained = [partial]
+    for (const status of ['done', 'error', 'done', 'error'] as const) {
+      retained = mergeRuntimeConversationTurns(retained, [
+        image({ kind: 'image_generation' }, { status }),
+      ])
+      expect(visibleImages(retained)).toEqual(visibleImages([partial]))
+    }
     expect(
       visibleImages(
         mergeRuntimeConversationTurns(

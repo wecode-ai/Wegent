@@ -2,7 +2,9 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
     fs,
+    io::Read,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -17,6 +19,9 @@ use tokio::{
 use crate::image_generation::ImageProvider;
 
 const DESCRIPTOR: &str = "wework.image-provider.json";
+const MAX_DESCRIPTOR_BYTES: u64 = 64 * 1024;
+pub(super) const HANDSHAKE_TIMEOUT: Duration =
+    Duration::from_secs(crate::python_runtime::PYTHON_RUNTIME_ENSURE_TIMEOUT_SECONDS + 10);
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -73,9 +78,20 @@ pub(super) fn discover(
     }
     let mut discovery = Discovery::default();
     for (market, enabled) in markets {
-        let mut cache = wegent_plugin_packages::local::plugin_cache::read_codex_marketplace_cache(
-            home, &market,
-        )?;
+        let mut cache =
+            match wegent_plugin_packages::local::plugin_cache::read_codex_marketplace_cache(
+                home, &market,
+            ) {
+                Ok(cache) => cache,
+                Err(error) => {
+                    for name in enabled {
+                        discovery
+                            .unavailable
+                            .insert(format!("{name}@{market}"), error.clone());
+                    }
+                    continue;
+                }
+            };
         for name in enabled {
             let Some(Some(package)) = cache.remove(&name) else {
                 continue;
@@ -109,20 +125,9 @@ pub(super) fn discover(
 }
 
 fn read_descriptor(root: &Path) -> Result<Option<PluginProvider>, String> {
-    let path = root.join(DESCRIPTOR);
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err("Cannot read a plugin image provider descriptor".into()),
+    let Some(bytes) = read_descriptor_bytes(root)? else {
+        return Ok(None);
     };
-    if !path
-        .canonicalize()
-        .map_err(|_| "Cannot resolve image provider descriptor")?
-        .starts_with(root)
-        || bytes.len() > 64 * 1024
-    {
-        return Err("Invalid plugin image provider descriptor path or size".into());
-    }
     let mut provider: PluginProvider =
         serde_json::from_slice(&bytes).map_err(|_| "Invalid plugin image provider descriptor")?;
     super::environment::validate_names(&provider.env_vars)?;
@@ -139,6 +144,57 @@ fn read_descriptor(root: &Path) -> Result<Option<PluginProvider>, String> {
     Ok(Some(provider))
 }
 
+fn read_descriptor_bytes(root: &Path) -> Result<Option<Vec<u8>>, String> {
+    let path = match root.join(DESCRIPTOR).canonicalize() {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("Cannot resolve image provider descriptor".into()),
+    };
+    let root = root
+        .canonicalize()
+        .map_err(|_| "Cannot resolve image provider root")?;
+    if !path.starts_with(root) {
+        return Err("Image provider descriptor escapes its plugin root".into());
+    }
+    let metadata = path
+        .metadata()
+        .map_err(|_| "Cannot inspect image provider descriptor")?;
+    validate_descriptor_file(&metadata)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = options
+        .open(path)
+        .map_err(|_| "Cannot open image provider descriptor")?;
+    validate_descriptor_file(
+        &file
+            .metadata()
+            .map_err(|_| "Cannot inspect opened image provider descriptor")?,
+    )?;
+    let mut bytes = Vec::new();
+    file.take(MAX_DESCRIPTOR_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Cannot read image provider descriptor")?;
+    if bytes.len() as u64 > MAX_DESCRIPTOR_BYTES {
+        return Err("Image provider descriptor exceeds the 64 KiB size limit".into());
+    }
+    Ok(Some(bytes))
+}
+
+fn validate_descriptor_file(metadata: &fs::Metadata) -> Result<(), String> {
+    if !metadata.is_file() {
+        return Err("Image provider descriptor must be a regular file".into());
+    }
+    if metadata.len() > MAX_DESCRIPTOR_BYTES {
+        return Err("Image provider descriptor exceeds the 64 KiB size limit".into());
+    }
+    Ok(())
+}
+
 /// Own the pipe as well as the process: dropping either ends the plugin adapter.
 pub(super) struct ProviderProcess {
     pub(super) provider: ImageProvider,
@@ -148,11 +204,7 @@ pub(super) struct ProviderProcess {
 
 pub(super) async fn start(plugin: &PluginProvider) -> Result<ProviderProcess, String> {
     let executor = std::env::current_exe().map_err(|error| error.to_string())?;
-    let expand = |value: &str| {
-        value
-            .replace("${PLUGIN_ROOT}", &plugin.root.to_string_lossy())
-            .replace("${WEGENT_EXECUTOR_BINARY}", &executor.to_string_lossy())
-    };
+    let expand = |value: &str| expand_launch_value(value, &plugin.root, &executor);
     let token = uuid::Uuid::new_v4().to_string();
     let program = expand(&plugin.command);
     let arguments: Vec<_> = plugin.args.iter().map(|arg| expand(arg)).collect();
@@ -165,7 +217,7 @@ pub(super) async fn start(plugin: &PluginProvider) -> Result<ProviderProcess, St
         .envs(super::environment::provider_environment(
             &plugin.env_vars,
             python_runner,
-            std::env::vars(),
+            std::env::vars_os(),
         ))
         .env("WEWORK_IMAGE_PROVIDER_TOKEN", &token)
         .stdin(Stdio::piped())
@@ -182,13 +234,10 @@ pub(super) async fn start(plugin: &PluginProvider) -> Result<ProviderProcess, St
         .ok_or("Image provider handshake pipe is unavailable")?;
     let mut reader = BufReader::new(stdout.take(64 * 1024));
     let mut line = String::new();
-    tokio::time::timeout(
-        Duration::from_secs(crate::python_runtime::PYTHON_RUNTIME_ENSURE_TIMEOUT_SECONDS + 10),
-        reader.read_line(&mut line),
-    )
-    .await
-    .map_err(|_| "Timed out waiting for the image provider ready handshake")?
-    .map_err(|_| "Image provider handshake failed")?;
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, reader.read_line(&mut line))
+        .await
+        .map_err(|_| "Timed out waiting for the image provider ready handshake")?
+        .map_err(|_| "Image provider handshake failed")?;
     let ready: serde_json::Value =
         serde_json::from_str(&line).map_err(|_| "Invalid image provider handshake")?;
     let base_url = ready["baseUrl"]
@@ -221,7 +270,32 @@ pub(super) async fn start(plugin: &PluginProvider) -> Result<ProviderProcess, St
     })
 }
 
-fn is_python_runner(program: &Path, arguments: &[String], executor: &Path) -> bool {
+fn expand_launch_value(value: &str, root: &Path, executor: &Path) -> OsString {
+    if value == "${WEGENT_EXECUTOR_BINARY}" {
+        return executor.as_os_str().to_owned();
+    }
+    if let Some(suffix) = value.strip_prefix("${PLUGIN_ROOT}") {
+        if suffix.is_empty() || suffix.starts_with(std::path::is_separator) {
+            let mut path = root.to_path_buf();
+            for component in suffix
+                .split(std::path::is_separator)
+                .filter(|part| !part.is_empty())
+            {
+                path.push(component);
+            }
+            return path.into_os_string();
+        }
+    }
+    value
+        .replace(
+            "${PLUGIN_ROOT}",
+            &crate::path_compat::strip_windows_verbatim_prefix(root).to_string_lossy(),
+        )
+        .replace("${WEGENT_EXECUTOR_BINARY}", &executor.to_string_lossy())
+        .into()
+}
+
+fn is_python_runner(program: &Path, arguments: &[OsString], executor: &Path) -> bool {
     arguments.first().is_some_and(|arg| arg == "plugin-python")
         && program
             .canonicalize()
@@ -250,6 +324,25 @@ mod tests {
             &["other-command".into()],
             &executor
         ));
+        let root = if cfg!(windows) {
+            Path::new(r"\\?\C:\plugin root")
+        } else {
+            Path::new("/plugin root")
+        };
+        assert_eq!(
+            expand_launch_value(
+                "${PLUGIN_ROOT}/scripts/openai_image_adapter.py",
+                root,
+                &executor
+            ),
+            root.join("scripts")
+                .join("openai_image_adapter.py")
+                .into_os_string(),
+        );
+        assert_eq!(
+            expand_launch_value("${WEGENT_EXECUTOR_BINARY}", root, &executor),
+            executor.as_os_str(),
+        );
     }
 
     fn package(home: &Path, name: &str, descriptor: &str) -> PathBuf {
@@ -308,10 +401,23 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         package(home.path(), "good", &descriptor("good"));
         package(home.path(), "broken", "{");
-        let task = BTreeSet::from(["good@test".to_owned(), "broken@test".to_owned()]);
+        fs::write(
+            home.path().join("plugins/cache/bad-market"),
+            "not a directory",
+        )
+        .unwrap();
+        let task = BTreeSet::from([
+            "good@test".to_owned(),
+            "broken@test".to_owned(),
+            "missing@bad-market".to_owned(),
+        ]);
         let found = discover(home.path(), &task).unwrap();
         assert!(found.providers.contains_key("good"));
         assert!(found.unavailable.contains_key("broken@test"));
+        assert_eq!(
+            found.unavailable["missing@bad-market"],
+            "Invalid Codex marketplace cache directory"
+        );
         package(home.path(), "collision", &descriptor("good"));
         let task = task
             .into_iter()
@@ -320,5 +426,37 @@ mod tests {
         let found = discover(home.path(), &task).unwrap();
         assert!(!found.providers.contains_key("good"));
         assert!(found.unavailable.contains_key("good"));
+    }
+
+    #[test]
+    fn image_generation_descriptor_reads_are_bounded_regular_and_contained() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(DESCRIPTOR);
+        let mut bytes = descriptor("bounded").into_bytes();
+        bytes.resize(MAX_DESCRIPTOR_BYTES as usize, b' ');
+        fs::write(&path, &bytes).unwrap();
+        assert!(read_descriptor(root.path()).unwrap().is_some());
+        bytes.push(b' ');
+        fs::write(&path, &bytes).unwrap();
+        assert!(read_descriptor(root.path())
+            .err()
+            .unwrap()
+            .contains("size limit"));
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(read_descriptor(root.path())
+            .err()
+            .unwrap()
+            .contains("regular file"));
+        #[cfg(unix)]
+        {
+            fs::remove_dir(&path).unwrap();
+            let outside = tempfile::NamedTempFile::new().unwrap();
+            std::os::unix::fs::symlink(outside.path(), &path).unwrap();
+            assert!(read_descriptor(root.path())
+                .err()
+                .unwrap()
+                .contains("escapes"));
+        }
     }
 }

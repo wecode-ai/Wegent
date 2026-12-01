@@ -4,6 +4,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         Arc,
     },
+    time::Duration,
 };
 
 use axum::{
@@ -92,9 +93,10 @@ async fn image_generation_json_response_is_materialized_as_a_validated_artifact(
     assert_eq!(image.mime_type, "image/png");
     assert_eq!(image.revised_prompt.as_deref(), Some("A tree"));
     assert_eq!(std::fs::read(&image.absolute_path).unwrap(), expected_bytes);
-    assert!(
-        PathBuf::from(&image.absolute_path).starts_with(workspace.path().canonicalize().unwrap())
-    );
+    assert!(PathBuf::from(&image.absolute_path)
+        .canonicalize()
+        .unwrap()
+        .starts_with(workspace.path().canonicalize().unwrap()));
     let mut modified = expected_bytes;
     modified[30] ^= 1;
     std::fs::write(&image.absolute_path, &modified).unwrap();
@@ -179,43 +181,59 @@ async fn image_edit_sends_original_ordered_images_and_mask_as_multipart() {
 
 #[tokio::test]
 async fn image_api_error_preserves_standard_fields_without_retry_or_secret() {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let received = calls.clone();
-    let fixture = spawn_fixture(Router::new().route(
-        "/v1/images/generations",
-        post(move || async move {
-            received.fetch_add(1, Ordering::SeqCst);
-            (
-                StatusCode::TOO_MANY_REQUESTS,
-                Json(json!({"error": {
-                    "message":"Quota exceeded for fixture-secret", "type":"rate_limit_error",
-                    "param":"n", "code":"quota_exceeded"
-                }})),
-            )
-        }),
-    ))
-    .await;
-    let workspace = tempfile::tempdir().unwrap();
-    let error = generate_images(
-        &provider(&fixture.base_url),
-        &ImageRequest {
-            prompt: "Draw a tree".to_owned(),
-            ..Default::default()
-        },
-        workspace.path(),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert!(!error.to_string().contains("fixture-secret"));
-    match error {
-        ImageGenerationError::Api { status, error } => {
-            assert_eq!(status, 429);
-            assert_eq!(error.error_type.as_deref(), Some("rate_limit_error"));
-            assert_eq!(error.param.as_deref(), Some("n"));
-            assert_eq!(error.code, Some(json!("quota_exceeded")));
+    for (status_code, uncertain) in [
+        (StatusCode::TOO_MANY_REQUESTS, false),
+        (StatusCode::BAD_GATEWAY, true),
+        (StatusCode::GATEWAY_TIMEOUT, true),
+    ] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let received = calls.clone();
+        let fixture = spawn_fixture(Router::new().route(
+            "/v1/images/generations",
+            post(move || async move {
+                received.fetch_add(1, Ordering::SeqCst);
+                (
+                    status_code,
+                    Json(json!({"error": {
+                        "message":"Quota exceeded for fixture-secret", "type":"rate_limit_error",
+                        "param":"n", "code":"quota_exceeded"
+                    }})),
+                )
+            }),
+        ))
+        .await;
+        let workspace = tempfile::tempdir().unwrap();
+        let error = generate_images(
+            &provider(&fixture.base_url),
+            &ImageRequest {
+                prompt: "Draw a tree".to_owned(),
+                ..Default::default()
+            },
+            workspace.path(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(!error.to_string().contains("fixture-secret"));
+        assert_eq!(
+            error.to_string().contains("result may be unknown"),
+            uncertain
+        );
+        assert_eq!(
+            error
+                .to_string()
+                .contains("do not automatically resend generation"),
+            uncertain
+        );
+        match error {
+            ImageGenerationError::Api { status, error } => {
+                assert_eq!(status, status_code.as_u16());
+                assert_eq!(error.error_type.as_deref(), Some("rate_limit_error"));
+                assert_eq!(error.param.as_deref(), Some("n"));
+                assert_eq!(error.code, Some(json!("quota_exceeded")));
+            }
+            other => panic!("Expected a standard API error, got {other}"),
         }
-        other => panic!("Expected a standard API error, got {other}"),
     }
 }
 
@@ -288,10 +306,15 @@ async fn image_url_download_never_receives_provider_authentication() {
 
 #[tokio::test]
 async fn image_processing_failure_preserves_completed_images_and_never_regenerates() {
-    for failed_first in [false, true] {
+    for (failed_first, invalid_item) in [(false, false), (true, false), (false, true), (true, true)]
+    {
         let bytes = png(2, 3);
         let good = json!({"b64_json":STANDARD.encode(&bytes)});
-        let bad = json!({"b64_json":STANDARD.encode(b"not an image")});
+        let bad = if invalid_item {
+            Value::Null
+        } else {
+            json!({"b64_json":STANDARD.encode(b"not an image")})
+        };
         let data = if failed_first {
             vec![bad, good]
         } else {
@@ -333,7 +356,11 @@ async fn image_processing_failure_preserves_completed_images_and_never_regenerat
                 assert_eq!((images.len(), total), (1, 2));
                 assert_eq!(failed_index, if failed_first { 1 } else { 2 });
                 assert_eq!(std::fs::read(&images[0].absolute_path).unwrap(), bytes);
-                assert!(matches!(*cause, ImageGenerationError::Artifact(_)));
+                assert!(if invalid_item {
+                    matches!(*cause, ImageGenerationError::InvalidResponse(_))
+                } else {
+                    matches!(*cause, ImageGenerationError::Artifact(_))
+                });
             }
             other => panic!("Expected saved results and a processing failure, got {other}"),
         }
@@ -341,4 +368,131 @@ async fn image_processing_failure_preserves_completed_images_and_never_regenerat
     assert!(
         serde_json::from_value::<ImageRequest>(json!({"prompt":"Draw","stream":true})).is_err()
     );
+}
+
+#[tokio::test]
+async fn image_processing_deadline_preserves_saved_images_and_stops_remaining_downloads() {
+    let inline_bytes = png(2, 3);
+    let downloaded_bytes = png(4, 5);
+    let output = downloaded_bytes.clone();
+    let downloads = Arc::new(AtomicUsize::new(0));
+    let first_download = downloads.clone();
+    let blocked_download = downloads.clone();
+    let unused_download = downloads.clone();
+    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let first_started = events.clone();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let first_release = release.clone();
+    let files = spawn_fixture(
+        Router::new()
+            .route(
+                "/first.png",
+                get(move || async move {
+                    first_download.fetch_add(1, Ordering::SeqCst);
+                    first_started.send("first").unwrap();
+                    first_release.notified().await;
+                    ([(header::CONTENT_TYPE, "image/png")], output)
+                }),
+            )
+            .route(
+                "/blocked.png",
+                get(move || async move {
+                    blocked_download.fetch_add(1, Ordering::SeqCst);
+                    events.send("blocked").unwrap();
+                    std::future::pending::<()>().await;
+                    Vec::<u8>::new()
+                }),
+            )
+            .route(
+                "/unused.png",
+                get(move || async move {
+                    unused_download.fetch_add(1, Ordering::SeqCst);
+                    Vec::<u8>::new()
+                }),
+            ),
+    )
+    .await;
+    let file_base = files.base_url.trim_end_matches("/v1");
+    let receipt = json!({"created":7,"data":[
+        {"b64_json":STANDARD.encode(&inline_bytes)},
+        {"url":format!("{file_base}/first.png")},
+        {"url":format!("{file_base}/blocked.png")},
+        {"url":format!("{file_base}/unused.png")}
+    ]});
+    let calls = Arc::new(AtomicUsize::new(0));
+    let generation = calls.clone();
+    let api = spawn_fixture(Router::new().route(
+        "/v1/images/generations",
+        post(move || async move {
+            generation.fetch_add(1, Ordering::SeqCst);
+            Json(receipt)
+        }),
+    ))
+    .await;
+    let workspace = tempfile::tempdir().unwrap();
+    let output_path = workspace.path().to_owned();
+    let configured = provider(&api.base_url);
+    let result = tokio::spawn(async move {
+        generate_images(
+            &configured,
+            &ImageRequest {
+                prompt: "Draw".to_owned(),
+                ..Default::default()
+            },
+            &output_path,
+        )
+        .await
+    });
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), received.recv())
+            .await
+            .expect("first download started"),
+        Some("first")
+    );
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(80)).await;
+    tokio::time::resume();
+    release.notify_one();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), received.recv())
+            .await
+            .expect("second download started"),
+        Some("blocked")
+    );
+    tokio::time::pause();
+    tokio::time::advance(
+        OUTPUT_PROCESSING_TIMEOUT - Duration::from_secs(80) + Duration::from_secs(1),
+    )
+    .await;
+    tokio::time::resume();
+    let error = tokio::time::timeout(Duration::from_secs(2), result)
+        .await
+        .expect("aggregate deadline returned partial artifacts")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(downloads.load(Ordering::SeqCst), 2);
+    match error {
+        ImageGenerationError::OutputProcessing {
+            created,
+            images,
+            total,
+            failed_index,
+            cause,
+        } => {
+            assert_eq!(created, Some(7));
+            assert_eq!((images.len(), total, failed_index), (2, 4, 3));
+            assert_eq!(
+                std::fs::read(&images[0].absolute_path).unwrap(),
+                inline_bytes
+            );
+            assert_eq!(
+                std::fs::read(&images[1].absolute_path).unwrap(),
+                downloaded_bytes
+            );
+            assert!(cause.to_string().contains("total budget"));
+            assert!(cause.to_string().contains("remaining image results"));
+        }
+        other => panic!("Expected saved results at the aggregate deadline, got {other}"),
+    }
 }

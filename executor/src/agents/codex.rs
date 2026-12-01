@@ -5355,7 +5355,7 @@ fn codex_web_search_mode(model_config: &Value) -> Option<String> {
     }
 }
 
-fn codex_image_generation_enabled(model_config: &Value) -> Option<bool> {
+pub(crate) fn codex_image_generation_enabled(model_config: &Value) -> Option<bool> {
     bool_value(model_config.get("image_generation"))
         .or_else(|| bool_value(model_config.get("imageGeneration")))
         .or_else(|| bool_value(model_config.get("image_generation_enabled")))
@@ -5787,7 +5787,7 @@ fn sanitize_provider_id(value: &str) -> String {
     }
 }
 
-fn api_key(request: &Value) -> Option<String> {
+pub(crate) fn api_key(request: &Value) -> Option<String> {
     let value = non_empty_config(request, "api_key")?;
     resolve_env_placeholder(&value).filter(|value| !value.trim().is_empty())
 }

@@ -1,6 +1,9 @@
 //! Explicit plugin configuration stays private to its declared provider process.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
+};
 
 pub(super) const PYTHON_RUNNER_ENV_VARS: &[&str] = &[
     "WEWORK_PYTHON_RUNTIME_URL",
@@ -91,8 +94,8 @@ fn reserved_name(name: &str) -> bool {
 pub(super) fn provider_environment(
     names: &[String],
     python_runner: bool,
-    source: impl IntoIterator<Item = (String, String)>,
-) -> BTreeMap<String, String> {
+    source: impl IntoIterator<Item = (OsString, OsString)>,
+) -> BTreeMap<String, OsString> {
     let mut allowed: BTreeSet<String> = OS_ENV_VARS
         .iter()
         .copied()
@@ -114,7 +117,7 @@ pub(super) fn provider_environment(
     source
         .into_iter()
         .filter_map(|(name, value)| {
-            let name = environment_key(&name);
+            let name = environment_key(name.to_str()?);
             allowed.contains(name.as_str()).then_some((name, value))
         })
         .collect()
@@ -126,28 +129,31 @@ mod tests {
 
     #[test]
     fn image_generation_declared_environment_preserves_only_the_selected_provider() {
-        let source = BTreeMap::from([
-            ("PATH".to_owned(), "/runtime/bin".to_owned()),
-            ("WEGENT_TASK_WORKSPACE".to_owned(), "/workspace".to_owned()),
-            ("AUTH_TOKEN".to_owned(), String::new()),
-            (
-                "VENDOR_IMAGE_API_KEY".to_owned(),
-                "selected-secret".to_owned(),
-            ),
-            (
-                "OTHER_IMAGE_API_KEY".to_owned(),
-                "unrelated-secret".to_owned(),
-            ),
-            (
-                super::super::CONTEXT_ENV.to_owned(),
-                "default-provider-secret".to_owned(),
-            ),
-            (
-                "WEWORK_PYTHON_RUNTIME_TOKEN".to_owned(),
-                "preparation-token".to_owned(),
-            ),
-            ("PYTHONPATH".to_owned(), "/untrusted/python".to_owned()),
-        ]);
+        let source: BTreeMap<OsString, OsString> = BTreeMap::from(
+            [
+                ("PATH".to_owned(), "/runtime/bin".to_owned()),
+                ("WEGENT_TASK_WORKSPACE".to_owned(), "/workspace".to_owned()),
+                ("AUTH_TOKEN".to_owned(), String::new()),
+                (
+                    "VENDOR_IMAGE_API_KEY".to_owned(),
+                    "selected-secret".to_owned(),
+                ),
+                (
+                    "OTHER_IMAGE_API_KEY".to_owned(),
+                    "unrelated-secret".to_owned(),
+                ),
+                (
+                    super::super::CONTEXT_ENV.to_owned(),
+                    "default-provider-secret".to_owned(),
+                ),
+                (
+                    "WEWORK_PYTHON_RUNTIME_TOKEN".to_owned(),
+                    "preparation-token".to_owned(),
+                ),
+                ("PYTHONPATH".to_owned(), "/untrusted/python".to_owned()),
+            ]
+            .map(|(name, value)| (name.into(), value.into())),
+        );
         let selected = vec!["VENDOR_IMAGE_API_KEY".to_owned()];
         let plain = provider_environment(&selected, false, source.clone());
         assert_eq!(plain["VENDOR_IMAGE_API_KEY"], "selected-secret");
@@ -160,6 +166,19 @@ mod tests {
         let python = provider_environment(&selected, true, source);
         assert_eq!(python["WEWORK_PYTHON_RUNTIME_TOKEN"], "preparation-token");
         assert!(!python.contains_key("OTHER_IMAGE_API_KEY"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let invalid = OsString::from_vec(vec![0xff]);
+            let source = [
+                (OsString::from("OTHER_IMAGE_API_KEY"), invalid.clone()),
+                (invalid.clone(), OsString::from("unrelated")),
+                (OsString::from("VENDOR_IMAGE_API_KEY"), invalid.clone()),
+            ];
+            let retained = provider_environment(&selected, false, source);
+            assert_eq!(retained.len(), 1);
+            assert_eq!(retained["VENDOR_IMAGE_API_KEY"], invalid);
+        }
     }
 
     #[test]

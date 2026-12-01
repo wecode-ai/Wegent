@@ -12,10 +12,12 @@ use futures_util::StreamExt;
 use reqwest::{multipart, Client, Response, Url};
 use serde::Deserialize;
 use serde_json::Value;
+use tokio::time::{timeout_at, Instant};
 
 use super::{
     artifacts::{canonical_workspace, save_generated_image, MAX_GENERATED_IMAGE_BYTES},
     ImageGenerationError, ImageGenerationResult, ImageProvider, ImageRequest, OpenAiImageError,
+    IMAGE_REQUEST_TIMEOUT, OUTPUT_PROCESSING_TIMEOUT,
 };
 
 const MAX_RESPONSE_BODY_BYTES: usize = 256 * 1024 * 1024;
@@ -30,7 +32,7 @@ pub struct ImageGenerationClient {
 struct ImagesResponse {
     #[serde(default)]
     created: Option<u64>,
-    data: Vec<ImageData>,
+    data: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -60,7 +62,7 @@ impl ImageGenerationClient {
         let client = Client::builder()
             .retry(reqwest::retry::never())
             .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(600))
+            .timeout(IMAGE_REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(transport_error)?;
@@ -68,7 +70,7 @@ impl ImageGenerationClient {
             .retry(reqwest::retry::never())
             .no_proxy()
             .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(600))
+            .timeout(IMAGE_REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(transport_error)?;
@@ -126,7 +128,11 @@ impl ImageGenerationClient {
                     redact_error(error, key);
                 }
             }
-            return Err(error);
+            return Err(if matches!(status.as_u16(), 502 | 504) {
+                uncertain_generation_outcome(error)
+            } else {
+                error
+            });
         }
         let response: ImagesResponse = serde_json::from_slice(&body)
             .map_err(|_| invalid_response("expected an OpenAI Images response with data[]"))
@@ -151,8 +157,25 @@ impl ImageGenerationClient {
         let total = response.data.len();
         let mut images = Vec::with_capacity(total);
         let mut first_failure = None;
+        let deadline = Instant::now() + OUTPUT_PROCESSING_TIMEOUT;
         for (index, image) in response.data.into_iter().enumerate() {
-            match self.materialize_image(image, workspace).await {
+            if Instant::now() >= deadline {
+                first_failure = Some(output_timeout_failure(first_failure, index + 1));
+                break;
+            }
+            let outcome = match timeout_at(
+                deadline,
+                self.materialize_image(image, workspace, deadline),
+            )
+            .await
+            {
+                Ok(outcome) => outcome,
+                Err(_) => {
+                    first_failure = Some(output_timeout_failure(first_failure, index + 1));
+                    break;
+                }
+            };
+            match outcome {
                 Ok(image) => images.push(image),
                 Err(cause) if first_failure.is_none() => {
                     first_failure = Some((index + 1, cause));
@@ -177,10 +200,16 @@ impl ImageGenerationClient {
 
     async fn materialize_image(
         &self,
-        image: ImageData,
+        image: Value,
         workspace: &str,
+        deadline: Instant,
     ) -> Result<super::GeneratedImageArtifact, ImageGenerationError> {
+        let image: ImageData = serde_json::from_value(image)
+            .map_err(|_| invalid_response("data[] contains an invalid image item"))?;
         let bytes = self.image_bytes(&image).await?;
+        if Instant::now() >= deadline {
+            return Err(output_processing_timeout());
+        }
         let mut artifact =
             save_generated_image(&bytes, workspace).map_err(ImageGenerationError::Artifact)?;
         artifact.revised_prompt = image.revised_prompt;
@@ -469,10 +498,34 @@ fn transport_error(error: reqwest::Error) -> ImageGenerationError {
 fn uncertain_generation_outcome(error: ImageGenerationError) -> ImageGenerationError {
     let hint = "generation result may be unknown; do not automatically resend generation";
     let message = match error {
+        ImageGenerationError::Api { status, mut error } => {
+            error.message = format!("{}; {hint}", error.message);
+            return ImageGenerationError::Api { status, error };
+        }
         ImageGenerationError::Transport(message) => message,
         other => other.to_string(),
     };
     ImageGenerationError::Transport(format!("{message}; {hint}"))
+}
+
+fn output_processing_timeout() -> ImageGenerationError {
+    invalid_response(&format!(
+        "Image output processing exceeded its {}-second total budget; remaining image results were not processed",
+        OUTPUT_PROCESSING_TIMEOUT.as_secs()
+    ))
+}
+
+fn output_timeout_failure(
+    previous: Option<(usize, ImageGenerationError)>,
+    index: usize,
+) -> (usize, ImageGenerationError) {
+    match previous {
+        Some((index, cause)) => (
+            index,
+            invalid_response(&format!("{cause}; {}", output_processing_timeout())),
+        ),
+        None => (index, output_processing_timeout()),
+    }
 }
 
 fn invalid_response(message: &str) -> ImageGenerationError {

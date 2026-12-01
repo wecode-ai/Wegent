@@ -61,6 +61,7 @@ use claude_code::{
 };
 pub use claude_options::{extract_claude_options, ClaudeOptions};
 pub(crate) use codex::{
+    api_key as codex_api_key, codex_image_generation_enabled,
     codex_notification_requires_user_input, codex_request_inherits_wework_default,
     codex_runtime_approval_policy, completed_native_codex_turn,
     configured_inference_model_provider, executor_home,

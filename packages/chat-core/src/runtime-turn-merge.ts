@@ -142,7 +142,6 @@ function preserveCompletedImageArtifact(
   const artifact = local.type === "tool" ? local.renderPayload : undefined;
   const completedPartial =
     local.type === "tool" &&
-    local.status === "error" &&
     artifact !== null &&
     typeof artifact === "object" &&
     Reflect.get(artifact, "generation_completed") === true;
