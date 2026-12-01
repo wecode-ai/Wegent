@@ -1369,7 +1369,8 @@ async function main() {
               cloudEnvironment.startRemoteExecutor(
                 desktopScenario?.prepareRemoteExecutor
                   ? await desktopScenario.prepareRemoteExecutor(executorBinary)
-                  : executorBinary
+                  : executorBinary,
+                desktopScenario?.prepareRemoteEnvironment
               ),
             ])
           )[0]

@@ -93,8 +93,11 @@ export function createDesktopScenario(options) {
   const fixture = createStandInDingTalkFixture(options)
   const messagesPath = join(options.resultDir, 'welcome-dingtalk-messages.json')
   const handbookPath = join(options.workspacePath, 'product-support-handbook.md')
-  const rpc = (control, method, params) => requestExecutor(control, method, params, uiTimeoutMs)
-  const load = control => rpc(control, 'runtime.stand_in.personal.get', { userId: STORY_USER })
+  const rpc =
+    options.request ??
+    ((control, method, params) => requestExecutor(control, method, params, uiTimeoutMs))
+  const load = control =>
+    rpc(control, 'runtime.stand_in.personal.get', { userId: options.userId ?? STORY_USER })
   const materialStories = createWelcomeMaterialStories({ ...options, rpc }, examples)
   const meetingRequest = examples.meeting_prep.prompt
   const meeting = createMeetingUserStory({
@@ -222,8 +225,151 @@ export function createDesktopScenario(options) {
     return call(body, 'propose_profile', proposal, 'welcome-add')
   }
 
+  async function verifyDingTalk(control, model) {
+    await chooseExample(control, 'dingtalk_reply')
+    await captureScreenshot(control, '02-dingtalk-editable-draft.png')
+    const before = await storyUntil(
+      () => load(control),
+      settings => settings.primary?.model?.model_id === model.model_id,
+      uiTimeoutMs,
+      'Selecting the first template must prepare the default assistant model'
+    )
+    assert.equal(
+      await control.command('getElementCount', `${STORY_CHAT} ${byId('message-user')}`),
+      '0',
+      'Selecting templates must leave an editable draft without sending a message'
+    )
+    activeStory = 'dingtalk'
+    await control.command('clickWhenEnabled', send)
+    await control.command('waitFor', `${STORY_CHAT} [data-testid="message-assistant"]`, {
+      text: supportSetupQuestion,
+      timeoutMs: modelResponseTimeoutMs,
+    })
+    await control.command('fill', input, {
+      value: `使用 Fixture 工作账号，群是 Scoped Group，在这台设备运行。手册路径：${handbookPath}`,
+    })
+    await control.command('clickWhenEnabled', send)
+    await control.command('waitFor', proposal, {
+      text: 'Scoped Group',
+      timeoutMs: modelResponseTimeoutMs,
+    })
+    await control.command('waitFor', proposal, { text: supportName })
+    await control.command('waitFor', proposal, { text: '每条新消息', timeoutMs: uiTimeoutMs })
+    await control.command('waitFor', proposal, { text: 'Fixture · Fixture Organization' })
+    await control.command('waitFor', proposal, { text: '自动帮我处理' })
+    assert.deepEqual((await load(control)).primary.connections, before.primary.connections)
+    assert.ok(!(await load(control)).roles.some(role => role.id === roleId))
+    await control.command('waitFor', proposal, { text: launchResponsibilities })
+    await captureScreenshot(control, '03-dingtalk-confirm-in-conversation.png', proposal)
+    await control.command('clickWhenEnabled', byId('stand-in-proposal-accept'))
+    const applied = await storyUntil(
+      () => load(control),
+      settings => settings.roles.some(role => role.id === roleId),
+      uiTimeoutMs,
+      'The correct account and group must be saved only after confirmation'
+    )
+    assert.deepEqual(applied.primary.connections, before.primary.connections)
+    const launchAssistant = applied.roles.find(role => role.id === roleId)
+    assert.equal(launchAssistant.prompt, `${launchResponsibilities} 本地路径：${handbookPath}`)
+    assert.equal(launchAssistant.executionDeviceId, before.executionDeviceId)
+    const connection = launchAssistant.connections[0]
+    assert.equal(connection.profile, 'fixture-org:fixture-user')
+    assert.equal(connection.collectionKey, 'all-messages')
+    assert.deepEqual(connection.policy, {
+      automatic: true,
+      askBeforeAct: false,
+      immediate: true,
+      sessionStrategy: 'reuse',
+    })
+    await control.command('waitFor', byId('stand-in-proposal-result'), {
+      text: 'Fixture · Fixture Organization',
+      timeoutMs: uiTimeoutMs,
+    })
+    await captureScreenshot(control, '04-dingtalk-configuration-saved.png')
+    const groupMessage = (openMessageId, content) => ({
+      openMessageId,
+      senderOpenDingTalkId: 'fixture-colleague',
+      sender: '测试同事',
+      content,
+      createTime: new Date().toISOString(),
+      sendType: 'user',
+    })
+    const findWork = (question, failure) =>
+      storyUntil(
+        async () => {
+          const overview = await rpc(control, 'runtime.stand_in.work.list', {
+            userId: options.userId ?? STORY_USER,
+          })
+          for (const work of overview.items.filter(row => row.roleId === roleId && row.task)) {
+            const { messages } = await rpc(control, 'runtime.stand_in.work.messages', {
+              userId: options.userId ?? STORY_USER,
+              workId: work.id,
+            })
+            if (JSON.stringify(messages).includes(question)) return work
+          }
+          return undefined
+        },
+        Boolean,
+        modelResponseTimeoutMs,
+        failure
+      )
+    const knownQuestion = groupMessage(handbookMessageId, handbookQuestion)
+    await writeFile(messagesPath, dingTalkMessages([knownQuestion]))
+    await storyUntil(
+      () => fixture.operations(),
+      operations => operations.includes('send'),
+      modelResponseTimeoutMs,
+      'A question covered by the approved handbook must reach the DingTalk reply protocol'
+    )
+    const replied = await findWork(
+      handbookQuestion,
+      'The handbook question must reach the scoped job'
+    )
+    await storyUntil(
+      () => rpc(control, 'runtime.tasks.transcript', { taskId: replied.taskId, limit: 20 }),
+      transcript =>
+        transcript.messages?.some(
+          message => message.role === 'assistant' && message.content?.includes(handbookResult)
+        ),
+      modelResponseTimeoutMs,
+      'Wait for the reply receipt before sending another message in the same chat'
+    )
+    await writeFile(
+      messagesPath,
+      dingTalkMessages([knownQuestion, groupMessage(uncertainMessageId, sourceMessage)])
+    )
+    const work = await findWork(
+      sourceMessage,
+      'A group message without an @ must reach the configured assistant'
+    )
+    await storyUntil(
+      () => rpc(control, 'runtime.tasks.transcript', { taskId: work.taskId, limit: 20 }),
+      transcript =>
+        transcript.messages?.some(
+          message =>
+            message.role === 'assistant' &&
+            [followUp, sourceMessage, '是否可以作客户承诺，请你决定', '拟回复（待确认）'].every(
+              text => message.content?.includes(text)
+            )
+        ),
+      modelResponseTimeoutMs,
+      'The private work must report the launch blocker and draft a reply'
+    )
+    assert.ok((await fixture.operations()).includes('selected-group-messages'))
+    assert.equal((await fixture.operations()).filter(operation => operation === 'send').length, 1)
+    activeStory = undefined
+  }
+
   return {
     verifiesStandInOnboarding: true,
+    verifyDingTalk,
+    get handlingDingTalk() {
+      return activeStory === 'dingtalk'
+    },
+    async installDingTalk(control, target) {
+      await fixture.install(control, rpc, target)
+      await fixture.setAuthState('scoped-ready')
+    },
     async prepareApp(context) {
       await fixture.prepareApp(context)
       await writeFile(messagesPath, dingTalkMessages([]))
@@ -300,8 +446,7 @@ export function createDesktopScenario(options) {
       const catalog = await rpc(control, 'runtime.runner.catalog', {})
       const model = catalog.models.find(model => model.runtime === 'codex' && model.is_default)
       assert.ok(model, 'The native model catalog provides a usable default')
-      await fixture.install(control)
-      await fixture.setAuthState('scoped-ready')
+      await this.installDingTalk(control)
       await control.command('clickWhenEnabled', byId('personal-stand-in-button'))
       await control.command('waitFor', home)
       assert.equal(
@@ -377,137 +522,7 @@ export function createDesktopScenario(options) {
         await chooseExample(control, id)
         await control.command('fill', input, { value: '' })
       }
-      await chooseExample(control, 'dingtalk_reply')
-      await captureScreenshot(control, '02-dingtalk-editable-draft.png')
-      const before = await storyUntil(
-        () => load(control),
-        settings => settings.primary.model?.model_id === model.model_id,
-        uiTimeoutMs,
-        'Selecting the first template must prepare the default assistant model'
-      )
-      assert.equal(
-        await control.command('getElementCount', `${STORY_CHAT} ${byId('message-user')}`),
-        '0',
-        'Selecting templates must leave an editable draft without sending a message'
-      )
-      activeStory = 'dingtalk'
-      await control.command('clickWhenEnabled', send)
-      await control.command('waitFor', `${STORY_CHAT} [data-testid="message-assistant"]`, {
-        text: supportSetupQuestion,
-        timeoutMs: modelResponseTimeoutMs,
-      })
-      await control.command('fill', input, {
-        value: `使用 Fixture 工作账号，群是 Scoped Group，在这台设备运行。手册路径：${handbookPath}`,
-      })
-      await control.command('clickWhenEnabled', send)
-      await control.command('waitFor', proposal, {
-        text: 'Scoped Group',
-        timeoutMs: modelResponseTimeoutMs,
-      })
-      await control.command('waitFor', proposal, { text: supportName })
-      await control.command('waitFor', proposal, { text: '每条新消息', timeoutMs: uiTimeoutMs })
-      await control.command('waitFor', proposal, { text: 'Fixture · Fixture Organization' })
-      await control.command('waitFor', proposal, { text: '自动帮我处理' })
-      assert.deepEqual((await load(control)).primary.connections, before.primary.connections)
-      assert.ok(!(await load(control)).roles.some(role => role.id === roleId))
-      await control.command('waitFor', proposal, { text: launchResponsibilities })
-      await captureScreenshot(control, '03-dingtalk-confirm-in-conversation.png', proposal)
-      await control.command('clickWhenEnabled', byId('stand-in-proposal-accept'))
-      const applied = await storyUntil(
-        () => load(control),
-        settings => settings.roles.some(role => role.id === roleId),
-        uiTimeoutMs,
-        'The correct account and group must be saved only after confirmation'
-      )
-      assert.deepEqual(applied.primary.connections, before.primary.connections)
-      const launchAssistant = applied.roles.find(role => role.id === roleId)
-      assert.equal(launchAssistant.prompt, `${launchResponsibilities} 本地路径：${handbookPath}`)
-      const connection = launchAssistant.connections[0]
-      assert.equal(connection.profile, 'fixture-org:fixture-user')
-      assert.equal(connection.collectionKey, 'all-messages')
-      assert.deepEqual(connection.policy, {
-        automatic: true,
-        askBeforeAct: false,
-        immediate: true,
-        sessionStrategy: 'reuse',
-      })
-      await control.command('waitFor', byId('stand-in-proposal-result'), {
-        text: 'Fixture · Fixture Organization',
-        timeoutMs: uiTimeoutMs,
-      })
-      await captureScreenshot(control, '04-dingtalk-configuration-saved.png')
-      const groupMessage = (openMessageId, content) => ({
-        openMessageId,
-        senderOpenDingTalkId: 'fixture-colleague',
-        sender: '测试同事',
-        content,
-        createTime: new Date().toISOString(),
-        sendType: 'user',
-      })
-      const findWork = (question, failure) =>
-        storyUntil(
-          async () => {
-            const overview = await rpc(control, 'runtime.stand_in.work.list', {
-              userId: STORY_USER,
-            })
-            for (const work of overview.items.filter(row => row.roleId === roleId && row.task)) {
-              const { messages } = await rpc(control, 'runtime.stand_in.work.messages', {
-                userId: STORY_USER,
-                workId: work.id,
-              })
-              if (JSON.stringify(messages).includes(question)) return work
-            }
-            return undefined
-          },
-          Boolean,
-          modelResponseTimeoutMs,
-          failure
-        )
-      const knownQuestion = groupMessage(handbookMessageId, handbookQuestion)
-      await writeFile(messagesPath, dingTalkMessages([knownQuestion]))
-      await storyUntil(
-        () => fixture.operations(),
-        operations => operations.includes('send'),
-        modelResponseTimeoutMs,
-        'A question covered by the approved handbook must reach the DingTalk reply protocol'
-      )
-      const replied = await findWork(
-        handbookQuestion,
-        'The handbook question must reach the scoped job'
-      )
-      await storyUntil(
-        () => rpc(control, 'runtime.tasks.transcript', { taskId: replied.taskId, limit: 20 }),
-        transcript =>
-          transcript.messages?.some(
-            message => message.role === 'assistant' && message.content?.includes(handbookResult)
-          ),
-        modelResponseTimeoutMs,
-        'Wait for the reply receipt before sending another message in the same chat'
-      )
-      await writeFile(
-        messagesPath,
-        dingTalkMessages([knownQuestion, groupMessage(uncertainMessageId, sourceMessage)])
-      )
-      const work = await findWork(
-        sourceMessage,
-        'A group message without an @ must reach the configured assistant'
-      )
-      await storyUntil(
-        () => rpc(control, 'runtime.tasks.transcript', { taskId: work.taskId, limit: 20 }),
-        transcript =>
-          transcript.messages?.some(
-            message =>
-              message.role === 'assistant' &&
-              [followUp, sourceMessage, '是否可以作客户承诺，请你决定', '拟回复（待确认）'].every(
-                text => message.content?.includes(text)
-              )
-          ),
-        modelResponseTimeoutMs,
-        'The private work must report the launch blocker and draft a reply'
-      )
-      assert.ok((await fixture.operations()).includes('selected-group-messages'))
-      assert.equal((await fixture.operations()).filter(operation => operation === 'send').length, 1)
-      activeStory = undefined
+      await verifyDingTalk(control, model)
 
       await meeting.verify(control, model)
       await materialStories.verify(control, model, async (control, id) => {
