@@ -528,6 +528,50 @@ export async function verifyQueuedWorktreeCancellation({
   assert.equal(readModelCount(), requestsBefore, 'The cancelled queued Worktree reached the model')
 }
 
+async function verifyCapacityBlockedFollowUps(context, task) {
+  const { control, composerSelector } = context
+  const scenario = WORKTREE_RESTART_SCENARIO
+  const count = scenarioRequestCount(control, scenario)
+  const cancelPrompt = 'Cancel this cloud follow-up while the device is full'
+  const forcePrompt = 'Run this follow-up on the occupied cloud device'
+  const queue = '[data-testid="conversation-queue-panel"]'
+  const submit = async prompt => {
+    await sendPrompt(control, composerSelector, prompt)
+    await control.command('waitFor', queue, { text: prompt, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  }
+  await submit(cancelPrompt)
+  await control.command('clickWhenEnabled', '[data-testid^="queue-cancel-button-"]')
+  await control.command('waitFor', queue, { visible: false, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  assert.equal(
+    scenarioRequestCount(control, scenario),
+    count,
+    'The cancelled follow-up reached the model'
+  )
+  await submit(forcePrompt)
+  control.holdScenarioResponse(scenario)
+  try {
+    await control.command('clickWhenEnabled', '[data-testid^="queue-force-start-button-"]')
+    await control.awaitScenarioRequestCount(scenario, count + 1, WORKBENCH_READY_TIMEOUT_MS)
+    await control.command('waitFor', queue, { visible: false, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+    await control.command('waitFor', '[data-testid="message-user"]', {
+      text: forcePrompt,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    const active = await waitForCurrentTask(
+      control,
+      task.taskId,
+      'Forced follow-up switched cloud tasks'
+    )
+    assert.equal(active.deviceId, context.deviceId)
+  } finally {
+    control.releaseScenarioResponse(scenario)
+  }
+  await control.command('waitFor', '[data-testid="pause-response-button"]', {
+    visible: false,
+    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  })
+}
+
 async function verifyCloudQueuePriority(context, waitingTask) {
   const { control } = context
   control.holdScenarioResponse(WORKTREE_RESTART_SCENARIO)
@@ -567,6 +611,11 @@ async function verifyCloudQueuePriority(context, waitingTask) {
       text: `${WORKTREE_RESTART_SCENARIO.toUpperCase()}_COMPLETE`,
       timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
     })
+    await control.command('waitFor', '[data-testid="pause-response-button"]', {
+      visible: false,
+      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+    })
+    await verifyCapacityBlockedFollowUps(context, priority)
   } finally {
     control.releaseScenarioResponse(WORKTREE_RESTART_SCENARIO)
   }
@@ -605,6 +654,32 @@ async function verifyQueuedCancel(context) {
       requestsBefore: queuedModelRequestsBefore,
       readModelCount: () => scenarioRequestCount(context.control, 'checkpoint_task'),
     })
+
+    const drainPrompt = `${CHECKPOINT_TASK_PROMPT} drain on cloud capacity increase`
+    const pending = await launchTask(context, {
+      prompt: drainPrompt,
+      waitForModel: false,
+      waitForCompletion: false,
+    })
+    await context.control.command(
+      'waitFor',
+      `[data-testid="runtime-local-task-queued-${pending.taskId}"]`,
+      {
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      }
+    )
+    assert.equal(await pathExists(pending.workspacePath), false)
+    await setRuntimeConcurrency(context, 2)
+    await context.control.awaitScenarioRequestCount(
+      'checkpoint_task',
+      queuedModelRequestsBefore + 1,
+      WORKBENCH_READY_TIMEOUT_MS
+    )
+    await context.control.command('waitFor', '[data-testid="message-assistant"]', {
+      text: CHECKPOINT_TASK_COMPLETION_TEXT,
+      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+    })
+    await assertWorktreeCreated(pending, context.workspacePath)
 
     context.control.releaseScenarioResponse(WORKTREE_QUEUE_SCENARIO)
     await context.control.command('click', `[data-testid="${first.rowTestId}"]`)

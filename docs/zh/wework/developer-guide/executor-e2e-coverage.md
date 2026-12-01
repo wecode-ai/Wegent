@@ -107,6 +107,8 @@ sidebar_position: 80
 | cloud-worktree-queued-cancel、stand-in-cloud-device | [查看日志](https://github.com/wecode-ai/Wegent/actions/runs/46642839952/job/142628775685) |
 | cloud-worktree-archive-restore | [查看日志](https://github.com/wecode-ai/Wegent/actions/runs/46642839952/job/142628776038) |
 
+仓库中的 Wework 浏览器入口以及 Wegent Web 和服务端执行器用例，按各自注册项目逐例列出。[Playwright 与服务端执行器入口审计](executor-playwright-inventory.md)
+
 ## 文件清单
 
 | 文件 | 云端执行器验证 | 判断依据 |

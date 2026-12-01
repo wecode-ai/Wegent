@@ -1613,6 +1613,13 @@ async function verifyPausedQueueLifecycle(options) {
     directRequestOffset + 2,
     'The next queued message was sent before the active queued turn started'
   )
+  const backgroundTask = await options.verifySubmittedTask?.()
+  if (backgroundTask) {
+    await control.command('clickWhenEnabled', options.newChatSelector)
+    await control.command('waitFor', '[data-testid="desktop-empty-composer-frame"]', {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+  }
   control.releaseQueueManagementFirstResponse()
   await withTimeout(
     control.awaitScenarioRequestCount(
@@ -1623,6 +1630,27 @@ async function verifyPausedQueueLifecycle(options) {
     QUEUE_MANAGEMENT_REQUEST_TIMEOUT_MS,
     'The resumed queue did not drain in its visible order'
   )
+  if (backgroundTask) {
+    await control.command('waitFor', '[data-testid="desktop-empty-composer-frame"]', {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    await control.command(
+      'clickWhenEnabled',
+      `[data-testid="runtime-local-task-row-${backgroundTask.taskId}"]`
+    )
+    const restored = await options.verifySubmittedTask()
+    assert.equal(
+      restored.taskId,
+      backgroundTask.taskId,
+      'Reopening the drained cloud queue switched tasks'
+    )
+    for (const prompt of [QUEUE_DIRECT_THIRD, QUEUE_DIRECT_FIRST, QUEUE_DIRECT_SECOND]) {
+      await control.command('waitFor', '[data-testid="message-turn-navigation-preview"]', {
+        text: prompt,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+    }
+  }
   const directRequests = control.scenarioRequests
     .get('queue_management')
     .slice(directRequestOffset + 1, directRequestOffset + 4)
