@@ -244,8 +244,10 @@ async fn record_one<M: Mysql, R: Redis + Sync>(
             }
             let mut result = record_sync_result::SyncResult::from_ack(device_id, &completion.result);
             result.plugins = vec![record_sync_result::SyncItem::from_value(item)];
+            // Advance the per-plugin revision before touching the shared account
+            // PluginSyncState row so a blocked plugin row cannot starve peers.
+            lease.commit_plugin_revisions(&mut *query, revisions).await?;
             record_sync_result::record_local_completion(&mut query, user_id, &installed, &result, completion.generation, &state, &lease).await?;
-            lease.commit_plugin_revisions(tx, revisions).await?;
             Ok(true)
         },
     )).await.unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")));

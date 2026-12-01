@@ -18,9 +18,39 @@ export function parseRedisUsage(info, samples) {
 
 function increment(before, after, label) {
   if (!Number.isSafeInteger(before) || !Number.isSafeInteger(after) || after < before) {
-    throw new Error(`Invalid or reset resource counter: ${label}`)
+    throw new Error(
+      `Invalid or reset resource counter: ${label} (before=${before}, after=${after})`
+    )
   }
   return after - before
+}
+
+function aggregateMySqlDigests(rows) {
+  const totals = new Map()
+  for (const row of rows) {
+    if (
+      !Number.isSafeInteger(row.statements) ||
+      row.statements < 0 ||
+      !Number.isSafeInteger(row.rowsExamined) ||
+      row.rowsExamined < 0
+    ) {
+      throw new Error(
+        `Invalid or reset resource counter: ${row.digest} (statements=${row.statements}, rowsExamined=${row.rowsExamined})`
+      )
+    }
+    const existing = totals.get(row.digest)
+    if (existing) {
+      existing.statements += row.statements
+      existing.rowsExamined += row.rowsExamined
+    } else {
+      totals.set(row.digest, {
+        digest: row.digest,
+        statements: row.statements,
+        rowsExamined: row.rowsExamined,
+      })
+    }
+  }
+  return totals
 }
 
 export function measureResourceUsage(before, after) {
@@ -33,9 +63,9 @@ export function measureResourceUsage(before, after) {
   if (before.mysql.lost !== 0 || after.mysql.lost !== 0) {
     throw new Error('MySQL Performance Schema lost statement digests')
   }
-  const previous = new Map(before.mysql.digests.map(row => [row.digest, row]))
+  const previous = aggregateMySqlDigests(before.mysql.digests)
   const digests = []
-  for (const row of after.mysql.digests) {
+  for (const row of aggregateMySqlDigests(after.mysql.digests).values()) {
     const old = previous.get(row.digest)
     const statements = increment(old?.statements ?? 0, row.statements, row.digest)
     const rowsExamined = increment(old?.rowsExamined ?? 0, row.rowsExamined, row.digest)

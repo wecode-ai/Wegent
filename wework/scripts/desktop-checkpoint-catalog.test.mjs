@@ -409,6 +409,18 @@ test('database counters exclude the sampler and enforce declared limits', () => 
   }
   assert.deepEqual(summarizeResourceBudget(budget, actual, true).exceeded, ['mysqlStatements'])
   assert.throws(() => measureResourceUsage(after, before), /reset resource counter/)
+  const splitAfter = {
+    ...after,
+    mysql: {
+      ...after.mysql,
+      digests: [
+        { digest: 'a', statements: 1, rowsExamined: 4 },
+        { digest: 'a', statements: 2, rowsExamined: 10 },
+        { digest: 'b', statements: 2, rowsExamined: 7 },
+      ],
+    },
+  }
+  assert.deepEqual(measureResourceUsage(before, splitAfter), actual)
   assert.throws(
     () => measureResourceUsage(before, { ...after, redis: { ...after.redis, identity: 'new' } }),
     /service restarted/

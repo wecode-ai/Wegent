@@ -661,10 +661,11 @@ class RealCloudEnvironment {
       mysqlRequest({
         ...this.mysqlConnectionOptions,
         operation: 'query',
-        sql: `SELECT DIGEST AS digest, COUNT_STAR AS statements,
-                     SUM_ROWS_EXAMINED AS rowsExamined
+        sql: `SELECT DIGEST AS digest, SUM(COUNT_STAR) AS statements,
+                     SUM(SUM_ROWS_EXAMINED) AS rowsExamined
               FROM performance_schema.events_statements_summary_by_digest
               WHERE SCHEMA_NAME = %s AND DIGEST IS NOT NULL
+              GROUP BY DIGEST
               UNION ALL
               SELECT NULL, VARIABLE_VALUE, 0
               FROM performance_schema.global_status

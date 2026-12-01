@@ -255,6 +255,12 @@ async fn persist_registration_result(
                 // Capture each parent before reading dependent device state.
                 let revisions = lease.read_plugin_revisions(&mut *session).await?;
                 lease.verify_owned().await?;
+                // Advance per-plugin revisions before taking the shared account
+                // PluginSyncState row lock so a blocked plugin row cannot stall
+                // unrelated plugin writes.
+                lease
+                    .commit_plugin_revisions(&mut *session, revisions)
+                    .await?;
                 super::record_sync_result::record_device_sync_result_for_installs(
                     &mut session,
                     user_id,
@@ -262,10 +268,7 @@ async fn persist_registration_result(
                     Some(&lease),
                     lease.installation_ids(),
                 )
-                .await?;
-                lease
-                    .commit_plugin_revisions(&mut *session, revisions)
-                    .await
+                .await
             },
         ),
     )

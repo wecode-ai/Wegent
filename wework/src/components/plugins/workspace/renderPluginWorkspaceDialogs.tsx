@@ -226,6 +226,7 @@ export function renderPluginWorkspaceDialogs({
         <UninstallPluginDialog
           pluginName={pendingPluginUninstall.name}
           scope={pendingPluginUninstall.scope}
+          confirmDisabled={reconciliationBlocksActions}
           onCancel={() => setPendingPluginUninstall(null)}
           onConfirm={confirmUninstallPlugin}
         />
