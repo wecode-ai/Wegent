@@ -676,6 +676,9 @@ vi.mock('@/features/workbench/runtimeTaskLifecycle', async () => {
       getTask: () => snapshot,
       getTaskRevision: () => revision,
       syncTranscript: mocks.syncTranscript,
+      subscribeTask(_address: RuntimeTaskAddress, listener: () => void) {
+        return this.subscribe(listener)
+      },
       subscribe(listener: () => void) {
         subscribers.add(listener)
         return () => subscribers.delete(listener)

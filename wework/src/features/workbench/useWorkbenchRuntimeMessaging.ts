@@ -1469,6 +1469,19 @@ export function useWorkbenchRuntimeMessaging({
       })
       // Start the primary request before optimistic navigation mounts task readers.
       // Presentation work must never leave a visible pending task without a runtime request.
+      const launch = {
+        launch_id: crypto.randomUUID(),
+        execution_target: telemetryExecutionTarget(optimisticAddress.deviceId, state.devices),
+        mode: createRequest.initialGoal
+          ? 'goal'
+          : (createRequest.modelOptions?.collaborationMode ??
+                createRequest.modelOptions?.collaboration_mode) === 'plan'
+            ? 'plan'
+            : 'default',
+        surface: options?.openInMainPane === false ? 'non_main' : 'main',
+        has_attachments: Boolean(intent.attachmentIds?.length || intent.attachments?.length),
+      } as const
+      let launchStage: 'attachments' | 'dispatch' = 'attachments'
       const createResponsePromise = (async () => {
         const prepared = await prepareRuntimeAttachmentsForDevice(
           optimisticDeviceId,
@@ -1496,9 +1509,30 @@ export function useWorkbenchRuntimeMessaging({
           deviceId: optimisticAddress.deviceId,
           runtime,
         })
+        launchStage = 'dispatch'
         return executorClient.runtime.createRuntimeTask(createRequest)
       })()
-      void createResponsePromise.catch(() => undefined)
+      track('conversation_launch_requested', launch)
+      void createResponsePromise
+        .then(
+          response => {
+            if (response.accepted) {
+              track('conversation_created', {
+                ...launch,
+                execution_target: telemetryExecutionTarget(
+                  response.deviceId || optimisticAddress.deviceId,
+                  state.devices
+                ),
+              })
+            } else {
+              track('conversation_launch_failed', { ...launch, failure_stage: 'rejected' })
+            }
+          },
+          () => {
+            track('conversation_launch_failed', { ...launch, failure_stage: launchStage })
+          }
+        )
+        .catch(() => undefined)
       logRuntimeTaskLaunchTiming('optimistic-open-started', launchStartedAt, {
         taskId,
         clientUserMessageId: clientUserMessageId ?? null,
@@ -1645,9 +1679,6 @@ export function useWorkbenchRuntimeMessaging({
         } else {
           lifecycleStore.sendAccepted(address)
         }
-        track('conversation_created', {
-          execution_target: telemetryExecutionTarget(address.deviceId, state.devices),
-        })
         if (!options?.ephemeral) {
           void notifyMainRuntimeWorkChanged(
             { deviceId: address.deviceId, taskId: address.taskId },

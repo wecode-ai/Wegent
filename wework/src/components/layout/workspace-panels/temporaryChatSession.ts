@@ -336,14 +336,15 @@ export function createTemporaryChatSession() {
       })
     )
     set('queuedMessages', requested.queue.getSnapshot())
-    stops.push(
-      requested.lifecycleStore.subscribe(() => {
-        if (isCurrent()) {
-          updateViewed()
-          schedule()
-        }
-      })
-    )
+    if (requested.address)
+      stops.push(
+        requested.lifecycleStore.subscribeTask(requested.address, () => {
+          if (isCurrent()) {
+            updateViewed()
+            schedule()
+          }
+        })
+      )
   }
   function reconcile() {
     if (!options) return

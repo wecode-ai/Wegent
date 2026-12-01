@@ -79,6 +79,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         config: &Value,
         result: &Result<(), AppIpcError>,
+        phase: &str,
     ) {
         let Some(user) = config["userId"].as_i64() else {
             return;
@@ -87,6 +88,7 @@ impl RuntimeWorkRpcHandler {
         let mut properties = origin_properties(&origin);
         properties["action"] = json!("dispatch");
         if let Err(error) = result {
+            properties["failure_stage"] = json!(phase);
             let code = error.code.as_str();
             properties["error_code"] = json!(match code {
                 "agent_device_conflict"
@@ -134,7 +136,7 @@ impl RuntimeWorkRpcHandler {
                 | "model_unavailable"
                 | "stand_in_workspace_unavailable" => "prepare",
                 "permission_denied" | "unauthorized" | "forbidden" => "permission",
-                _ => "request",
+                _ => properties["failure_stage"].as_str().unwrap_or("request"),
             });
         }
         let name = format!(
