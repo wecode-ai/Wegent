@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import { SourceMap } from 'node:module'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
@@ -173,6 +173,71 @@ describe('DevTools evidence analysis', () => {
       await rm(directory, { recursive: true, force: true })
     }
   })
+  test.each(['json', 'network', 'timeout'])(
+    'reports safe request context after a loopback %s failure',
+    async mode => {
+      const directory = await mkdtemp(join(tmpdir(), 'devtools-request-failure-'))
+      let requests = 0
+      const controller = new AbortController()
+      let timeoutSpy
+      const server = createServer((request, response) => {
+        requests++
+        request.resume()
+        if (mode === 'network') request.socket.destroy()
+        if (mode === 'json') response.end('private-response-content')
+        if (mode === 'timeout')
+          controller.abort(new DOMException('Controlled request timeout', 'TimeoutError'))
+      })
+      server.listen(0, '127.0.0.1')
+      await once(server, 'listening')
+      try {
+        await mkdir(join(directory, 'desktop-control'))
+        await writeFile(
+          join(directory, 'desktop-control', 'instance.json'),
+          JSON.stringify({
+            address: `127.0.0.1:${server.address().port}`,
+            token: 'private-registry-token',
+          })
+        )
+        if (mode === 'timeout')
+          timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal)
+        const client = await createDevtoolsClient(directory, 5000)
+        const failure = await client({
+          action: 'command',
+          method: 'Runtime.evaluate',
+          target: 17,
+          params: { expression: 'private-expression' },
+        }).catch(error => error)
+        expect(failure).toBeInstanceOf(Error)
+        expect(failure.message).toMatch(
+          /action=command, method=Runtime.evaluate, target=17, elapsedMs=\d+, timeoutMs=5000/
+        )
+        expect(failure.message).toContain(mode === 'json' ? 'JSON response' : 'HTTP request')
+        expect(failure.message).toContain(
+          `error=${{ json: 'SyntaxError', network: 'TypeError', timeout: 'TimeoutError' }[mode]}`
+        )
+        expect(failure.stack).not.toContain('private')
+        expect(failure.stack).not.toContain(directory)
+        expect(failure.stack).not.toContain('127.0.0.1')
+        expect(failure.cause).toBeUndefined()
+        expect(requests).toBe(1)
+        if (mode === 'json') {
+          const unsafe = await client({
+            action: 'private-action',
+            method: 'private-method',
+            target: 'private-target',
+          }).catch(error => error)
+          expect(unsafe.message).toContain('action=unknown')
+          expect(unsafe.stack).not.toContain('private')
+        }
+      } finally {
+        timeoutSpy?.mockRestore()
+        server.closeAllConnections()
+        await new Promise(resolve => server.close(resolve))
+        await rm(directory, { recursive: true, force: true })
+      }
+    }
+  )
   test.each(['trace-parse', 'report-write', 'profiler-stop', 'source-metadata'])(
     'recovers recording state after %s failure',
     async stage => {

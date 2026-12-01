@@ -28,6 +28,7 @@ import { requestExecutor } from '../e2e/desktop/modules/executor-rpc.mjs'
 import { waitForValue } from '../e2e/desktop/modules/workspace-agent-setup.mjs'
 import { waitForClosedStartupSplash } from '../e2e/desktop/modules/native-window-state.mjs'
 import { withTimeout } from '../e2e/desktop/modules/shared.mjs'
+import { collectCleanupErrors } from '../e2e/desktop/modules/cleanup.mjs'
 import {
   createDevtoolsClient,
   startPerformanceRecording,
@@ -670,6 +671,22 @@ async function preparePendingIssues(control, rpc, timeoutMs) {
   return { projectId: project.id, issues, pendingIssueSelector }
 }
 
+export async function cleanupRendererProfile(cleanups, primaryFailure) {
+  const errors = await collectCleanupErrors(cleanups)
+  if (primaryFailure !== undefined) {
+    if (errors.length)
+      throw new AggregateError(
+        [primaryFailure, ...errors],
+        `${primaryFailure.message}; renderer cleanup also failed (${errors.length})`,
+        { cause: primaryFailure }
+      )
+    throw primaryFailure
+  }
+  if (errors.length === 1) throw errors[0]
+  if (errors.length)
+    throw new AggregateError(errors, 'Renderer profile cleanup failed', { cause: errors[0] })
+}
+
 export function createDesktopScenario({
   uiTimeoutMs,
   modelResponseTimeoutMs,
@@ -983,6 +1000,7 @@ export function createDesktopScenario({
       let recording = false
       const command = (method, params) => client({ action: 'command', target, method, params })
       let probingTurnUpdates = false
+      let failure
       try {
         if (measureHistory) {
           const taskIds = new Set()
@@ -1256,16 +1274,22 @@ export function createDesktopScenario({
             'Renderer exceeds a limit; see renderer-threshold-measurements.json'
           )
         }
+      } catch (error) {
+        failure = error
+        throw error
       } finally {
-        try {
-          if (probingTurnUpdates) await evaluate('window.__weworkProfileTurnUpdates?.stop()')
-        } finally {
-          try {
-            if (recording) await finishRecording()
-          } finally {
-            await client({ action: 'detach', target })
-          }
-        }
+        await cleanupRendererProfile(
+          [
+            async () => {
+              if (probingTurnUpdates) await evaluate('window.__weworkProfileTurnUpdates?.stop()')
+            },
+            async () => {
+              if (recording) await finishRecording()
+            },
+            () => client({ action: 'detach', target }),
+          ],
+          failure
+        )
       }
     },
   }

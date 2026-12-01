@@ -2,11 +2,41 @@
 import { runInNewContext } from 'node:vm'
 import { expect, test } from 'vitest'
 import {
+  cleanupRendererProfile,
   formatRendererThreadTiming,
   installTurnUpdateProbe,
   peakTenSecondCpu,
 } from './profile-renderer.mjs'
 import { readRendererCatalogActivity } from './renderer-profile-diagnostics.mjs'
+
+test.each([
+  { primary: true, cleanupFailures: 2 },
+  { primary: false, cleanupFailures: 1 },
+  { primary: true, cleanupFailures: 0 },
+])('preserves profile and cleanup failures: %j', async ({ primary, cleanupFailures }) => {
+  const warmupFailure = primary ? new SyntaxError('Warmup request failed') : undefined
+  const failures = Array.from(
+    { length: cleanupFailures },
+    (_, index) => new Error(`Cleanup ${index} failed`)
+  )
+  const attempted = []
+  const failure = await cleanupRendererProfile(
+    ['probe', 'recording', 'detach'].map((step, index) => async () => {
+      attempted.push(step)
+      if (failures[index]) throw failures[index]
+    }),
+    warmupFailure
+  ).catch(error => error)
+  expect(attempted).toEqual(['probe', 'recording', 'detach'])
+  if (primary && cleanupFailures) {
+    expect(failure).toBeInstanceOf(AggregateError)
+    expect(failure.message).toBe('Warmup request failed; renderer cleanup also failed (2)')
+    expect(failure.cause).toBe(warmupFailure)
+    expect(failure.errors).toEqual([warmupFailure, ...failures])
+  } else {
+    expect(failure).toBe(warmupFailure ?? failures[0])
+  }
+})
 
 test('exports only allowlisted renderer trace timing and preserves missing thread duration', () => {
   const primary = { pid: 10, tid: 2 }

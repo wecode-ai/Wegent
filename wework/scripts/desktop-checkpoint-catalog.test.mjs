@@ -12,6 +12,7 @@ import {
   readDesktopCheckpointDefinitions,
 } from '../e2e/desktop/checkpoint-catalog.mjs'
 import { desktopCheckpointArgs, expandDesktopCheckpoints } from '../e2e/desktop/checkpoints.mjs'
+import { startResourceBudget } from '../e2e/desktop/resource-budget-report.mjs'
 import {
   measureResourceUsage,
   parseRedisUsage,
@@ -373,7 +374,7 @@ test('routing and classifier test changes select the desktop smoke checkpoints',
   }
 })
 
-test('database counters exclude the sampler and enforce declared limits', () => {
+test('database counters exclude the sampler and enforce declared limits', async () => {
   const before = {
     mysql: {
       processId: 1,
@@ -413,4 +414,24 @@ test('database counters exclude the sampler and enforce declared limits', () => 
     () => measureResourceUsage(before, { ...after, redis: { ...after.redis, identity: 'new' } }),
     /service restarted/
   )
+
+  const directory = mkdtempSync(join(tmpdir(), 'desktop-resource-report-'))
+  try {
+    const snapshots = [after, before]
+    const checkpoint = 'conversation-event-remote-docker'
+    const finish = await startResourceBudget(
+      checkpoint,
+      { snapshotResourceUsage: async () => snapshots.shift() },
+      directory
+    )
+    await assert.rejects(finish(), /Invalid or reset resource counter: a/)
+    const report = JSON.parse(
+      readFileSync(join(directory, `resource-budget-${checkpoint}.json`), 'utf8')
+    )
+    assert.equal(report.status, 'invalid')
+    assert.match(report.error, /Invalid or reset resource counter: a/)
+    assert.deepEqual(report.counterSnapshots, { before: after, after: before })
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
 })

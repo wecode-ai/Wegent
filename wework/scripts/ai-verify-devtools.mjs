@@ -3,6 +3,32 @@ import { join, dirname, resolve, relative, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { SourceMap } from 'node:module'
 
+const CONTROL_ACTIONS = new Set(['targets', 'command', 'events', 'detach', 'screenshot'])
+const TRANSPORT_ERROR_NAMES = new Set([
+  'AbortError',
+  'TimeoutError',
+  'SyntaxError',
+  'TypeError',
+  'RangeError',
+])
+
+function controlRequestContext(input, startedAt, timeoutMs) {
+  const context = { action: CONTROL_ACTIONS.has(input?.action) ? input.action : 'unknown' }
+  if (
+    input?.action === 'command' &&
+    typeof input.method === 'string' &&
+    /^[A-Z][A-Za-z0-9]{0,63}\.[a-z][A-Za-z0-9]{0,63}$/.test(input.method)
+  ) {
+    context.method = input.method
+  }
+  if (Number.isSafeInteger(input?.target)) context.target = input.target
+  context.elapsedMs = Math.round(performance.now() - startedAt)
+  context.timeoutMs = Number.isSafeInteger(timeoutMs) ? timeoutMs : 'invalid'
+  return Object.entries(context)
+    .map(([key, value]) => `${key}=${value}`)
+    .join(', ')
+}
+
 export async function createDesktopControlClient(directory, endpoint, timeoutMs = 30_000) {
   const registry = join(directory, 'desktop-control')
   const files = (await readdir(registry)).filter(name => name.endsWith('.json'))
@@ -11,13 +37,25 @@ export async function createDesktopControlClient(directory, endpoint, timeoutMs 
   if (!/^127\.0\.0\.1:\d+$/.test(record.address))
     throw new Error('Desktop control requires loopback transport')
   return async input => {
-    const response = await fetch(`http://${record.address}${endpoint}`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${record.token}`, 'content-type': 'application/json' },
-      body: JSON.stringify(input),
-      signal: AbortSignal.timeout(timeoutMs),
-    })
-    const body = await response.json()
+    const startedAt = performance.now()
+    let phase = 'HTTP request'
+    let response
+    let body
+    try {
+      response = await fetch(`http://${record.address}${endpoint}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${record.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify(input),
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+      phase = 'JSON response'
+      body = await response.json()
+    } catch (error) {
+      const name = TRANSPORT_ERROR_NAMES.has(error?.name) ? error.name : 'Error'
+      throw new Error(
+        `Desktop control ${phase} failed (${controlRequestContext(input, startedAt, timeoutMs)}, error=${name})`
+      )
+    }
     if (!response.ok || !body.ok)
       throw new Error(body.error ?? `Desktop control HTTP ${response.status}`)
     return body.data
