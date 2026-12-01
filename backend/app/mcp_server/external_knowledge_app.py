@@ -4,24 +4,30 @@
 
 """Starlette app factory for external knowledge MCP integrations."""
 
+import json
 import logging
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from functools import partial
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 
+from mcp.shared.version import SUPPORTED_PROTOCOL_VERSIONS
+from mcp.types import JSONRPCNotification, JSONRPCRequest
+from pydantic import ValidationError
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.config import settings
 from app.core.rate_limit import (
     ExternalMcpRateLimitStatus,
     check_external_mcp_dimension_rate_limit,
     check_external_mcp_rate_limit,
+    external_mcp_rate_limit_retry_after,
+    get_external_mcp_client_ip,
     hash_rate_limit_value,
 )
 from app.mcp_server.server import (
@@ -40,6 +46,12 @@ from app.mcp_server.server import (
 )
 
 logger = logging.getLogger(__name__)
+
+MCP_PROTOCOL_VERSION_HEADER = "mcp-protocol-version"
+MCP_SERVER_DISCOVER_METHOD = "server/discover"
+LEGACY_MCP_PROTOCOL_VERSIONS = tuple(SUPPORTED_PROTOCOL_VERSIONS)
+LEGACY_DISCOVERY_CACHE_TTL_MS = 300_000
+MAX_PROTOCOL_PROBE_BODY_BYTES = 64 * 1024
 
 
 def build_external_knowledge_mcp_app(
@@ -73,6 +85,7 @@ def build_external_knowledge_mcp_app(
 
     base_app = Starlette(debug=False, routes=routes, lifespan=lifespan)
     base_app.add_middleware(_ExternalKnowledgeRateLimitMiddleware)
+    base_app.add_middleware(_ExternalKnowledgeProtocolMiddleware)
     base_app.add_middleware(_ExternalKnowledgeAuthMiddleware, mount_path=mount_path)
     base_app.add_middleware(EmptyPathToSlashMiddleware)
     return base_app
@@ -180,7 +193,7 @@ async def _check_download_preauth_rate_limit(
     if not settings.EXTERNAL_KNOWLEDGE_MCP_DOWNLOAD_RATE_LIMIT_ENABLED:
         return None
 
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = get_external_mcp_client_ip(request)
     ip_hash = hash_rate_limit_value(client_ip)
     ip_status = await run_in_threadpool(
         partial(
@@ -193,7 +206,10 @@ async def _check_download_preauth_rate_limit(
             ),
         )
     )
-    rate_limit_response = _download_rate_limit_response(ip_status)
+    rate_limit_response = _download_rate_limit_response(
+        ip_status,
+        settings.EXTERNAL_KNOWLEDGE_MCP_DOWNLOAD_PREAUTH_IP_RATE_LIMIT_WINDOW_SECONDS,
+    )
     if rate_limit_response is not None:
         return rate_limit_response
 
@@ -210,7 +226,10 @@ async def _check_download_preauth_rate_limit(
             ),
         )
     )
-    return _download_rate_limit_response(document_status)
+    return _download_rate_limit_response(
+        document_status,
+        settings.EXTERNAL_KNOWLEDGE_MCP_DOWNLOAD_PREAUTH_DOCUMENT_RATE_LIMIT_WINDOW_SECONDS,
+    )
 
 
 async def _check_download_rate_limit(
@@ -232,16 +251,23 @@ async def _check_download_rate_limit(
             ),
         )
     )
-    return _download_rate_limit_response(rate_limit_status)
+    return _download_rate_limit_response(
+        rate_limit_status,
+        settings.EXTERNAL_KNOWLEDGE_MCP_DOWNLOAD_RATE_LIMIT_WINDOW_SECONDS,
+    )
 
 
 def _download_rate_limit_response(
     status: ExternalMcpRateLimitStatus,
+    window_seconds: int,
 ) -> JSONResponse | None:
     if status == ExternalMcpRateLimitStatus.LIMITED:
         return JSONResponse(
             {"error": "Rate limit exceeded", "code": "rate_limited"},
             status_code=429,
+            headers={
+                "Retry-After": str(external_mcp_rate_limit_retry_after(window_seconds))
+            },
         )
     if status == ExternalMcpRateLimitStatus.UNAVAILABLE:
         return JSONResponse(
@@ -365,12 +391,16 @@ class _ExternalKnowledgeRateLimitMiddleware:
                 request,
                 namespace="transport",
                 limit=settings.EXTERNAL_KNOWLEDGE_MCP_RATE_LIMIT_REQUESTS,
+                token_limit=settings.EXTERNAL_KNOWLEDGE_MCP_TOKEN_RATE_LIMIT_REQUESTS,
                 window_seconds=(
                     settings.EXTERNAL_KNOWLEDGE_MCP_RATE_LIMIT_WINDOW_SECONDS
                 ),
             )
         )
         if rate_limit_status == ExternalMcpRateLimitStatus.LIMITED:
+            retry_after = external_mcp_rate_limit_retry_after(
+                settings.EXTERNAL_KNOWLEDGE_MCP_RATE_LIMIT_WINDOW_SECONDS
+            )
             await _send_json_error(
                 scope,
                 receive,
@@ -378,6 +408,7 @@ class _ExternalKnowledgeRateLimitMiddleware:
                 error="Rate limit exceeded",
                 code="rate_limited",
                 status_code=429,
+                headers={"Retry-After": str(retry_after)},
             )
             return
         if rate_limit_status == ExternalMcpRateLimitStatus.UNAVAILABLE:
@@ -394,6 +425,175 @@ class _ExternalKnowledgeRateLimitMiddleware:
         await self.app(scope, receive, send)
 
 
+class _ExternalKnowledgeProtocolMiddleware:
+    """Handle unsupported MCP discovery without spending transport quota.
+
+    The pinned server SDK supports the initialize handshake through
+    ``2025-11-25``. Newer clients probe with ``server/discover`` first and only
+    fall back after learning which versions the server supports. Answer that
+    probe with the supported legacy versions and cache scope, so clients can
+    take the supported path before request-rate accounting begins.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") != "http" or scope.get("method") != "POST":
+            await self.app(scope, receive, send)
+            return
+        if _external_knowledge_subpath(scope) not in {"/sse", "/sse/"}:
+            await self.app(scope, receive, send)
+            return
+
+        request = Request(scope, receive=receive)
+        requested_version = request.headers.get(MCP_PROTOCOL_VERSION_HEADER)
+        if not requested_version or requested_version in LEGACY_MCP_PROTOCOL_VERSIONS:
+            await self.app(scope, receive, send)
+            return
+
+        initialize_body = await _handle_unsupported_mcp_protocol(
+            request, scope, receive, send, requested_version
+        )
+        if initialize_body is None:
+            return
+
+        async def receive_initialize() -> Message:
+            nonlocal initialize_body
+            if initialize_body is None:
+                return await receive()
+            message: Message = {
+                "type": "http.request",
+                "body": initialize_body,
+                "more_body": False,
+            }
+            initialize_body = None
+            return message
+
+        await self.app(scope, receive_initialize, send)
+
+
+async def _handle_unsupported_mcp_protocol(
+    request: Request,
+    scope: Scope,
+    receive: Receive,
+    send: Send,
+    requested_version: str,
+) -> bytes | None:
+    """Respond to unsupported requests or forward a legacy initialize body."""
+    content_length = request.headers.get("content-length")
+    try:
+        content_length_value = int(content_length) if content_length else 0
+    except ValueError:
+        content_length_value = MAX_PROTOCOL_PROBE_BODY_BYTES + 1
+    if content_length_value > MAX_PROTOCOL_PROBE_BODY_BYTES:
+        await _send_protocol_probe_too_large(scope, receive, send)
+        return
+
+    body = bytearray()
+    try:
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > MAX_PROTOCOL_PROBE_BODY_BYTES:
+                await _send_protocol_probe_too_large(scope, receive, send)
+                return
+            body.extend(chunk)
+    except ClientDisconnect:
+        return
+
+    try:
+        payload = json.loads(body)
+    except (ValueError, RecursionError):
+        await _send_json_response(
+            scope,
+            receive,
+            send,
+            _jsonrpc_error(None, -32700, "Parse error"),
+            status_code=400,
+        )
+        return
+    try:
+        message = (
+            JSONRPCNotification.model_validate(payload, strict=True)
+            if isinstance(payload, dict) and "id" not in payload
+            else JSONRPCRequest.model_validate(payload, strict=True)
+        )
+    except ValidationError:
+        await _send_json_response(
+            scope,
+            receive,
+            send,
+            _jsonrpc_error(None, -32600, "Invalid Request"),
+            status_code=400,
+        )
+        return
+    if isinstance(message, JSONRPCNotification):
+        await Response(status_code=202)(scope, receive, send)
+        return
+
+    if message.method == "initialize":
+        return bytes(body)
+
+    status_code, response_payload = _unsupported_protocol_response(
+        message, requested_version
+    )
+    await _send_json_response(
+        scope, receive, send, response_payload, status_code=status_code
+    )
+
+
+def _unsupported_protocol_response(
+    message: JSONRPCRequest, requested_version: str
+) -> tuple[int, dict[str, Any]]:
+    request_id = message.id
+    if message.method == MCP_SERVER_DISCOVER_METHOD:
+        return 200, {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": {
+                "supportedVersions": list(LEGACY_MCP_PROTOCOL_VERSIONS),
+                "capabilities": {},
+                "cacheScope": "private",
+                "ttlMs": LEGACY_DISCOVERY_CACHE_TTL_MS,
+                "resultType": "complete",
+            },
+        }
+    return 400, _jsonrpc_error(
+        request_id,
+        -32022,
+        "Unsupported protocol version",
+        {
+            "supported": list(LEGACY_MCP_PROTOCOL_VERSIONS),
+            "requested": requested_version,
+        },
+    )
+
+
+def _jsonrpc_error(
+    request_id: Any,
+    code: int,
+    message: str,
+    data: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    error: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = data
+    return {"jsonrpc": "2.0", "id": request_id, "error": error}
+
+
+async def _send_protocol_probe_too_large(
+    scope: Scope,
+    receive: Receive,
+    send: Send,
+) -> None:
+    await _send_json_response(
+        scope,
+        receive,
+        send,
+        {"error": "Protocol probe body too large", "code": "request_too_large"},
+        status_code=413,
+    )
+
+
 async def _send_json_error(
     scope: Scope,
     receive: Receive,
@@ -402,8 +602,25 @@ async def _send_json_error(
     error: str,
     code: str,
     status_code: int,
+    headers: dict[str, str] | None = None,
 ) -> None:
-    response = JSONResponse({"error": error, "code": code}, status_code=status_code)
+    response = JSONResponse(
+        {"error": error, "code": code},
+        status_code=status_code,
+        headers=headers,
+    )
+    await response(scope, receive, send)
+
+
+async def _send_json_response(
+    scope: Scope,
+    receive: Receive,
+    send: Send,
+    payload: dict[str, Any],
+    *,
+    status_code: int,
+) -> None:
+    response = JSONResponse(payload, status_code=status_code)
     await response(scope, receive, send)
 
 
