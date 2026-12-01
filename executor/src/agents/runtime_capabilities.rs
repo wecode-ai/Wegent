@@ -2028,6 +2028,11 @@ fn plan_coordinate_roles<'a>(
         return Err("Native subagents cannot isolate the Issue manager grant".into());
     }
     let mut member_request = cloud_native.then(|| claude_mcp::cloud_member_request(request));
+    let exclusive_mcps = if cloud_native {
+        super::coordinate_dispatch::exclusive_resources(request)
+    } else {
+        BTreeSet::new()
+    };
     for bot in members {
         if bot
             .get("shell_type")
@@ -2068,7 +2073,8 @@ fn plan_coordinate_roles<'a>(
         };
         if let Some(member_request) = &mut member_request {
             member_request.bot = json!([bot]);
-            let (servers, unavailable) = claude_mcp::cloud_member_servers(member_request);
+            let (servers, unavailable) =
+                claude_mcp::cloud_member_servers(member_request, &exclusive_mcps);
             roles.member_mcps.insert(name.clone(), servers);
             if !unavailable.is_empty() {
                 let warning = format!(
@@ -2966,8 +2972,13 @@ mod tests {
                     "skill_refs":{"review":{"skill_id":41}}},
                 {"name":"reviewer","skills":["review"],"preload_skills":["review", "stale"],
                     "skill_refs":{"review":{"skill_id":42}}},
-                {"name":"private","skills":["report"],"exclusive_resources":["report","stale"]}
+                {"name":"private","skills":["report"],"exclusive_resources":["report","stale"],
+                    "mcp_servers":[
+                        {"name":"${{team_namespace}}","url":"https://fixture.invalid/private"},
+                        {"name":"lookup","url":"https://fixture.invalid/shared"}
+                    ]}
             ]),
+            team_namespace: Some("report".into()),
             ..Default::default()
         };
         request.extra.insert("mode".into(), json!("coordinate"));
@@ -2978,6 +2989,10 @@ mod tests {
         let plan = cloud_coordinate_roles(&request).unwrap().unwrap();
         assert_eq!(plan.native["reviewer"].skills, Some(vec!["review"]));
         assert!(plan.native["private"].skills.is_none());
+        assert_eq!(
+            plan.member_mcps["private"].keys().collect::<Vec<_>>(),
+            vec!["lookup"]
+        );
         assert_eq!(request.bot[2]["skills"], json!([]));
         assert!(required_skill_names(&request).is_empty());
         assert_eq!(warnings.len(), 1);

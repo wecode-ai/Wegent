@@ -240,11 +240,15 @@ fn bind_manager_roles(
 
 pub(super) fn cloud_member_servers(
     member: &ExecutionRequest,
+    exclusive: &BTreeSet<String>,
 ) -> (BTreeMap<String, Value>, Vec<String>) {
     let context = member.variable_context();
     let mut unavailable = Vec::new();
     let mut servers = configured_member_servers(member);
     servers.retain(|name, raw| {
+        if exclusive.contains(name) {
+            return false;
+        }
         let result = normalize_member_server(name, raw)
             .and_then(|()| bind_member_server(raw, &context, None));
         if result.is_err() {
@@ -911,7 +915,7 @@ mod tests {
             .stdin("user input");
         let mut member_request = cloud_member_request(&request);
         member_request.bot = json!([request.bot[1]]);
-        let (role_servers, unavailable) = cloud_member_servers(&member_request);
+        let (role_servers, unavailable) = cloud_member_servers(&member_request, &BTreeSet::new());
         assert!(unavailable.is_empty());
         let member_mcps = BTreeMap::from([("reviewer".into(), role_servers)]);
         let (bound, requires_role_exclusions) = bind_cloud_roles(
