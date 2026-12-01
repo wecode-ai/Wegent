@@ -2,7 +2,13 @@
 import { act, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { useElementGeometry, useElementTypography, type GeometrySnapshot } from './dom-events'
+import {
+  createBodyFlagRef,
+  useElementGeometry,
+  useElementTypography,
+  useElementWidth,
+  type GeometrySnapshot,
+} from './dom-events'
 
 let root: Root
 let container: HTMLDivElement
@@ -78,6 +84,16 @@ test('measures attached refs before display and retains native subscriptions acr
   )
 })
 
+test('retains the body flag until every overlapping surface unmounts', () => {
+  const ref = createBodyFlagRef('data-test-overlay')
+  act(() => root.render([<div key="first" ref={ref} />, <div key="second" ref={ref} />]))
+  expect(document.body.hasAttribute('data-test-overlay')).toBe(true)
+  act(() => root.render([<div key="second" ref={ref} />]))
+  expect(document.body.hasAttribute('data-test-overlay')).toBe(true)
+  act(() => root.render(null))
+  expect(document.body.hasAttribute('data-test-overlay')).toBe(false)
+})
+
 test('updates from observed geometry changes and captured descendant scrolls', () => {
   act(() => root.render(<Probe />))
   left = 30
@@ -88,6 +104,33 @@ test('updates from observed geometry changes and captured descendant scrolls', (
     container.querySelector('[data-anchor]')!.dispatchEvent(new Event('scroll', { bubbles: false }))
   )
   expect(snapshot()?.elements[0]?.left).toBe(50)
+})
+
+test('width-only consumers measure the border box and ignore descendant scrolling', () => {
+  function WidthProbe() {
+    const [width, attach] = useElementWidth<HTMLDivElement>()
+    return (
+      <div ref={attach}>
+        <span>{width}</span>
+      </div>
+    )
+  }
+  act(() => root.render(<WidthProbe />))
+  const child = container.querySelector('span')!
+  expect(child.textContent).toBe('80')
+  const measure = vi.mocked(HTMLElement.prototype.getBoundingClientRect)
+  measure.mockClear()
+  act(() => child.dispatchEvent(new Event('scroll')))
+  expect(measure).not.toHaveBeenCalled()
+  act(() =>
+    observers[0].callback(
+      [{ borderBoxSize: [{ inlineSize: 120 }] }] as ResizeObserverEntry[],
+      observers[0] as unknown as ResizeObserver
+    )
+  )
+  expect(child.textContent).toBe('120')
+  act(() => root.render(null))
+  expect(observers[0].disconnect).toHaveBeenCalledOnce()
 })
 
 test('rebinds a replacement element even when the RefObject remains unchanged', () => {
@@ -173,9 +216,18 @@ test('measures typography on layout changes without reading it on content-only c
   const readWidth = vi
     .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
     .mockImplementation(() => width)
-  function TypographyProbe({ theme, text }: { theme: string; text: string }) {
+  const readStyle = vi.spyOn(window, 'getComputedStyle')
+  function TypographyProbe({
+    theme,
+    text,
+    layoutRevision,
+  }: {
+    theme: string
+    text: string
+    layoutRevision?: string
+  }) {
     const ref = useRef<HTMLDivElement>(null)
-    const typography = useElementTypography(ref, [])
+    const typography = useElementTypography(ref, [], true, layoutRevision)
     return (
       <div className="collaboration-theme" data-theme={theme}>
         <div ref={ref}>{text}</div>
@@ -187,13 +239,44 @@ test('measures typography on layout changes without reading it on content-only c
   act(() => root.render(<TypographyProbe theme="light" text="partial" />))
   expect(container.querySelector('output')?.textContent).toBe('400')
   readWidth.mockClear()
+  readStyle.mockClear()
   act(() => root.render(<TypographyProbe theme="light" text="complete" />))
   expect(readWidth).not.toHaveBeenCalled()
+  expect(readStyle).not.toHaveBeenCalled()
 
-  width = 320
-  notify()
+  const observer = observers[0]
+  const element = container.querySelector('.collaboration-theme > div')!
+  const observeWidth = (observedWidth: number, height: number) =>
+    act(() =>
+      observer.callback(
+        [
+          {
+            target: element,
+            contentRect: new DOMRect(0, 0, observedWidth, height),
+          } as ResizeObserverEntry,
+        ],
+        observer as unknown as ResizeObserver
+      )
+    )
+  observeWidth(400, 800)
+  expect(readStyle).not.toHaveBeenCalled()
+  observeWidth(320, 800)
   expect(container.querySelector('output')?.textContent).toBe('320')
-  readWidth.mockClear()
-  await act(async () => root.render(<TypographyProbe theme="dark" text="complete" />))
+  expect(readWidth).not.toHaveBeenCalled()
+  readStyle.mockClear()
+  width = 560
+  act(() => root.render(<TypographyProbe theme="light" text="complete" layoutRevision="split" />))
+  // The committed layout publishes its real width without waiting for ResizeObserver.
+  expect(container.querySelector('output')?.textContent).toBe('560')
   expect(readWidth).toHaveBeenCalledOnce()
+  expect(readStyle).not.toHaveBeenCalled()
+  readWidth.mockClear()
+  observeWidth(560, 1200)
+  expect(readWidth).not.toHaveBeenCalled()
+  expect(readStyle).not.toHaveBeenCalled()
+  await act(async () =>
+    root.render(<TypographyProbe theme="dark" text="complete" layoutRevision="split" />)
+  )
+  expect(readWidth).toHaveBeenCalledOnce()
+  expect(readStyle).toHaveBeenCalled()
 })

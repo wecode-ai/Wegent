@@ -4,7 +4,7 @@
 //! artifacts without sending credentials to the cloud or LLM.
 
 use std::{
-    collections::HashMap,
+    collections::{hash_map::Entry, HashMap},
     env, fs,
     path::{Component, Path, PathBuf},
     process::Stdio,
@@ -14,7 +14,11 @@ use std::{
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::{json, Value};
-use tokio::{process::Command, sync::Mutex, task::JoinHandle};
+use tokio::{
+    process::Command,
+    sync::{watch, Mutex},
+    task::JoinHandle,
+};
 use uuid::Uuid;
 
 use crate::local::app_ipc::AppIpcError;
@@ -22,6 +26,10 @@ use crate::local::app_ipc::AppIpcError;
 use super::util::string_field;
 use tools::{parse_tool_spec, resolve_auth_tool, LocalAuthToolSpec};
 
+mod commands;
+use commands::run_plugin_command;
+mod resolution;
+use resolution::resolve_request;
 mod connection_tools;
 mod diagnostics;
 pub(crate) use connection_tools::{
@@ -52,14 +60,148 @@ struct LocalAuthSpec {
 struct BrowserAuthSession {
     plugin_key: String,
     connector_slug: String,
+    marketplace_id: Option<String>,
+    plugin_root: Option<PathBuf>,
     state: Arc<Mutex<Value>>,
     task: JoinHandle<()>,
 }
 
 static BROWSER_AUTH_SESSIONS: OnceLock<Mutex<HashMap<String, BrowserAuthSession>>> =
     OnceLock::new();
+static MARKETPLACE_AUTH: OnceLock<std::sync::Mutex<MarketplaceAuth>> = OnceLock::new();
 
 const DEFAULT_COMMAND_TIMEOUT_SECONDS: u64 = 45;
+
+#[derive(Default)]
+struct MarketplaceAuth {
+    removals: HashMap<PathBuf, MarketplaceRemovalPhase>,
+    qr_operations: HashMap<Uuid, (PathBuf, watch::Receiver<()>)>,
+}
+
+fn marketplace_auth() -> &'static std::sync::Mutex<MarketplaceAuth> {
+    MARKETPLACE_AUTH.get_or_init(Default::default)
+}
+
+enum MarketplaceRemovalPhase {
+    Draining,
+    CleaningUp(PathBuf),
+}
+
+impl MarketplaceAuth {
+    fn check_removal(&self, plugin_root: &Path) -> Result<(), AppIpcError> {
+        if self
+            .removals
+            .keys()
+            .any(|cache| plugin_root.starts_with(cache))
+        {
+            return Err(AppIpcError::new(
+                "marketplace_removal_in_progress",
+                "The plugin marketplace is being removed",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct MarketplaceRemoval(PathBuf);
+
+impl MarketplaceRemoval {
+    pub(super) fn begin(cache: PathBuf) -> Result<Self, AppIpcError> {
+        let mut auth = marketplace_auth().lock().unwrap();
+        let Entry::Vacant(entry) = auth.removals.entry(cache.clone()) else {
+            return Err(AppIpcError::new(
+                "marketplace_management_failed",
+                "This marketplace is already being removed",
+            ));
+        };
+        entry.insert(MarketplaceRemovalPhase::Draining);
+        Ok(Self(cache))
+    }
+
+    pub(super) fn begin_cleanup(&self, codex_home: &Path) {
+        *marketplace_auth()
+            .lock()
+            .unwrap()
+            .removals
+            .get_mut(&self.0)
+            .expect("marketplace removal guard is active") =
+            MarketplaceRemovalPhase::CleaningUp(codex_home.to_path_buf());
+    }
+
+    pub(super) fn cleaning_marketplaces(codex_home: &Path) -> Vec<String> {
+        marketplace_auth()
+            .lock()
+            .unwrap()
+            .removals
+            .iter()
+            .filter(|(_, phase)| {
+                matches!(phase, MarketplaceRemovalPhase::CleaningUp(home) if home == codex_home)
+            })
+            .filter_map(|(cache, _)| cache.file_name()?.to_str().map(str::to_owned))
+            .collect()
+    }
+
+    pub(super) async fn wait_for_qr_auth(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), AppIpcError> {
+        let pending: Vec<_> = marketplace_auth()
+            .lock()
+            .unwrap()
+            .qr_operations
+            .values()
+            .filter(|(root, _)| root.starts_with(&self.0))
+            .map(|(_, done)| done.clone())
+            .collect();
+        tokio::time::timeout_at(
+            deadline,
+            futures_util::future::join_all(pending.into_iter().map(|mut done| async move {
+                let _ = done.changed().await;
+            })),
+        )
+        .await
+        .map_err(|_| {
+            AppIpcError::new(
+                "marketplace_auth_busy",
+                "Wait for plugin authorization to finish and retry marketplace removal",
+            )
+        })?;
+        Ok(())
+    }
+}
+
+impl Drop for MarketplaceRemoval {
+    fn drop(&mut self) {
+        marketplace_auth().lock().unwrap().removals.remove(&self.0);
+    }
+}
+
+struct QrAuthOperation {
+    id: Uuid,
+    _done: watch::Sender<()>,
+}
+
+impl QrAuthOperation {
+    fn begin(plugin_root: &Path) -> Result<Self, AppIpcError> {
+        let mut auth = marketplace_auth().lock().unwrap();
+        let root = canonical_plugin_root(plugin_root)?;
+        auth.check_removal(&root)?;
+        let id = Uuid::new_v4();
+        let (done, receiver) = watch::channel(());
+        auth.qr_operations.insert(id, (root, receiver));
+        Ok(Self { id, _done: done })
+    }
+}
+
+impl Drop for QrAuthOperation {
+    fn drop(&mut self) {
+        marketplace_auth()
+            .lock()
+            .unwrap()
+            .qr_operations
+            .remove(&self.id);
+    }
+}
 
 pub async fn health(payload: Value) -> Result<Value, AppIpcError> {
     if gitlab_cli::is_target(&payload) {
@@ -68,7 +210,7 @@ pub async fn health(payload: Value) -> Result<Value, AppIpcError> {
     if github_cli::is_target(&payload) {
         return github_cli::health().await;
     }
-    let (plugin_root, spec) = resolve_request(&payload)?;
+    let (plugin_root, spec) = resolve_request(&payload).await?;
     // A source that still owns its credential remains usable without the cloud.
     let local = async {
         let tool = resolve_auth_tool(spec.tool.as_ref(), false).await?;
@@ -110,10 +252,11 @@ pub async fn start(payload: Value) -> Result<Value, AppIpcError> {
     if github_cli::is_target(&payload) {
         return github_cli::start().await;
     }
-    let (plugin_root, spec) = resolve_request(&payload)?;
+    let (plugin_root, spec) = resolve_request(&payload).await?;
     if spec.kind == "browser_oauth" {
         return start_browser_auth(payload, plugin_root, spec).await;
     }
+    let _operation = QrAuthOperation::begin(&plugin_root)?;
     let tool = resolve_auth_tool(spec.tool.as_ref(), true).await?;
     let result = run_plugin_command(
         &plugin_root,
@@ -137,10 +280,11 @@ pub async fn poll(payload: Value) -> Result<Value, AppIpcError> {
     if github_cli::is_target(&payload) {
         return poll_browser_auth(&payload).await;
     }
-    let (plugin_root, spec) = resolve_request(&payload)?;
+    let (plugin_root, spec) = resolve_request(&payload).await?;
     if spec.kind == "browser_oauth" {
         return poll_browser_auth(&payload).await;
     }
+    let _operation = QrAuthOperation::begin(&plugin_root)?;
     // Force non-blocking poll regardless of manifest args.
     let mut command = spec.poll.clone();
     ensure_wait_seconds_zero(&mut command);
@@ -162,28 +306,86 @@ pub async fn poll(payload: Value) -> Result<Value, AppIpcError> {
 
 pub async fn logout(payload: Value) -> Result<Value, AppIpcError> {
     if github_cli::is_target(&payload) {
-        cancel_connector_sessions("github", "wework-github-cli").await;
+        cancel_browser_auth_sessions(|session| {
+            session.plugin_root.is_none()
+                && session.plugin_key == "github"
+                && session.connector_slug == "wework-github-cli"
+        })
+        .await;
         return github_cli::logout().await;
     }
-    let (plugin_root, spec) = resolve_request(&payload)?;
+    let (plugin_root, spec) = resolve_request(&payload).await?;
     let plugin_key = string_field(&payload, "pluginKey")
         .or_else(|| string_field(&payload, "plugin_key"))
         .unwrap_or_default();
-    cancel_connector_sessions(&plugin_key, &spec.connector_slug).await;
+    let root = canonical_plugin_root(&plugin_root)?;
+    let marketplace_id = string_field(&payload, "marketplaceId");
+    cancel_browser_auth_sessions(|session| {
+        session.plugin_key == plugin_key
+            && session.connector_slug == spec.connector_slug
+            && (session.plugin_root.as_deref() == Some(&root)
+                || (marketplace_id.is_some()
+                    && session.plugin_root.is_some()
+                    && session.marketplace_id == marketplace_id))
+    })
+    .await;
+    logout_with_spec(&plugin_root, &spec).await
+}
+
+pub(super) async fn logout_before_plugin_uninstall(root: &Path, manifest: &Value) {
+    let specs = manifest["connectors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|connector| {
+            let auth = connector["localAuth"].as_object()?;
+            let kind = auth
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("local_qr");
+            let opted_in = auth
+                .get("logoutOnUninstall")
+                .and_then(Value::as_bool)
+                .unwrap_or(kind == "local_qr");
+            connector["slug"].as_str().filter(|slug| !slug.is_empty())?;
+            opted_in
+                .then(|| parse_local_auth_connector(connector).ok())
+                .flatten()
+        });
+    futures_util::future::join_all(specs.map(|spec| async move {
+        if let Err(error) = logout_with_spec(root, &spec).await {
+            crate::logging::log_executor_event(
+                "plugin uninstall connector logout failed",
+                &[("error_code", error.code)],
+            );
+        }
+    }))
+    .await;
+}
+
+async fn logout_with_spec(root: &Path, spec: &LocalAuthSpec) -> Result<Value, AppIpcError> {
     logout::complete(
-        account_lifecycle(&plugin_root, &spec, "logout"),
-        logout_local(&plugin_root, &spec),
+        account_lifecycle(root, spec, "logout"),
+        logout_local(root, spec),
     )
     .await
 }
 
-async fn cancel_connector_sessions(plugin_key: &str, connector_slug: &str) {
+pub(super) async fn cancel_marketplace_plugin_sessions(plugin_dir: &Path) {
+    cancel_browser_auth_sessions(|session| {
+        session
+            .plugin_root
+            .as_deref()
+            .is_some_and(|root| root.starts_with(plugin_dir))
+    })
+    .await;
+}
+
+async fn cancel_browser_auth_sessions(matches: impl Fn(&BrowserAuthSession) -> bool) {
     let mut sessions = browser_auth_sessions().lock().await;
     let ids: Vec<_> = sessions
         .iter()
-        .filter(|(_, session)| {
-            session.plugin_key == plugin_key && session.connector_slug == connector_slug
-        })
+        .filter(|(_, session)| matches(session))
         .map(|(id, _)| id.clone())
         .collect();
     let tasks: Vec<_> = ids
@@ -236,181 +438,21 @@ pub async fn cancel(payload: Value) -> Result<Value, AppIpcError> {
     }))
 }
 
-fn resolve_request(payload: &Value) -> Result<(PathBuf, LocalAuthSpec), AppIpcError> {
-    let plugin_key = string_field(payload, "pluginKey")
-        .or_else(|| string_field(payload, "plugin_key"))
-        .ok_or_else(|| AppIpcError::new("bad_request", "pluginKey is required"))?;
-    let connector_slug = string_field(payload, "connectorSlug")
-        .or_else(|| string_field(payload, "connector_slug"))
-        .or_else(|| string_field(payload, "slug"));
-    let candidates = resolve_plugin_root_candidates(&plugin_key, payload)?;
-    let mut last_error: Option<AppIpcError> = None;
-    for plugin_root in candidates {
-        match load_local_auth_spec(&plugin_root, connector_slug.as_deref()) {
-            Ok(spec) => return Ok((plugin_root, spec)),
-            Err(error) => last_error = Some(error),
-        }
-    }
-    Err(last_error.unwrap_or_else(|| {
+fn canonical_plugin_root(plugin_root: &Path) -> Result<PathBuf, AppIpcError> {
+    plugin_root.canonicalize().map_err(|_| {
         AppIpcError::new(
-            "plugin_not_installed",
-            format!("Installed plugin '{plugin_key}' was not found on this device"),
-        )
-    }))
-}
-
-fn store_dir_matches_plugin_key(dir_name: &str, plugin_key: &str) -> bool {
-    // Prefer exact plugin-key segments so "weibo" does not steal "gitlab-weibo"
-    // or an older "weibo-api-wiki" package without connectors.
-    let needle = format!("-{plugin_key}-");
-    dir_name.contains(&needle)
-        || dir_name.ends_with(&format!("-{plugin_key}"))
-        || dir_name == plugin_key
-}
-
-fn is_safe_plugin_key(plugin_key: &str) -> bool {
-    let path = Path::new(plugin_key);
-    !plugin_key.is_empty()
-        && !path.is_absolute()
-        && path
-            .components()
-            .all(|component| matches!(component, Component::Normal(_)))
-}
-
-fn push_codex_cache_candidates(cache_root: &Path, plugin_key: &str, candidates: &mut Vec<PathBuf>) {
-    // Codex materializes installs as:
-    //   plugins/cache/{marketplace}/{plugin_key}/{version}/
-    // Do not hardcode a single marketplace (e.g. "wegent"); local and official
-    // marketplaces each get their own top-level cache directory.
-    if !cache_root.is_dir() || !is_safe_plugin_key(plugin_key) {
-        return;
-    }
-    let Ok(marketplaces) = fs::read_dir(cache_root) else {
-        return;
-    };
-    for marketplace in marketplaces.flatten() {
-        let marketplace_path = marketplace.path();
-        if !marketplace_path.is_dir() {
-            continue;
-        }
-        let plugin_dir = marketplace_path.join(plugin_key);
-        if !plugin_dir.is_dir() {
-            continue;
-        }
-        let mut found_version = false;
-        if let Ok(versions) = fs::read_dir(&plugin_dir) {
-            for version in versions.flatten() {
-                let version_path = version.path();
-                if version_path.is_dir() {
-                    candidates.push(version_path);
-                    found_version = true;
-                }
-            }
-        }
-        if !found_version {
-            candidates.push(plugin_dir);
-        }
-    }
-}
-
-fn resolve_plugin_root_candidates(
-    plugin_key: &str,
-    payload: &Value,
-) -> Result<Vec<PathBuf>, AppIpcError> {
-    if let Some(explicit) =
-        string_field(payload, "pluginRoot").or_else(|| string_field(payload, "plugin_root"))
-    {
-        let path = PathBuf::from(explicit);
-        if path.is_dir() {
-            return Ok(vec![path]);
-        }
-        return Err(AppIpcError::new(
             "plugin_root_missing",
-            format!("pluginRoot does not exist: {}", path.display()),
-        ));
-    }
-
-    if !is_safe_plugin_key(plugin_key) {
-        return Err(AppIpcError::new(
-            "bad_request",
-            format!("Invalid pluginKey '{plugin_key}'"),
-        ));
-    }
-
-    let executor_home = crate::config::paths::executor_home();
-    let codex_homes = ["CODEX_HOME", "WEGENT_CODEX_HOME"]
-        .into_iter()
-        .filter_map(env::var_os)
-        .map(PathBuf::from)
-        .collect::<Vec<_>>();
-    installed_plugin_root_candidates(plugin_key, &executor_home, &codex_homes)
-}
-
-fn installed_plugin_root_candidates(
-    plugin_key: &str,
-    executor_home: &Path,
-    codex_homes: &[PathBuf],
-) -> Result<Vec<PathBuf>, AppIpcError> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    let store_plugins = executor_home.join("capabilities/store/plugins");
-    if store_plugins.is_dir() {
-        if let Ok(entries) = fs::read_dir(&store_plugins) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if store_dir_matches_plugin_key(&name, plugin_key) {
-                    candidates.push(entry.path());
-                }
-            }
-        }
-    }
-
-    let mut cache_roots = vec![executor_home.join("codex/plugins/cache")];
-    for codex_home in codex_homes {
-        let cache_root = codex_home.join("plugins/cache");
-        if !cache_roots.iter().any(|existing| existing == &cache_root) {
-            cache_roots.push(cache_root);
-        }
-    }
-    for cache_root in &cache_roots {
-        push_codex_cache_candidates(cache_root, plugin_key, &mut candidates);
-    }
-
-    // Prefer the newest version directory by name, then skip packages whose
-    // manifest lacks the requested localAuth connector.
-    candidates.sort();
-    candidates.dedup();
-    candidates.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
-    candidates.retain(|candidate| has_plugin_manifest(candidate));
-    if candidates.is_empty() {
-        return Err(AppIpcError::new(
-            "plugin_not_installed",
-            format!("Installed plugin '{plugin_key}' was not found on this device"),
-        ));
-    }
-    Ok(candidates)
+            "The installed plugin package is unavailable",
+        )
+    })
 }
 
 #[cfg(test)]
-fn resolve_executor_home(
-    configured_executor_home: Option<PathBuf>,
-    platform_home: Option<PathBuf>,
-) -> Result<PathBuf, AppIpcError> {
-    configured_executor_home
-        .or_else(|| platform_home.map(|home| home.join(".wegent/workbench/executor")))
-        .ok_or_else(|| AppIpcError::new("internal_error", "Home directory is not available"))
-}
-
-fn has_plugin_manifest(path: &Path) -> bool {
-    path.join(".codex-plugin/plugin.json").is_file()
-        || path.join(".claude-plugin/plugin.json").is_file()
-}
-
 fn load_local_auth_spec(
     plugin_root: &Path,
     connector_slug: Option<&str>,
 ) -> Result<LocalAuthSpec, AppIpcError> {
-    let manifest = read_plugin_manifest(plugin_root)?;
-    parse_local_auth_spec(&manifest, connector_slug)
+    parse_local_auth_spec(&read_plugin_manifest(plugin_root)?, connector_slug)
 }
 
 fn read_plugin_manifest(plugin_root: &Path) -> Result<Value, AppIpcError> {
@@ -432,24 +474,27 @@ fn parse_local_auth_spec(
     manifest: &Value,
     connector_slug: Option<&str>,
 ) -> Result<LocalAuthSpec, AppIpcError> {
-    let connectors = manifest
-        .get("connectors")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let connector = connectors.into_iter().find(|item| {
-        let slug = item.get("slug").and_then(Value::as_str).unwrap_or_default();
-        match connector_slug {
-            Some(expected) => slug == expected,
-            None => item.get("localAuth").is_some(),
-        }
-    });
+    let connector = manifest["connectors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|item| {
+            let slug = item.get("slug").and_then(Value::as_str).unwrap_or_default();
+            match connector_slug {
+                Some(expected) => slug == expected,
+                None => item.get("localAuth").is_some(),
+            }
+        });
     let connector = connector.ok_or_else(|| {
         AppIpcError::new(
             "local_auth_missing",
             "Plugin does not declare a localAuth connector",
         )
     })?;
+    parse_local_auth_connector(connector)
+}
+
+fn parse_local_auth_connector(connector: &Value) -> Result<LocalAuthSpec, AppIpcError> {
     let local_auth = connector
         .get("localAuth")
         .ok_or_else(|| AppIpcError::new("local_auth_missing", "localAuth is required"))?;
@@ -588,20 +633,23 @@ fn browser_auth_sessions() -> &'static Mutex<HashMap<String, BrowserAuthSession>
     BROWSER_AUTH_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-async fn active_browser_auth_state(plugin_key: &str, connector_slug: &str) -> Option<Value> {
-    let state = {
-        let sessions = browser_auth_sessions().lock().await;
-        sessions
-            .values()
-            .find(|session| {
-                session.plugin_key == plugin_key
-                    && session.connector_slug == connector_slug
-                    && !session.task.is_finished()
-            })
-            .map(|session| Arc::clone(&session.state))
-    }?;
-    let response = state.lock().await.clone();
-    Some(response)
+fn active_browser_auth_state(
+    sessions: &HashMap<String, BrowserAuthSession>,
+    plugin_key: &str,
+    connector_slug: &str,
+    root: Option<&Path>,
+    marketplace_id: Option<&str>,
+) -> Option<Arc<Mutex<Value>>> {
+    sessions
+        .values()
+        .find(|session| {
+            session.plugin_key == plugin_key
+                && session.connector_slug == connector_slug
+                && session.plugin_root.as_deref() == root
+                && session.marketplace_id.as_deref() == marketplace_id
+                && !session.task.is_finished()
+        })
+        .map(|session| Arc::clone(&session.state))
 }
 
 async fn start_browser_auth(
@@ -616,8 +664,23 @@ async fn start_browser_auth(
         .or_else(|| string_field(&payload, "connector_slug"))
         .or_else(|| string_field(&payload, "slug"))
         .ok_or_else(|| AppIpcError::new("bad_request", "connectorSlug is required"))?;
-    if let Some(state) = active_browser_auth_state(&plugin_key, &connector_slug).await {
-        return Ok(state);
+    let marketplace_id = string_field(&payload, "marketplaceId");
+    // Check removal and register the task under the same lock used to cancel sessions.
+    let mut sessions = browser_auth_sessions().lock().await;
+    let session_root = canonical_plugin_root(&plugin_root)?;
+    marketplace_auth()
+        .lock()
+        .unwrap()
+        .check_removal(&session_root)?;
+    if let Some(state) = active_browser_auth_state(
+        &sessions,
+        &plugin_key,
+        &connector_slug,
+        Some(&session_root),
+        marketplace_id.as_deref(),
+    ) {
+        drop(sessions);
+        return Ok(state.lock().await.clone());
     }
     let session_id = Uuid::new_v4().to_string();
     let state = Arc::new(Mutex::new(browser_session_state(
@@ -697,11 +760,13 @@ async fn start_browser_auth(
         *task_state.lock().await = final_state;
     });
 
-    let mut sessions = browser_auth_sessions().lock().await;
     let stale_ids = sessions
         .iter()
         .filter(|(_, session)| {
-            session.plugin_key == plugin_key && session.connector_slug == connector_slug
+            session.plugin_key == plugin_key
+                && session.connector_slug == connector_slug
+                && session.plugin_root.as_deref() == Some(&session_root)
+                && session.marketplace_id == marketplace_id
         })
         .map(|(id, _)| id.clone())
         .collect::<Vec<_>>();
@@ -715,6 +780,8 @@ async fn start_browser_auth(
         BrowserAuthSession {
             plugin_key,
             connector_slug,
+            marketplace_id,
+            plugin_root: Some(session_root),
             state,
             task,
         },
@@ -765,7 +832,10 @@ fn validate_session_identity(
         .or_else(|| string_field(payload, "connector_slug"))
         .or_else(|| string_field(payload, "slug"))
         .unwrap_or_default();
-    if plugin_key != session.plugin_key || connector_slug != session.connector_slug {
+    if plugin_key != session.plugin_key
+        || connector_slug != session.connector_slug
+        || string_field(payload, "marketplaceId") != session.marketplace_id
+    {
         return Err(AppIpcError::new(
             "local_auth_session_mismatch",
             "Authorization session does not belong to this connector",
@@ -794,283 +864,6 @@ async fn account_lifecycle(
     crate::plugin_account_auth::local_lifecycle::exchange(root, &spec.connector_slug, action)
         .await
         .map_err(|error| AppIpcError::new(error.0, error.0))
-}
-
-async fn run_plugin_command(
-    plugin_root: &Path,
-    args: &[String],
-    tool: Option<&Path>,
-    timeout_seconds: u64,
-) -> Result<Value, AppIpcError> {
-    let mut invocation = diagnostics::Invocation::new(plugin_root);
-    let result = async {
-        let (requires_python, selected) = python::prepare_command(plugin_root, args, tool).await?;
-        run_plugin_command_inner(
-            plugin_root,
-            args,
-            tool,
-            timeout_seconds,
-            requires_python,
-            selected.as_ref(),
-            &invocation,
-        )
-        .await
-    }
-    .await;
-    invocation.finish(result.as_ref().err().map(|error| error.code.as_str()));
-    result
-}
-
-async fn run_plugin_command_inner(
-    plugin_root: &Path,
-    args: &[String],
-    tool: Option<&Path>,
-    timeout_seconds: u64,
-    requires_python: bool,
-    selected: Option<&crate::python_runtime::PluginPythonInterpreter>,
-    invocation: &diagnostics::Invocation,
-) -> Result<Value, AppIpcError> {
-    if args.is_empty() {
-        return Err(AppIpcError::new(
-            "local_auth_invalid",
-            "Command arguments are required",
-        ));
-    }
-    let program = resolve_program(plugin_root, &args[0])?;
-    let rest = &args[1..];
-    let direct = crate::python_runtime::is_python_program(&args[0]);
-    let mut command = if let Some(selected) = selected.filter(|_| direct) {
-        let mut command = Command::new(&selected.path);
-        selected
-            .configure(&mut command)
-            .map_err(|message| AppIpcError::new("python_runtime_unavailable", message))?;
-        if program
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("py"))
-        {
-            command.arg(&program);
-        }
-        command.args(rest);
-        command
-    } else {
-        plugin_command(&program, rest)?
-    };
-    command
-        .current_dir(plugin_root)
-        .envs(crate::plugin_account_auth::broker::environment())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    if requires_python {
-        let result = if let Some(selected) = selected.filter(|_| !direct) {
-            selected.configure(&mut command)
-        } else if selected.is_some() {
-            Ok(())
-        } else {
-            crate::python_runtime::isolate_python_environment(&mut command)
-        };
-        result.map_err(|message| AppIpcError::new("python_runtime_unavailable", message))?;
-    }
-    if let Some(tool) = tool {
-        command.env("WEGENT_LOCAL_AUTH_TOOL", tool);
-    }
-    let mut child = command
-        .spawn()
-        .map_err(|error| AppIpcError::new("local_auth_failed", error.to_string()))?;
-    let mut stdout_pipe = child.stdout.take().expect("piped stdout");
-    let stderr_pipe = child.stderr.take().expect("piped stderr");
-    let collect = async {
-        use tokio::io::AsyncReadExt;
-        let stdout = async {
-            let mut bytes = Vec::new();
-            stdout_pipe.read_to_end(&mut bytes).await?;
-            Ok(bytes)
-        };
-        let (stdout, stderr, status) = tokio::try_join!(
-            stdout,
-            diagnostics::read_stderr(stderr_pipe, |event| invocation.emit(event)),
-            child.wait()
-        )?;
-        Ok::<_, std::io::Error>(std::process::Output {
-            stdout,
-            stderr,
-            status,
-        })
-    };
-    let output = tokio::time::timeout(Duration::from_secs(timeout_seconds), collect)
-        .await
-        .map_err(|_| AppIpcError::new("local_auth_timeout", "localAuth command timed out"))?
-        .map_err(|error| AppIpcError::new("local_auth_failed", error.to_string()))?;
-
-    invocation.emit(json!({"stage": "process_exit", "status": if output.status.success() { "ok" } else { "failed" }, "exit_code": output.status.code()}));
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    if stdout.is_empty() {
-        return Err(AppIpcError::new(
-            "local_auth_failed",
-            if stderr.is_empty() {
-                "localAuth command returned empty output".to_owned()
-            } else {
-                redact_secrets(&stderr)
-            },
-        ));
-    }
-    let parsed: Value = serde_json::from_str(&stdout).map_err(|error| {
-        AppIpcError::new(
-            "local_auth_invalid_json",
-            format!(
-                "localAuth command returned invalid JSON: {}; stderr={}",
-                error,
-                redact_secrets(&stderr)
-            ),
-        )
-    })?;
-    // Non-zero exit is allowed for need_login/health failures when JSON is present.
-    let _ = output.status;
-    Ok(parsed)
-}
-
-fn plugin_command(program: &Path, rest: &[String]) -> Result<Command, AppIpcError> {
-    let search_paths = env::var_os("PATH")
-        .map(|value| env::split_paths(&value).collect::<Vec<_>>())
-        .unwrap_or_default();
-    let system_root = env::var_os("SystemRoot")
-        .or_else(|| env::var_os("WINDIR"))
-        .map(PathBuf::from);
-    plugin_command_for_platform(
-        program,
-        rest,
-        cfg!(windows),
-        &search_paths,
-        system_root.as_deref(),
-    )
-}
-
-fn plugin_command_for_platform(
-    program: &Path,
-    rest: &[String],
-    windows: bool,
-    search_paths: &[PathBuf],
-    system_root: Option<&Path>,
-) -> Result<Command, AppIpcError> {
-    if looks_like_shell_script(program) {
-        let mut cmd = Command::new("sh");
-        cmd.arg(program);
-        for arg in rest {
-            cmd.arg(arg);
-        }
-        Ok(cmd)
-    } else if program
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("ps1"))
-    {
-        let powershell_program = if windows {
-            resolve_windows_powershell_program(search_paths, system_root)?
-        } else {
-            PathBuf::from("pwsh")
-        };
-        Ok(powershell_command(program, rest, &powershell_program))
-    } else {
-        let mut cmd = Command::new(program);
-        for arg in rest {
-            cmd.arg(arg);
-        }
-        Ok(cmd)
-    }
-}
-
-fn powershell_command(program: &Path, rest: &[String], powershell_program: &Path) -> Command {
-    let mut cmd = Command::new(powershell_program);
-    cmd.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-File",
-    ]);
-    cmd.arg(program);
-    for arg in rest {
-        cmd.arg(arg);
-    }
-    cmd
-}
-
-fn resolve_windows_powershell_program(
-    search_paths: &[PathBuf],
-    system_root: Option<&Path>,
-) -> Result<PathBuf, AppIpcError> {
-    if let Some(pwsh) = search_paths
-        .iter()
-        .map(|directory| directory.join("pwsh.exe"))
-        .find_map(|candidate| {
-            if candidate.is_file() {
-                candidate.canonicalize().ok()
-            } else {
-                None
-            }
-        })
-    {
-        return Ok(pwsh);
-    }
-
-    let windows_powershell = system_root
-        .unwrap_or_else(|| Path::new(r"C:\Windows"))
-        .join("System32")
-        .join("WindowsPowerShell")
-        .join("v1.0")
-        .join("powershell.exe");
-    if windows_powershell.is_file() {
-        return Ok(windows_powershell);
-    }
-
-    Err(AppIpcError::new(
-        "local_auth_powershell_missing",
-        "PowerShell was not found. Install PowerShell 7 (pwsh.exe) or enable Windows PowerShell 5.1 (powershell.exe).",
-    ))
-}
-
-fn resolve_program(plugin_root: &Path, arg: &str) -> Result<PathBuf, AppIpcError> {
-    resolve_program_for_platform(plugin_root, arg, cfg!(windows))
-}
-
-fn resolve_program_for_platform(
-    plugin_root: &Path,
-    arg: &str,
-    windows: bool,
-) -> Result<PathBuf, AppIpcError> {
-    validate_relative_arg(arg)?;
-    let candidate = plugin_root.join(arg);
-    if windows
-        && candidate
-            .extension()
-            .and_then(|extension| extension.to_str())
-            == Some("sh")
-    {
-        let powershell = candidate.with_extension("ps1");
-        if powershell.is_file() {
-            return Ok(powershell);
-        }
-    }
-    if candidate.exists() {
-        return Ok(candidate);
-    }
-    // Allow bare interpreter names such as python3 only when no path separators.
-    if !arg.contains('/') && !arg.contains('\\') {
-        return Ok(PathBuf::from(arg));
-    }
-    Err(AppIpcError::new(
-        "local_auth_command_missing",
-        format!("Command not found in plugin: {arg}"),
-    ))
-}
-
-fn looks_like_shell_script(path: &Path) -> bool {
-    matches!(
-        path.extension().and_then(|ext| ext.to_str()),
-        Some("sh") | Some("bash")
-    )
 }
 
 fn read_qr_image(result: &Value, qr_field: &str) -> Result<Option<Value>, AppIpcError> {
@@ -1158,360 +951,5 @@ fn redact_secrets(value: &str) -> String {
 mod declared_connector_tests;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn write_plugin_manifest(plugin_root: &Path) {
-        fs::create_dir_all(plugin_root.join(".codex-plugin")).unwrap();
-        fs::write(
-            plugin_root.join(".codex-plugin/plugin.json"),
-            r#"{"name":"desktop-e2e-plugin","version":"0.1.0"}"#,
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn force_nonblocking_poll_args() {
-        let mut command = vec![
-            "scripts/run-weibo-wiki.sh".to_owned(),
-            "auth".to_owned(),
-            "status".to_owned(),
-            "--wait-seconds".to_owned(),
-            "120".to_owned(),
-        ];
-        ensure_wait_seconds_zero(&mut command);
-        assert_eq!(command.last().map(String::as_str), Some("0"));
-
-        let mut missing = vec![
-            "scripts/run.sh".to_owned(),
-            "auth".to_owned(),
-            "status".to_owned(),
-        ];
-        ensure_wait_seconds_zero(&mut missing);
-        assert!(missing
-            .windows(2)
-            .any(|pair| pair == ["--wait-seconds", "0"]));
-    }
-
-    #[tokio::test]
-    async fn reuses_active_browser_auth_session_state() {
-        let plugin_key = format!("plugin-{}", Uuid::new_v4());
-        let connector_slug = "browser-auth".to_owned();
-        let session_id = Uuid::new_v4().to_string();
-        let state = Arc::new(tokio::sync::Mutex::new(browser_session_state(
-            "waiting_browser",
-            "Complete authorization in the browser",
-            &session_id,
-        )));
-        let task = tokio::spawn(async { std::future::pending::<()>().await });
-        browser_auth_sessions().lock().await.insert(
-            session_id.clone(),
-            BrowserAuthSession {
-                plugin_key: plugin_key.clone(),
-                connector_slug: connector_slug.clone(),
-                state,
-                task,
-            },
-        );
-
-        let reused = active_browser_auth_state(&plugin_key, &connector_slug)
-            .await
-            .expect("active session");
-
-        assert_eq!(
-            reused.get("sessionId").and_then(Value::as_str),
-            Some(session_id.as_str())
-        );
-        let session = browser_auth_sessions()
-            .lock()
-            .await
-            .remove(&session_id)
-            .expect("inserted session");
-        session.task.abort();
-    }
-
-    #[test]
-    fn reject_absolute_and_parent_paths() {
-        assert!(validate_relative_arg("scripts/run.sh").is_ok());
-        assert!(validate_relative_arg("/tmp/evil").is_err());
-        assert!(validate_relative_arg("../escape").is_err());
-    }
-
-    #[test]
-    fn shell_script_command_uses_sh_with_unchanged_arguments() {
-        let command = plugin_command(
-            Path::new("plugin with spaces/scripts/local-auth.sh"),
-            &["login".to_owned(), "中文".to_owned()],
-        )
-        .unwrap();
-        let command = command.as_std();
-        assert_eq!(command.get_program(), "sh");
-        assert_eq!(
-            command.get_args().collect::<Vec<_>>(),
-            ["plugin with spaces/scripts/local-auth.sh", "login", "中文"]
-        );
-    }
-
-    #[test]
-    fn powershell_command_uses_process_scoped_execution_policy_bypass() {
-        let command = powershell_command(
-            Path::new("plugin with spaces/scripts/local-auth.ps1"),
-            &["login".to_owned(), "中文".to_owned()],
-            Path::new("pwsh"),
-        );
-        let command = command.as_std();
-        assert_eq!(command.get_program(), "pwsh");
-        assert_eq!(
-            command.get_args().collect::<Vec<_>>(),
-            [
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                "plugin with spaces/scripts/local-auth.ps1",
-                "login",
-                "中文"
-            ]
-        );
-    }
-
-    #[test]
-    fn windows_powershell_prefers_pwsh_from_path() {
-        let temp = tempfile::tempdir().unwrap();
-        let tools = temp.path().join("tools");
-        let system_root = temp.path().join("Windows");
-        fs::create_dir_all(&tools).unwrap();
-        fs::write(tools.join("pwsh.exe"), "").unwrap();
-        let windows_powershell = system_root
-            .join("System32")
-            .join("WindowsPowerShell")
-            .join("v1.0")
-            .join("powershell.exe");
-        fs::create_dir_all(windows_powershell.parent().unwrap()).unwrap();
-        fs::write(&windows_powershell, "").unwrap();
-
-        assert_eq!(
-            resolve_windows_powershell_program(std::slice::from_ref(&tools), Some(&system_root))
-                .unwrap(),
-            tools.join("pwsh.exe").canonicalize().unwrap()
-        );
-    }
-
-    #[test]
-    fn windows_powershell_makes_relative_path_entry_absolute() {
-        let current_dir = env::current_dir().unwrap();
-        let temp = tempfile::tempdir_in(&current_dir).unwrap();
-        let relative_temp = temp.path().strip_prefix(&current_dir).unwrap();
-        let tools = relative_temp.join("tools");
-        let pwsh = tools.join("pwsh.exe");
-        fs::create_dir_all(&tools).unwrap();
-        fs::write(&pwsh, "").unwrap();
-
-        assert!(tools.is_relative());
-        assert_eq!(
-            resolve_windows_powershell_program(&[tools], None).unwrap(),
-            pwsh.canonicalize().unwrap()
-        );
-    }
-
-    #[test]
-    fn windows_powershell_falls_back_to_system_51() {
-        let temp = tempfile::tempdir().unwrap();
-        let system_root = temp.path().join("Windows");
-        let windows_powershell = system_root
-            .join("System32")
-            .join("WindowsPowerShell")
-            .join("v1.0")
-            .join("powershell.exe");
-        fs::create_dir_all(windows_powershell.parent().unwrap()).unwrap();
-        fs::write(&windows_powershell, "").unwrap();
-
-        assert_eq!(
-            resolve_windows_powershell_program(&[], Some(&system_root)).unwrap(),
-            windows_powershell
-        );
-    }
-
-    #[test]
-    fn windows_powershell_reports_clear_error_when_unavailable() {
-        let temp = tempfile::tempdir().unwrap();
-        let error = resolve_windows_powershell_program(&[], Some(temp.path())).unwrap_err();
-
-        assert_eq!(error.code, "local_auth_powershell_missing");
-        assert!(error.message.contains("PowerShell 7"));
-        assert!(error.message.contains("PowerShell 5.1"));
-    }
-
-    #[cfg(windows)]
-    #[tokio::test]
-    async fn windows_system_powershell_runs_local_auth_lifecycle_without_pwsh() {
-        let temp = tempfile::tempdir().unwrap();
-        let plugin_root = temp.path().join("plugin");
-        let scripts = plugin_root.join("scripts");
-        let executor_home = temp.path().join("executor-home");
-        fs::create_dir_all(&scripts).unwrap();
-        fs::create_dir_all(&executor_home).unwrap();
-        fs::write(scripts.join("local-auth.sh"), "#!/bin/sh\n").unwrap();
-        fs::write(
-            scripts.join("local-auth.ps1"),
-            r#"param([string]$Action = 'health')
-$marker = Join-Path $env:WEGENT_EXECUTOR_HOME 'windows-powershell-51-auth'
-switch ($Action) {
-  'health' {
-    if (Test-Path -LiteralPath $marker -PathType Leaf) {
-      Write-Output '{"status":"ok"}'
-    } else {
-      Write-Output '{"status":"need_login"}'
-    }
-  }
-  'login' {
-    Set-Content -LiteralPath $marker -Value 'ready'
-    Write-Output '{"status":"ok"}'
-  }
-  'logout' {
-    Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
-    Write-Output '{"status":"ok"}'
-  }
-}
-"#,
-        )
-        .unwrap();
-
-        let system_root = env::var_os("SystemRoot")
-            .or_else(|| env::var_os("WINDIR"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-        let program =
-            resolve_program_for_platform(&plugin_root, "scripts/local-auth.sh", true).unwrap();
-
-        for (action, expected_status) in [
-            ("health", "need_login"),
-            ("login", "ok"),
-            ("health", "ok"),
-            ("logout", "ok"),
-        ] {
-            let mut command = plugin_command_for_platform(
-                &program,
-                &[action.to_owned()],
-                true,
-                &[],
-                Some(&system_root),
-            )
-            .unwrap();
-            assert_eq!(
-                command.as_std().get_program(),
-                system_root
-                    .join("System32")
-                    .join("WindowsPowerShell")
-                    .join("v1.0")
-                    .join("powershell.exe")
-            );
-            let output = command
-                .current_dir(&plugin_root)
-                .env("WEGENT_EXECUTOR_HOME", &executor_home)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output()
-                .await
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "Windows PowerShell local-auth {action} failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(
-                result.get("status").and_then(Value::as_str),
-                Some(expected_status)
-            );
-        }
-    }
-
-    #[test]
-    fn windows_resolves_shell_manifest_entry_to_powershell_sibling() {
-        let temp = tempfile::tempdir().unwrap();
-        let scripts = temp.path().join("scripts");
-        fs::create_dir_all(&scripts).unwrap();
-        let shell = scripts.join("local-auth.sh");
-        let powershell = scripts.join("local-auth.ps1");
-        fs::write(&shell, "#!/bin/sh").unwrap();
-        fs::write(&powershell, "Write-Output ok").unwrap();
-
-        assert_eq!(
-            resolve_program_for_platform(temp.path(), "scripts/local-auth.sh", true).unwrap(),
-            powershell
-        );
-        assert_eq!(
-            resolve_program_for_platform(temp.path(), "scripts/local-auth.sh", false).unwrap(),
-            shell
-        );
-    }
-
-    #[test]
-    fn normalize_ok_status() {
-        let spec = LocalAuthSpec {
-            connector_slug: "test".into(),
-            account_auth: false,
-            kind: "local_qr".to_owned(),
-            health: vec![],
-            start: vec![],
-            poll: vec![],
-            logout: vec![],
-            qr_field: "qr_path".to_owned(),
-            status_field: "status".to_owned(),
-            ok_values: vec!["ok".to_owned()],
-            timeout_seconds: 45,
-            tool: None,
-        };
-        let result =
-            normalize_status_response(&json!({"status": "ok", "hint": "ready"}), &spec, None);
-        assert_eq!(result.get("status").and_then(Value::as_str), Some("ok"));
-        assert_eq!(result.get("rawStatus").and_then(Value::as_str), Some("ok"));
-    }
-
-    #[test]
-    fn resolve_plugin_root_scans_all_marketplace_caches() {
-        let temp = tempfile::tempdir().unwrap();
-        let executor_home = temp.path().join("executor-home");
-        let plugin_root = executor_home
-            .join("codex/plugins/cache/desktop-e2e-marketplace/desktop-e2e-plugin/0.1.0");
-        write_plugin_manifest(&plugin_root);
-
-        let candidates =
-            installed_plugin_root_candidates("desktop-e2e-plugin", &executor_home, &[])
-                .expect("candidates");
-        assert_eq!(candidates, vec![plugin_root]);
-    }
-
-    #[test]
-    fn resolve_executor_home_uses_runtime_path_without_platform_home() {
-        let executor_home = PathBuf::from("runtime/executor-home");
-
-        let resolved = resolve_executor_home(Some(executor_home.clone()), None).unwrap();
-
-        assert_eq!(resolved, executor_home);
-    }
-
-    #[test]
-    fn resolve_plugin_root_prefers_newest_version_directory() {
-        let temp = tempfile::tempdir().unwrap();
-        let executor_home = temp.path().join("executor-home");
-        let older = executor_home.join("codex/plugins/cache/wegent/demo-plugin/0.1.0");
-        let newer = executor_home.join("codex/plugins/cache/wegent/demo-plugin/0.2.0");
-        write_plugin_manifest(&older);
-        write_plugin_manifest(&newer);
-
-        let candidates = installed_plugin_root_candidates("demo-plugin", &executor_home, &[])
-            .expect("candidates");
-        assert_eq!(candidates.first(), Some(&newer));
-    }
-
-    #[test]
-    fn reject_unsafe_plugin_key() {
-        assert!(!is_safe_plugin_key("../escape"));
-        assert!(!is_safe_plugin_key("/tmp/evil"));
-        assert!(is_safe_plugin_key("desktop-e2e-plugin"));
-    }
-}
+#[path = "local_connector_auth/tests.rs"]
+mod tests;

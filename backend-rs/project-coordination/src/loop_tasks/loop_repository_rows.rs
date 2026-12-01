@@ -51,6 +51,7 @@ pub struct ItemMetadata {
     pub assignment_history: Option<serde_json::Value>,
     pub status_history: Option<serde_json::Value>,
     pub collaboration_group: Option<serde_json::Value>,
+    pub collaboration_group_assignment_key: Option<String>,
     pub automation: Option<serde_json::Value>,
     pub workflow: Option<serde_json::Value>,
     pub execution_config: Option<serde_json::Value>,
@@ -70,11 +71,11 @@ pub struct ItemMetadata {
     pub external_shadow: Option<serde_json::Value>,
 }
 
-/// `LoopItemComment.metadata_json` assignment-event fields
-/// (`app.services.issue_assignments.ASSIGNMENT_EVENT_TYPE`).
+/// `LoopItemComment.metadata_json` fields read by activity and assignment queries.
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default)]
 pub struct AssignmentMetadata {
+    pub assistant_name: Option<serde_json::Value>,
     pub automation: Option<serde_json::Value>,
     pub event_type: Option<String>,
     pub action: Option<String>,
@@ -109,13 +110,13 @@ pub struct BindingRow {
     #[mysql(rename = "loop_items_id")]
     pub id: String,
     #[mysql(rename = "loop_items_cloud_project_id")]
-    pub cloud_project_id: String,
+    pub cloud_project_id: Option<String>,
     #[mysql(rename = "loop_items_loop_item_id")]
     pub loop_item_id: Option<String>,
     #[mysql(rename = "loop_items_task_user_id")]
     pub task_user_id: i32,
     #[mysql(rename = "loop_items_device_id")]
-    pub device_id: String,
+    pub device_id: Option<String>,
     #[mysql(rename = "loop_items_task_id")]
     pub task_id: String,
     #[mysql(rename = "loop_items_task_title")]

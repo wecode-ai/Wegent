@@ -93,12 +93,12 @@ export function createStreamingContentChecks({
       'The Executor did not materialize the generated image in the task workspace'
     )
     await expandCompletedProcessing(control, uiTimeoutMs)
+    await control.command('waitFor', ACTIVE_WORKBENCH_SELECTOR, {
+      text: '图片已生成',
+      timeoutMs: uiTimeoutMs,
+    })
     const generatedImageSnapshot = JSON.parse(
       await control.command('snapshot', ACTIVE_WORKBENCH_SELECTOR)
-    )
-    assert.ok(
-      generatedImageSnapshot.text.includes('图片已生成'),
-      'The generated image tool did not expose its completed status'
     )
     assert.equal(
       generatedImageSnapshot.text.includes('工具未返回内容'),

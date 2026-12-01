@@ -50,6 +50,26 @@ pub fn lock() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// An explicitly configured role for tests exercising scenario-role behavior.
+pub fn stand_in_role(device_id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": "default",
+        "name": "",
+        "enabled": false,
+        "prompt": "",
+        "executionDeviceId": device_id,
+        "version": 0,
+        "tags": [],
+        "collaboration": {
+            "enabled": false,
+            "allProjects": true,
+            "projects": [],
+            "excludedProjects": [],
+            "tags": [],
+        },
+    })
+}
+
 /// Create a deterministic ZIP archive for package protocol fixtures.
 pub fn zip_entries(entries: &[(&str, &str)]) -> Vec<u8> {
     use std::io::Write;
@@ -76,6 +96,29 @@ pub fn with_codex_bundled_catalog(script: &str) -> String {
         ),
         1,
     )
+}
+
+/// Restores one environment variable when a test finishes.
+pub struct ScalarEnv {
+    key: &'static str,
+    previous: Option<String>,
+}
+
+impl ScalarEnv {
+    pub fn set(key: &'static str, value: &str) -> Self {
+        let previous = std::env::var(key).ok();
+        std::env::set_var(key, value);
+        Self { key, previous }
+    }
+}
+
+impl Drop for ScalarEnv {
+    fn drop(&mut self) {
+        match &self.previous {
+            Some(value) => std::env::set_var(self.key, value),
+            None => std::env::remove_var(self.key),
+        }
+    }
 }
 
 #[cfg(test)]

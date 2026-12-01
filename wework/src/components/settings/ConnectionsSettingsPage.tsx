@@ -30,16 +30,15 @@ import { Cloud, Code2, LogOut, Plus, Server } from 'lucide-react'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { AddCloudDeviceDialog } from './AddCloudDeviceDialog'
 import { ConnectorConnectionsSection } from './ConnectorConnectionsSection'
+import { DefaultRunnerSetting } from './DefaultRunnerSetting'
 import { DeviceGitSyncSection } from './DeviceGitSyncSection'
 import { DeviceSection } from './DeviceSection'
 import { RemoteTaskAccessSetting } from './RemoteTaskAccessSetting'
 import { type CloudSettingsConnection } from './settings-cloud-api'
-import { SettingsPage, SettingsPageHeader } from './settings-ui'
+import { SettingsGroup, SettingsPage, SettingsPageHeader, SettingsRow } from './settings-ui'
 import { createSettingsDeviceCollection } from './settingsDeviceCollection'
 import { SettingsShell } from './SettingsShell'
 import { useSettingsCloudModels } from './useSettingsCloudModels'
-
-export { DeviceSection } from './DeviceSection'
 
 interface ConnectionsSettingsPageProps {
   onBack: () => void
@@ -209,75 +208,6 @@ export function ConnectionsDeviceSettingsPage({
     { enabled: cloudConnection.isConnected }
   )
 
-  if (!cloudConnection.isConnected) {
-    return (
-      <>
-        <SettingsPage data-testid="connections-device-settings-page">
-          {showHeader ? (
-            <SettingsPageHeader title={t('workbench.connections_title', '云端连接')} />
-          ) : null}
-
-          <section className="rounded-lg border border-border bg-background p-5">
-            <div className="flex items-start justify-between gap-4">
-              <div className="min-w-0">
-                <h2 className="text-sm font-semibold text-text-primary">
-                  {t('workbench.cloud_connection_local_mode', '本地模式')}
-                </h2>
-                <p className="mt-1 text-sm leading-6 text-text-secondary">
-                  {t(
-                    'workbench.cloud_connection_local_mode_desc',
-                    '默认功能不依赖服务端：本机 Codex、本地任务服务、本地工作区和会话都会继续可用。'
-                  )}
-                </p>
-              </div>
-              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary">
-                {t('workbench.cloud_connection_available', '可用')}
-              </span>
-            </div>
-          </section>
-
-          <section className="mt-4 rounded-lg border border-dashed border-border bg-background p-5">
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-              <div className="min-w-0">
-                <h2 className="text-sm font-semibold text-text-primary">
-                  {t('workbench.cloud_connection_cloud_features', '连接云端后')}
-                </h2>
-                <p className="mt-1 text-sm leading-6 text-text-secondary">
-                  {t(
-                    'workbench.cloud_connection_cloud_features_desc',
-                    '服务端模型、云设备、云端 Codex auth.json 同步、代理和远程设备管理会加入现有工作台。'
-                  )}
-                </p>
-              </div>
-              <ControlButton
-                variant="primary"
-                size="sm"
-                type="button"
-                data-testid="settings-cloud-connect-button"
-                onClick={() => setConnectDialogOpen(true)}
-                className="shrink-0"
-              >
-                {t('workbench.cloud_connection_connect_action', '连接云端')}
-              </ControlButton>
-            </div>
-          </section>
-
-          {isElectronRuntime() ? <RemoteTaskAccessSetting /> : null}
-          <DshSettingsSectionSurface page="connections" />
-        </SettingsPage>
-
-        {connectDialogOpen && (
-          <CloudConnectionDialog
-            open
-            onlineCloudDeviceCount={0}
-            onClose={() => setConnectDialogOpen(false)}
-            onOpenSettings={() => undefined}
-          />
-        )}
-      </>
-    )
-  }
-
   const content = (
     <>
       <SettingsPage data-testid="connections-device-settings-page">
@@ -285,168 +215,190 @@ export function ConnectionsDeviceSettingsPage({
           <SettingsPageHeader title={t('workbench.connections_title', '云端连接')} />
         ) : null}
 
-        <section
-          data-testid="cloud-connection-status-card"
-          className="rounded-lg border border-border bg-background p-5"
-        >
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="inline-flex h-2 w-2 rounded-full bg-primary" />
-                <h2 className="text-sm font-semibold text-text-primary">
-                  {t('workbench.cloud_connection_status_connected', '已连接云端')}
-                </h2>
-              </div>
-              <div className="mt-3 grid gap-2 text-sm text-text-secondary">
-                <div>
-                  {t('workbench.cloud_connection_host', '当前域名')}:{' '}
-                  <span className="font-medium text-text-primary">
+        <SettingsGroup className="rounded-xl !bg-background">
+          {cloudConnection.isConnected ? (
+            <SettingsRow
+              data-testid="cloud-connection-status-card"
+              label={t('workbench.cloud_connection_status_connected', '已连接云端')}
+              description={
+                <div className="flex flex-wrap gap-x-4 gap-y-1 break-words">
+                  <span>
+                    {t('workbench.cloud_connection_host', '当前域名')}:{' '}
                     {cloudHostLabel(cloudConnection.backendUrl)}
                   </span>
-                </div>
-                <div>
-                  {t('workbench.cloud_connection_user', '云端用户')}:{' '}
-                  <span className="font-medium text-text-primary">
+                  <span>
+                    {t('workbench.cloud_connection_user', '云端用户')}:{' '}
                     {cloudConnection.user?.user_name ?? '-'}
                   </span>
-                </div>
-                <div>
-                  {t('workbench.cloud_connection_devices')}:{' '}
-                  <span
-                    data-testid="cloud-connection-device-count"
-                    className="font-medium text-text-primary"
-                  >
-                    {cloudDeviceCount}
+                  <span>
+                    {t('workbench.cloud_connection_devices')}:{' '}
+                    <span data-testid="cloud-connection-device-count">{cloudDeviceCount}</span>
                   </span>
                 </div>
-              </div>
-            </div>
-            <ControlButton
-              variant="outline"
-              size="sm"
-              type="button"
-              data-testid="settings-cloud-disconnect-button"
-              onClick={() => {
-                cloudConnection.disconnect()
-              }}
-              className="shrink-0"
+              }
             >
-              <LogOut className="h-4 w-4" />
-              {t('workbench.cloud_connection_disconnect', '断开连接')}
-            </ControlButton>
-          </div>
-        </section>
+              <ControlButton
+                variant="outline"
+                size="sm"
+                type="button"
+                data-testid="settings-cloud-disconnect-button"
+                onClick={() => cloudConnection.disconnect()}
+                className="min-h-11 md:min-h-8"
+              >
+                <LogOut className="h-4 w-4" />
+                {t('workbench.cloud_connection_disconnect', '断开连接')}
+              </ControlButton>
+            </SettingsRow>
+          ) : (
+            <>
+              <SettingsRow
+                label={t('workbench.cloud_connection_local_mode')}
+                description={t('workbench.cloud_connection_local_mode_desc')}
+              />
+              <SettingsRow
+                label={t('workbench.cloud_connection_cloud_features')}
+                description={t('workbench.cloud_connection_cloud_features_desc')}
+              >
+                <ControlButton
+                  variant="primary"
+                  size="sm"
+                  type="button"
+                  data-testid="settings-cloud-connect-button"
+                  onClick={() => setConnectDialogOpen(true)}
+                  className="min-h-11 md:min-h-8"
+                >
+                  {t('workbench.cloud_connection_title')}
+                </ControlButton>
+              </SettingsRow>
+            </>
+          )}
+          <DefaultRunnerSetting />
+        </SettingsGroup>
 
         {isElectronRuntime() ? <RemoteTaskAccessSetting /> : null}
-        <section className="mt-6 space-y-5">
+        <div className={cloudConnection.isConnected ? 'mt-6 space-y-5' : undefined}>
           <DshSettingsSectionSurface page="connections" />
 
-          <ConnectionCloudModelsSection cloudConnection={cloudConnection} />
+          {cloudConnection.isConnected && (
+            <>
+              <ConnectionCloudModelsSection cloudConnection={cloudConnection} />
 
-          <ConnectorConnectionsSection
-            apiBaseUrl={cloudConnection.apiBaseUrl ?? null}
-            token={cloudConnection.token}
-          />
+              <ConnectorConnectionsSection
+                apiBaseUrl={cloudConnection.apiBaseUrl ?? null}
+                token={cloudConnection.token}
+              />
 
-          <div className="rounded-lg border border-border bg-background p-5">
-            <div className="mb-4 flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-text-primary">
-                {t('workbench.connections_authorized_devices', '云端设备')}
-              </h2>
-              {!loading && (
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid="connection-add-device-button"
-                  onClick={() => setAddDialogOpen(true)}
-                  disabled={creating}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-full bg-surface px-3 text-sm text-text-primary hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <Plus className="h-4 w-4" />
-                  {t('workbench.connection_add', '添加')}
-                </ControlButton>
-              )}
-            </div>
-
-            <div className="space-y-5">
-              {creating && (
-                <div className="flex items-center gap-2 rounded-lg bg-surface px-3 py-2.5 text-xs text-text-secondary">
-                  <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-text-secondary" />
-                  云设备创建中，初始化约需 2-3 分钟，完成后将自动出现在列表中
-                </div>
-              )}
-              {deviceSnapshot.status === 'error' && (
-                <div
-                  role="alert"
-                  className="flex items-center justify-between gap-3 rounded-lg border border-destructive/20 px-3 py-2 text-sm text-destructive"
-                >
-                  <span>
-                    {deviceSnapshot.error instanceof Error
-                      ? deviceSnapshot.error.message
-                      : t('workbench.load_failed')}
-                  </span>
-                  <ControlButton
-                    variant="unstyled"
-                    type="button"
-                    data-testid="connection-devices-retry"
-                    onClick={() => void refreshDevices()}
-                    className="shrink-0 rounded-md px-2 py-1 hover:bg-muted"
-                  >
-                    {t('workbench.retry')}
-                  </ControlButton>
-                </div>
-              )}
-              {loading ? (
-                <div className="py-8 text-center text-sm text-text-secondary">
-                  {t('common.loading', '加载中...')}
-                </div>
-              ) : deviceSnapshot.data === undefined ? null : connectionDevices.length === 0 ? (
-                <div className="py-8 text-center text-sm text-text-secondary">
-                  {t('workbench.connection_empty_devices')}
-                </div>
-              ) : (
-                <>
-                  {cloudDevices.length > 0 && (
-                    <DeviceSection
-                      title={t('workbench.connection_cloud_devices', '云设备')}
-                      devices={cloudDevices}
-                      icon={Cloud}
-                      onChanged={refreshDevices}
-                    />
+              <div className="rounded-lg border border-border bg-background p-5">
+                <div className="mb-4 flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-text-primary">
+                    {t('workbench.connections_authorized_devices', '云端设备')}
+                  </h2>
+                  {!loading && (
+                    <ControlButton
+                      variant="unstyled"
+                      type="button"
+                      data-testid="connection-add-device-button"
+                      onClick={() => setAddDialogOpen(true)}
+                      disabled={creating}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-full bg-surface px-3 text-sm text-text-primary hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Plus className="h-4 w-4" />
+                      {t('workbench.connection_add', '添加')}
+                    </ControlButton>
                   )}
-                  {remoteDevices.length > 0 && (
-                    <DeviceSection
-                      title={t('workbench.connection_remote_devices', '远程设备')}
-                      devices={remoteDevices}
-                      icon={Server}
-                      onChanged={refreshDevices}
-                    />
-                  )}
-                </>
-              )}
-            </div>
-          </div>
+                </div>
 
-          <DeviceGitSyncSection
-            devices={devices}
-            devicesLoading={loading}
-            onRefreshDevices={refreshDevices}
-          />
-        </section>
+                <div className="space-y-5">
+                  {creating && (
+                    <div className="flex items-center gap-2 rounded-lg bg-surface px-3 py-2.5 text-xs text-text-secondary">
+                      <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-text-secondary" />
+                      云设备创建中，初始化约需 2-3 分钟，完成后将自动出现在列表中
+                    </div>
+                  )}
+                  {deviceSnapshot.status === 'error' && (
+                    <div
+                      role="alert"
+                      className="flex items-center justify-between gap-3 rounded-lg border border-destructive/20 px-3 py-2 text-sm text-destructive"
+                    >
+                      <span>
+                        {deviceSnapshot.error instanceof Error
+                          ? deviceSnapshot.error.message
+                          : t('workbench.load_failed')}
+                      </span>
+                      <ControlButton
+                        variant="unstyled"
+                        type="button"
+                        data-testid="connection-devices-retry"
+                        onClick={() => void refreshDevices()}
+                        className="shrink-0 rounded-md px-2 py-1 hover:bg-muted"
+                      >
+                        {t('workbench.retry')}
+                      </ControlButton>
+                    </div>
+                  )}
+                  {loading ? (
+                    <div className="py-8 text-center text-sm text-text-secondary">
+                      {t('common.loading', '加载中...')}
+                    </div>
+                  ) : deviceSnapshot.data === undefined ? null : connectionDevices.length === 0 ? (
+                    <div className="py-8 text-center text-sm text-text-secondary">
+                      {t('workbench.connection_empty_devices')}
+                    </div>
+                  ) : (
+                    <>
+                      {cloudDevices.length > 0 && (
+                        <DeviceSection
+                          title={t('workbench.connection_cloud_devices', '云设备')}
+                          devices={cloudDevices}
+                          icon={Cloud}
+                          onChanged={refreshDevices}
+                        />
+                      )}
+                      {remoteDevices.length > 0 && (
+                        <DeviceSection
+                          title={t('workbench.connection_remote_devices', '远程设备')}
+                          devices={remoteDevices}
+                          icon={Server}
+                          onChanged={refreshDevices}
+                        />
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <DeviceGitSyncSection
+                devices={devices}
+                devicesLoading={loading}
+                onRefreshDevices={refreshDevices}
+              />
+            </>
+          )}
+        </div>
       </SettingsPage>
 
-      <AddCloudDeviceDialog
-        open={addDialogOpen}
-        hasCloudDevice={cloudDevices.length > 0 || creating}
-        cloudConnection={cloudConnection}
-        onClose={() => setAddDialogOpen(false)}
-        onCreated={handleDeviceCreated}
-        onCreatingChange={setCreating}
-      />
+      {!cloudConnection.isConnected && connectDialogOpen && (
+        <CloudConnectionDialog
+          open
+          onlineCloudDeviceCount={0}
+          onClose={() => setConnectDialogOpen(false)}
+          onOpenSettings={() => undefined}
+        />
+      )}
+      {cloudConnection.isConnected && (
+        <AddCloudDeviceDialog
+          open={addDialogOpen}
+          hasCloudDevice={cloudDevices.length > 0 || creating}
+          cloudConnection={cloudConnection}
+          onClose={() => setAddDialogOpen(false)}
+          onCreated={handleDeviceCreated}
+          onCreatingChange={setCreating}
+        />
+      )}
     </>
   )
 
-  return cloudRestarts ? (
+  return !cloudConnection.isConnected || cloudRestarts ? (
     content
   ) : (
     <WorkbenchCloudDeviceRestarts devices={allDevices} refreshDevices={refreshDevices}>

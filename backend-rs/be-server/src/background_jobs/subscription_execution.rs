@@ -77,12 +77,12 @@ async fn execute_inner(app: &AppState, input: &Execute) -> Result<Value> {
             json!({"status":"success","task_id":data.execution.task_id,"execution_id":input.execution_id,"subscription_id":input.subscription_id}),
         );
     }
-    let cache = crate::task_skills::kinds::KindCacheStore {
-        mysql: &app.mysql,
-        redis: app.redis.as_ref(),
-        erp: Some(app.erp.as_ref()),
-        resolvers: Some(&app.entity_resolvers),
-    };
+    let cache = crate::task_skills::kinds::KindCacheStore::new(
+        &app.mysql,
+        app.redis.as_ref(),
+        app.erp.as_ref(),
+        &app.entity_resolvers,
+    );
     let bots = resolution::resolve_team_bots(&cache, data.team.user_id, &data.team.json.0).await?;
     let bot = resolution::resolve_bot(
         &app.mysql,
@@ -155,6 +155,7 @@ async fn execute_inner(app: &AppState, input: &Execute) -> Result<Value> {
             executor_namespace: &setup.assistant_executor_namespace,
             executor_deleted: false,
             new_session: false,
+            allow_new_session_fallback: false,
             knowledge_base_refs: &[],
             knowledge_base_names: &[],
             web_runtime_guidance: false,

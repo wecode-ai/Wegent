@@ -6,6 +6,7 @@
 
 import json
 import logging
+import time
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any, Mapping, Optional
 
@@ -62,6 +63,7 @@ REMOTE_READ_ONLY_COMMAND_KEYS = frozenset(
         "git_branch_diff_shortstat",
         "git_status_porcelain",
         "git_remote_url",
+        "git_push_remote_url",
         "git_github_cli_status",
         "git_gitlab_cli_status",
         "git_github_pull_requests",
@@ -215,6 +217,7 @@ async def _execute_connection_observation_command(
             raise DeviceCommandError("One observation request is required") from exc
         if not isinstance(payload, dict):
             raise DeviceCommandError("One observation request is required")
+    started_at = time.perf_counter()
     try:
         result = await runtime_rpc_service.call(
             user_id=user_id,
@@ -225,7 +228,13 @@ async def _execute_connection_observation_command(
         )
     except RuntimeRpcError as exc:
         raise DeviceCommandError(f"{exc.code}: {exc}") from exc
-    return {"success": True, "exit_code": 0, "stdout": result, "stderr": ""}
+    return {
+        "success": True,
+        "exit_code": 0,
+        "stdout": result,
+        "stderr": "",
+        "duration": time.perf_counter() - started_at,
+    }
 
 
 def _resolve_cloud_runtime_device_id(device_kind: Any) -> str:
@@ -465,7 +474,14 @@ def is_builtin_native_git_command(
 ) -> bool:
     """Identify native Git commands while preserving explicit overrides."""
     return (
-        command_key in {"git_branch", "git_branch_list", "git_clone"}
+        command_key
+        in {
+            "git_branch",
+            "git_branch_list",
+            "git_clone",
+            "git_remote_url",
+            "git_push_remote_url",
+        }
         and command_key not in configured_commands
     )
 

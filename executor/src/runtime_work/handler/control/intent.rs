@@ -1,0 +1,482 @@
+use super::*;
+use crate::workbench_control::read_budget::ReadBudget;
+use std::time::Duration;
+
+impl RuntimeWorkRpcHandler {
+    pub(in crate::runtime_work::handler) async fn control_assert_device_available(
+        &self,
+        context: &ControlContext,
+        device: &str,
+    ) -> Result<(), AppIpcError> {
+        if device == self.device_id {
+            return Ok(());
+        }
+        let response = self
+            .control_http(context, reqwest::Method::GET, "/devices", None)
+            .await?;
+        let items = response["items"]
+            .as_array()
+            .ok_or_else(|| invalid_response("Invalid Wework device list"))?;
+        let target = items.iter().find(|item| {
+            [
+                item["device_id"].as_str(),
+                item["app_device_id"].as_str(),
+                item["runtime_instance_id"].as_str(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|candidate| candidate == device)
+        });
+        let Some(target) = target else {
+            return Err(AppIpcError::new(
+                "device_not_found",
+                format!("Device {device} is not available to this account"),
+            ));
+        };
+        if !is_online(&target["status"]) {
+            return Err(AppIpcError::new(
+                "device_offline",
+                format!("Device {device} is offline"),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(in crate::runtime_work::handler) async fn control_list_devices(
+        &self,
+        context: &ControlContext,
+    ) -> Result<Value, AppIpcError> {
+        let response = self
+            .control_http(context, reqwest::Method::GET, "/devices", None)
+            .await?;
+        let items = response["items"]
+            .as_array()
+            .ok_or_else(|| invalid_response("Invalid Wework device list"))?;
+        let mut devices = items
+            .iter()
+            .filter_map(|device| device_summary(device, &self.device_id))
+            .collect::<Vec<_>>();
+        devices.sort_by(|left, right| {
+            let left_rank = (!is_true(&left["current"]), !is_online(&left["status"]));
+            let right_rank = (!is_true(&right["current"]), !is_online(&right["status"]));
+            left_rank.cmp(&right_rank).then_with(|| {
+                left["name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .cmp(right["name"].as_str().unwrap_or_default())
+            })
+        });
+        Ok(json!({"items":devices,"total":devices.len()}))
+    }
+
+    pub(in crate::runtime_work::handler) fn control_list_projects(
+        &self,
+        args: &Value,
+    ) -> Result<Value, AppIpcError> {
+        let query = args["query"]
+            .as_str()
+            .map(str::to_lowercase)
+            .filter(|value| !value.is_empty());
+        let index = CodexGlobalProjectIndex::load();
+        let mut items = index
+            .projects()
+            .iter()
+            .filter(|project| {
+                query.as_ref().is_none_or(|query| {
+                    project.key.to_lowercase().contains(query)
+                        || project.name.to_lowercase().contains(query)
+                        || project.workspace_path.to_lowercase().contains(query)
+                })
+            })
+            .map(|project| {
+                json!({
+                    "key":project.key,
+                    "name":project.name,
+                    "workspace_path":project.workspace_path,
+                    "roots":project.roots,
+                    "active":project.active
+                })
+            })
+            .collect::<Vec<_>>();
+        items.sort_by(|left, right| {
+            (
+                !is_true(&left["active"]),
+                left["name"].as_str().unwrap_or_default(),
+            )
+                .cmp(&(
+                    !is_true(&right["active"]),
+                    right["name"].as_str().unwrap_or_default(),
+                ))
+        });
+        Ok(json!({"items":items,"total":items.len()}))
+    }
+
+    pub(super) async fn control_device_models(
+        &self,
+        context: &ControlContext,
+        device: &str,
+    ) -> Result<Value, AppIpcError> {
+        if device == self.device_id {
+            return self.runner_catalog().await;
+        }
+        let reader = self
+            .control_runtime_reader(context, ReadBudget::new(Duration::from_secs(20)))
+            .await?;
+        let result = reader
+            .request(device, "runtime.runner.catalog", json!({}))
+            .await;
+        reader.close().await;
+        result
+    }
+
+    pub(super) async fn control_default_model_selection(
+        &self,
+        context: &ControlContext,
+        device: &str,
+        runtime: &str,
+    ) -> Result<Value, AppIpcError> {
+        let catalog = self.control_device_models(context, device).await?;
+        let models = catalog["models"].as_array().cloned().unwrap_or_default();
+        let model = models
+            .iter()
+            .find(|model| model["runtime"] == runtime && model["is_default"] == true)
+            .or_else(|| models.iter().find(|model| model["runtime"] == runtime))
+            .ok_or_else(|| {
+                AppIpcError::new(
+                    "model_configuration_required",
+                    format!(
+                        "Device {device} has no {runtime} model; use resolve_model to choose one"
+                    ),
+                )
+            })?;
+        let model_id = model["model_id"]
+            .as_str()
+            .or_else(|| model["local_model_id"].as_str())
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                AppIpcError::new(
+                    "model_configuration_required",
+                    format!("Device {device} returned an invalid default model"),
+                )
+            })?;
+        let mut options = serde_json::Map::new();
+        if let Some(provider) = model["provider"].as_str() {
+            options.insert("runnerModelProvider".into(), json!(provider));
+        }
+        Ok(json!({
+            "modelName":model_id,
+            "modelType":"runtime",
+            "options":options
+        }))
+    }
+
+    pub(in crate::runtime_work::handler) async fn control_resolve_model(
+        &self,
+        context: &ControlContext,
+        args: &Value,
+    ) -> Result<Value, AppIpcError> {
+        let name = args["name"].as_str().unwrap();
+        let device = args["device_id"].as_str().unwrap_or(&self.device_id);
+        let runtime = args["runtime"].as_str();
+        let provider = args["provider"].as_str();
+        let mut candidates = Vec::new();
+        let mut failures = Vec::new();
+
+        match self.control_device_models(context, device).await {
+            Ok(catalog) => {
+                collect_runtime_candidates(&catalog, runtime, &mut candidates);
+                if device == self.device_id {
+                    collect_configured_candidates(
+                        &self.creation_profile_catalog(),
+                        runtime,
+                        &mut candidates,
+                    );
+                }
+            }
+            Err(error) => failures.push(error),
+        }
+
+        let restrict_candidates = |candidates: &mut Vec<Value>| {
+            candidates.retain(|candidate| {
+                runtime.is_none_or(|runtime| candidate["runtime"] == runtime)
+                    && provider.is_none_or(|provider| candidate["provider"] == provider)
+            });
+        };
+        restrict_candidates(&mut candidates);
+        let mut matched = match_model_candidates(&candidates, name);
+        let exact_unique = matched.len() == 1 && candidate_matches(&matched[0], name, true);
+        if !exact_unique {
+            match self
+            .control_http(
+                context,
+                reqwest::Method::GET,
+                "/models/unified?scope=all&include_config=false&model_category_type=llm&client_origin=wework",
+                None,
+            )
+            .await
+            {
+                Ok(response) => collect_cloud_candidates(&response, runtime, &mut candidates),
+                Err(error) => failures.push(error),
+            }
+            restrict_candidates(&mut candidates);
+            matched = match_model_candidates(&candidates, name);
+        }
+
+        if matched.is_empty() && !failures.is_empty() {
+            return Err(failures.remove(0));
+        }
+        let resolution = match matched.len() {
+            0 => "missing",
+            1 => "unique",
+            _ => "ambiguous",
+        };
+        let model = if matched.len() == 1 {
+            matched[0].clone()
+        } else {
+            Value::Null
+        };
+        Ok(json!({
+            "device_id":device,
+            "name":name,
+            "resolution":resolution,
+            "model":model,
+            "candidates":matched
+        }))
+    }
+}
+
+fn device_summary(device: &Value, current_device: &str) -> Option<Value> {
+    let id = device["device_id"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .or_else(|| device["runtime_instance_id"].as_str())?;
+    let aliases = [
+        id,
+        device["device_id"].as_str().unwrap_or_default(),
+        device["app_device_id"].as_str().unwrap_or_default(),
+        device["socket_device_id"].as_str().unwrap_or_default(),
+        device["runtime_instance_id"].as_str().unwrap_or_default(),
+    ];
+    let capabilities = device["capabilities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    Some(json!({
+        "device_id":id,
+        "name":device["name"].as_str().unwrap_or(id),
+        "status":device["status"].as_str().unwrap_or("unknown"),
+        "device_type":device["device_type"].as_str().unwrap_or("unknown"),
+        "bind_shell":device["bind_shell"].as_str().unwrap_or("unknown"),
+        "is_default":is_true(&device["is_default"]),
+        "current":aliases.contains(&current_device),
+        "runtime_instance_id":device["runtime_instance_id"].clone(),
+        "app_device_id":device["app_device_id"].clone(),
+        "capabilities":capabilities
+    }))
+}
+
+fn collect_runtime_candidates(catalog: &Value, runtime: Option<&str>, output: &mut Vec<Value>) {
+    for model in catalog["models"].as_array().into_iter().flatten() {
+        let model_runtime = model["runtime"].as_str().unwrap_or("codex");
+        if runtime.is_some_and(|requested| requested != model_runtime) {
+            continue;
+        }
+        let Some(model_id) = model["model_id"]
+            .as_str()
+            .or_else(|| model["local_model_id"].as_str())
+            .filter(|value| !value.is_empty())
+        else {
+            continue;
+        };
+        let provider = model["provider"].as_str();
+        let mut options = serde_json::Map::new();
+        if let Some(provider) = provider {
+            options.insert("runnerModelProvider".into(), json!(provider));
+        }
+        output.push(json!({
+            "source":"runtime",
+            "model_name":model_id,
+            "label":model["label"].as_str().unwrap_or(model_id),
+            "runtime":model_runtime,
+            "provider":provider,
+            "model_type":"runtime",
+            "selection":{"modelName":model_id,"modelType":"runtime","options":options}
+        }));
+    }
+}
+
+fn collect_configured_candidates(
+    profiles: &[Value],
+    runtime: Option<&str>,
+    output: &mut Vec<Value>,
+) {
+    for profile in profiles {
+        let model_runtime = profile["runtime"].as_str().unwrap_or("codex");
+        if runtime.is_some_and(|requested| requested != model_runtime) {
+            continue;
+        }
+        let Some(name) = profile["modelName"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+        else {
+            continue;
+        };
+        output.push(json!({
+            "source":"configured",
+            "model_name":name,
+            "label":profile["label"].as_str().unwrap_or(name),
+            "runtime":model_runtime,
+            "provider":Value::Null,
+            "model_type":"runtime",
+            "selection":{"modelName":name,"modelType":"runtime","options":{}}
+        }));
+    }
+}
+
+fn collect_cloud_candidates(response: &Value, runtime: Option<&str>, output: &mut Vec<Value>) {
+    for model in response["data"].as_array().into_iter().flatten() {
+        let Some(name) = model["name"].as_str().filter(|value| !value.is_empty()) else {
+            continue;
+        };
+        let Some(model_type) = model["type"].as_str() else {
+            continue;
+        };
+        let Some(namespace) = model["namespace"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+        else {
+            continue;
+        };
+        let Some(owner) = model["resourceUserId"]
+            .as_i64()
+            .filter(|value| *value > 0 || (*value == 0 && model_type == "public"))
+        else {
+            continue;
+        };
+        let harness = runtime.unwrap_or("codex");
+        output.push(json!({
+            "source":"cloud",
+            "model_name":name,
+            "label":model["displayName"].as_str().unwrap_or(name),
+            "runtime":harness,
+            "provider":model["provider"].as_str(),
+            "model_type":model_type,
+            "selection":{"modelName":name,"modelType":model_type,"options":{
+                "weworkCloudModelNamespace":namespace,
+                "weworkCloudModelResourceUserId":owner.to_string()
+            }}
+        }));
+    }
+}
+
+fn match_model_candidates(candidates: &[Value], query: &str) -> Vec<Value> {
+    let exact = candidates
+        .iter()
+        .filter(|candidate| candidate_matches(candidate, query, true))
+        .cloned()
+        .collect::<Vec<_>>();
+    if !exact.is_empty() {
+        return exact;
+    }
+    candidates
+        .iter()
+        .filter(|candidate| candidate_matches(candidate, query, false))
+        .cloned()
+        .collect()
+}
+
+fn candidate_matches(candidate: &Value, query: &str, exact: bool) -> bool {
+    [
+        candidate["model_name"].as_str(),
+        candidate["label"].as_str(),
+        candidate["selection"]["modelName"].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|value| {
+        if exact {
+            value.eq_ignore_ascii_case(query)
+        } else {
+            value.to_lowercase().contains(&query.to_lowercase())
+        }
+    })
+}
+
+fn is_true(value: &Value) -> bool {
+    value.as_bool() == Some(true)
+}
+
+fn is_online(value: &Value) -> bool {
+    matches!(value.as_str(), Some("online" | "busy"))
+}
+
+fn invalid_response(message: &str) -> AppIpcError {
+    AppIpcError::new("invalid_response", message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_resolution_prefers_exact_and_returns_ambiguous_candidates() {
+        let mut candidates = Vec::new();
+        collect_runtime_candidates(
+            &json!({"models":[
+                {"runtime":"codex","provider":"openai","model_id":"gpt-6.2-sol","label":"GPT-6.2-Sol"},
+                {"runtime":"codex","provider":"openai","model_id":"gpt-6.2-sol-alt","label":"GPT-6.2-Sol Alt"}
+            ]}),
+            Some("codex"),
+            &mut candidates,
+        );
+        let exact = match_model_candidates(&candidates, "gpt-6.2-sol");
+        assert_eq!(exact.len(), 1);
+        assert_eq!(exact[0]["selection"]["modelType"], "runtime");
+        assert_eq!(
+            exact[0]["selection"]["options"]["runnerModelProvider"],
+            "openai"
+        );
+        let ambiguous = match_model_candidates(&candidates, "GPT");
+        assert_eq!(ambiguous.len(), 2);
+    }
+
+    #[test]
+    fn cloud_candidates_require_a_complete_cloud_selection() {
+        let mut candidates = Vec::new();
+        collect_cloud_candidates(
+            &json!({"data":[
+                {"name":"cloud-sol","type":"public","namespace":"default","resourceUserId":0,
+                 "displayName":"Cloud Sol","runtime":{"family":"openai"}},
+                {"name":"incomplete","type":"public","namespace":"default"},
+                {"name":"private-without-owner","type":"user","namespace":"default","resourceUserId":0}
+            ]}),
+            Some("claude_code"),
+            &mut candidates,
+        );
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0]["selection"]["modelType"], "public");
+        assert_eq!(candidates[0]["runtime"], "claude_code");
+        assert_eq!(
+            candidates[0]["selection"]["options"]["weworkCloudModelResourceUserId"],
+            "0"
+        );
+    }
+
+    #[test]
+    fn device_summary_does_not_leak_configuration_or_tokens() {
+        let summary = device_summary(
+            &json!({"device_id":"remote-1","name":"Remote","status":"online",
+                "device_type":"remote","bind_shell":"claudecode","is_default":true,
+                "capabilities":["codex"],"config":{"secret":"present-in-input"}}),
+            "electron-local",
+        )
+        .unwrap();
+        assert_eq!(summary["device_id"], "remote-1");
+        assert_eq!(summary["current"], false);
+        assert_eq!(summary["capabilities"], json!(["codex"]));
+        assert!(summary.get("config").is_none());
+    }
+}

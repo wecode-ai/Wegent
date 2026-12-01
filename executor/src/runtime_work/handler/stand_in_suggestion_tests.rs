@@ -54,6 +54,7 @@ fn provider_fixture(
     handler.active_goal_turns = Arc::new(Mutex::new(Default::default()));
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
     let mut settings = store.personal_stand_in(7, "mac").unwrap();
+    settings["roles"] = json!([crate::test_env::stand_in_role("mac")]);
     settings["primary"] = json!({"enabled":true,"prompt":"","preferences":""});
     settings["roles"][0]["enabled"] = json!(true);
     settings["roles"][0]["connections"] = json!([{"providerId":provider,
@@ -77,6 +78,7 @@ fn accept_activity(handler: &RuntimeWorkRpcHandler, command_id: &str) {
     let mut request = ExecutionRequest::default();
     request.extra.insert("user_id".into(), json!(7));
     let command = RuntimeCommand {
+        pending_terminal: None,
         id: command_id.into(),
         fingerprint: "previously-accepted".into(),
         state: CommandState::Settled,
@@ -84,18 +86,12 @@ fn accept_activity(handler: &RuntimeWorkRpcHandler, command_id: &str) {
         owner_resolution: None,
         resource_event_keys: Vec::new(),
         native: None,
-        turn: SpawnTurnRequest {
-            task_kind: None,
-            local_task_id: super::super::stand_in_conversations::conversation_task_id(7, None),
-            runtime: "codex".into(),
+        guidance_turn_id: None,
+        turn: SpawnTurnRequest::new(
+            super::super::stand_in_conversations::conversation_task_id(7, None),
+            "codex".into(),
             request,
-            send_payload: None,
-            direct_thread_id: None,
-            fork_thread_id: None,
-            fork_thread_path: None,
-            resume_thread_id: None,
-            initial_thread_goal: None,
-        },
+        ),
     };
     handler
         .command_journal

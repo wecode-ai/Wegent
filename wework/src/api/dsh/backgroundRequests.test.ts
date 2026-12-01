@@ -46,10 +46,29 @@ test('two stalled background requests leave foreground work independent across c
   expect(
     executorRequestPriority('device.execute_command', { command_key: 'git_status_porcelain' })
   ).toBe('background')
+  expect(
+    executorRequestPriority('device.execute_command', { command_key: 'git_push_remote_url' })
+  ).toBe('background')
   second.resolve()
   await vi.waitFor(() => expect(entered).toHaveBeenCalledTimes(3))
   first.resolve()
   await Promise.all(pending)
+})
+
+test('passive MCP App discovery uses background capacity', () => {
+  expect(executorRequestPriority('runtime.mcp_apps.request', { callId: 'call' })).toBe('background')
+  expect(
+    executorRequestPriority('runtime.mcp_apps.request', { callId: 'call', method: 'discover' })
+  ).toBe('background')
+  expect(
+    executorRequestPriority('runtime.mcp_apps.request', { callId: 'call', method: 'initialize' })
+  ).toBe('foreground')
+  expect(
+    executorRequestPriority('runtime.mcp_apps.request', {
+      callId: 'call',
+      method: 'tools/call',
+    })
+  ).toBe('foreground')
 })
 
 test('queued cancellation never dispatches and failures release capacity', async () => {

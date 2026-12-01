@@ -1,23 +1,25 @@
-//! Queue hints contain no work; Executor clients retain claims and capacity.
+//! Incremental dispatch from MySQL into per-device Redis queues.
 
 use anyhow::{Context, Result};
-use brz_mysql::{FromMysqlRow, Json};
+use brz_mysql::{FromMysqlRow, Json, MysqlRow, MysqlTransaction};
 use brz_redis::Redis;
+use chrono::NaiveDateTime;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, time::Duration};
 
-use super::super::project::{
-    routing, runtime_rpc,
-    store::{self, Node},
-};
+use super::super::project::{routing, runtime_rpc};
 use super::{
     authority,
-    model::{COLUMNS, Execution, runner_routes},
+    model::{Execution, runner_routes},
+    ready,
 };
 use crate::{
     AppState,
-    device_identity::{DeviceKindRow, identity_from_device},
+    device_identity::{DeviceKindRow, DeviceType, device_identity_ids, identity_from_device},
+    socketio::{device_pull::workday, device_pull_claim as claim},
 };
+
+const BATCH_PER_ENVIRONMENT: usize = 32;
 
 #[derive(FromMysqlRow)]
 struct Device {
@@ -27,133 +29,320 @@ struct Device {
     json: Json<Value>,
 }
 
-pub(super) async fn notify(app: &AppState) -> Result<usize> {
-    let rows: Vec<Execution> = app
+struct Dispatch {
+    priority_weight: i32,
+    queued_at: Option<NaiveDateTime>,
+    dispatch_device_id: i64,
+    next_dispatch_at: NaiveDateTime,
+}
+
+pub(super) async fn retry_due(app: &AppState) -> Result<usize> {
+    if app.redis.is_none() {
+        return Ok(0);
+    }
+    let mut processed = 0;
+    for environment in ["local", "cloud"] {
+        let rows: Vec<(i64,)> = app.mysql.fetch_all(
+            format!("SELECT id FROM loop_item_executions FORCE INDEX (idx_exec_dispatch_due) \
+                WHERE status='queued' AND execution_environment=? AND next_dispatch_at<=UTC_TIMESTAMP(6) \
+                ORDER BY next_dispatch_at,id LIMIT {BATCH_PER_ENVIRONMENT}"), (environment,),
+        ).await?;
+        for (id,) in rows {
+            if let Err(error) = enqueue(app, id).await {
+                tracing::warn!(%error, execution_id=id, "Runtime dispatch retry failed");
+                app.mysql.execute(
+                    "UPDATE loop_item_executions SET next_dispatch_at=TIMESTAMPADD(SECOND,15,UTC_TIMESTAMP(6)) \
+                     WHERE id=? AND status='queued' AND next_dispatch_at<=UTC_TIMESTAMP(6)",
+                    (id,),
+                ).await?;
+            }
+            processed += 1;
+        }
+    }
+    Ok(processed)
+}
+
+pub(super) async fn enqueue(app: &AppState, id: i64) -> Result<()> {
+    let Some(redis) = app.redis.as_ref() else {
+        return Ok(());
+    };
+    let Some((mut row, mut dispatch)) = read_due(app, id).await? else {
+        return Ok(());
+    };
+    if row.execution().assignment_pending() {
+        super::admission::prepare_one(app, row.execution()).await?;
+        let Some(prepared) = read_due(app, id).await? else {
+            return Ok(());
+        };
+        (row, dispatch) = prepared;
+    }
+    let execution = row.execution();
+    let protocol = execution.context()["dispatch_protocol_version"]
+        .as_u64()
+        .unwrap_or(1);
+    let target = if protocol <= 2 && !execution.assignment_pending() {
+        select_target(app, &row, &execution, dispatch.dispatch_device_id).await?
+    } else {
+        None
+    };
+    let device = target.as_ref().map_or(0, |target| target.device_id);
+    let changed = dispatch.dispatch_device_id != device;
+    let delay = if device == 0 { 15 } else { 60 };
+    let updated = app
         .mysql
-        .fetch_all(
-            format!("SELECT {COLUMNS} FROM loop_item_executions WHERE status='queued'"),
-            (),
+        .execute(
+            "UPDATE loop_item_executions SET dispatch_device_id=?, \
+         next_dispatch_at=TIMESTAMPADD(SECOND,?,UTC_TIMESTAMP(6)), version=version+? \
+         WHERE id=? AND status='queued' AND version=? AND next_dispatch_at=?",
+            (
+                device,
+                delay,
+                i32::from(changed),
+                row.id,
+                row.version,
+                dispatch.next_dispatch_at,
+            ),
         )
         .await?;
-    let devices:Vec<Device>=app.mysql.fetch_all("SELECT id,user_id,name,json FROM kinds WHERE kind='Device' AND namespace='default' AND is_active=true",()).await?;
-    let mut targets = BTreeSet::new();
-    for row in rows {
-        if !matches!(row.execution_environment.as_str(), "local" | "cloud") {
-            continue;
+    if updated.rows_affected == 0 {
+        return Ok(());
+    }
+    if let Some(target) = target {
+        let version = row.version + i64::from(changed);
+        let members = [member(
+            &row,
+            &dispatch,
+            target.environment,
+            protocol,
+            version,
+        )];
+        ready::insert(redis, target.device_id, &members).await?;
+        if changed {
+            notify(app, target.owner, &target.route).await?;
         }
-        if !row.execution_device_id.is_empty() {
-            if row.executor_owner_user_id != 0 {
-                targets.insert((row.executor_owner_user_id, row.execution_device_id.clone()));
-            }
-            continue;
-        }
-        if row.assignment_pending() && !row.routed() {
-            continue;
-        }
-        let allowed = if row.routed() {
-            if !authority::authorized(app, &row).await? {
-                continue;
-            }
-            match routed_candidates(app, &row).await {
-                Ok(ids) => ids,
-                Err(error) if authority::infrastructure(&error) => {
-                    return Err(error);
-                }
-                Err(_) => continue,
-            }
-        } else {
-            routing::allowed_devices(app, &row.cloud_project_id, &row.agent_id).await?
-        };
-        for device in &devices {
-            if !allowed.contains(&device.id)
-                || (!row.routed() && device.user_id != row.executor_owner_user_id)
-            {
-                continue;
-            }
-            let kind = DeviceKindRow {
-                id: device.id,
-                name: device.name.clone(),
-                json: device.json.0.clone(),
+    }
+    if changed && dispatch.dispatch_device_id != 0 {
+        ready::remove(
+            redis,
+            dispatch.dispatch_device_id,
+            &members(&row, &dispatch, protocol, row.version),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn read_due(app: &AppState, id: i64) -> Result<Option<(claim::QueueExecutionRow, Dispatch)>> {
+    // Writers call this after commit. Read the primary to avoid replica lag.
+    Ok(app.mysql.with_transaction(async |tx| {
+        let row: Option<MysqlRow> = tx.fetch_optional(
+            format!("SELECT {},priority_weight,queued_at,dispatch_device_id,next_dispatch_at              FROM loop_item_executions WHERE id=? AND status='queued'              AND execution_environment IN ('local','cloud') AND next_dispatch_at<=UTC_TIMESTAMP(6)", claim::QUEUE_EXECUTION_COLUMNS),
+            (id,),
+        ).await?;
+        row.map(|row| {
+            let dispatch = Dispatch {
+                priority_weight: row.get_required("priority_weight")?,
+                queued_at: row.get("queued_at")?,
+                dispatch_device_id: row.get_required("dispatch_device_id")?,
+                next_dispatch_at: row.get_required("next_dispatch_at")?,
             };
-            if let Some(identity) = identity_from_device(&kind) {
-                targets.insert((device.user_id, identity.runtime_device_id));
-            }
-        }
+            Ok((claim::QueueExecutionRow::from_mysql_row(row)?, dispatch))
+        }).transpose()
+    }).await?)
+}
+
+fn members(
+    row: &claim::QueueExecutionRow,
+    dispatch: &Dispatch,
+    protocol: u64,
+    version: i64,
+) -> Vec<String> {
+    ["local", "cloud"]
+        .into_iter()
+        .map(|environment| member(row, dispatch, environment, protocol, version))
+        .collect()
+}
+
+fn member(
+    row: &claim::QueueExecutionRow,
+    dispatch: &Dispatch,
+    environment: &str,
+    protocol: u64,
+    version: i64,
+) -> String {
+    ready::member(
+        environment,
+        protocol,
+        dispatch.priority_weight,
+        dispatch.queued_at.unwrap_or_default(),
+        row.id,
+        version,
+    )
+}
+
+struct Target {
+    device_id: i64,
+    owner: i64,
+    route: String,
+    environment: &'static str,
+}
+
+async fn select_target(
+    app: &AppState,
+    row: &claim::QueueExecutionRow,
+    execution: &Execution,
+    previous: i64,
+) -> Result<Option<Target>> {
+    if !row.execution_scope.is_empty()
+        && !claim::occupied_execution_scopes(app, std::slice::from_ref(&row.execution_scope))
+            .await?
+            .is_empty()
+    {
+        return Ok(None);
     }
-    // Cancelled cleanup intents also wake their Executor to clear local intent.
-    let cleanup:Vec<Node>=app.mysql.fetch_all(format!("SELECT {} FROM loop_items WHERE resource_type='workspace_cleanup' AND (status='cancelled' OR (status IN ('pending','executing') AND due_at IS NOT NULL AND due_at<=UTC_TIMESTAMP(6)))",store::COLUMNS),()).await?;
-    for intent in cleanup {
-        let target = intent.metadata.0["execution_target_id"]
-            .as_str()
-            .filter(|value| !value.is_empty())
-            .unwrap_or(&intent.device_id);
-        if intent.task_user_id != 0 && !target.is_empty() {
-            targets.insert((intent.task_user_id, target.to_owned()));
+    let mut devices = candidate_devices(app, execution).await?;
+    // Give another eligible device a turn when a delivery goes unclaimed.
+    // Fixed routing and a live Issue binding are still checked below.
+    devices.sort_unstable_by_key(|device| (device.id == previous, device.id));
+    let reads = super::super::project::authority::ProjectReads::default();
+    let redis = app
+        .redis
+        .as_ref()
+        .context("Runtime dispatch requires Redis")?;
+    for device in devices {
+        let kind = DeviceKindRow {
+            id: device.id,
+            name: device.name,
+            json: device.json.0,
+        };
+        if !row.execution_device_id.is_empty()
+            && !device_identity_ids(&kind).contains(&row.execution_device_id)
+        {
+            continue;
         }
+        let Some(identity) = identity_from_device(&kind) else {
+            continue;
+        };
+        let environment = match identity.device_type {
+            DeviceType::Cloud | DeviceType::Remote => "cloud",
+            _ => "local",
+        };
+        if !row.execution_device_id.is_empty() && row.execution_environment != environment {
+            continue;
+        }
+        if !matches!(crate::device_online_state::read_online_state_with(
+            redis, device.user_id, &identity.runtime_device_id,
+        ).await, Ok(Some(ref state)) if state["socket_id"].as_str().is_some_and(|id| !id.is_empty()))
+        {
+            continue;
+        }
+        if !claim::claimable_by_device(
+            app,
+            device.user_id,
+            &identity.runtime_device_id,
+            &kind,
+            row,
+            &reads,
+            claim::CandidateSource::Queue,
+        )
+        .await?
+        {
+            continue;
+        }
+        if !workday::eligible(app, execution).await? {
+            return Ok(None);
+        }
+        return Ok(Some(Target {
+            device_id: device.id,
+            owner: device.user_id,
+            route: identity.runtime_device_id,
+            environment,
+        }));
     }
-    let count = targets.len();
+    Ok(None)
+}
+
+async fn candidate_devices(app: &AppState, execution: &Execution) -> Result<Vec<Device>> {
+    const DEVICES: &str = "SELECT id,user_id,name,json FROM kinds WHERE kind='Device' AND namespace='default' AND is_active=true";
+    if !execution.routed() {
+        let devices = app
+            .mysql
+            .fetch_all(
+                format!("{DEVICES} AND user_id=?"),
+                (execution.executor_owner_user_id,),
+            )
+            .await?;
+        return Ok(devices);
+    }
+    if !authority::authorized(app, execution).await? {
+        return Ok(Vec::new());
+    }
+    let ids = match routed_candidates(app, execution).await {
+        Ok(ids) => ids,
+        Err(error) if authority::infrastructure(&error) => return Err(error),
+        Err(_) => return Ok(Vec::new()),
+    };
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = vec!["?"; ids.len()].join(",");
+    let args: Vec<_> = ids
+        .into_iter()
+        .map(crate::sql_support::StatementArg::Int)
+        .collect();
+    Ok(app
+        .mysql
+        .fetch_all(format!("{DEVICES} AND id IN ({placeholders})"), args)
+        .await?)
+}
+
+async fn notify(app: &AppState, owner: i64, device: &str) -> Result<()> {
     let redis = app
         .redis
         .as_ref()
         .context("Robot queue notification requires Redis")?;
-    for (owner, device) in targets {
-        let room = format!("execution-target:{owner}:{device}");
-        // The Redis subscriber ignores its own adapter echo. Wake sockets
-        // attached to this process before publishing to the other workers.
-        crate::socketio::runtime::deliver_local_emit(
-            "/local-executor",
-            "runtime.tasks.available",
-            &room,
-            None,
-            &json!({}),
-        )
-        .await;
-        let message = crate::socketio_emit::emit_message(
-            "runtime.tasks.available",
-            "[{}]",
-            "/local-executor",
-            &room,
-        );
-        redis
-            .publish(crate::socketio_emit::SOCKETIO_CHANNEL, message)
-            .await?;
-    }
-    Ok(count)
+    let room = format!("execution-target:{owner}:{device}");
+    crate::socketio::runtime::deliver_local_emit(
+        "/local-executor",
+        "runtime.tasks.available",
+        &room,
+        None,
+        &json!({}),
+    )
+    .await;
+    let message = crate::socketio_emit::emit_message(
+        "runtime.tasks.available",
+        "[{}]",
+        "/local-executor",
+        &room,
+    );
+    redis
+        .publish(crate::socketio_emit::SOCKETIO_CHANNEL, message)
+        .await?;
+    Ok(())
 }
 
+// Narrow the devices before the shared eligibility check. A manually fixed
+// personal device can be eligible without an explicit sharing grant.
 async fn routed_candidates(app: &AppState, row: &Execution) -> Result<BTreeSet<i64>> {
     let selection = row.selection();
     let mut result: Option<BTreeSet<i64>> = None;
     for (agent, route) in runner_routes(&row.agent_id, &selection) {
-        if route["model"]["source"] == "cloud" {
-            routing::require_cloud_model(app, row.assigner_user_id, &route["model"]).await?;
+        let policy = &route["execution_policy"];
+        let fixed = super::super::project::authority::integer(&policy["environment_id"]);
+        let mut allowed = routing::allowed_devices(app, &row.cloud_project_id, agent).await?;
+        if policy["mode"] == "fixed" {
+            allowed.retain(|id| Some(*id) == fixed);
+            if !row.automatic() {
+                allowed.extend(fixed);
+            }
         }
-        let ids = routing::candidates_for_snapshot(
-            app,
-            &row.cloud_project_id,
-            agent,
-            route,
-            row.assigner_user_id,
-            row.automatic(),
-        )
-        .await?;
         result = Some(match result {
-            None => ids,
-            Some(current) => current.intersection(&ids).copied().collect(),
+            None => allowed,
+            Some(current) => current.intersection(&allowed).copied().collect(),
         });
     }
-    let mut result = result.unwrap_or_default();
-    let issue = store::get(&app.mysql, "task", &row.loop_item_id)
-        .await?
-        .context("Issue unavailable")?;
-    if let Some(binding) = routing::issue_binding(app, &issue).await?
-        && !super::super::project::runner_recovery::original_session(row)
-        && !super::super::project::runner_recovery::permits_on(&mut &app.mysql, row, &binding)
-            .await?
-    {
-        result.retain(|id| id.to_string() == binding);
-    }
-    Ok(result)
+    Ok(result.unwrap_or_default())
 }
 
 pub(super) async fn cancels(app: &AppState, rows: &[Execution]) {

@@ -17,7 +17,9 @@ impl GlobalCapabilityStore {
             plugin_store_dir_override: None,
             shared_packages: false,
             codex_only_plugins: env::var("WEGENT_PLUGIN_RUNTIME_TARGET").as_deref() == Ok("codex"),
+            managed_mcp_python: None,
             workbench_root_override: None,
+            account_scope: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -26,8 +28,22 @@ impl GlobalCapabilityStore {
         self
     }
 
+    pub fn with_account_scope(
+        self,
+        scope: super::super::plugin_import::PluginAccountScope,
+    ) -> Self {
+        *self.account_scope.lock().unwrap() = Some(scope);
+        self
+    }
+
     pub fn with_shared_packages(mut self) -> Self {
         self.shared_packages = true;
+        self
+    }
+
+    pub(in crate::local) fn with_managed_mcp_python(mut self, python: Option<PathBuf>) -> Self {
+        self.managed_mcp_python =
+            python.filter(|path| path.is_absolute() && path.to_str().is_some());
         self
     }
 
@@ -139,6 +155,7 @@ impl GlobalCapabilityStore {
                 key: key.clone(),
                 installed_plugin_id: value_i64(plugin.get("installed_plugin_id")),
                 cloud_plugin_id: value_i64(plugin.get("cloud_plugin_id")),
+                personal_source_owner: plugin["personal_source_owner"] == true,
                 marketplace: value_string(plugin.get("marketplace"))
                     .or_else(|| {
                         key.split_once('@')
@@ -161,6 +178,9 @@ impl GlobalCapabilityStore {
             let Some(store_path) = value_string(plugin.get("store_path")).map(PathBuf::from) else {
                 continue;
             };
+            if plugin["materialization"] == "author_source" {
+                continue;
+            }
             if !store_path.is_dir() {
                 continue;
             }
@@ -300,10 +320,20 @@ impl GlobalCapabilityStore {
             }
             let spec = PluginSyncSpec::from_manifest_entry(&key, &plugin);
             let runtime_path = self.plugin_runtime_link(&spec);
+            let python_current = self.managed_python_configs_current(
+                &store_path,
+                &runtime_path,
+                plugin["runtime"]["managed_mcp_python"].is_string(),
+            )?;
             let missing_native_manifest = !runtime_path.join(".codex-plugin/plugin.json").is_file()
                 || !runtime_path.join(".claude-plugin/plugin.json").is_file();
-            if !runtime_path.is_dir() || runtime_path.is_symlink() || missing_native_manifest {
+            if !runtime_path.is_dir()
+                || runtime_path.is_symlink()
+                || missing_native_manifest
+                || !python_current
+            {
                 copy_dir_atomic(&store_path, &runtime_path)?;
+                self.prepare_runtime_copy(&runtime_path)?;
                 restored.push(key.clone());
             }
             ensure_dual_plugin_manifests(&runtime_path)?;
@@ -366,8 +396,7 @@ impl GlobalCapabilityStore {
         let runtime_path = self.plugin_runtime_link(spec);
         if !reused.contains(&runtime_path) {
             copy_dir_atomic(store_path, &runtime_path)?;
-            ensure_dual_plugin_manifests(&runtime_path)?;
-            ensure_plugin_hook_permissions(&runtime_path)?;
+            self.prepare_runtime_copy(&runtime_path)?;
         }
         self.install_marketplace_metadata_at(spec, &runtime_path, timestamp, reused)?;
         upsert_installed_plugin_at(&self.plugins_dir, spec, &runtime_path, timestamp)?;

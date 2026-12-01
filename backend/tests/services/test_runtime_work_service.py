@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app.core.constants import CLIENT_ORIGIN_WEWORK
-from app.models.delivery import CloudProject, LoopItem
+from app.models.delivery import CloudProject, LoopItem, LoopItemTaskBinding
 from app.models.kind import Kind
 from app.models.project import Project
 from app.models.task import TaskResource
@@ -39,6 +39,50 @@ def authorized_issue(test_db, test_user):
     test_db.add(issue)
     test_db.commit()
     return project, issue
+
+
+def test_runtime_creation_binding_is_transactional_for_backend_projects(
+    test_db, test_user, authorized_issue
+):
+    from app.schemas.delivery import LoopItemTaskBind
+    from app.services import runtime_work_service
+    from app.services.loop_items.service import loop_item_service
+
+    project, issue = authorized_issue
+    values = LoopItemTaskBind(
+        deviceId="device-1",
+        taskId="runtime-1",
+        taskTitle="bound runtime task",
+        executionContext={"runtime": "codex", "workspacePath": "/repo"},
+    )
+
+    runtime_work_service._bind_runtime_task_project_space(
+        test_db,
+        test_user.id,
+        SimpleNamespace(
+            store="backend",
+            space_id=str(project.id),
+            item_id=issue.id,
+        ),
+        values,
+    )
+
+    binding = (
+        test_db.query(LoopItemTaskBinding)
+        .filter(LoopItemTaskBinding.task_id == "runtime-1")
+        .one()
+    )
+    assert binding.loop_item_id == issue.id
+    assert binding.unlinked_at is None
+
+    loop_item_service.unbind_runtime_task(
+        test_db,
+        item_id=issue.id,
+        values=values,
+        user_id=test_user.id,
+    )
+    test_db.refresh(binding)
+    assert binding.unlinked_at is not None
 
 
 @pytest.fixture
@@ -2269,6 +2313,30 @@ async def test_send_runtime_message_preserves_executor_queue_status(
     assert payload.get("queueIfBusy", False) is queue_if_busy
 
 
+@pytest.mark.parametrize("snake_case", [False, True])
+def test_runtime_send_response_preserves_async_guidance_receipts(snake_case):
+    from app.services.runtime_work_service import _runtime_send_response
+
+    result = {
+        "success": True,
+        "accepted": True,
+        "taskId": "task-1",
+        "turn_id" if snake_case else "turnId": "turn-1",
+        "guidance_id" if snake_case else "guidanceId": "answer-1",
+    }
+    response = _runtime_send_response(result, "task-1").model_dump(by_alias=True)
+    assert response["accepted"] is True
+    assert response["turnId"] == "turn-1"
+    assert response["guidanceId"] == "answer-1"
+
+    rejected = _runtime_send_response(
+        {"success": False, "code": "stale_request_user_input", "error": "Answered"},
+        "task-1",
+    ).model_dump(by_alias=True)
+    assert rejected["accepted"] is False
+    assert rejected["code"] == "stale_request_user_input"
+
+
 @pytest.mark.asyncio
 async def test_send_runtime_message_normalizes_runtime_rpc_failure_without_task_rows(
     test_db,
@@ -2514,6 +2582,60 @@ async def test_send_runtime_guidance_dispatches_to_owned_device_without_task_row
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("include_missing", [False, True])
+async def test_send_runtime_guidance_delivers_only_available_attachments(
+    test_db, test_user, monkeypatch, include_missing
+):
+    from app.models.subtask_context import ContextStatus, ContextType, SubtaskContext
+    from app.schemas.runtime_work import RuntimeGuidanceRequest, RuntimeTaskAddress
+    from app.services import runtime_work_service
+    from app.services.auth import verify_task_token
+
+    attachment = SubtaskContext(
+        subtask_id=0,
+        user_id=test_user.id,
+        context_type=ContextType.ATTACHMENT.value,
+        name="notes.txt",
+        status=ContextStatus.READY.value,
+        type_data={"original_filename": "notes.txt", "mime_type": "text/plain"},
+    )
+    test_db.add(attachment)
+    test_db.commit()
+    monkeypatch.setattr(
+        runtime_work_service.device_service,
+        "get_device_by_device_id",
+        lambda db, user_id, device_id: object(),
+    )
+    rpc = AsyncMock(return_value={"success": True, "accepted": True})
+    monkeypatch.setattr(runtime_work_service.runtime_rpc_service, "call", rpc)
+
+    result = await runtime_work_service.send_runtime_guidance(
+        db=test_db,
+        user_id=test_user.id,
+        request=RuntimeGuidanceRequest(
+            address=RuntimeTaskAddress(deviceId="device-1", localTaskId="codex-1"),
+            attachmentIds=[
+                attachment.id,
+                *([attachment.id + 1] if include_missing else []),
+            ],
+        ),
+    )
+
+    if include_missing:
+        assert not result.accepted
+        assert result.code == "guidance_attachment_unavailable"
+        rpc.assert_not_awaited()
+    else:
+        assert result.accepted
+        rpc.assert_awaited_once()
+        payload = rpc.await_args.kwargs["payload"]
+        assert payload["attachments"][0]["id"] == attachment.id
+        assert payload["attachmentDownload"]["backendUrl"]
+        token = verify_task_token(payload["attachmentDownload"]["authToken"])
+        assert token is not None and token.user_id == test_user.id
+
+
+@pytest.mark.asyncio
 async def test_send_runtime_guidance_normalizes_runtime_rpc_failure_without_task_rows(
     test_db,
     test_user,
@@ -2562,17 +2684,18 @@ async def test_send_runtime_guidance_normalizes_runtime_rpc_failure_without_task
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("correction_content", [None, "Revised guidance", ""])
 async def test_send_runtime_message_forwards_ready_attachments_without_task_rows(
     test_db,
     test_user,
     monkeypatch,
     runtime_send_history,
+    correction_content,
 ):
     from app.models.subtask_context import ContextStatus, ContextType, SubtaskContext
     from app.schemas.runtime_work import (
         DeviceWorkspaceUpsert,
         RuntimeSendRequest,
-        RuntimeTaskAddress,
     )
     from app.services import runtime_work_service
 
@@ -2614,22 +2737,34 @@ async def test_send_runtime_message_forwards_ready_attachments_without_task_rows
         lambda **kwargs: SimpleNamespace(to_dict=lambda: {"prompt": kwargs["message"]}),
     )
 
+    prompt = "Continue with the revised guidance and attached file"
+    body = {
+        "address": {"deviceId": "device-1", "taskId": "codex-1"},
+        "message": prompt,
+        "clientUserMessageId": "continuation-1",
+        "attachmentIds": [attachment.id],
+    }
+    if correction_content is not None:
+        body["guidanceCorrection"] = {
+            "clientGuidanceId": "original-guidance-1",
+            "content": correction_content,
+        }
     response = await runtime_work_service.send_runtime_message(
         db=test_db,
         user_id=test_user.id,
-        request=RuntimeSendRequest(
-            address=RuntimeTaskAddress(
-                deviceId="device-1",
-                localTaskId="codex-1",
-            ),
-            message="continue",
-            attachmentIds=[attachment.id],
-        ),
+        request=RuntimeSendRequest.model_validate(body),
     )
 
     assert response.accepted is True
     rpc.assert_awaited_once()
     payload = rpc.await_args.kwargs["payload"]
+    assert payload["clientUserMessageId"] == "continuation-1"
+    assert payload["message"] == prompt
+    assert payload["executionRequest"] == {"prompt": prompt}
+    if correction_content is None:
+        assert "guidanceCorrection" not in payload
+    else:
+        assert payload["guidanceCorrection"] == body["guidanceCorrection"]
     assert payload["attachments"] == [
         {
             "id": attachment.id,
@@ -5483,6 +5618,39 @@ def test_cloud_model_override_keeps_anthropic_resource_with_codex_capability_met
     assert config["api_key"] != "provider-secret"
 
 
+def test_project_group_gateway_token_can_only_be_used_for_model_inference(
+    test_db, test_user
+):
+    import jwt
+
+    from app.core.config import settings
+    from app.core.session_token import is_user_session_payload
+    from app.schemas.runtime_work import RuntimeTaskCreateRequest
+    from app.services.runtime_work_service import _runtime_model_override
+
+    model = _codex_provider_model(
+        test_db, 0, name="group-model", api_model_id="gpt-test"
+    )
+    request = RuntimeTaskCreateRequest(
+        runtime="codex",
+        message="continue",
+        modelId=model.name,
+        modelType="public",
+        modelOptions={
+            "weworkCloudModelNamespace": "default",
+            "weworkCloudModelResourceUserId": "0",
+        },
+        origin={"dispatch_kind": "collaboration_group"},
+    )
+    config, _, _ = _runtime_model_override(test_db, test_user.id, request)
+    claims = jwt.decode(
+        config["api_key"], settings.SECRET_KEY, algorithms=[settings.ALGORITHM]
+    )
+    assert claims["scope"] == "model:inference"
+    assert claims["model_kind_id"] == model.id
+    assert not is_user_session_payload(claims)
+
+
 def test_runtime_model_override_rejects_incomplete_cloud_identity(
     test_db,
     test_user,
@@ -6098,3 +6266,79 @@ def test_context_transport_follows_compiled_team_runtime(
             "<application_context>\n[project]\nProject reference\n"
             "</application_context>\n\nUser request"
         )
+
+
+@pytest.mark.asyncio
+async def test_create_runtime_task_unbinds_when_dispatch_is_rejected(
+    test_db, test_user, monkeypatch
+):
+    from app.schemas.runtime_work import (
+        RuntimeProjectSpaceBinding,
+        RuntimeTaskCreateRequest,
+        RuntimeTaskCreateResponse,
+    )
+    from app.services import runtime_work_service
+
+    compiled = runtime_work_service.CompiledRuntimeTaskCreate(
+        target=runtime_work_service.RuntimeTaskTarget(
+            device_id="device-1",
+            workspace_path="/repo",
+        ),
+        payload={
+            "taskId": "runtime-1",
+            "runtime": "codex",
+            "title": "rejected task",
+        },
+    )
+    monkeypatch.setattr(
+        runtime_work_service,
+        "compile_runtime_task_create",
+        lambda **kwargs: compiled,
+    )
+    bind = Mock()
+    monkeypatch.setattr(
+        runtime_work_service,
+        "_bind_runtime_task_project_space",
+        bind,
+    )
+    unbind = Mock()
+    monkeypatch.setattr(
+        runtime_work_service.loop_item_service,
+        "unbind_runtime_task",
+        unbind,
+    )
+    dispatch = AsyncMock(
+        return_value=RuntimeTaskCreateResponse(
+            accepted=False,
+            deviceId="device-1",
+            taskId="runtime-1",
+            workspacePath="/repo",
+            runtime="codex",
+        )
+    )
+    monkeypatch.setattr(
+        runtime_work_service,
+        "_dispatch_compiled_runtime_task",
+        dispatch,
+    )
+
+    response = await runtime_work_service.create_runtime_task(
+        db=test_db,
+        user_id=test_user.id,
+        request=RuntimeTaskCreateRequest(
+            taskId="runtime-1",
+            runtime="codex",
+            message="create",
+            title="rejected task",
+            projectSpace=RuntimeProjectSpaceBinding(
+                space_id="42",
+                item_id="ISSUE-1",
+                store="backend",
+            ),
+        ),
+    )
+
+    bind.assert_called_once()
+    dispatch.assert_awaited_once()
+    unbind.assert_called_once()
+    assert response.accepted is False

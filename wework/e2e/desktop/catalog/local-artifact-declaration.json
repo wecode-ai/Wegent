@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 138000,
   "scenario": "./scenarios/local-artifact-declaration.scenario.mjs",
   "scenarioOnly": true,

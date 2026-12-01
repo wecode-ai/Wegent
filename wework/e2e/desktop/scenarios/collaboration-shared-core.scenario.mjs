@@ -2,6 +2,8 @@ import { showAllCollaborationIssues } from '../modules/collaboration-board-flows
 import { revealCollaborationSidebarElement } from '../modules/collaboration-sidebar-navigation.mjs'
 import { verifyCommentAssignmentTargets } from '../modules/comment-assignment-targets.mjs'
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import {
   handlePersonalHomeModel,
   openCollaborationIssueCreation,
@@ -41,7 +43,12 @@ import {
 } from '../modules/issue-activity-timeline.mjs'
 import { verifyCollaborationLocalProjectImport } from '../modules/collaboration-local-project-import.mjs'
 import { verifyMultiTagBoardDrag } from '../modules/collaboration-board-tag-drag.mjs'
-import { REMOTE_DOCKER_DEVICE_ID, selectE2EModel } from '../modules/shared.mjs'
+import {
+  ACTIVE_COMPOSER_SELECTOR,
+  DEFAULT_STEP_TIMEOUT_MS,
+  REMOTE_DOCKER_DEVICE_ID,
+  selectE2EModel,
+} from '../modules/shared.mjs'
 import {
   openDirectProjectCreation,
   configureFirstProjectExecutionEnvironment,
@@ -52,6 +59,7 @@ const ACTIVE_WORKBENCH_SELECTOR = '[data-workspace-tab-content][aria-hidden="fal
 const WORKSPACE_NAME = '协作共享核心空间'
 const PROJECT_NAME = '协作共享核心验收'
 const ISSUE_TITLE = '验证共享协作主流程'
+const ISSUE_DESCRIPTION = '验证共享界面、评论、分配与 Wework 本地 Task 创建桥。'
 const COMMENT_BODY = 'Wework 真实桌面 E2E 评论'
 const HUMAN_ASSIGNMENT_COMMENT = '请处理需求确认'
 const HUMAN_WORKFLOW_STEP = '需求确认'
@@ -61,6 +69,33 @@ const AGENT_NAME = '协作核心 Codex'
 const TERMINAL_STATUS_ISSUE_TITLE = '验证终态任务不再显示执行中'
 const FIXED_TASK_TAB_CONTENT = '[data-testid="workspace-tab-content-fixed-task"]'
 const FIXED_TASK_TAB_SELECT = '[data-testid="workspace-tab-select-fixed-task"]'
+const BOARD_SIDEBAR_ICON = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="collaboration-platform-sidebar"] svg`
+
+async function verifyIssueDraftTabSwitch(control, panel, timeoutMs) {
+  const boardTab = '[data-testid="workspace-tab-select-fixed-board"]'
+  const taskSidebar = `${FIXED_TASK_TAB_CONTENT} [data-testid="desktop-sidebar"]`
+  const filter = selector => control.command('getComputedStyleValue', selector, { value: 'filter' })
+  assert.equal(await filter(BOARD_SIDEBAR_ICON), 'blur(2px)')
+
+  await control.command('click', FIXED_TASK_TAB_SELECT)
+  await control.command('waitFor', `${FIXED_TASK_TAB_SELECT}[aria-selected="true"]`, { timeoutMs })
+  await control.command('waitFor', taskSidebar, { visible: true, timeoutMs })
+  assert.equal(await filter(`${taskSidebar} svg`), 'none', 'Issue dialog blurred the Tasks sidebar')
+
+  await control.command('click', boardTab)
+  await control.command('waitFor', panel, { visible: true, timeoutMs })
+  assert.equal(await filter(BOARD_SIDEBAR_ICON), 'blur(2px)')
+  assert.equal(
+    await control.command('getValue', `${panel} [data-testid="cloud-todo-title"]`),
+    ISSUE_TITLE,
+    'Issue title was lost after switching tabs'
+  )
+  assert.equal(
+    await control.command('getValue', `${panel} [data-testid="cloud-todo-detail-description"]`),
+    ISSUE_DESCRIPTION,
+    'Issue description was lost after switching tabs'
+  )
+}
 
 async function verifyCurrentTableAssignment(control, scoped, issueId, assigneeName, timeoutMs) {
   await control.command('click', scoped('[data-testid="cloud-todo-detail-close"]'))
@@ -197,11 +232,48 @@ async function verifyTaskTabLoadedCollaborationTask(control, taskId, taskTabIdsB
   })
 }
 
+async function verifyTaskTabRetention(control, resultDir) {
+  const composer = `${FIXED_TASK_TAB_CONTENT} ${ACTIVE_COMPOSER_SELECTOR}`
+  const board = '[data-testid="workspace-tab-select-fixed-board"]'
+  const draft = 'Keep this unsent draft when switching tabs'
+  const taskListReads = async () =>
+    (await readFile(join(resultDir, 'electron-user-data', 'logs', 'runtime-launch.log'), 'utf8'))
+      .split('\n')
+      .filter(line => line.includes('"stage":"local-work-snapshot-received"')).length
+  await control.command('waitFor', composer, { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  await control.command('fill', composer, { value: draft })
+  try {
+    await control.command('click', board)
+    await control.command('waitFor', `${board}[aria-selected="true"]`, {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    await control.command('waitFor', composer, {
+      visible: false,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    const before = await taskListReads()
+    assert.ok(before > 0, 'The task list diagnostics did not record initial reads')
+    await control.command('click', FIXED_TASK_TAB_SELECT)
+    await control.command('waitFor', composer, {
+      visible: true,
+      text: draft,
+      stableMs: 1000,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    assert.equal(await control.command('getValue', composer), draft, 'Task draft was lost')
+    assert.equal(await taskListReads(), before, 'Returning to Tasks loaded the task list again')
+  } finally {
+    await control.command('click', FIXED_TASK_TAB_SELECT)
+    await control.command('fill', composer, { value: '' })
+  }
+}
+
 export function createDesktopScenario({
   captureScreenshot,
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
   executorHome,
+  resultDir,
 }) {
   const boardReplyModel = createBoardReplyModelRegression({
     executorHome,
@@ -717,8 +789,9 @@ export function createDesktopScenario({
           value: ISSUE_TITLE,
         })
         await control.command('fill', scoped('[data-testid="cloud-todo-detail-description"]'), {
-          value: '验证共享界面、评论、分配与 Wework 本地 Task 创建桥。',
+          value: ISSUE_DESCRIPTION,
         })
+        await verifyIssueDraftTabSwitch(control, createIssuePanel, DEFAULT_STEP_TIMEOUT_MS)
         await control.command('click', scoped('[data-testid="cloud-todo-create-confirm"]'))
         issue = await waitForApiValue(
           async () => {
@@ -733,6 +806,11 @@ export function createDesktopScenario({
         await control.command('waitFor', scoped('[data-testid="collaboration-issue-detail"]'), {
           timeoutMs: uiTimeoutMs,
         })
+        assert.equal(
+          await control.command('getComputedStyleValue', BOARD_SIDEBAR_ICON, { value: 'filter' }),
+          'none',
+          'Issue creation blur remained after submitting the draft'
+        )
         await capture(control, 'collaboration-shared-core-04-issue-created.png')
 
         await control.command('waitFor', scoped('[data-testid="cloud-todo-detail"]'), {
@@ -1043,6 +1121,7 @@ export function createDesktopScenario({
           uiTimeoutMs
         )
         await capture(control, 'collaboration-shared-core-09-task-tab-refreshed.png')
+        await verifyTaskTabRetention(control, resultDir)
         await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
         await control.command('waitFor', scoped('[data-testid="wework-collaboration-platform"]'), {
           timeoutMs: uiTimeoutMs,

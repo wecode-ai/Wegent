@@ -90,7 +90,7 @@ impl RuntimeWorkRpcHandler {
         Self::runtime_http_on(&connection, method, path, body).await
     }
 
-    async fn runtime_http_on(
+    pub(super) async fn runtime_http_on(
         connection: &ConnectionConfig,
         method: reqwest::Method,
         path: &str,
@@ -199,11 +199,34 @@ impl RuntimeWorkRpcHandler {
     /// Runtimes receive an authenticated identity in the connection snapshot.
     pub(super) async fn initialize_connection_service_owner(&self) -> Result<i64, AppIpcError> {
         let connection = self.require_runtime_connection()?;
-        let owner = if !connection.auth_token.starts_with("wg-")
-            && connection.authenticated_user_id.is_none()
-        {
-            Self::runtime_http_on(&connection, reqwest::Method::GET, "/users/me", None).await?["id"]
+        let needs_identity = connection.authenticated_user_id.is_none()
+            || connection.authenticated_user_name.is_none();
+        let mut discovered_name = None;
+        let owner = if connection.auth_token.starts_with("wg-") {
+            let identity = Self::runtime_http_on(
+                &connection,
+                reqwest::Method::GET,
+                "/devices/runtime-owner",
+                None,
+            )
+            .await?;
+            discovered_name = connection_user_name(&identity);
+            identity["id"]
                 .as_i64()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| {
+                    AppIpcError::new(
+                        "permission_denied",
+                        "Connected account identity is unavailable",
+                    )
+                })?
+        } else if needs_identity {
+            let identity =
+                Self::runtime_http_on(&connection, reqwest::Method::GET, "/users/me", None).await?;
+            discovered_name = connection_user_name(&identity);
+            connection
+                .authenticated_user_id
+                .or_else(|| identity["id"].as_i64())
                 .filter(|id| *id > 0)
                 .ok_or_else(|| {
                     AppIpcError::new(
@@ -225,7 +248,21 @@ impl RuntimeWorkRpcHandler {
             .filter(|current| **current == connection)
             .ok_or_else(|| AppIpcError::new("cloud_unavailable", "Runtime connection changed"))?;
         current.authenticated_user_id = Some(owner);
+        if let Some(name) = discovered_name {
+            current.authenticated_user_name = Some(name);
+        }
         Ok(owner)
+    }
+
+    /// Display name of the connected account, exposed only for its own executions.
+    pub(super) fn authenticated_user_name_for(&self, user: Option<i64>) -> Option<String> {
+        let user = user?;
+        let connection = self.backend_connection_snapshot().ok().flatten()?;
+        (connection.authenticated_user_id == Some(user))
+            .then_some(connection.authenticated_user_name)
+            .flatten()
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty())
     }
 
     pub(super) fn verify_local_stand_in_owner(&self, user: i64) -> Result<(), AppIpcError> {
@@ -258,6 +295,33 @@ pub(super) fn runtime_user(payload: &Value) -> Result<i64, AppIpcError> {
         .as_i64()
         .filter(|user| *user >= 0)
         .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))
+}
+
+/// Owner carried by Runtime-created execution requests.
+pub(super) fn request_user_id(request: &ExecutionRequest) -> Option<i64> {
+    request
+        .extra
+        .get("user_id")
+        .and_then(|value| {
+            value
+                .as_i64()
+                .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+        })
+        .or_else(|| {
+            request
+                .extra
+                .get("user")
+                .and_then(|user| user.get("id"))
+                .and_then(Value::as_i64)
+        })
+}
+
+fn connection_user_name(identity: &Value) -> Option<String> {
+    identity["user_name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
 }
 
 #[cfg(test)]

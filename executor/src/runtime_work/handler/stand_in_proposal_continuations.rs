@@ -94,6 +94,7 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         request: &mut ExecutionRequest,
         activity: bool,
+        direct_owner_input: bool,
     ) -> Result<(), AppIpcError> {
         let expected = request.extra.remove(EXPECTED);
         request.extra.remove(OWNER);
@@ -113,14 +114,7 @@ impl RuntimeWorkRpcHandler {
         let role = origin["standInId"].as_str();
         if origin["userId"] != user
             || origin["deviceId"] != self.device_id
-            || super::stand_in_conversations::scoped_conversation_task_id(
-                user,
-                role,
-                &origin["conversationScope"],
-            )
-            .ok()
-            .as_deref()
-                != Some(task)
+            || !self.matches_identity_conversation(user, role, &origin["conversationScope"], task)
         {
             return Err(denied());
         }
@@ -141,7 +135,23 @@ impl RuntimeWorkRpcHandler {
                 .and_then(|value| value["revision"].as_u64())
                 .unwrap_or(0)
                 + 1;
-            request.extra.insert(OWNER.into(), json!({"id":uuid::Uuid::new_v4().to_string(),"revision":revision,"taskId":task,"userId":user,"deviceId":self.device_id,"roleId":role,"cancelled":false}));
+            let mut owner = json!({"id":uuid::Uuid::new_v4().to_string(),"revision":revision,"taskId":task,"userId":user,"deviceId":self.device_id,"roleId":role,"cancelled":false});
+            if direct_owner_input
+                && !super::automatic_turns::is_automatic_input(request)
+                && !request
+                    .extra
+                    .get("source")
+                    .is_some_and(|source| source["source"] == "im")
+            {
+                if let Some(command) = request
+                    .extra
+                    .get("runtime_command_id")
+                    .and_then(Value::as_str)
+                {
+                    owner["commandId"] = json!(command);
+                }
+            }
+            request.extra.insert(OWNER.into(), owner);
         }
         Ok(())
     }
@@ -178,15 +188,12 @@ impl RuntimeWorkRpcHandler {
         let Some(user) = origin["userId"].as_i64().filter(|id| *id >= 0) else {
             return;
         };
-        if super::stand_in_conversations::scoped_conversation_task_id(
+        if !self.matches_identity_conversation(
             user,
             origin["standInId"].as_str(),
             &origin["conversationScope"],
-        )
-        .ok()
-        .as_deref()
-            != Some(task.as_str())
-        {
+            &task,
+        ) {
             return;
         }
         let id = payload
@@ -214,6 +221,10 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         expected: &Value,
     ) -> Result<(), AppIpcError> {
+        let _lifecycle = self
+            .stand_in_lifecycle_gate
+            .lock()
+            .expect("stand-in lifecycle gate poisoned");
         let mut cancelled = merge_owner_state(expected, expected).ok_or_else(denied)?;
         cancelled["cancelled"] = json!(true);
         self.store
@@ -236,7 +247,7 @@ impl RuntimeWorkRpcHandler {
         request: &ExecutionRequest,
         task: &str,
     ) -> bool {
-        request.extra.get(EXPECTED).map_or(true, |expected| {
+        request.extra.get(EXPECTED).is_none_or(|expected| {
             self.current_stand_in_owner_request(task).as_ref() == Some(expected)
                 && expected["cancelled"] != true
         })
@@ -249,14 +260,13 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let actor = self.local_task_link(&identity.task_id).ok_or_else(denied)?;
         let origin = &actor.runtime_handle["origin"];
-        let task = super::stand_in_conversations::scoped_conversation_task_id(
+        let task = &identity.task_id;
+        if !self.matches_identity_conversation(
             identity.user,
             identity.role.as_deref(),
             &origin["conversationScope"],
-        )
-        .map_err(|_| denied())?;
-        if identity.task_id != task
-            || identity.device != self.device_id
+            task,
+        ) || identity.device != self.device_id
             || identity.work.is_some()
             || identity.project.is_some()
             || identity.coordinator_batch.is_some()
@@ -281,7 +291,7 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         let continuation = (args["continueCurrentRequest"] == true)
-            .then(|| self.current_stand_in_owner_request(&task))
+            .then(|| self.current_stand_in_owner_request(task))
             .flatten()
             .filter(|owner| {
                 owner["cancelled"] != true

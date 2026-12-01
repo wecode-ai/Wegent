@@ -6,6 +6,14 @@ sidebar_position: 33
 
 Wework 内置一个默认关闭的前端性能诊断开关，用于定位 release 包中“运行一段时间后变卡”的问题。诊断代码只在显式开启后运行；关闭时不会安装 React Profiler，也不会采集定时样本。
 
+## 桌面 E2E 数据库预算
+
+每个可执行 checkpoint 在 `e2e/desktop/catalog/` 声明 `resourceBudget`。分组读取成员的预算。纯本地用例填写 `"local"`，MySQL 语句数、扫描行数和 Redis 命令数的预算均为零。云端用例给 `mysqlStatements`、`mysqlRowsExamined`、`redisCommands` 分别填写整数 `expected` 和 `max`，并在 `reason` 说明预计操作和数据规模。
+
+runner 从桌面控制器就绪后测到 checkpoint 结束。窗口内的后台操作和测试辅助操作也会计入。结果目录的 `resource-budget-<checkpoint>.json` 包含预算、实测、差值、SQL digest 和 Redis 命令。托管子用例有独立报告，其消耗也计入宿主。采集错误会使通过功能断言的用例失败。
+
+初始预算使用 `"observe"` 报告超限。用稳定的 CI 数据校准后设为 `"enforce"`，超过 `max` 会让现有 E2E job 失败。提高上限时在 PR 附实测结果和新增工作量。对集合处理，用固定的分页或批次上限验证更大的候选集合。
+
 ## 多实例调试
 
 使用 `pnpm --filter wework dev:mac` 启动日常 debug 应用时，各 worktree 共享 `~/.wegent/development/workbench` 下的开发历史，与正式版数据隔离；窗口状态、日志、设备身份和 IPC 按 worktree 分开。`--executor-isolation` 是保留的参数，开发数据隔离始终启用。
@@ -45,6 +53,10 @@ Cargo target 按组件和 worktree 隔离，编译缓存通过 sccache 共享。
 - Electron 主进程采样的系统 CPU、可用内存和系统空闲时间未达到压力阈值。
 
 同一任务 ID 的待执行请求会合并，所有闲时任务串行启动。用户重新操作时，尚未开始的任务会延后；压力探测失败时也不会执行任务。调度器只决定何时开始，不允许任务在 renderer 主线程执行同步重活：文件扫描和复制必须进入 Executor 的 blocking 线程池，目录清理使用 Electron 主进程异步 I/O，网络同步保持异步。
+
+系统压力采样与维护任务共用一次执行资格，采样期间的新请求只入队。临时图片清理一次只处理一个目录，日志保留扫描在读取元数据前按文件名筛选。
+
+桌面 E2E 的 `idle-filesystem-io` 检查点用真实 Electron 的文件系统 trace 统计请求次数和峰值并发。在隔离目录中，图片清理必须只扫描一次临时目录，每个受管理目录只做一次年龄检查，并串行删除过期图片。日志保留必须保留新日志且不读取无关文件的元数据。CI 保留计数摘要 `idle-filesystem-io.json`。这些计数反映 Electron 发出的文件系统请求，物理磁盘吞吐和系统级 I/O 压力需单独采样。
 
 内置插件市场在首屏后计算确定性的内容 SHA-256。目标目录中的 `.wework-content-sha256` 与当前内容一致时不再复制；内容变化时才通过 staging 目录替换，并把 hash 纳入 Codex 本地市场注册键。这样 Wework 升级后仍会及时刷新内置插件，而相同版本启动不会重复复制整个市场。
 
@@ -195,7 +207,7 @@ pnpm --filter wework e2e:desktop -- --cloud-only --segment core-task-flow
 
 本地 executor 的 Codex 调试日志默认保留 delta 详情，便于定位流式输出顺序、阶段识别和最终内容覆盖问题。默认会记录 Codex 原始 delta 与运行态分类摘要。
 
-Developer Commands 菜单中的 **Enable Stream Logs** / **Disable Stream Logs** 会同时切换前端本地 chat stream 日志和 Codex executor stream 日志。优先使用这个菜单项做现场排查；它会让前端 `console.debug` 中的 stream 订阅/事件日志与 executor 的 Codex stream 详情保持同一个开关状态。
+Developer Commands 菜单中的 **Enable Stream Logs** / **Disable Stream Logs** 会同时切换前端本地 chat stream 日志和 Codex executor stream 日志。桌面前端的流式诊断默认关闭。开启后，在 Electron 日志目录的 `runtime-launch.log` 中按任务 ID 和轮次 ID 对照 `runtime-stream-native-event`、`runtime-terminal-received`、`runtime-terminal-projected` 与 `pane-assistant-published`，确认事件接收、完成回复入缓存和面板发布的时间。前端诊断仅记录事件元数据、状态和内容长度，不记录消息正文。
 
 为避免 debug 包在长回复或高频 token 输出时产生过多日志，runtime work 内部的 cache/emit mapping 日志默认关闭。这类日志会为同一个 delta 额外记录缓存和 UI 事件分发路径，只有排查本地 runtime work 路由时才需要打开。
 
@@ -209,9 +221,9 @@ WEGENT_CODEX_STREAM_MAPPING_DEBUG=1  # 开启 runtime work cache/emit mapping �
 
 ## 流式消息渲染
 
-Wework 将 executor 高频到达的文本增量与 Markdown 展示节奏分离。消息状态仍实时接收并保持完整内容，`AssistantMarkdown` 使用轻量缓冲器在浏览器帧上逐步推进可见文本：积压较多时自适应加速，接近队尾时保留少量字符并缓慢释放，以平滑 executor 批量发送和短暂空档造成的视觉顿挫。流结束、内容被替换或发生非追加更新时会立即对齐完整文本，不会影响最终消息正确性。
+桌面会话缓存实时接收并保留 executor 的正文，集中合并高频增量通知。共享 Markdown 将追加的正文合并为一批再交给 Streamdown，终态和交互操作即时发布。内联可视化回调仅在渲染函数或文件变更摘要更新时重建，避免正文增量触发额外的 Markdown 渲染。
 
-过程文本、thinking 和 plan block 的实时更新只传输 `content_delta`，不能在每个 delta 或完成节点重复发送从开头累计的完整 `content`。完成节点通常只携带 `status: done`；若 provider 的完成快照仅比已流式内容多一个尾部，则只补发该尾部增量。Wework 在浏览器动画帧内合并同一 block 的连续增量后再更新 React 状态，避免长程任务形成二次方级别的 IPC 复制和渲染压力。流式 block 更新属于可丢弃的 bulk 事件；发生 app IPC 背压时，终态事件仍保持优先，并由 transcript 对账恢复权威内容。Electron 主进程不得为每个 `response.*` 增量写 stdout；终端或父进程未及时消费输出时，同步 console 写入会阻塞 Browser 主线程和全部窗口输入。
+过程文本、thinking 和 plan block 的实时更新只传输 `content_delta`，不能在每个 delta 或完成节点重复发送从开头累计的完整 `content`。完成节点通常只携带 `status: done`；若 provider 的完成快照仅比已流式内容多一个尾部，则只补发该尾部增量。Wework 在运行时事件层按 16 ms 窗口合并同一 block 的连续增量，避免长程任务形成二次方级别的 IPC 复制和渲染压力。流式 block 更新属于可丢弃的 bulk 事件；发生 app IPC 背压时，终态事件仍保持优先，并由 transcript 对账恢复权威内容。Electron 主进程不得为每个 `response.*` 增量写 stdout；终端或父进程未及时消费输出时，同步 console 写入会阻塞 Browser 主线程和全部窗口输入。
 
 流式消息不执行 Pretext 全文高度测量，而是使用稳定的离屏占位高度；消息完成后再精确测量并缓存。已完成消息优先按消息对象和宽度命中高度缓存，避免每次流式更新都重新计算历史消息全文 hash。Composer、Workspace 操作栏、右侧工作区和底部终端也使用稳定属性与 memo 边界，避免随每个文本增量重复渲染。
 
@@ -220,10 +232,8 @@ Wework 将 executor 高频到达的文本增量与 Markdown 展示节奏分离�
 排查流式卡顿时应区分以下情况：
 
 - 帧率稳定但输出一阵快、一阵慢：检查 stream `message` 事件间隔，通常是 executor 增量批量到达或存在网络/IPC 空档。
-- 存在长帧、密集样式重算或 Markdown 解析：检查是否绕过了文本缓冲、破坏了 Streamdown 组件引用稳定性，或重新引入了逐字符 DOM 动画。
+- 存在长帧、密集样式重算或 Markdown 解析：检查是否绕过了会话缓存的批量发布、破坏了 Streamdown 组件引用稳定性，或重新引入了逐字符 DOM 动画。
 - GC 时间异常高：确认 DevTools 是否开启 **Heap Allocations**。该采集项会显著放大长时间录制中的 GC；只排查交互流畅度时应关闭它。
-
-流式文本缓冲的单元测试位于 `wework/src/components/chat/useBufferedStreamingText.test.ts`。修改缓冲水位或推进速率时，应同时验证 Unicode 字符边界、非追加更新和流结束立即对齐行为。
 
 ## 常驻动画渲染
 
@@ -268,7 +278,7 @@ window.__WEWORK_PERF__.snapshot();
 
 返回值包含当前 URL、页面可见性、DOM 节点数、内存快照、导航时序、resource 数量、最近事件，以及 Wework 进程组快照。macOS 上 Chromium XPC 进程会被系统改挂到 PID 1；诊断会通过 LaunchServices 将当前 Wework 实例对应的 Web Content、GPU 和 Networking 进程重新关联进来。
 
-Performance Diagnostics 有意保留独立的采集器：它仍通过 `wework/electron/src/host/process-diagnostics.ts` 读取 macOS `ps` 的 RSS；Process Explorer 则使用 Electron metrics 与 `systeminformation`，其中 Electron 管理的进程使用 Electron `workingSetSize`。两者数值接近但不可互换：不要复用另一侧的内存阈值；如果要合并采集链路，应作为独立变更重新建立 memory E2E 基线。
+Performance Diagnostics 有意保留独立的采集器：它仍通过 `wework/electron/src/host/process-diagnostics.ts` 读取 macOS `ps` 的 RSS；Process Explorer 则使用 Electron metrics 与系统进程表（macOS 直接读取 `ps`，Windows/Linux 使用 `systeminformation`，Linux 另用内核进程名校正显示名），其中 Electron 管理的进程使用 Electron `workingSetSize`。两者数值接近但不可互换：不要复用另一侧的内存阈值；如果要合并采集链路，应作为独立变更重新建立 memory E2E 基线。
 
 进程组同时提供 `rss_kib` 和 `physical_footprint_kib`：RSS 包含共享映射和可回收驻留页，通常明显高于真实内存压力；判断泄漏或系统资源占用时应优先比较 `physical_footprint_kib`，RSS 只作为地址空间驻留的辅助指标。需要持续观察时可以多次执行，重点比较：
 

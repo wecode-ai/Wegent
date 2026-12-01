@@ -1,3 +1,5 @@
+import { createFeedbackApi } from '@/api/feedback'
+import { getRuntimeConfig } from '@/config/runtime'
 import { TaskFeedbackDialog } from './TaskFeedbackDialog'
 import { closeFeedbackDialog, useFeedbackDialogRequest } from './feedbackDialogStore'
 
@@ -16,7 +18,10 @@ export function FeedbackDialogHost() {
       open
       hasActiveTask={request.hasActiveTask}
       getTaskContext={request.getTaskContext}
-      feedbackApi={request.feedbackApi}
+      feedbackApi={
+        request.feedbackApi ?? (getRuntimeConfig().feedbackUrl ? createFeedbackApi() : undefined)
+      }
+      conversationReference={request.conversationReference}
       onClose={closeFeedbackDialog}
     />
   )

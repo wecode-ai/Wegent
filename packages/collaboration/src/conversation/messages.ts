@@ -69,6 +69,7 @@ export const conversationMessages: Record<
     "conversation.user_message.expand": "展开",
     "conversation.message_edit.cancel": "取消",
     "conversation.message_edit.send": "发送",
+    "conversation.message_edit.send_correction": "发送修正",
     "conversation.common.confirm": "确认",
     "conversation.workbench.browser_invalid_url":
       "请输入有效的 http 或 https 地址",
@@ -85,6 +86,7 @@ export const conversationMessages: Record<
     "conversation.message_actions.copy_message": "复制消息",
     "conversation.message_actions.edit": "编辑",
     "conversation.message_actions.edit_message": "编辑消息",
+    "conversation.message_actions.revise_guidance": "修改后继续",
     "conversation.processing_complete": "已处理",
     "conversation.assistant_status.working": "处理中",
     "conversation.assistant_status.working_for": "已处理 {{duration}}",
@@ -200,6 +202,7 @@ export const conversationMessages: Record<
     "conversation.request_user_input.approval_decline": "拒绝",
     "conversation.request_user_input.approval_decline_description":
       "拒绝本次请求，并让 Codex 继续。",
+    "conversation.request_user_input.approval_decline_tool_description": "拒绝本次工具调用。",
     "conversation.request_user_input.approval_deny_network_host":
       "始终拒绝 {{host}}",
     "conversation.request_user_input.approval_deny_network_host_description":
@@ -216,6 +219,10 @@ export const conversationMessages: Record<
     "conversation.request_user_input.collapse": "收起",
     "conversation.request_user_input.ignore": "取消",
     "conversation.request_user_input.submit": "提交",
+    "conversation.request_user_input.skip": "跳过",
+    "conversation.request_user_input.skipped_reply": "已跳过 · 回复问题",
+    "conversation.request_user_input.files_unavailable":
+      "当前会话的附件服务不可用，请重试。",
     "conversation.subagent.active_count": "进行中 · {{count}}",
     "conversation.subagent.activity": "子代理活动",
     "conversation.subagent.agent": "子代理",
@@ -426,6 +433,7 @@ export const conversationMessages: Record<
     "conversation.user_message.expand": "Expand",
     "conversation.message_edit.cancel": "Cancel",
     "conversation.message_edit.send": "Send",
+    "conversation.message_edit.send_correction": "Send correction",
     "conversation.common.confirm": "Confirm",
     "conversation.workbench.browser_invalid_url":
       "Enter a valid http or https URL",
@@ -443,6 +451,7 @@ export const conversationMessages: Record<
     "conversation.message_actions.copy_message": "Copy message",
     "conversation.message_actions.edit": "Edit",
     "conversation.message_actions.edit_message": "Edit message",
+    "conversation.message_actions.revise_guidance": "Revise and continue",
     "conversation.processing_complete": "Processed",
     "conversation.assistant_status.working": "Working",
     "conversation.assistant_status.working_for": "Working for {{duration}}",
@@ -569,6 +578,7 @@ export const conversationMessages: Record<
     "conversation.request_user_input.approval_decline": "Deny",
     "conversation.request_user_input.approval_decline_description":
       "Deny this request and let Codex continue.",
+    "conversation.request_user_input.approval_decline_tool_description": "Deny this tool call.",
     "conversation.request_user_input.approval_deny_network_host":
       "Always deny {{host}}",
     "conversation.request_user_input.approval_deny_network_host_description":
@@ -586,6 +596,11 @@ export const conversationMessages: Record<
     "conversation.request_user_input.collapse": "Collapse",
     "conversation.request_user_input.ignore": "Cancel",
     "conversation.request_user_input.submit": "Submit",
+    "conversation.request_user_input.skip": "Skip",
+    "conversation.request_user_input.skipped_reply":
+      "Skipped · Answer question",
+    "conversation.request_user_input.files_unavailable":
+      "Attachment services are unavailable for this conversation. Try again.",
     "conversation.subagent.active_count": "Active · {{count}}",
     "conversation.subagent.activity": "Subagent activity",
     "conversation.subagent.agent": "Subagent",

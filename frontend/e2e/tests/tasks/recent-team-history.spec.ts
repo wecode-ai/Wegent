@@ -145,6 +145,46 @@ test('real sends restore the last same-mode team after refresh and in a new tab'
   }
 })
 
+test('the composer expands its agent list in place on desktop and mobile', async ({
+  page,
+  history,
+}) => {
+  const older = await history.team('older')
+  for (let index = 0; index < 5; index += 1) {
+    await history.team('newer-' + index)
+  }
+
+  for (const mobile of [false, true]) {
+    await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1280, height: 800 })
+    await openChat(page)
+    const composer = page.getByTestId('message-input')
+    const draft = history.prefix + '-draft'
+    await composer.fill(draft)
+    const composerUrl = page.url()
+
+    const trigger = page.getByTestId(
+      mobile ? 'mobile-team-selector-trigger' : 'agent-skill-selector-button'
+    )
+    const expand = page.getByTestId(
+      mobile ? 'mobile-team-selector-use-more-agents' : 'team-selector-use-more-agents'
+    )
+    const option = page.getByTestId((mobile ? 'mobile-team-option-' : 'team-option-') + older.name)
+    await trigger.click({ timeout: 5_000 })
+    await expect(expand).toBeVisible({ timeout: 5_000 })
+    await expect(option).toHaveCount(0)
+    await expand.click({ timeout: 5_000 })
+    await expect(expand).toHaveAttribute('aria-expanded', 'true')
+    await expect(page).toHaveURL(composerUrl)
+    await expect(composer).toHaveText(draft)
+    await option.click({ timeout: 5_000 })
+    await expectSelected(page, older)
+
+    await trigger.click({ timeout: 5_000 })
+    await expect(expand).toHaveAttribute('aria-expanded', 'false')
+    await expect(option).toHaveCount(0)
+  }
+})
+
 test('all six modes isolate persisted history, including browser chat/code transitions', async ({
   page,
   history,
@@ -278,6 +318,43 @@ for (const target of ['teamId', 'teamName'] as const) {
     }
   })
 }
+
+test('a partner link selects and recommends the agent before the user sends', async ({
+  page,
+  history,
+  request,
+}) => {
+  const linked = await history.team('linked-recommendation')
+  const recent = await history.team('unrelated-recent')
+  await history.seed(recent)
+  const prompt = `${history.prefix}-partner-link`
+  const params = new URLSearchParams({
+    teamId: String(linked.id),
+    recommend: '1',
+  })
+  const configured = await request.post(MODEL_URL + '/tool-scenarios', {
+    data: { matchText: prompt, steps: [{ responseContent: 'Linked agent selected.' }] },
+  })
+  expect(configured.status()).toBe(200)
+  const sends = observeSends(page)
+  try {
+    await page.goto('/chat?' + params, { waitUntil: 'domcontentloaded' })
+    await expectSelected(page, linked)
+    await expect(
+      page.getByTestId(`quick-launcher-system_function-linked-agent-${linked.id}`)
+    ).toBeVisible({ timeout: 5_000 })
+    expect(sends).toHaveLength(0)
+    await page.getByTestId('message-input').fill(prompt)
+    await page.getByTestId('send-button').click({ timeout: 5_000 })
+    await expectPersistedSend(page, history, linked, prompt)
+    expect(sends).toHaveLength(1)
+  } finally {
+    const removed = await request.delete(
+      MODEL_URL + '/tool-scenarios?matchText=' + encodeURIComponent(prompt)
+    )
+    expect(removed.status()).toBe(200)
+  }
+})
 
 test('an existing task wins over recent history, URL team, and autoSend', async ({
   page,

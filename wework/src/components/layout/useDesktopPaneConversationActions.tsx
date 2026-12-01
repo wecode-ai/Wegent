@@ -1,4 +1,5 @@
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
+import { useWorkbenchCloudDeviceRestarts } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import { useCallback } from 'react'
 import { CloudConnectorAuthCard, ConnectorAuthCard } from '@/components/chat/ConnectorAuthCard'
 import { useLocalConnectorAuthRecovery } from '@/features/plugins/useLocalConnectorAuthRecovery'
@@ -9,7 +10,6 @@ import { useWorkbenchPaneSession } from './useWorkbenchPaneSession'
 import { type TaskSupervisorConfig } from './TaskSupervisorControl'
 import type {
   ModelSelectionConfig,
-  RuntimeName,
   RuntimeSupervisorMode,
   RuntimeSupervisorSuggestion,
   RuntimeTaskAddress,
@@ -18,6 +18,20 @@ import { useWorkbenchCloudProjectContext } from './useWorkbenchCloudProjectConte
 import type { TFunction } from 'i18next'
 import type { Dispatch, SetStateAction } from 'react'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import type { RuntimePaneSendOptions } from './workbenchPaneSessionTypes'
+
+type PaneSubmitOptions = Pick<
+  RuntimePaneSendOptions,
+  | 'guideWhenBusy'
+  | 'interruptWhenBusy'
+  | 'runtime'
+  | 'runtimeExecutablePath'
+  | 'runtimePermissionMode'
+  | 'modelSelection'
+  | 'wegentTeamId'
+  | 'standaloneAttachments'
+  | 'draftAttachmentSourceId'
+>
 interface Input {
   workbenchVisible: boolean
   onRuntimeTaskCreated: (paneKey: string, address: RuntimeTaskAddress) => void | (() => void)
@@ -67,23 +81,14 @@ export function useDesktopPaneConversationActions({
     },
     [runtimeWorkApi, t]
   )
+  const { getInput } = paneSession
+  const remindOnUse = useWorkbenchCloudDeviceRestarts()?.remindOnUse
   const sendPaneInputWithContext = useCallback(
-    async (
-      value?: string,
-      options?: {
-        guideWhenBusy?: boolean
-        interruptWhenBusy?: boolean
-        runtime?: RuntimeName
-        runtimeExecutablePath?: string
-        runtimePermissionMode?: 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions'
-        modelSelection?: ModelSelectionConfig | null
-        wegentTeamId?: number
-      }
-    ) => {
+    async (value?: string, options?: PaneSubmitOptions) => {
       const sourcePaneKey = paneKey
       const supervisorConfig =
         currentRuntimeTask || options?.runtime === 'claude_code' ? null : pendingSupervisorConfig
-      const description = value ?? paneSession.input
+      const description = value ?? getInput()
       const draftEditVersion = getDraftEditVersion()
       const cloudSubmission = prepareSubmission(description)
       const discardTransfers: Array<() => void> = []
@@ -101,12 +106,14 @@ export function useDesktopPaneConversationActions({
             cloudSubmission.onRuntimeTaskCreated(address)
             requestWorkbenchComposerFocus(getRuntimeTaskChatScopeKey(address))
           },
-          onRuntimeTaskReady: () => {
+          onRuntimeTaskReady: address => {
+            remindOnUse?.(address.deviceId)
             if (supervisorConfig) {
               setPendingSupervisorConfig(null)
             }
           },
         })
+        if (accepted && currentRuntimeTask) remindOnUse?.(currentRuntimeTask.deviceId)
         if (accepted === false) for (const discard of discardTransfers) discard()
         return accepted
       } catch (error) {
@@ -118,12 +125,13 @@ export function useDesktopPaneConversationActions({
       paneKey,
       currentRuntimeTask,
       pendingSupervisorConfig,
-      paneSession.input,
+      getInput,
       getDraftEditVersion,
       prepareSubmission,
       sendPaneInput,
       onRuntimeTaskCreated,
       setPendingSupervisorConfig,
+      remindOnUse,
     ]
   )
   const cloudConnection = useOptionalCloudConnection()
@@ -164,18 +172,7 @@ export function useDesktopPaneConversationActions({
   ) : null
 
   const submitPaneInput = useCallback(
-    async (
-      value?: string,
-      options?: {
-        guideWhenBusy?: boolean
-        interruptWhenBusy?: boolean
-        runtime?: RuntimeName
-        runtimeExecutablePath?: string
-        runtimePermissionMode?: 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions'
-        modelSelection?: ModelSelectionConfig | null
-        wegentTeamId?: number
-      }
-    ) => {
+    async (value?: string, options?: PaneSubmitOptions) => {
       connectorAuthRecovery.clearPending()
       return sendPaneInputWithContext(value, options)
     },

@@ -234,7 +234,7 @@ async fn native_admission_keeps_the_unobserved_set_on_the_provisional_ttl() {
     let commands = redis.commands.lock().unwrap();
     assert_eq!(commands.len(), 1);
     assert_eq!(commands[0][0], "SET");
-    assert_eq!(&commands[0][3..], ["PX", "1000", "NX"]);
+    assert_eq!(&commands[0][3..], ["PX", "200", "NX"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -267,7 +267,7 @@ async fn native_admission_cleans_up_an_acknowledged_set_after_a_promotion_timeou
         ["SET", "EVAL", "EVALSHA"]
     );
     assert_eq!(&commands[1][3..5], &commands[0][1..3]);
-    assert_eq!(&commands[1][5..], ["800", "180000"]);
+    assert_eq!(&commands[1][5..], ["180000"]);
     assert_eq!(&commands[2][3..], &commands[0][1..3]);
     assert!(redis.owners.lock().unwrap().is_empty());
 }
@@ -1153,6 +1153,33 @@ async fn batch_never_holds_another_plugin_while_waiting_for_a_busy_one() {
             .unwrap()
             .contains_key("wegent:plugin-write:23:plugin-a")
     );
+    held.release().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn receipt_does_not_restart_scope_lookup_after_its_last_redis_poll() {
+    let redis = LeaseRedis::default();
+    let held = PluginWriteLease::acquire_names(Some(&redis), 23, vec!["plugin-a".into()])
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_millis(75);
+    let mut scope_lookups = 0;
+    let result = super::super::plugin_sync_protocol::retry_plugin_receipt(deadline, || {
+        scope_lookups += 1;
+        PluginWriteLease::acquire_receipt_names_until(
+            Some(&redis),
+            23,
+            vec!["plugin-a".into()],
+            deadline,
+        )
+    })
+    .await;
+    let error = result
+        .err()
+        .expect("The foreground writer still holds the lease");
+    assert_eq!(plugin_write_error_code(&error), Some("plugin_write_busy"));
+    assert_eq!(scope_lookups, 1);
+    assert_eq!(Instant::now(), deadline);
     held.release().await;
 }
 

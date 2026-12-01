@@ -1,4 +1,5 @@
 use super::*;
+use sha2::{Digest, Sha256};
 
 mod space_binding;
 
@@ -18,9 +19,33 @@ impl RuntimeWorkRpcHandler {
         let device = intent["deviceId"].as_str().unwrap().to_owned();
         let task = intent["taskId"].as_str().unwrap().to_owned();
         let backend_owned = device != self.device_id;
-        let binding = self
-            .control_prepare_creation_binding(context, &args, &mut intent)
-            .await?;
+        let request_key = args["request_key"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        let fingerprint = creation_fingerprint(&device, &args);
+        if let Some(key) = request_key.as_deref() {
+            if let Some(existing) =
+                self.creation_journal_begin(&device, &task, key, &fingerprint)?
+            {
+                return Ok(existing);
+            }
+        }
+        let binding_result = if backend_owned {
+            self.control_apply_backend_project_space(&args, &mut intent)
+        } else {
+            self.control_prepare_creation_binding(context, &args, &mut intent)
+                .await
+        };
+        let binding = match binding_result {
+            Ok(binding) => binding,
+            Err(error) => {
+                if let Some(key) = request_key.as_deref() {
+                    self.creation_journal_remove(&device, key)?;
+                }
+                return Err(error);
+            }
+        };
         let result = if backend_owned {
             intent.as_object_mut().unwrap().remove("executionRequest");
             intent
@@ -55,15 +80,23 @@ impl RuntimeWorkRpcHandler {
                 let rejected = (!backend_owned && self.store.get_task(&task).is_none())
                     || error.code == "backend_request_rejected";
                 if rejected {
-                    self.control_rollback_creation_binding(
-                        context,
-                        binding.as_ref(),
-                        &device,
-                        &task,
-                    )
-                    .await?;
+                    if let Some(key) = request_key.as_deref() {
+                        self.creation_journal_remove(&device, key)?;
+                    }
+                    if !backend_owned {
+                        self.control_rollback_creation_binding(
+                            context,
+                            binding.as_ref(),
+                            &device,
+                            &task,
+                        )
+                        .await?;
+                    }
                 }
                 if !rejected {
+                    if let Some(key) = request_key.as_deref() {
+                        self.creation_journal_status(&device, key, "unknown", None)?;
+                    }
                     return Err(AppIpcError::new(error.code, format!(
                         "{}; creation acceptance is unknown for conversation {} (device {}, task {}). Check its state before retrying.",
                         error.message, workbench_control::conversation_id(&device, &task), device, task
@@ -73,15 +106,37 @@ impl RuntimeWorkRpcHandler {
             }
         };
         if result["accepted"] == false || result["success"] == false {
-            self.control_rollback_creation_binding(context, binding.as_ref(), &device, &task)
-                .await?;
+            if let Some(key) = request_key.as_deref() {
+                self.creation_journal_remove(&device, key)?;
+            }
+            if !backend_owned {
+                self.control_rollback_creation_binding(context, binding.as_ref(), &device, &task)
+                    .await?;
+            }
         }
-        let fields = result
-            .as_object_mut()
-            .ok_or_else(|| AppIpcError::new("invalid_response", "Invalid creation response"))?;
+        let Some(fields) = result.as_object_mut() else {
+            if let Some(key) = request_key.as_deref() {
+                self.creation_journal_remove(&device, key)?;
+            }
+            if !backend_owned {
+                self.control_rollback_creation_binding(context, binding.as_ref(), &device, &task)
+                    .await?;
+            }
+            return Err(AppIpcError::new(
+                "invalid_response",
+                "Invalid creation response",
+            ));
+        };
         fields.remove("runtimeHandle");
         if result["accepted"] == true && (result["taskId"] != task || result["deviceId"] != device)
         {
+            if let Some(key) = request_key.as_deref() {
+                self.creation_journal_remove(&device, key)?;
+            }
+            if !backend_owned {
+                self.control_rollback_creation_binding(context, binding.as_ref(), &device, &task)
+                    .await?;
+            }
             return Err(AppIpcError::new(
                 "invalid_response",
                 "Runtime created a different conversation from the requested binding",
@@ -94,6 +149,9 @@ impl RuntimeWorkRpcHandler {
         }
         if result["accepted"] == true && result["success"] != false {
             emit_runtime_work_changed(&self.event_tx, &device, &task);
+        }
+        if let Some(key) = request_key.as_deref() {
+            self.creation_journal_status(&device, key, "accepted", Some(result.clone()))?;
         }
         Ok(result)
     }
@@ -111,15 +169,28 @@ impl RuntimeWorkRpcHandler {
             intent.get("modelSelection").is_some() || intent.get("modelId").is_some();
         let device = string_field(&intent, "deviceId").unwrap_or_else(|| self.device_id.clone());
         let runtime = string_field(&intent, "runtime").unwrap_or_else(|| source.runtime.clone());
+        if args.get("project_space").is_none() {
+            self.control_assert_device_available(context, &device)
+                .await?;
+        }
         let inherit_model =
             !explicit_model && device == self.device_id && runtime == source.runtime;
-        if !inherit_model && !explicit_model {
-            return Err(AppIpcError::new(
-                "model_configuration_required",
-                "Select a model when changing device or runtime",
-            ));
-        }
-        let task = format!("runtime-{}", uuid::Uuid::new_v4());
+        let default_selection = if !inherit_model && !explicit_model {
+            Some(
+                self.control_default_model_selection(context, &device, &runtime)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let task = match args
+            .get("request_key")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+        {
+            Some(key) => deterministic_task_id(&device, key),
+            None => format!("runtime-{}", uuid::Uuid::new_v4()),
+        };
         intent["schemaVersion"] = json!(2);
         intent["deviceId"] = json!(device);
         intent["runtime"] = json!(runtime);
@@ -155,6 +226,9 @@ impl RuntimeWorkRpcHandler {
         } else {
             creation_identity(&context.request)
         };
+        if let Some(selection) = default_selection {
+            intent["modelSelection"] = selection;
+        }
         for key in [
             "origin",
             "cloudProjectId",
@@ -227,49 +301,149 @@ impl RuntimeWorkRpcHandler {
         Ok(intent)
     }
 
-    pub(super) async fn control_creation_options(
+    fn creation_journal_path(&self) -> PathBuf {
+        self.store
+            .index_path()
+            .with_file_name("control-creations.json")
+    }
+
+    fn creation_journal_begin(
         &self,
-        context: &ControlContext,
-        args: Value,
-    ) -> Result<Value, AppIpcError> {
-        let models = self.runner_catalog().await?;
-        let index = CodexGlobalProjectIndex::load();
-        let projects = index
-            .projects()
-            .iter()
-            .map(|project| {
-                json!({"key":project.key,"name":project.name,
-            "workspace_path":project.workspace_path,"roots":project.roots,"active":project.active})
+        device: &str,
+        task: &str,
+        key: &str,
+        fingerprint: &str,
+    ) -> Result<Option<Value>, AppIpcError> {
+        let path = self.creation_journal_path();
+        let operation = creation_operation_id(device, key);
+        let existing = workbench_control::journal::transact(&path, |state| {
+            ensure_creations(state);
+            let creations = state["creations"].as_object_mut().unwrap();
+            if let Some(existing) = creations.get(&operation) {
+                if existing["fingerprint"] != fingerprint {
+                    return Err(AppIpcError::new(
+                        "conflict",
+                        "request_key was already used with different creation arguments",
+                    ));
+                }
+                return Ok(Some(existing.clone()));
+            }
+            creations.insert(
+                operation.clone(),
+                json!({
+                    "status":"preparing",
+                    "device":device,
+                    "task":task,
+                    "fingerprint":fingerprint,
+                    "created_at":now_ms()
+                }),
+            );
+            prune_creations(creations);
+            Ok(None)
+        })?;
+        let Some(existing) = existing else {
+            return Ok(None);
+        };
+        if existing["result"].is_object() {
+            let mut result = existing["result"].clone();
+            result["duplicate"] = json!(true);
+            return Ok(Some(result));
+        }
+        Ok(Some(json!({
+            "accepted":false,
+            "duplicate":true,
+            "status":existing["status"],
+            "message":"Creation acceptance is unknown. Inspect conversation_id; retry only with a new request_key if the conversation does not exist.",
+            "conversation_id":workbench_control::conversation_id(device, task),
+            "device_id":device,
+            "taskId":task
+        })))
+    }
+
+    fn creation_journal_status(
+        &self,
+        device: &str,
+        key: &str,
+        status: &str,
+        result: Option<Value>,
+    ) -> Result<(), AppIpcError> {
+        let path = self.creation_journal_path();
+        let operation = creation_operation_id(device, key);
+        workbench_control::journal::transact(&path, |state| {
+            ensure_creations(state);
+            let creations = state["creations"].as_object_mut().unwrap();
+            if let Some(row) = creations.get_mut(&operation) {
+                row["status"] = json!(status);
+                if let Some(result) = result {
+                    row["result"] = result;
+                }
+            }
+            prune_creations(creations);
+            Ok(())
+        })
+    }
+
+    fn creation_journal_remove(&self, device: &str, key: &str) -> Result<(), AppIpcError> {
+        let path = self.creation_journal_path();
+        let operation = creation_operation_id(device, key);
+        workbench_control::journal::transact(&path, |state| {
+            ensure_creations(state);
+            let creations = state["creations"].as_object_mut().unwrap();
+            creations.remove(&operation);
+            prune_creations(creations);
+            Ok(())
+        })
+    }
+}
+
+fn deterministic_task_id(device: &str, key: &str) -> String {
+    let digest = format!("{:x}", Sha256::digest(format!("{device}\0{key}")));
+    format!("runtime-{}", &digest[..32])
+}
+
+fn creation_operation_id(device: &str, key: &str) -> String {
+    format!("{:x}", Sha256::digest(format!("create\0{device}\0{key}")))
+}
+
+fn creation_fingerprint(device: &str, args: &Value) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(
+            json!({
+                "device":device,
+                "message":args["message"],
+                "title":args["title"],
+                "workspace_path":args["workspace_path"],
+                "project_space":args["project_space"],
+                "options":args.get("options"),
+                "reference_conversation_id":args["reference_conversation_id"]
             })
-            .collect::<Vec<_>>();
-        let catalog = self
-            .read_composer_catalog(
-                json!({"scope":"workspace","workspacePath":args.get("workspace_path")}),
-            )
-            .await;
-        let mut result = json!({"device_id":self.device_id,"scope":"owning_device",
-            "parameters":workbench_control::capabilities().into_iter().find(|capability| capability["name"] == "create_conversation").unwrap()["inputSchema"],
-            "models":models,"configured_models":self.creation_profile_catalog(),"projects":projects});
-        match catalog {
-            Ok(catalog) => {
-                result["composer_catalog"] = catalog;
-            }
-            Err(_) => {
-                result["composer_catalog_unavailable"] = json!(true);
-            }
-        }
-        if args["include_remote"] == true {
-            result["execution_environments"] = self
-                .control_http(
-                    context,
-                    reqwest::Method::GET,
-                    "/v1/resources/execution-environments",
-                    None,
-                )
-                .await?;
-            result["cloud_models"] = self.control_http(context, reqwest::Method::GET, "/models/unified?scope=all&include_config=false&model_category_type=llm&client_origin=wework", None).await?;
-        }
-        Ok(result)
+            .to_string()
+        )
+    )
+}
+
+fn ensure_creations(state: &mut Value) {
+    if !state.get("creations").is_some_and(Value::is_object) {
+        state["creations"] = json!({});
+    }
+}
+
+fn prune_creations(creations: &mut serde_json::Map<String, Value>) {
+    const RETAINED: usize = 100;
+    if creations.len() <= RETAINED {
+        return;
+    }
+    let mut ordered = creations
+        .iter()
+        .map(|(key, row)| (row["created_at"].as_i64().unwrap_or_default(), key.clone()))
+        .collect::<Vec<_>>();
+    ordered.sort_by_key(|(created_at, _)| *created_at);
+    for (_, key) in ordered
+        .into_iter()
+        .take(creations.len().saturating_sub(RETAINED))
+    {
+        creations.remove(&key);
     }
 }
 
@@ -293,5 +467,44 @@ fn creation_identity(source: &ExecutionRequest) -> ExecutionRequest {
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect(),
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creation_journal_is_idempotent_and_rejects_argument_drift() {
+        let root = tempfile::tempdir().unwrap();
+        let mut handler = RuntimeWorkRpcHandler::new("device", "/bin/false");
+        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        assert!(handler
+            .creation_journal_begin("device", "task", "request", "fingerprint")
+            .unwrap()
+            .is_none());
+        let preparing = handler
+            .creation_journal_begin("device", "task", "request", "fingerprint")
+            .unwrap()
+            .unwrap();
+        assert_eq!(preparing["status"], "preparing");
+        assert_eq!(preparing["accepted"], false);
+        assert!(handler
+            .creation_journal_begin("device", "task", "request", "different")
+            .is_err());
+        handler
+            .creation_journal_status(
+                "device",
+                "request",
+                "accepted",
+                Some(json!({"accepted":true,"taskId":"task","deviceId":"device"})),
+            )
+            .unwrap();
+        let duplicate = handler
+            .creation_journal_begin("device", "task", "request", "fingerprint")
+            .unwrap()
+            .unwrap();
+        assert_eq!(duplicate["accepted"], true);
+        assert_eq!(duplicate["duplicate"], true);
     }
 }

@@ -15,6 +15,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { runtimeProjectKey, runtimeProjectToProject } from '@/lib/runtime-project'
 import type { DeviceInfo, RuntimeWorkListResponse } from '@/types/api'
 import { StandInSettingsError } from './StandInSettingsLayout'
+import { standInProjectWorkspace } from './useStandInRuntimeWork'
 
 type StandInComposerProps = {
   draft: WorkspaceStandInSettings
@@ -52,31 +53,25 @@ export function StandInComposerFields({
   models: ReturnType<typeof useStandInComposerDraft>['models']
 }) {
   const { t } = useTranslation('common')
-  const composerCatalog = useStandInComposerCatalog(
-    draft.executionDeviceId
-      ? {
-          deviceId: draft.executionDeviceId,
-          scope: 'workspace',
-          workspacePath: draft.workspace?.workspacePath ?? null,
-        }
-      : null,
-    services,
-    t
-  )
   const rows = (runtimeWork?.projects ?? []).flatMap(row => {
-    const workspace = row.deviceWorkspaces.find(
-      workspace =>
-        workspace.deviceId === draft.executionDeviceId &&
-        workspace.available &&
-        workspace.workspaceKind !== 'chat' &&
-        workspace.workspaceSource !== 'remote'
-    )
+    const workspace = standInProjectWorkspace(row, draft.executionDeviceId)
     return workspace ? [{ ...row, deviceWorkspaces: [workspace] }] : []
   })
   const projects = rows.map(runtimeProjectToProject)
   const selected = rows.find(row => runtimeProjectKey(row.project) === draft.workspace?.projectKey)
   const project = selected ? runtimeProjectToProject(selected) : null
   const workspace = selected?.deviceWorkspaces[0] ?? null
+  const composerCatalog = useStandInComposerCatalog(
+    draft.executionDeviceId
+      ? {
+          deviceId: draft.executionDeviceId,
+          scope: 'workspace',
+          workspacePath: workspace?.workspacePath ?? null,
+        }
+      : null,
+    services,
+    t
+  )
   const device =
     devices.find(device =>
       [device.device_id, device.app_device_id].includes(draft.executionDeviceId)
@@ -102,7 +97,6 @@ export function StandInComposerFields({
       workspace: row
         ? {
             projectKey: runtimeProjectKey(row.project),
-            workspacePath: row.deviceWorkspaces[0].workspacePath,
             executionMode: 'current_workspace',
           }
         : null,
@@ -192,49 +186,11 @@ export function StandInComposerFields({
           {t('standIn.model_label')}
         </span>
         <div className="min-w-0">
-          <ModelSelector
-            models={models.models}
-            getModelOptionId={models.getModelOptionId}
-            selectedModel={models.selectedModel}
-            selectedModelOptions={draft.modelOptions ?? {}}
+          <StandInModelFields
+            draft={draft}
+            onChange={onChange}
             disabled={disabled}
-            onOpenChange={open => {
-              if (open) models.refresh()
-            }}
-            onSelectModel={model =>
-              onChange(current => ({ ...current, model: models.resolve(model) }))
-            }
-            onSelectModelAndOptions={(model, options) =>
-              onChange(current => {
-                const modelOptions = { ...current.modelOptions }
-                delete modelOptions.reasoning
-                delete modelOptions.reasoningEffort
-                return {
-                  ...current,
-                  model: models.resolve(model),
-                  modelOptions: { ...modelOptions, ...options },
-                }
-              })
-            }
-            onSelectModelOption={(key, value) =>
-              onChange(current => ({
-                ...current,
-                modelOptions: { ...current.modelOptions, [key]: value },
-              }))
-            }
-          />
-          {models.loading && (
-            <p
-              role="status"
-              data-testid="stand-in-models-loading"
-              className="text-xs text-text-secondary"
-            >
-              {t('workbench.local_model_loading_models_action')}
-            </p>
-          )}
-          <StandInSettingsError
-            error={models.error}
-            retry={{ testId: 'stand-in-models-retry', disabled, onClick: models.refresh }}
+            models={models}
           />
         </div>
       </div>
@@ -270,5 +226,65 @@ export function StandInComposerFields({
         </ComposerCatalogContext.Provider>
       )}
     </div>
+  )
+}
+
+export function StandInModelFields({
+  draft,
+  onChange,
+  disabled,
+  models,
+  buttonTestId,
+  loadingTestId = 'stand-in-models-loading',
+  retryTestId = 'stand-in-models-retry',
+}: Pick<StandInComposerProps, 'draft' | 'onChange' | 'disabled'> & {
+  models: ReturnType<typeof useStandInComposerDraft>['models']
+  buttonTestId?: string
+  loadingTestId?: string
+  retryTestId?: string
+}) {
+  const { t } = useTranslation('common')
+  return (
+    <>
+      <ModelSelector
+        models={models.models}
+        buttonTestId={buttonTestId}
+        getModelOptionId={models.getModelOptionId}
+        selectedModel={models.selectedModel}
+        selectedModelOptions={draft.modelOptions ?? {}}
+        disabled={disabled}
+        onOpenChange={open => {
+          if (open) models.refresh()
+        }}
+        onSelectModel={model => onChange(current => ({ ...current, model: models.resolve(model) }))}
+        onSelectModelAndOptions={(model, options) =>
+          onChange(current => {
+            const modelOptions = { ...current.modelOptions }
+            delete modelOptions.reasoning
+            delete modelOptions.reasoningEffort
+            return {
+              ...current,
+              model: models.resolve(model),
+              modelOptions: { ...modelOptions, ...options },
+            }
+          })
+        }
+        onSelectModelOption={(key, value) =>
+          onChange(current => ({
+            ...current,
+            modelOptions: { ...current.modelOptions, [key]: value },
+          }))
+        }
+      />
+      {models.loading && (
+        <p role="status" data-testid={loadingTestId} className="text-xs text-text-secondary">
+          {t('workbench.local_model_loading_models_action')}
+        </p>
+      )}
+      <StandInSettingsError
+        error={models.error}
+        retry={{ testId: retryTestId, disabled, onClick: models.refresh }}
+      />
+    </>
   )
 }

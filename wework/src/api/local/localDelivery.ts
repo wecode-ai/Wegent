@@ -144,6 +144,8 @@ interface LocalAccessRecord {
 }
 
 export interface LocalProjectChatAgent {
+  teamRef?: string
+  sourceProjectId?: string
   executionPolicy?: AgentExecutionPolicy
   modelPolicy?: AgentModelPolicy
   id: string
@@ -464,6 +466,8 @@ export function createExternalIssueApi(request: LocalRequest) {
 }
 
 type LocalAgentRecord = Record<string, unknown> & {
+  team_ref?: string
+  source_project_id?: string
   execution_policy?: AgentExecutionPolicy
   model_policy?: AgentModelPolicy
   id: string
@@ -507,6 +511,8 @@ export function projectChatAgentFromRecord(record: LocalAgentRecord): LocalProje
   return {
     id: record.id,
     projectId: record.project_id ?? '',
+    teamRef: record.team_ref,
+    sourceProjectId: record.source_project_id,
     name: record.name ?? 'AI',
     displayName: record.display_name ?? record.name ?? 'AI',
     namespace: record.namespace ?? 'default',
@@ -624,14 +630,16 @@ export function createLocalProjectChatAgentApi(
     listModels,
     async list(
       projectId: string,
-      options?: { forceRefresh?: boolean }
+      options?: { forceRefresh?: boolean; includeArchived?: boolean }
     ): Promise<LocalProjectChatAgent[]> {
-      if (options?.forceRefresh) cache.invalidate(`agents:${projectId}`)
+      const key = `agents:${projectId}:${options?.includeArchived ? 'all' : 'active'}`
+      if (options?.forceRefresh) cache.invalidate(key)
       return cache.get(
-        `agents:${projectId}`,
+        key,
         async () => {
           const records = await request<LocalAgentRecord[]>('chat_agents.list', {
             project_id: projectId,
+            ...(options?.includeArchived ? { include_archived: true } : {}),
           })
           return records.map(projectChatAgentFromRecord)
         },
@@ -640,11 +648,11 @@ export function createLocalProjectChatAgentApi(
     },
     async create(
       projectId: string,
-      input: LocalProjectChatAgentCreateInput
+      input: LocalProjectChatAgentCreateInput | { team_ref: string }
     ): Promise<LocalProjectChatAgent> {
       const record = await request<LocalAgentRecord>('chat_agents.create', {
         project_id: projectId,
-        agent: createPayload(input),
+        agent: 'team_ref' in input ? { team_ref: input.team_ref } : createPayload(input),
       })
       cache.invalidate('agents:')
       return projectChatAgentFromRecord(record)
@@ -1045,7 +1053,85 @@ export function createLocalDeliveryApi(
     throw new Error('Local task not found')
   }
 
+  async function updateTask(
+    projectId: CloudProjectId,
+    itemId: string,
+    data: Record<string, unknown> & { version: number },
+    runnerSelection?: RunnerSelection
+  ) {
+    let todo = localTaskUpdate(data)
+    if (!data.redeliver) delete todo.notify_assignee
+    if (Array.isArray(data.tags)) {
+      const current = await request<LocalLoopItemRecord>('todos.get', {
+        project_id: projectId,
+        task_id: itemId,
+      })
+      const association = localProjectAssociationFromTags(stringList(current.metadata.tags))
+      if (association) {
+        todo = {
+          ...todo,
+          tags: [
+            ...visibleLoopItemTags(stringList(data.tags)),
+            localProjectAssociationTag(association),
+          ],
+        }
+      }
+    }
+    const groupId = typeof data.assignee_group_id === 'string' ? data.assignee_group_id : null
+    const agentId = typeof data.assignee_agent_id === 'string' ? data.assignee_agent_id : null
+    const executionTarget = groupId
+      ? { assigneeType: 'group' as const, assigneeId: groupId }
+      : agentId
+        ? { assigneeType: 'agent' as const, assigneeId: agentId }
+        : null
+    if (executionTarget) {
+      const executionPayload = await options.prepareAssignmentExecutionPayload?.({
+        projectId,
+        itemId,
+        ...executionTarget,
+        ...(runnerSelection ? { runnerSelection } : {}),
+      })
+      if (executionPayload) todo = { ...todo, execution_payload: executionPayload }
+    }
+    const record = await request<LocalLoopItemRecord>('todos.update', {
+      project_id: projectId,
+      task_id: itemId,
+      todo,
+    })
+    taskProjects.set(record.id, projectId)
+    return localTask(record)
+  }
+
   const api = {
+    async adoptPersonalTeam(
+      userId: number,
+      projectId: string,
+      { definition, memberAgentIds }: import('@wegent/collaboration').PersonalTeamAdoptionInput
+    ) {
+      await request('runtime.project_coordinator.adopt_personal_team', {
+        userId,
+        projectId,
+        definition,
+        memberAgentIds,
+      })
+      invalidateProjectRecords()
+    },
+    issueCoordination: {
+      get(userId: number, projectId: string, loopItemId: string) {
+        return request<import('@wegent/collaboration').IssueCoordination | null>(
+          'runtime.issue_coordination.get',
+          { userId, projectId, input: { loopItemId } }
+        )
+      },
+      async write(
+        action: 'submit' | 'decide',
+        userId: number,
+        projectId: string,
+        input: Record<string, unknown>
+      ) {
+        await request(`runtime.issue_coordination.${action}`, { userId, projectId, input })
+      },
+    },
     async listCloudProjects() {
       const records = await loadProjectRecords(true)
       return {
@@ -1364,44 +1450,7 @@ export function createLocalDeliveryApi(
       return localTask(record)
     },
     async updateLoopItem(itemId: string, data: Record<string, unknown> & { version: number }) {
-      const projectId = await resolveProjectId(itemId)
-      let todo = localTaskUpdate(data)
-      if (Array.isArray(data.tags)) {
-        const current = await request<LocalLoopItemRecord>('todos.get', {
-          project_id: projectId,
-          task_id: itemId,
-        })
-        const association = localProjectAssociationFromTags(stringList(current.metadata.tags))
-        todo = {
-          ...todo,
-          tags: association
-            ? [
-                ...visibleLoopItemTags(stringList(data.tags)),
-                localProjectAssociationTag(association),
-              ]
-            : data.tags,
-        }
-      }
-      const assignedGroupId =
-        typeof data.assignee_group_id === 'string' ? data.assignee_group_id : null
-      const assignedAgentId =
-        typeof data.assignee_agent_id === 'string' ? data.assignee_agent_id : null
-      if (assignedGroupId || assignedAgentId) {
-        const executionPayload = await options.prepareAssignmentExecutionPayload?.({
-          projectId,
-          itemId,
-          assigneeType: assignedGroupId ? 'group' : 'agent',
-          assigneeId: assignedGroupId ?? assignedAgentId!,
-        })
-        if (executionPayload) todo = { ...todo, execution_payload: executionPayload }
-      }
-      const record = await request<LocalLoopItemRecord>('todos.update', {
-        project_id: projectId,
-        task_id: itemId,
-        todo,
-      })
-      taskProjects.set(record.id, projectId)
-      return localTask(record)
+      return updateTask(await resolveProjectId(itemId), itemId, data)
     },
     async assignLoopItem(
       projectId: CloudProjectId,
@@ -1423,28 +1472,16 @@ export function createLocalDeliveryApi(
             : data.assigneeType === 'team'
               ? { assignee_team_id: Number(data.assigneeId) }
               : { assignee_group_id: data.assigneeId }
-      const executionPayload =
-        data.assigneeType === 'agent' || data.assigneeType === 'group'
-          ? await options.prepareAssignmentExecutionPayload?.({
-              projectId,
-              itemId,
-              assigneeType: data.assigneeType,
-              assigneeId: data.assigneeId,
-              runnerSelection: data.runnerSelection,
-            })
-          : null
-      const record = await request<LocalLoopItemRecord>('todos.update', {
-        project_id: projectId,
-        task_id: itemId,
-        todo: {
+      return updateTask(
+        projectId,
+        itemId,
+        {
           version: data.version,
           ...assignment,
-          ...(data.position ? { position: { before_item_id: data.position.beforeItemId } } : {}),
-          ...(executionPayload ? { execution_payload: executionPayload } : {}),
+          ...(data.position ? { position: data.position } : {}),
         },
-      })
-      taskProjects.set(record.id, projectId)
-      return localTask(record)
+        data.runnerSelection
+      )
     },
     async getIssueAssignmentReceipts(itemId: string): Promise<IssueAssignmentReceipt[]> {
       const projectId = await resolveProjectId(itemId)

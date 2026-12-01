@@ -4,6 +4,10 @@
 //! Keep the selected version in Codex's native cache without discarding history.
 
 use super::*;
+use crate::local::plugin_cache::{
+    native_cache_segment as native_version, preferred_native_version as preferred,
+    select_native_version,
+};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 
@@ -45,30 +49,6 @@ pub(super) fn pending(store: &GlobalCapabilityStore, key: &str) -> bool {
     exists(&journal_path(store, key))
 }
 
-fn native_version(value: &str) -> bool {
-    !value.is_empty()
-        && !matches!(value, "." | "..")
-        && value
-            .bytes()
-            .all(|ch| ch.is_ascii_alphanumeric() || b"-_.+".contains(&ch))
-}
-
-fn preferred(candidate: &str, selected: &str) -> bool {
-    if candidate == selected || selected == "local" {
-        return false;
-    }
-    if candidate == "local" {
-        return true;
-    }
-    match (
-        semver::Version::parse(candidate),
-        semver::Version::parse(selected),
-    ) {
-        (Ok(candidate), Ok(selected)) => candidate > selected,
-        _ => candidate > selected,
-    }
-}
-
 fn conflicts(
     store: &GlobalCapabilityStore,
     spec: &PluginSyncSpec,
@@ -82,18 +62,27 @@ fn conflicts(
         Err(error) => return Err(error.into()),
     };
     let mut paths = Vec::new();
+    let mut remaining = Vec::new();
     for entry in entries {
         let entry = entry?;
         let Some(version) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if entry.file_type()?.is_dir()
-            && native_version(&version)
-            && preferred(&version, &spec.version)
-        {
-            paths.push(entry.path());
+        if entry.file_type()?.is_dir() && native_version(&version) {
+            if preferred(&version, &spec.version) {
+                paths.push(entry.path());
+            } else {
+                remaining.push(version);
+            }
         }
     }
+    // A retired local override must not expose an ambiguous remaining cache.
+    let _ = select_native_version(
+        remaining
+            .iter()
+            .map(String::as_str)
+            .chain([spec.version.as_str()]),
+    )?;
     paths.sort();
     Ok(paths)
 }
@@ -155,7 +144,7 @@ fn owns_source(
         };
         let package = store.verified_plugin_package(hash)?;
         validate_package_identity(&package.path, &candidate)?;
-        if store.matches_managed_package_copy(contents, &candidate, &package.path)? {
+        if store.matches_managed_package_copy(contents, &candidate, &package.path, entry)? {
             return Ok(true);
         }
     }

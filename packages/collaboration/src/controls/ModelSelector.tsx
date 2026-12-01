@@ -101,7 +101,9 @@ export function ModelSelector({
   onOpenChange,
   openSignal,
   menuPlacement = 'above',
+  menuAlign = 'end',
   buttonClassName = '',
+  buttonTestId,
   menuClassName = '',
   maxClosedWidth,
 }: ModelSelectorProps & ModelSelectorHostProps) {
@@ -679,7 +681,7 @@ export function ModelSelector({
             container={document.body}
             anchor={anchor}
             side={menuPlacement === 'above' ? 'top' : 'bottom'}
-            align="end"
+            align={menuAlign}
             sideOffset={8}
             collisionPadding={16}
             initialFocus={() =>
@@ -894,6 +896,7 @@ export function ModelSelector({
           tooltipLabel={t('workbench.model_picker_title', '选择模型')}
           modelProviderId={codexProviderId(selectedModel)}
           buttonClassName={buttonClassName}
+          buttonTestId={buttonTestId}
           maxClosedWidth={maxClosedWidth}
           onToggle={() => {
             if (disabled) return

@@ -1,9 +1,27 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 2859,
+      "max": 4289
+    },
+    "mysqlRowsExamined": {
+      "expected": 1099,
+      "max": 1649
+    },
+    "redisCommands": {
+      "expected": 28739,
+      "max": 43109
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 99100,
   "scenario": "./scenarios/python-runtime.scenario.mjs",
   "scenarioOnly": true,
   "paths": [
     "wework/e2e/desktop/modules/managed-python.mjs",
+    "wework/e2e/desktop/modules/plugin-python-mcp.mjs",
+    "executor/crates/plugin-packages/src/local/capabilities/python_mcp.rs",
     "wework/electron/src/runtime/python-runtime*",
     "wework/src/desktop/executionEnvironments*",
     "wework/src/components/settings/ExecutionEnvironmentsSettingsPage*"

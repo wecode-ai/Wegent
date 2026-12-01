@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import {
+  applyPluginCloudLinks,
   clearLocalCodexPluginsReadStateCache,
   createLocalCodexPluginApi,
   listLocalInstalledPluginsFromDisk,
@@ -10,6 +11,15 @@ import {
   type LocalCodexPluginsState,
 } from './codexPlugins'
 import { resolveLocalPluginInventory } from '@/features/plugins/pluginInventorySources'
+import { getLocalCodexAuthStatus } from './runtimeAuthStatus'
+import { ExpiredPluginInventoryRequest } from './codexInstalledCatalog'
+import { withPersonalInventoryDetails } from './codexPersonalInventory'
+import { toInstalledPluginItem } from '@/components/plugins/installedPluginPresentation'
+import { findPackableCreatedPlugin } from '@/components/plugins/pluginOwnerLocalPackage'
+import {
+  clearStoredCloudConnection,
+  saveStoredCloudConnection,
+} from '@/features/cloud-connection/cloudConnectionStorage'
 import { writePluginInventory } from '@/features/plugins/pluginInventory'
 import {
   clearPluginMarketplaceCache,
@@ -19,8 +29,29 @@ import {
 const mocks = vi.hoisted(() => ({
   request: vi.fn(),
   deviceId: 'device-a',
+  runtimeInstanceId: 'runtime-a',
   bundled: null as { id: string; path: string } | null,
 }))
+
+const cloudSession = (userId: number, backendUrl = 'https://plugins.example') => ({
+  backendUrl,
+  apiBaseUrl: `${backendUrl}/api`,
+  socketBaseUrl: backendUrl,
+  socketPath: '/socket.io',
+  user: { id: userId, user_name: 'author', email: 'author@example.com' },
+  connectedAt: '2026-11-27T00:00:00.000Z',
+})
+
+const accountLink = (
+  userId: number,
+  cloudPluginId: number,
+  backendUrl = 'https://plugins.example'
+) => ({
+  localPluginName: 'personal-tool',
+  cloudPluginId,
+  cloudReleaseId: cloudPluginId + 100,
+  accountScope: { backendUrl, userId },
+})
 vi.mock('@/api/local/runtimeAuthStatus', () => ({
   getLocalCodexAuthStatus: vi.fn().mockResolvedValue({ sha256: 'test-account' }),
 }))
@@ -31,10 +62,15 @@ vi.mock('@/lib/runtime-environment', () => ({
 }))
 vi.mock('@/desktop/localExecutor', () => ({
   requestLocalExecutor: (...args: unknown[]) => mocks.request(...args),
-  ensureLocalExecutorStarted: async () => ({ deviceId: mocks.deviceId }),
+  ensureLocalExecutorStarted: async () => ({
+    deviceId: mocks.deviceId,
+    runtimeInstanceId: mocks.runtimeInstanceId,
+  }),
   ensureBundledPluginMarketplaceRegistered: async () => {},
   getKnownLocalExecutorDeviceId: () => mocks.deviceId,
+  getKnownLocalExecutorRuntimeInstanceId: () => mocks.runtimeInstanceId,
   getInitializedBundledPluginMarketplace: () => mocks.bundled,
+  resumeBundledPluginUpdates: () => {},
 }))
 
 describe('local plugin source isolation', () => {
@@ -63,9 +99,20 @@ describe('local plugin source isolation', () => {
   let failures: Set<string>
   let empty: Set<string>
   beforeEach(() => {
+    vi.mocked(getLocalCodexAuthStatus).mockReset().mockResolvedValue({
+      runtime: 'codex',
+      targetPath: 'auth.json',
+      exists: true,
+      updatedAt: null,
+      sha256: 'test-account',
+      catalogScope: null,
+      sizeBytes: null,
+      error: null,
+    })
     clearPluginMarketplaceCache()
     clearLocalCodexPluginsReadStateCache()
     mocks.deviceId = 'device-a'
+    mocks.runtimeInstanceId = 'runtime-a'
     mocks.bundled = null
     failures = new Set()
     empty = new Set()
@@ -84,6 +131,128 @@ describe('local plugin source isolation', () => {
       throw new Error(`Unexpected source ${source}`)
     })
   })
+
+  test('installs a disk-only personal plugin using its marketplace manifest', async () => {
+    const api = createLocalCodexPluginApi()
+    const [diskItem] = await listPersonalMarketplacePluginsFromDisk()
+    const original = mocks.request.getMockImplementation()!
+    mocks.request.mockImplementation(async (method, params) => {
+      if (method === 'codex.app_server_request' && params.method === 'plugin/install') {
+        if (params.params.marketplacePath !== '/personal/.agents/plugins/marketplace.json')
+          throw new Error('failed to read marketplace file: Is a directory')
+        return {}
+      }
+      if (method === 'codex.app_server_request' && params.method === 'plugin/read')
+        return { plugin: { summary: marketplace.plugins[0] } }
+      if (method === 'executor.plugins.manifest.read') return {}
+      return original(method, params)
+    })
+
+    const onCommit = vi.fn()
+    await expect(api.installAvailablePlugin(diskItem!, onCommit)).resolves.toMatchObject({
+      spec: { source: { pluginKey: 'personal-tool' } },
+    })
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith({
+      pluginName: 'personal-tool',
+      marketplacePath: '/personal',
+    })
+  })
+
+  test.each([false, true])(
+    'reports an author source commit after its observer leaves only when committed=%s',
+    async localCommitted => {
+      const api = createLocalCodexPluginApi()
+      const [diskItem] = await listPersonalMarketplacePluginsFromDisk()
+      const native = Promise.withResolvers<{ localCommitted: boolean }>()
+      const dispatched = vi.fn()
+      const onCommit = vi.fn()
+      let current = true
+      const original = mocks.request.getMockImplementation()!
+      mocks.request.mockImplementation((method, params) => {
+        if (method === 'executor.plugins.links.list')
+          return Promise.resolve([{ localPluginName: 'personal-tool', cloudPluginId: 17 }])
+        if (method === 'runtime.codex.plugin.install_local_first') {
+          dispatched()
+          return native.promise
+        }
+        return original(method, params)
+      })
+      const install = api.installPersonalPluginSource(
+        {
+          ...diskItem!,
+          id: 17,
+          accessRole: 'owner',
+          localPersonalSource: { pluginName: 'personal-tool', marketplacePath: '/personal' },
+        },
+        () => current,
+        onCommit
+      )
+      const rejected = expect(install).rejects.toThrow(
+        localCommitted ? 'Plugin account changed' : 'did not commit'
+      )
+      await vi.waitFor(() => expect(dispatched).toHaveBeenCalledOnce())
+      current = false
+      native.resolve({ localCommitted })
+      await rejected
+      expect(onCommit.mock.calls).toEqual(
+        localCommitted
+          ? [
+              [
+                expect.objectContaining({
+                  pluginName: 'personal-tool',
+                  marketplacePath: '/personal',
+                }),
+              ],
+            ]
+          : []
+      )
+    }
+  )
+
+  test.each([false, true])(
+    'passes the existing-release link guard to Native when device changed=%s',
+    async deviceChanged => {
+      const api = createLocalCodexPluginApi()
+      const { items } = await api.listInstalledPlugins({ requireComplete: true })
+      const plugin = items.find(item => item.spec.source.pluginKey === 'personal-tool')!
+      const originalRequest = mocks.request.getMockImplementation()!
+      mocks.request.mockImplementation(async (method, params) => {
+        if (method === 'executor.plugins.links.link') return null
+        return originalRequest(method, params)
+      })
+      const migrate = vi.spyOn(api, 'ensureCreatedPluginInWeworkPersonal')
+      if (deviceChanged) mocks.deviceId = 'device-b'
+      const link = api.linkPersonalPluginRelease(plugin, 17, 42, {
+        isCurrent: () => mocks.deviceId === 'device-a',
+        accountInstall: 'keepRelease',
+      })
+      if (deviceChanged) {
+        await expect(link).rejects.toThrow('Plugin account changed')
+      } else {
+        await link
+      }
+      expect(migrate).not.toHaveBeenCalled()
+      const writes = mocks.request.mock.calls.filter(
+        ([method]) => method === 'executor.plugins.links.link'
+      )
+      expect(writes).toEqual(
+        !deviceChanged
+          ? [
+              [
+                'executor.plugins.links.link',
+                {
+                  marketplacePath: '/personal',
+                  localPluginName: 'personal-tool',
+                  cloudPluginId: 17,
+                  cloudReleaseId: 42,
+                  accountInstall: 'keepRelease',
+                },
+              ],
+            ]
+          : []
+      )
+    }
+  )
 
   function consumeSnapshot(state: LocalCodexPluginsState, expected: string[]) {
     expected = [...expected].sort()
@@ -109,6 +278,84 @@ describe('local plugin source isolation', () => {
     expect(shared.localInstalledSourceStatus).toEqual(local.localInstalledSourceStatus)
     return local
   }
+
+  test.each([false, true])(
+    'lists manageable sources without catalog or auth dependencies (auth unavailable: %s)',
+    async authUnavailable => {
+      if (authUnavailable)
+        vi.mocked(getLocalCodexAuthStatus).mockRejectedValue(new Error('Auth status unavailable'))
+      const source = {
+        id: 'custom',
+        sourceType: 'git',
+        sourceRevision: 'rev',
+        installationsRevision: 'inventory-rev',
+        installed: [],
+      }
+      const original = mocks.request.getMockImplementation()!
+      mocks.request.mockImplementation((method, args) => {
+        if (method === 'runtime.codex.marketplace.list_configured') return Promise.resolve([source])
+        if (method === 'codex.app_server_request' && args.method === 'plugin/installed')
+          return new Promise(() => {})
+        return original(method, args)
+      })
+
+      await expect(createLocalCodexPluginApi().listConfiguredMarketplaces()).resolves.toEqual([
+        { ...source, name: source.id },
+      ])
+    }
+  )
+
+  test.each(['account', 'device', 'runtime'] as const)(
+    'discards configured sources after their %s owner changes',
+    async owner => {
+      const entered = Promise.withResolvers<void>()
+      const configured = Promise.withResolvers<unknown[]>()
+      const original = mocks.request.getMockImplementation()!
+      mocks.request.mockImplementation((method, args) => {
+        if (method === 'runtime.codex.marketplace.list_configured') {
+          entered.resolve()
+          return configured.promise
+        }
+        return original(method, args)
+      })
+      const listing = createLocalCodexPluginApi().listConfiguredMarketplaces()
+      await entered.promise
+      if (owner === 'account') clearPluginMarketplaceCache()
+      if (owner === 'device') mocks.deviceId = 'device-b'
+      if (owner === 'runtime') mocks.runtimeInstanceId = 'runtime-b'
+      configured.resolve([])
+      await expect(listing).rejects.toBeInstanceOf(ExpiredPluginInventoryRequest)
+    }
+  )
+
+  test.each([false, true])(
+    'preserves marketplace removal outcome when browser storage is unavailable (native failure: %s)',
+    async nativeFailure => {
+      const failure = new Error('marketplace_source_changed')
+      const original = mocks.request.getMockImplementation()!
+      mocks.request.mockImplementation((method, params) => {
+        if (method === 'codex.app_server_request' && params.method === 'marketplace/remove')
+          return nativeFailure ? Promise.reject(failure) : Promise.resolve({})
+        return original(method, params)
+      })
+      const storage = vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
+        throw new Error('Browser storage unavailable')
+      })
+      try {
+        const removal = createLocalCodexPluginApi().deleteMarketplace(
+          'custom',
+          'source',
+          'packages',
+          []
+        )
+        if (nativeFailure) await expect(removal).rejects.toBe(failure)
+        else await expect(removal).resolves.toBeUndefined()
+        expect(peekLocalInstalledPluginInventory()).toBeNull()
+      } finally {
+        storage.mockRestore()
+      }
+    }
+  )
 
   test.each(['membership-only', 'catalog-pending'] as const)(
     'observes live %s inventory without selecting or mutating a catalog',
@@ -487,7 +734,9 @@ describe('local plugin source isolation', () => {
     expect(durable).not.toContain('installedSources')
     expect(durable).not.toContain('installedPartial')
     expect(durable).not.toContain('installedReadGeneration')
-    expect(JSON.parse(durable!).entries['|all|all-kinds'].state.catalogPartial).toBe(false)
+    expect(
+      JSON.parse(durable!).entries[JSON.stringify(['|all|all-kinds', null])].state.catalogPartial
+    ).toBe(false)
   })
 
   test('publishes a fresh personal disk install over an older Codex personal cache', async () => {
@@ -497,6 +746,44 @@ describe('local plugin source isolation', () => {
     expect(
       (await api.listInstalledPlugins()).items.map(item => item.spec.source.pluginKey).sort()
     ).toEqual(['managed-tool', 'personal-tool'])
+  })
+
+  test('shares concurrent disk inventory reads and reads disk again after they settle', async () => {
+    const method = 'executor.plugins.personal.list'
+    const readCount = () => mocks.request.mock.calls.filter(([name]) => name === method).length
+    const [first, second] = await Promise.all([
+      readLocalInstalledInventoryFromDisk(),
+      readLocalInstalledInventoryFromDisk(),
+    ])
+    expect(first.items).toEqual(second.items)
+    expect(readCount()).toBe(1)
+
+    await readLocalInstalledInventoryFromDisk()
+    expect(readCount()).toBe(2)
+  })
+
+  test('starts a fresh disk inventory read if the local Runtime changes', async () => {
+    const method = 'executor.plugins.store.list'
+    const original = mocks.request.getMockImplementation()!
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    mocks.request.mockImplementation(async (name, params) => {
+      if (name === method && mocks.runtimeInstanceId === 'runtime-a') {
+        started.resolve()
+        await release.promise
+      }
+      return original(name, params)
+    })
+    const previous = readLocalInstalledInventoryFromDisk()
+    await started.promise
+    mocks.runtimeInstanceId = 'runtime-b'
+    try {
+      await readLocalInstalledInventoryFromDisk()
+      expect(mocks.request.mock.calls.filter(([name]) => name === method)).toHaveLength(2)
+    } finally {
+      release.resolve()
+      await previous
+    }
   })
 
   test.each([false, true])(
@@ -573,6 +860,267 @@ describe('local plugin source isolation', () => {
       (await listLocalInstalledPluginsFromDisk()).map(item => item.spec.source.pluginKey)
     ).toContain('personal-tool')
   })
+
+  test.each([
+    ['https://plugins.example', 1, 9, false],
+    ['https://another.example', 1, undefined, false],
+    ['https://plugins.example', 2, undefined, false],
+    ['https://plugins.example', 1, 9, true],
+    [undefined, undefined, undefined, true],
+  ])(
+    'isolates personal links for backend %s and account %s',
+    async (backendUrl, userId, expected, legacyAfter) => {
+      saveStoredCloudConnection({
+        backendUrl: 'https://plugins.example',
+        apiBaseUrl: 'https://plugins.example/api',
+        socketBaseUrl: 'https://plugins.example',
+        socketPath: '/socket.io',
+        user: { id: 1, user_name: 'author', email: 'author@example.com' },
+        connectedAt: '2026-11-27T00:00:00.000Z',
+      })
+      const original = mocks.request.getMockImplementation()!
+      mocks.request.mockImplementation(async (method, params) =>
+        method === 'executor.plugins.links.list'
+          ? [
+              {
+                localPluginName: 'personal-tool',
+                cloudPluginId: 9,
+                cloudReleaseId: 8,
+                ...(backendUrl && userId ? { accountScope: { backendUrl, userId } } : {}),
+              },
+              ...(legacyAfter
+                ? [{ localPluginName: 'personal-tool', cloudPluginId: 99, cloudReleaseId: 98 }]
+                : []),
+            ]
+          : original(method, params)
+      )
+      try {
+        const state = await createLocalCodexPluginApi().readState({
+          mergeAllMarketplaces: true,
+          refresh: true,
+        })
+        const plugin = state.installedPlugins.find(
+          item => item.spec.source.pluginKey === 'personal-tool'
+        )
+        expect(plugin?.spec.sourcePayload?.cloudPluginId).toBe(expected)
+        expect(plugin?.spec.sourcePayload?.cloudAccountMismatch).toBe(
+          backendUrl && expected === undefined ? true : undefined
+        )
+        expect(plugin?.spec.installState).toBe('installed')
+      } finally {
+        clearStoredCloudConnection()
+      }
+    }
+  )
+
+  test('retains foreign publication ownership without linking its IDs or blocking offline edits', async () => {
+    const api = createLocalCodexPluginApi()
+    const original = mocks.request.getMockImplementation()!
+    let links = [accountLink(1, 17)]
+    mocks.bundled = { id: 'wework-personal', path: '/personal' }
+    mocks.request.mockImplementation(async (method, params) =>
+      method === 'executor.plugins.links.list' && !failures.has(method)
+        ? links
+        : original(method, params)
+    )
+    const readSource = async () => {
+      const inventory = await api.listInstalledPlugins({ requireComplete: true, refresh: true })
+      return inventory.items.find(plugin => plugin.spec.source.pluginKey === 'personal-tool')!
+    }
+    const editable = (plugin: Awaited<ReturnType<typeof readSource>>) =>
+      findPackableCreatedPlugin([toInstalledPluginItem(plugin)], ['personal-tool']) !== null
+    try {
+      saveStoredCloudConnection(cloudSession(1))
+      const owner = await readSource()
+      expect(owner.spec.sourcePayload?.cloudPluginId).toBe(17)
+      expect(editable(owner)).toBe(true)
+
+      saveStoredCloudConnection(cloudSession(2))
+      const foreign = await readSource()
+      expect(foreign.spec.sourcePayload).toMatchObject({ cloudAccountMismatch: true })
+      for (const key of ['cloudPluginId', 'cloudReleaseId', 'cloudInstalledPluginId'])
+        expect(foreign.spec.sourcePayload?.[key]).toBeUndefined()
+      expect(editable(foreign)).toBe(false)
+      const [enrichedForeign] = withPersonalInventoryDetails([foreign], [owner])
+      expect(enrichedForeign.spec.sourcePayload?.cloudAccountMismatch).toBe(true)
+      expect(enrichedForeign.spec.sourcePayload?.cloudPluginId).toBeUndefined()
+      expect(editable(enrichedForeign)).toBe(false)
+      const [enrichedOwner] = withPersonalInventoryDetails([owner], [foreign])
+      expect(enrichedOwner.spec.sourcePayload?.cloudAccountMismatch).toBeUndefined()
+      expect(editable(enrichedOwner)).toBe(true)
+      failures.add('executor.plugins.links.list')
+      const partial = await api.readState({ mergeAllMarketplaces: true, refresh: true })
+      const retained = partial.installedPlugins.find(
+        plugin => plugin.spec.source.pluginKey === 'personal-tool'
+      )!
+      expect(partial.partial).toBe(true)
+      expect(retained.spec.sourcePayload?.cloudAccountMismatch).toBe(true)
+      expect(editable(retained)).toBe(false)
+      await expect(readSource()).rejects.toThrow('unavailable')
+      failures.clear()
+      // A known fresh ownership projection overrides the retained marker even
+      // when the caller retains unrelated incomplete catalog metadata.
+      const [cleared] = applyPluginCloudLinks([foreign], [], {
+        retainCachedDeviceId: mocks.deviceId,
+        mismatchedAccountPluginNames: new Set(),
+      })
+      expect(cleared.spec.sourcePayload?.cloudAccountMismatch).toBeUndefined()
+      expect(editable(cleared)).toBe(true)
+
+      saveStoredCloudConnection(cloudSession(1))
+      const restored = await readSource()
+      expect(restored.spec.sourcePayload?.cloudAccountMismatch).toBeUndefined()
+      expect(restored.spec.sourcePayload?.cloudPluginId).toBe(17)
+      expect(editable(restored)).toBe(true)
+      clearStoredCloudConnection()
+      const offline = await readSource()
+      expect(offline.spec.sourcePayload?.cloudAccountMismatch).toBeUndefined()
+      expect(offline.spec.sourcePayload?.cloudPluginId).toBeUndefined()
+      expect(editable(offline)).toBe(true)
+
+      saveStoredCloudConnection(cloudSession(2))
+      links = []
+      const unpublished = await readSource()
+      expect(unpublished.spec.sourcePayload?.cloudAccountMismatch).toBeUndefined()
+      expect(editable(unpublished)).toBe(true)
+    } finally {
+      clearStoredCloudConnection()
+    }
+  })
+
+  test.each(['account', 'backend', 'signed-out'] as const)(
+    'does not reuse a fresh cloud-link projection after switching %s',
+    async change => {
+      const api = createLocalCodexPluginApi()
+      const original = mocks.request.getMockImplementation()!
+      const backend = change === 'backend' ? 'https://another.example' : 'https://plugins.example'
+      const nextUser = change === 'account' ? 2 : 1
+      mocks.request.mockImplementation(async (method, params) =>
+        method === 'executor.plugins.links.list'
+          ? [
+              accountLink(1, 17),
+              ...(change === 'signed-out' ? [] : [accountLink(nextUser, 42, backend)]),
+            ]
+          : original(method, params)
+      )
+      saveStoredCloudConnection(cloudSession(1))
+      const first = await api.readState({ mergeAllMarketplaces: true, refresh: true })
+      expect(
+        first.installedPlugins.find(plugin => plugin.spec.source.pluginKey === 'personal-tool')
+          ?.spec.sourcePayload?.cloudPluginId
+      ).toBe(17)
+      if (change === 'signed-out') clearStoredCloudConnection()
+      else saveStoredCloudConnection(cloudSession(nextUser, backend))
+      expect(peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })).toBeNull()
+      const next = await api.readState({ mergeAllMarketplaces: true })
+      expect(
+        next.installedPlugins.find(plugin => plugin.spec.source.pluginKey === 'personal-tool')?.spec
+          .sourcePayload?.cloudPluginId
+      ).toBe(change === 'signed-out' ? undefined : 42)
+      expect((await api.readState({ mergeAllMarketplaces: true })).installedPlugins).toEqual(
+        next.installedPlugins
+      )
+      clearStoredCloudConnection()
+    }
+  )
+
+  test.each(['account', 'backend', 'unscoped-local', 'unscoped-session'] as const)(
+    'rejects a cold catalog snapshot from a different %s scope',
+    async change => {
+      saveStoredCloudConnection(cloudSession(1))
+      await createLocalCodexPluginApi().readState({ mergeAllMarketplaces: true, refresh: true })
+      const key = 'wework.plugins.codexCatalog.v1'
+      const durable = JSON.parse(localStorage.getItem(key)!)
+      if (change.startsWith('unscoped')) {
+        for (const entry of Object.values(durable.entries) as Array<{
+          state: { cloudScope?: string }
+        }>)
+          delete entry.state.cloudScope
+        if (change === 'unscoped-session') {
+          localStorage.removeItem(key)
+          sessionStorage.setItem(key, JSON.stringify(durable))
+        } else localStorage.setItem(key, JSON.stringify(durable))
+      } else {
+        saveStoredCloudConnection(
+          cloudSession(
+            change === 'account' ? 2 : 1,
+            change === 'backend' ? 'https://another.example' : undefined
+          )
+        )
+      }
+      vi.resetModules()
+      const cold = await import('./codexPlugins')
+      try {
+        expect(cold.peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })).toBeNull()
+        const fresh = await cold
+          .createLocalCodexPluginApi()
+          .readState({ mergeAllMarketplaces: true })
+        expect(
+          fresh.installedPlugins.some(plugin => plugin.spec.source.pluginKey === 'personal-tool')
+        ).toBe(true)
+        const saved = JSON.parse(localStorage.getItem(key)!)
+        const expectedScope = JSON.stringify([
+          change === 'backend' ? 'https://another.example' : 'https://plugins.example',
+          change === 'account' ? 2 : 1,
+        ])
+        expect(
+          Object.values(saved.entries).some(
+            entry =>
+              (entry as { state: { cloudScope?: string } }).state.cloudScope === expectedScope
+          )
+        ).toBe(true)
+      } finally {
+        cold.clearLocalCodexPluginsReadStateCache()
+        clearStoredCloudConnection()
+      }
+    }
+  )
+
+  test.each(['catalog', 'disk'] as const)(
+    'cannot publish an old account %s read after another account finishes',
+    async source => {
+      const api = createLocalCodexPluginApi()
+      const original = mocks.request.getMockImplementation()!
+      const started = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      let delayed = false
+      mocks.request.mockImplementation(async (method, params) => {
+        if (method === 'executor.plugins.links.list') {
+          if (!delayed) {
+            delayed = true
+            started.resolve()
+            await release.promise
+          }
+          return [accountLink(1, 17), accountLink(2, 42)]
+        }
+        return original(method, params)
+      })
+      saveStoredCloudConnection(cloudSession(1))
+      const old =
+        source === 'catalog'
+          ? api.readState({ mergeAllMarketplaces: true, refresh: true })
+          : readLocalInstalledInventoryFromDisk()
+      const rejected = expect(old).rejects.toBeInstanceOf(ExpiredPluginInventoryRequest)
+      await started.promise
+      saveStoredCloudConnection(cloudSession(2))
+      try {
+        const current = await api.readState({ mergeAllMarketplaces: true })
+        expect(
+          current.installedPlugins.find(plugin => plugin.spec.source.pluginKey === 'personal-tool')
+            ?.spec.sourcePayload?.cloudPluginId
+        ).toBe(42)
+      } finally {
+        release.resolve()
+        await rejected
+      }
+      const peeked = peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })
+      expect(
+        peeked?.installedPlugins.find(plugin => plugin.spec.source.pluginKey === 'personal-tool')
+          ?.spec.sourcePayload?.cloudPluginId
+      ).toBe(42)
+      clearStoredCloudConnection()
+    }
+  )
 
   test('retains failed link reads as partial and clears links only on successful empty reads', async () => {
     const original = mocks.request.getMockImplementation()!
@@ -1176,7 +1724,7 @@ describe('local plugin source isolation', () => {
         const key = 'wework.plugins.codexCatalog.v1'
         const durable = JSON.parse(localStorage.getItem(key)!)
         durable.version = 1
-        delete durable.entries['|all|all-kinds'].state.catalogPartial
+        delete durable.entries[JSON.stringify(['|all|all-kinds', null])].state.catalogPartial
         localStorage.setItem(key, JSON.stringify(durable))
       }
       vi.resetModules()

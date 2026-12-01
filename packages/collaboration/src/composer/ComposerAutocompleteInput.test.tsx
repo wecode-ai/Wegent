@@ -179,6 +179,31 @@ describe('shared autocomplete controller in a browser host', () => {
     expect(element(id)).not.toBeNull()
     await act(async () => element(id).click())
   }
+  it('loads conversation references when the mention menu opens', async () => {
+    const reference = '[$Release notes](wework-conversation://release-notes)'
+    const getConversationMentionCandidates = vi.fn(() => [
+      {
+        kind: 'conversation' as const,
+        key: 'release-notes',
+        title: 'Release notes',
+        reference,
+        testId: 'release-notes',
+        enabled: true,
+        searchAliases: [],
+        conversation: {},
+      },
+    ])
+    await mount({ getConversationMentionCandidates })
+    await type('Draft')
+    expect(getConversationMentionCandidates).not.toHaveBeenCalled()
+
+    await type('@')
+    expect(getConversationMentionCandidates).toHaveBeenCalledOnce()
+    await type('@release')
+    expect(getConversationMentionCandidates).toHaveBeenCalledOnce()
+    await click('conversation-reference-option-release-notes')
+    expect(input.current?.getValue()).toContain(reference)
+  })
   it('keeps restored plain-text mentions closed until the user edits the draft', async () => {
     const draft = '在指定的钉钉群里，有人 @我时根据已知信息简短回复。'
     await mount({ value: draft, onListLocalSkills: listSkills })

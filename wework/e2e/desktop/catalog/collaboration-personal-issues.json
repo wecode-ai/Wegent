@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 5876,
+      "max": 8814
+    },
+    "mysqlRowsExamined": {
+      "expected": 11470,
+      "max": 17205
+    },
+    "redisCommands": {
+      "expected": 30968,
+      "max": 46452
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 23025,
   "scenario": "./scenarios/collaboration-personal-issues.scenario.mjs",
   "scenarioOnly": true,
@@ -26,8 +42,10 @@
     "wework/src/features/todo/WeworkPersonalHome.tsx",
     "wework/src/features/todo/IndependentIssue*",
     "wework/src/features/todo/independentIssuesContext.ts",
-    "wework/src/features/todo/useIndependentIssuePage*",
+    "packages/collaboration/src/platform/usePersonalIssueSources.ts",
     "wework/src/features/todo/PersonalIssueList.tsx",
+    "packages/collaboration/src/platform/PersonalIssueList.tsx",
+    "packages/collaboration/src/platform/personalHomeIssuesSource.ts",
     "wework/src/features/todo/usePersonalHomeIssues*",
     "executor/crates/task-store/src/task_runtime/store/my_work.rs",
     "wework/src/features/todo/PersonalIssueErrors*",

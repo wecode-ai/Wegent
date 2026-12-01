@@ -41,7 +41,6 @@ use crate::{
     server::TaskRunner,
 };
 
-mod cancellation;
 mod capability;
 mod client;
 mod config;
@@ -60,17 +59,15 @@ mod terminal_relay;
 mod tests;
 mod upgrade;
 
-pub use cancellation::LocalCancellationSnapshot;
 pub use capability::{CapabilityReportProvider, CapabilitySyncRpcHandler, HttpPackageProvider};
 pub use client::{build_runtime_auth_file_report, LocalBackendClient, LocalBackendEventSink};
 pub use config::{is_usable_device_ip, LocalBackendConfig};
 pub use connection_controller::LocalBackendConnectionController;
 pub use extension::{DeviceExtensionHandler, DeviceExtensionRunner};
 pub use socket_transport::SocketIoTransport;
-pub use tasks::{LocalRunningTaskTracker, LocalTaskController, ManagedLocalTaskRunner};
+pub use tasks::{LocalTaskController, PlatformTaskAdapter};
 pub use upgrade::{LocalDeviceUpgradeHandler, LocalUpgradeService};
 
-use cancellation::LocalCancellationRegistry;
 use capability::{default_capability_sync_handler, DefaultCapabilityReporter};
 use extension::default_extension_handler;
 use runtime_rpc_encoding::encode_runtime_rpc_response;
@@ -168,7 +165,7 @@ pub trait LocalBackendTransport: Clone + Send + Sync + 'static {
 
 pub struct LocalBackendRunner<
     T,
-    R = ManagedLocalTaskRunner<AgentProcessEngine, LocalBackendEventSink<T>>,
+    R = PlatformTaskAdapter<AgentProcessEngine, LocalBackendEventSink<T>>,
 > where
     T: LocalBackendTransport,
     R: TaskRunner,
@@ -185,7 +182,6 @@ pub struct LocalBackendRunner<
     upgrade_handler: Option<Arc<dyn DeviceUpgradeHandler>>,
     upgrade_service: Option<Arc<dyn LocalUpgradeService>>,
     extension_handler: Option<Arc<dyn DeviceExtensionHandler>>,
-    cancellations: LocalCancellationRegistry,
     runtime_event_forwarder: Option<JoinHandle<()>>,
     runtime_event_hub: Option<ExecutorEventHub>,
     runtime_event_cursor: Arc<AtomicU64>,
@@ -220,6 +216,7 @@ where
             config,
             transport,
             SessionGatewayProfile::Standalone,
+            None,
         )
     }
 
@@ -228,6 +225,7 @@ where
             config,
             transport,
             SessionGatewayProfile::AppSidecar,
+            None,
         )
     }
 
@@ -235,19 +233,20 @@ where
         config: LocalBackendConfig,
         transport: T,
         session_gateway_profile: SessionGatewayProfile,
+        connection_snapshot: Option<crate::agents::model_gateway::ConnectionSnapshot>,
     ) -> Self {
         let (runtime_event_tx, _) = broadcast::channel(super::RUNTIME_EVENT_BUFFER_CAPACITY);
         let event_hub = ExecutorEventHub::new(runtime_event_tx.clone());
         event_hub.ensure_started();
         let device_route_id = Arc::new(Mutex::new(None));
+        let connection_snapshot = connection_snapshot
+            .unwrap_or_else(|| Arc::new(Mutex::new(connection_snapshot_from_config(&config))));
         let runtime_work_handler: Arc<dyn RuntimeWorkHandler> = Arc::new(
             RuntimeWorkRpcHandler::with_event_sender_and_backend_connection(
                 config.device_id.clone(),
                 resolve_codex_binary(),
                 runtime_event_tx,
-                Some(Arc::new(Mutex::new(connection_snapshot_from_config(
-                    &config,
-                )))),
+                Some(Arc::clone(&connection_snapshot)),
                 Some(device_route_id.clone()),
             )
             .with_connection_observation_device_type(&config.device_type),
@@ -258,6 +257,7 @@ where
             runtime_work_handler,
             event_hub,
             session_gateway_profile,
+            Some(connection_snapshot),
         )
         .with_device_route_id_slot(device_route_id)
     }
@@ -273,6 +273,7 @@ where
             transport,
             runtime_work_handler,
             ExecutorEventHub::from_receiver(runtime_event_rx),
+            None,
         )
     }
 
@@ -281,6 +282,7 @@ where
         transport: T,
         runtime_work_handler: Arc<dyn RuntimeWorkHandler>,
         event_hub: ExecutorEventHub,
+        connection_snapshot: Option<crate::agents::model_gateway::ConnectionSnapshot>,
     ) -> Self {
         Self::new_with_runtime_work_handler(
             config,
@@ -288,6 +290,7 @@ where
             runtime_work_handler,
             event_hub,
             SessionGatewayProfile::AppSidecar,
+            connection_snapshot,
         )
     }
 
@@ -297,21 +300,31 @@ where
         runtime_work_handler: Arc<dyn RuntimeWorkHandler>,
         event_hub: ExecutorEventHub,
         session_gateway_profile: SessionGatewayProfile,
+        connection_snapshot: Option<crate::agents::model_gateway::ConnectionSnapshot>,
     ) -> Self {
-        let running_tasks = LocalRunningTaskTracker::default();
-        let client = LocalBackendClient::with_capability_reporter_and_tracker(
+        let scope = config.backend_url.trim_end_matches('/').to_owned();
+        let heartbeat_scope = scope.clone();
+        let scheduler = runtime_work_handler.clone();
+        let client = LocalBackendClient::with_capability_reporter(
             config,
             transport,
             DefaultCapabilityReporter::new(),
-            running_tasks.clone(),
-        );
+        )
+        .with_running_task_ids(move || scheduler.running_platform_task_ids(&heartbeat_scope));
+        let connection_snapshot = connection_snapshot.unwrap_or_else(|| {
+            Arc::new(Mutex::new(connection_snapshot_from_config(&client.config)))
+        });
         let sink = LocalBackendEventSink::new(client.clone());
-        let runner = ManagedLocalTaskRunner::new(
-            AgentProcessEngine::new(AgentCommandPlanner::from_env()),
+        let runner = PlatformTaskAdapter::new(
+            AgentProcessEngine::new(AgentCommandPlanner::from_env())
+                .with_gateway_connection(Some(connection_snapshot.clone())),
             sink,
-            running_tasks,
-        );
+            runtime_work_handler.clone(),
+            scope,
+        )
+        .with_connection(client.config.clone(), connection_snapshot.clone());
         let mut backend = Self::from_client_and_runner(client, runner.clone());
+        backend.connection_snapshot = connection_snapshot;
         backend.task_controller = Some(Arc::new(runner));
         backend.runtime_work_handler = Some(runtime_work_handler);
         backend.runtime_event_hub = Some(event_hub);
@@ -364,7 +377,6 @@ where
             upgrade_handler: None,
             upgrade_service: None,
             extension_handler: None,
-            cancellations: LocalCancellationRegistry::default(),
             runtime_event_forwarder: None,
             runtime_event_hub: None,
             runtime_event_cursor: Arc::new(AtomicU64::new(0)),
@@ -392,11 +404,6 @@ where
         self
     }
 
-    fn with_connection_snapshot(mut self, snapshot: Arc<Mutex<Option<ConnectionConfig>>>) -> Self {
-        self.connection_snapshot = snapshot;
-        self
-    }
-
     /// Share the slot that receives the backend-assigned device route id.
     pub fn with_device_route_id_slot(mut self, slot: Arc<Mutex<Option<String>>>) -> Self {
         self.device_route_id = slot;
@@ -407,7 +414,12 @@ where
     where
         C: LocalTaskController,
     {
-        self.task_controller = Some(Arc::new(controller));
+        let controller = Arc::new(controller);
+        self.task_controller = Some(controller.clone());
+        self.client = self
+            .client
+            .clone()
+            .with_running_task_ids(move || controller.running_task_ids());
         self
     }
 
@@ -453,14 +465,6 @@ where
     {
         self.extension_handler = Some(Arc::new(handler));
         self
-    }
-
-    pub fn cancellation_snapshot(&self) -> LocalCancellationSnapshot {
-        self.cancellations.snapshot()
-    }
-
-    pub fn is_cancel_requested(&self, task_id: &str, subtask_id: Option<&str>) -> bool {
-        self.cancellations.is_cancel_requested(task_id, subtask_id)
     }
 
     pub fn register_handlers(&self) {
@@ -806,11 +810,12 @@ pub async fn serve_local_app_sidecar(config: DeviceConfig) -> Result<(), String>
     local_app_ipc_server(config).await?.serve_stdio().await
 }
 
-pub async fn serve_local_app_endpoint(
+pub(crate) async fn serve_local_app_endpoint(
     config: DeviceConfig,
     endpoint: &str,
     token: &str,
     owner_token: &str,
+    on_listening: impl FnOnce() + Send,
 ) -> Result<(), String> {
     let started = Instant::now();
     log_executor_event(
@@ -826,7 +831,7 @@ pub async fn serve_local_app_endpoint(
         ],
     );
     server
-        .serve_local_endpoint(endpoint, token, owner_token)
+        .serve_local_endpoint_with_ready(endpoint, token, owner_token, on_listening)
         .await
 }
 
@@ -922,6 +927,7 @@ fn connection_snapshot_from_config(config: &LocalBackendConfig) -> Option<Connec
         auth_token: auth_token.to_owned(),
         runtime_auth_token: config.runtime_auth_token.clone(),
         authenticated_user_id: None,
+        authenticated_user_name: None,
     })
 }
 
@@ -942,21 +948,24 @@ fn normalize_local_task_request(request: &mut ExecutionRequest, config: &LocalBa
     {
         request.backend_url = Some(config.backend_url.clone());
     }
-    if request
-        .auth_token
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .is_empty()
+    let personal_credentials = !request.project_group_execution();
+    if personal_credentials
+        && request
+            .auth_token
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .is_empty()
     {
         request.auth_token = Some(config.auth_token.clone());
     }
-    if request
-        .runtime_auth_token
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .is_empty()
+    if personal_credentials
+        && request
+            .runtime_auth_token
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .is_empty()
         && !config.runtime_auth_token.trim().is_empty()
     {
         request.runtime_auth_token = Some(config.runtime_auth_token.clone());

@@ -12,6 +12,11 @@ import {
   readDesktopCheckpointDefinitions,
 } from '../e2e/desktop/checkpoint-catalog.mjs'
 import { desktopCheckpointArgs, expandDesktopCheckpoints } from '../e2e/desktop/checkpoints.mjs'
+import {
+  measureResourceUsage,
+  parseRedisUsage,
+  summarizeResourceBudget,
+} from '../e2e/desktop/resource-usage.mjs'
 import { UPGRADE_CHECKPOINTS } from '../e2e/desktop/upgrade-suite.mjs'
 
 const root = new URL('../../', import.meta.url)
@@ -139,6 +144,7 @@ test('independent new files register runner and CI metadata without editing shar
         join(directory, `${id}.json`),
         JSON.stringify({
           order: 31001,
+          resourceBudget: 'local',
           scenario: `./scenarios/${id}.scenario.mjs`,
           scenarioOnly: true,
           paths: ['wework/src/features/new-feature/*'],
@@ -157,10 +163,9 @@ test('independent new files register runner and CI metadata without editing shar
       './scenarios/new-feature-a.scenario.mjs'
     )
     assert(catalog.SCENARIO_ONLY_CHECKPOINTS.has('new-feature-b'))
-    assert.match(
-      catalog.ci.core_shards[2],
-      /stand-in-email,new-feature-a,new-feature-b,stand-in-list-confirmation/
-    )
+    const coreShard = catalog.ci.core_shards[2].split(',')
+    assert.equal(coreShard.indexOf('new-feature-b'), coreShard.indexOf('new-feature-a') + 1)
+    assert.ok(coreShard.includes('new-feature-a'))
     assert.deepEqual(
       catalog.PATH_TARGETS.get('wework/e2e/desktop/scenarios/new-feature-a.scenario.mjs'),
       ['core:new-feature-a']
@@ -197,9 +202,9 @@ test('invalid metadata fails instead of silently omitting coverage', () => {
     ],
     [
       entries => {
-        entries.find(entry => entry.id === 'stand-in-email').ci.core.shard = 0
+        entries.find(entry => entry.id === 'stand-in-email').ci.cloud.shard = 0
       },
-      /Core segment missing/,
+      /Cloud segment missing/,
     ],
     [
       entries => {
@@ -213,6 +218,12 @@ test('invalid metadata fails instead of silently omitting coverage', () => {
       },
       /Invalid checkpoint order/,
     ],
+    [
+      entries => {
+        delete entries.find(entry => entry.id === 'core-task-flow').resourceBudget
+      },
+      /Missing resourceBudget|missing resourceBudget/,
+    ],
   ]
   for (const [mutate, message] of mutations) {
     const entries = structuredClone(definitions)
@@ -225,7 +236,7 @@ test('a child config selects its composite CI owner and hosted checkpoints selec
   const catalog = loadDesktopCheckpointCatalog()
   assert.deepEqual(
     catalog.PATH_TARGETS.get('wework/e2e/desktop/catalog/stand-in-profile-settings.json'),
-    ['core:stand-in-profile']
+    ['cloud:stand-in-profile']
   )
   assert.deepEqual(
     catalog.PATH_TARGETS.get('wework/e2e/desktop/catalog/plugin-account-auth-dws.json'),
@@ -257,12 +268,23 @@ function classified(path, script = '.github/scripts/classify-wework-desktop-e2e.
   }
 }
 
+test('every stand-in checkpoint is covered by the Cloud CI lane alone', () => {
+  const { ci, DESKTOP_CHECKPOINT_CI_HOSTS } = loadDesktopCheckpointCatalog()
+  const core = new Set(expandDesktopCheckpoints(ci.core_segments))
+  const cloud = new Set(expandDesktopCheckpoints(ci.cloud_segments))
+  for (const { id } of definitions.filter(entry => /^stand-in(?:-|$)/.test(entry.id))) {
+    const host = DESKTOP_CHECKPOINT_CI_HOSTS.get(id) ?? id
+    assert.ok(cloud.has(host) || ci.cloud_segments.includes(host), id)
+    assert.ok(!core.has(host) && !ci.core_segments.includes(host), id)
+  }
+})
+
 test('a feature config selects its existing shard rather than all desktop suites', () => {
   const result = classified('wework/e2e/desktop/catalog/stand-in-email.json')
-  assert.deepEqual(JSON.parse(result.wework_desktop_core_e2e_matrix), {
-    include: [{ id: 'core-3', name: 'Core / shard 3', segments: 'stand-in-email' }],
+  assert.deepEqual(JSON.parse(result.wework_desktop_cloud_e2e_matrix), {
+    include: [{ id: 'cloud-8', name: 'Cloud / shard 8', segments: 'stand-in-email' }],
   })
-  assert.equal(result.wework_desktop_cloud_e2e, 'false')
+  assert.equal(result.wework_desktop_core_e2e, 'false')
   assert.equal(result.wework_desktop_other_e2e, 'false')
 })
 
@@ -278,6 +300,27 @@ test('Connector fixture and OAuth checkpoint edits select only their existing cl
     })
     assert.equal(result.wework_desktop_core_e2e, 'false')
     assert.equal(result.wework_desktop_other_e2e, 'false')
+  }
+})
+
+test('embedded browser helper edits select the actual browser checkpoints', () => {
+  for (const path of [
+    'wework/e2e/desktop/modules/browser-full-control.mjs',
+    'wework/e2e/desktop/scenarios/browser-chrome-focus.mjs',
+    'wework/e2e/desktop/scenarios/browser-video-settings-regression.mjs',
+  ]) {
+    const result = classified(path)
+    for (const [matrix, id] of [
+      ['wework_desktop_core_e2e_matrix', 'core-3'],
+      ['wework_desktop_cloud_e2e_matrix', 'cloud-1'],
+    ]) {
+      assert.ok(
+        JSON.parse(result[matrix]).include.some(
+          shard => shard.id === id && shard.segments.split(',').includes('embedded-browser')
+        ),
+        `Browser checkpoint is missing from CI for ${path} on ${id}`
+      )
+    }
   }
 })
 
@@ -311,15 +354,63 @@ test('theme changes retain real content and auxiliary window regressions', () =>
   }
 })
 
-test('extracted routing and test modules retain their parent CI gates', () => {
+test('routing and classifier test changes select the desktop smoke checkpoints', () => {
   for (const path of [
     '.github/scripts/desktop-ci/workbench-paths.sh',
     '.github/scripts/ci-classification-tests/new-feature.sh',
   ]) {
     const desktop = classified(path)
-    assert.equal(JSON.parse(desktop.wework_desktop_core_e2e_matrix).include.length, 10)
-    assert.equal(JSON.parse(desktop.wework_desktop_cloud_e2e_matrix).include.length, 8)
+    assert.deepEqual(
+      JSON.parse(desktop.wework_desktop_core_e2e_matrix).include.map(shard => shard.segments),
+      ['release-package-startup,native-lifecycle']
+    )
+    assert.deepEqual(
+      JSON.parse(desktop.wework_desktop_cloud_e2e_matrix).include.map(shard => shard.segments),
+      ['plugin-runtime-route-refresh']
+    )
     const modules = classified(path, '.github/scripts/classify-ci-changes.sh')
     assert.equal(modules.wework_e2e, 'true')
   }
+})
+
+test('database counters exclude the sampler and enforce declared limits', () => {
+  const before = {
+    mysql: {
+      processId: 1,
+      lost: 0,
+      digests: [{ digest: 'a', statements: 2, rowsExamined: 10 }],
+    },
+    redis: parseRedisUsage('run_id:abc\r\n# Commandstats\r\ncmdstat_info:calls=2,usec=0\r\n', 1),
+  }
+  const after = {
+    mysql: {
+      ...before.mysql,
+      digests: [
+        { digest: 'a', statements: 3, rowsExamined: 14 },
+        { digest: 'b', statements: 2, rowsExamined: 7 },
+      ],
+    },
+    redis: parseRedisUsage(
+      'run_id:abc\r\n# Commandstats\r\ncmdstat_info:calls=3,usec=0\r\ncmdstat_get:calls=4,usec=0\r\n',
+      2
+    ),
+  }
+  const actual = measureResourceUsage(before, after)
+  assert.equal(actual.mysqlStatements, 3)
+  assert.equal(actual.mysqlRowsExamined, 11)
+  assert.equal(actual.redisCommands, 4)
+  assert.deepEqual(actual.commands, { get: 4 })
+  const budget = {
+    mode: 'enforce',
+    reason: 'Two reads over fixed fixture rows and four cache operations',
+    mysqlStatements: { expected: 2, max: 2 },
+    mysqlRowsExamined: { expected: 10, max: 11 },
+    redisCommands: { expected: 4, max: 4 },
+  }
+  assert.deepEqual(summarizeResourceBudget(budget, actual, true).exceeded, ['mysqlStatements'])
+  assert.throws(() => measureResourceUsage(after, before), /reset resource counter/)
+  assert.throws(
+    () => measureResourceUsage(before, { ...after, redis: { ...after.redis, identity: 'new' } }),
+    /service restarted/
+  )
 })

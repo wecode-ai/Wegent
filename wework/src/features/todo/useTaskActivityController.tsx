@@ -2,8 +2,6 @@ import { useDialogRequests } from '@/components/common/useDialogRequests'
 import { type IssueReplyContextKind } from './issueReplyCopy'
 
 import { issueAssignmentRevision, sameIssueAssignment } from './issueAssignmentReceiptScope'
-import { issueActivityTimeline } from './issueActivityTimeline'
-import { collapsedIssueActivity } from './collapsedIssueActivity'
 import { useIssueActivityHistory } from './useIssueActivityHistory'
 import { isPublicStandInMessage } from './issueActivityRole'
 import { useActivityExecutionBinding } from './useActivityExecutionStatus'
@@ -28,6 +26,8 @@ import { issueTaskSummaryForMessage, useIssueMentionCandidates } from '@wegent/c
 import {
   groupIssueActivityThreads,
   groupIssueTimelineThreads,
+  issueActivityTimeline,
+  collapsedIssueActivity,
   createCollaborationTranslator,
   humanDispatchAssignment,
   type IssueActivityThreadModel,
@@ -380,6 +380,7 @@ export function useTaskActivityController({
     return [card.root, ...card.replies].some(
       message =>
         message.sender.type === 'agent' &&
+        message.metadata.externalInvocation !== true &&
         (message.metadata.execution_dispatch !== 'comment_only' ||
           message.metadata.collaboration_turn_start === true)
     )
@@ -532,11 +533,7 @@ export function useTaskActivityController({
         activityEntries,
         expandedActivityScope === activityScope ||
           Boolean(notificationCommentId ?? focusedCommentId) ||
-          Boolean(replyTarget),
-        activity =>
-          activity.kind === 'comment'
-            ? [activity.card.root, ...activity.card.replies].map(message => message.sequenceNumber)
-            : []
+          Boolean(replyTarget)
       ),
     [
       activityEntries,
@@ -779,7 +776,10 @@ export function useTaskActivityController({
       const prepared = await prepareComment(text, attachments)
       if (!isCurrent()) return false
       const executionProject = effectiveCommentProject
-      const explicitMentions = commentAgentMentions(text, agents)
+      const selectedAgents = mentions.filter(mention => mention.type === 'agent')
+      const explicitMentions = selectedAgents.length
+        ? selectedAgents
+        : commentAgentMentions(text, agents)
       const activeMentions: ProjectChatMention[] = [
         ...(submission?.commentOnly
           ? []

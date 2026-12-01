@@ -1,8 +1,15 @@
+import type {
+  BrowserDownloadChange,
+  BrowserDownloadEvent,
+  BrowserDownloadList,
+  BrowserDownloadRecord,
+} from '../../electron/src/shared/browser-download'
 import { invokeDesktopHost, subscribeDesktopHostEvents } from '@/api/dsh/desktopHost'
 import { normalizeBrowserUrl } from './browser-url'
-import { isElectronRuntime } from './runtime-environment'
+import { getDesktopWindowLabel, isElectronRuntime } from './runtime-environment'
 import { logRuntimeTaskCreateStage } from './runtime-create-diagnostics'
 import type { BrowserAnnotationState } from '@/types/browser-annotation'
+import type { BrowserViewportResizeRequest } from '../../electron/src/shared/browser-viewport'
 
 type UnlistenFn = () => void
 
@@ -86,16 +93,14 @@ export interface EmbeddedBrowserCloseRequest {
 
 export type EmbeddedBrowserDataKind = 'cookies' | 'cache' | 'storage' | 'history'
 
-export interface EmbeddedBrowserDownloadEvent {
-  id: string
-  label: string
-  nativeLabel: string
-  url: string
-  path: string | null
-  status: 'started' | 'progress' | 'paused' | 'finished' | 'failed' | 'deleted'
-  receivedBytes: number | null
-  totalBytes: number | null
-}
+export type EmbeddedBrowserDownloadEvent = BrowserDownloadEvent
+export type EmbeddedBrowserDownloadChange = BrowserDownloadChange
+export {
+  BROWSER_DOWNLOAD_SNAPSHOT_SIZE,
+  browserDownloadSnapshot,
+  isLiveDownload,
+} from '../../electron/src/shared/browser-download'
+export type EmbeddedBrowserDownloadRecord = BrowserDownloadRecord
 
 export interface EmbeddedBrowserLocalFilePreviewEvent {
   label: string
@@ -171,6 +176,7 @@ interface ElectronBrowserHostEvent {
     | 'download'
     | 'local-file-preview'
     | 'open-request'
+    | 'resize-request'
     | 'page-state'
     | 'popup'
   payload: Record<string, unknown>
@@ -216,6 +222,26 @@ export function listenEmbeddedBrowserAnnotationState(
   return Promise.resolve(unlisten)
 }
 
+export function listEmbeddedBrowserDownloads() {
+  return invokeDesktopHost<BrowserDownloadList>('browser.listDownloads')
+}
+
+export function removeEmbeddedBrowserDownloadRecord(id: string): Promise<void> {
+  return invokeDesktopHost<void>('browser.removeDownloadRecord', { id })
+}
+
+export function openEmbeddedBrowserDownload(id: string): Promise<void> {
+  return invokeDesktopHost<void>('browser.openDownload', { id })
+}
+
+export function revealEmbeddedBrowserDownload(id: string): Promise<void> {
+  return invokeDesktopHost<void>('browser.revealDownload', { id })
+}
+
+export function openEmbeddedBrowserDownloadsFolder(): Promise<void> {
+  return invokeDesktopHost<void>('browser.openDownloadsFolder')
+}
+
 export async function pauseEmbeddedBrowserDownload(id: string): Promise<void> {
   await invokeDesktopHost<void>('browser.pauseDownload', { id })
 }
@@ -258,7 +284,7 @@ export async function resolveEmbeddedBrowserAgentApproval(
 }
 
 export function listenEmbeddedBrowserDownloads(
-  handler: (event: EmbeddedBrowserDownloadEvent) => void
+  handler: (event: EmbeddedBrowserDownloadChange) => void
 ): Promise<UnlistenFn> | null {
   if (!canUseEmbeddedBrowser()) return null
   return listenElectronBrowserEvents('download', handler)
@@ -367,6 +393,13 @@ export function listenEmbeddedBrowserCloseRequests(
   return listenElectronBrowserEvents('close-request', handler)
 }
 
+export function listenEmbeddedBrowserResizeRequests(
+  handler: (request: BrowserViewportResizeRequest) => void
+): Promise<UnlistenFn> | null {
+  if (!canUseEmbeddedBrowser()) return null
+  return listenElectronBrowserEvents('resize-request', handler)
+}
+
 export function listenEmbeddedBrowserAgentState(
   handler: (event: EmbeddedBrowserAgentStateEvent) => void
 ): Promise<UnlistenFn> | null {
@@ -415,7 +448,8 @@ export async function openEmbeddedBrowser(
   label = DEFAULT_EMBEDDED_BROWSER_LABEL,
   visible = true,
   readyWhenHidden = true,
-  navigateExisting = true
+  navigateExisting = true,
+  viewportObserverId?: string
 ): Promise<EmbeddedBrowserPageState> {
   return invokeDesktopHost<EmbeddedBrowserPageState>('browser.open', {
     label,
@@ -424,6 +458,9 @@ export async function openEmbeddedBrowser(
     visible,
     readyWhenHidden,
     navigateExisting,
+    ...(viewportObserverId && {
+      viewportObserver: { id: viewportObserverId, windowLabel: getDesktopWindowLabel() },
+    }),
   })
 }
 
@@ -450,6 +487,30 @@ export async function setEmbeddedBrowserDeviceMetrics(
     width: metrics?.width ?? null,
     height: metrics?.height ?? null,
     scale: metrics?.scale ?? null,
+  })
+}
+
+export async function completeEmbeddedBrowserViewportResize(
+  request: BrowserViewportResizeRequest,
+  error?: string
+): Promise<void> {
+  await invokeDesktopHost<void>('browser.completeViewportResize', {
+    label: request.label,
+    id: request.id,
+    error,
+  })
+}
+
+export async function setEmbeddedBrowserViewportObserver(
+  label: string,
+  observerId: string,
+  observed: boolean
+): Promise<void> {
+  await invokeDesktopHost<void>('browser.setViewportObserver', {
+    label,
+    observerId,
+    windowLabel: getDesktopWindowLabel(),
+    observed,
   })
 }
 

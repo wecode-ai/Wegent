@@ -3,6 +3,7 @@ import {
   listenEmbeddedBrowserAgentState,
   listenEmbeddedBrowserAnnotationRequests,
   listenEmbeddedBrowserCloseRequests,
+  listenEmbeddedBrowserResizeRequests,
   listenEmbeddedBrowserInvalidTlsCertificates,
   listenEmbeddedBrowserLocalFilePreview,
   listenEmbeddedBrowserPageStateChanges,
@@ -35,16 +36,23 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel) {
   stops.push(
     subscribeEmbeddedBrowserDownloadEvents(download => {
       if (!model.observed) return
-      if (download.nativeLabel !== model.runtime.nativeLabel) return
+      if ('historyUnavailable' in download) {
+        model.actions.applyDownloadHistoryStatus(download.revision, download.historyUnavailable)
+        return
+      }
+      if ('cleared' in download) {
+        model.actions.clearDownloadHistory(download.revision)
+        return
+      }
+      if (model.options.active || download.historyRemoval)
+        model.actions.applyDownloadEvent(download)
+      if (download.historyRemoval || download.nativeLabel !== model.runtime.nativeLabel) return
       if (download.status === 'started' || download.status === 'progress') {
         model.runtime.activeDownloadIds.add(download.id)
       } else {
         model.runtime.activeDownloadIds.delete(download.id)
       }
       model.options.onDownloadActivityChange?.(model.runtime.activeDownloadIds.size > 0)
-      if (model.options.active) {
-        model.actions.applyDownloadEvent(download)
-      }
       if (
         (download.status === 'finished' ||
           download.status === 'failed' ||
@@ -95,6 +103,23 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel) {
     })
   )
   retain(
+    listenEmbeddedBrowserResizeRequests(request => {
+      if (
+        !model.observed ||
+        request.label !== model.options.label ||
+        (model.runtime.nativeLabel !== null && request.nativeLabel !== model.runtime.nativeLabel)
+      ) {
+        return
+      }
+      model.runtime.viewportResizeRequest = request
+      if (request.size) {
+        model.actions.handleDeviceDimensionsChange(request.size.width, request.size.height, true)
+      } else {
+        model.actions.updateDeviceToolbar({ isEnabled: false })
+      }
+    })
+  )
+  retain(
     listenEmbeddedBrowserCloseRequests(event => {
       if (!model.observed) return
       if (event.label !== model.options.label || event.nativeLabel !== model.runtime.nativeLabel) {
@@ -109,6 +134,7 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel) {
       model.runtime.nativeGeneration += 1
       model.runtime.nativeBrowserOpen = false
       model.runtime.nativeLabel = null
+      model.runtime.viewportResizeRequest = null
       model.runtime.adoptedDownloadOwnerLabel = null
       model.runtime.activeDownloadIds = new Set()
       model.options.onNativeLabelChange?.(null)
@@ -127,6 +153,8 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel) {
       model.set('annotations', [])
       model.set('downloads', [])
       model.set('downloadsOpen', false)
+      model.actions.markDownloadsRead()
+      model.set('downloadPeek', null)
       model.set('localFilePreviewToast', null)
       model.set('clearDataNotice', null)
       model.set('clearingDataKind', null)

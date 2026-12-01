@@ -76,7 +76,10 @@ export interface RuntimeTaskArchiveResponse {
   error?: string | null
 }
 
-export interface RuntimeTaskSummary {
+export interface RuntimeTaskSummary extends Pick<
+  import('../../../packages/chat-core/src/runtime-task-api-types').RuntimeTaskSummary,
+  'executionState' | 'interactionStatus'
+> {
   taskId: string
   runtimeHandle?: Record<string, unknown> | null
   modelSelection?: ModelSelectionConfig | null

@@ -23,7 +23,9 @@ export interface ModelSelectorProps {
   ) => void;
   openSignal?: number;
   menuPlacement?: "above" | "below";
+  menuAlign?: "start" | "end";
   buttonClassName?: string;
+  buttonTestId?: string;
   menuClassName?: string;
   maxClosedWidth?: number;
 }

@@ -56,7 +56,7 @@ export interface ComposerAutocompleteInputProps<
     ComposerMentionCandidate<Project, Conversation>,
     { kind: 'cloud' }
   >[]
-  conversationMentionCandidates?: Extract<
+  getConversationMentionCandidates?: () => Extract<
     ComposerMentionCandidate<Project, Conversation>,
     { kind: 'conversation' }
   >[]

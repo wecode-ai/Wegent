@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use brz_socket_io::extract::{Data, SocketRef};
+use brz_socket_io::handler::ConnectHandler;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use wegent_terminal::RoomBinding as _;
@@ -135,13 +136,15 @@ impl WireServer {
             .expect("local Socket.IO server");
         // `/chat`: the connect auth names the room. Test wiring only; the
         // production `/chat` admission is untouched.
+        // Complete room membership in middleware before CONNECT ACK reaches the client.
         server.io().ns(
             "/chat",
-            async |socket: SocketRef, Data(auth): Data<Value>| {
+            (async |_: SocketRef| {}).with(async |socket: SocketRef, Data(auth): Data<Value>| {
                 if let Some(room) = auth.get("room").and_then(Value::as_str) {
                     socket.join(room.to_owned());
                 }
-            },
+                Ok::<(), std::convert::Infallible>(())
+            }),
         );
         server
             .io()
@@ -332,6 +335,47 @@ async fn runtime_rpc_keeps_the_local_clients_real_ack() {
     .await
     .expect("the local RPC completes");
     assert_eq!(result.expect("successful ACK"), ack);
+
+    let _ = server.stop.send(());
+    server.handle.await.expect("server stopped");
+}
+
+#[tokio::test]
+async fn runtime_rpc_publishes_ack_with_escaped_workspace_identity() {
+    let server = WireServer::start().await;
+    let client = PollClient::connect(&server.addr, EXECUTOR_NAMESPACE, "{}")
+        .await
+        .expect("local executor");
+    let payload = json!({"method": "runtime.tasks.list", "payload": {}});
+    let scope_identity = "[\"project-id\",\"task-id\",\"cloud-question-files-async-http\"]";
+    let mut workspace_bindings = serde_json::Map::new();
+    workspace_bindings.insert(
+        scope_identity.to_owned(),
+        json!({"workspace": "/tmp/question-files"}),
+    );
+    let ack = json!({
+        "success": true,
+        "tasks": [{
+            "id": "task-1",
+            "workspace": "/tmp/question-files",
+        }],
+        "workspace_bindings": workspace_bindings
+    });
+    let (runtime, workers) = SocketRuntime::new();
+    let sink = runtime.adapter_emit_sink(Arc::clone(&server.emitters));
+    let published = install_capability_callbacks(workers.rpc_jobs, Arc::clone(&server.emitters));
+    sink(runtime_rpc_frame(client.socket_id()));
+    tokio::join!(
+        answer_executor_call(&client, "runtime:rpc", &payload, &ack),
+        wait_published(&published, 1),
+    );
+    let callbacks = published.lock().await;
+    assert_eq!(callbacks.len(), 1);
+    assert_eq!(callbacks[0].host_id, "remote-host");
+    assert_eq!(callbacks[0].room, client.socket_id());
+    assert_eq!(callbacks[0].namespace, EXECUTOR_NAMESPACE);
+    assert_eq!(callbacks[0].id, 7);
+    assert_eq!(callbacks[0].ack, ack);
 
     let _ = server.stop.send(());
     server.handle.await.expect("server stopped");

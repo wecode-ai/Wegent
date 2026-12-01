@@ -11,7 +11,7 @@ import type { WorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
 import { createWeworkSchemeService } from './weworkSchemeService'
 import i18n from '@/i18n'
 import { openWeworkScheme } from './schemeEvents'
-import { weworkInteractionScheme } from './scheme'
+import { parseWeworkScheme, weworkInteractionScheme } from './scheme'
 import {
   CloudConnectionContext,
   type CloudConnectionContextValue,
@@ -27,7 +27,15 @@ const ReadPortContext = createContext<ReturnType<typeof createRef<TabReadPort>> 
 const releaseSchemes = new Set<() => void>()
 
 /** Commit the real tab UI first, then arrange its native navigation owner. */
-function render(ui: Parameters<typeof renderView>[0]) {
+function render(
+  ui: Parameters<typeof renderView>[0],
+  openPlatformTask?: Parameters<
+    ReturnType<typeof createWeworkSchemeService>['observe']
+  >[0]['openPlatformTask'],
+  readStandInTask?: Parameters<
+    ReturnType<typeof createWeworkSchemeService>['observe']
+  >[0]['readStandInTask']
+) {
   const read = createRef<TabReadPort>()
   const view = renderView(<ReadPortContext.Provider value={read}>{ui}</ReadPortContext.Provider>)
   const service = createWeworkSchemeService()
@@ -35,6 +43,8 @@ function render(ui: Parameters<typeof renderView>[0]) {
     if (!read.current) throw new Error('Workspace tabs did not commit their read port')
     const { tabs, connection } = read.current
     service.observe({
+      openPlatformTask,
+      readStandInTask,
       tabs: {
         ...tabs,
         selectTab: (...args) => {
@@ -54,7 +64,13 @@ function render(ui: Parameters<typeof renderView>[0]) {
   }
   observe()
   releaseSchemes.add(() => service.disconnect())
-  return view
+  return {
+    ...view,
+    rerender(ui: Parameters<typeof renderView>[0]) {
+      view.rerender(<ReadPortContext.Provider value={read}>{ui}</ReadPortContext.Provider>)
+      observe()
+    },
+  }
 }
 
 function TabsProbe() {
@@ -108,6 +124,27 @@ afterEach(() => {
   releaseSchemes.clear()
   vi.unstubAllGlobals()
   cleanup()
+})
+
+test('a legacy assistant link keeps its identity and settings intent when the preview is off', () => {
+  render(
+    <Harness
+      tabs={[
+        { id: 'tasks', kind: 'task', title: 'Tasks', contentRoute: '/', fixed: true },
+        { id: 'boards', kind: 'board', title: 'Boards', contentRoute: '/todo', fixed: true },
+      ]}
+    />
+  )
+  act(() => {
+    openWeworkScheme(
+      'wework://collaboration-exp?view=assistant&deviceId=runner&profileId=role-1&settingsRequest=1'
+    )
+  })
+  expect(screen.getByTestId('active-tab')).toHaveTextContent('tasks')
+  expect(screen.getByTestId('active-route')).toHaveTextContent(
+    '/stand-in?deviceId=runner&profileId=role-1&settingsRequest=1'
+  )
+  expect(screen.getByTestId('tab-count')).toHaveTextContent('2')
 })
 
 test('interaction deep links reuse a restored pending-route tab when the canonical tab points elsewhere', () => {
@@ -229,9 +266,6 @@ test.each([true, false])(
   'an old shared Issue link respects project access (access: %s)',
   async allowed => {
     const fetchIssue = vi.fn(async (url: string) => {
-      if (url.endsWith('/v1/personal-issues/share-12-test')) {
-        return Response.json({ detail: 'Issue not found' }, { status: 404 })
-      }
       if (!url.endsWith('/v1/loop-items/share-12-test')) throw new Error(url)
       return allowed
         ? Response.json({ id: 'share-12-test', cloud_project_id: '12', can_view_detail: true })
@@ -264,6 +298,7 @@ test.each([true, false])(
       expect(params.get('itemId')).toBe(allowed ? 'share-12-test' : null)
       expect(params.get('personalIssueId')).toBe(allowed ? null : 'share-12-test')
     })
+    expect(fetchIssue).toHaveBeenCalledTimes(1)
   }
 )
 
@@ -304,4 +339,166 @@ test('a delayed shared Issue lookup cannot replace a newer conversation link', a
   })
 
   expect(screen.getByTestId('active-route')).toHaveTextContent('taskId=newer-task')
+})
+
+test('a platform task opens the verified device conversation independently of any Issue', async () => {
+  const apiBaseUrl = 'https://backend.example.test/api'
+  const resolve = vi.fn(async () =>
+    Response.json({ id: 42, user: { id: 7 }, device_id: 'executor-a' })
+  )
+  vi.stubGlobal('fetch', resolve)
+  const openTask = vi.fn(async () => ({ taskId: 'verified-task' }))
+  render(
+    <CloudConnectionContext.Provider
+      value={
+        {
+          isConnected: true,
+          token: 'test-token',
+          apiBaseUrl,
+          user: { id: 7 },
+        } as CloudConnectionContextValue
+      }
+    >
+      <Harness
+        tabs={[
+          { id: 'boards', kind: 'board', title: 'Boards', contentRoute: '/todo', fixed: true },
+        ]}
+      />
+    </CloudConnectionContext.Provider>,
+    openTask
+  )
+  act(() => openWeworkScheme(`wework://platform-tasks/${encodeURIComponent(apiBaseUrl)}/7/42`))
+  await waitFor(() =>
+    expect(screen.getByTestId('active-route')).toHaveTextContent(
+      'deviceId=executor-a&taskId=verified-task'
+    )
+  )
+  expect(openTask).toHaveBeenCalledWith('executor-a', 42, apiBaseUrl, 7)
+  expect(parseWeworkScheme('wework://platform-tasks/42')).toBeNull()
+})
+
+test.each([
+  ['https://other.example/api', 7],
+  ['https://backend.example/api', 8],
+])('rejects a platform task from another connection or account (%s, %i)', async (source, owner) => {
+  const apiBaseUrl = 'https://backend.example/api'
+  const openTask = vi.fn()
+  const fetch = vi.fn(async () => Response.json({ ok: true, result: { response: 0 } }))
+  vi.stubGlobal('fetch', fetch)
+  render(
+    <CloudConnectionContext.Provider
+      value={
+        {
+          isConnected: true,
+          token: 'test-token',
+          apiBaseUrl,
+          user: { id: 7 },
+        } as CloudConnectionContextValue
+      }
+    >
+      <Harness
+        tabs={[
+          { id: 'boards', kind: 'board', title: 'Boards', contentRoute: '/todo', fixed: true },
+        ]}
+      />
+    </CloudConnectionContext.Provider>,
+    openTask
+  )
+  act(() => openWeworkScheme(`wework://platform-tasks/${encodeURIComponent(source)}/${owner}/42`))
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+  expect(fetch).toHaveBeenCalledWith(
+    '/wework/electron-host/v1/invoke',
+    expect.objectContaining({ body: expect.stringContaining('"capability":"dialog.message"') })
+  )
+  expect(openTask).not.toHaveBeenCalled()
+  expect(screen.getByTestId('active-route')).toHaveTextContent('/todo')
+})
+
+test('assistant notifications preserve the current role entry and the exact historical task', async () => {
+  const roleId = 'role-' + 'a'.repeat(60)
+  const identity = 'stand-in-chat-7-role-' + roleId
+  const current = identity + '-session-' + 'b'.repeat(64)
+  const readTask = vi.fn(
+    async (
+      _device: string,
+      taskId: string,
+      options?: { resolveIdentityConversation?: boolean }
+    ) => {
+      const resolved = options?.resolveIdentityConversation ? current : taskId
+      return {
+        success: true,
+        task: {
+          taskId: resolved,
+          runtimeHandle: {
+            origin: {
+              type: 'stand_in_identity',
+              userId: 7,
+              standInId: roleId,
+              runtimeTaskId: resolved,
+              conversationIdentityTaskId: identity,
+            },
+            standInIdentityHistorical: resolved === identity,
+          },
+        },
+      }
+    }
+  ) as unknown as NonNullable<
+    Parameters<ReturnType<typeof createWeworkSchemeService>['observe']>[0]['readStandInTask']
+  >
+  render(
+    <Harness
+      tabs={[{ id: 'tasks', kind: 'task', title: 'Tasks', contentRoute: '/', fixed: true }]}
+    />,
+    undefined,
+    readTask
+  )
+  act(() => openWeworkScheme('wework://tasks/device-1/' + current))
+  await waitFor(() =>
+    expect(screen.getByTestId('active-route')).toHaveTextContent(
+      '/stand-in?deviceId=device-1&userId=7&profileId=' + roleId
+    )
+  )
+  act(() => openWeworkScheme('wework://tasks/device-1/' + identity))
+  await waitFor(() =>
+    expect(screen.getByTestId('active-route')).toHaveTextContent(
+      '/runtime-tasks?deviceId=device-1&taskId=' + identity
+    )
+  )
+})
+
+test('a connectivity change during an assistant task lookup opens the exact local task', async () => {
+  type ReadTask = NonNullable<
+    Parameters<ReturnType<typeof createWeworkSchemeService>['observe']>[0]['readStandInTask']
+  >
+  let finishLookup!: (result: Awaited<ReturnType<ReadTask>>) => void
+  const readTask: ReadTask = vi.fn(
+    () =>
+      new Promise(resolve => {
+        finishLookup = resolve
+      })
+  )
+  const taskId = 'stand-in-chat-7-primary'
+  const view = (connected: boolean) => (
+    <CloudConnectionContext.Provider
+      value={
+        {
+          isConnected: connected,
+          token: 'test-token',
+          apiBaseUrl: 'https://backend.example.test/api',
+        } as CloudConnectionContextValue
+      }
+    >
+      <Harness
+        tabs={[{ id: 'tasks', kind: 'task', title: 'Tasks', contentRoute: '/', fixed: true }]}
+      />
+    </CloudConnectionContext.Provider>
+  )
+  const rendered = render(view(true), undefined, readTask)
+  act(() => openWeworkScheme('wework://tasks/device-1/' + taskId))
+  expect(readTask).toHaveBeenCalledOnce()
+  rendered.rerender(view(false))
+  await act(async () => finishLookup({ success: false }))
+  expect(screen.getByTestId('active-route')).toHaveTextContent(
+    '/runtime-tasks?deviceId=device-1&taskId=' + taskId
+  )
 })

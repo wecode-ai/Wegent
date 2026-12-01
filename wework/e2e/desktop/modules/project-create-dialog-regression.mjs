@@ -4,6 +4,7 @@ import {
   reloadMainWindow,
   revealCollaborationSidebarElement,
 } from './workspace-flows.mjs'
+import { collectCleanupErrors } from './cleanup.mjs'
 import { openProjectBoard } from './collaboration-board-personal-view.mjs'
 import { getSingleElementMetrics } from './conversation-layout.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
@@ -16,6 +17,7 @@ import {
   withProjectRenderer,
 } from './project-create-test-utils.mjs'
 import { verifyModelDialogKeyboard } from './project-create-interaction-checks.mjs'
+import { confirmProjectDraftDiscard as confirmDiscard } from './project-create-dialog-navigation.mjs'
 import {
   assertCollaboratorAccessibilityIsolation,
   assertCollaboratorSearchLayout,
@@ -25,7 +27,6 @@ export {
   assertProjectCreateActionHit,
 } from './project-create-test-utils.mjs'
 export { handleProjectCreateGroupModel } from './project-create-group-model.mjs'
-export { confirmDiscard as confirmProjectDraftDiscard }
 
 const testId = value => `[data-testid="${value}"]`
 const DIALOG = testId('collaboration-project-create-dialog')
@@ -73,14 +74,6 @@ async function verifyProjectCreateFocusRestoration(control, scoped) {
   await control.command('nativePress', opener, { key: 'Enter' })
   await control.command('waitFor', DIALOG, { visible: true })
   await control.command('fill', nameInput, { value: draftName })
-}
-
-async function confirmDiscard(control) {
-  await control.command('waitFor', DISCARD, { visible: true })
-  await control.command(
-    'clickWhenEnabled',
-    `${DISCARD} ${testId('collaboration-project-create-discard-confirm')}`
-  )
 }
 
 async function keepDraft(control, resume, action = 'Escape') {
@@ -252,14 +245,7 @@ async function withProjectCreationAgents(request, workspace, verify) {
     }
     await verify(resources)
   } finally {
-    const failures = []
-    for (const cleanup of cleanups.reverse()) {
-      try {
-        await cleanup()
-      } catch (error) {
-        failures.push(error)
-      }
-    }
+    const failures = await collectCleanupErrors(cleanups.reverse())
     if (failures.length)
       throw new AggregateError(failures, 'Project creation agents cleanup failed')
   }

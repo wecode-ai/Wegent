@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use super::*;
 #[cfg(unix)]
-use crate::agents::codex::{spawn_codex_app_server, CodexLaunchConfig, CodexTurnProcess};
+use crate::agents::codex::{spawn_codex_app_server, CodexLaunchConfig};
 use crate::agents::codex::{CodexAuthMode, EnvRestore};
 
 #[test]
@@ -18,7 +18,7 @@ fn unknown_subscription_preference_preserves_credentials_and_refuses_access() {
     fs::write(root.path().join(MANAGED_AUTH_MARKER), []).unwrap();
     env::set_var(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV, "unavailable");
     assert!(!codex_subscription_enabled());
-    assert!(sync_user_codex_auth(root.path(), false).is_err());
+    assert!(prepare_wework_codex_home(root.path()).is_err());
     assert!(acquire_shared_auth(root.path(), Some(CodexAuthMode::WeworkRouter)).is_err());
     assert!(acquire_shared_auth(root.path(), None).is_err());
     assert_eq!(
@@ -27,7 +27,7 @@ fn unknown_subscription_preference_preserves_credentials_and_refuses_access() {
     );
     assert!(root.path().join(MANAGED_AUTH_MARKER).is_file());
     env::set_var(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV, "false");
-    sync_user_codex_auth(root.path(), false).unwrap();
+    prepare_wework_codex_home(root.path()).unwrap();
     assert!(!root.path().join("auth.json").exists());
 }
 
@@ -69,19 +69,18 @@ async fn standalone_router_launch_preserves_a_live_subscription_process_auth() {
     let binary = root.path().join("idle-codex");
     fs::write(&binary, "#!/bin/sh\nexec sleep 60\n").unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::create_dir_all(&shared_home).unwrap();
+    fs::write(shared_home.join("auth.json"), br#"{"auth_mode":"chatgpt"}"#).unwrap();
     let launch = CodexLaunchConfig::default();
-    let _subscription = CodexTurnProcess {
-        child: spawn_codex_app_server(
-            binary.to_str().unwrap(),
-            &launch,
-            Some(CodexAuthMode::LocalSubscription),
-        )
-        .unwrap(),
-    };
+    let _subscription = spawn_codex_app_server(
+        binary.to_str().unwrap(),
+        &launch,
+        Some(CodexAuthMode::LocalSubscription),
+    )
+    .unwrap();
     assert!(shared_home.join("auth.json").is_file());
 
     let router = spawn_codex_app_server(binary.to_str().unwrap(), &launch, None);
-    let router = router.map(|child| CodexTurnProcess { child });
 
     assert!(
         shared_home.join("auth.json").is_file(),
@@ -96,6 +95,8 @@ async fn standalone_router_launch_preserves_a_live_subscription_process_auth() {
 #[test]
 fn shared_auth_rejects_incompatible_mode_until_the_last_owner_releases() {
     let _lock = crate::test_env::lock();
+    let _preference = EnvRestore::capture(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV);
+    env::set_var(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV, "true");
     let root = tempfile::tempdir().unwrap();
     let _native_home = EnvRestore::capture(CODEX_HOME_ENV);
     let native_home = root.path().join("native");
@@ -105,6 +106,9 @@ fn shared_auth_rejects_incompatible_mode_until_the_last_owner_releases() {
     env::set_var(CODEX_HOME_ENV, &native_home);
     let subscription = Some(CodexAuthMode::LocalSubscription);
     let router = Some(CodexAuthMode::WeworkRouter);
+    fs::create_dir_all(&shared_home).unwrap();
+    fs::write(shared_home.join("auth.json"), br#"{"auth_mode":"chatgpt"}"#).unwrap();
+    fs::write(shared_home.join(MANAGED_AUTH_MARKER), []).unwrap();
     let first = acquire_shared_auth(&shared_home, subscription).unwrap();
     let marker = shared_home.join(MANAGED_AUTH_MARKER);
     fs::write(&marker, b"owned by the first process").unwrap();
@@ -118,13 +122,15 @@ fn shared_auth_rejects_incompatible_mode_until_the_last_owner_releases() {
     drop(second);
 
     let _router = acquire_shared_auth(&shared_home, router).unwrap();
-    assert!(!shared_home.join("auth.json").exists());
+    assert!(shared_home.join("auth.json").is_file());
     assert!(native_home.join("auth.json").is_file());
 }
 
 #[test]
-fn desktop_subscription_auth_recovers_after_router_degradation() {
+fn desktop_router_degradation_preserves_existing_subscription_auth() {
     let _lock = crate::test_env::lock();
+    let _preference = EnvRestore::capture(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV);
+    env::set_var(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV, "true");
     let root = tempfile::tempdir().unwrap();
     let _codex_home = EnvRestore::capture(CODEX_HOME_ENV);
     let _native_home = EnvRestore::capture(WEGENT_NATIVE_CODEX_HOME_ENV);
@@ -138,30 +144,23 @@ fn desktop_subscription_auth_recovers_after_router_degradation() {
     env::set_var(CODEX_HOME_ENV, &native_home);
     env::set_var(WEGENT_NATIVE_CODEX_HOME_ENV, &native_home);
     let subscription = Some(CodexAuthMode::LocalSubscription);
-    drop(acquire_shared_auth(&shared_home, subscription).unwrap());
-    assert!(managed_auth.is_file());
-    assert!(marker.is_file());
-
-    // Electron imports native authentication before isolating the executor Home.
+    fs::create_dir_all(&shared_home).unwrap();
+    fs::copy(&native_auth, &managed_auth).unwrap();
+    fs::write(&marker, []).unwrap();
     env::set_var(CODEX_HOME_ENV, &shared_home);
     drop(acquire_shared_auth(&shared_home, Some(CodexAuthMode::WeworkRouter)).unwrap());
-    assert!(!managed_auth.exists());
-    assert!(!marker.exists());
+    assert!(managed_auth.is_file());
+    assert!(marker.is_file());
     assert!(native_auth.is_file());
 
     let _official = acquire_shared_auth(&shared_home, subscription).unwrap();
-    assert!(
-        managed_auth.is_file(),
-        "official authentication must be restored from the native Home after degradation"
-    );
+    assert!(managed_auth.is_file());
     assert!(marker.is_file());
     assert!(native_auth.is_file());
-    #[cfg(unix)]
-    assert_eq!(fs::read_link(&managed_auth).unwrap(), native_auth);
 }
 
 #[test]
-fn unscoped_standalone_reuses_router_mode_and_official_auth_recovers_when_idle() {
+fn unscoped_standalone_reuses_router_mode_and_allows_subscription_when_idle() {
     let _lock = crate::test_env::lock();
     let root = tempfile::tempdir().unwrap();
     let _native_home = EnvRestore::capture(CODEX_HOME_ENV);
@@ -180,7 +179,7 @@ fn unscoped_standalone_reuses_router_mode_and_official_auth_recovers_when_idle()
     drop(second);
 
     let _official = acquire_shared_auth(&shared_home, subscription).unwrap();
-    assert!(shared_home.join("auth.json").is_file());
+    assert!(!shared_home.join("auth.json").exists());
 }
 
 #[test]

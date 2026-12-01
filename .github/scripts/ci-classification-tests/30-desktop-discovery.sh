@@ -38,7 +38,9 @@ wework_desktop_other_e2e_matrix={"include":[]}' \
 assert_desktop_case "Issue navigation source changes retain existing coverage and select notification reads" \
   'wework_desktop_e2e=true
 wework_desktop_core_e2e=true
-wework_desktop_core_e2e_matrix={"include":[{"id":"core-1","name":"Core / shard 1","segments":"core-task-flow"},{"id":"core-2","name":"Core / shard 2","segments":"project-assignment-notification,human-interactions"},{"id":"core-3","name":"Core / shard 3","segments":"stand-in-notifications"},{"id":"core-5","name":"Core / shard 5","segments":"human-interactions-issue"},{"id":"core-8","name":"Core / shard 8","segments":"collaboration-issue-comment-notification,stand-in-cloud,stand-in-assignment-notifications,collaboration-exp"},{"id":"core-9","name":"Core / shard 9","segments":"human-interactions-hidden"}]}
+wework_desktop_core_e2e_matrix={"include":[{"id":"core-1","name":"Core / shard 1","segments":"core-task-flow"},{"id":"core-2","name":"Core / shard 2","segments":"project-assignment-notification,human-interactions"},{"id":"core-5","name":"Core / shard 5","segments":"human-interactions-issue"},{"id":"core-8","name":"Core / shard 8","segments":"collaboration-issue-comment-notification"},{"id":"core-9","name":"Core / shard 9","segments":"human-interactions-hidden"}]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-3","name":"Cloud / shard 3","segments":"stand-in-assignment-notifications"},{"id":"cloud-5","name":"Cloud / shard 5","segments":"stand-in-cloud"},{"id":"cloud-6","name":"Cloud / shard 6","segments":"stand-in-notifications,collaboration-exp"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
   "wework/src/features/notifications/WeworkSchemeBridge.tsx" \
@@ -47,14 +49,17 @@ wework_desktop_other_e2e_matrix={"include":[]}' \
 for collaboration_exp_path in \
   wework/e2e/desktop/catalog/collaboration-exp.json \
   wework/e2e/desktop/scenarios/collaboration-exp.scenario.mjs \
+  wework/e2e/desktop/modules/collaboration-exp-assistant-entry.mjs \
   wework/e2e/desktop/modules/collaboration-exp-rhythm.mjs \
   wework/e2e/desktop/modules/collaboration-exp-state-motion.mjs \
   wework/src/features/collaboration-exp/CollaborationExpApp.tsx \
   wework/src/features/collaboration-exp/private/PrivateDiscussionPane.tsx; do
-  assert_desktop_case "collaboration experience changes select its Core checkpoint: $collaboration_exp_path" \
+  assert_desktop_case "collaboration experience changes select its Cloud checkpoint: $collaboration_exp_path" \
     'wework_desktop_e2e=true
-wework_desktop_core_e2e=true
-wework_desktop_core_e2e_matrix={"include":[{"id":"core-8","name":"Core / shard 8","segments":"collaboration-exp"}]}
+wework_desktop_core_e2e=false
+wework_desktop_core_e2e_matrix={"include":[]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-6","name":"Cloud / shard 6","segments":"collaboration-exp"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
     "$collaboration_exp_path"
@@ -504,7 +509,9 @@ do
   assert_desktop_case "stand-in notifications select local and cloud regressions: $notification_path" \
     'wework_desktop_e2e=true
 wework_desktop_core_e2e=true
-wework_desktop_core_e2e_matrix={"include":[{"id":"core-1","name":"Core / shard 1","segments":"core-task-flow"},{"id":"core-2","name":"Core / shard 2","segments":"project-assignment-notification,human-interactions"},{"id":"core-3","name":"Core / shard 3","segments":"stand-in-notifications"},{"id":"core-5","name":"Core / shard 5","segments":"human-interactions-issue"},{"id":"core-8","name":"Core / shard 8","segments":"stand-in-cloud,stand-in-assignment-notifications"},{"id":"core-9","name":"Core / shard 9","segments":"human-interactions-hidden"}]}
+wework_desktop_core_e2e_matrix={"include":[{"id":"core-1","name":"Core / shard 1","segments":"core-task-flow"},{"id":"core-2","name":"Core / shard 2","segments":"project-assignment-notification,human-interactions"},{"id":"core-5","name":"Core / shard 5","segments":"human-interactions-issue"},{"id":"core-9","name":"Core / shard 9","segments":"human-interactions-hidden"}]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-3","name":"Cloud / shard 3","segments":"stand-in-assignment-notifications"},{"id":"cloud-5","name":"Cloud / shard 5","segments":"stand-in-cloud"},{"id":"cloud-6","name":"Cloud / shard 6","segments":"stand-in-notifications"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
     "$notification_path"

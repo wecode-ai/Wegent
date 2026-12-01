@@ -1,4 +1,8 @@
 import { standInConversationTaskId } from '@/api/personalStandIn'
+import {
+  isStandInConversationInstance,
+  isStandInConversationTaskId,
+} from '@/lib/runtime-task-visibility'
 import type { StandInInboxWork } from '@/api/standIn'
 import type { RuntimeTaskAddress, RuntimeTaskSummary, RuntimeWorkListResponse } from '@/types/api'
 import type { ExperiencePrivateConversation } from '../model'
@@ -42,13 +46,18 @@ function fromMetadata(
     origin?.type === 'stand_in_identity' &&
     origin.initiatedBy === 'stand_in_identity' &&
     origin.runtimeTaskId === address.taskId &&
-    address.taskId === standInConversationTaskId(source.ownerUserId, roleId)
+    isStandInConversationInstance(
+      { taskId: address.taskId, runtimeHandle: metadata?.runtimeHandle },
+      standInConversationTaskId(source.ownerUserId, roleId)
+    )
   const delegated =
     origin?.type === 'stand_in_task' &&
     origin.initiatedBy === 'stand_in' &&
     typeof origin.sourceTaskId === 'string' &&
-    origin.sourceTaskId ===
+    isStandInConversationTaskId(
+      origin.sourceTaskId,
       standInConversationTaskId(source.ownerUserId, roleId === '@primary' ? undefined : roleId)
+    )
   const accepted =
     source.accepted?.ownerUserId === source.ownerUserId &&
     source.accepted.address.deviceId === address.deviceId &&

@@ -102,6 +102,7 @@ export function createBrowserActions(model: BrowserSessionModel) {
     }
     if (
       state.status === 'needs_user' &&
+      state.approval &&
       state.errorCode &&
       state.errorCode !== 'approval_required'
     ) {
@@ -121,7 +122,17 @@ export function createBrowserActions(model: BrowserSessionModel) {
       return model.options.t('workbench.browser_agent_paused')
     }
     if (state.status === 'needs_user') {
-      return model.options.t('workbench.browser_agent_needs_user')
+      switch (state.errorCode) {
+        case 'approval_expired':
+          return model.options.t('workbench.browser_agent_approval_expired')
+        case 'approval_rejected':
+        case 'approval_cancelled':
+          return model.options.t('workbench.browser_agent_approval_stopped')
+        case 'wait_timeout':
+          return model.options.t('workbench.browser_agent_wait_timeout')
+        default:
+          return model.options.t('workbench.browser_agent_error')
+      }
     }
     return model.options.t('workbench.browser_agent_ready')
   }
@@ -193,6 +204,7 @@ export function createBrowserActions(model: BrowserSessionModel) {
     model.actions.scheduleEmbeddedBrowserBoundsSync(model.options.active)
   }
   const updateDeviceToolbar = (patch: Partial<BrowserDeviceToolbarState>): void => {
+    model.runtime.browserBoundsSyncGeneration += 1
     model.set('deviceToolbar', current => {
       const next = { ...current, ...patch }
       return next
@@ -208,10 +220,15 @@ export function createBrowserActions(model: BrowserSessionModel) {
     model.set('zoomPercent', BROWSER_ZOOM_DEFAULT_PERCENT)
     model.actions.updateDeviceToolbar({ presetId, width: preset.width, height: preset.height })
   }
-  const handleDeviceDimensionsChange = (width: number, height: number): void => {
+  const handleDeviceDimensionsChange = (
+    width: number,
+    height: number,
+    isEnabled = model.state.deviceToolbar.isEnabled
+  ): void => {
     const nextWidth = clampDeviceDimension(width, BROWSER_DEVICE_MIN_WIDTH)
     const nextHeight = clampDeviceDimension(height, BROWSER_DEVICE_MIN_HEIGHT)
     model.actions.updateDeviceToolbar({
+      isEnabled,
       width: nextWidth,
       height: nextHeight,
       presetId: matchDevicePresetId(nextWidth, nextHeight),

@@ -64,6 +64,7 @@ impl RuntimeReader {
             method,
             "runtime.tasks.list"
                 | "runtime.tasks.get"
+                | "runtime.runner.catalog"
                 | "runtime.tasks.transcript"
                 | "runtime.tasks.transcript.search"
                 | "runtime.archived_conversations.list"
@@ -83,6 +84,27 @@ impl RuntimeReader {
     ) -> Result<Value, AppIpcError> {
         self.relay(device, "runtime.stand_in.role_task.start", params)
             .await
+    }
+
+    pub(super) async fn assistant_share_definition(
+        &self,
+        device: &str,
+        user: i64,
+        id: &str,
+    ) -> Result<wegent_protocol::assistant_share::AssistantShareDefinition, AppIpcError> {
+        let value = self
+            .relay(
+                device,
+                wegent_protocol::assistant_share::ASSISTANT_SHARE_DEFINITION_METHOD,
+                json!({"userId": user, "kind": "assistant", "id": id}),
+            )
+            .await?;
+        let definition: wegent_protocol::assistant_share::AssistantShareDefinition =
+            serde_json::from_value(value).map_err(|_| invalid_response())?;
+        if definition.key() != ("assistant", id) {
+            return Err(invalid_response());
+        }
+        Ok(definition)
     }
 
     pub(super) async fn verify_role_task(

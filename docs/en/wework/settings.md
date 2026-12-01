@@ -27,8 +27,8 @@ its hover text still explains that sending creates a task on that board.
 
 In a Codex conversation, select **Full access** in the permission menu. Choose how later messages handle risky commands in the confirmation dialog. You can change the choice from the permission menu after enabling Full access.
 
-- **Confirm risky commands manually** (default) shows an approval in the conversation.
-- **Review risky commands with AI** lets Codex decide whether to approve.
+- **Confirm risky commands manually** shows an approval in the conversation.
+- **Review risky commands with AI** (default) lets Codex decide whether to approve.
 - **Run risky commands automatically** opens a confirmation with all three choices. You can change your selection there. Eligible risky commands can run automatically once enabled.
 
 Wework remembers your last choice and uses it for Full access in new standalone conversations.
@@ -50,6 +50,8 @@ cannot be enabled or disabled separately from the plugin management page.
 
 <!-- ui-source: src/components/settings/GeneralSettingsPage.tsx -->
 
+On desktop, open **Settings → Personal → General → Import work from other AI apps → Import** and select Codex to import configuration, instructions, plugins, and skills. Choose **Sign in to Codex in model settings** to open Models, then open **Codex subscription → Manage account**. Choose **Sign in** if there is no account, or **Add account** if an account is already configured.
+
 If General shows a preference loading error, choose Retry at the bottom. With experimental features enabled, a failed Smart app list for Fixed tabs has its own Retry; other general controls remain available. Cloud quota issues do not prevent saving local preferences.
 <!-- ui-source: src/components/settings/RuntimeConcurrencySettings.tsx -->
 
@@ -67,7 +69,7 @@ The workbench remains open when the settings file is damaged or unreadable, and 
 | Show main window after launch              | Toggle whether startup displays the main window                                                              | Separate from closing the window to the background                                                                                                  |
 | Experimental features                      | Enable, then look for experiment-marked entries                                                              | Does not authorize external accounts or remove OS restrictions                                                                                      |
 | Collaboration experience preview           | Enable Experimental features, then this switch; add Collaboration exp from Fixed tabs                        | Off by default and saved immediately; disabling retains hidden tabs and data. See [Collaboration experience preview](./collaboration-experience.md) |
-| Import work from other AI apps             | Open import, select a supported source and content, then confirm                                             | Do not share imported credential or session files in chat                                                                                           |
+| Import work from other AI apps             | Open import, select a supported source and content, then confirm                                             | Sign in to Codex in model settings                                                                                           |
 | Task, stand-in and agent concurrency       | Select each concurrency limit in the runtime group                                                           | Controls scheduling, not reasoning effort; high limits increase device load                                                                         |
 | Keep running after closing the main window | Enable to retain background work when closing the window                                                     | Quitting the application stops managed local execution processes                                                                                    |
 | Prevent sleep while tasks are running      | Enable the running-task sleep prevention preference                                                          | Does not allow execution through shutdown or loss of connectivity                                                                                   |
@@ -77,6 +79,8 @@ The workbench remains open when the settings file is damaged or unreadable, and 
 | Help improve Wework                        | Change the privacy preference and read the collection notice                                                 | Separate from explicitly exporting diagnostic logs                                                                                                  |
 | Popout Window shortcut                     | Record a new key combination or clear the binding                                                            | Opens the Wework popout, not the message-send action                                                                                                |
 | System drag panel                          | Toggle in the popout group                                                                                   | Availability depends on device and system capabilities                                                                                              |
+
+In **Settings → Personal → General → Privacy**, enable Help improve Wework. When PostHog is configured, **Share diagnostic details** appears. Enabling it separately sends final HTTP 4xx/5xx responses from the local model proxy through the Wework desktop host to the displayed PostHog service as `model_http_error`. Inspect `http_status`, `response_body` and `response_body_encoding`. Bodies can contain sensitive information. Diagnostic requests larger than 1 MiB after JSON encoding are dropped. Non-UTF-8 bodies count toward that limit after Base64 encoding. Turning either switch off immediately stops uploads for the running app and cancels requests in progress. A saved opt-out persists across restarts.
 
 Refusing data collection on first use or in privacy settings takes effect immediately. Enabling collection requires a successfully saved global preference, and a refusal saved by another window also applies. A failed save does not block the workbench; the next launch uses the saved preference or asks again. A later explicit choice takes precedence, so an older request completing late cannot re-enable collection after refusal.
 
@@ -91,6 +95,8 @@ Voice guidance, the model preparation dialog, and the General voice section foll
 <a id="voice-input-model"></a>
 
 Open **bottom-left account menu → Settings → Personal → General**, then find **Voice input** below the basic preferences. This section appears when the official voice plugin has loaded; Experimental features is not required. Choose a recognition model and follow the preparation prompts, then return to the task composer microphone to record. Opening settings does not download a model or start recording. See [Voice input](./tasks.md#voice-input) for model choices and transcription controls.
+
+During first-time setup, select the model's preparation status to expand disk, memory, and time estimates along with the preparation steps.
 
 ### System drag panel and stash
 
@@ -363,6 +369,8 @@ One provider configuration can contain multiple models. Each model item has its 
 Local custom APIs and cloud Responses models default to ordinary function-tool conversion, independently of provider profile IDs or model names. Existing configurations without tool capability fields use the same defaults. Native custom tools, namespaces/tool search, or full passthrough require explicit selection.
 
 Responses connection tests also validate tool-call arguments. Missing arguments, invalid JSON, or arguments that do not satisfy the probe fail the test; retry from the same editor after correcting the problem.
+
+When continuing an existing Codex conversation, the Wework model proxy removes Responses tool-call item IDs whose prefix identifies a different call type, such as a custom tool call with an `fc_` ID. The original `call_id` still pairs each tool call with its result.
 
 The DeepSeek profile uses the native Responses API and exposes `deepseek-v4-flash` and `deepseek-v4-pro`, the models currently available for Codex. Both use a 1,048,576-token context window, `high` default reasoning effort, and live Web Search. DeepSeek accepts only `apply_patch` as a custom tool, so Wework retains Code Mode while translating `exec` and freeform tools into function tools at the API boundary and restoring native tool calls from responses. The connection test verifies function-tool calling. Existing configurations without an explicit native-tool selection use the same portable adaptation without re-adding models; legacy Wework-managed Chat Completions configurations still migrate to the Responses API. The current catalog declares text input and disables image generation, so image generation and image understanding are not presented as supported capabilities for this profile.
 

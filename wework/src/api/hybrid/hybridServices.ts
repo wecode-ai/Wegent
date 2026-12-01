@@ -816,7 +816,7 @@ export function createHybridWorkbenchServices(
     observeProjectPluginDevices()
     return api
   }
-  const runtimeApiForDevice = async (deviceId?: string | null) => {
+  const runtimeApiForDevice = async (deviceId?: string | null, { refreshOffline = false } = {}) => {
     const normalizedDeviceId = deviceId?.trim()
     if (!normalizedDeviceId) {
       throw new Error('executor-not-found:missing-device-id')
@@ -833,7 +833,7 @@ export function createHybridWorkbenchServices(
       await listLocalDevices()
       device = resolveDevice()
     }
-    if (!device) {
+    if (!device || (refreshOffline && isRemoteTaskDevice(device) && !isUsableDevice(device))) {
       await listCloudDevices()
       device = resolveDevice()
     }
@@ -1136,9 +1136,9 @@ export function createHybridWorkbenchServices(
     },
   }
 
-  const standInApiForDevice = async (deviceId: string) => {
+  const standInApiForDevice = async (deviceId: string, refreshOffline = false) => {
     const api =
-      (await runtimeApiForDevice(deviceId)) === localServices.runtimeWorkApi
+      (await runtimeApiForDevice(deviceId, { refreshOffline })) === localServices.runtimeWorkApi
         ? localServices.standInApi
         : cloudServices.standInApi
     if (!api) throw new Error('Executor settings are unavailable')
@@ -1146,6 +1146,11 @@ export function createHybridWorkbenchServices(
   }
 
   const hybridRuntimeWorkApi: NonNullable<WorkbenchServices['runtimeWorkApi']> = {
+    async openPlatformTask(deviceId, platformTaskId, expectedApiBaseUrl, expectedUserId) {
+      const api = await runtimeApiForDevice(deviceId)
+      if (!api.openPlatformTask) throw new Error('Platform task continuation is unavailable')
+      return api.openPlatformTask(deviceId, platformTaskId, expectedApiBaseUrl, expectedUserId)
+    },
     async getRuntimeTask(address, options) {
       if (address.projectSession) return null
       const api = await runtimeApiForDevice(address.deviceId)
@@ -1883,12 +1888,14 @@ export function createHybridWorkbenchServices(
     },
     deviceApi: hybridDeviceApi,
     runtimeWorkApi: hybridRuntimeWorkApi,
+    personalAssistantAccountApi: cloudServices.personalAssistantAccountApi,
     standInApi: {
       async binding(deviceId, operation, version, target) {
         return (await standInApiForDevice(deviceId)).binding(deviceId, operation, version, target)
       },
       async lifecycle(userId, deviceId, operation) {
-        return (await standInApiForDevice(deviceId)).lifecycle(userId, deviceId, operation)
+        const api = await standInApiForDevice(deviceId, operation === 'stop')
+        return api.lifecycle(userId, deviceId, operation)
       },
       taskCommands: {
         async get(deviceId, target) {
@@ -1897,6 +1904,14 @@ export function createHybridWorkbenchServices(
         async resolve(deviceId, resolution) {
           return (await standInApiForDevice(deviceId)).taskCommands.resolve(deviceId, resolution)
         },
+      },
+      async setTaskPermissions(userId, deviceId, taskId, taskPermissions) {
+        return (await standInApiForDevice(deviceId)).setTaskPermissions(
+          userId,
+          deviceId,
+          taskId,
+          taskPermissions
+        )
       },
       async gitConnection(deviceId, input) {
         return (await standInApiForDevice(deviceId)).gitConnection(deviceId, input)
@@ -2048,6 +2063,14 @@ export function createHybridWorkbenchServices(
       async connectionProviders(deviceId) {
         return (await standInApiForDevice(deviceId)).connectionProviders(deviceId)
       },
+      async connectionReadiness(deviceId, providerId, profile, sources) {
+        return (await standInApiForDevice(deviceId)).connectionReadiness(
+          deviceId,
+          providerId,
+          profile,
+          sources
+        )
+      },
       async installConnectionDependencies(deviceId, providerId, aliases) {
         return (await standInApiForDevice(deviceId)).installConnectionDependencies(
           deviceId,
@@ -2055,14 +2078,15 @@ export function createHybridWorkbenchServices(
           aliases
         )
       },
-      async searchConnectionResources(deviceId, providerId, kind, query, cursor, scope) {
+      async searchConnectionResources(deviceId, providerId, kind, query, cursor, scope, profile) {
         return (await standInApiForDevice(deviceId)).searchConnectionResources(
           deviceId,
           providerId,
           kind,
           query,
           cursor,
-          ...(scope ? ([scope] as const) : [])
+          scope,
+          profile
         )
       },
       async conversation(userId, deviceId, message, roleId, options) {
@@ -2077,8 +2101,11 @@ export function createHybridWorkbenchServices(
       async proposal(userId, deviceId, roleId) {
         return (await standInApiForDevice(deviceId)).proposal(userId, deviceId, roleId)
       },
-      async latestAppliedGhost(userId, deviceId, roleId) {
-        return (await standInApiForDevice(deviceId)).latestAppliedGhost(userId, deviceId, roleId)
+      async learningReport(userId, deviceId, roleId) {
+        return (await standInApiForDevice(deviceId)).learningReport(userId, deviceId, roleId)
+      },
+      async runLearning(userId, deviceId, roleId) {
+        return (await standInApiForDevice(deviceId)).runLearning(userId, deviceId, roleId)
       },
       async resolveProposal(userId, deviceId, proposalId, accept, undoVersion) {
         return (await standInApiForDevice(deviceId)).resolveProposal(
@@ -2098,6 +2125,34 @@ export function createHybridWorkbenchServices(
           deviceId
         )
       },
+      sharing: {
+        async list(userId, deviceId) {
+          return (await standInApiForDevice(deviceId)).sharing.list(userId, deviceId)
+        },
+        async searchUsers(userId, deviceId, query) {
+          return (await standInApiForDevice(deviceId)).sharing.searchUsers(userId, deviceId, query)
+        },
+        async definition(userId, deviceId, kind, id) {
+          return (await standInApiForDevice(deviceId)).sharing.definition(
+            userId,
+            deviceId,
+            kind,
+            id
+          )
+        },
+        async publish(userId, deviceId, share) {
+          return (await standInApiForDevice(deviceId)).sharing.publish(userId, deviceId, share)
+        },
+        async direct(userId, deviceId, share) {
+          return (await standInApiForDevice(deviceId)).sharing.direct(userId, deviceId, share)
+        },
+        async revoke(userId, deviceId, share) {
+          return (await standInApiForDevice(deviceId)).sharing.revoke(userId, deviceId, share)
+        },
+        async copy(userId, deviceId, share, update) {
+          return (await standInApiForDevice(deviceId)).sharing.copy(userId, deviceId, share, update)
+        },
+      },
       async deviceIdentity(deviceId) {
         const api = await standInApiForDevice(deviceId)
         if (api === localServices.standInApi) return api.deviceIdentity(deviceId)
@@ -2108,11 +2163,25 @@ export function createHybridWorkbenchServices(
         if (registered) return registered
         return api.deviceIdentity(deviceId)
       },
-      async personalGet(userId, deviceId) {
-        return (await standInApiForDevice(deviceId)).personalGet(userId, deviceId)
+      async personalGet(userId, deviceId, options) {
+        return (await standInApiForDevice(deviceId)).personalGet(userId, deviceId, options)
       },
-      async personalSave(userId, settings, deviceId) {
-        return (await standInApiForDevice(deviceId)).personalSave(userId, settings, deviceId)
+      async personalSave(
+        userId,
+        settings,
+        deviceId,
+        transferRoleId,
+        definitionChange,
+        portableTeam
+      ) {
+        return (await standInApiForDevice(deviceId)).personalSave(
+          userId,
+          settings,
+          deviceId,
+          transferRoleId,
+          definitionChange,
+          portableTeam
+        )
       },
       async saveDelegationRoute(userId, deviceId, version, roleId, route) {
         return (await standInApiForDevice(deviceId)).saveDelegationRoute(

@@ -8,11 +8,12 @@ export interface FeedbackDialogRequest {
   taskId?: string | null
   getTaskContext: () => Promise<Record<string, unknown>>
   feedbackApi?: FeedbackApi
+  conversationReference?: string
 }
 
-export type FeedbackDialogContextProvider = () => FeedbackDialogRequest
+type FeedbackDialogContextProvider = () => FeedbackDialogRequest
 
-export const EMPTY_FEEDBACK_DIALOG_REQUEST: FeedbackDialogRequest = {
+const EMPTY_FEEDBACK_DIALOG_REQUEST: FeedbackDialogRequest = {
   hasActiveTask: false,
   deviceId: null,
   taskId: null,
@@ -48,9 +49,9 @@ function getSnapshot(): FeedbackDialogRequest | null {
  * replace a form the user has already started filling in. The registered
  * context refreshes only the task-context getter for the same task.
  */
-export function openFeedbackDialog(request?: FeedbackDialogRequest): void {
+export function openFeedbackDialog(): void {
   if (activeRequest) return
-  activeRequest = request ?? registeredContext?.provider() ?? EMPTY_FEEDBACK_DIALOG_REQUEST
+  activeRequest = registeredContext?.provider() ?? EMPTY_FEEDBACK_DIALOG_REQUEST
   emit()
 }
 
@@ -64,7 +65,7 @@ export function closeFeedbackDialog(): void {
  * Registers the active task surface's feedback context. Registration only
  * affects the next open request; it never mutates an already open dialog.
  */
-export function registerFeedbackDialogContext(provider: FeedbackDialogContextProvider): () => void {
+function registerFeedbackDialogContext(provider: FeedbackDialogContextProvider): () => void {
   const registration: FeedbackDialogContextRegistration = { provider }
   registeredContext = registration
   return () => {
@@ -102,7 +103,7 @@ export function useRegisteredFeedbackDialogContext(
  * Freezes the selected task and request fields while allowing the task-context
  * getter to follow the same task's latest runtime state.
  */
-export function withLatestFeedbackDialogContext(
+function withLatestFeedbackDialogContext(
   openedRequest: FeedbackDialogRequest,
   getLatestRequest: () => FeedbackDialogRequest
 ): FeedbackDialogRequest {

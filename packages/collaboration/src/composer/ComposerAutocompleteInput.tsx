@@ -103,7 +103,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   workspaceTarget,
   workspaceFileApi,
   cloudMentionCandidates = [],
-  conversationMentionCandidates = [],
+  getConversationMentionCandidates,
   externalMentionCandidates = [],
   mentionScope = 'all',
   cloudProjectCandidates = [],
@@ -216,6 +216,11 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     })
   const canPickNativeWorkspacePaths = Boolean(onPickWorkspacePaths && onPasteFiles)
 
+  const showConversationMentions = activeMenu?.kind === 'mention' && mentionScope === 'all'
+  const conversationMentionCandidates = useMemo(
+    () => (showConversationMentions ? getConversationMentionCandidates?.() : undefined),
+    [getConversationMentionCandidates, showConversationMentions]
+  )
   const { appCandidates, skillCandidates, mentionCandidates, filteredMentionCandidates } =
     useComposerMentionCandidates(
       apps,
@@ -314,41 +319,40 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     [textareaRef, setModelMenuOpen, setModelQuery, setModelSelectedIndex]
   )
 
-  const actionSlashCommands = useMemo<SlashCommand[]>(
-    () =>
-      createComposerActionCommands({
-        translate: (key, fallback) => t(key, fallback ?? key),
+  const showSlashMenu = activeMenu?.kind === 'slash'
+  const slashCommands = useMemo<SlashCommand[]>(() => {
+    if (!showSlashMenu) return []
+    const translate = (key: string, fallback?: string) => t(key, fallback ?? key)
+    return [
+      ...createComposerActionCommands({
+        translate,
         planModeActive,
         onSetPlanMode,
         onSetGoal,
         onOpenModels: canOpenSlashModelMenu ? openSlashModelMenu : undefined,
       }),
-    [canOpenSlashModelMenu, onSetGoal, onSetPlanMode, openSlashModelMenu, planModeActive, t]
-  )
-
-  const skillSlashCommands = useMemo<SlashCommand[]>(
-    () => createSkillSlashCommands(skillCandidates, (key, fallback) => t(key, fallback ?? key)),
-    [skillCandidates, t]
-  )
-  const pluginSlashCommands = useMemo<SlashCommand[]>(
-    () =>
-      createPluginSlashCommands(appCandidates, {
-        translate: (key, fallback) => t(key, fallback ?? key),
+      ...contributedSlashCommands,
+      ...createPluginSlashCommands(appCandidates, {
+        translate,
         resolveLogo: resolveAppLogo,
         onOpenMarketplace,
       }),
-    [appCandidates, resolveAppLogo, onOpenMarketplace, t]
-  )
-
-  const slashCommands = useMemo(
-    () => [
-      ...actionSlashCommands,
-      ...contributedSlashCommands,
-      ...pluginSlashCommands,
-      ...skillSlashCommands,
-    ],
-    [actionSlashCommands, contributedSlashCommands, pluginSlashCommands, skillSlashCommands]
-  )
+      ...createSkillSlashCommands(skillCandidates, translate),
+    ]
+  }, [
+    showSlashMenu,
+    t,
+    planModeActive,
+    onSetPlanMode,
+    onSetGoal,
+    canOpenSlashModelMenu,
+    openSlashModelMenu,
+    contributedSlashCommands,
+    appCandidates,
+    resolveAppLogo,
+    onOpenMarketplace,
+    skillCandidates,
+  ])
 
   const filteredSlashCommands = useMemo(() => {
     if (activeMenu?.kind !== 'slash') return []
@@ -362,7 +366,6 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   const showSkillMenu =
     (activeMenu?.kind === 'skill' || activeMenu?.kind === 'mention') &&
     (activeMenu.kind === 'mention' || Boolean(onListLocalSkills) || Boolean(onListLocalApps))
-  const showSlashMenu = activeMenu?.kind === 'slash'
   const mentionMenuRows = useMemo<MentionMenuRow[]>(
     () =>
       mentionScope === 'external'
@@ -418,7 +421,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   const hasMentionCandidates = mentionCandidates.length > 0
   const hasMentionLoadError = !hasMentionCandidates && (loadError || appsLoadError)
   const isMentionLoading = !hasMentionCandidates && (loading || appsLoading)
-  const hasMentionSlashCommands = skillSlashCommands.length + appCandidates.length > 0
+  const hasMentionSlashCommands = skillCandidates.length + appCandidates.length > 0
   const hasSlashMentionLoadError =
     !hasMentionSlashCommands && ((Boolean(onListLocalSkills) && loadError) || appsLoadError)
   const isSlashMentionLoading =
@@ -488,9 +491,10 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       if (autocompleteState.isRestored(current.value)) return
       autocompleteState.clearRestoredValue()
 
+      const previousMenu = autocompleteState.getSnapshot().activeMenu
       const { nextTrigger: resolvedTrigger, triggerUnchanged } = resolveComposerAutocompleteTrigger(
         current,
-        autocompleteState.getSnapshot().activeMenu,
+        previousMenu,
         Boolean(onListLocalSkills),
         cloudProjectScopeLabels,
         mentionScope === 'external'
@@ -517,6 +521,8 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       if (
         mentionScope === 'all' &&
         nextTrigger &&
+        (nextTrigger.kind !== previousMenu?.kind ||
+          nextTrigger.start !== previousMenu.trigger.start) &&
         (nextTrigger.kind === 'skill' ||
           nextTrigger.kind === 'mention' ||
           onListLocalSkills ||
@@ -921,7 +927,12 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
           label={
             modelMenuOpen ? t('workbench.search_models') : t('workbench.slash_command_menu_title')
           }
-          className={showSlashMenu && !modelMenuOpen ? slashMenuClassName : skillMenuClassName}
+          className={[
+            showSlashMenu && !modelMenuOpen ? slashMenuClassName : skillMenuClassName,
+            modelMenuOpen
+              ? 'max-h-[min(20rem,var(--available-height))] scroll-pt-9 max-md:scroll-pt-11'
+              : 'max-h-[min(17rem,var(--available-height))]',
+          ].join(' ')}
           onClose={restoreEditor => {
             if (modelMenuOpen) closeSlashModelMenu(restoreEditor)
             else closeAutocompleteMenu()

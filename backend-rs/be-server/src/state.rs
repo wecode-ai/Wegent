@@ -94,6 +94,7 @@ pub struct AppState {
     /// Optional employee directory. The public default returns no external
     /// employee identities or department memberships.
     pub erp: std::sync::Arc<dyn ErpProvider + Send + Sync>,
+    pub issue_im_recipient: Option<Arc<dyn wegent_project_notifications::IssueImRecipientResolver>>,
     /// Video URL refresh for assembled task detail responses. The public
     /// default leaves every result payload unchanged.
     pub video_result_urls: Arc<dyn crate::video_result_urls::VideoResultUrlRefresh>,
@@ -121,8 +122,6 @@ pub struct AppState {
     /// own implementation before route construction.
     pub cloud_runtime_features: Arc<dyn crate::devices::CloudRuntimeFeatures>,
     pub cloud_device_destroyer: Option<Arc<dyn crate::cloud_device_deletion::CloudDeviceDestroyer>>,
-    /// Whether the Device store allows only one record per owner and App name.
-    pub unique_app_device_names: bool,
     /// `executor_version_service`: the cached executor version every device
     /// listing reads, plus the process-owned background refresh its cache miss
     /// starts. Built with the process Redis service at startup.

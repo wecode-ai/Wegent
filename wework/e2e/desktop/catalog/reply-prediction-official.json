@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 84500,
   "scenario": "./scenarios/reply-prediction-official.scenario.mjs",
   "scenarioOnly": true,

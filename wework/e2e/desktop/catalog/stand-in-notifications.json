@@ -1,16 +1,29 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 5366,
+      "max": 8049
+    },
+    "mysqlRowsExamined": {
+      "expected": 1121,
+      "max": 1682
+    },
+    "redisCommands": {
+      "expected": 60248,
+      "max": 90372
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 56000,
   "scenario": "./scenarios/stand-in-notifications.scenario.mjs",
   "scenarioOnly": true,
-  "paths": [
-    "wework/e2e/desktop/modules/stand-in-im-connections.mjs",
-    "wework/e2e/desktop/modules/stand-in-im-menu-layout.mjs"
-  ],
+  "paths": ["wework/e2e/desktop/modules/stand-in-im-connections.mjs"],
   "resources": ["macos-inspector-foreground"],
   "ci": {
-    "core": {
+    "cloud": {
       "order": 46000,
-      "shard": 3,
+      "shard": 6,
       "position": 17000
     }
   }

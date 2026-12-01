@@ -2,18 +2,14 @@ import { NotificationCenter } from '@/features/notifications/NotificationCenter'
 import { cn } from '@/lib/utils'
 import { isDesktopRuntime, isElectronRuntime } from '@/lib/runtime-environment'
 import { getPlatform } from '@/lib/platform'
-import {
-  TITLEBAR_ACTIONS_PORTAL_ID,
-  TITLEBAR_FEEDBACK_PORTAL_ID,
-  TITLEBAR_RIGHT_PANEL_PORTAL_ID,
-} from './TitlebarActionsPortal'
+import { TITLEBAR_ACTIONS_PORTAL_ID, TITLEBAR_RIGHT_PANEL_PORTAL_ID } from './TitlebarActionsPortal'
 import { TitlebarExtensionSlot } from '@extensions/titlebar'
 import { MacOSTitleBarDragRegion } from '@/components/layout/MacOSTitleBarDragRegion'
 import { WindowFrameControls } from '@/components/layout/WindowFrameControls'
 import { ApplicationMenuButton } from './ApplicationMenuButton'
 import { GlobalFeedbackButton } from '@/features/feedback/GlobalFeedbackButton'
-import { useRef, type CSSProperties, type ReactNode } from 'react'
-import { useElementGeometry } from '@wegent/collaboration/dom-events'
+import type { CSSProperties, ReactNode } from 'react'
+import { useElementWidth } from '@wegent/collaboration/dom-events'
 import { WorkspaceTabStrip } from '@/features/workspace-tabs/WorkspaceTabStrip'
 import type { WorkspaceTabKind } from '@/features/workspace-tabs/workspaceTabs'
 
@@ -35,11 +31,8 @@ export function ChromeTitlebar({
   const isElectron = isElectronRuntime()
   const isDesktop = isDesktopRuntime()
   const platform = getPlatform()
-  const feedbackSlotVisible = isDesktop
-  const actionsRef = useRef<HTMLDivElement>(null)
+  const [actionsWidth, actionsRef] = useElementWidth<HTMLDivElement>()
   const fixedActionsWidth = 'var(--titlebar-fixed-actions-width, 0px)'
-  const geometry = useElementGeometry([actionsRef])
-  const actionsWidth = geometry?.elements[0]?.width ?? 0
 
   return (
     <div
@@ -143,9 +136,8 @@ export function ChromeTitlebar({
           >
             <NotificationCenter />
           </div>
-          {feedbackSlotVisible && (
+          {isDesktop && (
             <div
-              id={TITLEBAR_FEEDBACK_PORTAL_ID}
               data-testid="titlebar-feedback"
               className="electron-titlebar-interactive-region pointer-events-auto flex h-full w-11 shrink-0 items-center justify-center md:w-7"
             >

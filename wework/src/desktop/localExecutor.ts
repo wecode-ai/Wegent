@@ -80,6 +80,7 @@ export interface LocalExecutorBackendConnection {
   authToken: string
   runtimeAuthToken?: string | null
   authenticatedUserId?: number
+  authenticatedUserName?: string
   deviceType: 'app' | 'remote'
 }
 
@@ -479,6 +480,14 @@ export function getKnownLocalExecutorDeviceId(): string | null {
   )
 }
 
+export function getKnownLocalExecutorRuntimeInstanceId(): string | null {
+  return (
+    initializedLocalExecutorStatus?.runtimeInstanceId ||
+    availableLocalExecutorStatus?.runtimeInstanceId ||
+    null
+  )
+}
+
 export function ensureLocalExecutorAvailable(
   options: { refresh?: boolean } = {}
 ): Promise<LocalExecutorStatus> {
@@ -718,6 +727,9 @@ export function connectLocalExecutorToBackend(
     ...(connection.authenticatedUserId === undefined
       ? {}
       : { authenticated_user_id: connection.authenticatedUserId }),
+    ...(connection.authenticatedUserName
+      ? { authenticated_user_name: connection.authenticatedUserName }
+      : {}),
     device_type: connection.deviceType,
   })
 }

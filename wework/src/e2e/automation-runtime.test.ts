@@ -79,6 +79,39 @@ function installNativeModelOwner() {
 }
 
 describe('Electron desktop E2E automation', () => {
+  test.each([
+    { label: 'omitted', value: undefined, params: {} },
+    { label: 'empty', value: '', params: {} },
+    { label: 'whitespace', value: ' \t\n ', params: {} },
+    { label: 'fresh false', value: JSON.stringify({ fresh: false }), params: { fresh: false } },
+    { label: 'fresh true', value: JSON.stringify({ fresh: true }), params: { fresh: true } },
+  ])('forwards fresh owned-process options ($label)', async ({ value, params }) => {
+    const snapshot = { processes: [], degraded: [] }
+    const native = vi.spyOn(desktopHost, 'invokeDesktopHost').mockResolvedValue(snapshot as never)
+    const results: Array<{ ok: boolean; value: string }> = []
+    let polls = 0
+    vi.stubGlobal('fetch', async (url: string, options?: RequestInit) => {
+      if (url.includes('/commands?')) {
+        if (++polls > 1) return new Response(null, { status: 410 })
+        return new Response(
+          JSON.stringify({
+            id: 'fresh-owned-processes',
+            action: 'getOwnedProcessSnapshot',
+            selector: 'body',
+            ...(value === undefined ? {} : { value }),
+          })
+        )
+      }
+      if (url.endsWith('/results')) results.push(JSON.parse(String(options?.body)))
+      return new Response('{}')
+    })
+    await runDesktopControlClient('http://127.0.0.1:43111', 'main')
+    expect(native).toHaveBeenCalledWith('diagnostics.processSnapshot', params)
+    expect(results).toContainEqual(
+      expect.objectContaining({ ok: true, value: JSON.stringify(snapshot) })
+    )
+  })
+
   test('forwards startup splash size changes through the native host', async () => {
     const previous = { width: 1000, height: 620, maximized: false }
     const native = vi.spyOn(desktopHost, 'invokeDesktopHost').mockResolvedValue(previous as never)
@@ -595,6 +628,45 @@ describe('Electron desktop E2E automation', () => {
     }
   )
 
+  test('ignores a polled Runtime command that was already dispatched and completed', async () => {
+    const completed = Promise.withResolvers<void>()
+    const command: DesktopControlCommand = {
+      id: 'delayed-runtime-delivery',
+      action: 'fetchLocalRuntime',
+      selector: 'body',
+      value: JSON.stringify({ url: 'http://127.0.0.1:3000/wework/fixture' }),
+    }
+    const requestRuntime = vi.fn(async (input: nativeRuntime.RuntimeControlInput) => ({
+      id: input.command.id,
+      clientId: input.clientId,
+    }))
+    const verificationWindow = window as Window & { weworkElectronVerification?: unknown }
+    verificationWindow.weworkElectronVerification = { requestRuntime }
+    let polls = 0
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (!url.includes('/commands?')) return new Response('{}')
+      polls++
+      if (polls === 1) return new Response(JSON.stringify(command))
+      if (polls === 2) {
+        // This response was selected before Native acknowledged admission.
+        await completed.promise
+        return new Response(JSON.stringify(command))
+      }
+      return new Response(null, { status: 410 })
+    })
+    try {
+      const client = runDesktopControlClient('http://127.0.0.1:43111', 'main')
+      await vi.waitFor(() => expect(requestRuntime).toHaveBeenCalledOnce())
+      await requestRuntime.mock.results[0].value
+      completed.resolve()
+      await client
+      expect(requestRuntime).toHaveBeenCalledOnce()
+    } finally {
+      completed.resolve()
+      delete verificationWindow.weworkElectronVerification
+    }
+  })
+
   test('registers before polling and stops when the server retires the client', async () => {
     let register!: (response: Response) => void
     const registration = new Promise<Response>(resolve => {
@@ -860,6 +932,11 @@ describe('Electron desktop E2E automation', () => {
         kind === 'element'
           ? [
               { id: 'start-metrics', action: 'startElementMetricsSampling', value: '10000' },
+              {
+                id: 'recent-widths',
+                action: 'getElementMetricsSample',
+                value: 'recentWidths',
+              },
               { id: 'stop-metrics', action: 'stopElementMetricsSampling' },
             ]
           : [
@@ -892,12 +969,24 @@ describe('Electron desktop E2E automation', () => {
       })
       void runDesktopControlClient('http://127.0.0.1:43111', 'main')
       try {
-        await vi.waitFor(() => expect(results).toHaveLength(2))
+        await vi.waitFor(() => expect(results).toHaveLength(kind === 'element' ? 3 : 2))
         expect(results.every(result => result.ok)).toBe(true)
-        const sample = JSON.parse(results[1].value!)
+        const sample = JSON.parse(results.at(-1)!.value!)
         expect(sample.done).toBe(true)
         expect(sample.frames.length).toBeGreaterThan(0)
         expect(sample.frames.at(-1).time).toBeLessThan(10000)
+        if (kind === 'element') {
+          const status = JSON.parse(results[1].value!)
+          expect(status.done).toBe(false)
+          expect(status.initialWidth).toBe(sample.frames[0].clientWidth)
+          expect(status.recentWidths.length).toBeGreaterThan(0)
+          expect(status.recentWidths.length).toBeLessThanOrEqual(2)
+          expect(status.recentWidths).toEqual(
+            Array(status.recentWidths.length).fill(sample.frames[0].clientWidth)
+          )
+          expect(status).not.toHaveProperty('frames')
+          expect(sample.expired).toBe(false)
+        }
       } finally {
         root.remove()
       }

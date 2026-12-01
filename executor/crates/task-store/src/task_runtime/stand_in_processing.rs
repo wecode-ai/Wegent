@@ -348,7 +348,7 @@ impl LocalTaskStore {
         if super::personal_stand_in::read_personal(&connection, user, device)?["primary"]["enabled"]
             == false
             || get_item_from(&connection, &format!("stand-in-processing:{user}"), STATE)?
-                .map_or(true, |row| row.metadata["batchId"] != batch)
+                .is_none_or(|row| row.metadata["batchId"] != batch)
         {
             return Err(TaskRuntimeError::Invalid(
                 "Coordinator configuration changed".into(),
@@ -496,6 +496,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
         let mut settings = store.personal_stand_in(7, "mac").unwrap();
+        settings["roles"] = json!([crate::task_runtime::personal_stand_in::empty_role(
+            "default", "mac"
+        )]);
         settings["processing"] = json!({"mode":"silent","intervalMinutes":5});
         let mut settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
         store

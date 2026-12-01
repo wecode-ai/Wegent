@@ -3,7 +3,7 @@ import type { Element } from 'hast'
 import 'katex/dist/katex.min.css'
 import { FileReferenceIcon } from '../composer/FileReferenceIcon'
 import { MarkdownLinkScope } from './markdownLinkScope'
-import { Fragment, createContext, memo, useContext, useMemo } from 'react'
+import { Fragment, createContext, memo, useContext, useMemo, useState } from 'react'
 import type { HTMLAttributes, OlHTMLAttributes, ReactNode } from 'react'
 import { Folder, Link2 } from 'lucide-react'
 import { Streamdown, defaultRemarkPlugins, type ExtraProps, type StreamdownProps } from 'streamdown'
@@ -123,13 +123,30 @@ type AssistantMarkdownPart =
   | {
       kind: 'markdown'
       content: string
-      windowed: boolean
       wholeSource: boolean
     }
   | { kind: 'visualization'; file: string; mode?: 'wide'; title?: string }
 
 /** Renders assistant and user Markdown with shared link and diagram handling. */
-export const AssistantMarkdown = memo(function AssistantMarkdown({
+export const AssistantMarkdown = memo(function AssistantMarkdown(props: AssistantMarkdownProps) {
+  const { streamingTextFlushIntervalMs = 0 } = useMarkdownServices()
+  return props.variant !== 'user' && streamingTextFlushIntervalMs > 0 ? (
+    <BufferedAssistantMarkdown {...props} flushIntervalMs={streamingTextFlushIntervalMs} />
+  ) : (
+    <AssistantMarkdownContent {...props} />
+  )
+}, areAssistantMarkdownPropsEqual)
+
+function BufferedAssistantMarkdown({
+  flushIntervalMs,
+  ...props
+}: AssistantMarkdownProps & { flushIntervalMs: number }) {
+  // Keep the renderer mounted through settlement and skip parsing superseded appends.
+  const content = useBufferedStreamingText(props.content, props.isStreaming ?? false, flushIntervalMs)
+  return <AssistantMarkdownContent {...props} content={content} />
+}
+
+const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
   content,
   isStreaming = false,
   preserveLineBreaks = false,
@@ -141,7 +158,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
 }: AssistantMarkdownProps) {
   const services = useMarkdownServices()
   const renderVisualization = renderVisualizationOverride ?? services.renderVisualization
-  const bufferedContent = useBufferedStreamingText(content, isStreaming)
+  const showVisualizations = variant !== 'user' && Boolean(renderVisualization)
   const streamdownMode =
     variant === 'default' || variant === 'process' || isStreaming
       ? ('streaming' as const)
@@ -154,12 +171,12 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
         normalizeMathDelimiters(
           protectComposerReferenceLinks(
             variant === 'user'
-              ? bufferedContent
-              : stripUnsupportedContentReferenceCitations(bufferedContent)
+              ? content
+              : stripUnsupportedContentReferenceCitations(content)
           )
         )
       ),
-    [bufferedContent, variant]
+    [content, variant]
   )
   // Only unfinished annotation syntax depends on the stream lifecycle. Plain text keeps
   // the same plugin identities so completed blocks retain their parsed trees.
@@ -176,25 +193,29 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     return plugins
   }, [variant, annotationsStreaming, preserveLineBreaks])
   const windowMarkdown = Boolean(services.windowMarkdown) && variant === 'default'
+  const [hasStreamed, setHasStreamed] = useState(isStreaming)
+  if (isStreaming && !hasStreamed) setHasStreamed(true)
+  // Keep live block identities through completion. Settled history already has display chunks.
+  const parseWindowInOnePass = windowMarkdown && !hasStreamed
   const contentParts = useMemo(() => {
-    const parts =
-      variant === 'user' || !renderVisualization
-        ? [{ kind: 'markdown' as const, content: displayContent }]
-        : splitCodexInlineVisualizations(displayContent)
+    const parts = showVisualizations
+      ? splitCodexInlineVisualizations(displayContent)
+      : [{ kind: 'markdown' as const, content: displayContent }]
     return parts.flatMap<AssistantMarkdownPart>(part => {
       if (part.kind === 'visualization') return [part]
       const wholeSource = hasMarkdownReferenceDefinitions(part.content)
       const chunks =
         windowMarkdown && !wholeSource ? splitStaticMarkdownChunks(part.content) : [part.content]
-      const windowed = windowMarkdown
       return chunks.map(content => ({
         kind: 'markdown',
         content,
-        windowed,
         wholeSource,
       }))
     })
-  }, [displayContent, windowMarkdown, variant, renderVisualization])
+  }, [displayContent, windowMarkdown, showVisualizations])
+  // A single streamed chunk has no sibling to window. Keep its mounted layout
+  // through completion and let the conversation row own offscreen virtualization.
+  const keepSingleStreamedChunk = hasStreamed && contentParts.length === 1
   const headingClasses = MARKDOWN_HEADING_CLASSES[variant === 'user' ? 'default' : variant]
   const components = useMemo(
     () => ({
@@ -386,49 +407,22 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
         <div
           className={`${variant === 'user' ? 'user-markdown' : variant === 'process' ? 'thinking-markdown' : 'assistant-markdown'} min-w-0 max-w-full break-words`}
         >
-          {contentParts.map((part, index) =>
-            part.kind === 'visualization' ? (
-              <Fragment key={`${part.file}-${index}`}>{renderVisualization?.(part)}</Fragment>
-            ) : part.windowed ? (
-              <WindowedMarkdownChunk
-                key={`markdown-${index}`}
-                chunkIndex={index}
-                content={part.content}
-                eager={isStreaming && (index === 0 || index === contentParts.length - 1)}
-              >
-                <MarkdownStreamingContext.Provider
-                  value={isStreaming && index === contentParts.length - 1}
-                >
-                  <Streamdown
-                    mode={streamdownMode}
-                    parseIncompleteMarkdown={variant === 'default' || isStreaming}
-                    plugins={markdownPlugins}
-                    parseMarkdownIntoBlocksFn={
-                      part.wholeSource ? completeMarkdownSource : undefined
-                    }
-                    isAnimating={false}
-                    controls={false}
-                    linkSafety={{ enabled: false }}
-                    lineNumbers={false}
-                    urlTransform={transformMarkdownUrl}
-                    components={components}
-                    rehypePlugins={tableMarkdownRehypePlugins}
-                    remarkPlugins={remarkPlugins}
-                  >
-                    {prepareAssistantMarkdownContent(
-                      part.content,
-                      isStreaming && index === contentParts.length - 1
-                    )}
-                  </Streamdown>
-                </MarkdownStreamingContext.Provider>
-              </WindowedMarkdownChunk>
-            ) : (
-              <MarkdownStreamingContext.Provider key={`markdown-${index}`} value={isStreaming}>
+          {contentParts.map((part, index) => {
+            if (part.kind === 'visualization') {
+              return <Fragment key={`${part.file}-${index}`}>{renderVisualization?.(part)}</Fragment>
+            }
+            const key = `markdown-${index}`
+            const isLastPart = index === contentParts.length - 1
+            const partStreaming = isStreaming && (!windowMarkdown || isLastPart)
+            const markdown = (
+              <MarkdownStreamingContext.Provider key={key} value={partStreaming}>
                 <Streamdown
                   mode={streamdownMode}
                   parseIncompleteMarkdown={variant === 'default' || isStreaming}
                   plugins={markdownPlugins}
-                  parseMarkdownIntoBlocksFn={part.wholeSource ? completeMarkdownSource : undefined}
+                  parseMarkdownIntoBlocksFn={
+                    part.wholeSource || parseWindowInOnePass ? completeMarkdownSource : undefined
+                  }
                   isAnimating={false}
                   controls={false}
                   linkSafety={{ enabled: false }}
@@ -440,11 +434,21 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
                 >
                   {variant === 'user'
                     ? part.content
-                    : prepareAssistantMarkdownContent(part.content, isStreaming)}
+                    : prepareAssistantMarkdownContent(part.content, partStreaming)}
                 </Streamdown>
               </MarkdownStreamingContext.Provider>
             )
-          )}
+            return windowMarkdown ? (
+              <WindowedMarkdownChunk
+                key={key}
+                chunkIndex={index}
+                content={part.content}
+                eager={keepSingleStreamedChunk || (isStreaming && (index === 0 || isLastPart))}
+              >
+                {markdown}
+              </WindowedMarkdownChunk>
+            ) : markdown
+          })}
         </div>
       </MarkdownFileOpenContext.Provider>
     </MarkdownCustomLinkContext.Provider>

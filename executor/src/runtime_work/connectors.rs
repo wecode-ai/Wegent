@@ -138,19 +138,23 @@ impl ConnectorRuntime {
         self.synced_apps.write().await.clear();
         clear_connector_gateway_config()
             .map_err(|error| AppIpcError::new("connector_authorization_clear_failed", error))?;
-        let config_result = self.write_mcp_config(false).await;
-        changed |= !matches!(&config_result, Ok(false));
         drop(_mutation);
+        // Align config.toml and skill removal with capability activation (matching sync_apps)
+        // so superseded clears skip rewriting config.toml; mid-turn reload safety is handled
+        // lock-free by stand_in_approval preserving non-secret stdio transport.
         let _activation = capability_activation::activate().await;
         let _mutation = self.mutation.lock().await;
-        if self.revision.load(Ordering::Acquire) != sync_revision {
-            config_result?;
+        if self.revision.load(Ordering::Acquire) != sync_revision
+            && self.cloud.read().await.is_some()
+        {
             return Ok(json!({
-                "configured": self.cloud.read().await.is_some(),
+                "configured": true,
                 "stale": true,
                 "changed": false,
             }));
         }
+        let config_result = self.write_mcp_config(false).await;
+        changed |= !matches!(&config_result, Ok(false));
         let skills_result =
             materialize_skills(&self.codex_home.join("skills"), &[], &[], &mut changed);
         if changed {

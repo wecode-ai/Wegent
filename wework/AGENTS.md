@@ -141,6 +141,23 @@ inside its own surface can stay without a menu entry.
   the affected behavior, including its scenarios, fixtures, assertions, and
   desktop runner or checkpoint integration. Use that understanding to preserve
   existing coverage and determine the verification required by the change.
+- Add renderer unit or component tests only for behavior that is difficult to
+  trigger or verify reliably through desktop E2E. Check the existing runner,
+  fixtures, and observable product state. Identify the input, failure, or event
+  order that the real app cannot reliably produce, or the outcome that E2E
+  cannot reliably observe. An extreme case can qualify when reaching a real
+  limit through normal app interactions would require impractical data volume
+  or runtime. A missing E2E case, a faster unit test, or a prior bug alone does
+  not qualify. Follow the repository-wide limits on unit and component tests.
+  - **Use E2E:** Change a setting, save it, restart the app, and verify the saved
+    value. Hold a model response with the existing runner, type a new draft,
+    release the response, and verify that the draft is still present.
+  - **A unit test can qualify:** Deliver an event from an old runtime connection
+    after the replacement is ready when the runner cannot control that event
+    order. Feed the renderer a malformed host event when the real host has no
+    supported way to produce it. Pass a cursor at JavaScript's safe-integer
+    limit when reaching that limit through the app would require impractical
+    data volume.
 
 Run focused tests before committing:
 
@@ -162,6 +179,7 @@ E2E tests use real backend requests. Do not skip, silently fail, or replace a fa
 
 - Design verification cases as a QA test plan before running them. For every changed behavior, cover the preconditions, environment and test data, exact steps, expected results, negative and recovery paths, and cleanup. Record the actual result and retain reproducible evidence for failures and critical-path success.
 - Changes to a core user flow must add or update automated E2E regression coverage in the same change. Treat task creation and launch, agent interaction, local-runtime lifecycle, permissions, and failure recovery as core flows when they are affected.
+- Declare a resource budget for every executable desktop E2E checkpoint. Estimate database work when authoring a case and calibrate it against CI evidence. See [desktop E2E database budgets](../docs/en/wework/developer-guide/wework-performance-diagnostics.md#desktop-e2e-database-budgets).
 - Add Wework E2E regression cases under `e2e/desktop/` and integrate them with the existing desktop runner so the GitHub desktop E2E jobs execute them. Do not place desktop regressions behind standalone local-only entry points.
 - Keep `no-undef` enabled for desktop E2E JavaScript. Declare supported Node/browser globals in the central ESLint configuration; do not suppress missing local references when refactoring checkpoint helpers.
 - Reuse the existing `e2e:desktop` command and its established CI variants. Do not add a package script or GitHub Actions command for each scenario; extend the desktop runner or its scenario discovery instead. Add a new command only when the test requires a genuinely different CI environment or job boundary.
@@ -223,9 +241,9 @@ pnpm --filter wework ai:verify close-to-tray --session <session-path>
 pnpm --filter wework ai:verify stop --session <session-path>
 ```
 
-- `start` prepares and launches Electron directly from the source application directory, waits for the WebView, creates an isolated executor home, links local Codex authentication only for that session, and gives the app its own stdio-managed executor child. `start --packaged true` builds the app bundle before launching it; use that mode only when validating packaged resources or macOS application identity.
+- `start` prepares and launches Electron directly from the source application directory, waits for the WebView, creates an isolated executor home, and gives the app its own stdio-managed executor child. `start --packaged true` builds the app bundle before launching it; use that mode only when validating packaged resources or macOS application identity.
 - Use `start --codex-home-initialization true` to verify the first-run Codex migration flow with a session-local native Codex home and synthetic authentication; it does not read or modify personal Codex credentials.
-- Session files and credentials are secrets: never print their contents. Always stop the session; it removes the auth link and terminates the isolated process group.
+- Session files and credentials are secrets: never print their contents. Always stop the session; it cleans up the session and terminates the isolated process group.
 - Begin with `snapshot`, use existing `data-testid` selectors, and assert a visible text or stable element after each critical action.
 - Use `seed-local-project` only to establish an isolated local-project fixture when a native folder picker would block automation. `reload` waits for the new control client to reconnect; always follow it with `wait-for` so the expected post-reload UI state is asserted.
 - Prefer selector-based actions. Use `click-at` only for visible controls that cannot expose a stable selector, including controls inside open shadow roots, and retain a screenshot showing the target coordinates.

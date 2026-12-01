@@ -1,22 +1,43 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 1888,
+      "max": 2832
+    },
+    "mysqlRowsExamined": {
+      "expected": 529,
+      "max": 794
+    },
+    "redisCommands": {
+      "expected": 20045,
+      "max": 30068
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 42500,
   "scenario": "./scenarios/stand-in-native-chat.scenario.mjs",
   "scenarioOnly": true,
   "ci": {
-    "core": {
+    "cloud": {
       "order": 31500,
-      "shard": 3,
+      "shard": 5,
       "position": 2500
     }
   },
   "paths": [
+    "wework/e2e/desktop/scenarios/stand-in-sessions.scenario.mjs",
     "wework/src/features/todo/StandInHomeWorkspace*",
     "wework/src/features/todo/StandInConversation*",
     "wework/src/api/personalStandIn.ts",
+    "wework/src/features/workbench/standInMessageReminderSource.ts",
+    "wework/src/features/workbench/runtimeTaskLifecycle/RuntimeMessageReceipts.ts",
+    "wework/src/features/workbench/runtimeTaskReminderSource.ts",
     "executor/src/runtime_work/handler/stand_in_conversations.rs",
     "executor/src/runtime_work/handler/stand_in_proposal_continuations.rs",
     "executor/src/runtime_work/handler/stand_in_read_sources.rs",
     "executor/src/runtime_work/handler/stand_in_task_results.rs",
+    "executor/src/runtime_work/store/identity_conversations.rs",
     "wework/src/lib/runtime-task-visibility*"
   ]
 }

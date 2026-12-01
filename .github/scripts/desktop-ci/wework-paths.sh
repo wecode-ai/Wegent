@@ -75,6 +75,7 @@ classify_wework_path() {
   case "$path" in
     wework/e2e/desktop/scenarios/python-runtime.scenario.mjs | \
       wework/e2e/desktop/modules/managed-python.mjs | \
+      wework/e2e/desktop/modules/plugin-python-mcp.mjs | \
       wework/electron/src/runtime/python-runtime* | \
       wework/src/desktop/executionEnvironments* | \
       wework/src/components/settings/ExecutionEnvironmentsSettingsPage*)
@@ -421,9 +422,9 @@ classify_wework_path() {
       wework/e2e/desktop/modules/human-interaction-*.mjs | \
       wework/src/features/notifications/* | \
       wework/e2e/desktop/scenarios/stand-in-notifications.scenario.mjs)
-      select_target "core:stand-in-assignment-notifications"
-      select_target "core:stand-in-notifications"
-      select_target "core:stand-in-cloud"
+      select_target "cloud:stand-in-assignment-notifications"
+      select_target "cloud:stand-in-notifications"
+      select_target "cloud:stand-in-cloud"
       select_target "core:project-assignment-notification"
       select_target "core:core-task-flow"
       select_target "core:human-interactions"
@@ -452,9 +453,9 @@ classify_wework_path() {
       wework/src/features/workbench/runtimeTaskReminders*)
       select_target "core:goal-lifecycle"
       if [[ "$path" == wework/src/features/workbench/runtimeTaskReminders* ]]; then
-        select_target "core:stand-in-assignment-notifications"
-        select_target "core:stand-in-notifications"
-        select_target "core:stand-in-cloud"
+        select_target "cloud:stand-in-assignment-notifications"
+        select_target "cloud:stand-in-notifications"
+        select_target "cloud:stand-in-cloud"
       fi
       return
       ;;

@@ -196,6 +196,7 @@ fn restore_env(key: &str, value: Option<OsString>) {
 
 fn backend_config(device_id: &str) -> LocalBackendConfig {
     LocalBackendConfig {
+        authenticated_user_id: None,
         backend_url: "https://backend.example.com".to_string(),
         socket_url: "wss://socket.example.com".to_string(),
         auth_token: "token".to_string(),
@@ -339,6 +340,7 @@ async fn remote_task_changes_do_not_trigger_heartbeats_for_non_app_devices() {
         transport.clone(),
         Arc::new(PersonalTaskTestHandler(AtomicUsize::new(0))),
         ExecutorEventHub::new(event_tx),
+        None,
     )
     .with_connection_status(Arc::clone(&connection_status));
     runner.client.remote_task_access = access.clone();
@@ -450,6 +452,23 @@ fn local_project_request_keeps_device_without_backend_context() {
     assert!(request.runtime_auth_token.is_none());
 }
 
+#[test]
+fn project_group_execution_keeps_callback_without_borrowing_device_login() {
+    let config = backend_config("local-device");
+    let mut request = ExecutionRequest {
+        auth_token: Some("dispatch-only".into()),
+        ..Default::default()
+    };
+    request.retain_project_group_scope();
+    normalize_local_task_request(&mut request, &config);
+    assert_eq!(request.auth_token.as_deref(), Some("dispatch-only"));
+    assert!(request.runtime_auth_token.is_none());
+    request.auth_token = None;
+    normalize_local_task_request(&mut request, &config);
+    assert!(request.auth_token.is_none());
+    assert_eq!(request.device_id.as_deref(), Some("local-device"));
+}
+
 struct RouteRegistrationRuntimeWorkHandler;
 
 struct PersonalTaskTestHandler(AtomicUsize);
@@ -482,6 +501,7 @@ async fn app_remote_task_consent_is_enforced_at_network_dispatch_and_event_forwa
         SocketIoTransport::default(),
         handler.clone(),
         event_hub,
+        None,
     );
     runner.client.remote_task_access = access.clone();
     let network = runner.runtime_rpc_handler();
@@ -554,6 +574,20 @@ async fn app_remote_task_consent_is_enforced_at_network_dispatch_and_event_forwa
         "remote_control_disabled"
     );
     assert!(!access.enabled());
+    let assistant_task = json!({
+        "method":"runtime.stand_in.role_task.start","appTaskAccessScope":"stand-in-role-task",
+        "payload":{"intent":{"roleId":"@primary"}}
+    });
+    assert_eq!(
+        network(assistant_task.clone()).await.unwrap()["code"],
+        "remote_control_disabled"
+    );
+    assert_eq!(
+        network(json!({"method":"runtime.runner.catalog","payload":{"codeProjects":{}}}))
+            .await
+            .unwrap()["code"],
+        "remote_control_disabled"
+    );
     assert_eq!(handler.0.load(AtomicOrdering::SeqCst), 2);
 }
 

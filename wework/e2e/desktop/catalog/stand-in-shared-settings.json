@@ -1,0 +1,23 @@
+{
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 129,
+      "max": 194
+    },
+    "mysqlRowsExamined": {
+      "expected": 7,
+      "max": 17
+    },
+    "redisCommands": {
+      "expected": 1910,
+      "max": 2865
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
+  "order": 35100,
+  "scenario": "./scenarios/stand-in-shared-settings.scenario.mjs",
+  "scenarioOnly": true,
+  "ciHost": "stand-in-profile-settings",
+  "paths": ["wework/src/features/todo/StandInSettingsLayout.tsx"]
+}

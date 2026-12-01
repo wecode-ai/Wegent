@@ -2,7 +2,14 @@ use super::*;
 
 fn fixture() -> (tempfile::TempDir, RuntimeWorkRpcHandler, StandInMcpIdentity) {
     let root = tempfile::tempdir().unwrap();
-    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let mut handler = {
+        let _env = crate::test_env::lock();
+        let _home = super::super::tests::ScalarEnv::set(
+            "WEGENT_EXECUTOR_HOME",
+            root.path().to_str().unwrap(),
+        );
+        RuntimeWorkRpcHandler::new("mac", "unused")
+    };
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
     handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
     handler.turn_queue_path = Arc::new(root.path().join("turn-queue.json"));
@@ -49,6 +56,96 @@ fn im_followup_payload(handler: &RuntimeWorkRpcHandler, task: &str, callback: &s
 }
 
 #[tokio::test]
+async fn first_and_recovered_owner_inputs_can_read_their_delegation_history() {
+    for failed_start in [false, true] {
+        for explicit_command in [None, Some("owner-command")] {
+            let (root, handler, identity) = fixture();
+            let task = &identity.task_id;
+            let mut payload = json!({"taskId":task,"message":"Continue the earlier assignment",
+                "workspacePath":root.path(),"clientUserMessageId":"owner-input",
+                "executionRequest":handler.local_task_link(task).unwrap().runtime_handle["executionRequest"]});
+            if let Some(command) = explicit_command {
+                payload["commandId"] = json!(command);
+            }
+            if failed_start {
+                handler.store.update_task(task, |link| {
+                    link.status = "failed".into();
+                    link.thread_id = None;
+                });
+            } else {
+                handler.store.delete_task(task).unwrap();
+            }
+            handler
+                .dispatch_stand_in_conversation(payload, false)
+                .await
+                .unwrap();
+            let command = handler.turn_scheduler.lock().unwrap().queued_turns[0]
+                .request
+                .extra["runtime_command_id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            if let Some(expected) = explicit_command {
+                assert_eq!(command, expected);
+            }
+            let history = handler
+                .role_delegation_operation(
+                    &identity,
+                    "list_role_tasks",
+                    &json!({"scope":"conversation"}),
+                    Some(&command),
+                )
+                .await
+                .unwrap();
+            assert_eq!(history["tasks"], json!([]));
+        }
+    }
+}
+
+#[tokio::test]
+async fn generic_creates_and_automatic_or_external_first_inputs_cannot_read_delegation_history() {
+    for kind in ["generic", "activity", "resource-event", "im"] {
+        let (root, handler, identity) = fixture();
+        let task = &identity.task_id;
+        let mut payload = json!({"taskId":task,"message":"Read an assignment",
+            "workspacePath":root.path(),"commandId":"caller-command",
+            "executionRequest":handler.local_task_link(task).unwrap().runtime_handle["executionRequest"]});
+        payload["executionRequest"][OWNER] = json!({"commandId":"caller-command"});
+        handler.store.delete_task(task).unwrap();
+        if kind == "generic" {
+            handler.create_task(payload).await.unwrap();
+        } else {
+            if kind == "resource-event" {
+                let keys = json!(["a".repeat(64)]);
+                let path = root.path().join("conversation-event-subscriptions.sqlite");
+                super::super::control::connection_events::store::transact(&path, |state| {
+                    state["operations"]["source"] = json!({"task_id":task,"operation_id":"caller-command",
+                        "resource_event_keys":keys,"events":[{"id":"source-event"}],"source":{"name":"Review"}});
+                    Ok(())
+                }).unwrap();
+                payload["resourceEventKeys"] = keys;
+            } else if kind == "im" {
+                payload["source"] = json!({"source":"im","callback_id":"test"});
+            }
+            handler
+                .dispatch_stand_in_conversation(payload, kind == "activity")
+                .await
+                .unwrap();
+        }
+        let denied = handler
+            .role_delegation_operation(
+                &identity,
+                "list_role_tasks",
+                &json!({"scope":"conversation"}),
+                Some("caller-command"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code, "permission_denied", "{kind}");
+    }
+}
+
+#[tokio::test]
 async fn im_followup_queues_while_the_initial_identity_session_is_not_ready() {
     let (_root, handler, identity) = fixture();
     handler
@@ -58,18 +155,11 @@ async fn im_followup_queues_while_the_initial_identity_session_is_not_ready() {
     let mut request = execution_request(&initial).unwrap();
     apply_runtime_payload_metadata(&mut request, &initial);
     handler
-        .queue_turn(SpawnTurnRequest {
-            task_kind: None,
-            local_task_id: identity.task_id.clone(),
-            runtime: "codex".into(),
+        .queue_turn(SpawnTurnRequest::new(
+            identity.task_id.clone(),
+            "codex".into(),
             request,
-            send_payload: None,
-            direct_thread_id: None,
-            fork_thread_id: None,
-            fork_thread_path: None,
-            resume_thread_id: None,
-            initial_thread_goal: None,
-        })
+        ))
         .await
         .unwrap();
 
@@ -91,6 +181,94 @@ async fn im_followup_queues_while_the_initial_identity_session_is_not_ready() {
         scheduler.queued_turns[1].request.extra["source"]["callback_id"],
         "second-callback"
     );
+}
+
+#[tokio::test]
+async fn active_identity_steers_once_and_retains_the_im_source() {
+    use super::super::tests::install_native_history;
+
+    let _activation = crate::services::capability_activation::begin_execution().await;
+    let (root, mut handler, identity) = fixture();
+    let task = &identity.task_id;
+    install_native_history(&mut handler, root.path(), vec![], None);
+    handler
+        .codex_app_server
+        .request("thread/read", json!({"threadId":"native-thread"}))
+        .await
+        .unwrap();
+    fs::write(
+        root.path().join("turn_steer.json"),
+        r#"{"turnId":"active-turn"}"#,
+    )
+    .unwrap();
+    let (cancel, _cancelled) = oneshot::channel();
+    let (_stopped, stopped) = oneshot::channel();
+    let execution = handler.start_local_task_execution(task.clone(), cancel, stopped);
+    let mut payload = im_followup_payload(&handler, task, "new-callback");
+    payload["source"]["channel_type"] = json!("dingtalk");
+    payload["additionalContext"] =
+        json!({"quoted":{"kind":"untrusted","value":"Previous message"}});
+    let request = execution_request(&payload).unwrap();
+    handler.bind_native_turn_start(task, &request, execution, "native-thread", "active-turn");
+    for _ in 0..2 {
+        let result = handler
+            .dispatch_stand_in_conversation(payload.clone(), false)
+            .await
+            .unwrap();
+        assert_eq!(result["guided"], true, "{result}");
+        assert_eq!(result["turnId"], "active-turn");
+    }
+    handler.set_interaction_status(task, Some(INTERACTION_WAITING_FOR_USER_INPUT));
+    let waiting = handler
+        .dispatch_stand_in_conversation(
+            im_followup_payload(&handler, task, "while-approval-pending"),
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(waiting["guided"], true);
+    assert_eq!(waiting["turnId"], "active-turn");
+    assert_eq!(
+        handler
+            .local_task_link(task)
+            .unwrap()
+            .interaction_status
+            .as_deref(),
+        Some(INTERACTION_WAITING_FOR_USER_INPUT)
+    );
+    let requests = fs::read_to_string(root.path().join("requests.jsonl")).unwrap();
+    let mut steers = requests
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|request| request["method"] == "turn/steer");
+    let steer = steers.next().unwrap();
+    assert_eq!(
+        steers.next().unwrap()["params"]["input"][0]["text"],
+        "while-approval-pending"
+    );
+    assert!(steers.next().is_none());
+    assert_eq!(steer["params"]["expectedTurnId"], "active-turn");
+    assert_eq!(steer["params"]["input"][0]["text"], "new-callback");
+    assert_eq!(
+        steer["params"]["additionalContext"]["quoted"]["value"],
+        "Previous message"
+    );
+    assert!(handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .queued_turns
+        .is_empty());
+    let event = handler.request_for_codex_event(task, &request, Some("active-turn"));
+    assert_eq!(
+        event.extra["standInGuidanceSources"]["new-callback"],
+        payload["source"]
+    );
+    handler
+        .codex_app_server
+        .request("test/stop", json!({}))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -527,7 +705,7 @@ async fn immediate_owner_admission_survives_crash_before_link_generation_write()
         &json!({"commandId":"immediate-owner","message":"A new explicit owner request"}),
     );
     handler
-        .stamp_stand_in_owner_request(&identity.task_id, &mut immediate.request, false)
+        .stamp_stand_in_owner_request(&identity.task_id, &mut immediate.request, false, true)
         .unwrap();
     let new_owner = immediate.request.extra[OWNER].clone();
     assert_ne!(new_owner, old);
@@ -568,7 +746,7 @@ fn stamped_replacement(
         &json!({"commandId":"replacement-owner","message":"A replacement owner request"}),
     );
     handler
-        .stamp_stand_in_owner_request(&identity.task_id, &mut turn.request, false)
+        .stamp_stand_in_owner_request(&identity.task_id, &mut turn.request, false, true)
         .unwrap();
     turn
 }

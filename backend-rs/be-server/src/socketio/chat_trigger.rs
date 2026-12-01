@@ -50,6 +50,9 @@ pub(crate) struct ChatTurn {
     pub team_id: i64,
     pub bot_ids: Vec<i64>,
     pub new_session: bool,
+    /// Continuations may start a fresh native session when no authenticated
+    /// prior session evidence exists.
+    pub allow_new_session_fallback: bool,
     pub message: String,
     pub interactive_form_answer: Option<Value>,
     pub additional_skills: Vec<Value>,
@@ -406,7 +409,7 @@ async fn trigger_ai(state: &AppState, turn: &ChatTurn, user_id: i64) -> Result<(
         }
     };
     let (bot_role, team_member_prompt) =
-        team_member_context(&team.json.0, &bot.name, &bot.namespace);
+        team_member_context(&team.json.0, &turn.task_json, &bot.name, &bot.namespace);
     let request_id = request_id();
     let persisted_options = turn
         .task_json
@@ -447,6 +450,7 @@ async fn trigger_ai(state: &AppState, turn: &ChatTurn, user_id: i64) -> Result<(
             executor_namespace: &turn.executor_namespace,
             executor_deleted: false,
             new_session: turn.new_session,
+            allow_new_session_fallback: turn.allow_new_session_fallback,
             knowledge_base_refs: &[],
             knowledge_base_names: &[],
             // `request_preparation.py:751-755`: the frontend client origin
@@ -462,6 +466,10 @@ async fn trigger_ai(state: &AppState, turn: &ChatTurn, user_id: i64) -> Result<(
         turn.created_git_repository.as_ref(),
     )
     .await?;
+    request.device_execution_attempt_id = Some(device_attempt_id(
+        &turn.task_json,
+        turn.assistant_subtask_id,
+    ));
     request.enable_clarification = turn.options.enable_clarification;
     if let Some(options) = model_options.and_then(Value::as_object) {
         use crate::responses::create::wework::reasoning_from_model_options;
@@ -539,6 +547,8 @@ fn created_task(
         project_id: turn.project_id,
     })
 }
+
+pub(super) use wegent_execution_completion::delivery::device_attempt_id;
 
 /// `get_request_id()`'s 8-character request context (`uuid4().hex[:8]`).
 fn request_id() -> String {
@@ -667,6 +677,7 @@ mod tests {
             team_id: 6,
             bot_ids: vec![7],
             new_session: false,
+            allow_new_session_fallback: false,
             message: "hi".into(),
             interactive_form_answer: None,
             additional_skills: Vec::new(),

@@ -1,8 +1,13 @@
 {
+  "resourceBudget": "local",
   "pluginOrder": 4000,
   "ci": {
     "plugins": {
       "order": 2000
     }
-  }
+  },
+  "paths": [
+    "wework/e2e/desktop/modules/plugin-git-marketplace-versions.mjs",
+    "executor/src/runtime_work/handler/plugin_marketplace.rs"
+  ]
 }

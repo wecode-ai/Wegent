@@ -25,7 +25,10 @@ use crate::{
     logging::{format_executor_log, write_executor_error_line, write_executor_log_line},
 };
 
-use super::{LocalBackendConfig, LocalBackendRunner, LocalBackendTransport, SocketIoTransport};
+use super::{
+    LocalBackendConfig, LocalBackendRunner, LocalBackendTransport, SessionGatewayProfile,
+    SocketIoTransport,
+};
 
 mod local_sync;
 mod plugin_route;
@@ -228,16 +231,18 @@ impl LocalBackendConnectionController {
                     transport.clone(),
                     handler.clone(),
                     event_hub.clone(),
+                    Some(Arc::clone(&self.connection_snapshot)),
                 )
                 .with_runtime_event_cursor(Arc::clone(&self.runtime_event_cursor))
             } else {
-                LocalBackendRunner::new_for_app_sidecar(
+                LocalBackendRunner::new_with_default_runtime_work_handler(
                     LocalBackendConfig::from_device_config(config),
                     transport.clone(),
+                    SessionGatewayProfile::AppSidecar,
+                    Some(Arc::clone(&self.connection_snapshot)),
                 )
             }
-            .with_connection_status(Arc::clone(&self.connection_status))
-            .with_connection_snapshot(Arc::clone(&self.connection_snapshot));
+            .with_connection_status(Arc::clone(&self.connection_status));
             let handler = runner
                 .capability_sync_handler
                 .as_ref()
@@ -489,6 +494,7 @@ fn normalized_connection(connection: &ConnectionConfig) -> Option<ConnectionConf
         socket_url: resolved_socket_url(connection),
         auth_token: auth_token.to_owned(),
         authenticated_user_id: connection.authenticated_user_id,
+        authenticated_user_name: connection.authenticated_user_name.clone(),
         runtime_auth_token: runtime_auth_token.to_owned(),
     })
 }
@@ -533,6 +539,10 @@ fn connection_profile_from_params(
         })?),
         None => None,
     };
+    let authenticated_user_name = optional_connection_field(
+        params.get("authenticated_user_name"),
+        "authenticated_user_name",
+    )?;
     match (
         backend_url,
         socket_url,
@@ -556,6 +566,7 @@ fn connection_profile_from_params(
                     .to_owned(),
                 auth_token,
                 authenticated_user_id,
+                authenticated_user_name,
                 runtime_auth_token: runtime_auth_token.unwrap_or_default(),
             },
             registration_device_type,
@@ -684,6 +695,7 @@ mod tests {
                 socket_url: String::new(),
                 auth_token: "wg-token".to_owned(),
                 authenticated_user_id: None,
+                authenticated_user_name: None,
                 runtime_auth_token: "runtime-wg-token".to_owned(),
             },
             ..DeviceConfig::default()
@@ -708,6 +720,25 @@ mod tests {
             .expect("backend status should be available");
         assert_eq!(status["configured"], true);
         assert_eq!(status["connected"], false);
+    }
+
+    #[test]
+    fn connection_profile_retains_authenticated_account_name() {
+        let profile = connection_profile_from_params(&json!({
+            "backend_url": "https://backend.example.com",
+            "auth_token": "session-token",
+            "authenticated_user_id": 7,
+            "authenticated_user_name": " yansheng3 ",
+            "device_type": "app",
+        }))
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(profile.connection.authenticated_user_id, Some(7));
+        assert_eq!(
+            profile.connection.authenticated_user_name.as_deref(),
+            Some("yansheng3")
+        );
     }
 
     #[tokio::test]
@@ -848,6 +879,7 @@ mod tests {
                 socket_url: String::new(),
                 auth_token: "wg-token".to_owned(),
                 authenticated_user_id: None,
+                authenticated_user_name: None,
                 runtime_auth_token: "runtime-wg-token".to_owned(),
             },
             ..DeviceConfig::default()

@@ -7,6 +7,47 @@ use serde_json::{Map, Value};
 
 pub const FULL_KB_TOOL_ACCESS_MODE: &str = "full";
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StandInPermissionMode {
+    #[default]
+    ReadOnly,
+    WorkspaceWrite,
+    FullAccess,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StandInCommandApproval {
+    Manual,
+    Ai,
+    Automatic,
+}
+
+impl StandInCommandApproval {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Ai => "ai",
+            Self::Automatic => "automatic",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StandInTaskPermissions {
+    pub permission_mode: StandInPermissionMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command_approval: Option<StandInCommandApproval>,
+}
+
+impl StandInTaskPermissions {
+    pub fn from_role(role: &Value) -> Self {
+        Self::deserialize(&role["taskPermissions"]).unwrap_or_default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentKind {
     ClaudeCode,
@@ -42,6 +83,8 @@ pub struct ExecutionRequest {
     pub kb_tool_access_mode: String,
     pub skip_git_clone: bool,
     pub new_session: bool,
+    /// Backend-selected fresh-session fallback, preserved through wire metadata.
+    pub legacy_session_fallback: bool,
     pub ephemeral: bool,
     pub fork_runtime: Option<Value>,
     pub inherited_sessions: Vec<Value>,
@@ -72,6 +115,15 @@ pub struct ExecutionRequest {
     /// Set by the device from its RuntimeWork task, never from a dispatch payload.
     #[serde(skip)]
     pub agent_home_runtime_task_id: Option<String>,
+    /// Derived by the owning Runtime from its trusted task record before launch.
+    #[serde(skip)]
+    pub stand_in_task_permissions: Option<StandInTaskPermissions>,
+    /// Set at launch for a trusted owner turn in a private assistant chat.
+    #[serde(skip)]
+    pub owner_stand_in_chat: bool,
+    /// Set only by the owning Runtime after resolving a persisted private assistant conversation.
+    #[serde(skip)]
+    pub stand_in_private_conversation: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -106,6 +158,7 @@ impl Default for ExecutionRequest {
             kb_tool_access_mode: FULL_KB_TOOL_ACCESS_MODE.to_owned(),
             skip_git_clone: false,
             new_session: false,
+            legacy_session_fallback: false,
             ephemeral: false,
             fork_runtime: None,
             inherited_sessions: Vec::new(),
@@ -126,12 +179,57 @@ impl Default for ExecutionRequest {
             runtime_auth_token: None,
             skill_identity_token: None,
             agent_home_runtime_task_id: None,
+            stand_in_task_permissions: None,
+            owner_stand_in_chat: false,
+            stand_in_private_conversation: false,
             extra: Map::new(),
         }
     }
 }
 
+/// Classify persisted managed Tasks, including those recorded before the explicit scope.
+pub fn project_group_task_labels(labels: &Value) -> bool {
+    labels["source"] == "project_automation"
+        && labels["projectGroupExecution"]
+            .as_bool()
+            .unwrap_or_else(|| {
+                // Existing managed Tasks predate the explicit group origin label.
+                labels["dispatchRole"] == "executor"
+                    || !labels["projectAutomationManagerSubtaskId"].is_null()
+            })
+}
+
 impl ExecutionRequest {
+    /// Project groups use their assigned Bot capabilities on every resumed turn.
+    pub fn project_group_execution(&self) -> bool {
+        self.extra
+            .get("task_data")
+            .is_some_and(|data| data["project_group_execution"] == true)
+            || self
+                .extra
+                .get("origin")
+                .is_some_and(Self::project_group_origin)
+    }
+
+    pub fn project_group_origin(origin: &Value) -> bool {
+        origin["dispatch_kind"] == "collaboration_group"
+            || origin["collaboration_dispatch_execution_id"]
+                .as_i64()
+                .is_some_and(|id| id > 0)
+            || origin
+                .get("dispatchId")
+                .or_else(|| origin.get("dispatch_id"))
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with("collaboration-group:"))
+    }
+
+    pub fn retain_project_group_scope(&mut self) {
+        self.extra.insert(
+            "task_data".into(),
+            serde_json::json!({"project_group_execution": true}),
+        );
+    }
+
     pub fn uses_ephemeral_codex_thread(&self) -> bool {
         self.ephemeral
             && self
@@ -270,7 +368,7 @@ fn value_string(value: Option<&Value>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::ExecutionRequest;
+    use super::{ExecutionRequest, StandInTaskPermissions};
     use serde_json::json;
 
     #[test]
@@ -328,5 +426,28 @@ mod tests {
 
         assert_eq!(request.task_id, "task-123");
         assert_eq!(request.subtask_id, "subtask-456");
+    }
+
+    #[test]
+    fn submitted_request_cannot_set_trusted_stand_in_task_permissions() {
+        let request: ExecutionRequest = serde_json::from_value(json!({
+            "stand_in_task_permissions": {"permissionMode": "full-access"},
+            "owner_stand_in_chat": true,
+            "stand_in_private_conversation": true
+        }))
+        .unwrap();
+        assert_eq!(request.stand_in_task_permissions, None);
+        assert!(!request.owner_stand_in_chat);
+        assert!(!request.stand_in_private_conversation);
+        let trusted = ExecutionRequest {
+            stand_in_task_permissions: Some(StandInTaskPermissions::default()),
+            owner_stand_in_chat: true,
+            stand_in_private_conversation: true,
+            ..Default::default()
+        };
+        let serialized = serde_json::to_value(trusted).unwrap();
+        assert!(serialized["stand_in_task_permissions"].is_null());
+        assert!(serialized["owner_stand_in_chat"].is_null());
+        assert!(serialized["stand_in_private_conversation"].is_null());
     }
 }

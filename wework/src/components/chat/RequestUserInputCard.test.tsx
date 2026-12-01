@@ -1,3 +1,4 @@
+import { setComposerValue } from '@/test/composer'
 import '@/i18n'
 
 import { openExternalUrl } from '@/lib/external-links'
@@ -36,9 +37,7 @@ test('shares a hosted draft while retaining the original structured response', a
     />
   )
   expect(screen.getByTestId('request-user-input-custom-details')).toHaveValue('Saved draft')
-  fireEvent.change(screen.getByTestId('request-user-input-custom-details'), {
-    target: { value: 'New reply' },
-  })
+  setComposerValue(screen.getByTestId('request-user-input-custom-details'), 'New reply')
   expect(change).toHaveBeenCalledWith({ details: 'New reply' })
   rerender(
     <RequestUserInputCard
@@ -250,6 +249,52 @@ const payload = {
 }
 
 describe('RequestUserInputCard', () => {
+  test.each([
+    ['mcp__probe__environment', {}, 'mcp__probe__environment'],
+    [
+      'Bash',
+      { command: 'cat "$HOME/path"', description: 'Read a file', timeout: 1000 },
+      'Bash\ncat "$HOME/path"\ndescription: Read a file\ntimeout: 1000',
+    ],
+  ] as const)(
+    'presents %s approval once and submits its original decision',
+    async (toolName, toolArguments, expected) => {
+      const onSubmit = vi.fn()
+      render(
+        <RequestUserInputCard
+          compact
+          payload={{
+            kind: 'request_user_input',
+            requestId: 'probe',
+            interactionKind: 'mcp_form',
+            toolName,
+            toolArguments,
+            questions: [
+              {
+                id: '__mcp_approval',
+                header: toolName,
+                question: toolName + '\n' + JSON.stringify(toolArguments),
+                options: [{ label: 'Allow' }, { label: 'Decline' }],
+              },
+            ],
+          }}
+          onSubmit={onSubmit}
+        />
+      )
+      expect(screen.getByTestId('request-user-input-question-__mcp_approval').textContent).toBe(
+        expected
+      )
+      expect(screen.getAllByText(toolName, { exact: false })).toHaveLength(1)
+      expect(screen.getByRole('button', { name: /仅允许一次/ })).toBeVisible()
+      await userEvent.click(screen.getByRole('button', { name: /拒绝本次工具调用/ }))
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          answers: { __mcp_approval: { answers: ['Decline'] } },
+        })
+      )
+    }
+  )
+
   test('localizes Codex approvals while submitting protocol decision values', async () => {
     const user = userEvent.setup()
     const onSubmit = vi.fn()
@@ -905,9 +950,7 @@ test('preserves a typed draft when another question arrives and submits both ans
     questions: [{ id: 'first', question: 'First?' }],
   }
   const { rerender } = render(<RequestUserInputCard payload={payload} onSubmit={onSubmit} />)
-  fireEvent.change(screen.getByTestId('request-user-input-custom-first'), {
-    target: { value: 'Draft answer' },
-  })
+  setComposerValue(screen.getByTestId('request-user-input-custom-first'), 'Draft answer')
   rerender(
     <RequestUserInputCard
       payload={{
