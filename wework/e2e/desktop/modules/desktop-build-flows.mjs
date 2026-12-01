@@ -33,6 +33,7 @@ import {
   assertConversationTextOccurrences,
   assertConversationTextOrder,
   sendPrompt,
+  verifyBackgroundTaskPlanRestoration,
   verifyQueuedFollowUpNavigation,
   verifyUserMessageNavigation,
   sendPromptWithButton,
@@ -1701,6 +1702,11 @@ async function verifyCloudProjectFlow(
     executorHome: cloudEnvironment.remoteExecutorEnv.WEGENT_EXECUTOR_HOME,
     sourceTaskRowTestId: taskRowTestId,
     workspacePath,
+  })
+  await verifyBackgroundTaskPlanRestoration({
+    composerSelector,
+    control,
+    expectedDeviceId: CLOUD_DEVICE_ID,
   })
 
   await verifyActiveGoalIdleUnreadLifecycle({

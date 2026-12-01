@@ -99,7 +99,7 @@ const CLOUD_CHECKPOINTS = [
   'connector-oauth',
 ]
 
-async function createCloudProjectFixture(control, workspacePath) {
+export async function createCloudProjectFixture(control, workspacePath) {
   await control.command('waitFor', '[data-testid="projects-create-button"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })

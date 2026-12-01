@@ -1,6 +1,7 @@
 // Print all tracked Wework E2E files and their declared checkpoint registrations.
 // Placement describes scheduling. Scenario-only checkpoints choose their own executor.
 import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -22,7 +23,9 @@ for (const [lane, entries] of lanes) {
     const scenario = catalog.CHECKPOINT_SCENARIO_MODULES[id]
     if (scenario) files.add(scenario)
   }
-  console.error(`${lane}: ${entries.length} entries, ${cases.length} checkpoints, ${files.size} explicit scenario files`)
+  console.error(
+    `${lane}: ${entries.length} entries, ${cases.length} checkpoints, ${files.size} explicit scenario files`
+  )
 }
 
 const owners = new Map()
@@ -36,12 +39,30 @@ for (const [id, scenario] of Object.entries(catalog.CHECKPOINT_SCENARIO_MODULES)
 const files = execFileSync('git', ['ls-files', '-z', '--', 'wework'], {
   cwd: root,
   encoding: 'utf8',
-}).split('\0').filter(path => path && /e2e|\.spec\./i.test(path))
-console.log('file\tcheckpoint\tCI placement')
+})
+  .split('\0')
+  .filter(path => path && /e2e|\.spec\./i.test(path))
+const ledger = readFileSync(
+  resolve(root, 'docs/zh/wework/developer-guide/executor-e2e-coverage.md'),
+  'utf8'
+)
+const decisions = new Map()
+const rows = ledger.matchAll(/^\| `(wework\/[^`]+)` \| ([^|]+?) \| (.+?) \|$/gm)
+for (const [, path, decision, reason] of rows) {
+  if (decisions.has(path)) throw new Error(`Duplicate review for ${path}`)
+  decisions.set(path, { decision, reason })
+}
+console.log('file\tcheckpoint\tCI placement\tcloud review\tevidence')
 for (const path of files) {
   const declaration = path.match(/^wework\/e2e\/desktop\/catalog\/(.+)\.json$/)
   const ids = declaration ? [declaration[1]] : owners.get(path) ?? []
   const placements = new Set(ids.flatMap(id => routes.get(id) ?? []))
-  console.log([path, ids.join(','), [...placements].join(',')].join('\t'))
+  const review = decisions.get(path)
+  if (!review) throw new Error(`Missing executor review for ${path}`)
+  decisions.delete(path)
+  console.log(
+    [path, ids.join(','), [...placements].join(','), review.decision, review.reason].join('\t')
+  )
 }
+if (decisions.size) throw new Error(`Stale review paths: ${[...decisions.keys()].join(', ')}`)
 console.error(`${files.length} tracked files`)

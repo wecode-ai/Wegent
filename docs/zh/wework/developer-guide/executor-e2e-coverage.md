@@ -22,6 +22,10 @@ sidebar_position: 80
 | 撤回还没轮到的云端工作树任务 | 在已占满执行槽的云端设备上发起第二个任务，看到排队后归档取消 | 该任务 ID 的远端索引标记已归档，取消前后均无模型调用、工作树目录或容器目录 | cloud-worktree-queued-cancel |
 | 查看云端任务改动的文件并在相同目录使用终端 | 在远端工作树任务打开文件、Git 面板和终端 | 目标设备记录的终端目录等于任务的工作树，文件面板与 Git 面板展示该工作树专属的变更 | cloud-worktree-tools |
 | 归档后恢复尚有本地改动的云端工作树 | 归档运行中的任务，撤销后再归档，从归档设置恢复 | 远端工作树记录包含快照引用和提交，恢复后的标记文件内容与归档前一致 | cloud-worktree-archive-restore |
+| 请求云端执行器制订计划，稍后切回查看 | 在原云端任务选择计划模式、提交请求，离开会话，待响应完成后重新打开 | 核对新请求的执行设备 ID 和恢复后的原任务 ID，检查计划步骤显示在计划卡片中 | core-task-flow |
+| 将项目事项分配给远端智能体 | 等待远端设备在线，建立云端项目并配置执行环境，创建智能体后指派事项 | 运行和完成记录的 runtimeDeviceId 对应所选设备，同一事项进入待审，工作区与运行任务 ID 均已持久化 | collaboration-remote-agent-dispatch |
+| 在云端项目里让小组协作并继续成员会话 | 为项目配置远端执行环境，创建小组并指派事项，打开执行记录回复成员 | 检查成员执行的设备 ID，回复后核对会话绑定与成员任务记录 | collaboration-remote-group-coordinate |
+| 在云端项目中生成并查看交付文件 | 打开云端项目，发送生成文件请求，点击会话里的文件引用，重载窗口再打开产物卡片 | 同一本地断言核对声明元数据、唯一卡片、预览与源码，云端额外核对当前任务设备及工作目录 | device-artifact-declaration |
 
 ## 文件清单
 
@@ -243,15 +247,15 @@ sidebar_position: 80
 | `wework/e2e/desktop/catalog/workbench-control.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
 | `wework/e2e/desktop/catalog/workbench-mode.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
 | `wework/e2e/desktop/catalog/workspace-attachments.json` | 需要 | createCloudAttachmentVerification：远端项目内提交并检查附件 |
-| `wework/e2e/desktop/checkpoint-catalog.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/checkpoint-result.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/checkpoint-scenario-env.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/checkpoint-scheduler.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/checkpoint-catalog.mjs` | 无需独立执行 | 加载、校验 checkpoint 目录并生成分片和路径映射 |
+| `wework/e2e/desktop/checkpoint-result.mjs` | 无需独立执行 | 从 runner 结果中拒绝失败的 checkpoint |
+| `wework/e2e/desktop/checkpoint-scenario-env.mjs` | 无需独立执行 | 为 checkpoint 选择场景模块和启动环境 |
+| `wework/e2e/desktop/checkpoint-scheduler.mjs` | 无需独立执行 | 按资源约束调度桌面用例 |
 | `wework/e2e/desktop/checkpoint-scheduler.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
-| `wework/e2e/desktop/checkpoints.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/checkpoints.mjs` | 无需独立执行 | 选择运行参数并展开组合 checkpoint |
 | `wework/e2e/desktop/checkpoints.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
 | `wework/e2e/desktop/coordination-history-registration.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
-| `wework/e2e/desktop/desktop-cpu-benchmark.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/desktop-cpu-benchmark.mjs` | 无需独立执行 | 在测试宿主采样进程 CPU 计数 |
 | `wework/e2e/desktop/desktop-cpu-benchmark.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
 | `wework/e2e/desktop/fixtures/clipboard-history-image.json` | 随场景 | 夹具、协议服务或资源，由使用它的场景验证 |
 | `wework/e2e/desktop/fixtures/connection-dingtalk-cli.rs` | 随场景 | 夹具、协议服务或资源，由使用它的场景验证 |
@@ -291,20 +295,20 @@ sidebar_position: 80
 | `wework/e2e/desktop/modules/browser-full-control.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/modules/bundled-plugin-upgrades.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/modules/bundled-runtime-cache.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/cached-history-search.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/cached-history-search.mjs` | 需要 | cloud-history-search 调用 verifyCachedHistorySearch 检查云端会话历史的桌面缓存 |
 | `wework/e2e/desktop/modules/cleanup.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/cloud-attachment-flow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/cloud-attachment-flow.mjs` | 需要 | workspace-attachments 从云端项目提交附件并核对已提交任务与路径引用 |
 | `wework/e2e/desktop/modules/cloud-checkpoint-flows.mjs` | 需要 | createCloudProjectFixture：选择 CLOUD_DEVICE_ID 并创建项目会话 |
 | `wework/e2e/desktop/modules/cloud-config-model-service.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/modules/cloud-config-recovery-evidence.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/modules/cloud-config-restart-readiness.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/modules/cloud-device-lifecycle-flow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/modules/cloud-environment.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/cloud-history-search.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/cloud-history-search.mjs` | 需要 | conversation-state：API 准备云端多轮历史，用户在桌面搜索、跳转、重试并打开匹配的消息 |
 | `wework/e2e/desktop/modules/cloud-login-proxy-fixtures.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/modules/cloud-model-recovery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/modules/cloud-permanent-worktree-flow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/cloud-question-attachments.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/cloud-question-attachments.mjs` | 需要 | cloud-model-recovery：API 在指定设备创建任务，桌面提交 Socket 问题答案，云端实际读取附件字节；另两种 HTTP 答题由协议驱动 |
 | `wework/e2e/desktop/modules/cloud-runtime-request.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/modules/cloud-sidebar-project-flow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/modules/cloud-worktree-flows.mjs` | 需要 | launchTask 和五个 verify 函数读取远端 runtime-work 与工作树 |
@@ -759,7 +763,7 @@ sidebar_position: 80
 | `wework/e2e/desktop/modules/temporary-chat-legacy-recovery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/modules/temporary-chat-log.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/modules/terminal-compatibility-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/terminal-history-search.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/terminal-history-search.mjs` | 需要 | cloud-history-search 调用 verifyTerminalHistorySearch 和 verifyNativeTerminalHistorySearch 验证命中与定位 |
 | `wework/e2e/desktop/modules/transcript-restoration.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/modules/transport-fault-proxy.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/modules/unconfigured-issue-archive.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
@@ -798,28 +802,28 @@ sidebar_position: 80
 | `wework/e2e/desktop/modules/workbench-schema-compatibility.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/modules/workspace-agent-setup.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/modules/workspace-attachment-evidence.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/workspace-file-access-flow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/workspace-file-chunks-flow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/workspace-file-access-flow.mjs` | 需要 | workspace-attachments 的远端工作区外文件访问协议检查 |
+| `wework/e2e/desktop/modules/workspace-file-chunks-flow.mjs` | 需要 | workspace-attachments 的远端分块传输协议断言，不单独计作桌面发起任务 |
 | `wework/e2e/desktop/modules/workspace-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/workspace-git-review-flow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/workspace-git-review-flow.mjs` | 需要 | workspace-attachments 直接向 CLOUD_DEVICE_ID 发送 Git 命令，验证暂存与未暂存差异 |
 | `wework/e2e/desktop/modules/workspace-review-refresh-flow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/modules/workspace-tab-return.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/modules/zip-fixtures.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/port-reservation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/process-identity.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/process-instance.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/process-lifecycle.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/process-output.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/remote-device-extension.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/resource-budget-report.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/resource-usage.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/result-retention.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/run-checkpoints.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/run-with-keyring.sh` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/run-with-openbox.sh` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/run-with-xvfb.sh` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/port-reservation.mjs` | 无需独立执行 | 为测试进程预留端口 |
+| `wework/e2e/desktop/process-identity.mjs` | 无需独立执行 | 比对宿主进程身份以回收测试进程 |
+| `wework/e2e/desktop/process-instance.mjs` | 无需独立执行 | 采集宿主进程实例标识 |
+| `wework/e2e/desktop/process-lifecycle.mjs` | 无需独立执行 | 管理测试子进程生命周期并记录退出诊断 |
+| `wework/e2e/desktop/process-output.mjs` | 无需独立执行 | 收集测试子进程输出并等待输出流关闭 |
+| `wework/e2e/desktop/remote-device-extension.mjs` | 随设备接入故事 | 校验接入命令的后端地址、Socket 地址与设备端口，入口为 remote-device-onboarding |
+| `wework/e2e/desktop/resource-budget-report.mjs` | 无需独立执行 | 采集 checkpoint 的数据库和 Redis 资源预算 |
+| `wework/e2e/desktop/resource-usage.mjs` | 无需独立执行 | 计算数据库与 Redis 采样差值 |
+| `wework/e2e/desktop/result-retention.mjs` | 无需独立执行 | 按运行活动保留测试结果 |
+| `wework/e2e/desktop/run-checkpoints.mjs` | 无需独立执行 | 以 scope 选择并调度实际 checkpoint |
+| `wework/e2e/desktop/run-with-keyring.sh` | 无需独立执行 | 为 Linux 测试进程创建独立密钥环 |
+| `wework/e2e/desktop/run-with-openbox.sh` | 无需独立执行 | 为桌面进程提供隔离窗口管理器 |
+| `wework/e2e/desktop/run-with-xvfb.sh` | 无需独立执行 | 提供隔离的 X 显示器及 Xauthority |
 | `wework/e2e/desktop/runtime-im-questions-registration.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
-| `wework/e2e/desktop/scenario-loader.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/scenario-loader.mjs` | 无需独立执行 | 装载场景模块并校验接口 |
 | `wework/e2e/desktop/scenarios/app-upgrade.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/scenarios/archived-fork-cleanup.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/scenarios/archived-worktree-cleanup.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
@@ -837,7 +841,7 @@ sidebar_position: 80
 | `wework/e2e/desktop/scenarios/cloud-http-authorization.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/scenarios/cloud-login-proxy.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/scenarios/cloud-model-recovery.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/cloud-runtime-recovery.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/scenarios/cloud-runtime-recovery.scenario.mjs` | 需要 | cloud-model-recovery 装配问答附件及云端恢复流程 |
 | `wework/e2e/desktop/scenarios/codex-catalog-context.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/scenarios/codex-catalog-reasoning.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/scenarios/codex-cloud-config-recovery.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
@@ -856,15 +860,15 @@ sidebar_position: 80
 | `wework/e2e/desktop/scenarios/collaboration-issue-comment-attachments.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/scenarios/collaboration-issue-mcp-comments.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/scenarios/collaboration-issue-task-discovery.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-local-agent-dispatch.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-local-group-cancellation.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-local-group-coordinate.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/scenarios/collaboration-local-agent-dispatch.scenario.mjs` | 需要 | 本地事项指派有远端对应故事 collaboration-remote-agent-dispatch，设备和 API 各自真实 |
+| `wework/e2e/desktop/scenarios/collaboration-local-group-cancellation.scenario.mjs` | 需要 | 用户停止负责人规划，验证请求中断、事项动态和终态；对应远端小组场景尚缺相同的停止操作 |
+| `wework/e2e/desktop/scenarios/collaboration-local-group-coordinate.scenario.mjs` | 需要 | 本地小组调度有远端对应故事 collaboration-remote-group-coordinate |
 | `wework/e2e/desktop/scenarios/collaboration-local-status-automation.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/scenarios/collaboration-milestones.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/scenarios/collaboration-personal-device-self-use.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/scenarios/collaboration-personal-issues.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-remote-agent-dispatch.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-remote-group-coordinate.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/scenarios/collaboration-remote-agent-dispatch.scenario.mjs` | 需要 | 授权远端执行环境后指派事项，核对运行与完成记录的 runtimeDeviceId 以及独立工作目录 |
+| `wework/e2e/desktop/scenarios/collaboration-remote-group-coordinate.scenario.mjs` | 需要 | 配置远端设备，指派协作小组，核对成员继续执行的设备 ID 和会话绑定 |
 | `wework/e2e/desktop/scenarios/collaboration-runtime-reconciliation.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/scenarios/collaboration-shared-core.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/scenarios/collaboration-template-app-device-routing.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
@@ -887,7 +891,7 @@ sidebar_position: 80
 | `wework/e2e/desktop/scenarios/coordination-history.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/scenarios/coordination-runtime.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/scenarios/desktop-device-identity.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/device-artifact-declaration.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/scenarios/device-artifact-declaration.scenario.mjs` | 需要 | 基于设备 API 的任务保留独立下载断言。云端项目故事复用 runtimeArtifact.verify，实际在 Wework 发起任务、检查目标设备并打开产物 |
 | `wework/e2e/desktop/scenarios/dots-closed-loops.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/scenarios/dsh-owner-capture.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/scenarios/embedded-browser-agent.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
@@ -914,7 +918,7 @@ sidebar_position: 80
 | `wework/e2e/desktop/scenarios/issue-notification-read.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/scenarios/issue-reference-open.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/scenarios/loaded-compaction-profile.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/local-artifact-declaration.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/scenarios/local-artifact-declaration.scenario.mjs` | 需要 | verify 校验真实声明命令生成的产物元数据、唯一引用卡、相对路径预览和重载恢复；云端复用同一验证函数 |
 | `wework/e2e/desktop/scenarios/local-task-project-path-collision.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/scenarios/local-terminal.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
 | `wework/e2e/desktop/scenarios/mcp-app-session-regression.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
@@ -1038,15 +1042,15 @@ sidebar_position: 80
 | `wework/e2e/desktop/support/mysql-helper.py` | 随场景 | 夹具、协议服务或资源，由使用它的场景验证 |
 | `wework/e2e/desktop/support/plugin-write-lease.py` | 随场景 | 夹具、协议服务或资源，由使用它的场景验证 |
 | `wework/e2e/desktop/support/registration-capabilities.py` | 随场景 | 夹具、协议服务或资源，由使用它的场景验证 |
-| `wework/e2e/desktop/task-flow.e2e.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/upgrade-suite.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/task-flow.e2e.mjs` | 无需独立执行 | 桌面 E2E 进程入口，行为由 task-flow-main 分派 |
+| `wework/e2e/desktop/upgrade-suite.mjs` | 无需独立执行 | 定义包升级和回滚验证范围及凭据保留判定 |
 | `wework/e2e/desktop/upgrade-user-environment.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
 | `wework/e2e/desktop/upgrade-user-home.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
-| `wework/e2e/desktop/windows-owned-process-verification.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/windows-owned-process.cs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/windows-owned-process.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/windows-owned-process.ps1` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/xvfb-display.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/windows-owned-process-verification.mjs` | 无需独立执行 | 检查 Windows 测试进程所有权 |
+| `wework/e2e/desktop/windows-owned-process.cs` | 无需独立执行 | Windows 测试进程的原生生命周期控制 |
+| `wework/e2e/desktop/windows-owned-process.mjs` | 无需独立执行 | 组装 Windows 命令行并启动受管理的应用 |
+| `wework/e2e/desktop/windows-owned-process.ps1` | 无需独立执行 | 在 Windows 测试宿主启动及记录应用进程 |
+| `wework/e2e/desktop/xvfb-display.mjs` | 无需独立执行 | 为并行桌面测试分配 X 显示器 |
 | `wework/e2e/desktop/xvfb-lifecycle.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
 | `wework/e2e/fixtures/wework-app.ts` | 随场景 | 夹具、协议服务或资源，由使用它的场景验证 |
 | `wework/e2e/tests/app-shell.spec.ts` | 无需 | 验证登录页和自动化 bridge |
@@ -1081,15 +1085,15 @@ sidebar_position: 80
 | `wework/electron/src/host/e2e-window-size.ts` | 随场景 | 应用自动化通道或宿主实现，由调用方场景确定执行器 |
 | `wework/electron/src/host/notification-reply-e2e.test.ts` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
 | `wework/electron/src/host/notification-reply-e2e.ts` | 随场景 | 应用自动化通道或宿主实现，由调用方场景确定执行器 |
-| `wework/plans/WEWORKC2FA61-351-electron-e2e-migration.md` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/scripts/build-desktop-e2e-client.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/plans/WEWORKC2FA61-351-electron-e2e-migration.md` | 无需独立执行 | 历史迁移清单 |
+| `wework/scripts/build-desktop-e2e-client.mjs` | 无需独立执行 | 构建桌面 E2E 客户端 |
 | `wework/scripts/desktop-e2e-client-bundle.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
-| `wework/scripts/desktop-e2e-inventory-codec.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/scripts/desktop-e2e-mobile-builders.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/scripts/desktop-e2e-inventory-codec.mjs` | 无需独立执行 | 解压测试接收的设备清单 |
+| `wework/scripts/desktop-e2e-mobile-builders.mjs` | 无需独立执行 | 向桌面 runner 导出移动端请求构造器 |
 | `wework/scripts/desktop-e2e-readiness.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
 | `wework/scripts/desktop-e2e-result-retention.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
 | `wework/scripts/electron-e2e-launch-arguments.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
-| `wework/scripts/lib/desktop-e2e-build.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/scripts/lib/desktop-e2e-build.mjs` | 无需独立执行 | 定位并准备共享的桌面构建产物 |
 | `wework/scripts/lib/desktop-e2e-build.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
 | `wework/src/e2e/archived-interaction-readiness.test.ts` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
 | `wework/src/e2e/automation-initialization.test.ts` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |

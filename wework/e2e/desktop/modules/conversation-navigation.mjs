@@ -372,7 +372,7 @@ async function ensurePlanMode(control) {
   })
 }
 
-async function verifyBackgroundTaskPlanRestoration({ composerSelector, control }) {
+async function verifyBackgroundTaskPlanRestoration({ composerSelector, control, expectedDeviceId }) {
   const initialSnapshot = JSON.parse(await control.command('snapshot', 'body'))
   assert.ok(
     initialSnapshot.testIds.includes('add-context-button') &&
@@ -385,7 +385,11 @@ async function verifyBackgroundTaskPlanRestoration({ composerSelector, control }
   const taskPlanDebugSnapshot = JSON.parse(
     await control.command('getWorkbenchDebugSnapshot', 'body')
   )
-  const taskPlanTaskId = taskPlanDebugSnapshot.workbench?.currentRuntimeTask?.taskId
+  const task = taskPlanDebugSnapshot.workbench?.currentRuntimeTask
+  if (expectedDeviceId) {
+    assert.equal(task?.deviceId, expectedDeviceId, 'The plan request reached the wrong executor')
+  }
+  const taskPlanTaskId = task?.taskId
   assert.ok(taskPlanTaskId, 'The task-plan scenario did not expose its runtime task ID')
   const taskPlanTaskRowTestId = `runtime-local-task-row-${taskPlanTaskId}`
   await control.command('waitFor', `[data-testid="${taskPlanTaskRowTestId}"]`, {
