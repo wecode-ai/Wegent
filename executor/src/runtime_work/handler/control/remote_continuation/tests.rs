@@ -302,9 +302,8 @@ fn remote_continuation_preserves_source_target_and_backend_denials() {
                 .unwrap_err();
             assert_eq!(error.code, "permission_denied");
             assert_eq!(probe.sends.lock().unwrap().len(), 1);
-            // External/delegated source sessions still cannot acquire personal control.
+            // Source-triggered work and delegation still cannot acquire personal control.
             for origin in [
-                json!({"type":"stand_in_identity"}),
                 json!({"type":"connection_work"}),
                 json!({"type":"dingtalk_work"}),
             ] {
@@ -322,6 +321,21 @@ fn remote_continuation_preserves_source_target_and_backend_denials() {
                 assert_eq!(error.code, "permission_denied");
                 assert_eq!(probe.sends.lock().unwrap().len(), 1);
             }
+            probe.write_denied.store(false, Ordering::SeqCst);
+            let mut stand_in = seed(&handler, "caller");
+            stand_in.runtime_handle["origin"] =
+                json!({"type":"stand_in_identity","userId":7,"standInId":"assistant"});
+            handler.store.upsert_task(stand_in);
+            let accepted = handler
+                .control_operation(
+                    &ctx,
+                    "continue_conversation",
+                    args("other-device", "remote-task", "stand-in-source"),
+                )
+                .await
+                .unwrap();
+            assert_eq!(accepted["operation"]["delivery_status"], "accepted");
+            assert_eq!(probe.sends.lock().unwrap().len(), 2);
             assert!(!denied.to_string().contains("synthetic-token"));
             assert!(!denied.to_string().contains("private-secret"));
             for server in servers {

@@ -85,3 +85,108 @@ fn account_auth_adapters_must_be_packaged() {
     let parsed = parse(&package).unwrap();
     assert_eq!(parsed.components["connectors"][0]["slug"], "demo");
 }
+
+#[test]
+fn release_skill_layouts_match_shared_package_fixtures() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../shared/protocol/plugin_skill_discovery_cases.json"
+    )))
+    .unwrap();
+    for case in cases {
+        for prefix in ["", "package/", "package/./"] {
+            let manifest = format!("{prefix}.claude-plugin/plugin.json");
+            let manifest_bytes = case["manifest"].to_string();
+            let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            let options = SimpleFileOptions::default();
+            writer.start_file(manifest, options).unwrap();
+            writer.write_all(manifest_bytes.as_bytes()).unwrap();
+            for directory in case["directories"].as_array().unwrap() {
+                writer
+                    .add_directory(format!("{prefix}{}", directory.as_str().unwrap()), options)
+                    .unwrap();
+            }
+            for path in case["files"].as_array().unwrap() {
+                writer
+                    .start_file(format!("{prefix}{}", path.as_str().unwrap()), options)
+                    .unwrap();
+                writer.write_all(b"# Skill").unwrap();
+            }
+
+            let parsed = parse(&writer.finish().unwrap().into_inner()).unwrap();
+
+            let skills = parsed.components["skills"].as_array().unwrap();
+            let paths = skills
+                .iter()
+                .map(|skill| &skill["path"])
+                .collect::<Vec<_>>();
+            assert_eq!(
+                json!(paths),
+                case["paths"],
+                "case={} prefix={prefix}",
+                case["name"]
+            );
+            for skill in skills {
+                let path = skill["path"].as_str().unwrap();
+                let name = if path == "." {
+                    case["manifest"]["name"].as_str().unwrap()
+                } else {
+                    path.rsplit('/').next().unwrap()
+                };
+                assert_eq!(skill["name"], name);
+            }
+        }
+    }
+}
+
+#[test]
+fn release_skill_metadata_matches_shared_frontmatter_fixtures() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../shared/protocol/plugin_skill_frontmatter_cases.json"
+    )))
+    .unwrap();
+    for case in cases {
+        let package = archive(&[
+            (".claude-plugin/plugin.json", br#"{"name":"example"}"#),
+            ("SKILL.md", case["content"].as_str().unwrap().as_bytes()),
+        ]);
+
+        let parsed = parse(&package).unwrap();
+
+        assert_eq!(
+            parsed.components["skills"],
+            json!([{"name":case["skill_name"],"description":case["description"],"path":"."}]),
+            "case={}",
+            case["name"]
+        );
+    }
+}
+
+#[test]
+fn release_skills_report_invalid_declared_directories_or_encoding() {
+    for declaration in [
+        json!("../outside"),
+        json!("./C:outside"),
+        Value::Null,
+        json!("readme/child"),
+    ] {
+        let manifest = json!({"name":"demo","skills":declaration}).to_string();
+        let package = archive(&[
+            (".codex-plugin/plugin.json", manifest.as_bytes()),
+            ("readme", b"file"),
+        ]);
+        assert!(parse(&package).is_err(), "skills={declaration}");
+    }
+
+    let package = archive(&[
+        (
+            ".codex-plugin/plugin.json",
+            br#"{"name":"demo","skills":"review"}"#,
+        ),
+        ("review/SKILL.md", b"\xff"),
+    ]);
+    let error = parse(&package).unwrap_err();
+    assert!(error.detail_message().unwrap().contains("review/SKILL.md"));
+    assert!(error.detail_message().unwrap().contains("UTF-8"));
+}

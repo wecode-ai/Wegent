@@ -18,6 +18,7 @@ export function MilestonePicker({
   disabled,
   compact = false,
   appearance = 'field',
+  triggerClassName,
   label,
   noneLabel,
   errorLabel,
@@ -37,6 +38,7 @@ export function MilestonePicker({
   disabled?: boolean
   compact?: boolean
   appearance?: 'field' | 'property'
+  triggerClassName?: string
   label: string
   noneLabel: string
   errorLabel: string
@@ -77,15 +79,16 @@ export function MilestonePicker({
           testId={testId}
           accessibleLabel={label}
           appearance={appearance === 'property' && compact ? 'property' : 'outline'}
-          density={compact ? 'dense' : 'default'}
+          density={compact || appearance === 'property' ? 'dense' : 'default'}
           value={value === undefined ? null : (value ?? '')}
           disabled={disabled || busy || query.loading || query.error}
           searchPlaceholder={searchLabel}
           emptyLabel={emptyLabel}
           className={
-            appearance === 'property'
+            triggerClassName ??
+            (appearance === 'property'
               ? 'task-detail-state-assignee'
-              : `${allLabel ? 'milestone-picker-filter project-board-compact-action ' : ''}inline-flex min-h-8 min-w-0 max-w-full items-center gap-2 rounded-lg border border-border bg-background px-3 text-xs text-text-secondary hover:bg-muted max-md:min-h-11`
+              : `${allLabel ? 'milestone-picker-filter project-board-compact-action ' : ''}inline-flex min-h-8 min-w-0 max-w-full items-center gap-2 rounded-lg border border-border bg-background px-3 text-xs text-text-secondary hover:bg-muted max-md:min-h-11`)
           }
           triggerContent={
             <>
