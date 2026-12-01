@@ -1069,6 +1069,7 @@ export function createDesktopScenario({
         owner: await request('/api/users/me'),
         projectId: project.id,
         originalIssueId: delegated.id,
+        pickerDeviceId: REMOTE_DOCKER_DEVICE_ID,
         taskId: parent.runtimeTaskId,
         uiTimeoutMs,
         createIssue: (control, projectId, request, owner, timeoutMs, title) =>

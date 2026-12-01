@@ -43,6 +43,7 @@ import {
   ACTIVE_COMPOSER_SELECTOR,
   CLOUD_DEVICE_ID,
   REMOTE_DOCKER_DEVICE_ID,
+  createSingleRootLocalProject,
   processIsAlive,
   selectE2EModel,
 } from '../modules/shared.mjs'
@@ -928,6 +929,7 @@ export async function createDesktopScenario({
             businessWorkspace = join(homePath, 'native-plugin-chat')
             await mkdir(businessWorkspace, { recursive: true })
             await control.command('click', '[data-testid="new-chat-button"]')
+            await createSingleRootLocalProject(control, businessWorkspace, 'Native plugin chat')
             await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR)
             await selectE2EModel(control)
             await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: prompt })
