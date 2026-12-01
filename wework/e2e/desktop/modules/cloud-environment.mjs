@@ -976,7 +976,7 @@ class RealCloudEnvironment {
     return environment
   }
 
-  async startRemoteExecutor(executorBinary) {
+  async startRemoteExecutor(executorBinary, prepareRemoteExecutor) {
     this.executorBinary = executorBinary
     const remoteHome = join(resultDir, 'cloud-executor-home')
     const remoteDockerHome = join(resultDir, 'remote-docker-executor-home')
@@ -1031,6 +1031,10 @@ class RealCloudEnvironment {
       this.remoteDockerExecutorEnv.WEGENT_EXECUTOR_VERSION = CLOUD_DEVICE_LIFECYCLE_SIBLING_VERSION
       await this.provisionLifecycleSandbox()
     }
+    await prepareRemoteExecutor?.({
+      codexHome: this.remoteCodexHome,
+      appEnvironment: this.remoteExecutorEnv,
+    })
     this.remoteExecutor = await this.spawnExecutor(
       this.remoteExecutorEnv,
       this.remoteExecutorLogPath

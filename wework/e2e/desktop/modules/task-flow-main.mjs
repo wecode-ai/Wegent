@@ -1366,7 +1366,10 @@ async function main() {
         ? (
             await Promise.all([
               desktopAppPromise,
-              cloudEnvironment.startRemoteExecutor(executorBinary),
+              cloudEnvironment.startRemoteExecutor(
+                executorBinary,
+                desktopScenario?.prepareRemoteExecutor
+              ),
             ])
           )[0]
         : await desktopAppPromise
