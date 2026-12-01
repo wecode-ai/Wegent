@@ -18,7 +18,6 @@ import {
   personalPluginListingType,
 } from '../pluginOwnerLocalPackage'
 import { createDefaultPluginApi } from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
-import type { InstalledPluginItem } from '@/components/plugins/PluginManagementRows'
 import type { PluginWorkspaceServices } from './pluginWorkspaceTypes'
 
 interface PersonalPluginCloudScope {
@@ -378,21 +377,20 @@ export type PersonalPluginCloudInstall = ReturnType<typeof capturePersonalPlugin
 
 /** Rebind the owned source, then let the existing full refresh verify its device state. */
 export async function syncPersonalPluginToCurrentAccount({
-  plugin,
+  source,
   listing,
   sync,
   catalog,
   operations,
   t,
 }: Pick<PluginWorkspaceServices, 'catalog' | 'operations' | 't'> & {
-  plugin: InstalledPluginItem
+  source: LocalPluginSource
   listing: PluginMarketplaceItem
   sync: NonNullable<PersonalPluginCloudInstall>
 }) {
   const isCurrent = catalog.captureScope()
   if (
     !isCurrent() ||
-    !isLocalPersonalPlugin(plugin.raw) ||
     listing.accessRole !== 'owner' ||
     listing.visibility !== 'personal' ||
     operations.getSnapshot().installingMarketplacePluginIds.has(listing.id)
@@ -406,7 +404,7 @@ export async function syncPersonalPluginToCurrentAccount({
   })
   let completed: boolean
   try {
-    completed = await sync(plugin.raw, { id: listing.id, name: listing.name })
+    completed = await sync(source, { id: listing.id, name: listing.name })
   } finally {
     operations.finishInstall(listing.id)
   }

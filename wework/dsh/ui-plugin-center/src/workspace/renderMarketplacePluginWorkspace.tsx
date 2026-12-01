@@ -154,6 +154,10 @@ export function renderMarketplacePluginWorkspace({
         ]) ??
         (installedDetail && isPackableCreatedPlugin(installedDetail) ? installedDetail : null))
       : null
+    const syncSource =
+      packableCreated && isLocalPersonalPlugin(packableCreated.raw)
+        ? packableCreated.raw
+        : selectedMarketplacePlugin.localPersonalSource
     const isOwnedPersonalListing =
       selectedMarketplacePlugin.accessRole === 'owner' &&
       selectedMarketplacePlugin.visibility === 'personal'
@@ -275,14 +279,10 @@ export function renderMarketplacePluginWorkspace({
               : undefined
           }
           onSyncToAccount={
-            packableCreated &&
-            isLocalPersonalPlugin(packableCreated.raw) &&
-            selectedMarketplacePlugin?.accessRole === 'owner' &&
-            selectedMarketplacePlugin.visibility === 'personal' &&
-            syncPersonalPluginInBackground
+            syncSource && isOwnedPersonalListing && syncPersonalPluginInBackground
               ? () =>
                   void syncPersonalPluginToCurrentAccount({
-                    plugin: packableCreated,
+                    source: syncSource,
                     listing: selectedMarketplacePlugin,
                     sync: syncPersonalPluginInBackground,
                     catalog,
