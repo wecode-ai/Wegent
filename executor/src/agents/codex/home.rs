@@ -36,21 +36,7 @@ pub(super) fn codex_subscription_enabled() -> bool {
 pub(crate) use wegent_runtime_config::paths::wework_codex_home;
 
 /// Creates and normalizes the isolated Codex home before app-server startup.
-#[cfg(test)]
 pub(super) fn prepare_wework_codex_home(codex_home: &Path) -> Result<(), String> {
-    prepare_wework_codex_home_with_auth(codex_home, codex_subscription_enabled())
-}
-
-/// Creates and normalizes the isolated Codex home with an explicit auth mode.
-///
-/// The shared app-server can outlive a transient ChatGPT cloud-config failure.
-/// When that happens the executor restarts the app-server in router-only mode,
-/// removing the managed ChatGPT auth link so WeWork and local models remain
-/// usable while the subscription account is offline.
-pub(super) fn prepare_wework_codex_home_with_auth(
-    codex_home: &Path,
-    auth_enabled: bool,
-) -> Result<(), String> {
     fs::create_dir_all(codex_home).map_err(|error| {
         format!(
             "failed to create Codex home {}: {error}",
@@ -58,7 +44,7 @@ pub(super) fn prepare_wework_codex_home_with_auth(
         )
     })?;
     require_known_auth_preference()?;
-    if !auth_enabled {
+    if !codex_subscription_enabled() {
         remove_managed_codex_auth(codex_home)?;
     }
     normalize_wework_codex_config(codex_home)?;

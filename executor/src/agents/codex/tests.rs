@@ -1703,35 +1703,6 @@ fn prepare_wework_codex_home_removes_existing_link_when_subscription_disabled() 
     let _ = fs::remove_dir_all(root);
 }
 
-#[cfg(unix)]
-#[test]
-fn prepare_wework_codex_home_with_auth_removes_managed_link_for_router_mode() {
-    let _lock = crate::test_env::lock();
-    let root = unique_test_path("wework-codex-home-router-only");
-    let user_codex_home = root.join("user-codex");
-    let codex_home = root.join("wework-codex");
-    let source_auth = user_codex_home.join("auth.json");
-    let linked_auth = codex_home.join("auth.json");
-    let _codex_home = EnvRestore::capture(CODEX_HOME_ENV);
-    let _subscription_env = EnvRestore::capture(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV);
-
-    fs::create_dir_all(source_auth.parent().expect("auth parent should exist"))
-        .expect("user Codex home should be created");
-    fs::write(&source_auth, br#"{"token":"shared"}"#).expect("auth should be written");
-    env::set_var(CODEX_HOME_ENV, &user_codex_home);
-    env::set_var(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV, "true");
-
-    fs::create_dir_all(&codex_home).unwrap();
-    std::os::unix::fs::symlink(&source_auth, &linked_auth).unwrap();
-
-    prepare_wework_codex_home_with_auth(&codex_home, false)
-        .expect("Codex home should remove managed auth");
-    assert!(!linked_auth.exists());
-    assert!(source_auth.is_file());
-
-    let _ = fs::remove_dir_all(root);
-}
-
 #[test]
 fn prepare_wework_codex_home_preserves_user_auth_file_when_subscription_disabled() {
     let _lock = crate::test_env::lock();

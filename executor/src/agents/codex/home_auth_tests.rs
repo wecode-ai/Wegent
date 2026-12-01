@@ -18,7 +18,7 @@ fn unknown_subscription_preference_preserves_credentials_and_refuses_access() {
     fs::write(root.path().join(MANAGED_AUTH_MARKER), []).unwrap();
     env::set_var(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV, "unavailable");
     assert!(!codex_subscription_enabled());
-    assert!(prepare_wework_codex_home_with_auth(root.path(), false).is_err());
+    assert!(prepare_wework_codex_home(root.path()).is_err());
     assert!(acquire_shared_auth(root.path(), Some(CodexAuthMode::WeworkRouter)).is_err());
     assert!(acquire_shared_auth(root.path(), None).is_err());
     assert_eq!(
@@ -27,7 +27,7 @@ fn unknown_subscription_preference_preserves_credentials_and_refuses_access() {
     );
     assert!(root.path().join(MANAGED_AUTH_MARKER).is_file());
     env::set_var(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV, "false");
-    prepare_wework_codex_home_with_auth(root.path(), false).unwrap();
+    prepare_wework_codex_home(root.path()).unwrap();
     assert!(!root.path().join("auth.json").exists());
 }
 
@@ -95,6 +95,8 @@ async fn standalone_router_launch_preserves_a_live_subscription_process_auth() {
 #[test]
 fn shared_auth_rejects_incompatible_mode_until_the_last_owner_releases() {
     let _lock = crate::test_env::lock();
+    let _preference = EnvRestore::capture(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV);
+    env::set_var(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV, "true");
     let root = tempfile::tempdir().unwrap();
     let _native_home = EnvRestore::capture(CODEX_HOME_ENV);
     let native_home = root.path().join("native");
@@ -120,13 +122,15 @@ fn shared_auth_rejects_incompatible_mode_until_the_last_owner_releases() {
     drop(second);
 
     let _router = acquire_shared_auth(&shared_home, router).unwrap();
-    assert!(!shared_home.join("auth.json").exists());
+    assert!(shared_home.join("auth.json").is_file());
     assert!(native_home.join("auth.json").is_file());
 }
 
 #[test]
-fn desktop_subscription_does_not_reimport_legacy_auth_after_router_degradation() {
+fn desktop_router_degradation_preserves_existing_subscription_auth() {
     let _lock = crate::test_env::lock();
+    let _preference = EnvRestore::capture(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV);
+    env::set_var(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV, "true");
     let root = tempfile::tempdir().unwrap();
     let _codex_home = EnvRestore::capture(CODEX_HOME_ENV);
     let _native_home = EnvRestore::capture(WEGENT_NATIVE_CODEX_HOME_ENV);
@@ -145,13 +149,13 @@ fn desktop_subscription_does_not_reimport_legacy_auth_after_router_degradation()
     fs::write(&marker, []).unwrap();
     env::set_var(CODEX_HOME_ENV, &shared_home);
     drop(acquire_shared_auth(&shared_home, Some(CodexAuthMode::WeworkRouter)).unwrap());
-    assert!(!managed_auth.exists());
-    assert!(!marker.exists());
+    assert!(managed_auth.is_file());
+    assert!(marker.is_file());
     assert!(native_auth.is_file());
 
     let _official = acquire_shared_auth(&shared_home, subscription).unwrap();
-    assert!(!managed_auth.exists());
-    assert!(!marker.exists());
+    assert!(managed_auth.is_file());
+    assert!(marker.is_file());
     assert!(native_auth.is_file());
 }
 
