@@ -22,6 +22,7 @@ from typing import (
     TYPE_CHECKING,
     Any,
     AsyncIterator,
+    Awaitable,
     Callable,
     Dict,
     List,
@@ -113,7 +114,7 @@ class SandboxWorkspaceWriteUnavailable(RuntimeError):
     """The selected runtime cannot safely accept a proxied workspace write."""
 
 
-_DeletionResult = TypeVar("_DeletionResult")
+_LifecycleResult = TypeVar("_LifecycleResult")
 
 
 class SandboxManager(metaclass=SingletonMeta):
@@ -190,20 +191,24 @@ class SandboxManager(metaclass=SingletonMeta):
                 if lease is None:
                     return self._repository.load_sandbox(task_key), lock_error
                 try:
-                    result = await self._create_sandbox_locked(
-                        shell_type=shell_type,
-                        user_id=user_id,
-                        user_name=user_name,
-                        timeout=timeout,
-                        workspace_ref=workspace_ref,
-                        bot_config=bot_config,
-                        metadata=sandbox_metadata,
-                        lease=lease,
+                    result = await self._await_lifecycle_operation(
+                        self._create_sandbox_locked(
+                            shell_type=shell_type,
+                            user_id=user_id,
+                            user_name=user_name,
+                            timeout=timeout,
+                            workspace_ref=workspace_ref,
+                            bot_config=bot_config,
+                            metadata=sandbox_metadata,
+                            lease=lease,
+                        )
                     )
                     if lease.lost.is_set():
                         return (
                             result[0],
-                            "Lost the distributed sandbox lifecycle lock; retry the request",
+                            SandboxLifecycleUnavailable(
+                                "Lost the distributed sandbox lifecycle lock; retry the request"
+                            ),
                         )
                     return result
                 finally:
@@ -956,10 +961,18 @@ class SandboxManager(metaclass=SingletonMeta):
 
     @staticmethod
     async def _await_sandbox_deletion(
-        delete: Callable[[], _DeletionResult],
-    ) -> _DeletionResult:
+        delete: Callable[[], _LifecycleResult],
+    ) -> _LifecycleResult:
+        return await SandboxManager._await_lifecycle_operation(
+            asyncio.to_thread(delete)
+        )
+
+    @staticmethod
+    async def _await_lifecycle_operation(
+        operation: Awaitable[_LifecycleResult],
+    ) -> _LifecycleResult:
         """Keep the caller's lease until the worker finishes, even if cancelled twice."""
-        worker = asyncio.create_task(asyncio.to_thread(delete))
+        worker = asyncio.ensure_future(operation)
         cancelled = False
         while not worker.done():
             try:

@@ -701,8 +701,9 @@ class TestSandboxManager:
         assert (error is None) == (prepare_status in (200, 404))
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("cancel_first", [False, True])
     async def test_create_sandbox_serializes_concurrent_requests_for_same_task(
-        self, sandbox_manager_with_mock_redis, mocker
+        self, sandbox_manager_with_mock_redis, mocker, cancel_first
     ):
         """Test concurrent creates for one task reuse one container startup."""
         manager = sandbox_manager_with_mock_redis
@@ -767,6 +768,13 @@ class TestSandboxManager:
             )
         )
         await start_entered.wait()
+        release = mocker.spy(manager, "_release_task_lifecycle_lease")
+        if cancel_first:
+            first_create.cancel()
+            await asyncio.sleep(0)
+            first_create.cancel()
+            await asyncio.sleep(0)
+            release.assert_not_awaited()
         second_create = asyncio.create_task(
             manager.create_sandbox(
                 shell_type="ClaudeCode",
@@ -778,13 +786,18 @@ class TestSandboxManager:
         await asyncio.sleep(0)
         release_start.set()
 
-        results = await asyncio.gather(first_create, second_create)
+        results = await asyncio.gather(
+            first_create, second_create, return_exceptions=True
+        )
 
         assert start_count == 1
-        assert results[0][1] is None
+        if cancel_first:
+            assert isinstance(results[0], asyncio.CancelledError)
+        else:
+            assert results[0][1] is None
+            assert results[0][0] is results[1][0]
         assert results[1][1] is None
-        assert results[0][0] is results[1][0]
-        assert results[0][0].base_url == "http://localhost:10001"
+        assert results[1][0].base_url == "http://localhost:10001"
 
     # ----- _build_sandbox_task Tests -----
 
