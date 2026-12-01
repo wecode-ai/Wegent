@@ -46,6 +46,19 @@ describe('Native plugin authorization', () => {
       ['executor.plugin_auth.configure', { configuration_revision: 2, session: null }],
     ])
   })
+  test('concurrent callers for the same account share the pending provision', async () => {
+    const pending = deferred()
+    const { authorization, request, pluginNativeSession } = fixture(
+      vi.fn().mockReturnValue(pending.promise)
+    )
+    const first = authorization.configure('https://backend/api', 'access-secret')
+    const second = authorization.configure('https://backend/api', 'access-secret')
+    pending.resolve(session)
+    const statuses = await Promise.all([first, second])
+    expect(statuses.map(status => status.enabled)).toEqual([true, true])
+    expect(pluginNativeSession).toHaveBeenCalledTimes(1)
+    expect(request).toHaveBeenCalledTimes(1)
+  })
   test('later account provisioning wins even when replies arrive out of order', async () => {
     const pending = deferred()
     const { authorization, request } = fixture(

@@ -90,7 +90,6 @@ export function useDesktopPaneContext({
     listDeviceDirectories,
     createDeviceDirectory,
     startNewChat,
-    startNewSkillChat,
     services,
     openRuntimeTask,
     workspaceTabId,
@@ -263,18 +262,12 @@ export function useDesktopPaneContext({
     deviceId: currentRuntimeTask?.deviceId ?? null,
     taskId: currentRuntimeTask?.taskId ?? null,
     feedbackApi: services?.feedbackApi,
-    startRepairChat: initialText =>
-      startNewSkillChat(['wework-runtime:repair-wework'], {
-        localDeviceOnly: true,
-        initialText: currentRuntimeConversationSource
-          ? `${createConversationMentionReference(
-              runtimeTaskSummary?.title ??
-                workbenchTitle ??
-                currentRuntimeConversationSource.taskId,
-              currentRuntimeConversationSource
-            )}\n\n${initialText}`
-          : initialText,
-      }),
+    conversationReference: currentRuntimeConversationSource
+      ? createConversationMentionReference(
+          runtimeTaskSummary?.title ?? workbenchTitle ?? currentRuntimeConversationSource.taskId,
+          currentRuntimeConversationSource
+        )
+      : undefined,
     getTaskContext: async () => {
       if (!currentRuntimeTask) {
         return {
@@ -442,7 +435,6 @@ export function useDesktopPaneContext({
     currentProjectSpaceRuntimeTask,
     runtimeTaskTitle,
     workbenchTitle,
-    feedbackDialogRequest,
     activeDeliveryItem,
     associateRuntimeTaskWithExistingItem,
     associateRuntimeTaskWithNewItem,
