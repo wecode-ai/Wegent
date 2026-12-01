@@ -378,7 +378,10 @@ test('database counters exclude the sampler and enforce declared limits', () => 
     mysql: {
       processId: 1,
       lost: 0,
-      digests: [{ digest: 'a', statements: 2, rowsExamined: 10 }],
+      digests: [
+        { digest: 'a', statements: 0, rowsExamined: 0 },
+        { digest: 'a', statements: 2, rowsExamined: 10 },
+      ],
     },
     redis: parseRedisUsage('run_id:abc\r\n# Commandstats\r\ncmdstat_info:calls=2,usec=0\r\n', 1),
   }
@@ -386,6 +389,7 @@ test('database counters exclude the sampler and enforce declared limits', () => 
     mysql: {
       ...before.mysql,
       digests: [
+        { digest: 'a', statements: 0, rowsExamined: 0 },
         { digest: 'a', statements: 3, rowsExamined: 14 },
         { digest: 'b', statements: 2, rowsExamined: 7 },
       ],
