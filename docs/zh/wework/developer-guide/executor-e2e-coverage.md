@@ -55,7 +55,7 @@ sidebar_position: 80
 | 用DeepSeek Pro Vision Main 自定义模型通过 Responses 完成文本和工具轮次 | 从项目中新建会话、选择模型、发消息并请求写入文件 | 两端使用同一模型协议矩阵，逐项校验文本、工具调用回传及产物字节；成功路径从目标云端设备读取当前任务并核对工作目录 | model-routing | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
 | 编辑重开会话的最后一条消息 | 在项目任务重开后编辑最后一轮请求，再次重载 | 检查替换内容、旧内容清除和持续保存；云端查询原任务 ID 及所属项目工作目录 | conversation-state | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
 | 从项目创建一个可长期使用的工作树 | 在项目工作树菜单输入名称并确认创建 | 本地索引标记 permanent；云端核对记录的 deviceId、源仓库、独立目录及项目行 | cloud-worktree-create | `modules/task-flow-main.mjs` | `modules/cloud-permanent-worktree-flow.mjs` |
-| 工作树项目注册失败后纠正并继续 | 在云端项目提交长期工作树名称，注册写入失败时查看错误和保留的输入 | 同一工作树 ID 完成创建和回滚，Git 列表、磁盘和远端状态均无残留，确认按钮重新可用 | cloud-worktree-create | 待核对 | `modules/cloud-permanent-worktree-flow.mjs` |
+| 工作树项目注册失败后纠正并继续 | 在本地和云端项目分别提交长期工作树名称，注册写入失败时查看错误和保留的输入 | 两端验证 Git 工作树清单与操作前一致、名称保留和确认按钮重新可用。本地 workspace-attachments 随后成功创建；云端另检查相同 ID 的回滚阶段、磁盘和设备索引 | cloud-worktree-create | `modules/task-flow-main.mjs` | `modules/cloud-permanent-worktree-flow.mjs` |
 | 在规划响应期间设置目标，继续当前任务 | 在规划响应期间设置目标，继续当前任务 | 首轮规划运行时取得任务 ID。共享断言 verifyBusyTurnGoalHandoff | goal-lifecycle | `modules/goal-flows.mjs` | `modules/goal-flows.mjs` |
 | 在后台等待目标推进，返回查看未读进度 | 在后台等待目标推进，返回查看未读进度 | 初次目标请求创建任务行时。共享断言 verifyActiveGoalIdleUnreadLifecycle | goal-lifecycle | `modules/goal-flows.mjs` | `modules/goal-flows.mjs` |
 | 重开桌面工作台后继续云端目标 | 重开桌面工作台后继续云端目标 | 重启前验证目标任务，重开后检查原任务恢复。共享断言 verifyCloudGoalRestartRecoveryLifecycle | goal-lifecycle | `modules/goal-flows.mjs` | `modules/goal-flows.mjs` |
@@ -74,6 +74,7 @@ sidebar_position: 80
 | 让助手回忆另一会话中的事实 | 从当前助手会话询问带来源的事实 | 检查目标执行器历史和带来源的检索结果 | stand-in-cloud-device | `scenarios/stand-in-context.scenario.mjs` | `scenarios/stand-in-cloud-device.scenario.mjs` |
 | 离开后查看三条后台追问 | 会话仍忙时排队追问，离开后再打开原任务 | 目标任务的轮次按队列顺序恢复 | resilience | `modules/conversation-navigation.mjs` | `modules/conversation-navigation.mjs` |
 | 在不完整的流式响应后继续新任务 | 从错误卡片创建新聊天并发送请求 | 保留旧对话引用，并用目标执行器索引区分新旧任务 | model-routing | `scenarios/model-sse-parsing.scenario.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 初次配置钉钉客服助手 | 选择执行设备，安装钉钉连接并完成首次客服会话 | 检查所选账号设备和目标执行器上的钉钉配置与模型响应 | stand-in-cloud-device | `scenarios/stand-in-welcome.scenario.mjs` | `modules/stand-in-cloud-dingtalk-story.mjs` |
 
 ## 云端初始化和配套能力的验证
 
@@ -777,6 +778,7 @@ sidebar_position: 80
 | `wework/e2e/desktop/modules/stand-in-assignment-backlog.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyAssignmentBacklogDuringTaskRead` |
 | `wework/e2e/desktop/modules/stand-in-assignment-delivery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyStandInAssignmentDelivery` |
 | `wework/e2e/desktop/modules/stand-in-catalog-delivery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `waitForDeliveredCloudCatalog` |
+| `wework/e2e/desktop/modules/stand-in-cloud-dingtalk-story.mjs` | 需要 | 选择目标设备安装钉钉连接，检查账号设备、远端默认模型和首次客服会话，再恢复原设备。由 stand-in-cloud-device 调用 |
 | `wework/e2e/desktop/modules/stand-in-cloud-dingtalk.mjs` | 需要 | 在云端助手设置打开钉钉，验证目标设备加载连接插件后显示安装、授权或添加范围的控件，且没有连接错误。由 stand-in-cloud-device 调用 |
 | `wework/e2e/desktop/modules/stand-in-cloud-peer-client.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createStandInCloudPeerClient` |
 | `wework/e2e/desktop/modules/stand-in-collection-lock.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyCollectionLockRecovery` |
