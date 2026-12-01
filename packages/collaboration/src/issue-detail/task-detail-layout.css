@@ -2977,6 +2977,11 @@
   box-shadow: none;
 }
 
+/* The sticky composer must remain inside its own focused scrollport. */
+.task-detail-left:has(.task-detail-comment-bar:focus-within) {
+  --task-comment-focused-scroll-inset: 0px;
+}
+
 .task-detail-comment-bar::after {
   position: absolute;
   top: 100%;

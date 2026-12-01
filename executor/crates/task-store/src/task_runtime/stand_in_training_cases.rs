@@ -210,7 +210,12 @@ pub(in super::super) fn training_cases_on(
             .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
         let case = &memory["evidence"]["trainingCase"];
         if case["kind"] != "observation" && case_visible(connection, &role, &memory) {
-            cases.push(json!({"id":memory["id"],"version":memory["version"],"lesson":memory["content"],
+            let lesson = if case["evidenceOnly"] == true {
+                &Value::Null
+            } else {
+                &memory["content"]
+            };
+            cases.push(json!({"id":memory["id"],"version":memory["version"],"lesson":lesson,
                 "scope":memory["scope"],"group":case["group"],"scene":case["scene"],"expected":case["expected"],
                 "kind":case["kind"],"actual":case["actual"],"expectedAuthor":case["expectedAuthor"]}));
         }

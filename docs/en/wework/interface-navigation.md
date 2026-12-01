@@ -119,7 +119,7 @@ Prepare a voice input model: **bottom-left account menu → Settings → Persona
 
 To report a problem or export runtime logs, select **Report a problem** in the upper-right corner of any Wework desktop page. Plugins, My assistants, Scheduled and Settings use the same entry; task pages can also include task context. See [Getting help](./troubleshooting.md#getting-help).
 
-In the feedback dialog, select **Troubleshoot with AI** to open a local troubleshooting draft or **Report manually** to open the feedback form. See [Ask the local AI to troubleshoot Wework](./troubleshooting.md#ai-troubleshooting).
+Each of these entries opens the same feedback dialog. Select **Troubleshoot with AI** to open a local troubleshooting draft or **Report manually** to open the feedback form. See [Ask the local AI to troubleshoot Wework](./troubleshooting.md#ai-troubleshooting).
 
 If the page error or startup error screen appears, select **Copy debug info** next to **Refresh page**. See [Getting help](./troubleshooting.md#getting-help).
 
