@@ -8,10 +8,10 @@ import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Textarea'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { getConversationDiagnosticsSnapshot } from '@wegent/collaboration/conversation/conversationDiagnostics'
+import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   Check,
-  ChevronDown,
   ChevronRight,
   FileArchive,
   FileText,
@@ -28,17 +28,12 @@ import {
 import type { ClipboardEvent } from 'react'
 import { useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-
-type FeedbackCategory =
-  | 'report'
-  | 'attachments'
-  | 'logs'
-  | 'task'
-  | 'system'
-  | 'screenshot'
-  | 'other'
-
-type FeedbackPreviewSection = 'standard' | 'user' | 'full'
+import {
+  FeedbackPreviewList,
+  type FeedbackCategory,
+  type FeedbackPreviewResult,
+  type FeedbackPreviewSection,
+} from './FeedbackPreviewList'
 
 interface FeedbackSelection {
   runtimeLogs: boolean
@@ -50,24 +45,6 @@ interface FeedbackSelection {
 interface FeedbackExportResult {
   reportId: string
   path: string
-}
-
-interface FeedbackEntryPreview {
-  category: string
-  archivePath: string
-  sizeBytes: number
-  previewable: boolean
-  content: string | null
-  truncated: boolean
-}
-
-interface FeedbackPreviewResult {
-  stagingId: string
-  reportId: string
-  entries: FeedbackEntryPreview[]
-  skipped: string[]
-  warnings: string[]
-  finalFileName: string
 }
 
 interface FeedbackAttachment {
@@ -87,7 +64,6 @@ export interface FeedbackApi {
     stagingId: string
     title: string
     description: string
-    context: Record<string, unknown>
   }): Promise<FeedbackSubmitResult>
 }
 
@@ -96,10 +72,11 @@ interface TaskFeedbackDialogProps {
   hasActiveTask: boolean
   getTaskContext: () => Promise<Record<string, unknown>>
   feedbackApi?: FeedbackApi
+  startRepairChat?: (initialText: string) => Promise<boolean>
   onClose: () => void
 }
 
-type DialogPhase = 'configure' | 'preview' | 'done'
+type DialogPhase = 'choose' | 'configure' | 'preview' | 'done'
 
 interface FeedbackOptionGroup {
   label: string
@@ -135,6 +112,7 @@ export function TaskFeedbackDialog({
   hasActiveTask,
   getTaskContext,
   feedbackApi,
+  startRepairChat,
   onClose,
 }: TaskFeedbackDialogProps) {
   if (!open) return null
@@ -143,6 +121,7 @@ export function TaskFeedbackDialog({
       hasActiveTask={hasActiveTask}
       getTaskContext={getTaskContext}
       feedbackApi={feedbackApi}
+      startRepairChat={startRepairChat}
       onClose={onClose}
     />
   )
@@ -152,6 +131,7 @@ function TaskFeedbackDialogContent({
   hasActiveTask,
   getTaskContext,
   feedbackApi,
+  startRepairChat,
   onClose,
 }: Omit<TaskFeedbackDialogProps, 'open'>) {
   const { t, i18n } = useTranslation('common')
@@ -159,18 +139,23 @@ function TaskFeedbackDialogContent({
   const [note, setNote] = useState('')
   const [attachments, setAttachments] = useState<File[]>([])
   const [exporting, setExporting] = useState(false)
+  const [openingRepairChat, setOpeningRepairChat] = useState(false)
   const [capturingScreenshot, setCapturingScreenshot] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [phase, setPhase] = useState<DialogPhase>('configure')
+  const [phase, setPhase] = useState<DialogPhase>(startRepairChat ? 'choose' : 'configure')
   const [preview, setPreview] = useState<FeedbackPreviewResult | null>(null)
   const [result, setResult] = useState<FeedbackExportResult | null>(null)
   const [submitted, setSubmitted] = useState<FeedbackSubmitResult | null>(null)
-  const [previewContext, setPreviewContext] = useState<Record<string, unknown>>({})
   const [expandedCategory, setExpandedCategory] = useState<FeedbackCategory | null>(null)
   const [expandedEntry, setExpandedEntry] = useState<string | null>(null)
   const overlayRef = useRef<HTMLDivElement>(null)
   const attachmentInputRef = useRef<HTMLInputElement>(null)
+  const noteRef = useRef<HTMLTextAreaElement>(null)
+  const repairButtonRef = useRef<HTMLButtonElement>(null)
   const hasProblem = note.trim() !== ''
+
+  useFocusRequest(noteRef, phase, { enabled: phase === 'configure' })
+  useFocusRequest(repairButtonRef, phase, { enabled: phase === 'choose' })
 
   const addAttachments = (incoming: File[]) => {
     setError(null)
@@ -216,8 +201,26 @@ function TaskFeedbackDialogContent({
   }
 
   const handleClose = () => {
+    if (openingRepairChat) return
     if (phase === 'preview') void discardPreview()
     onClose()
+  }
+
+  const openRepairChat = async () => {
+    if (!startRepairChat) return
+    setOpeningRepairChat(true)
+    setError(null)
+    try {
+      if (await startRepairChat(t('workbench.feedback_repair_prompt'))) {
+        onClose()
+        return
+      }
+      setError(t('workbench.feedback_repair_unavailable'))
+    } catch {
+      setError(t('workbench.feedback_repair_unavailable'))
+    } finally {
+      setOpeningRepairChat(false)
+    }
   }
 
   const buildPreview = async () => {
@@ -278,7 +281,6 @@ function TaskFeedbackDialogContent({
         },
       })
       setPreview(prepared)
-      setPreviewContext(taskContext ?? {})
       setPhase('preview')
     } catch (caughtError) {
       setError(
@@ -317,16 +319,10 @@ function TaskFeedbackDialogContent({
     setExporting(true)
     setError(null)
     try {
-      const task = previewContext.task
-      const taskTitle =
-        task && typeof task === 'object' && 'title' in task && typeof task.title === 'string'
-          ? task.title
-          : ''
       const response = await feedbackApi.submit({
         stagingId: preview.stagingId,
-        title: note.trim().split('\n')[0] || taskTitle || t('workbench.feedback_default_title'),
+        title: note.trim().split('\n')[0] || t('workbench.feedback_default_title'),
         description: note.trim(),
-        context: previewContext,
       })
       setSubmitted(response)
       setPhase('done')
@@ -360,7 +356,6 @@ function TaskFeedbackDialogContent({
   const backToConfigure = async () => {
     await discardPreview()
     setPreview(null)
-    setPreviewContext({})
     setExpandedCategory(null)
     setExpandedEntry(null)
     setPhase('configure')
@@ -510,9 +505,11 @@ function TaskFeedbackDialogContent({
               {t('workbench.feedback_title')}
             </h2>
             <p className="mt-1 text-sm text-text-secondary">
-              {phase === 'preview'
-                ? t('workbench.feedback_preview_description')
-                : t('workbench.feedback_description')}
+              {phase === 'choose'
+                ? t('workbench.feedback_choose_description')
+                : phase === 'preview'
+                  ? t('workbench.feedback_preview_description')
+                  : t('workbench.feedback_description')}
             </p>
           </div>
           <ControlButton
@@ -520,7 +517,7 @@ function TaskFeedbackDialogContent({
             type="button"
             data-testid="task-feedback-close-button"
             onClick={handleClose}
-            disabled={exporting}
+            disabled={exporting || openingRepairChat}
             className="flex h-8 min-w-8 items-center justify-center rounded-md text-text-secondary hover:bg-muted"
             aria-label={t('workbench.close_dialog')}
           >
@@ -528,7 +525,54 @@ function TaskFeedbackDialogContent({
           </ControlButton>
         </div>
 
-        {phase === 'done' && submitted ? (
+        {phase === 'choose' ? (
+          <div className="mt-4 min-h-0 divide-y divide-border overflow-y-auto">
+            <ControlButton
+              variant="unstyled"
+              type="button"
+              ref={repairButtonRef}
+              data-testid="task-feedback-repair-button"
+              onClick={() => void openRepairChat()}
+              disabled={openingRepairChat}
+              className="flex w-full items-center gap-3 rounded-md px-2 py-3 text-left hover:bg-muted"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-medium">
+                  {t('workbench.feedback_repair_button')}
+                </span>
+                <span className="mt-0.5 block text-sm text-text-secondary">
+                  {t('workbench.feedback_repair_description')}
+                </span>
+              </span>
+              {openingRepairChat ? (
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden />
+              ) : (
+                <ChevronRight className="h-4 w-4 shrink-0 text-text-secondary" aria-hidden />
+              )}
+            </ControlButton>
+            <ControlButton
+              variant="unstyled"
+              type="button"
+              data-testid="task-feedback-manual-button"
+              onClick={() => {
+                setError(null)
+                setPhase('configure')
+              }}
+              disabled={openingRepairChat}
+              className="flex w-full items-center gap-3 rounded-md px-2 py-3 text-left hover:bg-muted"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-medium">
+                  {t('workbench.feedback_manual_button')}
+                </span>
+                <span className="mt-0.5 block text-sm text-text-secondary">
+                  {t('workbench.feedback_description')}
+                </span>
+              </span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-text-secondary" aria-hidden />
+            </ControlButton>
+          </div>
+        ) : phase === 'done' && submitted ? (
           <div className="mt-6 shrink-0">
             <div className="flex items-center gap-2 text-sm font-medium">
               <Check className="h-4 w-4 text-success" />
@@ -571,6 +615,7 @@ function TaskFeedbackDialogContent({
               <label className="block text-sm font-medium">
                 {t('workbench.feedback_note')}
                 <ControlTextarea
+                  ref={noteRef}
                   data-testid="task-feedback-note"
                   value={note}
                   onChange={event => setNote(event.target.value)}
@@ -714,15 +759,24 @@ function TaskFeedbackDialogContent({
         )}
 
         {error ? (
-          <p className="mt-3 text-xs text-destructive wework:text-red-500">{error}</p>
+          <p role="alert" className="mt-3 text-xs text-destructive wework:text-red-500">
+            {error}
+          </p>
         ) : null}
         <div className="mt-4 flex shrink-0 justify-end gap-2">
-          {phase === 'preview' ? (
+          {phase === 'preview' || (phase === 'configure' && startRepairChat) ? (
             <ControlButton
               variant="unstyled"
               type="button"
               data-testid="task-feedback-back-button"
-              onClick={() => void backToConfigure()}
+              onClick={() => {
+                if (phase === 'preview') {
+                  void backToConfigure()
+                } else {
+                  setError(null)
+                  setPhase('choose')
+                }
+              }}
               disabled={exporting}
               className="h-9 rounded-md px-3 text-sm font-medium hover:bg-muted"
             >
@@ -734,7 +788,7 @@ function TaskFeedbackDialogContent({
               type="button"
               data-testid="task-feedback-cancel-button"
               onClick={handleClose}
-              disabled={exporting}
+              disabled={exporting || openingRepairChat}
               className="h-9 rounded-md px-3 text-sm font-medium hover:bg-muted"
             >
               {phase === 'done' ? t('workbench.feedback_close') : t('workbench.cancel')}
@@ -830,229 +884,4 @@ function serializeAttachment(file: File): Promise<FeedbackAttachment> {
     }
     reader.readAsDataURL(file)
   })
-}
-
-type PreviewGroup = {
-  key: FeedbackCategory
-  label: string
-  description: string
-  section: FeedbackPreviewSection
-  icon: typeof FileText
-  entries: FeedbackEntryPreview[]
-}
-
-interface FeedbackPreviewListProps {
-  preview: FeedbackPreviewResult
-  groupedPreview: PreviewGroup[]
-  skippedLabels: string[]
-  expandedCategory: FeedbackCategory | null
-  expandedEntry: string | null
-  onToggleCategory: (key: FeedbackCategory) => void
-  onToggleEntry: (path: string) => void
-}
-
-function FeedbackPreviewList({
-  preview,
-  groupedPreview,
-  skippedLabels,
-  expandedCategory,
-  expandedEntry,
-  onToggleCategory,
-  onToggleEntry,
-}: FeedbackPreviewListProps) {
-  const { t } = useTranslation('common')
-  const formatSize = (bytes: number) => {
-    if (bytes < 1024) return `${bytes} B`
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-    return `${(bytes / 1024 / 1024).toFixed(1)} MB`
-  }
-  const sections = [
-    {
-      key: 'standard',
-      sensitive: false,
-      label: t('workbench.feedback_group_standard'),
-      groups: groupedPreview.filter(group => group.section === 'standard'),
-    },
-    {
-      key: 'user',
-      sensitive: true,
-      label: t('workbench.feedback_group_user_content'),
-      groups: groupedPreview.filter(group => group.section === 'user'),
-    },
-    {
-      key: 'full',
-      sensitive: true,
-      label: t('workbench.feedback_group_full_task'),
-      groups: groupedPreview.filter(group => group.section === 'full'),
-    },
-  ].filter(section => section.groups.length > 0)
-
-  return (
-    <div className="mt-4 min-h-0 flex-1 overflow-y-auto">
-      {skippedLabels.length > 0 ? (
-        <div
-          data-testid="task-feedback-skipped-notice"
-          className="mb-3 rounded-lg bg-muted px-3 py-2"
-        >
-          <p className="text-xs text-text-secondary">
-            {t('workbench.feedback_skipped_missing', {
-              items: skippedLabels.join('、'),
-            })}
-          </p>
-        </div>
-      ) : null}
-      {preview.warnings.length > 0 ? (
-        <div className="mb-3 rounded-lg bg-muted px-3 py-2">
-          {preview.warnings.map(warning => (
-            <p key={warning} className="text-xs text-text-secondary">
-              {warning}
-            </p>
-          ))}
-        </div>
-      ) : null}
-      <div className="space-y-3" data-testid="task-feedback-preview-list">
-        {sections.map(section => (
-          <section key={section.key}>
-            <p
-              className={cn(
-                'mb-1 flex items-center gap-1.5 px-1 text-xs font-medium',
-                section.sensitive ? 'text-destructive wework:text-red-500' : 'text-text-secondary'
-              )}
-            >
-              {section.sensitive ? <ShieldAlert className="h-3.5 w-3.5" /> : null}
-              {section.label}
-            </p>
-            <ul className="space-y-1">
-              {section.groups.map(group => (
-                <PreviewGroupItem
-                  key={group.key}
-                  group={group}
-                  expanded={expandedCategory === group.key}
-                  expandedEntry={expandedEntry}
-                  formatSize={formatSize}
-                  truncatedLabel={t('workbench.feedback_preview_truncated')}
-                  onToggle={() => onToggleCategory(group.key)}
-                  onToggleEntry={onToggleEntry}
-                />
-              ))}
-            </ul>
-          </section>
-        ))}
-      </div>
-    </div>
-  )
-}
-
-interface PreviewGroupItemProps {
-  group: PreviewGroup
-  expanded: boolean
-  expandedEntry: string | null
-  formatSize: (bytes: number) => string
-  truncatedLabel: string
-  onToggle: () => void
-  onToggleEntry: (path: string) => void
-}
-
-function PreviewGroupItem({
-  group,
-  expanded,
-  expandedEntry,
-  formatSize,
-  truncatedLabel,
-  onToggle,
-  onToggleEntry,
-}: PreviewGroupItemProps) {
-  const Icon = group.icon
-  const sensitive = group.section !== 'standard'
-  const totalBytes = group.entries.reduce((sum, entry) => sum + entry.sizeBytes, 0)
-  return (
-    <li
-      className={cn(
-        'rounded-lg border',
-        sensitive ? 'border-destructive/40 wework:border-red-500/40' : 'border-border/60'
-      )}
-    >
-      <ControlButton
-        variant="unstyled"
-        type="button"
-        data-testid={`task-feedback-preview-category-${group.key}`}
-        onClick={onToggle}
-        className="flex w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-muted"
-      >
-        <Icon
-          className={cn(
-            'h-4 w-4 shrink-0',
-            sensitive ? 'text-destructive wework:text-red-500' : 'text-text-secondary'
-          )}
-        />
-        <span className="min-w-0 flex-1">
-          <span className="block text-sm font-medium">{group.label}</span>
-          <span
-            className={cn(
-              'block truncate text-xs',
-              sensitive ? 'text-destructive/80 wework:text-red-500/80' : 'text-text-secondary'
-            )}
-          >
-            {group.description}
-          </span>
-        </span>
-        <span className="shrink-0 text-xs text-text-secondary">{formatSize(totalBytes)}</span>
-        {expanded ? (
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-text-secondary" />
-        ) : (
-          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-text-secondary" />
-        )}
-      </ControlButton>
-      {expanded ? (
-        <ul
-          className={cn(
-            'border-t',
-            sensitive ? 'border-destructive/40 wework:border-red-500/40' : 'border-border/60'
-          )}
-        >
-          {group.entries.map(entry => {
-            const entryExpanded = expandedEntry === entry.archivePath
-            return (
-              <li key={entry.archivePath}>
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid={`task-feedback-preview-entry-${entry.archivePath}`}
-                  disabled={!entry.previewable}
-                  onClick={() => onToggleEntry(entry.archivePath)}
-                  className={cn(
-                    'flex w-full items-center gap-2 py-1.5 pl-10 pr-3 text-left',
-                    entry.previewable ? 'hover:bg-muted' : 'cursor-default'
-                  )}
-                >
-                  {entry.previewable ? (
-                    entryExpanded ? (
-                      <ChevronDown className="h-3 w-3 shrink-0 text-text-secondary" />
-                    ) : (
-                      <ChevronRight className="h-3 w-3 shrink-0 text-text-secondary" />
-                    )
-                  ) : (
-                    <span className="w-3 shrink-0" />
-                  )}
-                  <span className="min-w-0 flex-1 truncate text-xs">{entry.archivePath}</span>
-                  <span className="shrink-0 text-xs text-text-secondary">
-                    {formatSize(entry.sizeBytes)}
-                  </span>
-                </ControlButton>
-                {entryExpanded && entry.content != null ? (
-                  <pre
-                    data-testid="task-feedback-preview-content"
-                    className="max-h-64 overflow-auto border-t border-border/60 bg-background px-3 py-2 text-xs text-text-secondary"
-                  >
-                    {entry.content}
-                    {entry.truncated ? `\n… ${truncatedLabel}` : ''}
-                  </pre>
-                ) : null}
-              </li>
-            )
-          })}
-        </ul>
-      ) : null}
-    </li>
-  )
 }

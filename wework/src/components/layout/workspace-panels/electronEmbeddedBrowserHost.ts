@@ -30,6 +30,8 @@ const WEBVIEW_HOST_ROOT_ATTRIBUTE = 'data-wework-browser-webview-host-root'
 const ROUTE_PARTITION_PREFIX = 'persist:wework-browser-app-route:'
 const ROUTE_HOST_SEPARATOR = ':host:'
 const WEBVIEW_TRANSFER_RETENTION_MS = 6_000
+const DEFAULT_HIDDEN_WEBVIEW_WIDTH_PX = 1280
+const DEFAULT_HIDDEN_WEBVIEW_HEIGHT_PX = 800
 const rendererInstanceId = getRendererInstanceId()
 const hostedWebviews = new Map<string, HostedElectronWebview>()
 let nextHostGeneration = 0
@@ -113,8 +115,14 @@ function createHostedWebview(label: string): HostedElectronWebview {
   container.dataset.testid = 'workspace-browser-electron-webview'
   container.dataset.weworkBrowserWebview = label
   Object.assign(container.style, {
+    height: `${DEFAULT_HIDDEN_WEBVIEW_HEIGHT_PX}px`,
+    left: '0px',
     overflow: 'hidden',
+    pointerEvents: 'none',
     position: 'fixed',
+    top: '0px',
+    visibility: 'hidden',
+    width: `${DEFAULT_HIDDEN_WEBVIEW_WIDTH_PX}px`,
   })
   cursorHost.dataset.testid = 'workspace-browser-agent-cursor-overlay'
   Object.assign(cursorHost.style, {
@@ -206,8 +214,9 @@ function applyClaim(host: HostedElectronWebview, claim: HostedElectronWebviewCla
       width: `${claim.bounds.width}px`,
     })
   }
-  host.container.style.pointerEvents = claim.interactionBlocked ? 'none' : 'auto'
-  host.container.style.visibility = claim.active ? 'visible' : 'hidden'
+  const visible = claim.active && claim.bounds !== null
+  host.container.style.pointerEvents = visible && !claim.interactionBlocked ? 'auto' : 'none'
+  host.container.style.visibility = visible ? 'visible' : 'hidden'
 }
 
 function claimForOwner(

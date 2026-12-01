@@ -37,6 +37,7 @@ import type { NotificationFeedRowProps } from './NotificationFeedRow'
 import { NotificationFeedRow } from './NotificationFeedRow'
 import {
   mergeNotificationPreferences,
+  notificationPreferenceAccountKey,
   OPEN_NOTIFICATION_SETTINGS_EVENT,
 } from './notificationPreferences'
 import type { IssueDispatchPersonalTaskAction } from './NotificationTaskSourceContext'
@@ -261,7 +262,7 @@ function ConnectedNotificationCenter({
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const [category, setCategory] = useState<InboxCategory | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const accountKey = `${baseUrl ?? 'local'}:${userId ?? 'anonymous'}`
+  const accountKey = notificationPreferenceAccountKey(baseUrl, userId)
   const [feed] = useState(() => createNotificationCenterFeed(accountKey))
   const subscribeFeed = useCallback(
     (listener: () => void) =>
@@ -292,8 +293,8 @@ function ConnectedNotificationCenter({
     inboxes.collaboration,
     taskSource,
     accountKey,
-    preferences.collaboration.in_app,
-    preferences.collaboration.system === true,
+    preferences.stand_in.in_app,
+    preferences.stand_in.system === true,
     userId
   )
   const [summary] = useState(createNotificationCenterSummary)
@@ -647,12 +648,11 @@ function ConnectedNotificationCenter({
               )}
               {!settingsOpen && (
                 <ControlButton
-                  variant="outline"
-                  size="sm"
+                  variant="unstyled"
                   type="button"
                   data-testid="wework-notifications-refresh"
                   aria-label={t('notifications.refresh')}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border-l border-border text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus disabled:opacity-50 md:h-7 md:w-7"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus disabled:opacity-50 md:h-7 md:w-7"
                   disabled={busy || !api}
                   onClick={() => void refresh()}
                 >
@@ -664,7 +664,7 @@ function ConnectedNotificationCenter({
                   variant="unstyled"
                   type="button"
                   data-testid="wework-notifications-settings"
-                  className="flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:h-7 md:w-7"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:h-7 md:w-7"
                   aria-label={t('notifications.settings')}
                   onClick={openSettings}
                 >
@@ -703,15 +703,14 @@ function ConnectedNotificationCenter({
             <div data-testid="wework-notifications-categories">
               {interactions && (
                 <ControlButton
-                  variant="outline"
-                  size="sm"
+                  variant="unstyled"
                   type="button"
                   data-testid="wework-notifications-pending"
                   onClick={() => {
                     close()
                     interactions.open()
                   }}
-                  className="flex min-h-16 w-full items-center gap-3 border-b border-border/60 px-3 py-2 text-left hover:bg-muted"
+                  className="flex min-h-11 w-full items-center gap-3 border-b border-border/60 px-3 py-2 text-left hover:bg-muted"
                 >
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-medium">{t('interactions.title')}</span>
@@ -732,12 +731,11 @@ function ConnectedNotificationCenter({
                 const Icon = row.icon
                 return (
                   <ControlButton
-                    variant="outline"
-                    size="sm"
+                    variant="unstyled"
                     key={row.id}
                     type="button"
                     data-testid={'wework-notifications-category-' + row.id}
-                    className="flex min-h-16 w-full items-center gap-2 border-b border-border/60 px-3 py-2 text-left last:border-b-0 hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
+                    className="flex min-h-11 w-full items-center gap-2 border-b border-border/60 px-3 py-2 text-left last:border-b-0 hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
                     onClick={() => setCategory(row.id)}
                   >
                     <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted text-text-primary">

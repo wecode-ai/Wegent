@@ -12,6 +12,8 @@ If the device list fails to load, it shows the error and a **Retry** action. A f
 
 Open **left sidebar → Cloud work**. **Connection settings** at the top right opens **Settings → Personal → Cloud connection**, not a project's execution-environment page.
 
+When signed out, the page shows **Local mode**. The **After connecting** row lists the available cloud features and provides the **Connect cloud** action. After sign-in, the **Connected to cloud** row shows the domain, account, and device count.
+
 | Feature                       | Steps and result                                                                          | Conditions and limits                                                                      |
 | ----------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | Connect/disconnect Wegent     | Authorize and connect on the cloud connection page; disconnect with its connection action | Preserves local projects/conversations; model/device lists change with connectivity        |
@@ -22,6 +24,8 @@ Open **left sidebar → Cloud work**. **Connection settings** at the top right o
 | Restart device             | Choose Restart device in the card menu or select the Update available badge, then review the confirmation                                          | Temporarily goes offline; wait for progress and recovery rather than submitting repeatedly |
 | Delete device                 | Device actions → delete, verify target and confirm                                        | Neither a backup nor deletion of remote project directories                                |
 | New project                   | Cloud work → New project → device and directory                                           | Cloud sign-in does not automatically select cloud execution                                |
+
+In **Cloud work → Devices**, select the pencil beside the device name, enter a name, and save. You can rename registered computers, remote Docker devices, and cloud devices on the connected account, including offline devices.
 
 Wework manages a local execution environment for local projects, conversations, Codex, and local models. Closing the window to the tray keeps local tasks running; quitting the application stops Wework-managed local processes.
 
@@ -53,10 +57,19 @@ The workbench then includes server models, cloud devices, and remote devices. Di
 
 ## Cloud and remote devices
 
+<a id="cloud-device-upgrade-reminder"></a>
+
+### Cloud device upgrade reminder
+
+The deployment sets a single reminder threshold in `CLOUD_DEVICE_UPGRADE_THRESHOLD`. For example, with a threshold of `2.0.4`, the desktop app prompts on a device running `2.0.4` or earlier when the environment has published a newer version and you send a task to that device, open its cloud terminal, or access its cloud workspace. Opening Wework, restoring a project, browsing history, and working locally do not prompt. Each device prompts at most once a day per account in this desktop client.
+
+Choose **Not now** to continue without restarting. The project row keeps its **Upgrade needed** badge. Use **Upgrade needed** next to the composer or **Restart to upgrade** in the dialog to use the existing restart flow. Wait for running tasks to finish. The desktop app verifies the version reported by the device after reconnecting.
+
 In the desktop app, **left sidebar → Cloud work** includes local recovery guidance in the device section. The current Wework app manages local execution; local devices are not mixed into cloud and remote device cards. For incompatible local versions, select **View local version** to open **Settings → Personal → About**, use the existing update controls, follow any upgrade and restart instructions, then select **My assistants** in the Cloud work sidebar to return and reload. This entry remains available without cloud devices or a cloud connection, but is hidden in web browsers. Selecting it only navigates; it does not install or restart anything automatically.
 
 When the cloud connection is available, select **Cloud work** in the sidebar to open its dedicated page instead of General settings. The page combines:
 
+- **Registered computers** lists computers on the connected account. The desktop app marks **This computer**.
 - Cloud and remote device status, executor version, terminal, IDE, and other device actions.
 - CPU, memory, and disk usage for cloud devices, plus connection details, restart, and delete actions. During a restart, the device briefly goes offline and running tasks may be interrupted, including tasks on other devices in the same sandbox. The page reports progress until the device reconnects. Check the Executor version reported after reconnection. Restart requires a deployment-provided implementation. The app reports when restart is unavailable.
 - Projects associated with cloud or remote devices. Selecting a project returns to the standard task workbench with that project active.
@@ -83,7 +96,9 @@ Use **Copy to another device** in the task menu to continue work elsewhere. A ru
 
 ## Collaboration defaults and offline registrations
 
-Open **Collaboration → Collaboration management → Execution devices** and choose an online device under **Personal default environment**. Changes save immediately. If the saved default is unavailable, **Clear default device** removes the old preference; offline devices stay out of the options.
+Open **Settings → Personal → Cloud connection → Personal default environment** and choose an online device. This setting is also available in local mode and under **Collaboration → Collaboration management → Execution devices**. Changes save immediately. If the saved default is unavailable, **Clear default device** removes the old preference. The options include online devices only.
+
+When you start a standalone task from the task sidebar, the default device is preselected if it is online and supports standalone tasks. You can still choose a different device. When connected to the cloud, private bot chats such as DingTalk use the account default if no device was specified. A manual collaboration Agent run also tries the personal default if the Agent lets the user choose a device and neither the run nor the Issue specifies one.
 
 Open **Collaboration → New Issue → More settings → Runtime (optional)**. **Personal default environment** is separate from those properties. Selecting or clearing a device changes the personal preference only after **Save personal default device**; it applies to tasks started later and never starts the Issue automatically. Canceling an Issue does not save an unconfirmed selection or undo an explicitly saved personal preference. Selecting a project instead shows **Project device access (applies immediately)**: **Choose or add a device** reuses the project's grant flow in a popover. Grants apply immediately and survive canceling the Issue; closing the popover preserves the draft. Device setup can also wait until after Issue creation. Project permissions and fixed Agent policies are still checked at execution.
 

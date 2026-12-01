@@ -4,6 +4,8 @@
 
 pub mod cli;
 mod shutdown;
+#[cfg(all(test, windows))]
+mod windows_plugin_recovery_tests;
 
 use crate::config::device::{load_device_config, DeviceConfig};
 use crate::local::{
@@ -21,6 +23,7 @@ use cli::CliArgs;
 use std::env;
 use std::fmt;
 use std::net::SocketAddr;
+use tokio::sync::RwLockWriteGuard;
 
 #[derive(Debug)]
 pub enum AppError {
@@ -159,7 +162,17 @@ pub async fn run_with_shell_environment(
     let plan = startup_plan_for_config(&config)?;
     crate::local::capabilities::initialize_default_manifest()
         .map_err(|error| AppError::Server(error.to_string()))?;
-    recover_plugins_before_startup();
+    let desktop_recovery = if plan
+        .local_sidecar
+        .as_ref()
+        .is_some_and(|sidecar| sidecar.transport == LocalSidecarTransport::LocalEndpoint)
+    {
+        // Reserve publication before starting the backend controller and Python prewarm.
+        Some(crate::services::capability_activation::activate().await)
+    } else {
+        recover_plugin_runtimes();
+        None
+    };
     let python_prewarm = crate::python_runtime::prewarm::start();
     if plan
         .local_sidecar
@@ -171,7 +184,7 @@ pub async fn run_with_shell_environment(
 
     let mut shutdown = shutdown::ShutdownRequest::install();
     let outcome = tokio::select! {
-        outcome = serve_runtime_plan(config, plan) => outcome,
+        outcome = serve_runtime_plan(config, plan, desktop_recovery) => outcome,
         request = shutdown.wait() => {
             log_executor_event("executor stop requested", &[("request", request.to_owned())]);
             Ok(())
@@ -188,7 +201,7 @@ pub async fn run_with_shell_environment(
     outcome
 }
 
-fn recover_plugins_before_startup() {
+fn recover_plugin_runtimes() {
     match crate::local::plugin_recovery::recover_default_plugin_runtimes() {
         Ok(report) => {
             for (key, error) in report.failed {
@@ -214,17 +227,18 @@ fn recover_plugins_before_startup() {
 async fn serve_runtime_plan(
     config: crate::config::device::DeviceConfig,
     plan: StartupPlan,
+    desktop_recovery: Option<RwLockWriteGuard<'static, ()>>,
 ) -> Result<(), AppError> {
     match (plan.http_server, plan.local_sidecar) {
         (Some(http_server), None) => server::serve(http_server.server_config())
             .await
             .map_err(AppError::Server),
-        (None, Some(local_sidecar)) => serve_local_sidecar(config, local_sidecar)
+        (None, Some(local_sidecar)) => serve_local_sidecar(config, local_sidecar, desktop_recovery)
             .await
             .map_err(AppError::Server),
         (Some(http_server), Some(local_sidecar)) => {
             let server_config = http_server.server_config();
-            let local_sidecar_future = serve_local_sidecar(config, local_sidecar);
+            let local_sidecar_future = serve_local_sidecar(config, local_sidecar, desktop_recovery);
             tokio::select! {
                 result = server::serve(server_config) => result.map_err(AppError::Server),
                 result = local_sidecar_future => result.map_err(AppError::Server),
@@ -260,6 +274,7 @@ fn log_shell_environment_load(result: Option<Result<Option<ShellEnvironmentLoad>
 async fn serve_local_sidecar(
     config: crate::config::device::DeviceConfig,
     plan: LocalSidecarPlan,
+    desktop_recovery: Option<RwLockWriteGuard<'static, ()>>,
 ) -> Result<(), String> {
     match plan.transport {
         LocalSidecarTransport::RemoteBackend => serve_remote_local_backend(config).await,
@@ -268,9 +283,37 @@ async fn serve_local_sidecar(
             let endpoint = required_environment("WEGENT_APP_IPC_ENDPOINT")?;
             let owner_token = required_environment("WEGENT_APP_IPC_OWNER_TOKEN")?;
             let token = required_environment("WEGENT_APP_IPC_TOKEN")?;
-            serve_local_app_endpoint(config, &endpoint, &token, &owner_token).await
+            let activation = desktop_recovery.expect("local endpoint reserves plugin publication");
+            serve_desktop_endpoint(
+                config,
+                &endpoint,
+                &token,
+                &owner_token,
+                activation,
+                recover_plugin_runtimes,
+            )
+            .await
         }
     }
+}
+
+async fn serve_desktop_endpoint(
+    config: DeviceConfig,
+    endpoint: &str,
+    token: &str,
+    owner_token: &str,
+    activation: RwLockWriteGuard<'static, ()>,
+    recover_plugins: impl FnOnce() + Send + 'static,
+) -> Result<(), String> {
+    serve_local_app_endpoint(config, endpoint, token, owner_token, move || {
+        tokio::task::spawn_blocking(move || {
+            let _activation = activation;
+            recover_plugins();
+            // Refresh the native process if it warmed up during recovery.
+            crate::services::capability_activation::mark_changed();
+        });
+    })
+    .await
 }
 
 async fn run_upgrade(

@@ -181,8 +181,8 @@ async fn local_backend_heartbeat_reports_running_tasks_capabilities_and_auth_fil
         transport.clone(),
         StaticCapabilityReporter,
     );
+    let client = client.with_running_task_ids(|| vec!["10".to_owned(), "20".to_owned()]);
     client.set_runtime_transfer_port(Some(23456));
-    client.set_running_task_ids(["10".to_owned(), "20".to_owned()]);
 
     let accepted = client.send_heartbeat(Duration::from_secs(2)).await.unwrap();
     client.emit_liveness_heartbeat().await.unwrap();
@@ -256,23 +256,16 @@ async fn local_backend_event_sink_emits_responses_api_event_names() {
 #[tokio::test]
 async fn local_backend_disconnects_when_registration_is_rejected() {
     const GENERIC: &str = "device registration was rejected by backend";
-    const CHANGED_IDENTITY: &str = "Registration failed: App device identity changed; reconnect using the original installation identity";
-    const OCCUPIED_NAME: &str = "Registration failed: Device name is already registered; configure a unique persistent device ID for this installation";
-    for (response, expected) in [
-        (json!({"success": false}), GENERIC),
-        (json!([{"error": CHANGED_IDENTITY}]), CHANGED_IDENTITY),
-        (json!({"error": OCCUPIED_NAME}), OCCUPIED_NAME),
-        (
-            json!({"error": "Registration failed: raw database diagnostics"}),
-            GENERIC,
-        ),
+    for response in [
+        json!({"success": false}),
+        json!({"error": "Registration failed: raw database diagnostics"}),
     ] {
         let transport = RecordingTransport::with_responses(vec![response]);
         let runner = LocalBackendRunner::new(local_backend_config(), transport.clone());
 
         let error = runner.connect_and_register().await.unwrap_err();
 
-        assert_eq!(error, expected);
+        assert_eq!(error, GENERIC);
         assert_eq!(transport.disconnects(), 1);
         assert!(transport.emits().is_empty());
     }
@@ -837,7 +830,7 @@ async fn registration_pulls_without_publishing_scheduler_capacity() {
     assert_eq!(calls[1].event, "runtime.tasks.pull");
     assert_eq!(
         calls[1].payload,
-        json!({"runner_catalog": {"runtimes": ["codex"], "models": []}})
+        json!({"runner_catalog": {"runtimes": ["codex"], "models": []}, "dispatch_protocol_version": 2})
     );
     let heartbeats = transport.wait_for_emit_count("device:heartbeat", 1).await;
     assert!(heartbeats[0].payload.get("runtime_capacity").is_none());
@@ -954,6 +947,7 @@ fn local_backend_config_uses_device_config_and_normalizes_token() {
             socket_url: "wss://socket.example.com".to_owned(),
             auth_token: "bEaReR\twg-token".to_owned(),
             authenticated_user_id: None,
+            authenticated_user_name: None,
             runtime_auth_token: "bEaReR\truntime-wg-token".to_owned(),
         },
         ..DeviceConfig::default()
@@ -1211,6 +1205,7 @@ impl LocalBackendTransport for RecordingTransport {
 
 fn local_backend_config() -> LocalBackendConfig {
     LocalBackendConfig {
+        authenticated_user_id: None,
         backend_url: "http://localhost:8000".to_owned(),
         socket_url: "http://localhost:8000".to_owned(),
         auth_token: "wg-token".to_owned(),

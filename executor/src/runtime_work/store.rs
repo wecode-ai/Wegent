@@ -24,6 +24,7 @@ const INDEX_VERSION: u64 = 1;
 const DELETED_ARCHIVED_TASK_ID_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
 const DELETED_ARCHIVED_TASK_ID_MAX_COUNT: usize = 2_000;
 const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
+    "standInIdentityHistorical",
     "answeredAsyncQuestions",
     "mcpAppContexts",
     "cloudProjectId",
@@ -87,6 +88,8 @@ struct RuntimeWorkIndex {
     role_children: BTreeMap<RoleChildKey, BTreeSet<String>>,
     workspaces: HashMap<String, RuntimeWorkspaceLink>,
     issue_conversations: HashMap<String, String>,
+    identity_conversations: HashMap<String, String>,
+    identity_conversation_instances: HashMap<String, String>,
     deleted_issue_wakeups: HashMap<String, Vec<String>>,
     deleted_role_attempts: HashMap<String, DeletedRoleAttempt>,
     #[serde(default, deserialize_with = "deserialize_deleted_archived_task_ids")]
@@ -105,6 +108,10 @@ fn workspace_task_key(path: &str) -> String {
 impl RuntimeWorkIndex {
     fn advance_task_revision(&self, link: &mut RuntimeTaskLink) {
         if let Some(previous) = self.tasks.get(&link.local_task_id) {
+            // A native archive/restore receipt may arrive after the role starts a new conversation.
+            if previous.runtime_handle["standInIdentityHistorical"] == true {
+                link.runtime_handle["standInIdentityHistorical"] = Value::Bool(true);
+            }
             MetadataSnapshot::capture(previous).advance(link);
         } else if link.snapshot_revision.is_none() {
             link.snapshot_revision = Some(next_snapshot_revision(None));
@@ -148,6 +155,7 @@ impl RuntimeWorkIndex {
                     .insert(id.clone());
             }
         }
+        self.reconstruct_missing_identity_conversations();
     }
 
     fn remove_workspace_task(&mut self, workspace: &str, id: &str) {
@@ -180,6 +188,8 @@ struct PersistedRuntimeWorkIndex {
     tasks: HashMap<String, PersistedRuntimeTask>,
     workspaces: HashMap<String, RuntimeWorkspaceLink>,
     issue_conversations: HashMap<String, String>,
+    identity_conversations: HashMap<String, String>,
+    identity_conversation_instances: HashMap<String, String>,
     deleted_issue_wakeups: HashMap<String, Vec<String>>,
     deleted_role_attempts: HashMap<String, DeletedRoleAttempt>,
     #[serde(default, deserialize_with = "deserialize_deleted_archived_task_ids")]
@@ -201,6 +211,8 @@ struct PersistedRuntimeTask {
     local_execution: Option<PersistedLocalExecution>,
     #[serde(skip_serializing_if = "Option::is_none")]
     gateway_binding: Option<crate::agents::model_gateway::GatewayBinding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    execution_backend: Option<super::response::ExecutionBackend>,
     continuable: bool,
     goal_status: Option<String>,
     goal_execution_status: Option<String>,
@@ -230,6 +242,7 @@ struct PersistedRuntimeTaskInput {
     archived: bool,
     local_execution: Option<PersistedLocalExecution>,
     gateway_binding: Option<crate::agents::model_gateway::GatewayBinding>,
+    execution_backend: Option<super::response::ExecutionBackend>,
     status: Option<String>,
     continuable: bool,
     goal_status: Option<String>,
@@ -254,6 +267,7 @@ impl From<PersistedRuntimeTaskInput> for PersistedRuntimeTask {
             snapshot_revision: input.snapshot_revision,
             local_execution: input.local_execution,
             gateway_binding: input.gateway_binding,
+            execution_backend: input.execution_backend,
             local_task_id: input.local_task_id,
             thread_id: input.thread_id,
             workspace_path: input.workspace_path,
@@ -289,6 +303,7 @@ impl PersistedRuntimeTask {
             snapshot_revision: link.snapshot_revision.clone(),
             local_execution: PersistedLocalExecution::from_runtime(link),
             gateway_binding: link.gateway_binding.clone(),
+            execution_backend: link.execution_backend.clone(),
             local_task_id: link.local_task_id.clone(),
             thread_id: link.thread_id.clone(),
             workspace_path: link.workspace_path.clone(),
@@ -348,6 +363,7 @@ impl PersistedRuntimeTask {
             runtime_handle: persisted_runtime_handle(&self.runtime_handle, &self.runtime),
             execution_state: None,
             gateway_binding: self.gateway_binding,
+            execution_backend: self.execution_backend,
             parent: self.parent,
             ephemeral: self.ephemeral,
             runtime_project_key: self.runtime_project_key,
@@ -365,11 +381,13 @@ impl PersistedRuntimeTask {
         if let Some(execution) = execution {
             execution.restore(&mut task);
         }
+        task.restore_legacy_supervisor_review();
         task
     }
 
     fn apply_to(self, task: &mut RuntimeTaskLink) {
         task.gateway_binding = self.gateway_binding;
+        task.execution_backend = self.execution_backend;
         task.thread_id = self.thread_id;
         task.workspace_path = self.workspace_path;
         task.title = self.title;
@@ -408,6 +426,7 @@ impl PersistedRuntimeTask {
         } else if task.status == "archived" {
             task.status = "active".to_owned();
         }
+        task.restore_legacy_supervisor_review();
     }
 }
 
@@ -657,7 +676,12 @@ impl RuntimeWorkStore {
             .ok()?
             .tasks
             .values()
-            .find(|link| link.thread_id.as_deref() == Some(thread_id))
+            .find(|link| {
+                link.thread_id.as_deref() == Some(thread_id)
+                    || (link.runtime == "claude_code"
+                        && link.runtime_handle["executorSession"]["sessionId"].as_str()
+                            == Some(thread_id))
+            })
             .map(RuntimeTaskLink::list_summary)
     }
 
@@ -1017,6 +1041,8 @@ fn persisted_index_into_runtime(persisted: PersistedRuntimeWorkIndex) -> Runtime
             .collect(),
         workspaces: persisted.workspaces,
         issue_conversations: persisted.issue_conversations,
+        identity_conversations: persisted.identity_conversations,
+        identity_conversation_instances: persisted.identity_conversation_instances,
         deleted_issue_wakeups: persisted.deleted_issue_wakeups,
         deleted_role_attempts: persisted.deleted_role_attempts,
         deleted_archived_task_ids: persisted.deleted_archived_task_ids,
@@ -1039,6 +1065,8 @@ fn merge_persisted_index(current: &mut RuntimeWorkIndex, persisted: PersistedRun
     current.version = persisted.version;
     current.workspaces = persisted.workspaces;
     current.issue_conversations = persisted.issue_conversations;
+    current.identity_conversations = persisted.identity_conversations;
+    current.identity_conversation_instances = persisted.identity_conversation_instances;
     current.deleted_issue_wakeups = persisted.deleted_issue_wakeups;
     current.deleted_role_attempts = persisted.deleted_role_attempts;
     current.deleted_archived_task_ids = persisted.deleted_archived_task_ids;
@@ -1057,6 +1085,8 @@ fn serialize_index(index: &RuntimeWorkIndex) -> Result<Vec<u8>, serde_json::Erro
             .collect(),
         workspaces: index.workspaces.clone(),
         issue_conversations: index.issue_conversations.clone(),
+        identity_conversations: index.identity_conversations.clone(),
+        identity_conversation_instances: index.identity_conversation_instances.clone(),
         deleted_issue_wakeups: index.deleted_issue_wakeups.clone(),
         deleted_role_attempts: index.deleted_role_attempts.clone(),
         deleted_archived_task_ids,
@@ -1140,6 +1170,7 @@ fn executor_home() -> PathBuf {
 #[cfg(test)]
 mod tests;
 
+mod identity_conversations;
 mod issue_conversations;
 mod role_children;
 mod task_materialization;

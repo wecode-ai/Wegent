@@ -1,7 +1,6 @@
 import { useWorkbenchTaskReminders } from '@/features/workbench/runtimeTaskReminders'
 import { roleIncludesProject, type PersonalStandInSettings } from '@/api/personalStandIn'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
-import { delegationResultLabel } from '@/features/collaboration-exp/stand-in/dingtalkDelegation'
 import { standInOrigin, standInState } from '@/features/notifications/standInNotifications'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -20,11 +19,13 @@ import {
   Settings,
 } from 'lucide-react'
 import { useState } from 'react'
+import { resolveAssistantExecutionDevice } from './personalAssistantDeviceSettings'
 import { StandInConversation } from './StandInConversation'
 import { StandInHomeSetupPrompt } from './StandInHomeSetup'
 import { mergeStandInWorkItems, standInWorkRole } from './standInWork'
 import { useStandInInbox } from './useStandInInbox'
 import type { PersonalHomeCollaborationWork } from './WeworkPersonalHome'
+import type { PersonalAssistantAccount } from '@/api/personalAssistantAccount'
 
 type Props = {
   services: WorkbenchServices
@@ -33,6 +34,8 @@ type Props = {
   localDeviceId: string
   active: boolean
   settings: PersonalStandInSettings
+  account?: PersonalAssistantAccount
+  isKnownAssistantDevice?: (id: string) => boolean
   projects: CollaborationProject[]
   collaborationWork?: PersonalHomeCollaborationWork
   onOpenTask?(address: RuntimeTaskAddress): Promise<void> | void
@@ -41,6 +44,11 @@ type Props = {
 /** Share the personal assistant identity while keeping collaboration history separate. */
 export function StandInHomeWorkspace(props: Props) {
   const { services, userId, deviceId, active, settings, projects } = props
+  const definition = props.account?.definitions.find(item => item.roleId === '@primary')
+  const configured = definition?.bot.spec?.execution_policy?.environment_id
+  const conversationDevice = props.isKnownAssistantDevice
+    ? resolveAssistantExecutionDevice(configured, undefined, deviceId, props.isKnownAssistantDevice)
+    : (configured ?? deviceId)
   const { t } = useTranslation('common')
   const { items: taskReminderItems } = useWorkbenchTaskReminders()
   const [view, setView] = useState('conversation')
@@ -164,8 +172,9 @@ export function StandInHomeWorkspace(props: Props) {
               api={services.standInApi}
               services={services}
               userId={userId}
-              deviceId={deviceId}
-              settings={settings.primary}
+              deviceId={conversationDevice}
+              settings={conversationDevice === deviceId ? settings.primary : undefined}
+              definition={definition}
               scope="collaboration"
               active={active && view === 'conversation'}
               onOpenTask={props.onOpenTask}
@@ -268,24 +277,6 @@ export function StandInHomeWorkspace(props: Props) {
                               ? CircleAlert
                               : Circle
                       const work = inbox.items.find(work => work.taskId === item.task.taskId)
-                      const decisionLabel = delegationResultLabel(work?.delegationResult)
-                      if (work?.source.delegated && !work.task) {
-                        return (
-                          <div
-                            key={item.key}
-                            data-testid={`personal-home-delegated-work-${item.task.taskId}`}
-                            className="px-4 py-3 text-sm"
-                          >
-                            <p className="font-medium">{item.task.title}</p>
-                            {decisionLabel && <p>{t(decisionLabel)}</p>}
-                            {work.delegationResult?.reason && (
-                              <p className="break-words text-xs text-text-secondary">
-                                {work.delegationResult.reason}
-                              </p>
-                            )}
-                          </div>
-                        )
-                      }
                       const status =
                         work && work.status !== 'sent'
                           ? t(`standIn.workspace.inbox_${work.status}`)

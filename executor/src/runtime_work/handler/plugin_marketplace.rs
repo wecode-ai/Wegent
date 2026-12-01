@@ -411,7 +411,7 @@ fn marketplace_write_conflicts(
             .as_str()
             .is_some_and(plugin_market_is_cleaning),
         "marketplace/remove" => params["marketplaceName"].as_str().is_some_and(is_cleaning),
-        "marketplace/upgrade" => params["marketplaceName"].as_str().map_or(true, is_cleaning),
+        "marketplace/upgrade" => params["marketplaceName"].as_str().is_none_or(is_cleaning),
         "config/value/write" => {
             let Some(path) = params["keyPath"].as_str() else {
                 return false;
@@ -428,7 +428,7 @@ fn marketplace_write_conflicts(
                 params["mergeStrategy"] != "upsert"
                     || params["value"]
                         .as_object()
-                        .map_or(true, |entries| entries.keys().any(|key| conflicts(key)))
+                        .is_none_or(|entries| entries.keys().any(|key| conflicts(key)))
             };
             if let Ok(keys) = toml_edit::Key::parse(path) {
                 return keys.first().is_some_and(|section| {
@@ -991,11 +991,21 @@ mod tests {
     }
 
     #[test]
-    fn marketplace_listing_keeps_healthy_sources_when_one_inventory_fails() {
+    fn marketplace_listing_keeps_healthy_plugins_and_sources_when_one_inventory_fails() {
         let home = tempfile::tempdir().unwrap();
         let cache = home.path().join("plugins/cache");
         fs::create_dir_all(&cache).unwrap();
         fs::write(cache.join("broken"), "not a directory").unwrap();
+        for version in ["2.0.0", "10.0.0", "11-custom"] {
+            fs::create_dir_all(cache.join("healthy/ambiguous").join(version)).unwrap();
+        }
+        let healthy_package = cache.join("healthy/second/1.0.0/.codex-plugin");
+        fs::create_dir_all(&healthy_package).unwrap();
+        fs::write(
+            healthy_package.join("plugin.json"),
+            r#"{"name":"second","version":"1.0.0"}"#,
+        )
+        .unwrap();
         let config = json!({
             "config": {"plugins": {"first@broken": {"enabled": true}, "second@healthy": {"enabled": true}}},
             "layers": [{"name": {"type": "user"}, "config": {"marketplaces": {
@@ -1009,7 +1019,10 @@ mod tests {
         assert_eq!(sources[0]["id"], "broken");
         assert!(sources[0]["installed"].is_null());
         assert_eq!(sources[1]["id"], "healthy");
-        assert_eq!(sources[1]["installed"][0]["id"], "second@healthy");
+        assert_eq!(sources[1]["installed"][0]["id"], "ambiguous@healthy");
+        assert!(sources[1]["installed"][0]["version"].is_null());
+        assert_eq!(sources[1]["installed"][1]["id"], "second@healthy");
+        assert_eq!(sources[1]["installed"][1]["version"], "1.0.0");
     }
 
     #[test]

@@ -60,6 +60,14 @@ pub(crate) fn native_execution_epoch() -> &'static str {
 }
 
 pub(crate) fn settle_native_execution(link: &mut RuntimeTaskLink, outcome: &str) {
+    settle_native_execution_at(link, outcome, now_ms());
+}
+
+pub(crate) fn settle_native_execution_at(
+    link: &mut RuntimeTaskLink,
+    outcome: &str,
+    completed_at: i64,
+) {
     let Some(mut state) = native_execution_state(link) else {
         return;
     };
@@ -70,7 +78,7 @@ pub(crate) fn settle_native_execution(link: &mut RuntimeTaskLink, outcome: &str)
     }
     state.turn_id = None;
     state.execution_outcome = Some(outcome.into());
-    state.updated_at = now_ms();
+    state.updated_at = completed_at;
     state.completed_at = Some(state.updated_at);
     project_native_execution(link, &state);
 }
@@ -196,4 +204,20 @@ pub(crate) fn project_native_execution(link: &mut RuntimeTaskLink, state: &Nativ
     );
     link.updated_at = link.updated_at.max(state.updated_at);
     link.completed_at = (state.phase == NativeExecutionPhase::Idle).then_some(state.updated_at);
+    let pipeline = &link.runtime_handle["personalPipeline"];
+    if link.status == "done"
+        && pipeline["stage"].as_u64().is_some_and(|stage| {
+            pipeline["members"].get(stage as usize + 1).is_some()
+                || pipeline["count"]
+                    .as_u64()
+                    .is_some_and(|count| stage + 1 < count)
+        })
+        && matches!(
+            pipeline["phase"].as_str(),
+            Some("active" | "dispatching" | "ready" | "confirmation")
+        )
+    {
+        link.status = "running".into();
+        link.completed_at = None;
+    }
 }

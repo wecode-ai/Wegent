@@ -213,6 +213,7 @@ pub(crate) use wegent_backend_persistence::sql_support;
 pub(crate) use wegent_backend_test_support as sql_test_support;
 pub(crate) use wegent_socket_events::socketio_emit;
 pub use wegent_socket_events::socketio_rpc;
+mod external_agents;
 mod startup;
 mod state;
 mod stripe_webhook_probe;
@@ -227,6 +228,7 @@ mod subscription_route_ownership_tests;
 mod system_execute_sql_for_single;
 pub use wegent_task_export_docx as task_export_docx;
 pub use wegent_task_store::task_creation;
+mod task_continuation;
 #[cfg(test)]
 mod task_mutation_route_ownership_tests;
 mod task_pipeline_stage_info;
@@ -276,6 +278,7 @@ pub use wegent_media::video_result_urls;
 #[cfg(test)]
 mod web_content_route_tests;
 use wegent_identity::wework_auth_tokens;
+mod stand_in_account;
 mod stand_in_issue_events;
 mod wework_runtime_downloads;
 mod work_queues;

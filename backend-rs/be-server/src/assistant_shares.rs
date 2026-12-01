@@ -1,18 +1,27 @@
 //! Account-owned assistant definitions and recipient-specific use grants.
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "assistant_project_binding.rs"]
+mod project_binding;
 #[path = "assistant_share_storage.rs"]
 mod storage;
 use storage::{COPY, DIRECT, GRANTS, PUBLICATIONS, RECEIPT, RECEIPTS, SHARE};
 
-use brz_http_server::StatusCode;
+use brz_http_server::{
+    AuthFailure, AuthRequest, Authenticator, EphemeralBytesArena, Response, StatusCode,
+};
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction};
 use serde::{Deserialize, Serialize};
 use wegent_protocol::assistant_share::{
     AssistantShareDefinition as Definition, AssistantShareSnapshot, VersionedShareDefinition,
 };
 
-use crate::{auth::SessionUser, http_compat::FastApiError, state::AppState};
+use crate::{
+    auth::{AppAuthenticator, SessionUser},
+    device_runtime_owner::{DeviceApiKeyOwner, personal_bearer_key},
+    http_compat::FastApiError,
+    state::AppState,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -204,17 +213,14 @@ async fn list_shares(
                 (id,),
             )
              .await?;
-        let sources: Vec<ShareSource> = tx.fetch_all(
-            format!("SELECT d.resource_kind AS kind,d.source_id AS source,d.revision FROM {PUBLICATIONS} d WHERE d.owner_user_id=?"), (id,)
-        ) .await?;
-        let publication_revisions = sources
-            .into_iter()
-            .map(|row| (format!("{}:{}", row.kind, row.source), row.revision))
-            .collect();
+        let revisions: Vec<(String, u64)> = tx.fetch_all(
+            format!("SELECT CONCAT(d.resource_kind, ':', d.source_id), d.revision FROM {PUBLICATIONS} d WHERE d.owner_user_id=?"),
+            (id,),
+        ).await?;
         Ok(ShareList {
             received,
             sent,
-            publication_revisions,
+            publication_revisions: revisions.into_iter().collect(),
         })
     }).await.map_err(internal)
 }
@@ -509,20 +515,70 @@ fn snapshot_allowed(row: &DefinitionRow, mode: &str) -> bool {
 
 #[derive(FromMysqlRow, Serialize)]
 struct ShareSource {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    roster_only: bool,
     kind: String,
     source: String,
     revision: u64,
 }
 
+struct ShareSyncOwner {
+    id: i32,
+    user_name: String,
+}
+
+impl From<SessionUser> for ShareSyncOwner {
+    fn from(session: SessionUser) -> Self {
+        Self {
+            id: session.0.id,
+            user_name: session.0.user_name,
+        }
+    }
+}
+
+impl Authenticator<ShareSyncOwner> for AppAuthenticator {
+    async fn authenticate<'a>(
+        &'a self,
+        request: AuthRequest<'a>,
+    ) -> Result<ShareSyncOwner, AuthFailure> {
+        let authorization = request
+            .header("authorization")
+            .and_then(|value| std::str::from_utf8(value).ok());
+        if personal_bearer_key(authorization).is_some() {
+            let DeviceApiKeyOwner(owner) =
+                <Self as Authenticator<DeviceApiKeyOwner>>::authenticate(self, request).await?;
+            return Ok(ShareSyncOwner {
+                id: i32::try_from(owner.user_id).map_err(|_| AuthFailure::Internal)?,
+                user_name: owner.user_name,
+            });
+        }
+        let session = <Self as Authenticator<SessionUser>>::authenticate(self, request).await?;
+        Ok(session.into())
+    }
+
+    fn api_log_id<'a>(&'a self, owner: &'a ShareSyncOwner) -> Option<&'a dyn std::fmt::Display> {
+        Some(&owner.user_name)
+    }
+
+    fn reject(
+        &self,
+        request: AuthRequest<'_>,
+        failure: AuthFailure,
+        arena: &EphemeralBytesArena,
+    ) -> Response {
+        <Self as Authenticator<SessionUser>>::reject(self, request, failure, arena)
+    }
+}
+
 #[brz_http_server::get("/api/v1/assistant-shares/owner-sync")]
 async fn owned_share_sources(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] user: ShareSyncOwner,
 ) -> Result<Vec<ShareSource>, FastApiError> {
     let active_definition = storage::active_definition();
     state.mysql.fetch_all(
-        format!("SELECT d.resource_kind AS kind,d.source_id AS source,d.revision FROM {PUBLICATIONS} d WHERE d.owner_user_id=? AND {active_definition}"),
-        (user.0.id,),
+        format!("SELECT d.resource_kind AS kind,d.source_id AS source,d.revision,(d.resource_kind='team' AND NOT EXISTS(SELECT 1 FROM resource_members g WHERE g.resource_type='{SHARE}' AND g.resource_id=d.id AND g.entity_type='user' AND g.status='approved')) AS roster_only FROM {PUBLICATIONS} d WHERE d.owner_user_id=? AND {active_definition}"),
+        (user.id,),
     ).await.map_err(internal)
 }
 
@@ -538,11 +594,11 @@ struct SyncDefinition {
 #[brz_http_server::put("/api/v1/assistant-shares/owner-sync")]
 async fn sync_definition(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] user: ShareSyncOwner,
     body: SyncDefinition,
 ) -> Result<serde_json::Value, FastApiError> {
     use crate::background_jobs::project::notifications;
-    let owner = user.0.id;
+    let owner = user.id;
     let (kind, source) = body.root.key();
     let valid_assistants = body.assistants.iter().all(|entry|
         matches!(entry, Definition::Assistant(_)) && valid_definition(entry)
@@ -567,6 +623,11 @@ async fn sync_definition(
             return Ok(SyncOutcome::VersionConflict);
         }
         if let Definition::Team(team) = &body.root {
+            let active: Option<i64> = tx.fetch_optional("SELECT 1 FROM resource_members WHERE resource_type=? AND resource_id=? AND entity_type='user' AND status='approved' LIMIT 1",(SHARE,old.id)).await?;
+            if active.is_none() {
+                storage::update_publication(tx, &old, &body.root).await?;
+                return Ok(SyncOutcome::Committed(Vec::new()));
+            }
             let supplied: std::collections::BTreeSet<_> = body.assistants.iter().map(|row| row.key().1).collect();
             for id in team.members.keys() {
                 if !supplied.contains(id.as_str()) && storage::publication(tx, owner, "assistant", id).await?.is_none() {
@@ -727,6 +788,10 @@ mod tests {
         .unwrap();
         let routes = crate::RouteTable::compile(config).unwrap();
         assert!(routes.matches(&http::Method::POST, "/api/v1/assistant-shares"));
+        assert!(routes.matches(
+            &http::Method::PUT,
+            "/api/v1/cloud-projects/8201/personal-team-bindings/weekly"
+        ));
         assert!(routes.matches(&http::Method::GET, "/api/v1/assistant-shares/7/team/weekly"));
         assert!(routes.matches(
             &http::Method::PATCH,

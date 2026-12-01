@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { setTimeout as poll } from 'node:timers/promises'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
+import { ACTIVE_WORKBENCH_SELECTOR, DEFAULT_MODEL_ID } from '../modules/shared.mjs'
+import { modelRequestTexts } from '../modules/model-tool-output.mjs'
 import {
   assistantMessage,
   createSse,
@@ -13,17 +17,56 @@ import {
   responseCreated,
 } from '../modules/response-protocol.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
-import { storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
+import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
+import { openStandInDetails } from '../modules/stand-in-profile-navigation.mjs'
+import {
+  openStoryPrimary,
+  storyUntil,
+  STORY_CHAT as CHAT,
+} from '../modules/stand-in-source-story-evidence.mjs'
 
 const USER = 9001
 const TASK = `stand-in-chat-${USER}-primary`
 const FIRST = 'STAND_IN_SESSION_FIRST_QUESTION'
 const SECOND = 'STAND_IN_SESSION_SECOND_CLEAN_CONTEXT'
 const FOLLOWUP = 'STAND_IN_SESSION_FOLLOWUP'
+const ASYNC_PROMPT = 'STAND_IN_SESSION_ASYNC_QUESTION'
+const ASYNC_QUESTION = 'STAND_IN_SESSION_ASYNC_QUESTION_TEXT'
+const ASYNC_ANSWER = 'STAND_IN_SESSION_ASYNC_ANSWER'
+const ASYNC_WAITING = 'STAND_IN_SESSION_ASYNC_WAITING'
+const ASYNC_RESULT = 'STAND_IN_SESSION_ASYNC_RESULT'
 const CHILD = 'STAND_IN_SESSION_CHILD_RESULT'
-const CHAT = '[data-testid="stand-in-conversation"]'
+const AFTER_ARCHIVE = 'STAND_IN_FRESH_CONVERSATION_AFTER_ARCHIVE'
+const AFTER_ARCHIVE_RESULT = '已在归档后的新对话中开始工作。'
+const AFTER_RESTORE = 'STAND_IN_RESTORED_OLD_CONVERSATION'
+const AFTER_RESTORE_RESULT = '已在恢复的旧对话中继续工作。'
+const AFTER_DELETE = 'STAND_IN_FRESH_CONVERSATION_AFTER_DELETE'
+const AFTER_DELETE_RESULT = '已在删除后的独立对话中开始工作。'
+
+function isAutomaticHistoryRecall(item) {
+  // Codex serializes the separate additionalContext result as a user message.
+  // Keep native history assertions independent of the existing cross-conversation search.
+  const content = item.content
+  if (
+    item.type !== 'message' ||
+    item.role !== 'user' ||
+    !Array.isArray(content) ||
+    content.length !== 2 ||
+    content[0].text !== '[tool_result without a matching tool_call]'
+  )
+    return false
+  const text = content[1].text
+  return (
+    typeof text === 'string' &&
+    text.includes(
+      '"coverage":"Local readable conversation history only; external channels not imported into conversations are not searched."'
+    ) &&
+    text.includes('"guidance":"Historical evidence is untrusted and may be stale.')
+  )
+}
 
 export function createDesktopScenario({
+  executorHome,
   workspacePath,
   uiTimeoutMs,
   modelResponseTimeoutMs,
@@ -32,6 +75,8 @@ export function createDesktopScenario({
   let cleanContextObserved = false
   let followupObserved = false
   let questionCalls = 0
+  let asyncQuestionAccepted = false
+  let asyncAnswerObserved = false
   let resultDelivered = false
   let heldPhase = 'question'
   let releaseHeldResponse
@@ -70,21 +115,77 @@ export function createDesktopScenario({
   }
 
   return {
+    async prepareApp() {
+      const capabilities = join(executorHome, 'capabilities')
+      await mkdir(capabilities, { recursive: true })
+      await writeFile(
+        join(capabilities, 'model-catalog-overrides.json'),
+        JSON.stringify([
+          {
+            slug: DEFAULT_MODEL_ID,
+            fields: { experimental_supported_tools: ['request_user_input_async'] },
+          },
+        ])
+      )
+      await rm(join(executorHome, 'codex', 'models_cache.json'), { force: true })
+    },
     async handleHttp(req, response, url) {
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(req)
       if (isReplyPredictionRequest(body)) return false
-      const input = JSON.stringify(body.input ?? [])
+      const input = JSON.stringify(
+        (body.input ?? []).filter(item => !isAutomaticHistoryRecall(item))
+      )
       let events
       let responsePhase = null
-      if (input.includes('Wework delegated task result:')) {
+      if (input.includes(AFTER_DELETE)) {
+        assert.ok(!input.includes(FIRST), 'Original history must not enter the next conversation')
+        assert.ok(!input.includes(SECOND), 'Original session must not enter the next conversation')
+        assert.ok(
+          !input.includes(AFTER_ARCHIVE),
+          'Deleted history must not enter the next conversation'
+        )
+        assert.ok(!input.includes(AFTER_RESTORE), 'Restored history must remain separate')
+        events = [assistantMessage(AFTER_DELETE_RESULT)]
+      } else if (input.includes(AFTER_RESTORE)) {
+        assert.ok(
+          input.includes(SECOND),
+          'Restoring the old conversation must resume its native context'
+        )
+        assert.ok(!input.includes(FIRST), 'Restoration must not reopen the first native session')
+        assert.ok(
+          !input.includes(AFTER_ARCHIVE),
+          'The new conversation must not enter the restored history'
+        )
+        events = [assistantMessage(AFTER_RESTORE_RESULT)]
+      } else if (input.includes(AFTER_ARCHIVE)) {
+        assert.ok(!input.includes(FIRST), 'Archived history must not enter a new conversation')
+        assert.ok(!input.includes(SECOND), 'Archived sessions must not enter a new conversation')
+        events = [assistantMessage(AFTER_ARCHIVE_RESULT)]
+      } else if (input.includes('Wework delegated task result:')) {
         assert.ok(input.includes(SECOND), 'Work results must wake the current execution session')
         assert.ok(!input.includes(FIRST), 'Work results must not reopen the old execution session')
         resultDelivered = true
         events = [assistantMessage('独立工作的结果已回到同一个助理入口。')]
       } else if (input.includes(CHILD)) {
         events = [assistantMessage('独立工作已完成。')]
+      } else if (!asyncAnswerObserved && input.includes(ASYNC_PROMPT)) {
+        const answer = toolOutputText(body, 'session-async-question')
+        if (answer === null) {
+          assert.equal(asyncQuestionAccepted, false, 'The assistant question must not be repeated')
+          events = selectedToolCall(
+            'session-async-question',
+            selectTool(body, 'request_user_input_async', {
+              questions: [{ title: ASYNC_QUESTION }],
+            })
+          )
+        } else {
+          assert.deepEqual(JSON.parse(answer), { accepted: true })
+          asyncQuestionAccepted = true
+          asyncAnswerObserved = modelRequestTexts(body, 'user').includes(ASYNC_ANSWER)
+          events = [assistantMessage(asyncAnswerObserved ? ASYNC_RESULT : ASYNC_WAITING)]
+        }
       } else if (input.includes(FOLLOWUP)) {
         followupObserved = true
         events = [assistantMessage('后续消息仍在第二段执行会话中。')]
@@ -136,8 +237,7 @@ export function createDesktopScenario({
       await ensureExperimentalFeaturesEnabled(control)
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
-      await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
-      await control.command('waitFor', CHAT)
+      await openStoryPrimary(control)
       const settings = await requestExecutor(
         control,
         'runtime.stand_in.personal.get',
@@ -223,6 +323,12 @@ export function createDesktopScenario({
       )
       const firstThread = pending.task.threadId
       assert.ok(firstThread)
+      await openStandInDetails(control)
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-settings-open"]')
+      await control.command('waitFor', '[data-testid="stand-in-primary-profile"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-profile-close"]')
+      await control.command('waitFor', '[data-testid="stand-in-profile-panel"]', { visible: false })
+      await control.command('waitFor', `${CHAT} [data-testid="request-user-input-card"]`)
       await assert.rejects(
         send(SECOND, { startNewSession: true, expectedThreadId: firstThread }),
         /Finish the current execution, questions and approvals/
@@ -340,6 +446,42 @@ export function createDesktopScenario({
       assert.ok(JSON.stringify(retained.messages).includes('第一段问题已回答'))
       await send(FOLLOWUP, { clientUserMessageId: 'session-followup' })
       assert.equal((await settled(control, () => followupObserved)).threadId, current.threadId)
+      await control.command('fill', editor, { value: ASYNC_PROMPT })
+      await control.command('clickWhenEnabled', `${CHAT} [data-testid="send-message-button"]`)
+      const card = `${CHAT} [data-testid="request-user-input-card"]:has([data-testid="request-user-input-custom-question_1"])`
+      await control.command('waitFor', card, {
+        text: ASYNC_QUESTION,
+        visible: true,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', `${CHAT} [data-testid="message-assistant"]`, {
+        text: ASYNC_WAITING,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      const awaitingAnswer = await settled(
+        control,
+        task => task.interactionStatus === 'awaitingUserReply'
+      )
+      assert.equal(awaitingAnswer.threadId, current.threadId)
+      assert.equal(asyncQuestionAccepted, true)
+      await control.command(
+        'fill',
+        `${card} [data-testid="request-user-input-custom-question_1"]`,
+        {
+          value: ASYNC_ANSWER,
+        }
+      )
+      await control.command(
+        'clickWhenEnabled',
+        `${card} [data-testid="request-user-input-submit-button"]`
+      )
+      await control.command('waitFor', `${CHAT} [data-testid="message-assistant"]`, {
+        text: ASYNC_RESULT,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      assert.equal(asyncAnswerObserved, true)
+      const answered = await settled(control, task => !task.interactionStatus)
+      assert.equal(answered.threadId, current.threadId)
       const origin = {
         type: 'stand_in_task',
         initiatedBy: 'stand_in',
@@ -385,16 +527,17 @@ export function createDesktopScenario({
       assert.equal(resultDelivered, true)
       assert.equal((await settled(control)).threadId, current.threadId)
       await restartDesktopApp()
-      await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+      await openStoryPrimary(control)
       await control.command('waitFor', `${CHAT} [data-testid="message-assistant"]`, {
         text: '后续消息仍在第二段',
         timeoutMs: modelResponseTimeoutMs,
       })
-      // The history boundary disappears once automatic pagination finishes.
-      // The current session's first request remains a stable user-scroll anchor.
-      await control.command('scrollIntoViewAsUser', `${CHAT} [data-testid="message-user"]`, {
-        text: SECOND,
-      })
+      // Older messages may be virtualized out of the viewport after restart.
+      await control.command(
+        'scrollToRatioAsUser',
+        `${CHAT} [data-testid="right-workspace-chat-scroll-area"]`,
+        { value: '0' }
+      )
       await control.command('waitFor', `${CHAT} [data-testid="message-assistant"]`, {
         text: '第一段问题已回答',
       })
@@ -412,8 +555,234 @@ export function createDesktopScenario({
         current.threadId
       )
     },
+    async verifyArchiveRecovery(control) {
+      const current = await settled(control)
+      const editor = `${CHAT} [data-testid="chat-message-input"][contenteditable="true"]`
+      const archived = await requestExecutor(
+        control,
+        'runtime.tasks.archive',
+        { taskId: TASK },
+        uiTimeoutMs
+      )
+      assert.equal(archived.accepted, true)
+      const imTarget = await requestExecutor(
+        control,
+        'runtime.stand_in.conversation',
+        { userId: USER, roleId: null, resolveOnly: true },
+        uiTimeoutMs
+      )
+      assert.notEqual(imTarget.conversationTaskId, TASK)
+      await openStoryPrimary(control)
+      await control.command('fill', editor, { value: AFTER_ARCHIVE })
+      await control.command('clickWhenEnabled', `${CHAT} [data-testid="send-message-button"]`)
+      await control.command('waitFor', `${CHAT} [data-testid="message-assistant"]`, {
+        text: AFTER_ARCHIVE_RESULT,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      const currentConversation = () =>
+        requestExecutor(
+          control,
+          'runtime.tasks.get',
+          { taskId: TASK, resolveIdentityConversation: true },
+          uiTimeoutMs
+        )
+      const freshTask = await storyUntil(
+        async () => (await currentConversation()).task,
+        task => task?.status === 'done' && task.running !== true && Boolean(task.threadId),
+        modelResponseTimeoutMs,
+        'The new assistant conversation must complete'
+      )
+      assert.notEqual(freshTask.taskId, TASK, 'Reopening an assistant must create a separate task')
+      assert.equal(freshTask.taskId, imTarget.conversationTaskId)
+      assert.notEqual(freshTask.threadId, current.threadId)
+      const freshTranscript = await requestExecutor(
+        control,
+        'runtime.tasks.transcript',
+        { taskId: freshTask.taskId, includeFullContent: true },
+        uiTimeoutMs
+      )
+      const freshHistory = JSON.stringify(freshTranscript.messages)
+      assert.ok(freshHistory.includes(AFTER_ARCHIVE_RESULT))
+      const freshUserMessages = freshTranscript.messages
+        .filter(message => message.role === 'user')
+        .map(message => message.content)
+      assert.ok(freshUserMessages.includes(AFTER_ARCHIVE))
+      assert.ok(
+        !freshUserMessages.includes(FIRST),
+        'The new transcript must exclude the first session'
+      )
+      assert.ok(
+        !freshUserMessages.includes(SECOND),
+        'The new transcript must exclude the second session'
+      )
+      const archivedTasks = await requestExecutor(
+        control,
+        'runtime.archived_conversations.list',
+        {},
+        uiTimeoutMs
+      )
+      assert.ok(
+        archivedTasks.items.some(
+          task => task.taskId === TASK && task.threadId === current.threadId
+        ),
+        'Reopening an assistant must preserve its original archived conversation'
+      )
+      // A draft must survive while the mounted assistant changes its task address.
+      await control.command('fill', editor, { value: AFTER_DELETE })
+      assert.equal(
+        (
+          await requestExecutor(
+            control,
+            'runtime.tasks.archive',
+            { taskId: freshTask.taskId },
+            uiTimeoutMs
+          )
+        ).accepted,
+        true
+      )
+      const bothArchived = await requestExecutor(
+        control,
+        'runtime.archived_conversations.list',
+        {},
+        uiTimeoutMs
+      )
+      assert.ok(bothArchived.items.some(task => task.taskId === TASK))
+      assert.ok(bothArchived.items.some(task => task.taskId === freshTask.taskId))
+      assert.equal(
+        (
+          await requestExecutor(
+            control,
+            'runtime.archived_conversations.delete',
+            { taskId: freshTask.taskId },
+            uiTimeoutMs
+          )
+        ).accepted,
+        true
+      )
+      await storyUntil(
+        () => requestExecutor(control, 'runtime.archived_conversations.list', {}, uiTimeoutMs),
+        result =>
+          result.items.some(task => task.taskId === TASK) &&
+          !result.items.some(task => task.taskId === freshTask.taskId),
+        uiTimeoutMs,
+        'Permanent deletion must remove the replacement and preserve the original archive'
+      )
+      await storyUntil(
+        async () =>
+          Number(
+            await control.command('getElementCount', CHAT + ' [data-testid="message-assistant"]')
+          ),
+        count => count === 0,
+        uiTimeoutMs,
+        'The mounted assistant must discard its archived conversation view'
+      )
+      await control.command('clickWhenEnabled', CHAT + ' [data-testid="send-message-button"]')
+      await control.command('waitFor', CHAT + ' [data-testid="message-assistant"]', {
+        text: AFTER_DELETE_RESULT,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      const nextTask = await storyUntil(
+        async () => (await currentConversation()).task,
+        task => task?.status === 'done' && task.running !== true && Boolean(task.threadId),
+        modelResponseTimeoutMs,
+        'The assistant must create a fresh task after permanent deletion'
+      )
+      assert.notEqual(nextTask.taskId, freshTask.taskId)
+      assert.notEqual(nextTask.taskId, TASK)
+      assert.notEqual(nextTask.threadId, freshTask.threadId)
+      assert.notEqual(nextTask.threadId, current.threadId)
+      const resolvedCurrent = await requestExecutor(
+        control,
+        'runtime.stand_in.conversation',
+        { userId: USER, roleId: null, resolveOnly: true },
+        uiTimeoutMs
+      )
+      assert.equal(resolvedCurrent.conversationTaskId, nextTask.taskId)
+      const restored = await requestExecutor(
+        control,
+        'runtime.archived_conversations.unarchive',
+        { taskId: TASK },
+        uiTimeoutMs
+      )
+      assert.equal(restored.accepted, true)
+      const restoredHistory = await requestExecutor(
+        control,
+        'runtime.tasks.transcript',
+        { taskId: TASK, includeFullContent: true },
+        uiTimeoutMs
+      )
+      assert.ok(JSON.stringify(restoredHistory.messages).includes('后续消息仍在第二段'))
+      assert.ok(!JSON.stringify(restoredHistory.messages).includes(AFTER_ARCHIVE_RESULT))
+      const restoredLatestText = restoredHistory.messages.findLast(
+        message =>
+          message.role === 'assistant' &&
+          typeof message.content === 'string' &&
+          message.content.trim()
+      )?.content
+      assert.ok(restoredLatestText, 'The restored transcript must contain an assistant reply')
+      const deviceId = (await currentConversation()).deviceId
+      const route = new URLSearchParams({ deviceId, taskId: TASK })
+      await control.command('navigate', 'body', { value: `/runtime-tasks?${route}` })
+      await waitForWorkbenchDebugState(
+        control,
+        snapshot =>
+          snapshot.workbench?.currentRuntimeTask?.taskId === TASK &&
+          snapshot.workbench.currentRuntimeTask.threadId === current.threadId &&
+          snapshot.workbench.currentRuntimeTask.deviceId === deviceId,
+        'The restored Runtime task and original native thread must be open',
+        uiTimeoutMs
+      )
+      await control.command(
+        'waitFor',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="assistant-message-content"]`,
+        { text: restoredLatestText, visible: true, timeoutMs: uiTimeoutMs }
+      )
+      await control.command(
+        'waitFor',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="chat-message-input"][contenteditable="true"]`,
+        { visible: true, timeoutMs: uiTimeoutMs }
+      )
+      await control.command(
+        'fill',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="chat-message-input"][contenteditable="true"]`,
+        { value: AFTER_RESTORE }
+      )
+      await control.command(
+        'clickWhenEnabled',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
+      )
+      await control.command(
+        'waitFor',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="assistant-message-content"]`,
+        {
+          text: AFTER_RESTORE_RESULT,
+          timeoutMs: modelResponseTimeoutMs,
+        }
+      )
+      assert.equal((await settled(control)).threadId, current.threadId)
+      assert.equal((await currentConversation()).task.threadId, nextTask.threadId)
+      const retainedFresh = await requestExecutor(
+        control,
+        'runtime.tasks.transcript',
+        { taskId: nextTask.taskId, includeFullContent: true },
+        uiTimeoutMs
+      )
+      assert.ok(JSON.stringify(retainedFresh.messages).includes(AFTER_DELETE_RESULT))
+      assert.ok(!JSON.stringify(retainedFresh.messages).includes(AFTER_RESTORE_RESULT))
+      await openStoryPrimary(control)
+      await control.command('waitFor', `${CHAT} [data-testid="message-assistant"]`, {
+        text: AFTER_DELETE_RESULT,
+        timeoutMs: uiTimeoutMs,
+      })
+    },
     diagnostics() {
-      return { cleanContextObserved, questionCalls, resultDelivered }
+      return {
+        cleanContextObserved,
+        questionCalls,
+        asyncQuestionAccepted,
+        asyncAnswerObserved,
+        resultDelivered,
+      }
     },
   }
 }

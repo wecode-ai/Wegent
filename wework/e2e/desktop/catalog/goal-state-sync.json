@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 176000,
   "scenario": "./scenarios/goal-resume-route.scenario.mjs",
   "scenarioOnly": true,

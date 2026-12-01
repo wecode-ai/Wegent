@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import { describe, expect, it, vi } from 'vitest'
-import { linkedChangeRequestTarget } from '@/api/changeRequests'
+import { linkedChangeRequestTarget, observedChangeRequest } from '@/api/changeRequests'
+import { qualifyLocalRuntimeSource } from '@/lib/local-runtime-sidebar-identity'
 import type { DeviceCommandApi } from '@/api/environment'
 import type { DeviceCommandResponse, DeviceInfo } from '@/types/api'
 import { connectionObserverReply } from '@/test/connection-observer'
@@ -43,6 +44,86 @@ describe('visible PR status lifecycle', () => {
     } finally {
       stop()
       visibility.mockRestore()
+    }
+  })
+
+  it('restores only linked cache entries bound to the current device', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const cacheKey = 'wework:change-request-snapshots:v3'
+    const previousCache = window.localStorage.getItem(cacheKey)
+    const targets = ['legacy', 'old-device', 'current-device'].map(taskId => ({
+      ...linkedChangeRequestTarget('local-device', 'https://github.com/org/repo/pull/1')!,
+      taskId,
+    }))
+    window.localStorage.setItem(
+      cacheKey,
+      JSON.stringify({
+        snapshots: Object.fromEntries(
+          targets.map((entry, index) => [
+            [
+              entry.deviceId,
+              entry.taskId,
+              entry.workspacePath,
+              entry.remoteUrl,
+              entry.changeRequestUrl,
+            ].join('\0'),
+            {
+              target: entry,
+              sourceDeviceId: [undefined, 'device-a', 'device-b'][index],
+              fetchedAt: new Date().toISOString(),
+              changeRequest: observedChangeRequest(
+                'github',
+                { number: 1, state: 'OPEN', url: entry.changeRequestUrl },
+                entry.changeRequestUrl!
+              ),
+            },
+          ])
+        ),
+      })
+    )
+    const executeCommand = vi.fn<DeviceCommandApi['executeCommand']>().mockResolvedValue({
+      success: false,
+      stdout: '',
+      stderr: '',
+      error: 'connector_auth_required',
+    })
+    const monitor = new ChangeRequestMonitor({ executeCommand })
+    monitor.syncConnectionObservations(null, [
+      qualifyLocalRuntimeSource(
+        {
+          device_id: 'device-b',
+          device_type: 'local',
+          runtime_instance_id: 'runtime-b',
+          runtime_features: { schemaVersion: 4, connectionEvents: { protocolVersion: 1 } },
+        } as DeviceInfo,
+        {
+          deviceId: 'device-b',
+          provenance: 'local-ipc',
+          runtimeInstanceId: 'runtime-b',
+        }
+      ),
+    ])
+    const storageWrites = vi.spyOn(Storage.prototype, 'setItem')
+    const stops = targets.map(entry => monitor.register(entry))
+    try {
+      expect(monitor.getSnapshot(targets[0])).toBeNull()
+      expect(monitor.getSnapshot(targets[1])).toBeNull()
+      expect(monitor.getSnapshot(targets[2])?.changeRequest?.number).toBe(1)
+      await monitor.refresh()
+      expect(monitor.getSnapshot(targets[0])?.changeRequest).toBeNull()
+      expect(monitor.getSnapshot(targets[1])?.changeRequest).toBeNull()
+      expect(storageWrites.mock.calls.filter(([key]) => key === cacheKey)).toHaveLength(1)
+      expect(monitor.getSnapshot(targets[2])).toMatchObject({
+        changeRequest: { number: 1 },
+        stale: true,
+        observation: { state: 'auth_required' },
+      })
+    } finally {
+      stops.forEach(stop => stop())
+      storageWrites.mockRestore()
+      visibility.mockRestore()
+      if (previousCache === null) window.localStorage.removeItem(cacheKey)
+      else window.localStorage.setItem(cacheKey, previousCache)
     }
   })
 

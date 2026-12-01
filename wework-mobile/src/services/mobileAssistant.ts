@@ -1,0 +1,286 @@
+import {
+  assistantDefinitions,
+  newMobileAssistantRole,
+  assistantConversationItem,
+  assistantConversationRole,
+  assistantDeviceWritable,
+  canReadAssistantDevice,
+  findAssistantDevice,
+  type AssistantDefinitionInput,
+  type MobileAssistant,
+  type PersonalAssistantAccount,
+  type PersonalStandInSettings,
+} from '@/domain/mobileAssistant'
+import { flattenConversations } from '@/domain/work'
+import type { RuntimeApi } from './runtimeApi'
+import { isPhoneLocalDeviceId } from './localRuntime'
+import type { ConversationItem, DeviceInfo } from '@/types/runtime'
+
+export interface AssistantDirectory {
+  account: PersonalAssistantAccount | null
+  assistants: MobileAssistant[]
+  conversations: Array<{ roleId: string; item: ConversationItem }>
+  failures: unknown[]
+}
+
+export async function loadAssistants(
+  api: RuntimeApi,
+  userId: number,
+  devices: DeviceInfo[],
+  signal?: AbortSignal
+): Promise<AssistantDirectory> {
+  const directory: AssistantDirectory = {
+    account: null,
+    assistants: [],
+    conversations: [],
+    failures: [],
+  }
+  const phone = devices.find(device => isPhoneLocalDeviceId(device.device_id))
+  if (userId) {
+    try {
+      directory.account = await api.assistantAccount(signal)
+    } catch (error) {
+      if (signal?.aborted) throw error
+      directory.failures.push(error)
+    }
+  }
+  const definitions = directory.account ? assistantDefinitions(directory.account) : []
+  const primaryDevice = definitions.find(item => item.roleId === '@primary')?.executionDeviceId
+  const hosts = new Map<string, number>()
+  if (phone && canReadAssistantDevice(phone)) hosts.set(phone.device_id, 0)
+  for (const definition of definitions) {
+    const id = definition.executionDeviceId ?? primaryDevice
+    if (
+      id &&
+      !isPhoneLocalDeviceId(id) &&
+      canReadAssistantDevice(findAssistantDevice(devices, id))
+    ) {
+      hosts.set(id, userId)
+    }
+  }
+
+  const settings = new Map<string, PersonalStandInSettings>()
+  const reads = await Promise.allSettled(
+    [...hosts].map(async ([deviceId, ownerId]) => {
+      const value = await api.assistantSettings(ownerId, deviceId)
+      if (value.userId !== ownerId || value.executionDeviceId !== deviceId)
+        throw new Error('助理配置归属与目标设备不匹配')
+      settings.set(deviceId, value)
+    })
+  )
+  for (const read of reads) if (read.status === 'rejected') directory.failures.push(read.reason)
+
+  const local = phone && settings.get(phone.device_id)
+  if (phone && local) {
+    if (local.primary)
+      directory.assistants.push({
+        id: '@primary',
+        name: '本机助理',
+        ownerId: 0,
+        deviceId: phone.device_id,
+        settings: local.primary,
+      })
+    for (const role of local.roles) {
+      if (role.executionDeviceId !== phone.device_id) continue
+      directory.assistants.push({
+        id: role.id,
+        name: role.name,
+        ownerId: 0,
+        deviceId: phone.device_id,
+        settings: role,
+      })
+    }
+  }
+
+  for (const definition of definitions) {
+    const deviceId = definition.executionDeviceId ?? primaryDevice ?? ''
+    if (isPhoneLocalDeviceId(deviceId)) continue
+    const host = settings.get(deviceId)
+    directory.assistants.push({
+      id: definition.roleId,
+      name: definition.name || '个人助理',
+      definitionPrompt: definition.prompt,
+      ownerId: userId,
+      deviceId,
+      settings:
+        definition.roleId === '@primary'
+          ? host?.primary
+          : host?.roles.find(role => role.id === definition.roleId),
+    })
+  }
+
+  const conversations = await Promise.allSettled(
+    [...hosts].map(async ([deviceId, ownerId]) => {
+      const device = findAssistantDevice(devices, deviceId)!
+      const { work, inbox } = await api.assistantWork(ownerId, deviceId, device.name ?? deviceId)
+      const items = new Map<string, { roleId: string; item: ConversationItem }>()
+      for (const item of flattenConversations(work)) {
+        const roleId = assistantConversationRole(item.address, ownerId)
+        if (roleId) items.set(item.address.taskId, { item, roleId })
+      }
+      for (const row of inbox.items) {
+        if (items.has(row.taskId)) continue
+        const task = row.task
+        if (task && task.taskId !== row.taskId) continue
+        const address = {
+          taskId: row.taskId,
+          deviceId,
+          runtime: task?.runtime,
+          threadId: task?.threadId,
+          workspacePath: task?.workspacePath,
+          workspaceKind: task?.workspaceKind,
+          runtimeHandle: task?.runtimeHandle,
+        }
+        const origin = address.runtimeHandle?.origin as Record<string, unknown> | undefined
+        if (
+          origin &&
+          ((origin.userId !== undefined && origin.userId !== ownerId) ||
+            (origin.deviceId !== undefined && origin.deviceId !== deviceId) ||
+            origin.publicConversation ||
+            origin.cloudProjectId ||
+            origin.loopItemId ||
+            origin.type === 'issue_dispatch')
+        )
+          continue
+        items.set(row.taskId, {
+          roleId: row.roleId,
+          item: {
+            ...assistantConversationItem(address, row.title, device.name ?? deviceId),
+            updatedAt: Date.parse(row.updatedAt) || 0,
+          },
+        })
+      }
+      return [...items.values()]
+    })
+  )
+  for (const read of conversations) {
+    if (read.status === 'rejected') directory.failures.push(read.reason)
+    else directory.conversations.push(...read.value)
+  }
+  directory.conversations.sort((a, b) => b.item.updatedAt - a.item.updatedAt)
+  return directory
+}
+
+export async function rebindMobileAssistant(
+  api: RuntimeApi,
+  assistant: MobileAssistant,
+  deviceId: string,
+  edits: { name: string; prompt: string }
+): Promise<MobileAssistant> {
+  const account = await api.assistantAccount()
+  const definitions = account ? assistantDefinitions(account) : []
+  const current = definitions.find(entry => entry.roleId === assistant.id)
+  if (!account || !current || account.retiredRoleIds.includes(assistant.id))
+    throw new Error('助理已变更，请刷新列表')
+  const boundDevice =
+    current.executionDeviceId ??
+    definitions.find(entry => entry.roleId === '@primary')?.executionDeviceId ??
+    ''
+  if (boundDevice !== assistant.deviceId && boundDevice !== deviceId)
+    throw new Error('助理已换绑，请刷新列表')
+  const next = {
+    ...current,
+    executionDeviceId: deviceId,
+    name: edits.name === assistant.name ? current.name : edits.name,
+    prompt: edits.prompt === (assistant.definitionPrompt ?? '') ? current.prompt : edits.prompt,
+  }
+  const matches = (entry: AssistantDefinitionInput) =>
+    entry.roleId === next.roleId &&
+    entry.executionDeviceId === deviceId &&
+    entry.name === next.name &&
+    entry.prompt === next.prompt
+  let saved = account
+  if (!matches(current)) {
+    try {
+      saved = await api.saveAssistantDefinitions(
+        definitions.map(entry => (entry.roleId === assistant.id ? next : entry)),
+        account.revision
+      )
+    } catch (error) {
+      const latest = await api.assistantAccount().catch(() => null)
+      if (!latest || !assistantDefinitions(latest).some(matches)) throw error
+      saved = latest
+    }
+  }
+  const definition = assistantDefinitions(saved).find(matches)
+  if (!definition) throw new Error('未确认助理的新设备，请刷新列表')
+  return {
+    id: assistant.id,
+    ownerId: assistant.ownerId,
+    deviceId,
+    name: definition.name || assistant.name,
+    definitionPrompt: definition.prompt,
+  }
+}
+
+export async function saveMobileAssistant(
+  api: RuntimeApi,
+  userId: number,
+  device: DeviceInfo,
+  deviceId: string,
+  input: {
+    id: string
+    name: string
+    prompt: string
+    settings?: Partial<NonNullable<MobileAssistant['settings']>>
+  }
+) {
+  const local = isPhoneLocalDeviceId(deviceId)
+  const ownerId = local ? 0 : userId
+  if (!local && !ownerId) throw new Error('请先登录以配置云端助理')
+  const account = local ? null : await api.assistantAccount()
+  if (account?.retiredRoleIds.includes(input.id)) throw new Error('该助理已删除，请刷新列表')
+  const actualId = !local && !account ? '@primary' : input.id
+  if (assistantDeviceWritable(device)) {
+    const current = await api.assistantSettings(ownerId, deviceId)
+    if (current.userId !== ownerId || current.executionDeviceId !== deviceId)
+      throw new Error('助理配置归属与目标设备不匹配')
+    if (actualId === '@primary') {
+      const defaults = newMobileAssistantRole(deviceId, '@primary')
+      const primary = current.primary ?? { ...defaults, preferences: '' }
+      await api.saveAssistantSettings(
+        {
+          ...current,
+          primary: {
+            ...primary,
+            ...input.settings,
+            enabled: input.settings?.enabled ?? true,
+            prompt: input.prompt,
+          },
+        },
+        deviceId
+      )
+    } else {
+      const existing = current.roles.find(role => role.id === actualId)
+      const role = {
+        ...(existing ?? newMobileAssistantRole(deviceId, actualId)),
+        ...input.settings,
+        id: actualId,
+        executionDeviceId: deviceId,
+        enabled: input.settings?.enabled ?? existing?.enabled ?? true,
+        name: input.name,
+        prompt: input.prompt,
+      }
+      const roles = existing
+        ? current.roles.map(item => (item.id === actualId ? role : item))
+        : [...current.roles, role]
+      await api.saveAssistantSettings({ ...current, roles }, deviceId)
+    }
+  } else if (local || input.settings) {
+    throw new Error('请在助理所属的执行设备上修改运行设置')
+  }
+  if (!local) {
+    const definitions = account ? assistantDefinitions(account) : []
+    const next = {
+      roleId: actualId,
+      name: input.name,
+      prompt: input.prompt,
+      executionDeviceId: deviceId,
+    }
+    const updated = definitions.some(entry => entry.roleId === actualId)
+      ? definitions.map(entry => (entry.roleId === actualId ? next : entry))
+      : [...definitions, next]
+    await api.saveAssistantDefinitions(updated, account?.revision)
+  }
+  return actualId
+}

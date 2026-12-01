@@ -17,6 +17,15 @@ use crate::AppState;
 
 pub(super) async fn prepare(app: &AppState) -> Result<usize> {
     let rows:Vec<Execution>=app.mysql.fetch_all(format!("SELECT {COLUMNS} FROM loop_item_executions WHERE status='queued' AND JSON_TYPE(JSON_EXTRACT(CASE WHEN JSON_VALID(execution_payload) THEN execution_payload ELSE '{{}}' END,'$.runtime_selection.assignment_request'))='OBJECT' ORDER BY id"),()).await?;
+    prepare_rows(app, rows).await
+}
+
+pub(super) async fn prepare_one(app: &AppState, row: Execution) -> Result<()> {
+    prepare_rows(app, vec![row]).await?;
+    Ok(())
+}
+
+async fn prepare_rows(app: &AppState, rows: Vec<Execution>) -> Result<usize> {
     let mut prepared = 0;
     for row in rows {
         if prepared >= 100 {
@@ -181,7 +190,10 @@ async fn plan(app: &AppState, row: &Execution) -> Result<Option<Plan>> {
     {
         plan.device_id = identity.runtime_device_id;
     }
-    if continuation.is_some() && plan.context["dispatch_role"] == "manager" {
+    if continuation.is_some()
+        && plan.context["dispatch_role"] == "manager"
+        && plan.context["dispatch_protocol_version"] != 2
+    {
         plan.runtime_selection["group_runner_requirements"] =
             super::super::project::groups::runner_requirements(
                 app,
@@ -307,7 +319,9 @@ async fn continuation(
         context["runner_selection"]["model"] =
             source["runtime_selection"]["runner_routing"]["model"].clone();
     }
-    if context["dispatch_kind"] == "collaboration_group" {
+    if context["dispatch_kind"] == "collaboration_group"
+        && context["dispatch_protocol_version"] != 2
+    {
         let id = grants::integer(&context["collaboration_dispatch_execution_id"])
             .context("The collaboration dispatch is unavailable")?;
         let dispatch: Execution = app

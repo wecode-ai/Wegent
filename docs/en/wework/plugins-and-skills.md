@@ -80,7 +80,7 @@ In the Wework desktop app, open **Plugins → Manage plugins** to switch between
 - **Wework plugins** are DSH bundles that directly extend the local Wework desktop runtime. A Wework plugin is the outer delivery unit and may carry an official-format Codex plugin; only those nested Codex capabilities appear in conversations and the task plugin picker.
 - **Marketplace sources** lists Git and local-folder marketplaces added by the user and counts their installations on this device.
 
-In **Codex plugins**, an installed plugin with a newer published release shows the current and target versions. Choose **Update** in its row and confirm to sync the release to this device.
+In **Codex plugins**, select a plugin name to open the same detail page used by the marketplace, including capabilities, app authorizations, and available actions. Plugins you created also show sharing and new-version submission prompts on that page, depending on ownership and version state. An installed plugin with a newer published release shows the current and target versions. Choose **Update** in its row and confirm to sync the release to this device.
 
 From **Wework plugins**, choose **Install plugin** and enter an npm package, Git source, or absolute local directory to install a plugin, or search installed plugins by name, package name, or source. Before every installation or update, a native confirmation shows the source and execution risk: the plugin and its dependencies may execute code and access files and networks with the current user's permissions. Execution starts only after **Allow installation** or **Allow update**. **Cancel** is the default; cancelling or closing the window leaves the plugin configuration unchanged. The same policy covers direct API calls, accepts any npm, Git, or absolute local-directory source, and applies only to that operation. User-installed plugins can be updated, enabled, disabled, or uninstalled. Bundled Wework runtime plugins are displayed as read-only and cannot be changed or removed here.
 
@@ -105,6 +105,16 @@ On the **Plugins** page, choose **Create → Import plugin** to import a standar
 If you do not have a package yet, choose **Download example plugin** in the import dialog and use it as the starting point for the manifest, Skills, and MCP configuration. After selecting a ZIP, Wework previews its name, version, and included capabilities. Packages with executable capabilities require an explicit trust confirmation before import and installation. When a package is invalid, the dialog identifies the missing file or unsupported ZIP type.
 
 When connected to your organization server, installing or importing a plugin you created first completes the local installation. Wework then installs it for your account in the background so your cloud devices can sync it. The first sync uploads a version available only to you if the plugin has no cloud version. You can keep using the local plugin if cloud sync fails.
+
+Synchronization and marketplace refresh preserve the author's personal source, unpublished changes, and currently installed local version. Cloud devices install the published release selected for the account. These versions may differ; synchronization never requires deleting the original. Local authorization uses the current installation's connector declaration, rather than selecting an authorization program from retained older caches. Credential migration still requires matching the published release's authorization declaration.
+
+<a id="sync-personal-plugin-to-account"></a>
+
+## Sync a personal plugin to the current account
+
+Open **Left sidebar → Plugins → Personal creations → your plugin → More actions → Sync to current account**. **Manage plugins → Codex plugins → plugin name** opens the same details. This action appears when an account is connected, the current account owns the personal cloud listing, and the corresponding original source is available locally.
+
+Use this action when an older local association cannot finish syncing after an upgrade. It confirms the association with the current account, retains an existing account installation, preserves the local original and unpublished edits, and keeps sharing permissions. The app then checks local installation state and reports success only after verification. On failure, the source remains available; check your connection and retry.
 
 ## Managed local Python
 

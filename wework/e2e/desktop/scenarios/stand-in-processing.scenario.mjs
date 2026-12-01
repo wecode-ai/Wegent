@@ -12,6 +12,7 @@ import { waitForTaskRowByText } from '../modules/task-state-flows.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { isDetachedResponsesContext } from '../modules/model-tool-output.mjs'
 import { createMeetingUserStory } from '../modules/stand-in-meeting-user-story.mjs'
+import { openStoryPrimary, STORY_PRIMARY } from '../modules/stand-in-source-story-evidence.mjs'
 import {
   ONBOARDING_FIRST_MESSAGE,
   ONBOARDING_FOLLOWUP,
@@ -340,20 +341,29 @@ export function createDesktopScenario({
           'click',
           `[data-testid="stand-in-connection-project-local-${project.id}"]`
         )
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="stand-in-project-open-scope-projects"]'
+        )
         const timing = `[data-testid="stand-in-project-policy-${project.id}"]`
         await control.command(
           'clickWhenEnabled',
           '[data-testid="stand-in-processing-settings-toggle"]'
         )
         await control.command('waitFor', timing)
+        const setTiming = async mode => {
+          await control.command('clickWhenEnabled', timing)
+          await control.command(
+            'clickWhenEnabled',
+            `[data-testid="stand-in-project-policy-${project.id}-${mode}"]`
+          )
+        }
         assert.equal(await control.command('getAttribute', timing, { value: 'type' }), 'button')
-        assert.equal(await control.command('getAttribute', timing, { value: 'role' }), 'switch')
-        assert.equal(
-          await control.command('getAttribute', timing, { value: 'aria-checked' }),
-          'false'
-        )
-        await control.command('click', timing)
-        await control.command('click', timing)
+        assert.equal(await control.command('getAttribute', timing, { value: 'role' }), 'combobox')
+        await control.command('waitFor', timing, { text: '后台排队' })
+        await setTiming('immediate')
+        await setTiming('collect')
+        await control.command('waitFor', timing, { text: '后台排队' })
         assert.equal(
           await control.command('getElementCount', '[data-testid="stand-in-processing-mode"]'),
           '0'
@@ -377,13 +387,14 @@ export function createDesktopScenario({
         )
         await control.command(
           'clickWhenEnabled',
+          '[data-testid="stand-in-project-open-scope-projects"]'
+        )
+        await control.command(
+          'clickWhenEnabled',
           '[data-testid="stand-in-processing-settings-toggle"]'
         )
-        await control.command('click', timing)
-        assert.equal(
-          await control.command('getAttribute', timing, { value: 'aria-checked' }),
-          'true'
-        )
+        await setTiming('immediate')
+        await control.command('waitFor', timing, { text: '触发即处理' })
         await control.command('clickWhenEnabled', '[data-testid="stand-in-save"]')
         await control.command('waitFor', '[data-testid="stand-in-saved"]')
         await control.command('click', '[data-testid="stand-in-cancel"]')
@@ -518,7 +529,7 @@ export function createDesktopScenario({
         await ensureExperimentalFeaturesEnabled(control)
         await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
         await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
-        await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+        await openStoryPrimary(control)
         const history = await rpc(control, 'runtime.stand_in.processing.status', { userId: USER })
         assert.ok(history.actions.some(action => action.status === 'succeeded'))
         await control.command('waitFor', '[data-testid="stand-in-details-open"]:not(:disabled)')
@@ -573,6 +584,23 @@ export function createDesktopScenario({
         const executorLog = join(resultDir, 'executor.log')
         const ownerLog = await readFile(executorLog, 'utf8')
         assertNativeThreadPermission(ownerLog, ownerThreadId, ':danger-full-access')
+        const { task: assistantChat } = await rpc(control, 'runtime.tasks.get', {
+          taskId: STORY_PRIMARY,
+        })
+        const assistantThreadId = assistantChat.runtimeHandle.threadId
+        assert.ok(assistantThreadId, 'The private assistant conversation has a native Codex thread')
+        assert.ok(
+          ownerLog
+            .split('\n')
+            .some(
+              line =>
+                line.includes('codex private assistant sandbox applied ') &&
+                line.includes(` thread_id=${assistantThreadId} `) &&
+                line.includes(String.raw`\"id\":\":danger-full-access\"`) &&
+                line.includes(String.raw`reviewer="\"auto_review\""`)
+            ),
+          'The private assistant conversation must use the ordinary full-access sandbox with native AI review'
+        )
 
         checkBackgroundPermission = true
         const permissionReview = await rpc(control, 'todos.create', {

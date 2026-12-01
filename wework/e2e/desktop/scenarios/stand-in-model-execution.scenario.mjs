@@ -1,9 +1,10 @@
 import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createDesktopScenario as createCatalogScenario } from './stand-in-model-catalog.scenario.mjs'
+import { openStoryPrimary, STORY_CHAT as CHAT } from '../modules/stand-in-source-story-evidence.mjs'
 import { requestExecutor, writeCodexModelConfig } from '../modules/executor-rpc.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
 import { waitForDeliveredCloudCatalog } from '../modules/stand-in-catalog-delivery.mjs'
@@ -32,8 +33,6 @@ import {
 
 const PANEL = '[data-testid="stand-in-primary-profile"]'
 const PROFILE_MODEL = `${PANEL} [data-testid="model-selector-button"]`
-const CHAT =
-  '[data-workspace-tab-content][aria-hidden="false"] [data-testid="stand-in-conversation"]'
 const marker = `STAND_IN_MODEL_EXECUTION_${process.pid}`
 const selector = id => `[data-testid=${JSON.stringify(id)}]`
 const CLOUD_MODEL = 'catalog-kimi-public'
@@ -155,6 +154,7 @@ export function executionModelEvents(body, context) {
         requestId: callId,
         title: `模型调用验证 ${name}`,
         message: `${marker}_WORK_${name}`,
+        ...(testCase.taskExecution ? { execution: testCase.taskExecution } : {}),
       },
       searchCallId: `${callId}-search`,
       toolCallId: callId,
@@ -303,6 +303,17 @@ export function createDesktopScenario(options) {
       assert.equal(typeof previousConfig.config.model, 'string')
       const setCatalogProvider = (provider, model = previousConfig.config.model) =>
         writeCodexModelConfig(control, { provider, model }, options.uiTimeoutMs)
+      const selectedWorkspace = join(options.resultDir, 'assistant-task-workspace')
+      await mkdir(selectedWorkspace, { recursive: true })
+      const selectedProject = await rpc('runtime.projects.upsert_local', {
+        projectKey: 'assistant-task-workspace',
+        name: 'Assistant task workspace',
+        roots: [selectedWorkspace],
+        runtime: 'codex',
+      })
+      assert.equal(selectedProject.success, true)
+      const device = await rpc('runtime.stand_in.device_identity', {})
+      assert.ok(device.deviceId)
       const cases = [
         {
           name: 'cloud',
@@ -318,6 +329,12 @@ export function createDesktopScenario(options) {
           upstream: native.local_model_id,
           type: 'runtime',
           reasoning: 'high',
+          taskExecution: {
+            deviceId: device.backendDeviceId,
+            modelName: native.model_id,
+            modelProvider: native.provider,
+            projectKey: selectedProject.projectKey,
+          },
         },
       ]
       for (const testCase of cases) executionCases.set(testCase.name, testCase)
@@ -432,8 +449,7 @@ export function createDesktopScenario(options) {
           )
           retryMessageIds[role === 'user' ? 'request' : 'progress'] = message.id
         }
-        await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
-        await control.command('waitFor', CHAT)
+        await openStoryPrimary(control)
         const { task: resolved } = await until(
           () => rpc('runtime.tasks.get', { taskId: primaryTaskId, resolveActiveProvider: true }),
           result => result.task?.runtimeHandle.activeModelProvider?.threadId === primaryThreadId,
@@ -615,6 +631,13 @@ export function createDesktopScenario(options) {
             assert.equal(task.runtimeHandle.modelSelection.options.reasoning, testCase.reasoning)
           }
           if (current === 'custom') {
+            assert.equal(await realpath(task.workspacePath), await realpath(selectedWorkspace))
+            assert.equal(task.runtimeHandle.origin.type, 'stand_in_task')
+            assert.equal(task.runtimeHandle.origin.initiatedBy, 'stand_in')
+            assert.equal(task.runtimeHandle.origin.sourceTaskId, primaryTaskId)
+            assert.equal(task.runtimeHandle.origin.deviceId, device.deviceId)
+          }
+          if (current === 'custom') {
             const log = await readFile(join(options.resultDir, 'executor.log'), 'utf8')
             assert.ok(
               log
@@ -712,8 +735,7 @@ export function createDesktopScenario(options) {
               await control.command('getText', `${ORDINARY} [data-testid="chat-message-input"]`),
               ordinary.draft
             )
-            await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
-            await control.command('waitFor', CHAT)
+            await openStoryPrimary(control)
           } else if (primaryThreadId) {
             assert.equal(
               primary.threadId,

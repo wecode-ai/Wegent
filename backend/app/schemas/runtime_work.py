@@ -237,6 +237,11 @@ class NormalizedRuntimeMessage(BaseModel):
         default=None, alias="clientUserMessageId"
     )
     runtime_guidance: Optional[bool] = Field(default=None, alias="runtimeGuidance")
+    suppressed_user_message: Optional[bool] = Field(
+        default=None,
+        alias="suppressedUserMessage",
+        exclude_if=lambda value: value is None,
+    )
     turn_id: Optional[str] = Field(default=None, alias="turnId")
     role: Literal["user", "assistant", "system", "tool"]
     content: str = ""
@@ -652,6 +657,15 @@ class RuntimeIMQuestionAnswer(BaseModel):
     question_id: str = Field(..., alias="questionId", min_length=1)
 
 
+class RuntimeGuidanceCorrection(BaseModel):
+    """Display update for an existing guidance message in the continued task."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    client_guidance_id: str = Field(..., alias="clientGuidanceId", pattern=r"\S")
+    content: str
+
+
 class RuntimeSendRequest(BaseModel):
     """Request to continue a native runtime task."""
 
@@ -669,6 +683,9 @@ class RuntimeSendRequest(BaseModel):
     client_user_message_id: Optional[str] = Field(
         default=None,
         alias="clientUserMessageId",
+    )
+    guidance_correction: Optional[RuntimeGuidanceCorrection] = Field(
+        default=None, alias="guidanceCorrection"
     )
     attachment_ids: list[int] = Field(default_factory=list, alias="attachmentIds")
     model_selection: Optional[RuntimeModelSelection] = Field(
@@ -943,6 +960,16 @@ class RuntimeTaskQueueReorderResponse(RuntimeTaskCancelResponse):
     ordered_task_ids: list[str] = Field(default_factory=list, alias="orderedTaskIds")
 
 
+class RuntimeProjectSpaceBinding(BaseModel):
+    """Backend project space that owns one runtime creation binding."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    space_id: str = Field(min_length=1)
+    item_id: Optional[str] = Field(default=None, min_length=1)
+    store: Literal["backend"] = "backend"
+
+
 class RuntimeTaskCreateRequest(BaseModel):
     """Producer-facing task intent before target and CRD materialization."""
 
@@ -1054,6 +1081,10 @@ class RuntimeTaskCreateRequest(BaseModel):
         default=None,
         alias="cloudProjectId",
         min_length=1,
+    )
+    project_space: Optional[RuntimeProjectSpaceBinding] = Field(
+        default=None,
+        alias="projectSpace",
     )
     origin: Optional[dict[str, Any]] = None
     additional_context: Optional[dict[str, dict[str, Any]]] = Field(

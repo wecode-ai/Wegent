@@ -32,10 +32,12 @@ pub(crate) fn project_visible_work(
     if messages.is_empty() {
         return None;
     }
-    if raw_message_count > messages.len() {
-        if let Some(work) = work.as_object_mut() {
+    let hidden_messages_removed = raw_message_count > messages.len();
+    if let Some(work) = work.as_object_mut() {
+        if hidden_messages_removed {
             work.remove("error");
         }
+        work.remove("takenOverAt");
     }
 
     let latest = messages.last().expect("visible messages are not empty");
@@ -56,14 +58,11 @@ pub(crate) fn project_visible_work(
         work["updatedAt"] = created_at.clone();
     }
 
-    if work["source"]["delegated"] == true {
-        work["delegationResult"] = visible_delegation_result(&messages);
-    } else if let Some(work) = work.as_object_mut() {
+    if let Some(work) = work.as_object_mut() {
         work.remove("delegationResult");
     }
     work["refreshVersion"] = json!(visible_refresh_version(&work, &messages));
 
-    let hidden_messages_removed = raw_message_count > messages.len();
     Some(VisibleWork {
         work,
         messages,
@@ -225,26 +224,6 @@ fn visible_status(messages: &[Value]) -> &'static str {
         .unwrap_or("sent")
 }
 
-fn visible_delegation_result(messages: &[Value]) -> Value {
-    let outcomes = messages
-        .iter()
-        .rev()
-        .map(|message| &message["delegationResult"])
-        .collect::<Vec<_>>();
-    outcomes
-        .iter()
-        .find(|result| matches!(result["action"].as_str(), Some("reply" | "needs_user")))
-        .map(|result| (*result).clone())
-        .or_else(|| {
-            outcomes
-                .iter()
-                .all(|result| result["action"] == "skip")
-                .then(|| outcomes.first().map(|result| (*result).clone()))
-                .flatten()
-        })
-        .unwrap_or(Value::Null)
-}
-
 /// A deterministic revision of the visible work detail state.
 ///
 /// Dispatch and delegation transitions can change while the message timestamp and
@@ -253,7 +232,6 @@ fn visible_refresh_version(work: &Value, messages: &[Value]) -> String {
     let mut hash = 0xcbf29ce484222325u64;
     hash_text(&mut hash, work["status"].as_str().unwrap_or_default());
     hash_text(&mut hash, work["error"].as_str().unwrap_or_default());
-    hash_delegation(&mut hash, &work["delegationResult"]);
     for message in messages {
         hash_text(&mut hash, message["recordId"].as_str().unwrap_or_default());
         hash_text(
@@ -262,16 +240,9 @@ fn visible_refresh_version(work: &Value, messages: &[Value]) -> String {
         );
         hash_text(&mut hash, &message["dispatchFailureCount"].to_string());
         hash_text(&mut hash, message["error"].as_str().unwrap_or_default());
-        hash_delegation(&mut hash, &message["delegationResult"]);
         hash_text(&mut hash, "");
     }
     format!("{hash:016x}")
-}
-
-fn hash_delegation(hash: &mut u64, result: &Value) {
-    hash_text(hash, result["action"].as_str().unwrap_or_default());
-    hash_text(hash, result["status"].as_str().unwrap_or_default());
-    hash_text(hash, result["reason"].as_str().unwrap_or_default());
 }
 
 fn hash_text(hash: &mut u64, text: &str) {
@@ -320,34 +291,6 @@ mod tests {
             "at": "2026-01-01T00:00:00Z",
             "dispatchStatus": "sent",
             "source": {"providerId": "connection/email", "profile": "mailbox"}
-        })
-    }
-
-    fn delegated_message(
-        action: &str,
-        dispatch_status: &str,
-        delegation_status: &str,
-        reason: &str,
-    ) -> Value {
-        json!({
-            "recordId": "delegated-record",
-            "roleId": "@primary",
-            "text": "delegated content",
-            "at": "2026-01-01T00:00:00Z",
-            "dispatchStatus": dispatch_status,
-            "delegationResult": {
-                "action": action,
-                "status": delegation_status,
-                "reason": reason
-            },
-            "source": {
-                "providerId": crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER,
-                "profile": "current",
-                "accountId": "account-new",
-                "kind": "direct",
-                "id": "peer",
-                "delegated": true
-            }
         })
     }
 
@@ -564,35 +507,8 @@ mod tests {
     }
 
     #[test]
-    fn refresh_version_tracks_visible_message_state_without_count_or_time_changes() {
-        let work = json!({
-            "id": "delegated",
-            "roleId": "@primary",
-            "source": delegated_message("reply", "sending", "submitting", "Sending reply")["source"],
-            "createdAt": "2026-01-01T00:00:00Z"
-        });
-        let variants = [
-            delegated_message("reply", "sending", "submitting", "Sending reply"),
-            delegated_message("reply", "sent", "sent", "Automatic reply sent"),
-            delegated_message("reply", "sent", "unknown", "Reply delivery unconfirmed"),
-            delegated_message("needs_user", "sent", "complete", "Needs user decision"),
-        ];
-        let versions = variants
-            .iter()
-            .map(|message| {
-                let visible =
-                    project_visible_work(&settings(), work.clone(), vec![message.clone()]).unwrap();
-                assert_eq!(visible.work["messageCount"], 1);
-                assert_eq!(visible.work["updatedAt"], "2026-01-01T00:00:00Z");
-                visible.work["refreshVersion"].as_str().unwrap().to_owned()
-            })
-            .collect::<std::collections::HashSet<_>>();
-        assert_eq!(versions.len(), variants.len());
-    }
-
-    #[test]
     fn refresh_version_ignores_hidden_account_message_state() {
-        let visible = delegated_message("reply", "sent", "sent", "Current account result");
+        let visible = email_message();
         let work = json!({
             "id": "mixed",
             "roleId": "@primary",

@@ -204,7 +204,7 @@ def bot_runtime(row: ProjectChatAgent) -> str:
 
     metadata = row.metadata_json if isinstance(row.metadata_json, dict) else {}
     runtime = metadata.get(BOT_RUNTIME_KEY)
-    if runtime not in {"codex", "claude_code", "wegent"}:
+    if runtime not in {"codex", "claude_code", "wegent", "external"}:
         raise ValueError(f"Project chat agent '{row.id}' has no valid runtime")
     return runtime
 
@@ -297,7 +297,11 @@ def compiled_bot_config(
         )
 
     if config["runtime"] != "wegent":
-        return config
+        if "teamRef" not in (row.metadata_json or {}):
+            return config
+        from app.services.project_agent_teams import project_team_config
+
+        return project_team_config(db, row, config)
 
     team_id = config.get("wegent_team_id")
     if not isinstance(team_id, int):
@@ -767,7 +771,17 @@ class ProjectChatService:
             row.name = request.name
             row.title = request.name
         metadata = dict(row.metadata_json or {})
-        runtime = request.runtime or bot_runtime(row)
+        current_runtime = bot_runtime(row)
+        if current_runtime == "external" and request.model_fields_set - {
+            "version",
+            "name",
+            "status",
+        }:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "External agents use their own connection settings",
+            )
+        runtime = request.runtime or current_runtime
         team_id = (
             request.wegent_team_id
             if "wegent_team_id" in request.model_fields_set
@@ -3037,7 +3051,11 @@ class ProjectChatService:
             },
             type=row.message_type,
             content=row.content,
-            metadata=row.metadata_json if isinstance(row.metadata_json, dict) else {},
+            metadata={
+                key: value
+                for key, value in metadata.items()
+                if key not in {"submission_result", "request_digest"}
+            },
             trigger_message_id=row.trigger_message_id or None,
             reply_to_message_id=row.reply_to_message_id or None,
             root_message_id=row.thread_root_message_id or None,
@@ -3077,7 +3095,7 @@ class ProjectChatService:
                     else view.type
                 ),
                 "metadata": shared_message_metadata(
-                    row.metadata_json, include_runtime=runtime_shared
+                    view.metadata, include_runtime=runtime_shared
                 ),
                 "runtime_address": view.runtime_address if runtime_shared else None,
                 "trace_state": (

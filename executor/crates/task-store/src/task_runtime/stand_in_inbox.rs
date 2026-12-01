@@ -15,9 +15,6 @@ fn stand_in_source_key(user: i64, source: &Value) -> String {
     )
 }
 
-#[path = "stand_in_dots_inbox.rs"]
-mod dots_inbox;
-
 enum MessageGrouping<'a> {
     Known(Option<&'a str>),
     Uncertain(Option<&'a str>),
@@ -314,41 +311,36 @@ fn find_event_message(
     .transpose()
 }
 
+fn read_stand_in_messages(
+    connection: &Connection,
+    user: i64,
+    work: &str,
+) -> Result<Vec<Value>, TaskRuntimeError> {
+    let mut statement = connection.prepare("SELECT metadata FROM loop_items WHERE resource_type='stand_in_message' AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.workId')=?2 ORDER BY created_at,id")?;
+    let rows = statement.query_map(params![user, work], |row| row.get::<_, String>(0))?;
+    rows.map(|raw| {
+        serde_json::from_str(&raw?).map_err(|error| TaskRuntimeError::Invalid(error.to_string()))
+    })
+    .collect()
+}
+
 fn refresh_work(connection: &Connection, work: &mut Value) -> Result<(), TaskRuntimeError> {
-    let mut statement = connection.prepare("SELECT metadata FROM loop_items WHERE resource_type='stand_in_message' AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.workId')=?2 ORDER BY created_at DESC,id DESC")?;
-    let rows = statement.query_map(
-        params![work["userId"].as_i64(), work["id"].as_str()],
-        |row| row.get::<_, String>(0),
+    let messages = read_stand_in_messages(
+        connection,
+        work["userId"].as_i64().unwrap_or_default(),
+        work["id"].as_str().unwrap_or_default(),
     )?;
-    let messages = rows
-        .map(|raw| {
-            serde_json::from_str::<Value>(&raw?)
-                .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
     work["messageCount"] = json!(messages.len());
-    work["latestMessage"] = messages.first().cloned().unwrap_or(Value::Null);
-    if work["source"]["delegated"] == true {
-        let outcomes = messages.iter().map(|row| &row["delegationResult"]);
-        work["delegationResult"] = outcomes
-            .clone()
-            .find(|result| matches!(result["action"].as_str(), Some("reply" | "needs_user")))
-            .or_else(|| {
-                outcomes
-                    .clone()
-                    .all(|result| result["action"] == "skip")
-                    .then(|| outcomes.clone().next())
-                    .flatten()
-            })
-            .cloned()
-            .unwrap_or(Value::Null);
-    }
-    work["status"] = json!(["sending", "needs_grouping", "pending", "failed"]
+    work["latestMessage"] = messages.last().cloned().unwrap_or(Value::Null);
+    let status = ["sending", "needs_grouping", "pending", "failed"]
         .into_iter()
-        .find(|status| messages
-            .iter()
-            .any(|message| message["dispatchStatus"] == *status))
-        .unwrap_or("sent"));
+        .find(|status| {
+            messages
+                .iter()
+                .any(|message| message["dispatchStatus"] == *status)
+        })
+        .unwrap_or("sent");
+    work["status"] = json!(status);
     work["updatedAt"] = json!(now());
     write_record(
         connection,
@@ -530,22 +522,13 @@ impl LocalTaskStore {
         let mut statement = connection.prepare(
             "SELECT metadata FROM loop_items WHERE resource_type='stand_in_source'
              AND json_extract(metadata,'$.userId')=?1
-             AND (json_extract(metadata,'$.error') IS NOT NULL
-                  OR json_extract(metadata,'$.delegationGap') IS NOT NULL)
+             AND json_extract(metadata,'$.error') IS NOT NULL
              ORDER BY updated_at DESC",
         )?;
         let rows = statement.query_map(params![user], |row| row.get::<_, String>(0))?;
         rows.map(|row| {
-            let mut state: Value = serde_json::from_str(&row?)
-                .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
-            if state["error"].is_null() {
-                state["error"] = json!({
-                    "code":"dingtalk_delegation_gap",
-                    "message":"DingTalk delegation skipped a recovery window",
-                    "retryable":false
-                });
-            }
-            Ok(state)
+            serde_json::from_str(&row?)
+                .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))
         })
         .collect()
     }
@@ -565,26 +548,8 @@ impl LocalTaskStore {
         let mut state = state.clone();
         state["userId"] = json!(user);
         state["source"] = source.clone();
-        let mut connection = self.connection()?;
-        if source["delegated"] != true {
-            return write_record(&connection, &key, "stand_in_source", &state);
-        }
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if state["delegationGap"].is_null() {
-            if let Some(current) =
-                read_record(&transaction, &key, "stand_in_source")?.filter(|current| {
-                    !current["delegationGap"].is_null()
-                        && ["enabledAfter", "generation", "subscriptionId"]
-                            .into_iter()
-                            .all(|field| current["source"][field] == source[field])
-                })
-            {
-                state["delegationGap"] = current["delegationGap"].clone();
-            }
-        }
-        write_record(&transaction, &key, "stand_in_source", &state)?;
-        transaction.commit()?;
-        Ok(())
+        let connection = self.connection()?;
+        write_record(&connection, &key, "stand_in_source", &state)
     }
 
     pub fn acknowledge_stand_in_source_error(
@@ -597,9 +562,7 @@ impl LocalTaskStore {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(mut current) = read_record(&transaction, &key, "stand_in_source")? {
             if let Some(state) = current.as_object_mut() {
-                if state.remove("error").map_or(true, |error| error.is_null()) {
-                    state.remove("delegationGap");
-                }
+                state.remove("error");
             }
             write_record(&transaction, &key, "stand_in_source", &current)?;
         }
@@ -632,13 +595,7 @@ impl LocalTaskStore {
     pub fn stand_in_messages(&self, user: i64, work: &str) -> Result<Vec<Value>, TaskRuntimeError> {
         self.stand_in_work(user, work)?;
         let connection = self.connection()?;
-        let mut statement = connection.prepare("SELECT metadata FROM loop_items WHERE resource_type='stand_in_message' AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.workId')=?2 ORDER BY created_at,id")?;
-        let rows = statement.query_map(params![user, work], |row| row.get::<_, String>(0))?;
-        rows.map(|raw| {
-            serde_json::from_str(&raw?)
-                .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))
-        })
-        .collect()
+        read_stand_in_messages(&connection, user, work)
     }
 
     pub fn known_stand_in_message(
@@ -704,6 +661,11 @@ impl LocalTaskStore {
         message: &Value,
         grouping: MessageGrouping<'_>,
     ) -> Result<Value, TaskRuntimeError> {
+        if source["delegated"] == true {
+            return Err(TaskRuntimeError::Invalid(
+                "DingTalk delegation has been removed".into(),
+            ));
+        }
         let (work_id, status, error) = match grouping {
             MessageGrouping::Known(id) => (id, "pending", None),
             MessageGrouping::Uncertain(error) => (None, "needs_grouping", error),
@@ -740,18 +702,6 @@ impl LocalTaskStore {
             connection.commit()?;
             return Ok(result);
         }
-        let delegated = role == "@primary" && source["delegated"] == true;
-        let quoted = if delegated
-            && message["quotedMessageId"].is_string()
-            && message["quotedMessageId"] != message["id"]
-        {
-            let quoted_key = immutable_message_key(user, role, source, &message["quotedMessageId"]);
-            read_record(&connection, &quoted_key, "stand_in_message")?
-                .filter(|row| row["conversationId"] == message["conversationId"])
-        } else {
-            None
-        };
-        let work_id = work_id.or_else(|| quoted.as_ref().and_then(|row| row["workId"].as_str()));
         let mut work = if let Some(id) = work_id {
             read_record(&connection, id, "stand_in_work")?
                 .filter(|work| {
@@ -770,13 +720,6 @@ impl LocalTaskStore {
         record["roleId"] = json!(role);
         record["workId"] = work["id"].clone();
         record["source"] = source.clone();
-        if delegated {
-            record["delegationChainId"] = quoted
-                .as_ref()
-                .map(dots_inbox::delegated_reply_chain)
-                .cloned()
-                .unwrap_or_else(|| json!(key));
-        }
         record["dispatchStatus"] = json!(status);
         record["dispatchFailureCount"] = json!(0);
         if status == "needs_grouping" {

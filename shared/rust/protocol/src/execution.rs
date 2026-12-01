@@ -118,6 +118,12 @@ pub struct ExecutionRequest {
     /// Derived by the owning Runtime from its trusted task record before launch.
     #[serde(skip)]
     pub stand_in_task_permissions: Option<StandInTaskPermissions>,
+    /// Set at launch for a trusted owner turn in a private assistant chat.
+    #[serde(skip)]
+    pub owner_stand_in_chat: bool,
+    /// Set only by the owning Runtime after resolving a persisted private assistant conversation.
+    #[serde(skip)]
+    pub stand_in_private_conversation: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -174,12 +180,56 @@ impl Default for ExecutionRequest {
             skill_identity_token: None,
             agent_home_runtime_task_id: None,
             stand_in_task_permissions: None,
+            owner_stand_in_chat: false,
+            stand_in_private_conversation: false,
             extra: Map::new(),
         }
     }
 }
 
+/// Classify persisted managed Tasks, including those recorded before the explicit scope.
+pub fn project_group_task_labels(labels: &Value) -> bool {
+    labels["source"] == "project_automation"
+        && labels["projectGroupExecution"]
+            .as_bool()
+            .unwrap_or_else(|| {
+                // Existing managed Tasks predate the explicit group origin label.
+                labels["dispatchRole"] == "executor"
+                    || !labels["projectAutomationManagerSubtaskId"].is_null()
+            })
+}
+
 impl ExecutionRequest {
+    /// Project groups use their assigned Bot capabilities on every resumed turn.
+    pub fn project_group_execution(&self) -> bool {
+        self.extra
+            .get("task_data")
+            .is_some_and(|data| data["project_group_execution"] == true)
+            || self
+                .extra
+                .get("origin")
+                .is_some_and(Self::project_group_origin)
+    }
+
+    pub fn project_group_origin(origin: &Value) -> bool {
+        origin["dispatch_kind"] == "collaboration_group"
+            || origin["collaboration_dispatch_execution_id"]
+                .as_i64()
+                .is_some_and(|id| id > 0)
+            || origin
+                .get("dispatchId")
+                .or_else(|| origin.get("dispatch_id"))
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with("collaboration-group:"))
+    }
+
+    pub fn retain_project_group_scope(&mut self) {
+        self.extra.insert(
+            "task_data".into(),
+            serde_json::json!({"project_group_execution": true}),
+        );
+    }
+
     pub fn uses_ephemeral_codex_thread(&self) -> bool {
         self.ephemeral
             && self
@@ -381,14 +431,23 @@ mod tests {
     #[test]
     fn submitted_request_cannot_set_trusted_stand_in_task_permissions() {
         let request: ExecutionRequest = serde_json::from_value(json!({
-            "stand_in_task_permissions": {"permissionMode": "full-access"}
+            "stand_in_task_permissions": {"permissionMode": "full-access"},
+            "owner_stand_in_chat": true,
+            "stand_in_private_conversation": true
         }))
         .unwrap();
         assert_eq!(request.stand_in_task_permissions, None);
+        assert!(!request.owner_stand_in_chat);
+        assert!(!request.stand_in_private_conversation);
         let trusted = ExecutionRequest {
             stand_in_task_permissions: Some(StandInTaskPermissions::default()),
+            owner_stand_in_chat: true,
+            stand_in_private_conversation: true,
             ..Default::default()
         };
-        assert!(serde_json::to_value(trusted).unwrap()["stand_in_task_permissions"].is_null());
+        let serialized = serde_json::to_value(trusted).unwrap();
+        assert!(serialized["stand_in_task_permissions"].is_null());
+        assert!(serialized["owner_stand_in_chat"].is_null());
+        assert!(serialized["stand_in_private_conversation"].is_null());
     }
 }

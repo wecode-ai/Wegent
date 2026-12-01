@@ -7,12 +7,12 @@ use super::*;
 // Build the selected future outside the dispatcher: debug builds otherwise reserve
 // stack temporaries for every branch even though only one route executes.
 #[inline(never)]
-pub(super) fn boxed_rpc<'a, F, Fut>(
+pub(super) fn boxed_rpc<'a, T, F, Fut>(
     operation: F,
-) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>>
+) -> Pin<Box<dyn Future<Output = Result<T, AppIpcError>> + Send + 'a>>
 where
     F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<Value, AppIpcError>> + Send + 'a,
+    Fut: Future<Output = Result<T, AppIpcError>> + Send + 'a,
 {
     Box::pin(operation())
 }
@@ -88,6 +88,16 @@ impl RuntimeWorkRpcHandler {
                     move || async move { self.project_coordinator_conversation(payload).await },
                 )
             }
+            "runtime.project_coordinator.adopt_personal_team" => {
+                boxed_rpc(move || async move { self.adopt_local_personal_team(payload).await })
+            }
+            "runtime.issue_coordination.get"
+            | "runtime.issue_coordination.submit"
+            | "runtime.issue_coordination.decide" => {
+                boxed_rpc(
+                    move || async move { self.local_issue_coordination(method, payload).await },
+                )
+            }
             "runtime.project_coordinator.binding.get"
             | "runtime.project_coordinator.binding.save" => boxed_rpc(move || async move {
                 self.project_coordination_binding(method, payload).await
@@ -143,6 +153,14 @@ impl RuntimeWorkRpcHandler {
                     move || async move { self.connection_call("catalog", None, payload).await },
                 )
             }
+            "runtime.connections.readiness" => boxed_rpc(move || async move {
+                let mut payload = payload;
+                let provider = string_field(&payload, "providerId")
+                    .ok_or_else(|| AppIpcError::new("bad_request", "providerId is required"))?;
+                payload["readiness"] = json!(true);
+                self.connection_call("check", Some(&provider), payload)
+                    .await
+            }),
             "runtime.connections.observations.sync" => {
                 boxed_rpc(
                     move || async move { self.sync_cloud_connection_subscription(payload).await },
@@ -287,6 +305,9 @@ impl RuntimeWorkRpcHandler {
             "runtime.tasks.permissions.set" => {
                 boxed_rpc(move || async move { self.set_stand_in_task_permissions(payload).await })
             }
+            "runtime.tasks.inspect_live_diagnostics" => {
+                boxed_rpc(move || async move { self.inspect_live_conversation(&payload).await })
+            }
             "runtime.tasks.running_count" => {
                 boxed_rpc(move || async move { Ok(self.running_task_count()) })
             }
@@ -310,6 +331,9 @@ impl RuntimeWorkRpcHandler {
             }
             "runtime.tasks.transcript.acknowledge" => {
                 boxed_rpc(move || async move { self.acknowledge_transcript_turn(payload) })
+            }
+            "runtime.tasks.open_platform_task" => {
+                boxed_rpc(move || async move { self.open_platform_task(payload).await })
             }
             "runtime.tasks.create" => {
                 boxed_rpc(move || async move { self.create_task(payload).await })
@@ -467,9 +491,12 @@ impl RuntimeWorkRpcHandler {
                 boxed_rpc(move || async move { self.reveal_hook(payload).await })
             }
             "runtime.hooks.test" => boxed_rpc(move || async move { self.test_hook(payload).await }),
-            "runtime.runner.catalog" => {
-                boxed_rpc(move || async move { self.runner_catalog().await })
-            }
+            "runtime.runner.catalog" => boxed_rpc(move || async move {
+                if let Some(projects) = payload.get("codeProjects") {
+                    return self.control_list_projects(projects);
+                }
+                self.runner_catalog().await
+            }),
             "runtime.models.sync_creation_profiles" => {
                 boxed_rpc(move || async move { self.sync_creation_model_profiles(payload) })
             }

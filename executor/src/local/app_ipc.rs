@@ -19,6 +19,7 @@ use super::event_stream::{event_sequence, ExecutorEventHub};
 mod connection_read_scope;
 mod project_listing;
 mod read_requests;
+pub(crate) use read_requests::MAX_CONCURRENT_CONNECTION_READS;
 #[cfg(unix)]
 mod unix_endpoint;
 use crate::{
@@ -297,6 +298,18 @@ where
     }
 }
 
+const PERSONAL_COORDINATION_CAPABILITIES: &[&str] = &[
+    "executor",
+    "runtime.command-receipts-v1",
+    "runtime.coordination-v1",
+];
+const PERSONAL_COORDINATION_METHODS: &[&str] = &[
+    "executor.protocol.describe",
+    "runtime.coordination.contexts",
+    "runtime.coordination.snapshot",
+    "runtime.coordination.commit",
+];
+
 #[derive(Clone)]
 pub struct AppIpcServer {
     device_id: String,
@@ -312,6 +325,7 @@ pub struct AppIpcServer {
     history_read_admission: Arc<ReadAdmission>,
     connection_read_admission: Arc<ReadAdmission>,
     connection_read_only: bool,
+    personal_coordination_owner: Option<i64>,
     connection_provider_declarations: Arc<Vec<Value>>,
 }
 
@@ -333,6 +347,7 @@ impl Default for AppIpcServer {
             history_read_admission: new_history_read_admission(),
             connection_read_admission: new_connection_read_admission(),
             connection_read_only: false,
+            personal_coordination_owner: None,
             connection_provider_declarations: Arc::new(Vec::new()),
         }
     }
@@ -345,6 +360,11 @@ impl AppIpcServer {
 
     pub(crate) fn with_connection_read_only(mut self) -> Self {
         self.connection_read_only = true;
+        self
+    }
+
+    pub(crate) fn with_personal_coordination_owner(mut self, owner: i64) -> Self {
+        self.personal_coordination_owner = Some(owner);
         self
     }
 
@@ -465,11 +485,41 @@ impl AppIpcServer {
     }
 
     pub async fn dispatch(&self, method: &str, mut params: Value) -> Result<Value, AppIpcError> {
+        if let Some(owner) = self.personal_coordination_owner {
+            if !PERSONAL_COORDINATION_METHODS.contains(&method) {
+                return Err(AppIpcError::new(
+                    "permission_denied",
+                    "The worker can only use personal coordination operations",
+                ));
+            }
+            return if method == "executor.protocol.describe" {
+                Ok(self.protocol_description())
+            } else {
+                let handler = self.runtime_work_handler.as_ref().ok_or_else(|| {
+                    AppIpcError::new(
+                        "runtime_unavailable",
+                        "Personal coordination is unavailable",
+                    )
+                })?;
+                handler
+                    .handle_personal_coordination_rpc(owner, method, params)
+                    .await
+            };
+        }
         if self.connection_read_only && !connection_read_scope::allows(method, &params) {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "The connection collector cannot use task, model or shell operations",
             ));
+        }
+        if (method.starts_with("executor.plugins.") && method != "executor.plugins.device_route")
+            || method.starts_with("executor.plugin_auth.")
+            || method == "executor.codex_home.config.update"
+            || method == "executor.codex_home.import_external_content"
+            || method == "executor.codex_home.initialize"
+        {
+            // These operations may take their own activation lease during publication.
+            drop(crate::services::capability_activation::begin_execution().await);
         }
         if self.connection_read_only && method == "runtime.connections.host" {
             // The caller can publish its address, never its own tool authority.
@@ -986,8 +1036,8 @@ impl AppIpcServer {
             "protocol_version": APP_IPC_PROTOCOL_VERSION,
             "capabilities": APP_IPC_CAPABILITIES,
         });
-        if self.connection_read_only {
-            payload["capabilities"] = json!(["executor", "runtime.connections"]);
+        if let Some((capabilities, _)) = self.private_endpoint_scope() {
+            payload["capabilities"] = json!(capabilities);
         }
         if let Some(runtime_instance_id) = &self.runtime_instance_id {
             payload["runtime_instance_id"] = Value::String(runtime_instance_id.clone());
@@ -1025,18 +1075,38 @@ impl AppIpcServer {
                     .collect::<Vec<_>>(),
             },
         });
-        if self.connection_read_only {
-            description["capabilities"] = json!(["executor", "runtime.connections"]);
-            description["renderer_methods"] = json!(connection_read_scope::METHODS);
-            description["transports"] = json!(["local-endpoint-ndjson"]);
+        if let Some((capabilities, methods)) = self.private_endpoint_scope() {
+            description["capabilities"] = json!(capabilities);
+            description["renderer_methods"] = json!(methods);
+            description["transports"] = if self.personal_coordination_owner.is_some() {
+                json!(["stdio-ndjson"])
+            } else {
+                json!(["local-endpoint-ndjson"])
+            };
             description["features"]["events"] = json!(false);
             description["features"]["event_resume"] = json!(false);
             description["features"]["request_cancellation_methods"] =
                 json!(read_requests::cancellable_read_methods()
-                    .filter(|method| connection_read_scope::METHODS.contains(method))
+                    .filter(|method| methods.contains(method))
                     .collect::<Vec<_>>());
         }
         description
+    }
+
+    fn private_endpoint_scope(&self) -> Option<(&'static [&'static str], &'static [&'static str])> {
+        if self.personal_coordination_owner.is_some() {
+            Some((
+                PERSONAL_COORDINATION_CAPABILITIES,
+                PERSONAL_COORDINATION_METHODS,
+            ))
+        } else if self.connection_read_only {
+            Some((
+                &["executor", "runtime.connections"],
+                connection_read_scope::METHODS,
+            ))
+        } else {
+            None
+        }
     }
 
     pub async fn serve_stdio(&self) -> Result<(), String> {
@@ -1051,9 +1121,20 @@ impl AppIpcServer {
         token: &str,
         owner_token: &str,
     ) -> Result<(), String> {
+        self.serve_local_endpoint_with_ready(endpoint, token, owner_token, || {})
+            .await
+    }
+
+    pub(crate) async fn serve_local_endpoint_with_ready(
+        &self,
+        endpoint: &str,
+        token: &str,
+        owner_token: &str,
+        on_listening: impl FnOnce() + Send,
+    ) -> Result<(), String> {
         validate_local_endpoint_credentials(endpoint, token)?;
         validate_local_endpoint_credentials(endpoint, owner_token)?;
-        self.serve_platform_endpoint(endpoint, token, owner_token)
+        self.serve_platform_endpoint(endpoint, token, owner_token, on_listening)
             .await
     }
 
@@ -1063,12 +1144,14 @@ impl AppIpcServer {
         endpoint: &str,
         token: &str,
         owner_token: &str,
+        on_listening: impl FnOnce() + Send,
     ) -> Result<(), String> {
         let (_lease, listener) = unix_endpoint::bind(Path::new(endpoint))?;
         write_executor_log_line(&format_executor_log(
             "app IPC local endpoint listening",
             &[("transport", "unix".to_owned())],
         ));
+        on_listening();
         let (owner_closed_tx, mut owner_closed_rx) = mpsc::channel::<()>(1);
         loop {
             let (stream, _) = tokio::select! {
@@ -1106,6 +1189,7 @@ impl AppIpcServer {
         endpoint: &str,
         token: &str,
         owner_token: &str,
+        on_listening: impl FnOnce() + Send,
     ) -> Result<(), String> {
         if !endpoint.starts_with(r"\\.\pipe\") {
             return Err("app IPC named pipe must use the \\\\.\\pipe\\ prefix".to_owned());
@@ -1116,6 +1200,7 @@ impl AppIpcServer {
             "app IPC local endpoint listening",
             &[("transport", "named-pipe".to_owned())],
         ));
+        on_listening();
         let (owner_closed_tx, mut owner_closed_rx) = mpsc::channel::<()>(1);
         loop {
             tokio::select! {
@@ -1235,7 +1320,7 @@ impl AppIpcServer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        let receive_events = receive_events && !self.connection_read_only;
+        let receive_events = receive_events && self.private_endpoint_scope().is_none();
         self.event_hub.ensure_started();
         let (priority_write_tx, mut priority_write_rx) =
             mpsc::channel::<Value>(APP_IPC_WRITE_BUFFER_CAPACITY);
@@ -1271,7 +1356,6 @@ impl AppIpcServer {
             self.connection_read_admission.clone(),
         );
         loop {
-            frame.clear();
             tokio::select! {
                 writer = &mut writer_task => {
                     return match writer {
@@ -1287,10 +1371,12 @@ impl AppIpcServer {
                         writer_task.abort();
                         return Ok(());
                     }
-                    let request_line = match std::str::from_utf8(&frame) {
-                        Ok(line) => line.to_owned(),
+                    // A live event can interrupt the read after consuming a prefix.
+                    // Only take the buffer when the read has finished.
+                    let request_line = match String::from_utf8(std::mem::take(&mut frame)) {
+                        Ok(line) => line,
                         Err(error) => {
-                            log_invalid_app_ipc_frame(&frame, error);
+                            log_invalid_app_ipc_frame(error.as_bytes(), error.utf8_error());
                             continue;
                         }
                     };
@@ -1933,10 +2019,10 @@ where
         after_sequence: request.as_ref().map_or(0, |request| request.after_sequence),
         replay_existing: request
             .as_ref()
-            .map_or(true, |request| request.replay_existing),
+            .is_none_or(|request| request.replay_existing),
         receive_events: request
             .as_ref()
-            .map_or(true, |request| request.receive_events),
+            .is_none_or(|request| request.receive_events),
     }))
 }
 
@@ -2536,15 +2622,44 @@ async fn handle_task_runtime_request(method: &str, params: Value) -> Result<Valu
             let todo = params.get("todo").unwrap_or(&params);
             let input = serde_json::from_value::<TaskUpdate>(todo.clone())
                 .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+            let redeliver = match todo.get("redeliver") {
+                None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+                Some(Value::Bool(true)) => true,
+                Some(_) => {
+                    return Err(AppIpcError::new(
+                        "bad_request",
+                        "redeliver must be a boolean",
+                    ));
+                }
+            };
+            let start_at = optional_nullable_task_string(todo, "start_at")?;
+            let due_at = optional_nullable_task_string(todo, "due_at")?;
+            if redeliver {
+                if todo
+                    .get("notify_assignee")
+                    .is_some_and(|notify| notify.as_bool() != Some(true))
+                {
+                    return Err(AppIpcError::new(
+                        "bad_request",
+                        "Redelivery requires notification",
+                    ));
+                }
+                if start_at.is_some() || due_at.is_some() {
+                    return Err(AppIpcError::new(
+                        "bad_request",
+                        "Redelivery requires only the current human assignee",
+                    ));
+                }
+                return serialize_task_value(
+                    runtime
+                        .redeliver_task(project_id, task_id, input)
+                        .await
+                        .map_err(task_runtime_error)?,
+                );
+            }
             serialize_task_value(
                 runtime
-                    .update_task_with_schedule(
-                        project_id,
-                        task_id,
-                        input,
-                        optional_nullable_task_string(todo, "start_at")?,
-                        optional_nullable_task_string(todo, "due_at")?,
-                    )
+                    .update_task_with_schedule(project_id, task_id, input, start_at, due_at)
                     .await
                     .map_err(task_runtime_error)?,
             )
@@ -2819,12 +2934,22 @@ async fn handle_task_runtime_request(method: &str, params: Value) -> Result<Valu
             let project_id = required_task_string(&params, "project_id")?;
             serialize_task_value(
                 runtime
-                    .list_chat_agents(project_id)
+                    .list_chat_agents_with_archived(
+                        project_id,
+                        params["include_archived"].as_bool().unwrap_or(false),
+                    )
                     .map_err(task_runtime_error)?,
             )
         }
         "chat_agents.create" => {
             let project_id = required_task_string(&params, "project_id")?;
+            if let Some(team_ref) = params.pointer("/agent/team_ref").and_then(Value::as_str) {
+                return serialize_task_value(
+                    runtime
+                        .bind_chat_agent(project_id, team_ref)
+                        .map_err(task_runtime_error)?,
+                );
+            }
             let input = task_input::<ChatAgentCreate>(&params, "agent")?;
             serialize_task_value(
                 runtime
@@ -3453,6 +3578,7 @@ fn is_git_workspace_inspection_command(command_key: &str) -> bool {
             | "git_diff_last_commit"
             | "git_status_porcelain"
             | "git_remote_url"
+            | "git_push_remote_url"
     )
 }
 
@@ -3497,7 +3623,7 @@ fn app_ipc_request_metadata(line: &str) -> AppIpcRequestMetadata {
                 .filter(|value| !value.trim().is_empty())
                 .map(str::to_owned);
             let admissible = message.get("type").and_then(Value::as_str) == Some("request")
-                && message.get("params").map_or(true, Value::is_object);
+                && message.get("params").is_none_or(Value::is_object);
             AppIpcRequestMetadata {
                 request_id,
                 method,
@@ -3657,6 +3783,11 @@ fn local_app_command(command_key: &str) -> Option<LocalAppCommandDefinition> {
         "git_status_porcelain" => Some(command_definition(
             "git status --porcelain",
             &["git", "status", "--porcelain"],
+            None,
+        )),
+        "git_push_remote_url" => Some(command_definition(
+            "git remote get-url --push",
+            super::command::GIT_PUSH_REMOTE_URL_ARGV,
             None,
         )),
         "git_remote_url" => Some(command_definition(
@@ -4452,6 +4583,37 @@ mod tests {
                 "{command_key} must run through the native handler, not the shell registry"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn live_events_preserve_a_partially_read_app_ipc_request() {
+        let server = AppIpcServer::new();
+        let event_tx = server.event_tx.clone();
+        let (client, executor) = duplex(128);
+        let (client_reader, mut client_writer) = split(client);
+        let (executor_reader, executor_writer) = split(executor);
+        let serving =
+            tokio::spawn(async move { server.serve_io(executor_reader, executor_writer).await });
+        let mut lines = BufReader::new(client_reader).lines();
+        let read_line =
+            |line: Option<String>| serde_json::from_str::<Value>(&line.unwrap()).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(3), async {
+            lines.next_line().await.unwrap().unwrap();
+            let prefix = format!(
+                r#"{{"type":"request","id":"fragmented","method":"executor.health","params":{{"padding":"{}"#,
+                "x".repeat(256)
+            );
+            client_writer.write_all(prefix.as_bytes()).await.unwrap();
+            event_tx.send(json!({"type":"event","event":"test.interleaved"})).unwrap();
+            assert_eq!(read_line(lines.next_line().await.unwrap())["event"], "test.interleaved");
+            client_writer.write_all(b"\"}}\n").await.unwrap();
+            let response = read_line(lines.next_line().await.unwrap());
+            assert_eq!(response["id"], "fragmented");
+            assert_eq!(response["ok"], true);
+            client_writer.shutdown().await.unwrap();
+            serving.await.unwrap().unwrap();
+        }).await;
+        result.expect("live event and fragmented request should both complete");
     }
 
     #[tokio::test]

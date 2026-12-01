@@ -26,6 +26,85 @@
   --dsw-alias-label-tertiary: rgb(var(--color-text-secondary));
 }
 
+/* Use General's settings layout around the SDK-owned preferences and provider
+   controls. The provider marker and native fields avoid SDK CSS module hashes. */
+.wework-voice-settings .wework-voice-preparation {
+  @apply space-y-0 rounded-xl border border-border bg-background;
+}
+
+.wework-voice-settings .wework-voice-preparation > div > div:has(> label > select) {
+  @apply m-0 block text-sm text-text-primary;
+}
+
+.wework-voice-settings .wework-voice-preparation > div > div > label:has(> select) {
+  @apply flex min-h-12 items-center justify-between gap-6 border-b border-border px-4 py-4;
+}
+
+.wework-voice-settings [data-speech-provider] {
+  @apply m-0 gap-2 rounded-none border-0 border-t border-solid border-border px-4 py-4 text-sm text-text-primary;
+}
+
+.wework-voice-settings [data-speech-provider] > strong {
+  @apply font-medium;
+}
+
+.wework-voice-settings [data-speech-provider] > strong,
+.wework-voice-settings [data-speech-provider] > div:has(> [data-disclosure-row]) {
+  order: -1;
+}
+
+.wework-voice-settings [data-speech-provider] > div:has(> dl) {
+  @apply bg-surface text-text-secondary;
+}
+
+/* The SDK's preparation status already owns the disclosure and its keyboard
+   behavior. Show resource estimates when that provider's status is expanded. */
+.wework-voice-settings
+  [data-speech-provider]
+  > div:has(> dl):has(+ div > [data-disclosure-row][aria-expanded='false']) {
+  display: none;
+}
+
+.wework-voice-settings .wework-voice-preparation > div > p,
+.wework-voice-settings .wework-voice-preparation > div > div > p,
+.wework-voice-settings [data-testid='voice-input-model-help'] {
+  @apply px-4 py-3 text-xs text-text-secondary;
+}
+
+.wework-voice-settings .wework-voice-preparation > div p[role='alert'] {
+  @apply break-words text-destructive;
+}
+
+.wework-voice-settings [data-testid='voice-input-model-help'] {
+  @apply border-t border-border;
+}
+
+.wework-voice-settings [data-speech-provider] label:has(> select) {
+  @apply flex items-center justify-between gap-6;
+}
+
+.wework-voice-settings .wework-voice-preparation label > select {
+  @apply h-8 min-w-0 max-w-full rounded-md border border-transparent bg-surface py-0 pl-2 pr-1 text-sm text-text-primary;
+}
+
+.wework-voice-settings .wework-voice-preparation select:hover:not(:disabled) {
+  @apply bg-muted;
+}
+
+.wework-voice-settings .wework-voice-preparation select:focus-visible {
+  @apply outline outline-2 outline-focus;
+}
+
+.wework-voice-settings .wework-voice-preparation select:disabled {
+  @apply text-text-muted;
+}
+
+@media (max-width: 767px) {
+  .wework-voice-settings .wework-voice-preparation label:has(> select) {
+    @apply flex-col items-stretch gap-3;
+  }
+}
+
 /* The preparation dialog has a narrow content column even in a wide window. */
 .wework-voice-setup-modal .wework-voice-preparation label:has(> select) {
   grid-template-columns: minmax(0, 1fr);

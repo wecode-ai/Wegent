@@ -42,6 +42,7 @@ export async function packageConnectionRuntime({
   }
   const selected = new Set([
     '@wegent/dsh-connection-host',
+    '@wegent/dsh-coordination-runtime',
     '@wegent/dsh-executor-runtime',
     '@wegent/dsh-plugin-runtime',
     ...[...packages].filter(([, item]) => item.manifest.wework?.connections).map(([name]) => name),

@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 103500,
   "scenario": "./scenarios/codex-cloud-config-recovery.scenario.mjs",
   "scenarioOnly": true,

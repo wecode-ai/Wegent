@@ -13,13 +13,14 @@ sidebar_position: 10
 
 Open the read-only window with the native desktop menu **Help → Developer tools → Process Explorer**.
 
-| Action                | Steps and limits                                                                                                                      |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Filter and groups     | Search by name, PID or launch details; expand/collapse owner groups to locate windows, executors or plugin processes                  |
-| Resources and refresh | Inspect CPU, memory and uptime. Sampling is periodic; Refresh reads again. Totals sum listed Wework processes, not the whole computer |
-| Details and copy      | Select a process to inspect/copy launch details; check private directories/arguments before sharing                                   |
-| Columns and pinning   | Drag header edges to resize, double-click to reset; toggle always-on-top                                                              |
-| Errors/degradation    | Inspect unavailable-information reasons and refresh; partial data does not imply the app stopped                                      |
+| Action                | Steps and limits                                                                                                                                                                                                                                                                        |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Filter and groups     | Search by name, PID or launch details; expand/collapse owner groups to locate windows, executors or plugin processes                                                                                                                                                                    |
+| Resources and refresh | Inspect CPU, memory and uptime. Samples every second while the window is visible, pauses while the window is not visible (minimized, and on macOS also fully covered) and reads once on return; Refresh reads again. Totals sum listed running Wework processes, not the whole computer |
+| Exited processes      | Exited processes fade to grey and stay for 5 seconds under their parent with uptime frozen at exit; they are excluded from totals                                                                                                                                                       |
+| Details and copy      | Select a process to inspect/copy launch details; check private directories/arguments before sharing                                                                                                                                                                                     |
+| Columns and pinning   | Drag header edges to resize, double-click to reset; toggle always-on-top                                                                                                                                                                                                                |
+| Errors/degradation    | Inspect unavailable-information reasons and refresh; partial data does not imply the app stopped                                                                                                                                                                                        |
 
 This window does not terminate processes. Inspection differs from pausing tasks, quitting the app or clearing user data.
 
@@ -132,6 +133,8 @@ The `codex MCP startup status` log records the process generation, conversation,
 
 MCP tool approvals have their own deadline. The tool execution timeout starts after approval, when the tool is called. At the approval deadline, the local executor sends a cancellation to Codex even if the current turn did not receive the request. Use the request and turn IDs in the `codex native MCP elicitation expired` log to identify the cancellation.
 
+Command approvals from a subagent appear in the parent conversation. Submitting the decision sends it back to the requesting subagent. If the card shows that the approval has expired, ask the subagent to request it again. The `codex native approval expired` log records the request and turn IDs.
+
 ### Unable to connect to the model service
 
 When the local model proxy cannot send a request to the model service, the conversation shows **Unable to connect to the model service** and includes the complete failed endpoint directly in the error card. `Failed to send a request` means that the client did not receive a usable HTTP response. Check the current network, VPN, proxy, and DNS settings. For an internal endpoint, also confirm that the device is connected to the corporate network or VPN.
@@ -184,7 +187,7 @@ Every request has a `requestId`. In the desktop client, this value is sent to th
 
 If Wework displays a page error or startup error screen, select **Copy debug info** to copy the current error and any available stack traces to the clipboard. Save this information before refreshing, then review it before pasting it into a problem report. If copying fails, select the button again to retry.
 
-Select **Report a problem** in the upper-right corner of any Wework desktop page, including tasks, new conversations, Plugins, My assistants, Scheduled and Settings. Start with the required problem description. You can paste screenshots or files into the field, or select **Add attachment** to choose files manually. Select **Review problem** to inspect everything that will be submitted or exported.
+Select **Report a problem** in the upper-right corner of any Wework desktop page, including tasks, new conversations, Plugins, My assistants, Scheduled and Settings. Select **Report manually**, then enter the required problem description. You can paste screenshots or files into the field, or select **Add attachment** to choose files manually. Select **Review problem** to inspect everything that will be submitted or exported.
 
 Optional information behaves as follows:
 
@@ -195,6 +198,22 @@ Optional information behaves as follows:
 If a selected item is unavailable (for example, no task data in a new conversation), it is skipped automatically and noted in the preview.
 
 Expand any entry to inspect its content before continuing. When a feedback service is configured, select **Submit feedback** to send the problem. Otherwise select **Confirm export** to save the bundle in the system Downloads directory. The bundle is generated only on the local computer and is never uploaded automatically. Wework redacts common credentials and the user home path, but free text (such as conversation history) cannot be fully redacted, so review the bundle before sharing.
+
+<a id="ai-troubleshooting"></a>
+
+### Ask the local AI to troubleshoot Wework
+
+On the affected device, open **Report a problem → Troubleshoot with AI** from the workbench. This opens a local chat draft with the `repair-wework` skill selected and pre-fills an editable prompt for the problem, error message, steps to reproduce, and expected result. If you opened feedback from an existing conversation, the draft includes a reference that the AI can read with the appropriate access after you send it. Add your details before sending. You can also type `$` in a Codex conversation and select `wework-runtime:repair-wework` from the suggestions. A working workbench conversation and local executor are required.
+
+The AI explains what it may inspect and confirms whether you want to **Report a bug** or **Try a fix**. Both paths automatically use the Wework board configured for manual feedback. The official Wegent GitHub issue tracker is used only after confirming that no feedback channel is configured. If the configuration cannot be confirmed, the report stays in draft. If the source cannot be fetched, the AI still prepares a report with the available findings and records the repair blocker. Review the destination and content before submission. A published repair PR is linked from the feedback issue. Raw diagnostics stay on the device.
+
+#### Performance and runtime diagnostics for the current instance
+
+A local Codex troubleshooting conversation can use the `wework_diagnostics` MCP. It connects to the running Wework instance on the device that owns the conversation. Tell the AI which action triggers the problem and reproduce it when prompted. The AI can record the workbench console, exception stacks, a CPU profile, and a Chromium trace, or export a JavaScript heap snapshot from the workbench or Electron main process.
+
+For a stuck conversation, the AI can use its local task ID to inspect the live Executor turn, queue, observed approvals, and outstanding native Codex requests. The snapshot identifies unavailable state.
+
+The AI can also read Electron, renderer startup, and Executor transport logs from the current instance. Native thread stack sampling and memory-region summaries are available on macOS. CPU profiles can be opened as flame charts. Captures and heap snapshots are written to the local Wework data directory. A heap export may pause the UI and can contain application data.
 
 ### Feedback submission failed
 

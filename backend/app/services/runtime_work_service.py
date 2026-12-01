@@ -31,6 +31,7 @@ from app.models.project import Project
 from app.models.subtask_context import ContextStatus, ContextType, SubtaskContext
 from app.models.task import TaskResource
 from app.models.user import User
+from app.schemas.delivery import LoopItemTaskBind
 from app.schemas.device import DeviceType
 from app.schemas.project import ProjectConfig
 from app.schemas.runtime_transcript_transport import RuntimeTranscriptChunkResponse
@@ -57,6 +58,7 @@ from app.schemas.runtime_work import (
     RuntimeIMNotificationSettingsResponse,
     RuntimeModelSelection,
     RuntimeProjectRef,
+    RuntimeProjectSpaceBinding,
     RuntimeProjectWork,
     RuntimeSendRequest,
     RuntimeSendResponse,
@@ -106,6 +108,7 @@ from app.services.device_service import device_service
 from app.services.im.session_service import (
     im_session_service,
 )
+from app.services.loop_items.service import loop_item_service
 from app.services.object_storage import object_storage_presign_service
 from app.services.runtime_continuation import (
     authorize_execution_origin,
@@ -795,6 +798,10 @@ async def send_runtime_message(
     if request.resource_event_keys is not None:
         payload["resourceEventKeys"] = request.resource_event_keys
     _apply_runtime_user_message_identity(payload, request)
+    if request.guidance_correction is not None:
+        payload["guidanceCorrection"] = request.guidance_correction.model_dump(
+            by_alias=True
+        )
     attachments = _runtime_attachment_payloads(db, user_id, request.attachment_ids)
     if attachments:
         payload["attachments"] = attachments
@@ -963,8 +970,29 @@ async def send_runtime_guidance(
         "message": request.message,
     }
     attachments = _runtime_attachment_payloads(db, user_id, request.attachment_ids)
+    if set(request.attachment_ids) - {attachment["id"] for attachment in attachments}:
+        return RuntimeGuidanceResponse(
+            success=False,
+            accepted=False,
+            taskId=address.local_task_id,
+            code="guidance_attachment_unavailable",
+            error="One or more attachments are unavailable",
+        )
     if attachments:
+        from app.services.auth import create_task_token
+
+        user = _get_user(db, user_id)
         payload["attachments"] = attachments
+        payload["attachmentDownload"] = {
+            "backendUrl": settings.BACKEND_INTERNAL_URL,
+            "authToken": create_task_token(
+                task_id=0,
+                subtask_id=0,
+                user_id=user.id,
+                user_name=user.user_name,
+                expires_delta_minutes=15,
+            ),
+        }
     if request.client_guidance_id:
         payload["clientGuidanceId"] = request.client_guidance_id
     if request.conversation_context is not None:
@@ -1465,11 +1493,124 @@ async def create_runtime_task(
         user_id=user_id,
         request=request,
     )
-    return await _dispatch_compiled_runtime_task(
-        user_id=user_id,
-        compiled=compiled,
-        compile_on_device=request.compile_on_device,
+    binding = None
+    if request.project_space is not None:
+        binding = _runtime_task_binding_request(request, compiled)
+        _bind_runtime_task_project_space(
+            db,
+            user_id,
+            request.project_space,
+            binding,
+        )
+    try:
+        response = await _dispatch_compiled_runtime_task(
+            user_id=user_id,
+            compiled=compiled,
+            compile_on_device=request.compile_on_device,
+        )
+    except RuntimeRpcError as exc:
+        if binding is not None and exc.code in RUNTIME_BINDING_REJECTED_CODES:
+            loop_item_service.unbind_runtime_task(
+                db,
+                item_id=request.project_space.item_id,
+                values=binding,
+                user_id=user_id,
+            )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+    if binding is not None and not response.accepted:
+        loop_item_service.unbind_runtime_task(
+            db,
+            item_id=request.project_space.item_id,
+            values=binding,
+            user_id=user_id,
+        )
+    return response
+
+
+RUNTIME_BINDING_REJECTED_CODES = frozenset(
+    {
+        "device_not_found",
+        "device_offline",
+        "runtime_route_missing",
+        "permission_denied",
+        "invalid_params",
+    }
+)
+
+
+def _runtime_task_binding_request(
+    request: RuntimeTaskCreateRequest,
+    compiled: CompiledRuntimeTaskCreate,
+) -> LoopItemTaskBind:
+    task_id = request.local_task_id or compiled.payload.get("taskId")
+    if not task_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="taskId is required for project binding",
+        )
+    return LoopItemTaskBind(
+        deviceId=compiled.target.device_id,
+        taskId=task_id,
+        taskTitle=request.title or compiled.payload.get("title"),
+        wegentTeamId=request.wegent_team_id,
+        modelSelection=request.model_selection,
+        executionContext={
+            "runtime": compiled.payload.get("runtime") or request.runtime,
+            "workspacePath": compiled.target.workspace_path,
+        },
     )
+
+
+def _bind_runtime_task_project_space(
+    db: Session,
+    user_id: int,
+    space: RuntimeProjectSpaceBinding,
+    values: LoopItemTaskBind,
+) -> None:
+    """Bind the runtime task before dispatch in the creation transaction."""
+
+    if space.store != "backend":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Backend runtime creation requires a backend project space",
+        )
+    try:
+        if space.item_id:
+            item = loop_item_service.get(db, space.item_id, user_id)
+            if str(item.cloud_project_id) != str(space.space_id):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Issue does not belong to the selected project space",
+                )
+            loop_item_service.bind_execution_task(
+                db,
+                item_id=space.item_id,
+                values=values,
+                user_id=user_id,
+                commit=False,
+            )
+        else:
+            try:
+                project_id = int(space.space_id)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid project space",
+                ) from exc
+            loop_item_service.bind_project_task(
+                db,
+                project_id,
+                values,
+                user_id,
+                commit=False,
+            )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
 
 
 async def _dispatch_compiled_runtime_task(
@@ -1480,23 +1621,17 @@ async def _dispatch_compiled_runtime_task(
 ) -> RuntimeTaskCreateResponse:
     """Dispatch one already compiled runtime task."""
 
-    try:
-        result = await runtime_rpc_service.call(
-            user_id=user_id,
-            device_id=compiled.target.device_id,
-            method=(
-                "runtime.tasks.create_from_intent"
-                if compile_on_device
-                else "runtime.tasks.create"
-            ),
-            payload=compiled.payload,
-            timeout_seconds=RUNTIME_CREATE_TIMEOUT_SECONDS,
-        )
-    except RuntimeRpcError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=str(exc),
-        ) from exc
+    result = await runtime_rpc_service.call(
+        user_id=user_id,
+        device_id=compiled.target.device_id,
+        method=(
+            "runtime.tasks.create_from_intent"
+            if compile_on_device
+            else "runtime.tasks.create"
+        ),
+        payload=compiled.payload,
+        timeout_seconds=RUNTIME_CREATE_TIMEOUT_SECONDS,
+    )
     response = _runtime_create_response(
         result,
         compiled.payload["runtime"],
@@ -4448,7 +4583,9 @@ def _build_direct_wework_runtime_execution_request(
     model_config = dict(request.runtime_model_config or runtime_model_config or {})
     first_bot = request.bot[0] if request.bot else {}
     origin = request.origin if isinstance(request.origin, dict) else {}
+    group_execution = _project_group_execution(request)
     auth_token = create_task_token(
+        project_group_execution=group_execution,
         task_id=0,
         subtask_id=0,
         user_id=user.id,
@@ -4500,11 +4637,16 @@ def _build_direct_wework_runtime_execution_request(
         attachments=[],
         auth_token=auth_token,
         backend_url=settings.BACKEND_INTERNAL_URL,
-        skill_identity_token=create_skill_identity_token(
-            user_id=user.id,
-            user_name=user.user_name,
-            runtime_type="executor",
-            runtime_name=f"wework-runtime-{task_id}",
+        task_data={"project_group_execution": True} if group_execution else None,
+        skill_identity_token=(
+            None
+            if group_execution
+            else create_skill_identity_token(
+                user_id=user.id,
+                user_name=user.user_name,
+                runtime_type="executor",
+                runtime_name=f"wework-runtime-{task_id}",
+            )
         ),
         runtime_permission_profile=":danger-full-access",
     )
@@ -4679,6 +4821,14 @@ def _request_execution_workspace(
     return workspace if isinstance(workspace, dict) else {}
 
 
+def _project_group_execution(request: RuntimeTaskCreateRequest) -> bool:
+    origin = request.origin or {}
+    parent = str(origin.get("collaboration_dispatch_execution_id") or "")
+    return origin.get("dispatch_kind") == "collaboration_group" or (
+        parent.isascii() and parent.isdecimal() and int(parent) > 0
+    )
+
+
 def _runtime_model_override(
     db: Session,
     user_id: int,
@@ -4691,6 +4841,7 @@ def _runtime_model_override(
         model_id=request.model_id,
         model_type=request.model_type,
         model_options=request.model_options,
+        project_group_execution=_project_group_execution(request),
     )
 
 
@@ -4702,6 +4853,7 @@ def _runtime_model_override_values(
     model_id: Optional[str],
     model_type: Optional[str],
     model_options: dict[str, Any],
+    project_group_execution: bool = False,
 ) -> tuple[Optional[dict[str, Any]], Optional[str], bool]:
     """Resolve one model selection without coupling it to a request container."""
 
@@ -4739,6 +4891,7 @@ def _runtime_model_override_values(
             model_type=model_type,
             namespace=namespace,
             resource_user_id=resource_user_id,
+            project_group_execution=project_group_execution,
         )
         if config is None:
             raise HTTPException(

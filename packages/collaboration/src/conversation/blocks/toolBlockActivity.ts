@@ -856,6 +856,13 @@ function isHiddenToolActivityBlock(block: ProcessingBlock): boolean {
   );
 }
 
+export function hasProcessingDisplayRows(blocks: ProcessingBlock[]): boolean {
+  // A redundant patch only disappears when a file-change row is present.
+  return blocks.some(
+    (block) => isContextCompactionToolBlock(block) || !isHiddenToolActivityBlock(block),
+  );
+}
+
 export function isWebSearchToolName(name: string): boolean {
   return name.toLowerCase() === "web_search";
 }

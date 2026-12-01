@@ -3,9 +3,12 @@ import {
   verifyLocalExecutorUsesCloudSocketUrl,
 } from './cloud-environment.mjs'
 
+import { startResourceBudget } from '../resource-budget-report.mjs'
+
 import { tmpdir } from 'node:os'
 import { startAsyncResourceDiagnostics } from '../../../../.github/scripts/node-async-resource-diagnostics.mjs'
 import { closeExitedProcessOutput, flushProcessOutput } from '../process-output.mjs'
+import { processIsAlive } from '../process-lifecycle.mjs'
 import { launchWindowsOwnedApplication } from '../windows-owned-process.mjs'
 import { simulatedDeviceApplicationId } from './simulated-device-identity.mjs'
 import { UPGRADE_DIAGNOSTIC_CHECKPOINTS } from '../upgrade-suite.mjs'
@@ -21,7 +24,11 @@ import { verifyMcpElicitationInFullAccess } from './mcp-elicitation-flow.mjs'
 import { MCP_URL_TIMEOUT_MS, MCP_FORM_TIMEOUT_MS } from './mcp-elicitation-evidence.mjs'
 import { verifyPendingTaskAcrossTabs } from './pending-task-tab-flow.mjs'
 import { verifyProjectMenuPointerInput } from './sidebar-hover.mjs'
-import { prepareStandInOnboardingFixture } from './stand-in-onboarding-fixture.mjs'
+import {
+  createStandInFixtureSession,
+  initializeFixtureAssistant,
+  prepareStandInOnboardingFixture,
+} from './stand-in-onboarding-fixture.mjs'
 
 import {
   createCheckpointTaskFixture,
@@ -66,6 +73,7 @@ import {
   toolDetailsMcpConfigToml,
   setMatrixUpstreamProtocol,
   verifyCloudProjectFlow,
+  verifyCloudWorkDeviceRenames,
   verifyConnectedModelsOnLocalExecution,
   verifyDisabledRemoteSessionCapabilities,
   verifyWeworkAppDeviceRegistrationFlow,
@@ -1242,6 +1250,7 @@ async function main() {
   let phase = 'startup'
   let desktopScenarioVerified = false
   let testFailed = false
+  let finishResourceBudget
   const stopAsyncDiagnostics = startAsyncResourceDiagnostics(
     join(resultDir, 'node-async-resource-diagnostics.jsonl')
   )
@@ -1253,6 +1262,16 @@ async function main() {
     desktopScenario = await loadDesktopScenario(process.env.WEWORK_E2E_DESKTOP_SCENARIO_MODULE, {
       appIdentifier,
       checkpoint: SELECTED_DESKTOP_SEGMENT,
+      async measureCheckpoint(checkpoint, run) {
+        const finish = await startResourceBudget(checkpoint, cloudEnvironment, resultDir)
+        try {
+          await run()
+        } catch (error) {
+          await finish({ failed: true }).catch(console.error)
+          throw error
+        }
+        await finish()
+      },
       captureScreenshot: (control, name, selector, options) =>
         captureVerificationScreenshot(control, name, selector, options),
       codexSqliteHome,
@@ -1287,11 +1306,17 @@ async function main() {
     console.log(`Using real Codex: ${codexVersion}`)
     let executorBinary
     const scenarioRequiresCloudEnvironment = desktopScenario?.requiresCloudEnvironment === true
+    const assistantCheckpoint =
+      DESKTOP_SEGMENT?.startsWith('stand-in-') ||
+      ['stand-in', 'coordination-runtime', 'dots-closed-loops'].includes(DESKTOP_SEGMENT)
+    const localAssistantStory = assistantCheckpoint && !scenarioRequiresCloudEnvironment
+    let assistantFixtureToken
     if (
       CLOUD_ONLY ||
       CLOUD_FEATURES_ONLY ||
       CLOUD_VISION_ONLY ||
       DESKTOP_SEGMENT === 'remote-device-onboarding' ||
+      assistantCheckpoint ||
       scenarioRequiresCloudEnvironment
     ) {
       cloudEnvironment = new RealCloudEnvironment({
@@ -1311,6 +1336,8 @@ async function main() {
       })
       const [builtExecutor] = await Promise.all([buildExecutor(), cloudEnvironment.startBackend()])
       executorBinary = builtExecutor
+      if (localAssistantStory)
+        assistantFixtureToken = await createStandInFixtureSession(cloudEnvironment)
       if (CLOUD_ONLY && SELECTED_DESKTOP_SEGMENT === 'conversation-state') {
         cloudHistorySearch = createCloudHistorySearchVerification()
         await cloudHistorySearch.prepareCloud(cloudEnvironment)
@@ -1332,7 +1359,7 @@ async function main() {
     desktopScenario?.setExecutorBinary?.(executorBinary)
     const desktopAppPromise = buildDesktopApp(appIdentifier, codexBinary)
     const desktopApp =
-      cloudEnvironment && desktopScenario?.requiresRemoteExecutor !== false
+      cloudEnvironment && !localAssistantStory && desktopScenario?.requiresRemoteExecutor !== false
         ? (
             await Promise.all([
               desktopAppPromise,
@@ -1450,6 +1477,7 @@ async function main() {
       WEWORK_APP_CONFIG_DIR: join(homePath, 'app-config'),
       WEWORK_E2E_CLOUD_BACKEND_URL: cloudEnvironment?.backendUrl ?? control.url,
       WEWORK_E2E_CLOUD_TOKEN:
+        assistantFixtureToken ??
         cloudEnvironment?.authToken ??
         desktopScenario?.authToken ??
         'wework-desktop-e2e-cloud-token',
@@ -1743,6 +1771,14 @@ async function main() {
       /^https?:/,
       'The Electron desktop controller did not connect from its local renderer origin'
     )
+    const budgetCheckpoint = SELECTED_DESKTOP_SEGMENT ?? (MEMORY_ONLY ? 'macos-memory' : null)
+    if (budgetCheckpoint) {
+      finishResourceBudget = await startResourceBudget(
+        budgetCheckpoint,
+        cloudEnvironment,
+        resultDir
+      )
+    }
     if (usesNativeCloudInspector) {
       assert.ok(cloudEnvironment, 'Native desktop login requires the real Backend environment')
       nativeCloudLogin = nativeCloudAuthorizationFixture(
@@ -1832,12 +1868,31 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     if (desktopScenario && DESKTOP_SCENARIO_ONLY) {
       phase = 'desktop-extension-scenario'
       if (
+        cloudEnvironment &&
+        assistantCheckpoint &&
+        !desktopScenario?.verifiesStandInAccountMigration &&
+        !['stand-in-cloud-device', 'stand-in-role-delegation-cross-device'].includes(
+          DESKTOP_SEGMENT
+        )
+      ) {
+        await initializeFixtureAssistant(
+          cloudEnvironment.backendUrl,
+          assistantFixtureToken ?? cloudEnvironment.authToken,
+          JSON.parse(await control.command('getLocalExecutorStatus', 'body')).deviceId
+        )
+      }
+      if (
         !desktopScenario.verifiesStandInOnboarding &&
         (DESKTOP_SEGMENT.startsWith('stand-in') ||
           DESKTOP_SEGMENT === 'application-menu' ||
           DESKTOP_SEGMENT.startsWith('coordination-'))
       ) {
-        await prepareStandInOnboardingFixture(control, cloudEnvironment, WORKBENCH_READY_TIMEOUT_MS)
+        await prepareStandInOnboardingFixture(
+          control,
+          cloudEnvironment,
+          WORKBENCH_READY_TIMEOUT_MS,
+          assistantFixtureToken
+        )
       }
       await desktopScenario.verify(control)
       if (DESKTOP_SEGMENT === 'local-harness') {
@@ -1920,6 +1975,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         interactiveSessions: { codeServer: false, terminal: false },
       })
       await verifyDisabledRemoteSessionCapabilities(control, cloudEnvironment, generatedDevice)
+      await verifyCloudWorkDeviceRenames(control, cloudEnvironment, generatedDevice.deviceId)
       console.log(
         `Wework desktop remote-device onboarding checkpoint passed. Evidence: ${resultDir}`
       )
@@ -4803,6 +4859,9 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     // Anchor the follow-up measurement to the failure itself; the diagnostic
     // captures below can consume several seconds of wall-clock time.
     const failedAt = Date.now()
+    const finish = finishResourceBudget
+    finishResourceBudget = undefined
+    await finish?.({ failed: true }).catch(console.error)
     if (String(error).includes('Timed out delivering UI action')) {
       // Sample the stalled renderer without retrying or relaxing the failed command.
       const stopProfile = await startRendererCpuProfile(
@@ -4964,7 +5023,20 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         })
       }
     }
-    await runTeardownStep('desktop application', async () => stopDesktopAppProcess(app))
+    if (finishResourceBudget) {
+      await runTeardownStep('resource budget', finishResourceBudget)
+    }
+    await runTeardownStep('desktop application', async () => {
+      try {
+        if (process.platform === 'linux' && !testFailed && app && processIsAlive(app.pid)) {
+          // Host quit waits for its managed runtime, including Codex writers
+          // in separate process groups, before exiting.
+          await control.command('quitApp', 'body', { exitProcessId: app.pid })
+        }
+      } finally {
+        await stopDesktopAppProcess(app)
+      }
+    })
     await runTeardownStep('native cloud authorization', async () => nativeCloudLogin?.restore())
     // Scenario fixtures can still need the controller, proxies, and backend during cleanup.
     await runTeardownStep('desktop scenario', async () => desktopScenario?.cleanup?.())
@@ -5026,12 +5098,14 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       }
     } else {
       if (teardownFailures.length > 0) {
-        throw new AggregateError(
+        const error = new AggregateError(
           teardownFailures.map(failure => failure.error),
           `Desktop E2E teardown failed: ${teardownFailures
-            .map(failure => failure.label)
-            .join(', ')}`
+            .map(failure => `${failure.label}: ${failure.error}`)
+            .join('; ')}`
         )
+        await writeFile(join(resultDir, 'failure.txt'), `${error.stack ?? error.message}\n`)
+        throw error
       }
       if (cleanupError) throw cleanupError
     }

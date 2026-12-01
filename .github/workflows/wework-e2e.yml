@@ -454,12 +454,6 @@ jobs:
           /opt/google/chrome/chrome --version
           /opt/wegent-e2e/chromedriver/chromedriver --version
 
-      - name: Prepare real mailbox server runtime
-        if: contains(matrix.segments, 'stand-in-email')
-        run: |
-          java -version
-          keytool -help >/dev/null
-
       - name: Restore local harness CLIs
         if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'collaboration-agent-automation-chain')
         id: local-harness-clis-cache
@@ -510,16 +504,13 @@ jobs:
         env:
           WEWORK_ELECTRON_DEPENDENCIES_READY: "true"
         run: |
-          pnpm --dir wework prepare:electron
-          pnpm --dir wework/electron exec node -e "require('node:fs').statSync(require('electron'))"
+          node wework/scripts/prepare-electron.mjs
+          electron_bin="$(node -p "require('./wework/electron/node_modules/electron')")"
+          test -f "$electron_bin" && test -x "$electron_bin"
 
       - name: Set up real object storage for collaboration E2E
         if: contains(matrix.segments, 'collaboration-issue-mcp-comments') || contains(matrix.segments, 'collaboration-delivery-editing')
         uses: ./.github/actions/setup-minio-e2e
-
-      - name: Verify Electron for native startup checkpoints
-        if: contains(matrix.segments, 'native-window-startup') || contains(matrix.segments, 'workbench-mode')
-        run: pnpm --dir wework/electron exec node -e "require('node:fs').statSync(require('electron'))"
 
       - name: Run Wework desktop Core shard E2E
         id: core-e2e
@@ -543,9 +534,6 @@ jobs:
         run: |
           WEWORK_E2E_SEGMENTS="$(node .github/scripts/order-wework-linux-e2e.mjs)"
           echo "checkpoints=$WEWORK_E2E_SEGMENTS" >> "$GITHUB_OUTPUT"
-          if [[ "$WEWORK_E2E_SEGMENTS" == *"native-window-startup"* || "$WEWORK_E2E_SEGMENTS" == *"workbench-mode"* ]]; then
-            pnpm --dir wework/electron exec node -e "const fs=require('node:fs');const electron=require('electron');const stats=fs.statSync(electron);if(!stats.isFile()||!(stats.mode&0o111))throw new Error('Electron is not an executable regular file: '+electron)"
-          fi
           test -x "$WEWORK_E2E_APP_BIN"
           test -x "$WEWORK_E2E_EXECUTOR_BIN"
           test -x "$WEWORK_E2E_BACKEND_RS_BIN"
@@ -862,44 +850,6 @@ jobs:
           pnpm --dir wework prepare:electron
           pnpm --dir wework/electron exec node -e "require('node:fs').statSync(require('electron'))"
 
-      - name: Prepare DingTalk protocol fixture for the standard account
-        if: contains(matrix.segments, 'stand-in-identities') || contains(matrix.segments, 'stand-in-connections') || contains(matrix.segments, 'stand-in-cli') || contains(matrix.segments, 'stand-in-self-learning') || contains(matrix.segments, 'stand-in-dingtalk-delegation')
-        shell: pwsh
-        env:
-          WEWORK_E2E_SEGMENTS: ${{ matrix.segments }}
-        run: |
-          $directory = Join-Path $env:GITHUB_WORKSPACE "wework/test-results/windows-e2e-tools/dingtalk"
-          New-Item -ItemType Directory -Force -Path $directory | Out-Null
-          $binary = Join-Path $directory "dws-fixture.exe"
-          rustc wework/e2e/desktop/fixtures/connection-dingtalk-cli.rs --edition 2021 -o $binary
-          if ($LASTEXITCODE -ne 0) { throw "Failed to compile the DingTalk protocol fixture" }
-          "WEWORK_E2E_DWS_FIXTURE_BIN=$binary" |
-            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          if (($env:WEWORK_E2E_SEGMENTS -split ',') -contains 'stand-in-dingtalk-delegation') {
-            $delegationBinary = Join-Path $directory "delegation-dws.exe"
-            rustc wework/e2e/desktop/fixtures/delegation-dingtalk-cli.rs --edition 2021 -o $delegationBinary
-            if ($LASTEXITCODE -ne 0) { throw "Failed to compile the DingTalk delegation protocol fixture" }
-            "WEWORK_E2E_DWS_DELEGATION_FIXTURE_BIN=$delegationBinary" |
-              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          }
-          if (($env:WEWORK_E2E_SEGMENTS -split ',') -contains 'stand-in-cli') {
-            $replyBinary = Join-Path $directory "source-story-dws.exe"
-            rustc wework/e2e/desktop/fixtures/source-story-dingtalk-cli.rs --edition 2021 -o $replyBinary
-            if ($LASTEXITCODE -ne 0) { throw "Failed to compile the DingTalk reply protocol fixture" }
-            "WEWORK_E2E_DWS_REPLY_FIXTURE_BIN=$replyBinary" |
-              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            $recoveryBinary = Join-Path $directory "direct-recovery-dws.exe"
-            rustc wework/e2e/desktop/fixtures/direct-recovery-dingtalk-cli.rs --edition 2021 -o $recoveryBinary
-            if ($LASTEXITCODE -ne 0) { throw "Failed to compile the DingTalk recovery protocol fixture" }
-            "WEWORK_E2E_DWS_RECOVERY_FIXTURE_BIN=$recoveryBinary" |
-              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            $ownerBinary = Join-Path $directory "source-owner-task-dws.exe"
-            rustc wework/e2e/desktop/fixtures/source-owner-task-dingtalk-cli.rs --edition 2021 -o $ownerBinary
-            if ($LASTEXITCODE -ne 0) { throw "Failed to compile the owner task protocol fixture" }
-            "WEWORK_E2E_DWS_OWNER_TASK_FIXTURE_BIN=$ownerBinary" |
-              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          }
-
       - name: Run Windows Wework desktop Core shard E2E
         id: windows-core-e2e
         # Finish before the job deadline so failure logs and artifacts can upload.
@@ -1096,7 +1046,14 @@ jobs:
             "$GITHUB_WORKSPACE/.ci-artifacts/wework-core-e2e-build" "$image"
           echo "WEWORK_E2E_REMOTE_IMAGE=$image" >> "$GITHUB_ENV"
 
+      - name: Prepare real mailbox server runtime
+        if: contains(matrix.segments, 'stand-in-email')
+        run: |
+          java -version
+          keytool -help >/dev/null
+
       - name: Run Wework desktop Cloud E2E checkpoints
+        id: cloud-e2e
         env:
           CI: true
           WEWORK_E2E_EXTERNAL_BROWSER_PREREAD: ${{ contains(matrix.segments, 'cloud-http-authorization') && '1' || '0' }}
@@ -1115,6 +1072,7 @@ jobs:
           WEWORK_E2E_DWS_FIXTURE_DIR: ${{ github.workspace }}/.ci-artifacts/dws-account-auth
         run: |
           WEWORK_E2E_SEGMENTS="$(node .github/scripts/order-wework-linux-e2e.mjs)"
+          echo "checkpoints=$WEWORK_E2E_SEGMENTS" >> "$GITHUB_OUTPUT"
           test -x "$WEWORK_E2E_APP_BIN"
           test -x "$WEWORK_E2E_BACKEND_RS_BIN"
           test -x "$WEWORK_E2E_EXECUTOR_BIN"
@@ -1151,6 +1109,22 @@ jobs:
             wait "$dws_pid" || status=$?
           fi
           exit "$status"
+
+      - name: Upload assistant Team creation and execution screenshots
+        if: success() && contains(format(',{0},', steps.cloud-e2e.outputs.checkpoints), ',stand-in-profile-settings,')
+        uses: actions/upload-artifact@v4
+        with:
+          name: assistant-team-binding-${{ matrix.id }}
+          path: |
+            wework/test-results/desktop-e2e/*/assistant-create-new.png
+            wework/test-results/desktop-e2e/*/assistant-reference-existing.png
+            wework/test-results/desktop-e2e/*/assistant-copy-team-confirmation.png
+            wework/test-results/desktop-e2e/*/assistant-copied-team-saved.png
+            wework/test-results/desktop-e2e/*/assistant-team-environment.png
+            wework/test-results/desktop-e2e/*/assistant-team-saved.png
+            wework/test-results/desktop-e2e/*/assistant-team-delivery.png
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Prune transient Wework desktop E2E caches
         if: always()
@@ -1444,9 +1418,28 @@ jobs:
           include-backend: ${{ env.MACOS_COMPLETE_BUILD }}
 
       - name: Enforce renderer performance budgets
+        id: renderer-profile
         if: needs.changes.outputs.wework_desktop_renderer_profile == 'true'
         timeout-minutes: 8
         run: node wework/scripts/profile-renderer.mjs --check
+
+      - name: Capture renderer thread timing after performance failure
+        if: failure() && steps.renderer-profile.outcome == 'failure'
+        continue-on-error: true
+        timeout-minutes: 8
+        env:
+          WEWORK_E2E_RESULT_ROOT: ${{ runner.temp }}/wework-renderer-capture
+        run: node wework/scripts/profile-renderer.mjs --capture --thread-timing
+
+      - name: Upload renderer thread timing
+        if: failure() && steps.renderer-profile.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: wework-desktop-macos-renderer-thread-timing
+          path: ${{ runner.temp }}/wework-renderer-capture/*/renderer-performance-timing.json
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Run Wework desktop memory E2E
         if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:all')
@@ -1476,15 +1469,16 @@ jobs:
             --parallel-segments "$segments"
 
       - name: Publish verified PR macOS Executor runtime
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.macos-build.outputs.cache-hit != 'true'
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.macos-build.outputs.cache-hit != 'true' && (env.MACOS_COMPLETE_BUILD == 'true' || steps.macos-build.outputs.executor-built-during-packaging == 'true')
         env:
           CACHE_PR_NUMBER: ${{ github.event.pull_request.number }}
+          EXECUTOR_CACHE_VARIANT: ${{ env.MACOS_COMPLETE_BUILD == 'true' && 'pr' || 'opt0-pr' }}
         run: |
           owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
           digest="$(node .github/scripts/macos-e2e-source-digest.mjs executor)"
           .github/scripts/publish-macos-e2e-runtime-oci.sh \
             "$WEWORK_E2E_EXECUTOR_BIN" \
-            "ghcr.io/$owner/wegent-wework-macos-e2e-runtime:executor-v1-$digest-pr-$CACHE_PR_NUMBER"
+            "ghcr.io/$owner/wegent-wework-macos-e2e-runtime:executor-v1-$digest-$EXECUTOR_CACHE_VARIANT-$CACHE_PR_NUMBER"
 
       - name: Upload macOS Inspector failure evidence before cleanup
         if: always() && failure()
@@ -1495,7 +1489,6 @@ jobs:
           path: |
             wework/test-results/desktop-e2e/*/failure.txt
             wework/test-results/desktop-e2e/*/renderer-threshold-measurements.json
-            wework/test-results/desktop-e2e/*/renderer-turn-long-task-profile.json
             wework/test-results/desktop-e2e/*/scenario-state.json
             wework/test-results/desktop-e2e/*/model-requests.json
             wework/test-results/desktop-e2e/*/*.log

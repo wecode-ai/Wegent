@@ -67,8 +67,11 @@ body[data-wework-debug-panel-expanded] .electron-titlebar-drag-region {
   color: rgb(var(--color-sidebar-text-primary));
 }
 
-/* Chromium can omit promoted sidebar overlays from a backdrop filter. */
-body[data-collaboration-issue-create-open]
+/* Chromium can omit promoted sidebar overlays from the active dialog's backdrop filter. */
+[data-workspace-tab-content]:not([inert])
+  [data-testid='desktop-workbench-surface']:not([aria-hidden='true']):has(
+    [data-collaboration-issue-create-dialog]
+  )
   :is([data-testid='desktop-sidebar'], [data-testid='collaboration-platform-sidebar'])
   svg {
   filter: blur(2px);
@@ -87,17 +90,17 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   color-scheme: inherit;
 }
 
-.wework-native-select optgroup {
+:is(.wework-native-select, .wework-voice-settings :where(select)) optgroup {
   background-color: rgb(var(--color-popover));
   color: rgb(var(--color-text-secondary));
 }
 
-.wework-native-select option {
+:is(.wework-native-select, .wework-voice-settings :where(select)) option {
   background-color: rgb(var(--color-popover));
   color: rgb(var(--color-text-primary));
 }
 
-.wework-native-select option:disabled {
+:is(.wework-native-select, .wework-voice-settings :where(select)) option:disabled {
   color: rgb(var(--color-text-muted));
 }
 

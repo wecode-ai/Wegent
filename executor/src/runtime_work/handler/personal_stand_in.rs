@@ -2,7 +2,9 @@
 use super::stand_in::settings_error;
 use super::*;
 use crate::task_runtime::personal_stand_in::{
-    project_role, role_project_matches, role_receives_participating_issues, stand_in_identities,
+    collaboration_scope_tags, project_role, role_project_matches,
+    role_receives_participating_issues, stand_in_identities, IssueIntakeTrigger,
+    VerifiedPersonalSettings,
 };
 
 pub(super) fn issue_role_config(
@@ -11,21 +13,57 @@ pub(super) fn issue_role_config(
     project: &str,
     kind: &str,
     participant: bool,
+    trigger: Option<IssueIntakeTrigger>,
 ) -> Option<Value> {
-    let project_matches = role_project_matches(role, project, kind);
+    let allows = |scope| trigger.is_none_or(|trigger| trigger.matches(role, scope));
+    let project_matches = role_project_matches(role, project, kind) && allows("projectTrigger");
     let participation = participant
         && role_receives_participating_issues(role)
+        && allows("participatingTrigger")
         && role["participatingIssuesEnabledAfter"].is_string();
     if !project_matches && !participation {
         return None;
     }
     let mut config = project_role(role, user, project, kind);
-    if participation
-        && (!project_matches
-            || config["enabledAfter"].as_str().is_none()
-            || role["participatingIssuesEnabledAfter"].as_str() < config["enabledAfter"].as_str())
+    let boundary = |scope: &str, base: &'_ Value| {
+        let added =
+            trigger.and_then(|event| role["issueTriggerBoundaries"][scope][event.key()].as_str());
+        base.as_str()
+            .into_iter()
+            .chain(added)
+            .max()
+            .map(str::to_owned)
+    };
+    let project_since = project_matches
+        .then(|| boundary("projectTrigger", &config["enabledAfter"]))
+        .flatten();
+    let participation_since = participation
+        .then(|| {
+            boundary(
+                "participatingTrigger",
+                &role["participatingIssuesEnabledAfter"],
+            )
+        })
+        .flatten();
+    if role["collaboration"]["tagFilters"].is_object()
+        || role["collaboration"]["projectTagFilters"].is_array()
     {
-        config["enabledAfter"] = role["participatingIssuesEnabledAfter"].clone();
+        let scopes = [
+            (project_matches, &config["tags"], &project_since),
+            (
+                participation,
+                collaboration_scope_tags(role, "participating"),
+                &participation_since,
+            ),
+        ]
+        .into_iter()
+        .filter(|(matched, _, _)| *matched)
+        .map(|(_, tags, enabled_after)| json!({"tags": tags, "enabledAfter": enabled_after}))
+        .collect::<Vec<_>>();
+        config["issueScopeTags"] = json!(scopes);
+    }
+    if let Some(since) = project_since.into_iter().chain(participation_since).min() {
+        config["enabledAfter"] = json!(since);
     }
     Some(config)
 }
@@ -38,8 +76,12 @@ impl RuntimeWorkRpcHandler {
         project: &str,
         kind: &str,
         issue_id: &str,
+        trigger: Option<IssueIntakeTrigger>,
     ) -> Result<Vec<Value>, AppIpcError> {
-        let participant = if roles.iter().any(role_receives_participating_issues) {
+        let participant = if roles.iter().any(|role| {
+            role_receives_participating_issues(role)
+                && trigger.is_none_or(|event| event.matches(role, "participatingTrigger"))
+        }) {
             if kind == "local" {
                 let store =
                     LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
@@ -72,7 +114,7 @@ impl RuntimeWorkRpcHandler {
         };
         Ok(roles
             .iter()
-            .filter_map(|role| issue_role_config(role, user, project, kind, participant))
+            .filter_map(|role| issue_role_config(role, user, project, kind, participant, trigger))
             .collect())
     }
 
@@ -82,6 +124,7 @@ impl RuntimeWorkRpcHandler {
         user: i64,
         project: &str,
         issue_id: &str,
+        trigger: IssueIntakeTrigger,
     ) -> Result<Vec<Value>, AppIpcError> {
         let roles = settings
             .iter()
@@ -92,7 +135,7 @@ impl RuntimeWorkRpcHandler {
             })
             .flat_map(stand_in_identities)
             .collect::<Vec<_>>();
-        self.issue_intake_roles(&roles, user, project, "cloud", issue_id)
+        self.issue_intake_roles(&roles, user, project, "cloud", issue_id, Some(trigger))
             .await
     }
 
@@ -457,6 +500,11 @@ impl RuntimeWorkRpcHandler {
             .as_i64()
             .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))?;
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let workspace_owner = self
+            .backend_connection_snapshot()?
+            .as_ref()
+            .and_then(|c| c.authenticated_user_id)
+            == Some(user);
         if save {
             if let Some(route) = payload.get("delegationRoute") {
                 if payload.get("transferRoleId").is_some() {
@@ -477,6 +525,10 @@ impl RuntimeWorkRpcHandler {
                 .personal_stand_in(user, &self.device_id)
                 .map_err(settings_error)?;
             let mut settings = payload["settings"].clone();
+            if let Some(fields) = settings.as_object_mut() {
+                fields.remove("transferredTeamDefinition");
+                fields.remove("portableTeam");
+            }
             if let Some(transfer) = payload.get("transferRoleId") {
                 let invalid =
                     || AppIpcError::new("bad_request", "Invalid transferred stand-in role");
@@ -496,27 +548,121 @@ impl RuntimeWorkRpcHandler {
                     .and_then(Value::as_object_mut)
                     .ok_or_else(invalid)?;
                 role.remove("taskPermissions");
+                if let Some(definition) = payload.get("portableTeam") {
+                    self.verify_local_stand_in_owner(user)?;
+                    role.remove("teamRef");
+                    settings["transferredTeamDefinition"] =
+                        json!({"roleId":id,"definition":definition});
+                }
+            }
+            let copy_team_role_id = payload
+                .get("copyTeamRoleId")
+                .map(|role| {
+                    role.as_str().filter(|id| !id.is_empty()).ok_or_else(|| {
+                        AppIpcError::new("bad_request", "Invalid assistant Team copy")
+                    })
+                })
+                .transpose()?;
+            if copy_team_role_id.is_some() {
+                self.verify_local_stand_in_owner(user)?;
+            }
+            let owned_team = payload.get("ownedTeam");
+            if owned_team.is_some() {
+                self.verify_local_stand_in_owner(user)?;
+                if user != 0 && !workspace_owner {
+                    return Err(AppIpcError::new(
+                        "permission_denied",
+                        "Connect the Team owner account to configure local grants",
+                    ));
+                }
+                if payload.get("transferRoleId").is_some() {
+                    return Err(AppIpcError::new(
+                        "bad_request",
+                        "Configure local grants after the Team transfer",
+                    ));
+                }
             }
             store
-                .validate_personal_stand_in_settings(user, &self.device_id, settings.clone())
+                .validate_personal_settings_for_device_owner(
+                    user,
+                    &self.device_id,
+                    settings.clone(),
+                    workspace_owner,
+                )
                 .map_err(settings_error)?;
             self.preflight_git_connections(&settings, &previous).await?;
             self.prepare_connection_boundaries(&mut settings, &previous)
                 .await?;
             let connection = self.backend_connection_snapshot()?;
-            let saved = store
-                .save_personal_stand_in_for_backend(
+            store
+                .save_verified_personal_settings(
                     user,
                     &self.device_id,
                     connection.as_ref().map(|entry| entry.backend_url.as_str()),
                     settings,
+                    VerifiedPersonalSettings {
+                        workspace_owner,
+                        owned_team,
+                        copy_team_role_id,
+                        copy_team_prompt: payload["copyTeamPrompt"].as_bool(),
+                    },
                 )
-                .map_err(settings_error)?;
-            Ok(saved)
-        } else {
-            store
-                .read_personal_stand_in(user, &self.device_id)
                 .map_err(settings_error)
+        } else {
+            let mut settings = store
+                .read_personal_stand_in(user, &self.device_id)
+                .map_err(settings_error)?;
+            if payload["checkTeamCopy"] == true {
+                settings["teamCopyVersion"] = json!(1);
+            }
+            settings["teamImportVersion"] = json!(1);
+            if let Some(role_id) = payload["exportTeamRoleId"].as_str() {
+                // A stopped installation-local identity can migrate to its connected account.
+                let stopped_local_source =
+                    user == 0 && settings["lifecycle"]["status"] == "stopped" && {
+                        let binding = self.stand_in_binding(json!({"operation": "get"}))?;
+                        binding["status"] == "stopped"
+                            && binding["target"]["userId"] == 0
+                            && binding["target"]["deviceId"].as_str()
+                                == Some(self.device_id.as_str())
+                    };
+                if !stopped_local_source {
+                    self.verify_local_stand_in_owner(user)?;
+                }
+                settings["portableTeam"] = store
+                    .portable_personal_team(user, &self.device_id, role_id)
+                    .map_err(settings_error)?;
+            }
+            if let Some(role_id) = payload["promptTeamRoleId"].as_str() {
+                self.verify_local_stand_in_owner(user)?;
+                let role = if role_id == "@primary" {
+                    settings.get("primary")
+                } else {
+                    settings["roles"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|role| role["id"] == role_id)
+                };
+                let reference = role
+                    .and_then(|role| role["teamRef"].as_str())
+                    .filter(|id| id.starts_with("LA-"))
+                    .ok_or_else(|| {
+                        AppIpcError::new("bad_request", "Role no longer references a local Team")
+                    })?;
+                let team = store
+                    .personal_execution_team(user, reference)
+                    .map_err(settings_error)?;
+                settings["referencedTeamPrompt"] =
+                    json!(team["system_prompt"].as_str().unwrap_or_default());
+            }
+            if payload["includeTeams"] == true {
+                self.verify_local_stand_in_owner(user)?;
+                settings["bindableTeams"] = json!(store
+                    .bindable_personal_teams(user, workspace_owner)
+                    .map_err(settings_error)?);
+            }
+            Ok(settings)
         }
     }
 
@@ -635,17 +781,20 @@ impl RuntimeWorkRpcHandler {
 pub(super) fn matching_personal_roles<'a>(configs: &'a [Value], issue: &Value) -> Vec<&'a Value> {
     configs
         .iter()
-        .filter(|role| {
-            role["tags"].as_array().map_or(true, Vec::is_empty)
-                || role["tags"].as_array().is_some_and(|tags| {
-                    tags.iter().any(|tag| {
-                        issue["tags"]
-                            .as_array()
-                            .is_some_and(|tags| tags.contains(tag))
-                    })
-                })
+        .filter(|role| match role["issueScopeTags"].as_array() {
+            Some(scopes) => scopes.iter().any(|scope| issue_tags_match(scope, issue)),
+            None => issue_tags_match(role, issue),
         })
         .collect()
+}
+
+pub(super) fn issue_tags_match(config: &Value, issue: &Value) -> bool {
+    config["tags"].as_array().is_none_or(|wanted| {
+        wanted.is_empty()
+            || issue["tags"]
+                .as_array()
+                .is_some_and(|actual| wanted.iter().any(|tag| actual.contains(tag)))
+    })
 }
 
 pub(super) fn automatic_assignment_roles<'a>(
@@ -657,7 +806,16 @@ pub(super) fn automatic_assignment_roles<'a>(
         .filter(|role| dispatch_authorizes_role(role, issue))
         // One automatic assignment selects one role; explicit role dispatch is separate.
         .min_by_key(|role| {
-            if role["tags"].as_array().is_some_and(|tags| !tags.is_empty()) {
+            let tagged = |scope: &Value| {
+                scope["tags"]
+                    .as_array()
+                    .is_some_and(|tags| !tags.is_empty())
+                    && issue_tags_match(scope, issue)
+            };
+            if role["issueScopeTags"]
+                .as_array()
+                .map_or_else(|| tagged(role), |scopes| scopes.iter().any(tagged))
+            {
                 0
             } else {
                 1

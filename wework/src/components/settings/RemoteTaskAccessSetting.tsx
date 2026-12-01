@@ -50,7 +50,7 @@ export function RemoteTaskAccessSetting() {
 
   return (
     <section className="mt-4" data-testid="remote-task-access-setting">
-      <SettingsGroup>
+      <SettingsGroup className="rounded-xl !bg-background">
         <SettingsRow
           label={t('workbench.remote_task_access_title')}
           description={t('workbench.remote_task_access_description')}

@@ -83,12 +83,7 @@ pub(crate) async fn agent_admission(
     let model_type = pick("model_type");
     let options = pick("model_options");
     let runtime = config["runtime"].as_str().unwrap_or("");
-    let team_id = if runtime == "wegent" {
-        authority::integer(&config["wegent_team_id"])
-            .context("Project Agent has an invalid Team binding")?
-    } else {
-        0
-    };
+    let team_id = authority::integer(&config["wegent_team_id"]).unwrap_or(0);
     let mut owner = profile.as_ref().map_or(subject, |profile| profile.user_id);
     let inherited = profile::inherited(&context);
     let mut device = if runtime == "wegent" {
@@ -293,6 +288,7 @@ pub(super) async fn assign(
             match notifications::execution_on(tx,&state.mysql,project,&issue,execution.id,admission.owner,&execution.status,"").await{Ok(Some(pending))=>notifications.push(pending),Ok(None)=>{},Err(error)=>tracing::error!(%error,"supplementary execution notification failed")}
             Some(execution)
         }else{None}}else{None};
+        let queued = execution.as_ref().filter(|row| row.status == "queued").map(|row| row.id);
         if kind=="human" {
             if notify&&created&&previous_user!=user && let Some(pending)=notifications::direct_human_on(tx,&state.mysql,project,&issue,user,owner,&name,&assignment_id).await?{notifications.push(pending);}
             tx.execute("UPDATE loop_items SET status='succeeded',completed_at=UTC_TIMESTAMP(6),version=version+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(run.id.as_str(),)).await?;
@@ -306,9 +302,13 @@ pub(super) async fn assign(
             };
             tx.execute("UPDATE loop_items SET status='queued',assignee_agent_id=?,device_id=?,version=version+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(agent,device_id.as_str(),run.id.as_str())).await?;
         }
-        Ok(notifications)
+        Ok((notifications, queued))
     }).await?;
-    for pending in result {
+    let (notifications, queued) = result;
+    if let Some(execution_id) = queued {
+        super::super::robot::wake_after_enqueue(state, execution_id).await;
+    }
+    for pending in notifications {
         notifications::deliver(state, pending).await;
     }
     if wake_user != 0

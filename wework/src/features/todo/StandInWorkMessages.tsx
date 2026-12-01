@@ -1,5 +1,4 @@
 import type { StandInExecutorApi, StandInInboxMessage, StandInInboxWork } from '@/api/standIn'
-import { delegationResultLabel } from '@/features/collaboration-exp/stand-in/dingtalkDelegation'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
@@ -44,34 +43,30 @@ export function StandInWorkMessages({
 }) {
   const { t } = useTranslation('common')
   const { id: workId, roleId, messageCount, updatedAt } = work
-  const refreshVersion =
-    work.refreshVersion ??
-    [
-      updatedAt,
-      messageCount,
-      work.status,
-      work.delegationResult?.action ?? '',
-      work.delegationResult?.status ?? '',
-    ].join(':')
+  const { profile, accountId } = work.source
+  const refreshVersion = work.refreshVersion ?? [updatedAt, messageCount, work.status].join(':')
   const resource = useMemo(
     () =>
       createAsyncResource(
-        JSON.stringify(['stand-in-work-messages', userId, deviceId, roleId, workId]),
+        JSON.stringify([
+          'stand-in-work-messages',
+          userId,
+          deviceId,
+          roleId,
+          workId,
+          profile,
+          accountId,
+        ]),
         () => api.workMessages(userId, deviceId, workId)
       ),
-    [api, userId, deviceId, roleId, workId]
+    [api, userId, deviceId, roleId, workId, profile, accountId]
   )
   const subscribe = useCallback(
     (listener: () => void) => resource.subscribe(listener, refreshVersion),
     [resource, refreshVersion]
   )
   const snapshot = useSyncExternalStore(subscribe, resource.getSnapshot, resource.getSnapshot)
-  const messages =
-    snapshot.data?.messages.filter(
-      message =>
-        !message.source.delegated ||
-        (message.delegationResult && message.delegationResult.action !== 'skip')
-    ) ?? []
+  const messages = snapshot.data?.messages ?? []
   const error =
     snapshot.status === 'error' || snapshot.error !== undefined
       ? getStandInErrorMessage(snapshot.error)
@@ -145,13 +140,6 @@ export function StandInWorkMessages({
                     {message.source.name} · {new Date(message.at).toLocaleString()}
                   </p>
                   <p className="mt-1 whitespace-pre-wrap break-words text-sm">{message.text}</p>
-                  {message.delegationResult && (
-                    <p className="mt-1 break-words text-xs text-text-secondary">
-                      {t(delegationResultLabel(message.delegationResult) ?? '')}
-                      {' · '}
-                      {message.delegationResult.reason}
-                    </p>
-                  )}
                 </div>
               </div>
               {(canSplit || canMove) && (

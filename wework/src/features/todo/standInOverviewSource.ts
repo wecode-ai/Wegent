@@ -5,8 +5,9 @@ import {
   type StandInSourceConnection,
 } from '@/api/personalStandIn'
 import type { StandInExecutorApi, StandInProposal } from '@/api/standIn'
-import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
+import { getStandInErrorMessage, reportStandInError } from '@/lib/stand-in-error-message'
 import type { RuntimeTaskAddress } from '@/types/api'
+import { PersonalAssistantDefinitionSaveError } from './personalAssistantDeviceSettings'
 
 export type StandInOverviewProfile = 'primary' | 'role' | 'create' | 'memory' | null
 interface OverviewObservation {
@@ -25,7 +26,6 @@ interface OverviewObservation {
   requestLeave(action: () => void): void
   reload(): void
   refreshInbox(): void
-  setDraft(value: PersonalStandInSettings): void
   rememberProfileTrigger(): void
   closeReview(): void
   closeDetails(): void
@@ -36,10 +36,10 @@ interface OverviewSnapshot {
   profile: StandInOverviewProfile
   calendarRequest: number
   focusRequest: number
-  exampleDraft?: { id: number; text: string }
+  exampleDraft?: { id: number; text: string; roleId?: string }
   proposal: StandInProposal | null
   proposalError: string | null
-  proposalSaveError: { id: string; message: string } | null
+  proposalSaveError: { id: string; message: string; appliedLocally?: boolean } | null
   resolving: boolean
   retryingSources: ReadonlySet<string>
   resolvedProposal: {
@@ -182,8 +182,12 @@ export function createStandInOverviewSource(initial: {
             proposalError: null,
           })
       } catch (cause) {
-        if (generation === revision && listeners.size)
-          publish({ proposalError: getStandInErrorMessage(cause) })
+        if (generation === revision && listeners.size) {
+          reportStandInError('load_proposal', cause, next.deviceId)
+          publish({
+            proposalError: getStandInErrorMessage(cause, 'load_assistant_proposal_failed'),
+          })
+        }
       } finally {
         if (generation === revision && listeners.size) timer = setTimeout(poll, 3000)
       }
@@ -306,9 +310,16 @@ export function createStandInOverviewSource(initial: {
       })
       observation?.closeReview()
       observation?.reload()
+      return applied
     } catch (cause) {
       if (operation === revision && ownsScope(owner))
-        publish({ proposalSaveError: { id: proposal.id, message: getStandInErrorMessage(cause) } })
+        publish({
+          proposalSaveError: {
+            id: proposal.id,
+            message: getStandInErrorMessage(cause),
+            appliedLocally: cause instanceof PersonalAssistantDefinitionSaveError,
+          },
+        })
     } finally {
       if (operation === revision && ownsScope(owner)) publish({ resolving: false })
     }
@@ -327,7 +338,6 @@ export function createStandInOverviewSource(initial: {
             value.userId === current.userId &&
             value.executionDeviceId === current.deviceId
           ) {
-            current.setDraft(value)
             current.reload()
           }
         })
@@ -391,7 +401,8 @@ export function createStandInOverviewSource(initial: {
     ) {
       publish({ exampleDraft: typeof value === 'function' ? value(snapshot.exampleDraft) : value })
     },
-    draftExample: (text: string) => publish({ exampleDraft: { id: ++exampleSequence, text } }),
+    draftExample: (text: string) =>
+      publish({ exampleDraft: { id: ++exampleSequence, text, roleId: snapshot.roleId } }),
     pressPanel: (inside: boolean) => {
       pressedInPanel = inside
     },

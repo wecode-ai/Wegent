@@ -1,8 +1,27 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 5213,
+      "max": 7820
+    },
+    "mysqlRowsExamined": {
+      "expected": 2333,
+      "max": 3500
+    },
+    "redisCommands": {
+      "expected": 43534,
+      "max": 65301
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 43700,
   "scenario": "./scenarios/stand-in-cloud-device.scenario.mjs",
   "scenarioOnly": true,
-  "paths": ["wework/e2e/desktop/modules/stand-in-instance-flows.mjs"],
+  "paths": [
+    "wework/e2e/desktop/modules/stand-in-instance-flows.mjs",
+    "wework/e2e/desktop/modules/stand-in-cloud-peer-client.mjs"
+  ],
   "ci": {
     "cloud": { "order": 43500, "shard": 4, "position": 8000 }
   }

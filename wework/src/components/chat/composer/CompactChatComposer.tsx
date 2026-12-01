@@ -99,7 +99,7 @@ interface CompactChatComposerProps {
   workspaceTarget?: WorkspaceTarget | null
   workspaceFileApi?: WorkspaceFileApi
   cloudMentionCandidates?: ComposerCloudMentionCandidate[]
-  conversationMentionCandidates?: ComposerConversationMentionCandidate[]
+  getConversationMentionCandidates?: () => ComposerConversationMentionCandidate[]
   cloudProjectCandidates?: ComposerCloudMentionCandidate[]
   cloudSpaceEnabled?: boolean
   onSelectCloudProject?: (project: CloudProject) => void
@@ -158,7 +158,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       workspaceTarget,
       workspaceFileApi,
       cloudMentionCandidates,
-      conversationMentionCandidates,
+      getConversationMentionCandidates,
       cloudProjectCandidates,
       cloudSpaceEnabled,
       onSelectCloudProject,
@@ -274,7 +274,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       selectedModel?.displayName ||
       selectedModel?.name ||
       t('workbench.model_picker_title', '选择模型')
-    const primarySendShortcut = sendKey === 'enter' ? 'Enter' : 'Command+Enter'
+    const primarySendShortcut = sendKey === 'enter' ? 'Enter' : 'mod+Enter'
     const primaryBusyLabel =
       followUpBehavior === 'guide'
         ? t('workbench.guide_current_turn', '引导当前回复')
@@ -500,7 +500,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
               workspaceTarget={workspaceTarget}
               workspaceFileApi={workspaceFileApi}
               cloudMentionCandidates={cloudMentionCandidates}
-              conversationMentionCandidates={conversationMentionCandidates}
+              getConversationMentionCandidates={getConversationMentionCandidates}
               cloudProjectCandidates={cloudProjectCandidates}
               cloudSpaceEnabled={cloudSpaceEnabled}
               onSelectCloudProject={onSelectCloudProject}
@@ -603,7 +603,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                           onSubmit(composerRef.current?.getValue() ?? value, {
                             interruptWhenBusy: true,
                           }),
-                        shortcut: 'Command+Shift+Enter',
+                        shortcut: 'mod+Shift+Enter',
                       },
                     ]}
                   />
@@ -751,7 +751,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                 workspaceTarget={workspaceTarget}
                 workspaceFileApi={workspaceFileApi}
                 cloudMentionCandidates={cloudMentionCandidates}
-                conversationMentionCandidates={conversationMentionCandidates}
+                getConversationMentionCandidates={getConversationMentionCandidates}
                 cloudProjectCandidates={cloudProjectCandidates}
                 cloudSpaceEnabled={cloudSpaceEnabled}
                 onSelectCloudProject={onSelectCloudProject}

@@ -19,7 +19,7 @@ import {
   isGuidanceToolName,
 } from "./blocks/toolBlockKinds";
 import {
-  buildProcessingDisplayRows,
+  hasProcessingDisplayRows,
   isWebSearchToolName,
 } from "./blocks/toolBlockActivity";
 
@@ -499,6 +499,8 @@ export function shouldShowAssistantThinkingIndicator({
   blocks: ProcessingBlock[];
   hasVisibleContent: boolean;
 }): boolean {
+  if (!isStreaming || hasVisibleContent) return false;
+
   // Completed guidance has no live indicator of its own.
   const pendingBlocks = blocks.filter(
     (block) =>
@@ -510,10 +512,5 @@ export function shouldShowAssistantThinkingIndicator({
   const hasTrailingCompletedText =
     lastBlock?.type === "text" &&
     (lastBlock.status === "done" || lastBlock.status === "error");
-  return (
-    isStreaming &&
-    !hasVisibleContent &&
-    (buildProcessingDisplayRows(pendingBlocks).length === 0 ||
-      hasTrailingCompletedText)
-  );
+  return hasTrailingCompletedText || !hasProcessingDisplayRows(pendingBlocks);
 }

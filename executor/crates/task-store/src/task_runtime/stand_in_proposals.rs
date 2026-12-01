@@ -26,7 +26,7 @@ pub(super) fn manual_proposal_on(
 }
 
 fn preserve_owner_choices(before: &Value, draft: &mut Value) {
-    const OWNER_CHOICES: &[&str] = &["selfLearningEnabled", "taskPermissions"];
+    const OWNER_CHOICES: &[&str] = &["selfLearningEnabled", "taskPermissions", "reviewModel"];
     fn preserve(before: &Value, draft: &mut Value) {
         if let Some(fields) = draft.as_object_mut() {
             for key in OWNER_CHOICES {
@@ -132,7 +132,16 @@ impl LocalTaskStore {
         }
         // Validate with the same writer, then roll back its savepoint. Nothing is enabled.
         connection.execute_batch("SAVEPOINT validate_stand_in_proposal")?;
-        self.save_personal_stand_in_on(&connection, user, device, settings.clone(), None, false)?;
+        self.save_personal_stand_in_on(
+            &connection,
+            user,
+            device,
+            settings.clone(),
+            super::personal_stand_in::StandInSaveOptions {
+                workspace_owner: false,
+                backend: None,
+            },
+        )?;
         connection.execute_batch(
             "ROLLBACK TO validate_stand_in_proposal; RELEASE validate_stand_in_proposal",
         )?;
@@ -187,7 +196,16 @@ impl LocalTaskStore {
         let saved = if accept {
             let mut next = prepared.unwrap_or_else(|| proposal["settings"].clone());
             preserve_owner_choices(&previous, &mut next);
-            self.save_personal_stand_in_on(&connection, user, device, next, backend, false)?
+            self.save_personal_stand_in_on(
+                &connection,
+                user,
+                device,
+                next,
+                super::personal_stand_in::StandInSaveOptions {
+                    workspace_owner: false,
+                    backend,
+                },
+            )?
         } else {
             previous
         };
