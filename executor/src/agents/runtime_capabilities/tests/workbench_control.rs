@@ -56,18 +56,20 @@ fn managed_control_is_injected_for_personal_claude_runs_and_removed_for_delegati
 }
 
 #[test]
-fn stand_in_keeps_its_managed_surface_without_personal_control() {
-    for origin_type in ["stand_in_identity", "connection_work", "dingtalk_work"] {
+fn stand_in_keeps_its_managed_surface_and_gains_personal_control() {
+    crate::workbench_control::register("stand-in-control", std::sync::Arc::new(Service));
+    for (origin_type, control_expected) in [
+        ("stand_in_identity", true),
+        ("connection_work", false),
+        ("dingtalk_work", false),
+    ] {
         let request = ExecutionRequest {
             extra: serde_json::Map::from_iter([
-                (
-                    "runtimeDeviceId".into(),
-                    json!("stand-in-control-isolation"),
-                ),
+                ("runtimeDeviceId".into(), json!("stand-in-control")),
                 ("runtimeLocalTaskId".into(), json!("caller")),
                 (
                     "origin".into(),
-                    json!({"type":origin_type,"userId":7,"deviceId":"stand-in-control-isolation","workId":"work","askBeforeAct":true}),
+                    json!({"type":origin_type,"userId":7,"deviceId":"stand-in-control","workId":"work","askBeforeAct":true}),
                 ),
             ]),
             ..Default::default()
@@ -77,7 +79,11 @@ fn stand_in_keeps_its_managed_surface_without_personal_control() {
             json!({"command":"stale-personal-control"}),
         )]);
         inject_managed_wework_mcps(&request, &mut servers).unwrap();
-        assert!(!servers.contains_key("wework_control"));
+        assert_eq!(
+            servers.contains_key("wework_control"),
+            control_expected,
+            "{origin_type}"
+        );
         assert!(servers.contains_key(crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME));
     }
 }
