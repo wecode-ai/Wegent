@@ -17,6 +17,7 @@ import { waitForColdPackageStartup } from './cold-package-startup.mjs'
 import { nativeCloudAuthorizationFixture } from './native-cloud-authorization-client.mjs'
 import { readInspectorEndpoint } from './inspect-before-start.mjs'
 
+import { submitBlockedPermanentWorktree } from './cloud-permanent-worktree-flow.mjs'
 import { verifyCloudCheckpoint } from './cloud-checkpoint-flows.mjs'
 import { createCloudHistorySearchVerification } from './cloud-history-search.mjs'
 import { verifyLocalBoardUnread } from './local-board-unread.mjs'
@@ -4703,6 +4704,16 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
 
       phase = 'permanent-worktree-create'
       const sourceProjectId = projectId
+      const worktreeList = () =>
+        commandOutput('git', ['worktree', 'list', '--porcelain'], { cwd: workspacePath })
+      const worktreesBefore = worktreeList()
+      await submitBlockedPermanentWorktree(
+        control,
+        sourceProjectId,
+        join(executorHome, 'runtime-work'),
+        'Local Worktree Registration Failure'
+      )
+      assert.equal(worktreeList(), worktreesBefore, 'Failed registration left a local Git worktree')
       const sourceProjectMenuTestId = `project-menu-${sourceProjectId}`
       await control.command('waitFor', `[data-testid="${sourceProjectMenuTestId}"]`, {
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
