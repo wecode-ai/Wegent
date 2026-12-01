@@ -145,6 +145,25 @@ async function waitForSnapshot(control, predicate, message, timeoutMs) {
   throw new Error(`${message}; last testIds=${JSON.stringify(lastSnapshot?.testIds ?? [])}`)
 }
 
+async function assertProjectRunningState(
+  control,
+  projectId,
+  { expanded, runningCount, timeoutMs }
+) {
+  const projectButton = `[data-testid="project-row-${projectId}"] [data-testid="project-item-button"]`
+  await control.command('waitFor', `${projectButton}[aria-expanded="${expanded}"]`, {
+    timeoutMs,
+  })
+  const runningStatus = `[data-testid="project-running-status-${projectId}"]`
+  await control.command('waitFor', runningStatus, { timeoutMs })
+  const label = await control.command('getAttribute', runningStatus, { value: 'aria-label' })
+  assert.ok(
+    label.includes(String(runningCount)),
+    `Project aggregate status did not include ${runningCount} running tasks: ${label}`
+  )
+  return projectButton
+}
+
 export async function assertQueuePosition(control, selector, expected, visible, message) {
   // Observe the expected position before a later sidebar render can replace it.
   const text = await control.command('waitFor', selector, {
@@ -366,6 +385,18 @@ export function createDesktopScenario({
         uiTimeoutMs
       )
       await waitForRequestCount(requests, 1, uiTimeoutMs)
+      const projectButton = await assertProjectRunningState(control, createdProjectId, {
+        expanded: false,
+        runningCount: 1,
+        timeoutMs: uiTimeoutMs,
+      })
+      await captureScreenshot(control, 'runtime-queue-project-01-collapsed-running.png', 'body')
+      await control.command('click', projectButton)
+      await assertProjectRunningState(control, createdProjectId, {
+        expanded: true,
+        runningCount: 1,
+        timeoutMs: uiTimeoutMs,
+      })
       await ensureTaskRowVisible(control, first.rowTestId, uiTimeoutMs)
       await control.command(
         'waitFor',
@@ -520,6 +551,22 @@ export function createDesktopScenario({
         [PROMPTS.first, PROMPTS.third],
         'Force start did not bypass the concurrency limit for the selected queued task'
       )
+      await assertProjectRunningState(control, createdProjectId, {
+        expanded: false,
+        runningCount: 2,
+        timeoutMs: uiTimeoutMs,
+      })
+      await captureScreenshot(
+        control,
+        'runtime-queue-project-02-recollapsed-two-running.png',
+        'body'
+      )
+      await control.command('click', projectButton)
+      await assertProjectRunningState(control, createdProjectId, {
+        expanded: true,
+        runningCount: 2,
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command(
         'waitFor',
         `${sidebarSelector} [data-testid="runtime-local-task-running-${third.taskId}"]`,
@@ -571,6 +618,12 @@ export function createDesktopScenario({
         uiTimeoutMs
       )
       await waitForRequestCount(requests, 4, uiTimeoutMs)
+      await assertProjectRunningState(control, createdProjectId, {
+        expanded: false,
+        runningCount: 1,
+        timeoutMs: uiTimeoutMs,
+      })
+      await captureScreenshot(control, 'runtime-queue-project-03-next-run-collapsed.png', 'body')
       await ensureTaskRowVisible(control, fourth.rowTestId, uiTimeoutMs)
       await control.command(
         'waitFor',
@@ -580,8 +633,30 @@ export function createDesktopScenario({
           visible: sidebarVisible,
         }
       )
-      await ensureTaskRowVisible(control, second.rowTestId, uiTimeoutMs)
-      await control.command('click', `${sidebarSelector} [data-testid="${second.rowTestId}"]`)
+      const runtimeWork = JSON.parse(await control.command('getLocalRuntimeWork', 'body'))
+      const secondWorkspace = runtimeWork.workspaces.find(workspace =>
+        workspace.tasks.some(task => task.taskId === second.taskId)
+      )
+      assert.ok(secondWorkspace?.deviceId, 'The second task workspace was unavailable')
+      const secondTaskQuery = new URLSearchParams({
+        deviceId: secondWorkspace.deviceId,
+        taskId: second.taskId,
+      })
+      await control.command('navigate', 'body', {
+        value: `/runtime-tasks?${secondTaskQuery}`,
+      })
+      await waitForWorkbenchDebugState(
+        control,
+        snapshot => snapshot.workbench?.currentRuntimeTask?.taskId === second.taskId,
+        'Selecting the completed task did not restore its conversation',
+        uiTimeoutMs
+      )
+      await assertProjectRunningState(control, createdProjectId, {
+        expanded: true,
+        runningCount: 1,
+        timeoutMs: uiTimeoutMs,
+      })
+      await captureScreenshot(control, 'runtime-queue-project-04-selection-revealed.png', 'body')
       await control.command('waitFor', COMPOSER_SELECTOR, { timeoutMs: uiTimeoutMs })
       await prepareScreenshot(control)
       await captureScreenshot(control, 'runtime-queue-follow-up-00-capacity-full.png', 'body')

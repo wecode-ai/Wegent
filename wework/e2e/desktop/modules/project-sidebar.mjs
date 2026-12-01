@@ -21,6 +21,16 @@ export async function ensureProjectExpandedInActiveSidebar(
         timeoutMs,
         visible: true,
       })
+    } else {
+      const expandSidebarSelector = '[data-testid="expand-sidebar-button"]'
+      if (Number(await control.command('getElementCount', expandSidebarSelector)) > 0) {
+        await control.command('click', expandSidebarSelector, { visible: true })
+        requireVisible = true
+        await control.command('waitFor', sidebarSelector, {
+          timeoutMs,
+          visible: true,
+        })
+      }
     }
   }
 

@@ -73,6 +73,7 @@ export function useAutoCollapseRunningProjects({
       collapsedProjectIds: new Set(),
     }
   }
+  const startedProjectIds = new Set<number>()
   if (!sameKeys(current.observedRunningTaskKeys, projectRunningTaskKeys)) {
     const collapsedProjectIds = new Set(
       [...current.collapsedProjectIds].filter(projectId => projectIds.has(projectId))
@@ -80,7 +81,10 @@ export function useAutoCollapseRunningProjects({
     for (const taskKey of projectRunningTaskKeys) {
       if (current.observedRunningTaskKeys.has(taskKey)) continue
       const projectId = projectIdByTaskKey.get(taskKey)
-      if (projectId !== undefined) collapsedProjectIds.add(projectId)
+      if (projectId !== undefined) {
+        collapsedProjectIds.add(projectId)
+        startedProjectIds.add(projectId)
+      }
     }
     current = {
       scope,
@@ -91,7 +95,11 @@ export function useAutoCollapseRunningProjects({
   }
   if (current.observedSelectionKey !== selectionKey) {
     const collapsedProjectIds = new Set(current.collapsedProjectIds)
-    if (selectedProjectId !== null && collapsedProjectIds.has(selectedProjectId)) {
+    if (
+      selectedProjectId !== null &&
+      !startedProjectIds.has(selectedProjectId) &&
+      collapsedProjectIds.has(selectedProjectId)
+    ) {
       collapsedProjectIds.delete(selectedProjectId)
     }
     current = { ...current, observedSelectionKey: selectionKey, collapsedProjectIds }
