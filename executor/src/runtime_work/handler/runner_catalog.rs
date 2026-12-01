@@ -100,7 +100,16 @@ impl RuntimeWorkRpcHandler {
                     models.push(entry);
                 }
             }
-            Err(_) => errors.push("codex_catalog_unavailable"),
+            Err(_) => {
+                errors.push("codex_catalog_unavailable");
+                // Installed harnesses can serve cloud models without a native account.
+                let codex_binary = wegent_runtime_config::executables::resolve_codex_binary_path(
+                    &wegent_runtime_config::executables::resolve_codex_binary(),
+                );
+                if std::path::Path::new(&codex_binary).is_file() {
+                    runtimes.push("codex");
+                }
+            }
         }
         // Installed harnesses can serve cloud models without a native account.
         if std::path::Path::new(&wegent_runtime_config::executables::resolve_claude_binary())
@@ -656,5 +665,41 @@ mod tests {
             assert_eq!(error.code, "claude_catalog_invalid");
             assert!(!error.message.contains(endpoint));
         }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // Isolate CODEX_BINARY_PATH lookup.
+    async fn runner_catalog_includes_codex_runtime_when_binary_exists_even_if_model_list_fails() {
+        let _lock = crate::test_env::lock();
+        let dir = tempfile::tempdir().unwrap();
+        let failing_codex = dir.path().join("codex");
+        fs::write(&failing_codex, "#!/bin/sh\nexit 1\n").unwrap();
+        let _codex_path =
+            crate::test_env::ScalarEnv::set("CODEX_BINARY_PATH", failing_codex.to_str().unwrap());
+        let _claude_home = crate::test_env::ScalarEnv::set(
+            "WEGENT_CLAUDE_HOME",
+            dir.path().join("claude").to_str().unwrap(),
+        );
+        let handler = RuntimeWorkRpcHandler::new("cloud-device", failing_codex.to_str().unwrap());
+        let catalog = handler.runner_catalog().await.unwrap();
+        assert!(catalog["errors"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("codex_catalog_unavailable")));
+        assert!(catalog["runtimes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("codex")));
+
+        let missing_codex = dir.path().join("missing-codex");
+        let _missing_path =
+            crate::test_env::ScalarEnv::set("CODEX_BINARY_PATH", missing_codex.to_str().unwrap());
+        let missing_handler =
+            RuntimeWorkRpcHandler::new("cloud-device", missing_codex.to_str().unwrap());
+        let missing_catalog = missing_handler.runner_catalog().await.unwrap();
+        assert!(!missing_catalog["runtimes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("codex")));
     }
 }

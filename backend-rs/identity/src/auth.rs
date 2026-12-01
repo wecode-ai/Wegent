@@ -46,6 +46,7 @@ pub struct SessionUser(pub UserRow);
 
 /// An active account authenticated by a session or a personal device API key.
 /// Only endpoints used directly by an Executor should select this principal.
+#[derive(Debug)]
 pub struct RuntimeAccount {
     user: UserRow,
     pub via_device_key: bool,
@@ -88,7 +89,10 @@ impl brz_http_server::Authenticator<RuntimeAccount> for AppAuthenticator {
         };
         let user = crate::flexible_auth::verify_api_key(&self.state.mysql, key)
             .await
-            .map_err(|_| brz_http_server::AuthFailure::Internal)?
+            .map_err(|error| {
+                tracing::error!(%error, "runtime API key lookup failed");
+                brz_http_server::AuthFailure::Internal
+            })?
             .ok_or_else(|| {
                 brz_http_server::AuthFailure::invalid_credentials(INVALID_RUNTIME_API_KEY)
             })?;
@@ -890,6 +894,256 @@ mod tests {
             jsonwebtoken::encode(&header, &serde_json::json!({"sub": "legacy-user"}), &key).unwrap()
         };
         assert_eq!(verify_token(&config, &legacy).unwrap(), "legacy-user");
+    }
+
+    struct UnusedModelKeys;
+
+    impl crate::runtime_model_auth::PersonalModelKeyReader for UnusedModelKeys {
+        fn owner_id<'a>(
+            &'a self,
+            _token: &'a str,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<i32, AuthFailure>> + Send + 'a>,
+        > {
+            Box::pin(async { Err(AuthFailure::InvalidCredentials) })
+        }
+    }
+
+    fn test_authenticator(mysql: brz_mysql::MysqlService) -> AppAuthenticator {
+        let auth = config();
+        let services = Arc::new(AuthServices {
+            jwt_secret_keys: vec![Arc::from(auth.jwt_key.as_str())],
+            jwt_algorithm: auth.algorithm.clone(),
+            auth,
+            mysql: mysql.clone(),
+            internal_chat: crate::config::InternalChatConfig {
+                internal_service_token: None,
+                max_extracted_text_length: 0,
+                attachment_inject_max_chars: 0,
+            },
+            user_reader: Arc::new(crate::user_reader::PublicUserReader::new(mysql)),
+            runtime_model_keys: Arc::new(UnusedModelKeys),
+        });
+        AppAuthenticator::new(services)
+    }
+
+    fn user_sql_row(
+        id: i32,
+        user_name: &str,
+        is_active: i8,
+    ) -> crate::sql_test_support::mysql_rows::Row {
+        use crate::sql_test_support::mysql_rows::Value as SqlValue;
+        vec![
+            ("users_id", SqlValue::I32(id)),
+            ("users_user_name", SqlValue::Text(user_name.to_string())),
+            ("users_password_hash", SqlValue::Text(String::new())),
+            ("users_email", SqlValue::Null),
+            ("users_git_info", SqlValue::Text("{}".to_string())),
+            ("users_is_active", SqlValue::I8(is_active)),
+            ("users_role", SqlValue::Text("user".to_string())),
+            ("users_auth_source", SqlValue::Text("local".to_string())),
+            ("users_preferences", SqlValue::Text("{}".to_string())),
+            ("users_created_at", SqlValue::DateTime),
+            ("users_updated_at", SqlValue::DateTime),
+        ]
+    }
+
+    fn api_key_sql_schema() -> crate::sql_test_support::mysql_rows::Row {
+        use crate::sql_test_support::mysql_rows::Value as SqlValue;
+        vec![
+            ("user_id", SqlValue::I32(0)),
+            ("key_type", SqlValue::Text("personal".to_string())),
+            ("expires_at", SqlValue::DateTime),
+        ]
+    }
+
+    fn api_key_sql_row(user_id: i32, key_type: &str) -> crate::sql_test_support::mysql_rows::Row {
+        use crate::sql_test_support::mysql_rows::Value as SqlValue;
+        vec![
+            ("user_id", SqlValue::I32(user_id)),
+            ("key_type", SqlValue::Text(key_type.to_string())),
+            ("expires_at", SqlValue::Null),
+        ]
+    }
+
+    struct RuntimeAccountProbe;
+
+    impl brz_http_server::Handler<AppAuthenticator> for RuntimeAccountProbe {
+        async fn call<'a>(
+            &'a self,
+            request: brz_http_server::Request<'a>,
+            authenticator: &'a AppAuthenticator,
+        ) -> brz_http_server::Response {
+            let auth_request = brz_http_server::AuthRequest::from_request(&request);
+            match <AppAuthenticator as brz_http_server::Authenticator<RuntimeAccount>>::authenticate(
+                authenticator,
+                auth_request,
+            )
+            .await
+            {
+                Ok(account) => {
+                    let body = serde_json::json!({
+                        "id": account.id,
+                        "user_name": account.user_name,
+                        "via_device_key": account.via_device_key,
+                    })
+                    .to_string();
+                    brz_http_server::Response::owned_bytes(
+                        brz_http_server::StatusCode::OK,
+                        body,
+                    )
+                    .content_type("application/json")
+                }
+                Err(failure) => {
+                    <AppAuthenticator as brz_http_server::Authenticator<RuntimeAccount>>::reject(
+                        authenticator,
+                        auth_request,
+                        failure,
+                        request.response_arena(),
+                    )
+                }
+            }
+        }
+    }
+
+    async fn probe_runtime_account(
+        mysql: brz_mysql::MysqlService,
+        authorization: Option<&str>,
+    ) -> (u16, serde_json::Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let server = brz_http_server::Server::bind_with_authenticator(
+            "127.0.0.1:0".parse().unwrap(),
+            RuntimeAccountProbe,
+            test_authenticator(mysql),
+        )
+        .await
+        .unwrap();
+        let addr = server.local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            server
+                .serve_until(async {
+                    let _ = stopped.await;
+                })
+                .await
+                .unwrap();
+        });
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let auth_header = authorization
+            .map(|value| format!("Authorization: {value}\r\n"))
+            .unwrap_or_default();
+        let raw_request = format!(
+            "GET /probe HTTP/1.1\r\nHost: localhost\r\n{auth_header}Connection: close\r\n\r\n"
+        );
+        stream.write_all(raw_request.as_bytes()).await.unwrap();
+        let mut raw_response = Vec::new();
+        stream.read_to_end(&mut raw_response).await.unwrap();
+        let _ = stop.send(());
+        task.await.unwrap();
+
+        let text = String::from_utf8(raw_response).unwrap();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap();
+        let status = head
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<u16>()
+            .unwrap();
+        let json = serde_json::from_str(body).unwrap_or_else(|_| serde_json::json!({"raw": body}));
+        (status, json)
+    }
+
+    #[tokio::test]
+    async fn runtime_account_accepts_valid_device_key_and_falls_back_to_jwt() {
+        let fixture = crate::sql_test_support::mysql_rows::MysqlRows::start_results(|sql| {
+            if sql.contains("FROM api_keys") {
+                (api_key_sql_schema(), vec![api_key_sql_row(42, "personal")])
+            } else {
+                let row = user_sql_row(42, "alice", 1);
+                (row.clone(), vec![row])
+            }
+        })
+        .await;
+
+        let (status, body) =
+            probe_runtime_account(fixture.mysql.clone(), Some("Bearer wg-valid-device-key")).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "id": 42,
+                "user_name": "alice",
+                "via_device_key": true,
+            })
+        );
+
+        let jwt = token_for(serde_json::json!({"sub": "alice"}));
+        let (status, body) =
+            probe_runtime_account(fixture.mysql.clone(), Some(&format!("Bearer {jwt}"))).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "id": 42,
+                "user_name": "alice",
+                "via_device_key": false,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn runtime_account_rejects_missing_and_inactive_device_keys_with_401() {
+        let missing_key = crate::sql_test_support::mysql_rows::MysqlRows::start_results(|sql| {
+            if sql.contains("FROM api_keys") {
+                (api_key_sql_schema(), vec![])
+            } else {
+                panic!("user lookup must not run for an unknown API key: {sql}");
+            }
+        })
+        .await;
+        let (status, body) =
+            probe_runtime_account(missing_key.mysql.clone(), Some("Bearer wg-unknown")).await;
+        assert_eq!(status, 401);
+        assert_eq!(body["detail"], "Invalid or expired API key");
+
+        let inactive_owner = crate::sql_test_support::mysql_rows::MysqlRows::start_results(|sql| {
+            if sql.contains("FROM api_keys") {
+                (api_key_sql_schema(), vec![api_key_sql_row(42, "personal")])
+            } else {
+                let row = user_sql_row(42, "inactive-alice", 0);
+                (row.clone(), vec![row])
+            }
+        })
+        .await;
+        let (status, body) =
+            probe_runtime_account(inactive_owner.mysql.clone(), Some("Bearer wg-inactive")).await;
+        assert_eq!(status, 401);
+        assert_eq!(body["detail"], "Invalid or expired API key");
+    }
+
+    #[tokio::test]
+    async fn runtime_account_maps_database_error_to_internal_failure() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("mysql://test:test@{}/test", listener.local_addr().unwrap());
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let capture = tokio::spawn(
+            crate::sql_test_support::mysql_pool_server::capture_queries_until(listener, stopped),
+        );
+        let mysql = brz_mysql::MysqlService::connect_lazy(&url).unwrap();
+
+        let (status, body) = probe_runtime_account(mysql, Some("Bearer wg-db-error-key")).await;
+        let _ = stop.send(());
+        let queries = capture.await.unwrap();
+
+        assert_eq!(status, 500);
+        assert_eq!(body["detail"], "Internal server error");
+        assert!(
+            queries.iter().any(|sql| sql.contains("FROM api_keys")),
+            "expected api_keys query before DB failure, got {queries:?}"
+        );
     }
 }
 

@@ -46,16 +46,18 @@ pub(super) async fn capability_sync_account(config: &LocalBackendConfig) -> Resu
         .await
         .map_err(|_| "Device account lookup unavailable".to_owned())?;
     let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        let detail = serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|value| value["detail"].as_str().map(str::to_owned))
+            .filter(|detail| !detail.trim().is_empty());
+        return Err(detail.unwrap_or_else(|| format!("Device account lookup returned {status}")));
+    }
     let owner = response
         .json::<Value>()
         .await
         .map_err(|_| format!("Invalid device account response ({status})"))?;
-    if !status.is_success() {
-        return Err(owner["detail"]
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("Device account lookup returned {status}")));
-    }
     owner["id"]
         .as_i64()
         .filter(|id| *id > 0)
