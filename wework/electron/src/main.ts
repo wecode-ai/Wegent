@@ -2028,6 +2028,7 @@ function installApplicationMenu(): void {
     openDevTools: window => openWindowDevTools(window),
     openLogDirectory: openApplicationLogDirectory,
     openProcessExplorer: openProcessExplorerWindow,
+    cleanupComponentCache: cleanupComponentCacheFromMenu,
     showMain: reactivateMainWindow,
     quit: () => requestApplicationShutdown(() => app.quit()),
     openExternal: url => shell.openExternal(url),
@@ -2038,6 +2039,77 @@ function installApplicationMenu(): void {
   // follows the in-app language instead of the system locale.
   applicationMenu.setLanguage(app.getLocale())
   syncApplicationMenuCapabilities()
+}
+
+/**
+ * Offers to reclaim the managed-component blobs that the committed component
+ * state no longer references. The dialog only reports what the manager itself
+ * measured, so a stale menu entry can never claim space it will not free.
+ */
+async function cleanupComponentCacheFromMenu(): Promise<void> {
+  const controller = componentUpdates
+  if (!controller) throw new Error('The desktop components are not prepared yet')
+  const window = applicationMenuWindow()
+  if (!window || window.isDestroyed()) return
+  const copy = await readNativeDialogCopy(nativeDialogLanguage)
+  const usage = await controller.componentCacheUsage()
+  if (usage.directories === 0) {
+    await dialog.showMessageBox(window, {
+      type: 'info',
+      message: copy.component_cache_empty,
+      buttons: [copy.component_cache_dismiss],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    return
+  }
+  const { response } = await dialog.showMessageBox(window, {
+    type: 'question',
+    message: copy.component_cache_title,
+    detail: nativeDialogTemplate(copy.component_cache_description, {
+      count: String(usage.directories),
+      size: formatComponentCacheSize(usage.bytes),
+    }),
+    buttons: [copy.component_cache_dismiss, copy.component_cache_confirm],
+    defaultId: 1,
+    cancelId: 0,
+  })
+  if (response !== 1) return
+  const reclaimed = await controller.pruneCache().catch(async (error: unknown) => {
+    console.error('[component-cache] cleanup failed', error)
+    await dialog.showMessageBox(window, {
+      type: 'error',
+      message: copy.component_cache_failed,
+      buttons: [copy.component_cache_dismiss],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    return null
+  })
+  if (!reclaimed) return
+  await dialog.showMessageBox(window, {
+    type: 'info',
+    message: nativeDialogTemplate(copy.component_cache_done, {
+      size: formatComponentCacheSize(reclaimed.bytes),
+    }),
+    buttons: [copy.component_cache_dismiss],
+    defaultId: 0,
+    cancelId: 0,
+  })
+}
+
+function nativeDialogTemplate(template: string, values: Record<string, string>): string {
+  return Object.entries(values).reduce(
+    (text, [key, value]) => text.replaceAll(`{{${key}}}`, value),
+    template
+  )
+}
+
+function formatComponentCacheSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
 function openWindowDevTools(window: BrowserWindow): void {
