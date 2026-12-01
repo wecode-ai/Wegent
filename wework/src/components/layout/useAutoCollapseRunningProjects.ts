@@ -57,6 +57,16 @@ export function useAutoCollapseRunningProjects({
     () => new Set([...runningTaskKeys].filter(key => projectIdByTaskKey.has(key))),
     [projectIdByTaskKey, runningTaskKeys]
   )
+  const runningProjectIds = useMemo(
+    () =>
+      new Set(
+        [...projectRunningTaskKeys].flatMap(taskKey => {
+          const projectId = projectIdByTaskKey.get(taskKey)
+          return projectId === undefined ? [] : [projectId]
+        })
+      ),
+    [projectIdByTaskKey, projectRunningTaskKeys]
+  )
   const [state, setState] = useState<RunningProjectCollapseState>(() => ({
     scope,
     observedRunningTaskKeys: new Set(),
@@ -73,7 +83,6 @@ export function useAutoCollapseRunningProjects({
       collapsedProjectIds: new Set(),
     }
   }
-  const startedProjectIds = new Set<number>()
   if (!sameKeys(current.observedRunningTaskKeys, projectRunningTaskKeys)) {
     const collapsedProjectIds = new Set(
       [...current.collapsedProjectIds].filter(projectId => projectIds.has(projectId))
@@ -83,7 +92,6 @@ export function useAutoCollapseRunningProjects({
       const projectId = projectIdByTaskKey.get(taskKey)
       if (projectId !== undefined) {
         collapsedProjectIds.add(projectId)
-        startedProjectIds.add(projectId)
       }
     }
     current = {
@@ -97,7 +105,7 @@ export function useAutoCollapseRunningProjects({
     const collapsedProjectIds = new Set(current.collapsedProjectIds)
     if (
       selectedProjectId !== null &&
-      !startedProjectIds.has(selectedProjectId) &&
+      !runningProjectIds.has(selectedProjectId) &&
       collapsedProjectIds.has(selectedProjectId)
     ) {
       collapsedProjectIds.delete(selectedProjectId)
@@ -109,16 +117,6 @@ export function useAutoCollapseRunningProjects({
   const autoCollapsedProjectIds = useMemo(
     () => new Set([...current.collapsedProjectIds].filter(projectId => projectIds.has(projectId))),
     [current.collapsedProjectIds, projectIds]
-  )
-  const runningProjectIds = useMemo(
-    () =>
-      new Set(
-        [...projectRunningTaskKeys].flatMap(taskKey => {
-          const projectId = projectIdByTaskKey.get(taskKey)
-          return projectId === undefined ? [] : [projectId]
-        })
-      ),
-    [projectIdByTaskKey, projectRunningTaskKeys]
   )
   const setProjectAutoCollapsed = useCallback((projectId: number, collapsed: boolean) => {
     setState(previous => {

@@ -208,21 +208,21 @@ describe('DesktopSidebar running projects', () => {
     view.rerender(renderTree(twoRunning))
     await waitFor(() => expect(projectButton).toHaveAttribute('aria-expanded', 'false'))
 
+    const idle = runningProjectRuntimeWork(new Set())
+    act(() => lifecycleStore.syncRuntimeWork(idle))
+    view.rerender(renderTree(idle))
+    await waitFor(() =>
+      expect(screen.queryByTestId('project-running-status-7')).not.toBeInTheDocument()
+    )
+    expect(projectButton).toHaveAttribute('aria-expanded', 'false')
+
     currentRuntimeTask = {
       deviceId: 'local-device',
       taskId: 'second',
       workspacePath: '/repo/Wegent',
     }
-    view.rerender(renderTree(twoRunning))
+    view.rerender(renderTree(idle))
     await waitFor(() => expect(projectButton).toHaveAttribute('aria-expanded', 'true'))
-
-    const oneRunning = runningProjectRuntimeWork(new Set(['second']))
-    act(() => lifecycleStore.syncRuntimeWork(oneRunning))
-    view.rerender(renderTree(oneRunning))
-    await waitFor(() =>
-      expect(screen.getByTestId('project-running-status-7')).toHaveAccessibleName('1 个运行中')
-    )
-    expect(projectButton).toHaveAttribute('aria-expanded', 'true')
 
     const nextRun = runningProjectRuntimeWork(new Set(['first', 'second']))
     act(() => lifecycleStore.syncRuntimeWork(nextRun))

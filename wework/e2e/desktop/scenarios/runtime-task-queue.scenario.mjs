@@ -633,30 +633,8 @@ export function createDesktopScenario({
           visible: sidebarVisible,
         }
       )
-      const runtimeWork = JSON.parse(await control.command('getLocalRuntimeWork', 'body'))
-      const secondWorkspace = runtimeWork.workspaces.find(workspace =>
-        workspace.tasks.some(task => task.taskId === second.taskId)
-      )
-      assert.ok(secondWorkspace?.deviceId, 'The second task workspace was unavailable')
-      const secondTaskQuery = new URLSearchParams({
-        deviceId: secondWorkspace.deviceId,
-        taskId: second.taskId,
-      })
-      await control.command('navigate', 'body', {
-        value: `/runtime-tasks?${secondTaskQuery}`,
-      })
-      await waitForWorkbenchDebugState(
-        control,
-        snapshot => snapshot.workbench?.currentRuntimeTask?.taskId === second.taskId,
-        'Selecting the completed task did not restore its conversation',
-        uiTimeoutMs
-      )
-      await assertProjectRunningState(control, createdProjectId, {
-        expanded: true,
-        runningCount: 1,
-        timeoutMs: uiTimeoutMs,
-      })
-      await captureScreenshot(control, 'runtime-queue-project-04-selection-revealed.png', 'body')
+      await ensureTaskRowVisible(control, second.rowTestId, uiTimeoutMs)
+      await control.command('click', `${sidebarSelector} [data-testid="${second.rowTestId}"]`)
       await control.command('waitFor', COMPOSER_SELECTOR, { timeoutMs: uiTimeoutMs })
       await prepareScreenshot(control)
       await captureScreenshot(control, 'runtime-queue-follow-up-00-capacity-full.png', 'body')
