@@ -10,13 +10,13 @@ import pytest
 from pydantic import BaseModel
 
 from app.mcp_server.tool_registry import _param_def_to_python_type
+from app.mcp_server.tools import decorator as tool_decorator
 from app.mcp_server.tools.decorator import (
     _extract_first_docstring_line,
     _extract_parameters_from_signature,
     _python_type_to_json_schema,
     _to_snake_case,
     build_mcp_tools_dict,
-    clear_tools_registry,
     get_registered_mcp_tools,
     mcp_tool,
 )
@@ -286,12 +286,14 @@ class TestExtractParametersFromSignature:
         assert _param_def_to_python_type(params[0]) is SearchHints
 
 
+@pytest.fixture
+def empty_tools_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tool_decorator, "_tools_registry", {})
+
+
+@pytest.mark.usefixtures("empty_tools_registry")
 class TestMcpToolDecorator:
     """Tests for @mcp_tool decorator."""
-
-    def setup_method(self):
-        """Clear registry before each test."""
-        clear_tools_registry()
 
     def test_basic_registration(self):
         """Test basic tool registration."""
@@ -396,12 +398,9 @@ class TestMcpToolDecorator:
         assert "tool2" in all_tools
 
 
+@pytest.mark.usefixtures("empty_tools_registry")
 class TestBuildMcpToolsDict:
     """Tests for build_mcp_tools_dict function."""
-
-    def setup_method(self):
-        """Clear registry before each test."""
-        clear_tools_registry()
 
     def test_builds_compatible_dict(self):
         """Test that build_mcp_tools_dict returns compatible format."""

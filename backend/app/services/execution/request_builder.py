@@ -147,7 +147,7 @@ class TaskRequestBuilder:
         # to avoid repeated database queries while keeping per-shell isolation.
         self._cached_shell_info: dict[tuple[int, str, str], dict] = {}
         self._cached_ghost_chains: dict[
-            tuple[int, str, str], list[tuple[Kind, Ghost]]
+            tuple[int, str, str, bool], list[tuple[Kind, Ghost]]
         ] = {}
         self._cached_ghost_capabilities: dict[
             tuple[int, str, str], MergedGhostCapabilities
@@ -157,11 +157,18 @@ class TaskRequestBuilder:
         self,
         bot: Kind,
         team: Kind,
+        *,
+        allow_invalid_base: bool = False,
     ) -> list[tuple[Kind, Ghost]]:
         """Return base Ghost first and the bot's own Ghost last."""
         bot_crd = Bot.model_validate(bot.json)
         ghost_ref = bot_crd.spec.ghostRef
-        cache_key = (team.user_id, ghost_ref.namespace, ghost_ref.name)
+        cache_key = (
+            team.user_id,
+            ghost_ref.namespace,
+            ghost_ref.name,
+            allow_invalid_base,
+        )
         ghost_cache = getattr(self, "_cached_ghost_chains", None)
         if ghost_cache is None:
             ghost_cache = {}
@@ -174,6 +181,7 @@ class TaskRequestBuilder:
             self.db,
             owner_user_id=team.user_id,
             ghost_ref=ghost_ref,
+            allow_invalid_base=allow_invalid_base,
         )
         ghost_cache[cache_key] = chain
         return chain
@@ -2421,23 +2429,42 @@ class TaskRequestBuilder:
             ghost_skills = []
             ghost_skill_refs = {}
             ghost_plugins = []
+            ghost_exclusive_resources = []
+            ghost_preload_skills = []
 
-            if (
-                bot_spec
-                and bot_spec.ghostRef
-                and bot_spec.capability_mode != "follow_device"
-            ):
-                merged = self._get_bot_ghost_capabilities(bot, team)
-                ghost_skill_refs = {
-                    name: ref.model_dump() for name, ref in merged.skill_refs.items()
-                }
-
-                ghost_mcp_servers = [
-                    {"name": name, **config}
-                    for name, config in merged.mcp_servers.items()
-                ]
-                ghost_skills = list(merged.skills)
-                ghost_plugins = list(merged.plugins)
+            if bot_spec.ghostRef:
+                if bot_spec.capability_mode == "follow_device":
+                    try:
+                        chain = self._get_bot_ghost_chain(
+                            bot, team, allow_invalid_base=True
+                        )
+                    except ValueError:
+                        logger.warning(
+                            "Could not load Ghost resource declarations for follow-device bot=%s",
+                            bot.name,
+                        )
+                    else:
+                        ghost_exclusive_resources = list(
+                            dict.fromkeys(
+                                resource
+                                for _, ghost in chain
+                                for resource in ghost.spec.exclusive_resources
+                            )
+                        )
+                else:
+                    merged = self._get_bot_ghost_capabilities(bot, team)
+                    ghost_exclusive_resources = merged.exclusive_resources
+                    ghost_skill_refs = {
+                        name: ref.model_dump()
+                        for name, ref in merged.skill_refs.items()
+                    }
+                    ghost_mcp_servers = [
+                        {"name": name, **config}
+                        for name, config in merged.mcp_servers.items()
+                    ]
+                    ghost_skills = list(merged.skills)
+                    ghost_plugins = list(merged.plugins)
+                    ghost_preload_skills = list(merged.preload_skills)
 
             # Resolve agent_config from model binding
             if runtime_model_config:
@@ -2484,9 +2511,10 @@ class TaskRequestBuilder:
                 ),
                 "mcp_servers": ghost_mcp_servers,
                 "plugins": ghost_plugins,
+                "exclusive_resources": ghost_exclusive_resources,
                 "skills": ghost_skills,
                 "skill_refs": ghost_skill_refs,
-                "preload_skills": (list(merged.preload_skills) if ghost_skills else []),
+                "preload_skills": ghost_preload_skills if ghost_skills else [],
                 "capability_mode": bot_spec.capability_mode,
                 "role": member.role if member and member.role else "worker",
                 "base_image": base_image,

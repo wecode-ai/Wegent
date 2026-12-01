@@ -144,7 +144,7 @@ async fn get_runtime_transcript(
 /// `_ensure_owned_device`: `device_service.get_device_by_device_id` (an
 /// unambiguous owned alias) or the runtime route identity; both reduce to the
 /// same alias resolution.
-async fn ensure_owned_device(
+pub(crate) async fn ensure_owned_device(
     state: &RuntimeWorkState,
     user_id: i64,
     device_id: &str,
@@ -164,7 +164,7 @@ async fn ensure_owned_device(
 
 /// `_touch_workspace_mapping` -> `touch_device_workspace_kind`: update the
 /// `DeviceWorkspace` Kind's `lastSeenAt` when the mapping exists.
-async fn touch_workspace_mapping(
+pub(crate) async fn touch_workspace_mapping(
     state: &RuntimeWorkState,
     user_id: i64,
     address: &NormalizedAddress,

@@ -596,6 +596,7 @@
     "select_leader": "Select leader",
     "candidates": "candidates",
     "in_team": "in team",
+    "member_shell_mismatch": "These members use a different execution type from the leader: {{members}}. Select the same execution type or remove these members.",
     "no_data": "no data",
     "bot_prompt": "Bot Prompt",
     "input_bot_prompt": "Input bot prompt",
