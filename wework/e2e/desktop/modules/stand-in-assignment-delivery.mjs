@@ -32,15 +32,6 @@ export async function verifyStandInAssignmentDelivery(
       `${label} Executor did not bind its cloud assignment`
     )
     assert.equal(binding.device_id, deviceId)
-    await until(
-      () => rpc('runtime.tasks.get', { taskId: binding.task_id }),
-      result => {
-        assert.notEqual(result.task?.status, 'failed', JSON.stringify(result))
-        return result.task?.status === 'done'
-      },
-      modelResponseTimeoutMs,
-      `${label} Executor did not complete its assigned work`
-    )
     const assignment = await until(
       () => request(`/v1/loop-items/${issue.id}/assignments`),
       result => result.items.find(row => row.stand_in_received_at),
@@ -60,8 +51,18 @@ export async function verifyStandInAssignmentDelivery(
             typeof row.dispatch_receipt.publicMessageId === 'string' &&
             row.dispatch_receipt.publicMessageId.length > 0
         ),
-      uiTimeoutMs,
+      modelResponseTimeoutMs,
       'Unconfirmed output must wait for the owning human to publish it'
+    )
+    // The binding reserves ownership before task creation. The result receipt signals that the task exists.
+    await until(
+      () => rpc('runtime.tasks.get', { taskId: binding.task_id }),
+      result => {
+        assert.notEqual(result.task?.status, 'failed', JSON.stringify(result))
+        return result.task?.status === 'done'
+      },
+      uiTimeoutMs,
+      `${label} Executor did not complete its assigned work`
     )
     assert.equal(pending.dispatch_receipt.state, 'waiting_user')
     assert.equal(pending.dispatch_receipt.confirmedMessageId, null)
