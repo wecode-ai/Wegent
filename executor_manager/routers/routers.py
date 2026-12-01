@@ -18,6 +18,7 @@ import json
 import os
 import time
 import uuid
+from inspect import signature
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
@@ -403,12 +404,13 @@ async def delete_executor(request: DeleteExecutorRequest, http_request: Request)
                 name, expected_container_id=target[1] if target else ""
             )
         else:
+            delete = executor.delete_executor
+            delete_args = {"executor_namespace": request.executor_namespace}
             try:
-                result = executor.delete_executor(
-                    name, executor_namespace=request.executor_namespace
-                )
+                signature(delete).bind(name, **delete_args)
             except TypeError:
-                result = executor.delete_executor(name)
+                delete_args = {}
+            result = delete(name, **delete_args)
 
         if target is None or result.get("status") not in ("success", "not_found"):
             return result

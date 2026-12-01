@@ -103,6 +103,31 @@ async def test_delete_executor_supports_legacy_executor_signature(mocker, reposi
 
 
 @pytest.mark.asyncio
+async def test_delete_executor_does_not_repeat_a_failed_runtime_delete(
+    mocker, repository
+):
+    executor = NamespaceAwareDeleteExecutor()
+    delete = mocker.patch.object(
+        executor, "delete_executor", side_effect=TypeError("cleanup response invalid")
+    )
+    mocker.patch.object(
+        routers.ExecutorDispatcher, "get_executor", return_value=executor
+    )
+    request = routers.DeleteExecutorRequest(
+        executor_name="executor-1", executor_namespace="test-executor-namespace"
+    )
+    http_request = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
+
+    with pytest.raises(HTTPException) as failure:
+        await routers.delete_executor(request, http_request)
+
+    assert failure.value.status_code == 500
+    delete.assert_called_once_with(
+        "executor-1", executor_namespace="test-executor-namespace"
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("binding_revoked", [True, False])
 @pytest.mark.parametrize(
     "executor_type", [WarmPoolDeleteExecutor, DockerDeleteExecutor]
