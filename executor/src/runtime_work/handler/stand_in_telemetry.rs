@@ -79,6 +79,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         config: &Value,
         result: &Result<(), AppIpcError>,
+        phase: &str,
     ) {
         let Some(user) = config["userId"].as_i64() else {
             return;
@@ -86,6 +87,9 @@ impl RuntimeWorkRpcHandler {
         let origin = json!({"type":"issue_dispatch","standInId":config["id"],"projectStore":config["projectStore"],"manual":config["manual"]});
         let mut properties = origin_properties(&origin);
         properties["action"] = json!("dispatch");
+        if result.is_err() {
+            properties["failure_stage"] = json!(phase);
+        }
         self.record_stand_in_result(user, "dispatch", properties, result.as_ref().err());
     }
 
@@ -103,7 +107,7 @@ impl RuntimeWorkRpcHandler {
                 | "model_unavailable"
                 | "stand_in_workspace_unavailable" => "prepare",
                 "permission_denied" | "unauthorized" | "forbidden" => "permission",
-                _ => "request",
+                _ => properties["failure_stage"].as_str().unwrap_or("request"),
             });
         }
         let name = format!(

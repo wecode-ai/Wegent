@@ -1032,7 +1032,15 @@
         "en": "Confirmed result of: Complete plugin automatic update pass"
       },
       "eventSchemaVersion": 1,
-      "failureStages": ["request", "confirm"],
+      "failureStages": [
+        "request",
+        "confirm",
+        "authorization",
+        "rate_limited",
+        "server",
+        "client_request",
+        "aborted"
+      ],
       "key": "plugin.auto_update",
       "kind": "operation",
       "name": "plugin_auto_update_failed",
@@ -1040,7 +1048,19 @@
       "outcome": "failed",
       "properties": [
         { "name": "domain", "type": "enum", "values": ["plugin"] },
-        { "name": "failure_stage", "type": "enum", "values": ["request", "confirm"] }
+        {
+          "name": "failure_stage",
+          "type": "enum",
+          "values": [
+            "request",
+            "confirm",
+            "authorization",
+            "rate_limited",
+            "server",
+            "client_request",
+            "aborted"
+          ]
+        }
       ],
       "title": { "zh-CN": "完成插件自动更新批次", "en": "Complete plugin automatic update pass" }
     },

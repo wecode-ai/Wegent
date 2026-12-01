@@ -23,6 +23,14 @@ export type TelemetryResult = 'success' | 'cancelled' | 'failure'
 export type TelemetryFailureReason = 'network_error' | 'model_error' | 'runtime_error' | 'unknown'
 export type TelemetryDataSource = 'local' | 'cloud' | 'unknown'
 
+interface ConversationLaunchProperties {
+  launch_id: string
+  execution_target: ExecutionTarget
+  mode: 'default' | 'plan' | 'goal'
+  surface: 'main' | 'non_main'
+  has_attachments: boolean
+}
+
 export interface AnalyticsEventMap
   extends SmartAppGeneratedEventMap, PluginGeneratedEventMap, StandInGeneratedEventMap {
   $ai_trace: {
@@ -72,9 +80,14 @@ export interface AnalyticsEventMap
   project_opened: {
     source: 'local' | 'cloud' | 'unknown'
   }
-  conversation_created: {
-    execution_target: ExecutionTarget
+  conversation_launch_requested: ConversationLaunchProperties
+  conversation_launch_failed: ConversationLaunchProperties & {
+    failure_stage: 'attachments' | 'dispatch' | 'rejected'
   }
+  conversation_created: ConversationLaunchProperties
+  delivery_entry_shown: Record<string, never>
+  delivery_dialog_opened: Record<string, never>
+  delivery_submit_requested: AnalyticsEventMap['delivery_completed']
   task_started: {
     execution_target: ExecutionTarget
   }
@@ -159,6 +172,7 @@ export interface AnalyticsEventMap
     mode: 'normal' | 'plan' | 'goal'
   }
   operation_failed: {
+    failure_stage?: 'bind' | 'draft' | 'assets' | 'finalize'
     operation:
       | 'board_item_move'
       | 'plugin_install'
@@ -279,12 +293,17 @@ export interface AnalyticsEventMap
       | 'other'
     value?: string
   }
+  failed_message_retry_requested: { surface: 'workbench' | 'side_chat' }
   workspace_panel_removed: {
+    source: 'close_action' | 'mcp_unregister'
+    file_view?: 'tree' | 'document'
     panel: 'review' | 'terminal' | 'browser' | 'chat' | 'files' | 'desktop' | 'other'
   }
 }
 
 export type AnalyticsEventName = keyof AnalyticsEventMap
+
+const LAUNCH_KEYS = ['execution_target', 'launch_id', 'mode', 'surface', 'has_attachments'] as const
 
 export const ANALYTICS_EVENT_PROPERTY_KEYS: {
   [EventName in AnalyticsEventName]: ReadonlyArray<keyof AnalyticsEventMap[EventName]>
@@ -318,7 +337,12 @@ export const ANALYTICS_EVENT_PROPERTY_KEYS: {
   app_startup_succeeded: ['duration_ms', 'startup_id'],
   app_startup_failed: ['duration_ms', 'failure_stage', 'startup_id'],
   project_opened: ['source'],
-  conversation_created: ['execution_target'],
+  conversation_launch_requested: LAUNCH_KEYS,
+  conversation_launch_failed: [...LAUNCH_KEYS, 'failure_stage'],
+  conversation_created: LAUNCH_KEYS,
+  delivery_entry_shown: [],
+  delivery_dialog_opened: [],
+  delivery_submit_requested: ['asset_count', 'includes_chat'],
   task_started: ['execution_target'],
   first_response_completed: ['duration_ms', 'execution_target', 'result'],
   task_completed: ['duration_ms', 'execution_target', 'failure_reason', 'result'],
@@ -339,7 +363,7 @@ export const ANALYTICS_EVENT_PROPERTY_KEYS: {
   app_update_install_started: [],
   authentication_completed: ['method', 'result'],
   quick_phrase_used: ['mode'],
-  operation_failed: ['operation'],
+  operation_failed: ['operation', 'failure_stage'],
   feature_action_completed: ['action', 'domain'],
   workspace_panel_added: ['panel'],
   ai_output_action_completed: ['action', 'source'],
@@ -347,7 +371,8 @@ export const ANALYTICS_EVENT_PROPERTY_KEYS: {
   task_interrupted: ['execution_target', 'after_first_response', 'duration_ms'],
   task_retried: ['execution_target', 'since_last_ms', 'previous_result'],
   setting_changed: ['setting', 'value'],
-  workspace_panel_removed: ['panel'],
+  failed_message_retry_requested: ['surface'],
+  workspace_panel_removed: ['panel', 'source', 'file_view'],
   ...SMART_APP_EVENT_PROPERTY_KEYS,
   ...PLUGIN_EVENT_PROPERTY_KEYS,
   ...STAND_IN_EVENT_PROPERTY_KEYS,
@@ -372,6 +397,14 @@ const TELEMETRY_TRACE_ID_PATTERN = /^t-[a-z0-9]+$/
 // crypto.randomUUID() values are lowercase UUID v4.
 const TELEMETRY_GENERATION_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+const LAUNCH_CONSTRAINTS = {
+  launch_id: { maxLength: 36, pattern: TELEMETRY_GENERATION_ID_PATTERN },
+  execution_target: EXECUTION_TARGETS,
+  mode: ['default', 'plan', 'goal'],
+  surface: ['main', 'non_main'],
+  has_attachments: [true, false],
+} as const
 
 export const ANALYTICS_EVENT_VALUE_CONSTRAINTS: {
   [EventName in AnalyticsEventName]?: {
@@ -414,7 +447,13 @@ export const ANALYTICS_EVENT_VALUE_CONSTRAINTS: {
     startup_id: { maxLength: 36, pattern: TELEMETRY_GENERATION_ID_PATTERN },
   },
   project_opened: { source: ['local', 'cloud', 'unknown'] },
-  conversation_created: { execution_target: EXECUTION_TARGETS },
+  conversation_launch_requested: LAUNCH_CONSTRAINTS,
+  conversation_launch_failed: {
+    ...LAUNCH_CONSTRAINTS,
+    failure_stage: ['attachments', 'dispatch', 'rejected'],
+  },
+  conversation_created: LAUNCH_CONSTRAINTS,
+  delivery_submit_requested: { asset_count: ['0', '1', '2-5', '6+'], includes_chat: [true, false] },
   task_started: { execution_target: EXECUTION_TARGETS },
   first_response_completed: {
     execution_target: EXECUTION_TARGETS,
@@ -477,6 +516,7 @@ export const ANALYTICS_EVENT_VALUE_CONSTRAINTS: {
   },
   quick_phrase_used: { mode: ['normal', 'plan', 'goal'] },
   operation_failed: {
+    failure_stage: ['bind', 'draft', 'assets', 'finalize'],
     operation: [
       'board_item_move',
       'plugin_install',
@@ -597,7 +637,10 @@ export const ANALYTICS_EVENT_VALUE_CONSTRAINTS: {
     ],
     value: { maxLength: 64 },
   },
+  failed_message_retry_requested: { surface: ['workbench', 'side_chat'] },
   workspace_panel_removed: {
+    source: ['close_action', 'mcp_unregister'],
+    file_view: ['tree', 'document'],
     panel: ['review', 'terminal', 'browser', 'chat', 'files', 'desktop', 'other'],
   },
   ...SMART_APP_EVENT_VALUE_CONSTRAINTS,
