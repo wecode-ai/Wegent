@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os'
 import { join, toNamespacedPath } from 'node:path'
 import { writeDiagnosticFile } from '../../../scripts/ai-verify-devtools.mjs'
 import { waitForValue } from '../modules/wait.mjs'
+import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 
 const STALE_IMAGES = 12
 const OLD_DATE = new Date('2000-01-01T00:00:00Z')
@@ -84,7 +85,13 @@ export async function createDesktopScenario({ executorHome, resultDir, uiTimeout
       WEWORK_E2E_SYSTEM_PRESSURE: 'idle',
       WEWORK_E2E_BACKGROUND_WINDOW: '0',
     },
-    async verify() {
+    async verify(control) {
+      await waitForWorkbenchDebugState(
+        control,
+        snapshot => snapshot.idleTasks?.started === true,
+        'Workbench did not enable idle maintenance after startup readiness',
+        uiTimeoutMs
+      )
       const events = await waitForValue(
         () => readTrace(tracePath),
         Array.isArray,

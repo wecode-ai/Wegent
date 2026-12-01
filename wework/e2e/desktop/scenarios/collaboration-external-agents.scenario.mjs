@@ -8,6 +8,7 @@ import { selectCollaborationProjectView } from '../modules/collaboration-project
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { readProjectChatMessages } from '../modules/project-chat-snapshot.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
+import { waitForValue } from '../modules/wait.mjs'
 
 const clientBundle = process.env.WEWORK_E2E_SOCKET_IO_CLIENT
 const { createWorker } = clientBundle
@@ -132,6 +133,13 @@ export async function createDesktopScenario({ captureScreenshot, workbenchReadyT
         await capture(name)
       }
       async function verifyReply(id, text) {
+        await waitForValue(
+          () => control.command('getElementCount', replySelector(id), { visible: false }),
+          count => Number(count) === 1,
+          `External Agent reply ${id} did not render before scrolling`,
+          UI_STEP_MS
+        )
+        await control.command('scrollIntoView', replySelector(id))
         await control.command('waitFor', replySelector(id), { text, timeoutMs: UI_STEP_MS })
         assert.equal(Number(await control.command('getElementCount', replySelector(id))), 1)
       }
