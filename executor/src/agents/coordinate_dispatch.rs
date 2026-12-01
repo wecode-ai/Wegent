@@ -10,17 +10,14 @@ use crate::runner::ExecutionOutcome;
 use wegent_protocol::ExecutionRequest;
 
 pub(super) fn prepare(request: &mut ExecutionRequest) -> Result<Vec<String>, String> {
-    let Some(plan) = super::runtime_capabilities::cloud_coordinate_roles(request)? else {
+    if !super::runtime_capabilities::cloud_coordinate_enabled(request)? {
         return Ok(Vec::new());
-    };
+    }
     let resources = exclusive_resources(request);
-    let mut capability_warnings = plan.warnings;
     if !resources.is_empty() {
         omit_exclusive_resources(request, &resources);
-        if let Some(plan) = super::runtime_capabilities::cloud_coordinate_roles(request)? {
-            capability_warnings = plan.warnings;
-        }
     }
+    let capability_warnings = super::runtime_capabilities::cloud_coordinate_plan(request)?.warnings;
     let mut warnings = capability_warnings
         .into_iter()
         .map(|(role, reason)| format!("{role}: {reason}"))

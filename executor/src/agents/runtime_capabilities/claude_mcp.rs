@@ -55,6 +55,7 @@ pub(super) fn prepare(
     request: &ExecutionRequest,
     global_mcps: &BTreeMap<String, Value>,
     mut spec: CommandSpec,
+    cloud_member_mcps: Option<BTreeMap<String, BTreeMap<String, Value>>>,
 ) -> Result<(CommandSpec, bool), String> {
     crate::task_runtime::mcp::has_bound_issue_context(request)?;
     let manager = crate::task_runtime::mcp::native_project_manager(request)?;
@@ -106,11 +107,9 @@ pub(super) fn prepare(
     ] {
         servers.remove(name);
     }
-    if !manager {
+    if cloud_member_mcps.is_some() {
         let exclusive = super::super::coordinate_dispatch::exclusive_resources(request);
-        if !exclusive.is_empty() && super::cloud_coordinate_roles(request)?.is_some() {
-            servers.retain(|name, _| !exclusive.contains(name));
-        }
+        servers.retain(|name, _| !exclusive.contains(name));
     }
     let configured = servers.keys().cloned().collect::<Vec<_>>();
     let mut environment = BTreeMap::new();
@@ -129,11 +128,9 @@ pub(super) fn prepare(
     }
     servers.extend(managed);
     let mut requires_role_exclusions = false;
-    if !manager {
-        if let Some(plan) = super::cloud_coordinate_roles(request)? {
-            (spec, requires_role_exclusions) =
-                bind_cloud_roles(spec, &servers, &environment, plan.member_mcps)?;
-        }
+    if let Some(member_mcps) = cloud_member_mcps {
+        (spec, requires_role_exclusions) =
+            bind_cloud_roles(spec, &servers, &environment, member_mcps)?;
     }
     let config = json!({"mcpServers": servers});
     let persisted = !isolated && persistable && {
@@ -472,7 +469,9 @@ mod tests {
         global_mcps: &BTreeMap<String, Value>,
         spec: CommandSpec,
     ) -> Result<CommandSpec, String> {
-        super::prepare(home, request, global_mcps, spec).map(|(spec, _)| spec)
+        let member_mcps =
+            super::super::cloud_coordinate_roles(request)?.map(|plan| plan.member_mcps);
+        super::prepare(home, request, global_mcps, spec, member_mcps).map(|(spec, _)| spec)
     }
 
     #[test]
