@@ -87,16 +87,6 @@ def _install_token_endpoint(
     monkeypatch: pytest.MonkeyPatch,
     on_post: Callable[[dict[str, Any]], dict[str, Any]],
 ) -> None:
-    class Response:
-        def __init__(self, payload: dict[str, Any]) -> None:
-            self._payload = payload
-
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> dict[str, Any]:
-            return self._payload
-
     class Client:
         async def __aenter__(self) -> "Client":
             return self
@@ -104,8 +94,12 @@ def _install_token_endpoint(
         async def __aexit__(self, *_args) -> None:
             return None
 
-        async def post(self, _url: str, **kwargs: Any) -> Response:
-            return Response(on_post(kwargs["data"]))
+        async def post(self, url: str, **kwargs: Any) -> httpx.Response:
+            return httpx.Response(
+                200,
+                request=httpx.Request("POST", url),
+                json=on_post(kwargs["data"]),
+            )
 
     monkeypatch.setattr(
         "app.services.connector_oauth.httpx.AsyncClient",
@@ -383,7 +377,10 @@ def _rate_limit_error(
 ) -> httpx.HTTPStatusError:
     request = httpx.Request("POST", "https://race.example.test/token")
     response = httpx.Response(
-        status_code, headers={"Retry-After": "1"}, request=request, json=payload
+        status_code,
+        headers={"Retry-After": "1", "X-Request-ID": "upstream-429-test"},
+        request=request,
+        json=payload,
     )
     return httpx.HTTPStatusError("limited", request=response.request, response=response)
 
@@ -393,12 +390,13 @@ async def test_rate_limited_refresh_keeps_the_grant_for_a_successful_retry(
     test_db: Session,
     test_user: User,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A 429 is temporary throttling, not a revoked refresh token."""
     _create_app(test_db, test_user)
     stale = _connect(test_db, test_user, access="A0", refresh="R0")
     responses = [
-        _rate_limit_error(429),
+        _rate_limit_error(429, {"error": "invalid_grant"}),
         {
             "access_token": "A1",
             "refresh_token": "R1",
@@ -419,12 +417,65 @@ async def test_rate_limited_refresh_keeps_the_grant_for_a_successful_retry(
     assert throttled is not None
     assert throttled.status == "expired"
     assert throttled.refresh_token() == "R0"
+    assert f"connector={SLUG} upstream_http_status=429" in caplog.text
+    assert "upstream_request_id=upstream-429-test" in caplog.text
+    assert "invalid_grant" not in caplog.text
 
     refreshed = await ConnectorOAuthService.refresh_connection(test_db, throttled)
 
     assert refreshed is not None
     assert refreshed.access_token() == "A1"
     assert refreshed.refresh_token() == "R1"
+
+
+@pytest.mark.asyncio
+async def test_refresh_transport_failure_logs_only_safe_diagnostics(
+    test_db: Session,
+    test_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _create_app(test_db, test_user)
+    stale = _connect(test_db, test_user, access="A0", refresh="private-refresh")
+
+    def time_out(_data: dict[str, Any]) -> dict[str, Any]:
+        raise httpx.ReadTimeout("private-provider-detail")
+
+    _install_token_endpoint(monkeypatch, time_out)
+
+    assert await ConnectorOAuthService.refresh_connection(test_db, stale) is None
+
+    current = _current(test_db, test_user)
+    assert current is not None
+    assert current.refresh_token() == "private-refresh"
+    assert f"connector={SLUG} failure=ReadTimeout trigger=automatic" in caplog.text
+    assert "private-" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_oauth_error_in_success_response_logs_safe_diagnostics(
+    test_db: Session,
+    test_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _create_app(test_db, test_user)
+    stale = _connect(test_db, test_user, access="A0", refresh="private-refresh")
+    _install_token_endpoint(
+        monkeypatch,
+        lambda _data: {
+            "error": "invalid_client",
+            "error_description": "private-provider-response",
+        },
+    )
+
+    assert await ConnectorOAuthService.refresh_connection(test_db, stale) is None
+
+    current = _current(test_db, test_user)
+    assert current is not None
+    assert current.refresh_token() == "private-refresh"
+    assert f"connector={SLUG} upstream_http_status=200" in caplog.text
+    assert "private-" not in caplog.text
 
 
 @pytest.mark.asyncio

@@ -936,6 +936,14 @@ fn opening_repairs_missing_history_indexes_before_using_the_read_path() {
     let connection = Connection::open(&path).unwrap();
     assert!(stand_in_history_index::schema_is_current(&connection).unwrap());
     connection
+        .execute_batch("DROP INDEX ix_loop_items_git_sent_event")
+        .unwrap();
+    assert!(stand_in_history_index::schema_is_current(&connection).unwrap());
+    assert!(!schema::runtime_query_indexes_are_current(&connection).unwrap());
+    drop(store);
+    let store = LocalTaskStore::open(&path).unwrap();
+    assert!(schema::runtime_query_indexes_are_current(&connection).unwrap());
+    connection
         .execute_batch("DROP INDEX ix_stand_in_history_event_ref")
         .unwrap();
     assert!(!stand_in_history_index::schema_is_current(&connection).unwrap());

@@ -44,9 +44,15 @@ export function createConversationEventModel({
     const marker = `${MARKER}_${phase}`
     const workflowConflict = phase === 'workflow_conflict'
     const workflowCompletion = ['workflow', 'workflow_replay'].includes(phase)
+    const reviewFeedback = phase === 'review_feedback'
     const preexistingChecks = phase === 'preexisting_checks'
     const prChecks = preexistingChecks || phase === 'assigned_issue'
-    const usesGoal = !prChecks && !workflowCompletion && !workflowConflict && phase !== 'ordinary'
+    const usesGoal =
+      !prChecks &&
+      !workflowCompletion &&
+      !workflowConflict &&
+      !reviewFeedback &&
+      phase !== 'ordinary'
     if (phase === 'owner' && modelRequestTexts(body).includes(`${marker}_CONTINUE`)) {
       if (!requestContainsToolOutput(body, `${marker}_complete`)) {
         return selectedToolCall(
@@ -87,7 +93,7 @@ export function createConversationEventModel({
       )
       assert.equal(
         data.events[0].topicId,
-        prChecks
+        prChecks || reviewFeedback
           ? PREEXISTING_CHECKS_TOPIC
           : workflowConflict
             ? WORKFLOW_CONFLICT_TOPIC
@@ -103,6 +109,10 @@ export function createConversationEventModel({
           assert.ok(
             Date.parse(external.payload.failedAt) < Date.parse(data.sources[0].enabledAfter)
           )
+      }
+      if (reviewFeedback) {
+        assert.equal(data.events[0].external.eventType, 'tracked.review_feedback')
+        assert.equal(data.events[0].external.payload.body, 'Review feedback')
       }
       if (phase === 'workflow') {
         assert.equal(data.events[0].external.payload.id, 44231414768)
@@ -154,42 +164,54 @@ export function createConversationEventModel({
         {
           subscription_key: marker,
           source: sources[phase],
-          match: prChecks
+          match: reviewFeedback
             ? {
-                '/eventType': 'git.event',
                 '/topicId': PREEXISTING_CHECKS_TOPIC,
-                '/external/eventType': 'tracked.status',
-                '/external/payload/headRefOid': PREEXISTING_CHECKS_HEAD,
-                '/external/payload/statusCheckRollup/state': 'FAILURE',
+                $any: [
+                  {
+                    '/external/eventType': 'tracked.status',
+                    '/external/payload/statusCheckRollup/state': 'SUCCESS',
+                    $not: { '/external/payload/headRefOid': PREEXISTING_CHECKS_HEAD },
+                  },
+                  { '/external/eventType': 'tracked.review_feedback' },
+                ],
               }
-            : {
-                '/eventType': workflowConflict ? 'git.event' : 'message.received',
-                '/topicId': workflowConflict ? WORKFLOW_CONFLICT_TOPIC : 'release-document',
-                ...(workflowCompletion
-                  ? {
-                      '/external/eventType': 'tracked.workflow_run',
-                      '/external/payload/id': 44231414768,
-                      '/external/payload/head_sha': 'a'.repeat(40),
-                      '/external/payload/status': 'completed',
-                      $any: [
-                        { '/external/payload/conclusion': 'success' },
-                        { '/external/payload/conclusion': 'failure' },
-                      ],
-                    }
-                  : workflowConflict
+            : prChecks
+              ? {
+                  '/eventType': 'git.event',
+                  '/topicId': PREEXISTING_CHECKS_TOPIC,
+                  '/external/eventType': 'tracked.status',
+                  '/external/payload/headRefOid': PREEXISTING_CHECKS_HEAD,
+                  '/external/payload/statusCheckRollup/state': 'FAILURE',
+                }
+              : {
+                  '/eventType': workflowConflict ? 'git.event' : 'message.received',
+                  '/topicId': workflowConflict ? WORKFLOW_CONFLICT_TOPIC : 'release-document',
+                  ...(workflowCompletion
                     ? {
+                        '/external/eventType': 'tracked.workflow_run',
                         '/external/payload/id': 44231414768,
                         '/external/payload/head_sha': 'a'.repeat(40),
+                        '/external/payload/status': 'completed',
                         $any: [
-                          {
-                            '/external/eventType': 'tracked.workflow_run',
-                            '/external/payload/status': 'completed',
-                          },
-                          { '/external/eventType': 'tracked.workflow_run_pr_conflict' },
+                          { '/external/payload/conclusion': 'success' },
+                          { '/external/payload/conclusion': 'failure' },
                         ],
                       }
-                    : {}),
-              },
+                    : workflowConflict
+                      ? {
+                          '/external/payload/id': 44231414768,
+                          '/external/payload/head_sha': 'a'.repeat(40),
+                          $any: [
+                            {
+                              '/external/eventType': 'tracked.workflow_run',
+                              '/external/payload/status': 'completed',
+                            },
+                            { '/external/eventType': 'tracked.workflow_run_pr_conflict' },
+                          ],
+                        }
+                      : {}),
+                },
           continuation:
             phase === 'assigned_issue'
               ? `${marker} PR 检查结果有变化，请继续原任务。`
