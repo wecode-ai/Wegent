@@ -94,7 +94,7 @@ projectTest(
     const milestonePicker = dialog.getByTestId('issue-milestone')
     const attachments = dialog
       .locator('section')
-      .filter({ has: dialog.getByTestId('cloud-todo-attachment-input') })
+      .filter({ has: page.getByTestId('cloud-todo-attachment-input') })
     await expect(title).toBeVisible()
     await expect(milestonePicker).toBeEnabled()
     await expect(milestonePicker).toHaveAttribute('data-value', milestone.id)
