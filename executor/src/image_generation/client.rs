@@ -15,7 +15,10 @@ use serde_json::Value;
 use tokio::time::{timeout_at, Instant};
 
 use super::{
-    artifacts::{canonical_workspace, save_generated_image, MAX_GENERATED_IMAGE_BYTES},
+    artifacts::{
+        canonical_workspace, prepare_generated_image, PreparedArtifact, PublishedArtifact,
+        MAX_GENERATED_IMAGE_BYTES,
+    },
     ImageGenerationError, ImageGenerationResult, ImageProvider, ImageRequest, OpenAiImageError,
     IMAGE_REQUEST_TIMEOUT, OUTPUT_PROCESSING_TIMEOUT,
 };
@@ -87,10 +90,7 @@ impl ImageGenerationClient {
         workspace: &Path,
     ) -> Result<ImageGenerationResult, ImageGenerationError> {
         let payload = request_payload(&self.provider, request)?;
-        let workspace = canonical_workspace(workspace.to_str().ok_or_else(|| {
-            ImageGenerationError::Artifact("Workspace path is not UTF-8".to_owned())
-        })?)
-        .map_err(ImageGenerationError::Artifact)?;
+        let workspace = canonical_workspace(workspace).map_err(ImageGenerationError::Artifact)?;
         let editing = !request.image.is_empty();
         let url = endpoint(&self.provider.base_url, editing)?;
         let mut outgoing = self.client_for(&url).post(url);
@@ -151,9 +151,6 @@ impl ImageGenerationClient {
         response: ImagesResponse,
         workspace: &Path,
     ) -> Result<ImageGenerationResult, ImageGenerationError> {
-        let workspace = workspace.to_str().ok_or_else(|| {
-            ImageGenerationError::Artifact("Workspace path is not UTF-8".to_owned())
-        })?;
         let total = response.data.len();
         let mut images = Vec::with_capacity(total);
         let mut first_failure = None;
@@ -163,24 +160,18 @@ impl ImageGenerationClient {
                 first_failure = Some(output_timeout_failure(first_failure, index + 1));
                 break;
             }
-            let outcome = match timeout_at(
-                deadline,
-                self.materialize_image(image, workspace, deadline),
-            )
-            .await
-            {
-                Ok(outcome) => outcome,
-                Err(_) => {
-                    first_failure = Some(output_timeout_failure(first_failure, index + 1));
-                    break;
-                }
-            };
+            let outcome = self.materialize_image(image, workspace, deadline).await;
+            let expired = Instant::now() >= deadline;
             match outcome {
                 Ok(image) => images.push(image),
-                Err(cause) if first_failure.is_none() => {
+                Err(cause) if first_failure.is_none() && !expired => {
                     first_failure = Some((index + 1, cause));
                 }
                 Err(_) => {}
+            }
+            if expired {
+                first_failure = Some(output_timeout_failure(first_failure, index + 1));
+                break;
             }
         }
         if let Some((failed_index, cause)) = first_failure {
@@ -201,30 +192,44 @@ impl ImageGenerationClient {
     async fn materialize_image(
         &self,
         image: Value,
-        workspace: &str,
+        workspace: &Path,
         deadline: Instant,
     ) -> Result<super::GeneratedImageArtifact, ImageGenerationError> {
-        let image: ImageData = serde_json::from_value(image)
+        let mut image: ImageData = serde_json::from_value(image)
             .map_err(|_| invalid_response("data[] contains an invalid image item"))?;
-        let bytes = self.image_bytes(&image).await?;
+        let bytes = timeout_at(deadline, self.image_bytes(&mut image))
+            .await
+            .map_err(|_| output_processing_timeout())??;
         if Instant::now() >= deadline {
             return Err(output_processing_timeout());
         }
-        let mut artifact =
-            save_generated_image(&bytes, workspace).map_err(ImageGenerationError::Artifact)?;
+        let workspace = workspace.to_owned();
+        let prepared = timeout_at(
+            deadline,
+            tokio::task::spawn_blocking(move || prepare_generated_image(&bytes, &workspace)),
+        )
+        .await
+        .map_err(|_| output_processing_timeout())?
+        .map_err(|_| ImageGenerationError::Artifact("Image preparation worker failed".into()))?
+        .map_err(ImageGenerationError::Artifact)?;
+        let mut artifact = publish_prepared(prepared, deadline).await?;
         artifact.revised_prompt = image.revised_prompt;
         Ok(artifact)
     }
 
-    async fn image_bytes(&self, image: &ImageData) -> Result<Vec<u8>, ImageGenerationError> {
-        if let Some(encoded) = image.b64_json.as_deref().filter(|value| !value.is_empty()) {
+    async fn image_bytes(&self, image: &mut ImageData) -> Result<Vec<u8>, ImageGenerationError> {
+        if let Some(encoded) = image.b64_json.take().filter(|value| !value.is_empty()) {
             let max_encoded = MAX_GENERATED_IMAGE_BYTES.div_ceil(3) * 4;
             if encoded.len() as u64 > max_encoded {
                 return Err(invalid_response("generated image exceeds the 50 MiB limit"));
             }
-            return STANDARD
-                .decode(encoded)
-                .map_err(|_| invalid_response("b64_json is not valid base64"));
+            return tokio::task::spawn_blocking(move || {
+                STANDARD
+                    .decode(encoded)
+                    .map_err(|_| invalid_response("b64_json is not valid base64"))
+            })
+            .await
+            .map_err(|_| invalid_response("Image decoding worker failed"))?;
         }
         let url = image
             .url
@@ -236,7 +241,7 @@ impl ImageGenerationClient {
         let incoming = self
             .client_for(&url)
             .get(url)
-            .timeout(Duration::from_secs(120))
+            .timeout(OUTPUT_PROCESSING_TIMEOUT)
             .send()
             .await
             .map_err(transport_error)?;
@@ -261,6 +266,26 @@ impl ImageGenerationClient {
         } else {
             &self.client
         }
+    }
+}
+
+pub(super) async fn publish_prepared(
+    prepared: PreparedArtifact,
+    deadline: Instant,
+) -> Result<super::GeneratedImageArtifact, ImageGenerationError> {
+    if Instant::now() >= deadline {
+        return Err(output_processing_timeout());
+    }
+    match prepared.publish().map_err(ImageGenerationError::Artifact)? {
+        PublishedArtifact::Created(artifact) => Ok(artifact),
+        PublishedArtifact::Existing(output) => timeout_at(
+            deadline,
+            tokio::task::spawn_blocking(move || output.verify_existing()),
+        )
+        .await
+        .map_err(|_| output_processing_timeout())?
+        .map_err(|_| ImageGenerationError::Artifact("Image verification worker failed".into()))?
+        .map_err(ImageGenerationError::Artifact),
     }
 }
 
@@ -510,7 +535,7 @@ fn uncertain_generation_outcome(error: ImageGenerationError) -> ImageGenerationE
 
 fn output_processing_timeout() -> ImageGenerationError {
     invalid_response(&format!(
-        "Image output processing exceeded its {}-second total budget; remaining image results were not processed",
+        "Image output processing exceeded its {}-second total budget; saved images were retained and any remaining image results were not processed",
         OUTPUT_PROCESSING_TIMEOUT.as_secs()
     ))
 }

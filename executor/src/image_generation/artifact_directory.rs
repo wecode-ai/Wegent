@@ -7,7 +7,10 @@ use std::{
     fs::{self, File},
     io,
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
+
+pub(super) use platform::StagedFile;
 
 pub(super) struct ArtifactDirectory {
     workspace: PathBuf,
@@ -18,7 +21,7 @@ pub(super) struct ArtifactDirectory {
 }
 
 impl ArtifactDirectory {
-    pub(super) fn prepare(workspace: &Path) -> Result<Self, String> {
+    pub(super) fn prepare(workspace: &Path) -> Result<Arc<Self>, String> {
         let mut directory = Self::open(workspace, workspace)?;
         for name in ["outputs", "generated-images"] {
             let candidate = directory.path.join(name);
@@ -45,7 +48,7 @@ impl ArtifactDirectory {
             directory.directory = opened;
             directory._parents = parents;
         }
-        Ok(directory)
+        Ok(Arc::new(directory))
     }
 
     fn open(workspace: &Path, path: &Path) -> Result<Self, String> {
@@ -62,8 +65,8 @@ impl ArtifactDirectory {
         })
     }
 
-    pub(super) fn stage(&self) -> io::Result<platform::StagedFile<'_>> {
-        platform::stage(self)
+    pub(super) fn stage(self: &Arc<Self>) -> io::Result<StagedFile> {
+        platform::stage(Arc::clone(self))
     }
 
     pub(super) fn open_file(&self, name: &OsStr) -> io::Result<File> {
@@ -216,13 +219,13 @@ mod platform {
         Ok(same_identity(&file.metadata()?, &path.metadata()?))
     }
 
-    pub(in super::super) struct StagedFile<'a> {
-        directory: &'a ArtifactDirectory,
-        name: CString,
+    pub(in super::super) struct StagedFile {
         file: File,
+        name: CString,
+        directory: Arc<ArtifactDirectory>,
     }
 
-    pub(super) fn stage(directory: &ArtifactDirectory) -> io::Result<StagedFile<'_>> {
+    pub(super) fn stage(directory: Arc<ArtifactDirectory>) -> io::Result<StagedFile> {
         let filename = format!(".{}.tmp", uuid::Uuid::new_v4());
         let name = name(OsStr::new(&filename))?;
         // SAFETY: create exclusively beneath the held directory; returned fd is owned below.
@@ -245,7 +248,7 @@ mod platform {
         })
     }
 
-    impl StagedFile<'_> {
+    impl StagedFile {
         pub(in super::super) fn file_mut(&mut self) -> &mut File {
             &mut self.file
         }
@@ -264,7 +267,7 @@ mod platform {
         }
     }
 
-    impl Drop for StagedFile<'_> {
+    impl Drop for StagedFile {
         fn drop(&mut self) {
             // SAFETY: remove only the private staging name in the held directory.
             unsafe {
@@ -375,19 +378,20 @@ mod platform {
         Ok(opened_path(file)? == path)
     }
 
-    pub(in super::super) struct StagedFile<'a> {
-        directory: &'a ArtifactDirectory,
+    pub(in super::super) struct StagedFile {
+        // Keep the directory guards alive until NamedTempFile has cleaned up.
         file: Option<tempfile::NamedTempFile>,
+        directory: Arc<ArtifactDirectory>,
     }
 
-    pub(super) fn stage(directory: &ArtifactDirectory) -> io::Result<StagedFile<'_>> {
+    pub(super) fn stage(directory: Arc<ArtifactDirectory>) -> io::Result<StagedFile> {
         Ok(StagedFile {
-            directory,
             file: Some(tempfile::NamedTempFile::new_in(&directory.path)?),
+            directory,
         })
     }
 
-    impl StagedFile<'_> {
+    impl StagedFile {
         pub(in super::super) fn file_mut(&mut self) -> &mut File {
             self.file
                 .as_mut()

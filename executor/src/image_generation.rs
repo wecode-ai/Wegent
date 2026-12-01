@@ -94,7 +94,7 @@ pub enum ImageGenerationError {
     #[error("Failed to save generated image: {0}")]
     Artifact(String),
     #[error(
-        "Image provider completed; saved {saved} of {total} images. Processing image {failed_index} failed: {cause}. Do not submit generation again",
+        "Image provider completed; saved {saved} of {total} images. Processing image {failed_index} reported: {cause}. Do not submit generation again",
         saved = .images.len()
     )]
     OutputProcessing {

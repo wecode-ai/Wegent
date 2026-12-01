@@ -496,3 +496,19 @@ async fn image_processing_deadline_preserves_saved_images_and_stops_remaining_do
         other => panic!("Expected saved results at the aggregate deadline, got {other}"),
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn expired_prepared_image_is_discarded_without_publishing_or_leaving_staging_files() {
+    let workspace = tempfile::tempdir().unwrap();
+    let path = artifacts::canonical_workspace(workspace.path()).unwrap();
+    let prepared = artifacts::prepare_generated_image(&png(2, 3), &path).unwrap();
+    let output = path.join("outputs/generated-images");
+    assert_eq!(std::fs::read_dir(&output).unwrap().count(), 1);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    tokio::time::advance(Duration::from_secs(2)).await;
+    let error = client::publish_prepared(prepared, deadline)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("total budget"));
+    assert_eq!(std::fs::read_dir(output).unwrap().count(), 0);
+}

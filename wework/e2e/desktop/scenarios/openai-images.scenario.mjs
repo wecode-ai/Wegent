@@ -271,7 +271,7 @@ export function createDesktopScenario({
 
     async verify(control) {
       await createSingleRootLocalProject(control, workspacePath, 'openai-images')
-      await selectE2EModel(control, `local-model:${MODEL}`, MODEL, '', `local-${MODEL}`)
+      await selectE2EModel(control, `local-model:${MODEL}`, MODEL)
       await control.command('setAppPreferences', 'body', {
         value: JSON.stringify({ replyPredictionsEnabled: false }),
       })

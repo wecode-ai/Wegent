@@ -7,6 +7,7 @@ use std::{
     fs::{self, File},
     io::{BufReader, Cursor, Read, Write},
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 
 use image::{ImageFormat, ImageReader};
@@ -18,7 +19,7 @@ use crate::path_compat::strip_windows_verbatim_prefix;
 
 #[path = "artifact_directory.rs"]
 mod artifact_directory;
-use artifact_directory::ArtifactDirectory;
+use artifact_directory::{ArtifactDirectory, StagedFile};
 
 pub(super) const MAX_GENERATED_IMAGE_BYTES: u64 = 50 * 1024 * 1024;
 
@@ -82,10 +83,7 @@ fn materialize_opened_image(
         .read_to_end(&mut bytes)
         .map_err(|error| format!("Failed to snapshot generated image: {error}"))?;
     // Validate and publish exactly this bounded snapshot, never reopening the source path.
-    save_generated_image(
-        &bytes,
-        workspace.to_str().ok_or("Workspace path is not UTF-8")?,
-    )
+    save_generated_image(&bytes, workspace)
 }
 
 /// Read an existing workspace artifact without hashing, copying or creating output files.
@@ -124,8 +122,73 @@ fn validate_image_file(metadata: &fs::Metadata) -> Result<(), String> {
 
 pub(super) fn save_generated_image(
     bytes: &[u8],
-    workspace_path: &str,
+    workspace: &Path,
 ) -> Result<GeneratedImageArtifact, String> {
+    match prepare_generated_image(bytes, workspace)?.publish()? {
+        PublishedArtifact::Created(artifact) => Ok(artifact),
+        PublishedArtifact::Existing(output) => output.verify_existing(),
+    }
+}
+
+/// Owned preparation may finish after cancellation, but it never publishes a file.
+pub(super) struct PreparedArtifact {
+    staged: StagedFile,
+    output: ArtifactOutput,
+}
+
+pub(super) enum PublishedArtifact {
+    Created(GeneratedImageArtifact),
+    Existing(ArtifactOutput),
+}
+
+pub(super) struct ArtifactOutput {
+    directory: Arc<ArtifactDirectory>,
+    workspace: PathBuf,
+    filename: String,
+    digest: String,
+    size: u64,
+    format: ImageFormat,
+    width: u32,
+    height: u32,
+}
+
+impl PreparedArtifact {
+    /// The caller authorizes this short commit separately from blocking preparation.
+    pub(super) fn publish(mut self) -> Result<PublishedArtifact, String> {
+        self.output.directory.current_path()?;
+        match self.staged.publish_noclobber(&self.output.filename) {
+            Ok(()) => Ok(PublishedArtifact::Created(self.output.artifact()?)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                Ok(PublishedArtifact::Existing(self.output))
+            }
+            Err(error) => Err(format!("Failed to publish generated image: {error}")),
+        }
+    }
+}
+
+impl ArtifactOutput {
+    pub(super) fn verify_existing(self) -> Result<GeneratedImageArtifact, String> {
+        verify_existing_artifact(&self.directory, &self.filename, &self.digest, self.size)?;
+        self.artifact()
+    }
+
+    fn artifact(&self) -> Result<GeneratedImageArtifact, String> {
+        let destination = self.directory.current_path()?.join(&self.filename);
+        artifact_metadata(
+            &self.workspace,
+            &destination,
+            self.format,
+            self.size,
+            self.width,
+            self.height,
+        )
+    }
+}
+
+pub(super) fn prepare_generated_image(
+    bytes: &[u8],
+    workspace: &Path,
+) -> Result<PreparedArtifact, String> {
     if bytes.len() as u64 > MAX_GENERATED_IMAGE_BYTES {
         return Err("Generated image exceeds the 50 MiB limit".to_owned());
     }
@@ -138,41 +201,30 @@ pub(super) fn save_generated_image(
         .map_err(|error| format!("Failed to decode generated image: {error}"))?;
     let dimensions = (decoded.width(), decoded.height());
     drop(decoded);
-    publish_image(
-        Cursor::new(bytes),
-        &canonical_workspace(workspace_path)?,
-        format,
-        dimensions.0,
-        dimensions.1,
-    )
-}
-
-fn publish_image(
-    source: impl Read,
-    workspace: &Path,
-    format: ImageFormat,
-    width: u32,
-    height: u32,
-) -> Result<GeneratedImageArtifact, String> {
+    let (width, height) = dimensions;
     if width == 0 || height == 0 {
         return Err("Generated image dimensions are invalid".to_owned());
     }
     let (extension, _) = image_type(format)?;
     let directory = ArtifactDirectory::prepare(workspace)?;
-    let mut temporary = directory
+    let mut staged = directory
         .stage()
         .map_err(|error| format!("Failed to create generated image artifact: {error}"))?;
-    let (digest, size) = copy_and_digest(source, temporary.file_mut())?;
+    let (digest, size) = copy_and_digest(Cursor::new(bytes), staged.file_mut())?;
     let filename = format!("{digest}.{extension}");
-    match temporary.publish_noclobber(&filename) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            verify_existing_artifact(&directory, &filename, &digest, size)?;
-        }
-        Err(error) => return Err(format!("Failed to publish generated image: {}", error)),
-    }
-    let destination = directory.current_path()?.join(filename);
-    artifact_metadata(workspace, &destination, format, size, width, height)
+    Ok(PreparedArtifact {
+        staged,
+        output: ArtifactOutput {
+            directory,
+            workspace: workspace.to_path_buf(),
+            filename,
+            digest,
+            size,
+            format,
+            width,
+            height,
+        },
+    })
 }
 
 fn artifact_metadata(
@@ -245,10 +297,7 @@ fn image_type(format: ImageFormat) -> Result<(&'static str, &'static str), Strin
     }
 }
 
-pub(super) fn canonical_workspace(workspace_path: &str) -> Result<PathBuf, String> {
-    if workspace_path.trim().is_empty() {
-        return Err("Task workspace path is unavailable".to_owned());
-    }
+pub(super) fn canonical_workspace(workspace_path: impl AsRef<Path>) -> Result<PathBuf, String> {
     let requested = expand_home_path(workspace_path)?;
     if requested.is_absolute() {
         return requested
@@ -274,17 +323,23 @@ pub(super) fn canonical_workspace(workspace_path: &str) -> Result<PathBuf, Strin
     Ok(workspace)
 }
 
-fn expand_home_path(path: &str) -> Result<PathBuf, String> {
-    let path = path.trim();
-    if path == "~" {
+fn expand_home_path(path: impl AsRef<Path>) -> Result<PathBuf, String> {
+    let path = path.as_ref();
+    if path.as_os_str().is_empty() {
+        return Err("Task workspace path is unavailable".to_owned());
+    }
+    if path == Path::new("~") {
         return dirs::home_dir().ok_or_else(|| "Home directory is unavailable".to_owned());
     }
-    if let Some(relative) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+    if let Some(relative) = path
+        .to_str()
+        .and_then(|text| text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\")))
+    {
         return dirs::home_dir()
             .map(|home| home.join(relative))
             .ok_or_else(|| "Home directory is unavailable".to_owned());
     }
-    Ok(PathBuf::from(path))
+    Ok(path.to_path_buf())
 }
 
 fn copy_and_digest(
@@ -319,16 +374,42 @@ mod tests {
 
     #[test]
     fn image_generation_native_snapshot_keeps_one_source_for_metadata_and_published_bytes() {
-        let workspace = tempfile::tempdir().unwrap();
-        let source = workspace.path().join("source.png");
-        image::RgbaImage::new(2, 3).save(&source).unwrap();
-        let expected = fs::read(&source).unwrap();
-        let opened = File::open(&source).unwrap();
-        fs::rename(&source, workspace.path().join("previous.png")).unwrap();
-        image::RgbaImage::new(5, 7).save(&source).unwrap();
-        let artifact =
-            materialize_opened_image(opened, &workspace.path().canonicalize().unwrap()).unwrap();
-        assert_eq!((artifact.width, artifact.height), (2, 3));
-        assert_eq!(fs::read(artifact.absolute_path).unwrap(), expected);
+        let root_guard = tempfile::tempdir().unwrap();
+        let root = root_guard.path().canonicalize().unwrap();
+        for name in ["workspace", " leading-and-trailing "] {
+            let requested = root.join(name);
+            let neighbor = root.join(name.trim_end());
+            fs::create_dir_all(&requested).unwrap();
+            fs::create_dir_all(&neighbor).unwrap();
+            let workspace = canonical_workspace(&requested).unwrap();
+            assert_eq!(workspace, requested.canonicalize().unwrap());
+            let source = workspace.join(" source.png ");
+            image::RgbaImage::new(2, 3)
+                .save_with_format(&source, ImageFormat::Png)
+                .unwrap();
+            let expected = fs::read(&source).unwrap();
+            let opened = File::open(&source).unwrap();
+            fs::rename(&source, workspace.join("previous.png")).unwrap();
+            image::RgbaImage::new(5, 7)
+                .save_with_format(&source, ImageFormat::Png)
+                .unwrap();
+            let artifact = materialize_opened_image(opened, &workspace).unwrap();
+            assert_eq!((artifact.width, artifact.height), (2, 3));
+            assert_eq!(
+                fs::read(workspace.join(&artifact.relative_path)).unwrap(),
+                expected
+            );
+            let current =
+                materialize_generated_image(source.to_str().unwrap(), workspace.to_str().unwrap())
+                    .unwrap();
+            assert_eq!((current.width, current.height), (5, 7));
+            assert_eq!(
+                fs::read(workspace.join(current.relative_path)).unwrap(),
+                fs::read(&source).unwrap()
+            );
+            if requested != neighbor {
+                assert!(!neighbor.join("outputs").exists());
+            }
+        }
     }
 }
