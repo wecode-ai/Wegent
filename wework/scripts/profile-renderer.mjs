@@ -1156,6 +1156,12 @@ export function createDesktopScenario({
           `window.__weworkProfileTurnUpdates.stop(${JSON.stringify(taskId)})`
         )
         probingTurnUpdates = false
+        // The model completion is released after endMetrics. Include the native
+        // settled update in a separate diagnostic window, without extending the
+        // streaming CPU budget or starting a CPU profiler during measurement.
+        const settlementWindow = enforceBudgets
+          ? { start: endMetrics, end: await readSingleTaskRendererMetrics() }
+          : undefined
         if (enforceBudgets) await command('Performance.disable')
         assert.ok(
           turnUpdates.some(update => update.status === 'started'),
@@ -1217,6 +1223,7 @@ export function createDesktopScenario({
             start: { ...start, ...singleTaskStartMetrics },
             end: { ...end, ...endMetrics },
           },
+          settlementWindow,
           concurrentCpuPercent,
           concurrentCpuSamples,
           turnUpdates,
