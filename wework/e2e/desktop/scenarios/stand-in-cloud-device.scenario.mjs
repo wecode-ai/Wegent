@@ -210,6 +210,23 @@ export function createDesktopScenario({
       timeoutMs: uiTimeoutMs,
     })
   }
+  async function verifyReopenedHistory(
+    control,
+    chatSelector,
+    firstReply,
+    followupReply,
+    otherReply
+  ) {
+    const text = await control.command('getText', chatSelector)
+    const firstIndex = text.indexOf(firstReply)
+    assert.ok(firstIndex >= 0, 'The reopened role lost its original reply')
+    assert.ok(
+      text.indexOf(followupReply) > firstIndex,
+      'The follow-up must follow its original reply'
+    )
+    assert.equal(text.includes(otherReply), false, 'The role rendered the other device’s reply')
+  }
+
   async function verifyStoppedTurn(control, request, taskId, threadId, holdPrompt) {
     await until(
       () => heldTurns.has(holdPrompt),
@@ -513,7 +530,9 @@ export function createDesktopScenario({
                   : offlineSwitch
                     ? OFFLINE_SWITCH_COMPLETE
                     : reopened
-                      ? (localReopened ? LOCAL_REOPEN_COMPLETE : REOPEN_COMPLETE)
+                      ? localReopened
+                        ? LOCAL_REOPEN_COMPLETE
+                        : REOPEN_COMPLETE
                       : input.includes(LOCAL_PROMPT)
                         ? LOCAL_COMPLETE
                         : COMPLETE
@@ -817,7 +836,13 @@ export function createDesktopScenario({
         'Remote conversations must not run on the local Executor'
       )
       await sendChat(control, remoteChat, CLOUD_HOLD)
-      const cloudCancelled = await verifyStoppedTurn(control, remoteRpc, taskId, threadId, CLOUD_HOLD)
+      const cloudCancelled = await verifyStoppedTurn(
+        control,
+        remoteRpc,
+        taskId,
+        threadId,
+        CLOUD_HOLD
+      )
       assert.equal(readProfile(remoteHome).lifecycle.status, 'stopped')
       assert.ok(readProfile(remoteHome).roles.every(row => !row.enabled))
       assert.deepEqual(
@@ -853,6 +878,7 @@ export function createDesktopScenario({
         timeoutMs: modelResponseTimeoutMs,
       })
       const cloudReopened = await verifyCloudTurn(REOPEN_PROMPT, REOPEN_COMPLETE)
+      await verifyReopenedHistory(control, remoteChat, COMPLETE, REOPEN_COMPLETE, LOCAL_COMPLETE)
       assert.equal(cloudReopened.threadId, cloudFirstTurn.threadId)
       assert.notEqual(cloudReopened.turnId, cloudFirstTurn.turnId)
       assert.equal(await readPrimaryDevice(), CLOUD_DEVICE_ID)
@@ -880,6 +906,13 @@ export function createDesktopScenario({
         timeoutMs: modelResponseTimeoutMs,
       })
       const localReopened = await verifyLocalTurn(LOCAL_REOPEN_PROMPT, LOCAL_REOPEN_COMPLETE)
+      await verifyReopenedHistory(
+        control,
+        localChat,
+        LOCAL_COMPLETE,
+        LOCAL_REOPEN_COMPLETE,
+        REOPEN_COMPLETE
+      )
       assert.equal(localReopened.threadId, localFirstTurn.threadId)
       assert.notEqual(localReopened.turnId, localFirstTurn.turnId)
       assert.ok(
