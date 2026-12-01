@@ -2001,6 +2001,7 @@ fn plan_coordinate_roles<'a>(
     {
         return Err("Native subagents cannot isolate the Issue manager grant".into());
     }
+    let mut member_request = cloud_native.then(|| claude_mcp::cloud_member_request(request));
     for bot in members {
         if bot
             .get("shell_type")
@@ -2039,8 +2040,9 @@ fn plan_coordinate_roles<'a>(
                 Err(error) => return Err(error),
             }
         };
-        if cloud_native {
-            let (servers, unavailable) = claude_mcp::cloud_member_servers(request, bot);
+        if let Some(member_request) = &mut member_request {
+            member_request.bot = json!([bot]);
+            let (servers, unavailable) = claude_mcp::cloud_member_servers(member_request);
             roles.member_mcps.insert(name.clone(), servers);
             if !unavailable.is_empty() {
                 let warning = format!(

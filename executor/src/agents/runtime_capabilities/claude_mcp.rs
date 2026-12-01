@@ -243,13 +243,11 @@ fn bind_manager_roles(
 }
 
 pub(super) fn cloud_member_servers(
-    request: &ExecutionRequest,
-    bot: &Value,
+    member: &ExecutionRequest,
 ) -> (BTreeMap<String, Value>, Vec<String>) {
-    let member = cloud_member_request(request, bot);
     let context = member.variable_context();
     let mut unavailable = Vec::new();
-    let mut servers = configured_member_servers(&member);
+    let mut servers = configured_member_servers(member);
     servers.retain(|name, raw| {
         let mut bindings = BTreeMap::new();
         let result = normalize_member_server(name, raw)
@@ -266,10 +264,10 @@ pub(super) fn cloud_member_servers(
     (servers, unavailable)
 }
 
-fn cloud_member_request(request: &ExecutionRequest, bot: &Value) -> ExecutionRequest {
+pub(super) fn cloud_member_request(request: &ExecutionRequest) -> ExecutionRequest {
     let mut member = crate::agents::manager_tools::shell_request(request);
     member.extra.remove("task_token");
-    member.bot = json!([bot]);
+    member.bot = Value::Null;
     member.mcp_servers.clear();
     member
 }
@@ -906,7 +904,9 @@ mod tests {
             .arg("--agents")
             .arg(json!({"reviewer":{"prompt":"Role prompt"}}).to_string())
             .stdin("user input");
-        let (role_servers, unavailable) = cloud_member_servers(&request, &request.bot[1]);
+        let mut member_request = cloud_member_request(&request);
+        member_request.bot = json!([request.bot[1]]);
+        let (role_servers, unavailable) = cloud_member_servers(&member_request);
         assert!(unavailable.is_empty());
         let member_mcps = BTreeMap::from([("reviewer".into(), role_servers)]);
         let (bound, requires_role_exclusions) = bind_cloud_roles(
@@ -1014,6 +1014,9 @@ mod tests {
                         "headers":{"Authorization":"Bearer ${{task_token}}"}
                     },
                     "lookup":{"url":"${{backend_api_url}}/lookup"}
+                }},
+                {"name":"planner","mcp_servers":{
+                    "plan":{"url":"${{backend_api_url}}/plan"}
                 }}
             ]),
             ..Default::default()
@@ -1030,12 +1033,20 @@ mod tests {
             plan.member_mcps["reviewer"]["lookup"]["url"],
             "https://fixture.invalid/api/lookup"
         );
+        assert_eq!(plan.member_mcps["reviewer"].len(), 1);
+        assert_eq!(plan.member_mcps["planner"].len(), 1);
+        assert_eq!(
+            plan.member_mcps["planner"]["plan"]["url"],
+            "https://fixture.invalid/api/plan"
+        );
 
         request.bot[1]["mcp_servers"]["review"]
             .as_object_mut()
             .unwrap()
             .remove("headers");
-        let member = member_servers(&cloud_member_request(&request, &request.bot[1])).unwrap();
+        let mut member_request = cloud_member_request(&request);
+        member_request.bot = json!([request.bot[1]]);
+        let member = member_servers(&member_request).unwrap();
         assert_eq!(member["review"]["url"], "https://fixture.invalid/api/mcp");
     }
 
