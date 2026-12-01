@@ -35,6 +35,7 @@ const PNG = Buffer.from(IMAGE_ARTIFACT_BASE64, 'base64')
 const GALLERY_IMAGES = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="generated-image"]`
 const prompt = phase => `${PREFIX}_${phase}: draw or edit the requested verification image`
 const completed = phase => `${PREFIX}_${phase}_DONE`
+const referenceAlt = phase => `${PREFIX}_${phase}_REFERENCE`
 
 async function multipartParts(request) {
   const contentType = request.headers['content-type'] ?? ''
@@ -109,6 +110,41 @@ export function createDesktopScenario({
       `The ${phase} turn did not decode ${count} real 10x10 workspace images in its gallery`,
       uiTimeoutMs
     )
+  }
+
+  async function verifyMessageImages(control) {
+    const message = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]:has([data-testid="assistant-markdown-image"][alt=${JSON.stringify(referenceAlt(phase))}])`
+    const images = `${message} img`
+    const unresolved = `${message} :is([data-testid="generated-image-loading"], [data-testid="generated-image-error"], [data-testid="assistant-markdown-image-loading"], [data-testid="assistant-markdown-image-error"])`
+    await waitForValue(
+      async () => {
+        if (modelFailure) throw modelFailure
+        return {
+          images: JSON.parse(await control.command('getImageLoadState', images)),
+          unresolved: Number(await control.command('getElementCount', unresolved)),
+        }
+      },
+      state =>
+        state.unresolved === 0 &&
+        state.images.length === 2 &&
+        state.images.every(
+          image =>
+            image.complete &&
+            image.naturalWidth === 10 &&
+            image.naturalHeight === 10 &&
+            image.sourceProtocol === 'blob:'
+        ),
+      `The ${phase} message must display its generated artifact once and retain its ordinary reference image`,
+      uiTimeoutMs
+    )
+    for (const testId of ['generated-image', 'assistant-markdown-image']) {
+      assert.equal(
+        await control.command('getElementCount', `${message} [data-testid="${testId}"]`),
+        '1',
+        `The ${phase} message duplicated or removed its ${testId}`
+      )
+    }
+    assert.ok((await control.command('getText', message)).includes(completed(phase)))
   }
 
   return {
@@ -241,7 +277,16 @@ export function createDesktopScenario({
           } else if (phase === 'generate') generated = await savedImage(body, callId)
           else edited = await savedImage(body, callId)
           settled.add(phase)
-          events = [assistantMessage(completed(phase))]
+          const image = phase === 'generate' ? generated : edited
+          const content =
+            phase === 'unknown'
+              ? completed(phase)
+              : [
+                  completed(phase),
+                  `![${PREFIX}_${phase}_ARTIFACT](<${image.absolute_path.replaceAll('\\', '/')}>)`,
+                  `![${referenceAlt(phase)}](<${reference.replaceAll('\\', '/')}>)`,
+                ].join('\n\n')
+          events = [assistantMessage(content)]
         } else {
           const operation = phase === 'edit' ? 'edit' : 'generate'
           const argumentsValue = { prompt: prompt(phase), size: REQUEST_SIZE, n: 1 }
@@ -296,6 +341,7 @@ export function createDesktopScenario({
         )
         await waitForRuntimePaneReadyToSend(control, uiTimeoutMs)
         await verifyGallery(control, phase === 'generate' ? 1 : 2)
+        if (phase !== 'unknown') await verifyMessageImages(control)
       }
       assert.deepEqual([...settled], ['generate', 'edit', 'unknown'])
       assert.deepEqual(

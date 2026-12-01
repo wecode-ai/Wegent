@@ -1,4 +1,5 @@
 import type { Attachment } from './runtime'
+import { isAbsoluteWorkspacePath, normalizeAbsoluteWorkspacePath } from './workspace-file-contract'
 
 export interface GeneratedImageArtifact {
   id: string
@@ -10,6 +11,30 @@ export interface GeneratedImageArtifact {
   height?: number
   src?: string
   workspaceFile?: Attachment['workspace_file']
+}
+
+export function getGeneratedImagePaths(
+  images: readonly GeneratedImageArtifact[]
+): ReadonlySet<string> | undefined {
+  if (!images.length) return undefined
+  const paths = new Set<string>()
+  for (const image of images) {
+    const reference = image.workspaceFile
+    if (!reference) continue
+    const root = reference.workspace_path.endsWith('/')
+      ? reference.workspace_path
+      : `${reference.workspace_path}/`
+    const path = isAbsoluteWorkspacePath(reference.path, reference.workspace_path)
+      ? reference.path
+      : `${root}${reference.path}`
+    if (path !== path.trim()) continue
+    try {
+      paths.add(normalizeAbsoluteWorkspacePath(path, 'Invalid generated image path'))
+    } catch {
+      // An unresolved artifact must not hide an otherwise readable Markdown image.
+    }
+  }
+  return paths.size ? paths : undefined
 }
 
 const GENERATED_IMAGE_FILE_EXTENSIONS: Readonly<Record<string, string>> = {

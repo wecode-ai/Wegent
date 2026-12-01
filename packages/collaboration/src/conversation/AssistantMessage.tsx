@@ -4,6 +4,7 @@ import type {
   RequestUserInputResponse,
   TurnFileChangesSummary,
 } from '@wegent/chat-core/runtime'
+import { getGeneratedImagePaths, getGeneratedImages } from '@wegent/chat-core/generated-images'
 import type {
   RuntimeConversationTurn,
   SubagentBlock,
@@ -22,7 +23,7 @@ import { AssistantThinkingIndicator } from './AssistantThinkingIndicator'
 import { CodexMemoryCitations, CodexReferenceList } from './CodexTurnArtifacts'
 import { useConversationTranslation } from './ConversationTranslation'
 import { FileChangesCard } from './FileChangesCard'
-import { GeneratedImageGallery, getGeneratedImages } from './GeneratedImageGallery'
+import { GeneratedImageGallery } from './GeneratedImageGallery'
 import { MessageHoverActions } from './MessageHoverActions'
 import { ProcessingDurationLabel } from './ProcessingDurationLabel'
 import { useToolInteractionServices } from './ToolInteractionServices'
@@ -149,7 +150,9 @@ function AssistantMessageContent({
   hiddenRequestUserInputIds,
   onFork,
   renderProjection,
-}: AssistantMessageProps & { renderProjection: ReturnType<typeof getAssistantRenderProjection> }) {
+}: AssistantMessageProps & {
+  renderProjection: ReturnType<typeof getAssistantRenderProjection>
+}) {
   const { t } = useConversationTranslation()
   const interactions = useToolInteractionServices()
   const isCancelled = isCancelledAssistantMessage(message)
@@ -264,6 +267,10 @@ function AssistantMessageContent({
         : [],
     [displayBlocks, t]
   )
+  const generatedImagePaths = useMemo(
+    () => getGeneratedImagePaths(generatedImages),
+    [generatedImages]
+  )
   const [areHoverActionsVisible, setAreHoverActionsVisible] = useState(false)
 
   const { fileChanges } = message
@@ -325,6 +332,7 @@ function AssistantMessageContent({
             >
               <AssistantMarkdown
                 content={segment.content}
+                excludedImagePaths={generatedImagePaths}
                 isStreaming={isStreaming}
                 onOpenFile={onOpenWorkspaceFile}
                 renderVisualization={renderMessageVisualization}
@@ -486,6 +494,7 @@ function AssistantMessageContent({
             >
               <AssistantMarkdown
                 content={visibleContent}
+                excludedImagePaths={generatedImagePaths}
                 isStreaming={isStreaming}
                 onOpenFile={onOpenWorkspaceFile}
                 renderVisualization={renderMessageVisualization}

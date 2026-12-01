@@ -1,7 +1,6 @@
 import { useMemo } from 'react'
 import type { Attachment } from '@wegent/chat-core/runtime'
 import type { GeneratedImageArtifact } from '@wegent/chat-core/generated-images'
-export { getGeneratedImages } from '@wegent/chat-core/generated-images'
 import {
   AttachmentImageView,
   type AttachmentImageServices,

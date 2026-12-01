@@ -4,7 +4,7 @@ import {
   mergeRuntimeConversationTurns,
   projectRuntimeConversationTurns,
 } from '@wegent/chat-core/runtime-conversation-turns'
-import { getGeneratedImages } from './GeneratedImageGallery'
+import { getGeneratedImagePaths, getGeneratedImages } from '@wegent/chat-core/generated-images'
 
 const artifact = {
   kind: 'image_generation',
@@ -59,6 +59,46 @@ function visibleImages(turns: RuntimeConversationTurn[]) {
 }
 
 describe('generated image history reconciliation', () => {
+  it('matches complete artifact paths without collapsing different roots or POSIX filenames', () => {
+    expect(getGeneratedImagePaths([])).toBeUndefined()
+    const paths = getGeneratedImagePaths(
+      visibleImages([
+        image({
+          kind: 'image_generation',
+          images: [
+            artifact,
+            { ...artifact, source: { ...artifact.source, workspacePath: '/' } },
+            {
+              ...artifact,
+              source: { ...artifact.source, workspacePath: '/workspace ' },
+            },
+            {
+              ...artifact,
+              source: { ...artifact.source, path: 'outputs\\first.png' },
+            },
+            {
+              ...artifact,
+              source: {
+                ...artifact.source,
+                workspacePath: 'C:\\workspace',
+                path: 'outputs\\first.png',
+              },
+            },
+          ],
+        }),
+      ])
+    )!
+    expect([...paths]).toEqual([
+      '/workspace/outputs/generated-images/first.png',
+      '/outputs/generated-images/first.png',
+      '/workspace /outputs/generated-images/first.png',
+      '/workspace/outputs\\first.png',
+      'C:/workspace/outputs/first.png',
+    ])
+    expect(paths.has('/other/outputs/generated-images/first.png')).toBe(false)
+    expect(paths.has('/workspace/outputs/first.png')).toBe(false)
+  })
+
   it('preserves ordered images from one tool call through thin snapshots and explicit clearing', () => {
     const payload = {
       kind: 'image_generation',
@@ -127,7 +167,11 @@ describe('generated image history reconciliation', () => {
   })
 
   it('retains saved partial results only when generation completion is evidenced', () => {
-    const payload = { kind: 'image_generation', images: [artifact], generation_completed: true }
+    const payload = {
+      kind: 'image_generation',
+      images: [artifact],
+      generation_completed: true,
+    }
     const partial = image(payload, { status: 'error' })
     for (const status of ['error', 'done'] as const) {
       const thin = image({ kind: 'image_generation' }, { status })

@@ -1,4 +1,5 @@
 import { math } from '@streamdown/math'
+import { normalizeAbsoluteWorkspacePath } from '@wegent/chat-core/workspace-file-contract'
 import type { Element } from 'hast'
 import 'katex/dist/katex.min.css'
 import { FileReferenceIcon } from '../composer/FileReferenceIcon'
@@ -9,7 +10,7 @@ import { Folder, Link2 } from 'lucide-react'
 import { Streamdown, defaultRemarkPlugins, type ExtraProps, type StreamdownProps } from 'streamdown'
 import remarkBreaks from 'remark-breaks'
 import 'streamdown/styles.css'
-import { Tooltip } from "../controls/Tooltip"
+import { Tooltip } from '../controls/Tooltip'
 import { AssistantFollowup } from './AssistantFollowup'
 import { AssistantMarkdownImage } from './AssistantMarkdownImage'
 import { Button as ControlButton } from './Button'
@@ -29,6 +30,7 @@ import {
 } from './assistantAnnotations'
 import {
   classifyMarkdownLink,
+  localMarkdownImagePath,
   transformMarkdownUrl,
   type MarkdownLinkTarget,
 } from './assistantMarkdownLinks'
@@ -67,6 +69,24 @@ const MarkdownStreamingContext = createContext(false)
 const completeMarkdownSource = (content: string) => [content]
 const markdownPlugins = { math }
 
+function normalizedMarkdownImagePath(src: string): string | null {
+  if (src.startsWith('file://')) {
+    try {
+      const { hostname } = new URL(src)
+      if (hostname && hostname !== 'localhost') return null
+    } catch {
+      return null
+    }
+  }
+  const path = localMarkdownImagePath(src)
+  if (!path || path !== path.trim()) return null
+  try {
+    return normalizeAbsoluteWorkspacePath(path, 'Invalid Markdown image path')
+  } catch {
+    return null
+  }
+}
+
 type MarkdownPositionedNode = { position?: { start?: { line?: number } } }
 
 function sourceLineData(
@@ -84,6 +104,7 @@ export interface AssistantMarkdownProps {
   preserveLineBreaks?: boolean
   variant?: 'default' | 'document' | 'process' | 'user'
   sourceLineAnchors?: boolean
+  excludedImagePaths?: ReadonlySet<string>
   renderLink?: (href: string, text: string, children?: ReactNode) => ReactNode
   onOpenFile?: (path: string, options?: MarkdownFileOpenOptions) => void
   renderVisualization?: (part: { file: string; mode?: 'wide'; title?: string }) => ReactNode
@@ -142,7 +163,11 @@ function BufferedAssistantMarkdown({
   ...props
 }: AssistantMarkdownProps & { flushIntervalMs: number }) {
   // Keep the renderer mounted through settlement and skip parsing superseded appends.
-  const content = useBufferedStreamingText(props.content, props.isStreaming ?? false, flushIntervalMs)
+  const content = useBufferedStreamingText(
+    props.content,
+    props.isStreaming ?? false,
+    flushIntervalMs
+  )
   return <AssistantMarkdownContent {...props} content={content} />
 }
 
@@ -152,6 +177,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
   preserveLineBreaks = false,
   variant = 'default',
   sourceLineAnchors = false,
+  excludedImagePaths,
   onOpenFile,
   renderVisualization: renderVisualizationOverride,
   renderLink,
@@ -170,9 +196,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
       preprocessCjkEmphasis(
         normalizeMathDelimiters(
           protectComposerReferenceLinks(
-            variant === 'user'
-              ? content
-              : stripUnsupportedContentReferenceCitations(content)
+            variant === 'user' ? content : stripUnsupportedContentReferenceCitations(content)
           )
         )
       ),
@@ -390,15 +414,22 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
         }
         return <AssistantMarkdownLink href={href}>{children}</AssistantMarkdownLink>
       },
-      img: ({ src, alt, node }: { src?: string | Blob; alt?: string } & ExtraProps) => (
-        <AssistantMarkdownImage
-          src={typeof src === 'string' ? src.trim() : undefined}
-          alt={alt}
-          sourceLine={sourceLineAnchors ? node?.position?.start?.line : undefined}
-        />
-      ),
+      img: ({ src, alt, node }: { src?: string | Blob; alt?: string } & ExtraProps) => {
+        const imageSrc = typeof src === 'string' ? src.trim() : undefined
+        if (excludedImagePaths?.size && imageSrc) {
+          const path = normalizedMarkdownImagePath(imageSrc)
+          if (path && excludedImagePaths.has(path)) return null
+        }
+        return (
+          <AssistantMarkdownImage
+            src={imageSrc}
+            alt={alt}
+            sourceLine={sourceLineAnchors ? node?.position?.start?.line : undefined}
+          />
+        )
+      },
     }),
-    [headingClasses, variant, sourceLineAnchors]
+    [headingClasses, variant, sourceLineAnchors, excludedImagePaths]
   )
 
   return (
@@ -409,7 +440,9 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
         >
           {contentParts.map((part, index) => {
             if (part.kind === 'visualization') {
-              return <Fragment key={`${part.file}-${index}`}>{renderVisualization?.(part)}</Fragment>
+              return (
+                <Fragment key={`${part.file}-${index}`}>{renderVisualization?.(part)}</Fragment>
+              )
             }
             const key = `markdown-${index}`
             const isLastPart = index === contentParts.length - 1
@@ -447,7 +480,9 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
               >
                 {markdown}
               </WindowedMarkdownChunk>
-            ) : markdown
+            ) : (
+              markdown
+            )
           })}
         </div>
       </MarkdownFileOpenContext.Provider>
@@ -548,6 +583,7 @@ function areAssistantMarkdownPropsEqual(
     previous.isStreaming === next.isStreaming &&
     previous.preserveLineBreaks === next.preserveLineBreaks &&
     previous.sourceLineAnchors === next.sourceLineAnchors &&
+    previous.excludedImagePaths === next.excludedImagePaths &&
     previous.renderVisualization === next.renderVisualization &&
     previous.variant === next.variant &&
     previous.onOpenFile === next.onOpenFile &&

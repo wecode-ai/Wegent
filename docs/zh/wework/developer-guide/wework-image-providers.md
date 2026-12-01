@@ -8,7 +8,7 @@ Wework 的通用生图入口使用 OpenAI Images 协议。Executor 提供 `wewor
 
 ## 对话入口与默认 OpenAI 服务
 
-用户在当前对话中描述出图需求，或附图后描述修改要求。模型调用 `wework_images.generate` / `wework_images.edit`，取得保存后的绝对图片路径，再通过现有 Markdown 图片预览展示。继续改图时传递该会话中的原始文件，不能把缩略图或 Base64 文本当作原图。用户只需描述生图参数；服务地址、认证和模型默认值由已保存的服务或插件配置提供，不要求用户填写 Team、任务 ID 或运行 Shell 命令。
+用户在当前对话中描述出图需求，或附图后描述修改要求。模型调用 `wework_images.generate` / `wework_images.edit`，取得保存后的绝对图片路径，宿主通过会话图片画廊展示产物。正文明确引用同一产物文件时不再重复显示图片，其他图片、文字和链接保留；展示去重不改写原始消息或工具结果。继续改图时传递该会话中的原始文件，不能把缩略图或 Base64 文本当作原图。用户只需描述生图参数；服务地址、认证和模型默认值由已保存的服务或插件配置提供，不要求用户填写 Team、任务 ID 或运行 Shell 命令。
 
 在 **设置 → 个人 → 模型 → 展开接口 → 编辑模型** 中使用现有的 **图片生成** 开关。通过 OpenAI 服务商配置 API Key 和 API Base URL；标准地址为 `https://api.openai.com/v1`。自定义 OpenAI 兼容地址还必须实际提供 Images 接口。配置说明见[模型设置](../user-guide/model-settings.md)。
 

@@ -129,9 +129,66 @@ it('anchors document Markdown blocks to source lines only when requested', async
   expect(container.querySelector('[data-source-line="1"]')?.textContent).toBe('Heading')
   expect(container.querySelector('[data-source-line="3"]')?.textContent).toBe('Paragraph')
   expect(container.querySelector('[data-source-line="5"]')?.textContent).toContain('item')
-  expect(container.querySelector('[data-source-line="7"]')?.textContent).toBe(
-    'Closing paragraph.'
+  expect(container.querySelector('[data-source-line="7"]')?.textContent).toBe('Closing paragraph.')
+})
+
+it('updates only duplicate image rendering when artifacts arrive after the same streaming text', async () => {
+  const sources = [
+    ['Generated', 'file:///workspace/outputs/generated%20image.png'],
+    ['Other', '/other/outputs/generated%20image.png'],
+    ['Remote', 'file://server/workspace/outputs/generated%20image.png'],
+    ['Root space', 'file://localhost/workspace%20/outputs/first.png'],
+    ['Windows', 'file:///C:/workspace/outputs/first.png'],
+    ['POSIX backslash', 'file:///workspace/outputs%5Cfirst.png'],
+    ['POSIX slash', '/workspace/outputs/first.png'],
+    ['Filename space', 'file:///workspace/outputs/generated%20image.png%20'],
+    ['Relative', 'outputs/generated%20image.png'],
+    ['HTTPS', 'https://example.test/workspace/outputs/generated%20image.png'],
+  ]
+  const content = [
+    'The generated image is ready.',
+    ...sources.map(([alt, src]) => `![${alt}](${src})`),
+    '[Download](file:///workspace/outputs/generated%20image.png)',
+  ].join('\n\n')
+  const services = {
+    ...browserMarkdownServices,
+    resolveImageUrl: async () => 'https://preview.test/image.png',
+  }
+  const render = async (excludedImagePaths?: ReadonlySet<string>) => {
+    await act(async () =>
+      root.render(
+        <MarkdownServicesProvider value={services}>
+          <AssistantMarkdown
+            content={content}
+            isStreaming
+            excludedImagePaths={excludedImagePaths}
+          />
+        </MarkdownServicesProvider>
+      )
+    )
+  }
+  await render()
+  expect(container.querySelectorAll('img')).toHaveLength(sources.length)
+  await render(
+    new Set([
+      '/workspace/outputs/generated image.png',
+      '/workspace /outputs/first.png',
+      'C:/workspace/outputs/first.png',
+      '/workspace/outputs\\first.png',
+    ])
   )
+  expect([...container.querySelectorAll('img')].map(image => image.alt)).toEqual([
+    'Other',
+    'Remote',
+    'POSIX slash',
+    'Filename space',
+    'Relative',
+    'HTTPS',
+  ])
+  expect(container.textContent).toContain('The generated image is ready.')
+  expect(container.textContent).toContain('Download')
+  await render()
+  expect(container.querySelectorAll('img')).toHaveLength(sources.length)
 })
 
 it.each([
@@ -273,15 +330,15 @@ it('finalizes incomplete process Markdown without keeping synthetic delimiters',
   expect(container.textContent).toContain('**unfinished')
 })
 
-it.each([
-  ':codex-file-citation{path="report.md"}',
-  ':codex-followup[Continue]{prompt="Next"}',
-])('does not reparse completed annotations at completion: %s', async content => {
-  await act(async () => root.render(<AssistantMarkdown content={content} isStreaming />))
-  const parsed = parses.length
-  expect(parsed).toBeGreaterThan(0)
-  const rendered = container.innerHTML
-  await act(async () => root.render(<AssistantMarkdown content={content} />))
-  expect(parses).toHaveLength(parsed)
-  expect(container.innerHTML).toBe(rendered)
-})
+it.each([':codex-file-citation{path="report.md"}', ':codex-followup[Continue]{prompt="Next"}'])(
+  'does not reparse completed annotations at completion: %s',
+  async content => {
+    await act(async () => root.render(<AssistantMarkdown content={content} isStreaming />))
+    const parsed = parses.length
+    expect(parsed).toBeGreaterThan(0)
+    const rendered = container.innerHTML
+    await act(async () => root.render(<AssistantMarkdown content={content} />))
+    expect(parses).toHaveLength(parsed)
+    expect(container.innerHTML).toBe(rendered)
+  }
+)
