@@ -973,3 +973,74 @@ test('read operations preserve collection checkpoints and actual native errors',
     )
   }
 })
+
+test('resolves own identity through getSelf when listProfiles omits userName', async () => {
+  const calls = []
+  const ctx = {
+    cli: {
+      async callTool(alias, input) {
+        assert.equal(alias, 'dingtalk')
+        calls.push(structuredClone(input))
+        if (input.tool === 'listProfiles')
+          return {
+            currentProfile: 'corp:user',
+            profiles: [
+              {
+                profile: 'corp:user',
+                corpId: 'corp',
+                userId: 'user',
+                isCurrent: true,
+                isOrgCurrent: true,
+                status: 'active',
+              },
+            ],
+          }
+        if (input.tool === 'getSelf')
+          return {
+            success: true,
+            result: [{ orgEmployeeModel: { openDingTalkId: 'own-from-get-self' } }],
+          }
+        if (input.tool === 'listMentions')
+          return {
+            result: {
+              conversationMessagesList: [
+                conversation('selected', false, 'alice'),
+                conversation('selected', false, 'own-from-get-self'),
+              ],
+              hasMore: false,
+              nextCursor: '0',
+            },
+          }
+        if (input.tool === 'listConversation')
+          return {
+            contractVersion: 'im.message-list.v1',
+            paginationKnown: true,
+            hasMore: false,
+            complete: true,
+            failedCount: 0,
+            failures: [],
+            messages: [
+              nativeMessage('own-msg', { senderId: 'own-from-get-self' }),
+              nativeMessage('other-msg', { senderId: 'alice' }),
+            ],
+          }
+        assert.fail(`Unexpected operation: ${input.tool}`)
+      },
+    },
+  }
+  const source = readSource('group')
+  const provider = createProvider()
+  assert.deepEqual(await provider.validate(ctx, source), source)
+  const collected = await provider.collect(ctx, {
+    source,
+    checkpoint: { after: source.enabledAfter, until: '2026-10-25T00:00:00Z', cursor: '0' },
+  })
+  assert.equal(collected.events.length, 1)
+  assert.equal(collected.events[0].senderId, 'alice')
+  const history = await provider.readSource(ctx, { source, query: { limit: 2 } })
+  assert.equal(history.items.length, 2)
+  assert.equal(history.items.find(item => item.id === 'own-msg')?.isOwn, true)
+  assert.equal(history.items.find(item => item.id === 'other-msg')?.isOwn, false)
+  assert.equal(calls.filter(call => call.tool === 'searchUsers').length, 0)
+  assert.equal(calls.filter(call => call.tool === 'getSelf').length, 1)
+})

@@ -9,6 +9,7 @@ pub(super) async fn run<T: super::super::PluginAuthTransport>(
     transport: T,
     home: PathBuf,
     connected: Arc<AtomicBool>,
+    cloud: bool,
     cancel: watch::Receiver<bool>,
     requested: mpsc::Receiver<ReconciliationRequest>,
     pending_logins: Arc<PendingLogins>,
@@ -19,7 +20,7 @@ pub(super) async fn run<T: super::super::PluginAuthTransport>(
     tokio::select! {
         biased;
         _ = run_logins(transport.clone(), &home, &connected, cancel.clone(), pending_logins.clone()) => {},
-        _ = run_ordinary(transport, &home, &connected, cancel, requested, pending_logins, interval) => {},
+        _ = run_ordinary(transport, &home, &connected, cloud, cancel, requested, pending_logins, interval) => {},
     }
 }
 
@@ -62,7 +63,7 @@ async fn run_logins<T: super::super::PluginAuthTransport>(
         }
         offline_retry = None;
         let batch = pending_logins.take();
-        let mut reconciler = Reconciler::new(pending_logins.clone());
+        let mut reconciler = Reconciler::new(pending_logins.clone(), false);
         let transport = transport.clone();
         let home = home.to_owned();
         let actions = actions.clone();
@@ -84,13 +85,14 @@ async fn run_ordinary<T: super::super::PluginAuthTransport>(
     transport: T,
     home: &Path,
     connected: &AtomicBool,
+    cloud: bool,
     mut cancel: watch::Receiver<bool>,
     mut requested: mpsc::Receiver<ReconciliationRequest>,
     pending_logins: Arc<PendingLogins>,
     interval: Duration,
 ) {
     let mut inventory = crate::services::capability_activation::subscribe_changes();
-    let mut reconciler = Reconciler::new(pending_logins.clone());
+    let mut reconciler = Reconciler::new(pending_logins.clone(), cloud);
     let mut audit = tokio::time::Instant::now();
     let mut cycle_retry = None;
     let mut failures = 0_u32;

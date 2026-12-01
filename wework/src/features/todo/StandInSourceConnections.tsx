@@ -367,8 +367,8 @@ function StandInSourceConnectionsContent({
     [provider.availability.accountName, provider.availability.organizationName]
       .filter(Boolean)
       .join(' · ') ||
-    provider.availability.accountId ||
-    provider.availability.profile
+    provider.availability.profile ||
+    provider.availability.accountId
   if (authorizationRequired)
     return (
       <section
@@ -394,9 +394,23 @@ function StandInSourceConnectionsContent({
                   {t('standIn.workspace.connect_source', { name: provider.displayName })}
                 </ControlButton>
               ) : (
-                <p className="text-sm text-text-secondary">
-                  {t('standIn.workspace.authorize_on_device')}
-                </p>
+                <div className="space-y-2">
+                  <p className="text-sm text-text-secondary">
+                    {t('standIn.workspace.authorize_on_device')}
+                  </p>
+                  {deviceId !== localDeviceId && onReady && (
+                    <ControlButton
+                      variant="unstyled"
+                      type="button"
+                      data-testid={`${prefix}-refresh`}
+                      disabled={disabled}
+                      onClick={onReady}
+                      className="min-h-9 text-sm underline"
+                    >
+                      {t('standIn.workspace.connection_retry')}
+                    </ControlButton>
+                  )}
+                </div>
               )}
             </>
           }

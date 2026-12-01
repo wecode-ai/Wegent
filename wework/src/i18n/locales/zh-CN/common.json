@@ -6514,7 +6514,7 @@
       "select_resource": "选择",
       "add_selected": "添加所选（{{count}}）",
       "clear_selection": "清空选择",
-      "authorize_on_device": "请在所选执行设备上连接账号后刷新。",
+      "authorize_on_device": "请先在本地设备完成账号授权，或在插件管理中为该设备授权，然后刷新。",
       "switch_role": "切换助理",
       "calendar_event": "事项说明",
       "connection_account": "账号",

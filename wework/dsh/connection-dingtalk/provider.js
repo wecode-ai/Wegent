@@ -828,8 +828,10 @@ async function ownIdentity(ctx, source, cache) {
     throw Object.assign(new Error('Authorize the account'), {
       code: 'connector_auth_required',
     })
+  if (typeof account.userName !== 'string' || !account.userName.trim())
+    return reviewOwnerId(ctx, source, cache)
   const users = await readTool(ctx, 'searchUsers', {
-    query: required(account, 'userName'),
+    query: account.userName,
     profile,
   })
   const user = users.result?.find(row => row.userId === account.userId)

@@ -15,8 +15,10 @@ use axum::{
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
+    future::Future,
     io::Write,
     path::PathBuf,
+    pin::Pin,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, OnceLock,
@@ -33,6 +35,12 @@ pub(super) enum ReconciliationRequest {
     Target(u64),
 }
 
+type LocalExecutor = Arc<
+    dyn Fn(ExecutionRequest) -> Pin<Box<dyn Future<Output = Result<String, AuthError>> + Send>>
+        + Send
+        + Sync,
+>;
+
 #[derive(Clone)]
 struct Endpoint {
     url: String,
@@ -43,6 +51,7 @@ struct Endpoint {
     reconcile: tokio::sync::mpsc::Sender<ReconciliationRequest>,
     pending_logins: Arc<PendingLogins>,
     account_scope: Arc<dyn Fn() -> Option<Value> + Send + Sync>,
+    execute: LocalExecutor,
 }
 
 fn endpoint() -> &'static Mutex<Option<Endpoint>> {
@@ -86,6 +95,20 @@ pub(super) fn lifecycle_sender(
 pub(super) fn account_scope() -> Option<Value> {
     let scope = endpoint().lock().ok()?.as_ref()?.account_scope.clone();
     scope()
+}
+
+pub(crate) fn is_available() -> bool {
+    endpoint().lock().ok().is_some_and(|guard| guard.is_some())
+}
+
+pub(crate) async fn execute_local(request: ExecutionRequest) -> Result<String, AuthError> {
+    let executor = endpoint()
+        .lock()
+        .map_err(|_| AuthError("plugin_auth_broker_unavailable"))?
+        .as_ref()
+        .map(|endpoint| endpoint.execute.clone())
+        .ok_or(AuthError("plugin_auth_broker_unavailable"))?;
+    executor(request).await
 }
 
 /// Backend registration requests a full audit.
@@ -185,7 +208,23 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
         cancel.subscribe(),
         reconcile.clone(),
     );
+    let capacity = Arc::new(Semaphore::new(16));
     let scope_transport = transport.clone();
+    let local_transport = transport.clone();
+    let local_home = home.clone();
+    let local_connected = connected.clone();
+    let local_cancel = cancel.clone();
+    let local_capacity = capacity.clone();
+    let local_execute: LocalExecutor = Arc::new(move |request| {
+        Box::pin(run_authorized_request(
+            local_transport.clone(),
+            local_home.clone(),
+            local_connected.clone(),
+            local_cancel.clone(),
+            local_capacity.clone(),
+            Ok(request),
+        ))
+    });
     let endpoint_value = Endpoint {
         url: format!("http://{address}/v1/run"),
         token,
@@ -195,6 +234,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
         reconcile,
         pending_logins: pending_logins.clone(),
         account_scope: Arc::new(move || scope_transport.account_scope()),
+        execute: local_execute,
     };
     let revocation_transport = transport.clone();
     let revocation_home = endpoint_value.home.clone();
@@ -218,6 +258,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
         transport.clone(),
         endpoint_value.home.clone(),
         connected.clone(),
+        cloud,
         cancel.subscribe(),
         requested,
         pending_logins,
@@ -228,7 +269,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
         endpoint: endpoint_value.clone(),
         connected,
         cancel: cancel.clone(),
-        capacity: Arc::new(Semaphore::new(16)),
+        capacity,
     };
     let app = Router::new()
         .route("/v1/run", post(run::<T>))
@@ -284,25 +325,113 @@ async fn run_authorized<T: super::PluginAuthTransport>(
     state: BrokerState<T>,
     body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
 ) -> Result<String, AuthError> {
-    if !state
-        .transport
-        .available(state.connected.load(Ordering::Acquire))
-    {
+    let request = body
+        .map_err(|_| AuthError("plugin_auth_invalid_request"))
+        .and_then(|Json(value)| {
+            serde_json::from_value(value).map_err(|_| AuthError("plugin_auth_invalid_request"))
+        });
+    run_authorized_request(
+        state.transport,
+        state.endpoint.home,
+        state.connected,
+        state.cancel,
+        state.capacity,
+        request,
+    )
+    .await
+}
+
+async fn run_authorized_request<T: super::PluginAuthTransport>(
+    transport: T,
+    home: PathBuf,
+    connected: Arc<AtomicBool>,
+    cancel: watch::Sender<bool>,
+    capacity: Arc<Semaphore>,
+    request: Result<ExecutionRequest, AuthError>,
+) -> Result<String, AuthError> {
+    if !transport.available(connected.load(Ordering::Acquire)) {
         return Err(AuthError("plugin_auth_backend_unavailable"));
     }
-    let _permit = state
-        .capacity
+    let _permit = capacity
         .try_acquire()
         .map_err(|_| AuthError("plugin_auth_broker_busy"))?;
-    let Json(value) = body.map_err(|_| AuthError("plugin_auth_invalid_request"))?;
-    let request: ExecutionRequest =
-        serde_json::from_value(value).map_err(|_| AuthError("plugin_auth_invalid_request"))?;
-    let mut cancelled = state.cancel.subscribe();
+    let request = request?;
+    let mut cancelled = cancel.subscribe();
     if *cancelled.borrow() {
         return Err(AuthError("plugin_auth_backend_unavailable"));
     }
     tokio::select! {
-        result = execute(state.transport, &state.endpoint.home, request) => result,
+        result = execute(transport, &home, request) => result,
         _ = cancelled.changed() => Err(AuthError("plugin_auth_backend_unavailable")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugin_account_auth::PluginAuthTransport;
+    use std::time::Duration;
+    use tokio::sync::Barrier;
+
+    #[derive(Clone)]
+    struct BarrierTransport {
+        barrier: Arc<Barrier>,
+    }
+
+    impl PluginAuthTransport for BarrierTransport {
+        fn exchange<'a>(
+            &'a self,
+            operation: &'a str,
+            _: Value,
+            _: Duration,
+        ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'a>> {
+            let barrier = self.barrier.clone();
+            let is_execute = operation == "plugin.auth.execute";
+            Box::pin(async move {
+                if is_execute {
+                    barrier.wait().await;
+                    Ok(json!({"success": false, "error": "plugin_auth_device_not_granted"}))
+                } else {
+                    Ok(json!({"success": true, "packages": []}))
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn local_execute_runs_concurrently_for_cloud_and_local_modes() {
+        let home = tempfile::tempdir().unwrap();
+        let req = || ExecutionRequest {
+            installed_plugin_id: 42,
+            connector_slug: "dingtalk".into(),
+            account_id: None,
+            args: vec!["account-status".into()],
+            working_directory: None,
+        };
+        for cloud in [true, false] {
+            let connected = Arc::new(AtomicBool::new(true));
+            let transport = BarrierTransport {
+                barrier: Arc::new(Barrier::new(2)),
+            };
+            let running = start(transport, home.path().to_owned(), connected.clone(), cloud)
+                .await
+                .unwrap();
+            assert!(is_available());
+            let (first, second) = tokio::time::timeout(Duration::from_secs(2), async {
+                tokio::join!(execute_local(req()), execute_local(req()))
+            })
+            .await
+            .expect("concurrent execute_local calls must not serialize");
+            assert_eq!(first, Err(AuthError("plugin_auth_device_not_granted")));
+            assert_eq!(second, Err(AuthError("plugin_auth_device_not_granted")));
+
+            connected.store(false, Ordering::Release);
+            assert_eq!(
+                execute_local(req()).await,
+                Err(AuthError("plugin_auth_backend_unavailable"))
+            );
+            drop(running);
+            assert!(!is_available());
+        }
     }
 }
