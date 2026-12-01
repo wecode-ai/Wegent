@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 use serde_json::{json, Value};
 
@@ -118,7 +122,7 @@ pub(super) fn prepare(
     bind_available_context(&mut servers, request, &mut environment);
     let mut managed = BTreeMap::new();
     if manager {
-        spec = bind_manager_roles(request, spec, &servers)?;
+        spec = bind_manager_roles(request, spec, &servers, &environment)?;
     }
     super::inject_managed_wework_mcps(original, &mut managed)?;
     for (name, server) in &mut managed {
@@ -128,7 +132,8 @@ pub(super) fn prepare(
     let mut requires_role_exclusions = false;
     if !manager {
         if let Some(plan) = super::cloud_coordinate_roles(request)? {
-            (spec, requires_role_exclusions) = bind_cloud_roles(spec, &servers, plan.member_mcps)?;
+            (spec, requires_role_exclusions) =
+                bind_cloud_roles(spec, &servers, &environment, plan.member_mcps)?;
         }
     }
     let config = json!({"mcpServers": servers});
@@ -212,7 +217,9 @@ fn bind_manager_roles(
     request: &ExecutionRequest,
     spec: CommandSpec,
     parent: &BTreeMap<String, Value>,
+    environment: &BTreeMap<String, String>,
 ) -> Result<CommandSpec, String> {
+    let parent = comparable_parent_transports(parent, environment);
     let mut roles = serde_json::to_value(super::coordinate_roles(request, "ClaudeCode")?)
         .map_err(|e| e.to_string())?;
     let mut member = request.clone();
@@ -221,7 +228,7 @@ fn bind_manager_roles(
         let role_name = super::native_role_name(bot);
         let role = &mut roles[&role_name];
         member.bot = json!([bot]);
-        let (member_mcps, shared) = role_transports(member_servers(&member)?, &role_name, parent)?;
+        let (member_mcps, shared) = role_transports(member_servers(&member)?, &role_name, &parent);
         if role.get("tools").is_some() {
             let names = shared.iter().map(String::as_str).chain(
                 member_mcps
@@ -270,6 +277,7 @@ fn cloud_member_request(request: &ExecutionRequest, bot: &Value) -> ExecutionReq
 fn bind_cloud_roles(
     spec: CommandSpec,
     parent: &BTreeMap<String, Value>,
+    environment: &BTreeMap<String, String>,
     member_mcps: BTreeMap<String, BTreeMap<String, Value>>,
 ) -> Result<(CommandSpec, bool), String> {
     let mut args = spec.args().to_owned();
@@ -280,11 +288,16 @@ fn bind_cloud_roles(
     args.drain(index..index + 2);
     let mut requires_role_exclusions = false;
     let mut has_inline_transport = false;
+    let parent = comparable_parent_transports(parent, environment);
     for (name, servers) in member_mcps {
         if let Some(role) = roles.get_mut(&name) {
-            let (mcp, shared) = role_transports(servers, &name, parent)?;
+            let (mcp, shared) = role_transports(servers, &name, &parent);
             let mut excluded = Vec::new();
-            for server_name in parent.keys().filter(|server| !shared.contains(*server)) {
+            for server_name in parent
+                .keys()
+                .copied()
+                .filter(|server| !shared.contains(*server))
+            {
                 if !valid_mcp_alias(server_name) {
                     return Err(
                         "ClaudeCode cannot reliably exclude a parent MCP with an unsupported name"
@@ -360,32 +373,53 @@ fn member_servers(member: &ExecutionRequest) -> Result<BTreeMap<String, Value>, 
     Ok(servers)
 }
 
+fn comparable_parent_transports<'a>(
+    servers: &'a BTreeMap<String, Value>,
+    environment: &BTreeMap<String, String>,
+) -> BTreeMap<&'a str, Option<Value>> {
+    servers
+        .iter()
+        .map(|(name, server)| {
+            let mut transport =
+                crate::agents::claude_options::normalize_mcp_server_for_claude(server);
+            let resolved = super::mcp_environment::resolve_context(&mut transport, environment)
+                .ok()
+                .map(|()| transport);
+            (name.as_str(), resolved)
+        })
+        .collect()
+}
+
 fn role_transports(
     servers: BTreeMap<String, Value>,
     role_name: &str,
-    parent: &BTreeMap<String, Value>,
-) -> Result<(Vec<Value>, std::collections::BTreeSet<String>), String> {
+    parent: &BTreeMap<&str, Option<Value>>,
+) -> (Vec<Value>, BTreeSet<String>) {
     let mut member_mcps = Vec::new();
-    let mut shared = std::collections::BTreeSet::new();
+    let mut shared = BTreeSet::new();
+    let mut occupied: BTreeSet<_> = servers.keys().cloned().collect();
     for (name, server) in servers {
-        if parent.get(&name) == Some(&server) {
+        if parent.get(name.as_str()).and_then(Option::as_ref) == Some(&server) {
             shared.insert(name);
             continue;
         }
-        let alias = if parent.contains_key(&name) {
+        let alias = if parent.contains_key(name.as_str()) {
             use sha2::{Digest, Sha256};
             let scope = format!("{:x}", Sha256::digest(role_name.as_bytes()));
-            let alias = format!("bot_{}_{name}", &scope[..12]);
-            if parent.contains_key(&alias) {
-                return Err("Conflicting native role MCP namespace".into());
-            }
+            let prefix = format!("bot_{}_{name}", &scope[..12]);
+            let alias = std::iter::once(prefix.clone())
+                .chain((1..).map(|suffix| format!("{prefix}_{suffix}")))
+                .find(|alias| {
+                    !parent.contains_key(alias.as_str()) && occupied.insert(alias.clone())
+                })
+                .expect("MCP aliases cannot exhaust the available suffixes");
             alias
         } else {
             name
         };
         member_mcps.push(json!({(alias): server}));
     }
-    Ok((member_mcps, shared))
+    (member_mcps, shared)
 }
 
 fn initialize_roles(spec: CommandSpec, roles: Value) -> Result<CommandSpec, String> {
@@ -878,6 +912,7 @@ mod tests {
         let (bound, requires_role_exclusions) = bind_cloud_roles(
             spec.clone(),
             &BTreeMap::from([("review".into(), root.clone())]),
+            &BTreeMap::new(),
             member_mcps.clone(),
         )
         .unwrap();
@@ -901,6 +936,7 @@ mod tests {
                 .arg(json!({"reviewer":{"prompt":"Role prompt"}}).to_string())
                 .stdin("user input"),
             &BTreeMap::from([("review".into(), root)]),
+            &BTreeMap::new(),
             BTreeMap::from([("reviewer".into(), BTreeMap::new())]),
         )
         .unwrap();
@@ -914,10 +950,55 @@ mod tests {
         assert!(!degraded.args()[1].contains("member-fixture"));
         assert_eq!(degraded.stdin_input(), Some("user input"));
         let (_, requires_role_exclusions) =
-            bind_cloud_roles(spec, &BTreeMap::new(), member_mcps).unwrap();
+            bind_cloud_roles(spec, &BTreeMap::new(), &BTreeMap::new(), member_mcps).unwrap();
         assert!(!requires_role_exclusions);
         assert!(!supports_mcp_exclusions("2.1.143 (Claude Code)"));
         assert!(supports_mcp_exclusions("2.1.310 (Claude Code)"));
+    }
+
+    #[test]
+    fn role_transports_compare_resolved_values_and_keep_registration_names_unique() {
+        let context_key = context_variable("backend_api_url");
+        let root = BTreeMap::from([(
+            "review".into(),
+            json!({"type":"http","url":format!("${{{context_key}}}/mcp")}),
+        )]);
+        let resolved = comparable_parent_transports(
+            &root,
+            &BTreeMap::from([(context_key, "https://root.fixture.invalid".into())]),
+        );
+        let identical = json!({"type":"http","url":"https://root.fixture.invalid/mcp"});
+        let distinct = json!({"type":"http","url":"https://member.fixture.invalid/mcp"});
+        let (inline, shared) = role_transports(
+            BTreeMap::from([("review".into(), identical)]),
+            "worker",
+            &resolved,
+        );
+        assert!(inline.is_empty());
+        assert_eq!(shared, BTreeSet::from(["review".into()]));
+        assert!(root["review"]["url"].as_str().unwrap().starts_with("${"));
+
+        let (initial, _) = role_transports(
+            BTreeMap::from([("review".into(), distinct.clone())]),
+            "worker",
+            &resolved,
+        );
+        let alias = initial[0].as_object().unwrap().keys().next().unwrap();
+        let (inline, _) = role_transports(
+            BTreeMap::from([
+                ("review".into(), distinct.clone()),
+                (alias.clone(), json!({})),
+            ]),
+            "worker",
+            &resolved,
+        );
+        let registered: BTreeMap<_, _> = inline
+            .iter()
+            .flat_map(|entry| entry.as_object().unwrap())
+            .collect();
+        assert_eq!(registered.len(), 2);
+        assert_eq!(registered[alias], &json!({}));
+        assert_eq!(registered[&format!("{alias}_1")], &distinct);
     }
 
     #[test]
