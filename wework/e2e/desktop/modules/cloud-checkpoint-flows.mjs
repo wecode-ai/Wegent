@@ -69,6 +69,8 @@ import {
   WORKBENCH_READY_TIMEOUT_MS,
   assert,
   createSingleRootLocalProject,
+  FRESH_CHAT_PROMPT,
+  FRESH_CHAT_COMPLETION_TEXT,
   fetchJson,
   join,
   mkdir,
@@ -81,6 +83,7 @@ import {
 import { verifyBackgroundCompletionRestore } from './task-state-flows.mjs'
 
 import {
+  openTaskBrowser,
   verifyAttachmentComposerClearsOnSubmit,
   verifyAttachmentOnlySidebarLifecycle,
   verifyBackgroundTaskWindowLifecycle,
@@ -808,6 +811,26 @@ async function verifyCloudCheckpoint({
 
   if (checkpoint === 'embedded-browser') {
     assert.ok(desktopScenario, 'embedded-browser requires its desktop scenario module')
+    setPhase('cloud-task-browser')
+    const { composerSelector } = await createCloudProjectFixture(control, workspacePath)
+    control.setScenario('fresh_chat')
+    await control.command('fill', composerSelector, { value: FRESH_CHAT_PROMPT })
+    await control.command('press', composerSelector, { key: 'Enter' })
+    await control.command('waitFor', '[data-testid="message-assistant"]', {
+      text: FRESH_CHAT_COMPLETION_TEXT,
+      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+    })
+    const { taskId } = await readCloudProjectTask(control, cloudEnvironment, workspacePath)
+    await openTaskBrowser(control)
+    const label = 'workspace-browser-' + taskId.replace(/[^a-zA-Z0-9_-]/g, '-')
+    await control.command(
+      'waitFor',
+      `[data-testid="workspace-browser-panel"][data-embedded-browser-label=${JSON.stringify(label)}]`,
+      {
+        visible: true,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      }
+    )
     setPhase('cloud-connected-local-browser')
     await createSingleRootLocalProject(control, workspacePath, 'embedded-browser-local-executor')
     await desktopScenario.verify(control)
@@ -1025,6 +1048,8 @@ async function verifyCloudCheckpoint({
         prepareConversation: verification.prepareConversation,
       })
       const menuTask = await verification.verifySubmittedTask()
+      setPhase('cloud-side-chat-image')
+      await verification.verifySideChatImage(menuTask)
       setPhase('cloud-workspace-path-mentions')
       await verifyCloudWorkspacePathMentions(
         { composerSelector, control, workspacePath },

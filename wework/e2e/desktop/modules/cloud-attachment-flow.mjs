@@ -1,4 +1,6 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import { verifySideChatImageSubmission } from './path-attachment-flows.mjs'
 import {
   waitForElementInsideScroller,
   waitForOverflowMetrics,
@@ -16,6 +18,8 @@ import {
   COMPOSER_READY_STABILITY_MS,
   DEFAULT_STEP_TIMEOUT_MS,
   IMAGE_ARTIFACT_BASE64,
+  SIDE_CHAT_FILENAME,
+  PASTED_ZIP_COMPLETION_TEXT,
   WORKBENCH_READY_TIMEOUT_MS,
   assert,
   join,
@@ -56,6 +60,32 @@ export function createCloudAttachmentVerification({
         deviceId: CLOUD_DEVICE_ID,
         workspacePath,
       })
+    },
+    verifySideChatImage: async source => {
+      const indexPath = join(
+        dirname(cloudEnvironment.remoteCodexHome),
+        'runtime-work',
+        'index.json'
+      )
+      const readTasks = async () => JSON.parse(await readFile(indexPath, 'utf8')).tasks
+      const previous = new Set(Object.keys(await readTasks()))
+      await verifySideChatImageSubmission({
+        control,
+        taskRowTestId: `runtime-local-task-row-${source.taskId}`,
+        expectedCompletionText: PASTED_ZIP_COMPLETION_TEXT,
+      })
+      const tasks = Object.entries(await readTasks()).filter(
+        ([id, task]) =>
+          !previous.has(id) && task.ephemeral && task.workspace_path === source.workspacePath
+      )
+      assert.equal(tasks.length, 1, 'The cloud project must own one new side conversation')
+      await assertRuntimeTaskAttachments({
+        root: cloudEnvironment.runtimeWorkspaceRoot,
+        taskIds: [tasks[0][0]],
+        filename: SIDE_CHAT_FILENAME,
+        expectedBytes: Buffer.from(IMAGE_ARTIFACT_BASE64, 'base64'),
+      })
+      await control.command('click', '[data-testid="toggle-right-workspace-panel-button"]')
     },
     verifySubmittedTask: () => readCloudProjectTask(control, cloudEnvironment, workspacePath),
     verifyTaskAttachments: async tasks => {

@@ -1,4 +1,6 @@
 import { findOwnedRuntimeTask } from '../modules/workspace-attachment-evidence.mjs'
+import { verifyLinkExistingTask } from '../modules/issue-link-existing-task.mjs'
+import { createIssueDelegationModel } from '../modules/issue-delegation-model.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { verifyExecutionEnvironmentConflict } from '../modules/execution-environment-conflict.mjs'
 import assert from 'node:assert/strict'
@@ -33,6 +35,7 @@ import {
 } from '../modules/response-protocol.mjs'
 import {
   REMOTE_DOCKER_DEVICE_ID,
+  commandOutput,
   join,
   pathToFileURL,
   readFile,
@@ -421,6 +424,11 @@ async function verifyConfiguredExecutionEnvironment(
   await control.command('waitFor', environmentError, { visible: true, timeoutMs })
   await captureScreenshot(control, 'remote-environment-01-setup-failed.png', CONTENT)
 
+  await control.command(
+    'select',
+    scoped(`[data-testid="${ENVIRONMENT_PREFIX}-workspace-policy"]`),
+    { value: 'git_worktree' }
+  )
   await control.command('fill', setupCommand, {
     value: `test -f auth.ts && printf ${ENVIRONMENT_MARKER} > .remote-env-ready`,
   })
@@ -459,6 +467,7 @@ async function verifyConfiguredExecutionEnvironment(
     { timeoutMs }
   )
   await captureScreenshot(control, 'remote-environment-02-retried-ready.png', CONTENT)
+  return readyDevice.workspace_path
 }
 
 async function verifyAutomaticProcessingControls(
@@ -599,6 +608,10 @@ export function createDesktopScenario({
   }
   const request = (pathname, options) => requestJson(backendUrl, authToken, pathname, options)
   const dispatchBoundary = createDispatchIssueBoundaryRegression(request)
+  const marker = `REMOTE_NATIVE_DELEGATION_${process.pid}`
+  let delegation
+  const result = `${marker}_RESULT`
+  const privateEvidence = `${marker}_PRIVATE`
 
   return {
     requiresCloudEnvironment: true,
@@ -611,6 +624,7 @@ export function createDesktopScenario({
     },
 
     async handleHttp(requestMessage, response, url) {
+      if (delegation) return delegation.handleHttp(requestMessage, response, url)
       if (
         requestMessage.method !== 'POST' ||
         !['/responses', '/v1/responses'].includes(url.pathname)
@@ -980,7 +994,7 @@ export function createDesktopScenario({
       const issueClose = scoped('[data-testid="cloud-todo-detail-close"]')
       await control.command('clickWhenEnabled', issueClose, { timeoutMs: uiTimeoutMs })
       await control.command('waitFor', issueClose, { visible: false, timeoutMs: uiTimeoutMs })
-      await verifyConfiguredExecutionEnvironment(
+      const preparedWorkspace = await verifyConfiguredExecutionEnvironment(
         control,
         request,
         project.id,
@@ -1001,6 +1015,72 @@ export function createDesktopScenario({
         'Managing a default human automation invoked the model'
       )
       assert.equal(dispatchBoundary.verified, true, 'Dispatch scope tools were not exercised')
+      delegation = createIssueDelegationModel({
+        marker,
+        acknowledgment: '开始检查。',
+        result,
+        privateEvidence,
+      })
+      const delegated = await createAndAssignCloudIssue(control, request, {
+        contentSelector: CONTENT,
+        projectId: project.id,
+        title: marker,
+        description: marker,
+        assigneeTarget: `resource:${source.id}`,
+        assignDuringCreate: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      const activity = scoped('[data-testid="cloud-task-activity-list"]')
+      await control.command('waitFor', activity, {
+        text: result,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      assert.ok(!(await control.command('getText', activity)).includes(privateEvidence))
+      assert.deepEqual(delegation.state, { spawned: true, childRan: true, completed: true })
+      const executionRows = await waitForValue(
+        async () =>
+          (
+            await request(`/api/v1/cloud-projects/${project.id}/executions?include_terminal=true`)
+          ).items.filter(row => directExecution(row, delegated.id)),
+        rows => rows.some(row => ['completed', 'succeeded'].includes(row.status)),
+        'The delegated remote Issue did not finish',
+        modelResponseTimeoutMs
+      )
+      assert.equal(
+        executionRows.length,
+        1,
+        'The native worker must remain within its Issue execution'
+      )
+      const [parent] = executionRows
+      assert.equal(runtimeDeviceId(parent), REMOTE_DOCKER_DEVICE_ID)
+      const task = await waitForRemoteIssueTask(
+        request,
+        parent.runtimeTaskId,
+        modelResponseTimeoutMs
+      )
+      assert.equal(task.workspaceKind, 'worktree')
+      assert.notEqual(task.workspacePath, preparedWorkspace)
+      const head = cwd => commandOutput('git', ['rev-parse', 'HEAD'], { cwd })
+      assert.equal(head(task.workspacePath), head(join(resultDir, 'workspace')))
+      await verifyLinkExistingTask({
+        control,
+        request,
+        owner: await request('/api/users/me'),
+        projectId: project.id,
+        originalIssueId: delegated.id,
+        taskId: parent.runtimeTaskId,
+        uiTimeoutMs,
+        createIssue: (control, projectId, request, owner, timeoutMs, title) =>
+          createAndAssignCloudIssue(control, request, {
+            contentSelector: CONTENT,
+            projectId,
+            title,
+            description: '关联已有远端任务，保留任务原来的执行设备。',
+            assigneeTarget: `user:${owner.id}`,
+            assignDuringCreate: true,
+            timeoutMs,
+          }),
+      })
     },
 
     diagnostics() {

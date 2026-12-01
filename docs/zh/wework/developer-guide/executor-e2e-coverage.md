@@ -18,10 +18,10 @@ sidebar_position: 80
 | 在写文件的过程中排队一条追问，又决定取消 | 打开云端项目并发送请求，回复尚在流式输出时提交追问，切到另一会话，再切回取消排队 | 其他会话不显示源队列，返回原任务后队列项仍在，取消后消失；首轮工具输出及写入文件已核验 | core-task-flow | `modules/task-flow-main.mjs` | `modules/desktop-build-flows.mjs` |
 | 继续已有的云端对话并读回两轮消息 | 在原任务中追问，回复期间离开并返回，结束后再次切换和返回 | 原会话恢复首轮与追问的用户和助手消息，逐项核对顺序及出现次数 | core-task-flow | `modules/task-flow-main.mjs` | `modules/desktop-build-flows.mjs` |
 | 从一条已完成的回复派生任务，独立探索另一方案 | 在云端项目选择源回复的派生按钮，在新会话发送请求，再打开源会话 | 从目标执行器的任务索引检查父任务 ID 与工作目录，派生会话收到回复，源会话没有派生消息 | core-task-flow | `modules/task-flow-main.mjs` | `modules/desktop-build-flows.mjs` |
-| 从同一分支并行处理两个任务 | 选中远端设备、目录和起始分支，分别发起两个工作树任务 | 两个工作树的 HEAD 均为所选提交，目录及标记文件隔离，远端 runtime 日志记录各自的 cwd | cloud-worktree-create | 待核对 | `modules/cloud-worktree-flows.mjs` |
-| 撤回还没轮到的云端工作树任务 | 在已占满执行槽的云端设备上发起第二个任务，看到排队后归档取消 | 该任务 ID 的远端索引标记已归档，取消前后均无模型调用、工作树目录或容器目录 | cloud-worktree-queued-cancel | 待核对 | `modules/cloud-worktree-flows.mjs` |
-| 查看云端任务改动的文件并在相同目录使用终端 | 在远端工作树任务打开文件、Git 面板和终端 | 目标设备记录的终端目录等于任务的工作树，文件面板与 Git 面板展示该工作树专属的变更 | cloud-worktree-tools | 待核对 | `modules/cloud-worktree-flows.mjs` |
-| 归档后恢复尚有本地改动的云端工作树 | 归档运行中的任务，撤销后再归档，从归档设置恢复 | 远端工作树记录包含快照引用和提交，恢复后的标记文件内容与归档前一致 | cloud-worktree-archive-restore | 待核对 | `modules/cloud-worktree-flows.mjs` |
+| 从同一分支并行处理两个任务 | 选中远端设备、目录和起始分支，分别发起两个工作树任务 | 两个工作树的 HEAD 均为所选提交，目录及标记文件隔离，远端 runtime 日志记录各自的 cwd | cloud-worktree-create | `scenarios/bulk-worktree-archive.scenario.mjs` | `modules/cloud-worktree-flows.mjs` |
+| 撤回还没轮到的云端工作树任务 | 在已占满执行槽的云端设备上发起第二个任务，看到排队后归档取消 | 该任务 ID 的远端索引标记已归档，取消前后均无模型调用、工作树目录或容器目录 | cloud-worktree-queued-cancel | `scenarios/runtime-task-queue.scenario.mjs` | `modules/cloud-worktree-flows.mjs` |
+| 查看云端任务改动的文件并在相同目录使用终端 | 在远端工作树任务打开文件、Git 面板和终端 | 目标设备记录的终端目录等于任务的工作树，文件面板与 Git 面板展示该工作树专属的变更 | cloud-worktree-tools | `scenarios/bulk-worktree-archive.scenario.mjs` | `modules/cloud-worktree-flows.mjs` |
+| 归档后恢复尚有本地改动的云端工作树 | 归档运行中的任务，撤销后再归档，从归档设置恢复 | 远端工作树记录包含快照引用和提交，恢复后的标记文件内容与归档前一致 | cloud-worktree-archive-restore | `scenarios/bulk-worktree-archive.scenario.mjs` | `modules/cloud-worktree-flows.mjs` |
 | 请求云端执行器制订计划，稍后切回查看 | 在原云端任务选择计划模式、提交请求，离开会话，待响应完成后重新打开 | 核对新请求的执行设备 ID 和恢复后的原任务 ID，检查计划步骤显示在计划卡片中 | core-task-flow | `modules/task-flow-main.mjs` | `modules/desktop-build-flows.mjs` |
 | 将项目事项分配给远端智能体 | 等待远端设备在线，建立云端项目并配置执行环境，创建智能体后指派事项 | 运行和完成记录的 runtimeDeviceId 对应所选设备，同一事项进入待审，工作区与运行任务 ID 均已持久化 | collaboration-remote-agent-dispatch | `scenarios/collaboration-local-agent-dispatch.scenario.mjs` | `scenarios/collaboration-remote-agent-dispatch.scenario.mjs` |
 | 在云端项目里让小组协作并继续成员会话 | 为项目配置远端执行环境，创建小组并指派事项，打开执行记录回复成员 | 检查成员执行的设备 ID，回复后核对会话绑定与成员任务记录 | collaboration-remote-group-coordinate | `scenarios/collaboration-local-group-coordinate.scenario.mjs` | `scenarios/collaboration-remote-group-coordinate.scenario.mjs` |
@@ -63,6 +63,9 @@ sidebar_position: 80
 | 在短对话里追问，再打开原讨论 | 在短对话里追问，再打开原讨论 | 两轮请求完成后的原任务。共享断言 verifyShortConversationLayout | conversation-state | `modules/conversation-layout.mjs` | `modules/conversation-layout.mjs` |
 | 新会话处理请求时切回已有会话 | 新会话处理请求时切回已有会话 | 切换前检查第二个运行任务。共享断言 verifyShortConversationLayout | conversation-state | `modules/conversation-layout.mjs` | `modules/conversation-layout.mjs` |
 | 在长回答中查看和操作生成的图表 | 在长回答中查看和操作生成的图表 | 图表请求完成后检查生成该回答的任务。共享断言 verifyConversationDiagrams | conversation-state | `modules/conversation-diagrams.mjs` | `modules/conversation-diagrams.mjs` |
+| 在侧聊发送项目图片 | 打开右侧临时会话后拖入图片并发送 | 核对执行器临时任务、目录、文件名和字节 | workspace-attachments | `modules/path-attachment-flows.mjs` | `modules/cloud-attachment-flow.mjs` |
+| 从任务浏览器打开对应的标签页 | 在项目中发送请求后打开浏览器 | 检查任务对应浏览器面板的标签与选定任务 ID | embedded-browser | `modules/window-attachment-flows.mjs` | `modules/cloud-checkpoint-flows.mjs` |
+| 把工作树文件拖入任务输入框 | 从工作树侧栏拖入文件 | 输入框生成路径引用且附件列表为空 | cloud-worktree-tools | `modules/path-attachment-flows.mjs` | `modules/path-attachment-flows.mjs` |
 
 ## 云端初始化和配套能力的验证
 
@@ -70,14 +73,12 @@ sidebar_position: 80
 | --- | --- |
 | cloud-project-creation | 从侧栏选择远端设备并克隆 Git 项目，先输入无效分支，再修正重试。设备消失时重新选择第二台执行器，表单保留仓库、分支和父目录，最终在替换设备的索引中找到准确的项目路径。入口为 cloud-sidebar-project-flow.mjs。 |
 | cloud-project-creation | 私有源访问检查失败后配置 Git 凭据，同步并恢复原克隆操作。git-clone-recovery-flow.mjs 读取克隆仓库的当前分支，并检查执行结果。 |
-| plugin-workspace-publication | 真实远端执行器重启后，用户在工作台打开原任务的插件结果并进入发布、选择分享对象。cloud-checkpoint-flows.mjs 直接建立测试任务及插件工作区，此场景验证从结果发布的流程，尚不能据此计入从项目输入请求并生成插件的用户故事。 |
+| plugin-workspace-publication | 真实远端执行器重启后，用户在工作台打开原任务的插件结果并进入发布、选择分享对象。任务由插件市场的创建入口发起；执行器身份、任务 ID 和工作目录在提交后核验，草稿由夹具准备。 |
 | plugin-auto-update | 在插件页之外接收发布事件，检查本地安装状态，再把更新同步到远端，验证禁用 Codex 插件 RPC 时远端实际安装结果。此处验证设备插件状态。 |
 
 ## 工作树本地断言复核
 
-- bulk-worktree-archive 通过三个实际本机任务验证独立工作目录；批量归档后，每个路径消失，恢复第一个任务后从原路径读回该任务标记。它涵盖独立目录和持久化恢复，所选起点提交及运行中撤销归档仍需分别取证。
-- runtime-task-queue 在获取槽位前检查计划中的工作树目录不存在，占用释放后验证目录出现。该场景让排队任务继续执行，撤回待执行任务及容器清理仍需独立验证。
-- remote-worktree-access 通过远程控制通道访问本机执行器，验证文件内容、分支及授权边界。云端工作树工具故事还检查终端 cwd 与工作树专属 Git 变更，不能以该远控场景推定本地全部覆盖。
+已在本地队列和批量归档场景复用设备工作树断言，逐项检查起始提交、撤回、终端、文件与 Git 面板以及恢复后的文件内容。[工作树故事与验收入口](executor-worktree-stories.md)
 
 ## 分片执行证据
 

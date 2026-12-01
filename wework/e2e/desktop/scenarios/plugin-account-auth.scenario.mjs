@@ -2,6 +2,8 @@ import {
   createAccountAuthFixture,
   seedHistoricalAccountAuth,
 } from '../modules/plugin-account-auth-fixture.mjs'
+import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
+import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
 import { verifyPluginAuthCoordination } from '../modules/plugin-auth-coordination.mjs'
 import { verifyPluginAuthDetailRefresh } from '../modules/plugin-auth-detail-refresh.mjs'
 import { createGithubAuthProtocol } from '../modules/github-auth-protocol.mjs'
@@ -154,13 +156,15 @@ export async function createDesktopScenario({
     return response.json()
   }
 
-  async function invokeCloud(expected) {
+  async function invokeCloud(expected, submit) {
     toolResult = null
-    await cloud.createPluginWorkspaceTask({
-      message: prompt,
-      title: 'Cloud account E2E',
-      workspacePath: businessWorkspace,
-    })
+    if (submit) await submit()
+    else
+      await cloud.createPluginWorkspaceTask({
+        message: prompt,
+        title: 'Cloud account E2E',
+        workspacePath: businessWorkspace,
+      })
     await waitForValue(
       () => toolResult,
       value => value !== null,
@@ -482,7 +486,27 @@ export async function createDesktopScenario({
             )
             command = `python3 ${quote(join(cloudRoot, 'scripts/cli.py'))} read`
             await rm(sourceAuth)
-            await invokeCloud('cloud-account-read')
+            await invokeCloud('cloud-account-read', async () => {
+              const { composerSelector } = await createCloudProjectFixture(
+                control,
+                businessWorkspace
+              )
+              await control.command('fill', composerSelector, { value: prompt })
+              await control.command('press', composerSelector, { key: 'Enter' })
+              await control.command('waitFor', '[data-testid="message-assistant"]', {
+                text: 'Cloud account verification finished',
+                timeoutMs: modelResponseTimeoutMs,
+              })
+              await readCloudProjectTask(control, cloud, businessWorkspace)
+            })
+            await control.command('click', '[data-testid="plugins-button"]')
+            const pluginSnapshot = JSON.parse(await control.command('snapshot', 'body'))
+            if (!pluginSnapshot.testIds.includes('plugin-detail-back-button')) {
+              await control.command(
+                'clickWhenEnabled',
+                `[data-testid="plugins-installed-strip-item-${installedId}"]`
+              )
+            }
             await writeFile(
               sourceAuth,
               JSON.stringify({ username: 'alice@example.test', password: secret + '-updated' }),

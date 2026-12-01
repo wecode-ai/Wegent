@@ -17,3 +17,7 @@ sidebar_position: 81
 | 在长回答中查看和操作生成的图表 | conversation-state | conversation-diagrams.mjs / verifyConversationDiagrams | 图表请求完成后检查生成该回答的任务 |
 
 这些检查覆盖源码入口。逐平台的真实运行结果以对应提交的 checkpoint 输出为准。独立的 `runtime-task-queue.scenario.mjs` 和 `model-sse-parsing.scenario.mjs` 均显式调用 `createSingleRootLocalProject`。上述会话恢复和队列测试不能证明这两个独立场景的各个断言已经在云端运行。
+
+云端队列优先级由 `cloud-worktree-queued-cancel` 验证。在同一设备占满一个执行槽后，用户连续提交两个任务，检查队列顺序，提升第二个任务并强制执行。测试等待该任务到达模型服务，同时确认另一个任务仍处于第一等待位，最后检查优先任务的回复并撤回等待任务。
+
+`model-routing` 中的云端本地模型使用 Responses、Chat Completions 和 Anthropic 三种协议返回分块 SSE。测试在中文工具参数的 UTF-8 字节中间截断，交替使用三种行终止符，保留多行 data 和误导性的事件头。Responses 响应保持打开直到收到工具回传。工具实际写入包含中文标记的文件，矩阵对照产物内容、工具回传、云端设备与任务索引。独立 SSE 场景的 Anthropic 子代理委派及历史错误后新建会话仍需单独核对。
