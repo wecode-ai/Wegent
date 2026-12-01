@@ -70,6 +70,10 @@ sidebar_position: 80
 | 按项目策略在独立工作树执行事项 | 配置项目执行环境后指派事项 | 检查工作目录隔离和所选仓库提交 | collaboration-remote-agent-dispatch | `scenarios/collaboration-worktree-policy.scenario.mjs` | `scenarios/collaboration-remote-agent-dispatch.scenario.mjs` |
 | 将其他设备已有的任务关联到事项 | 从个人主页按任务 ID 搜索并选择 | 核对设备和任务 ID，回到看板后绑定仍在 | collaboration-remote-agent-dispatch | `scenarios/collaboration-issue-task-discovery.scenario.mjs` | `scenarios/collaboration-remote-agent-dispatch.scenario.mjs` |
 | 调整设备上排队任务的优先级并强制执行 | 占满执行槽后提交两个任务，提升第二个任务并执行 | 检查目标任务到达模型服务，另一个任务仍排在等待队首 | cloud-worktree-queued-cancel | `scenarios/runtime-task-queue.scenario.mjs` | `modules/cloud-worktree-flows.mjs` |
+| 助手执行子任务时继续追问 | 在子代理运行期间发送消息 | 检查子任务完成和原会话回复 | stand-in-cloud-device | `scenarios/stand-in-native-chat.scenario.mjs` | `scenarios/stand-in-cloud-device.scenario.mjs` |
+| 让助手回忆另一会话中的事实 | 从当前助手会话询问带来源的事实 | 检查目标执行器历史和带来源的检索结果 | stand-in-cloud-device | `scenarios/stand-in-context.scenario.mjs` | `scenarios/stand-in-cloud-device.scenario.mjs` |
+| 离开后查看三条后台追问 | 会话仍忙时排队追问，离开后再打开原任务 | 目标任务的轮次按队列顺序恢复 | resilience | `modules/conversation-navigation.mjs` | `modules/conversation-navigation.mjs` |
+| 在不完整的流式响应后继续新任务 | 从错误卡片创建新聊天并发送请求 | 保留旧对话引用，并用目标执行器索引区分新旧任务 | model-routing | `scenarios/model-sse-parsing.scenario.mjs` | `modules/cloud-checkpoint-flows.mjs` |
 
 ## 云端初始化和配套能力的验证
 
@@ -85,6 +89,8 @@ sidebar_position: 80
 已在本地队列和批量归档场景复用设备工作树断言，逐项检查起始提交、撤回、终端、文件与 Git 面板以及恢复后的文件内容。[工作树故事与验收入口](executor-worktree-stories.md)
 
 ## 分片执行证据
+
+提交 `f29423ec93` 的真实远端小组用例确认，停止负责人会话后，派发记录已持久化为取消状态。 [Core 分片 9 日志](https://github.com/wecode-ai/Wegent/actions/runs/46688267618/job/142791985298)
 
 提交 `1e576ee5a9` 的设备归属断言已随以下 checkpoint 在 Linux Cloud 分片通过，包含全部 11 个模型组合及六种恢复和队列故事。
 

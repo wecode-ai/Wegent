@@ -1,3 +1,5 @@
+import { createNativeChatStory } from './stand-in-native-chat.scenario.mjs'
+import { createRecallStory } from './stand-in-context.scenario.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -106,6 +108,7 @@ export function createDesktopScenario({
 }) {
   let cloud
   let modelRequests = 0
+  let activeModelStory
   const heldTurns = new Map()
   let remoteSocket
   const peerClient = createStandInCloudPeerClient({
@@ -488,6 +491,7 @@ export function createDesktopScenario({
       await peerClient.cleanup()
     },
     async handleHttp(req, res, url) {
+      if (activeModelStory) return activeModelStory.handleHttp(req, res, url)
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(req)
@@ -879,6 +883,17 @@ export function createDesktopScenario({
       })
       const cloudReopened = await verifyCloudTurn(REOPEN_PROMPT, REOPEN_COMPLETE)
       await verifyReopenedHistory(control, remoteChat, COMPLETE, REOPEN_COMPLETE, LOCAL_COMPLETE)
+      const send = message => sendChat(control, remoteChat, message)
+      try {
+        const native = createNativeChatStory({ uiTimeoutMs, modelResponseTimeoutMs })
+        activeModelStory = native
+        await native.verifyConcurrentReply(control, remoteChat, send, verifyCloudTurn)
+        const recall = createRecallStory({ workspacePath, modelResponseTimeoutMs })
+        activeModelStory = recall
+        await recall.verify(remoteRpc, USER, taskId, send)
+      } finally {
+        activeModelStory = undefined
+      }
       assert.equal(cloudReopened.threadId, cloudFirstTurn.threadId)
       assert.notEqual(cloudReopened.turnId, cloudFirstTurn.turnId)
       assert.equal(await readPrimaryDevice(), CLOUD_DEVICE_ID)
