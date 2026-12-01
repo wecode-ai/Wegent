@@ -188,7 +188,7 @@ class CloudGatewayGoalRecovery(unittest.TestCase):
         self.addCleanup(self.model.post, "/clear-requests")
 
     @contextmanager
-    def executor(self) -> Iterator[Executor]:
+    def executor(self, *, device_type: str = "remote") -> Iterator[Executor]:
         log_path = self.home / "executor.log"
         env = {
             **os.environ,
@@ -219,7 +219,12 @@ class CloudGatewayGoalRecovery(unittest.TestCase):
             ) as process:
                 try:
                     executor = Executor(process, log_path)
-                    self.connect(executor, self.key, self.owner)
+                    self.connect(
+                        executor,
+                        self.key,
+                        self.owner,
+                        device_type=device_type,
+                    )
                     yield executor
                 except Exception:
                     print(
@@ -239,7 +244,12 @@ class CloudGatewayGoalRecovery(unittest.TestCase):
                         process.wait(timeout=5)
 
     def connect(
-        self, executor: Executor, key: str, owner: int, base: str | None = None
+        self,
+        executor: Executor,
+        key: str,
+        owner: int,
+        base: str | None = None,
+        device_type: str = "remote",
     ) -> None:
         base = base or self.base
         self.assertEqual(
@@ -250,7 +260,7 @@ class CloudGatewayGoalRecovery(unittest.TestCase):
             backend_url=base,
             auth_token=key,
             authenticated_user_id=owner,
-            device_type="remote",
+            device_type=device_type,
         )
         self.assertTrue(result["connected"])
         wait_for(
@@ -335,16 +345,48 @@ class CloudGatewayGoalRecovery(unittest.TestCase):
         )
         self.assertEqual(self.captured(marker), [])
 
+    def goal_request(
+        self, operation: str, address: dict[str, str], **fields: Any
+    ) -> httpx.Response:
+        return self.api.post(
+            f"/api/runtime-work/goal/{operation}",
+            headers=bearer(self.owner_token),
+            json={"address": address, **fields},
+            timeout=10,
+        )
+
+    def app_device(self, device_id: str) -> dict[str, Any] | None:
+        devices = checked(
+            self.api.get("/api/devices", headers=bearer(self.owner_token))
+        )["items"]
+        return next(
+            (
+                device
+                for device in devices
+                if device_id
+                in {device.get("device_id"), device.get("execution_target_id")}
+            ),
+            None,
+        )
+
+    def wait_for_app_task_access(self, address: dict[str, str], enabled: bool) -> None:
+        def observed() -> bool:
+            target = self.app_device(address["deviceId"])
+            if target is None:
+                return not enabled
+            access = (target.get("runtime_features") or {}).get(
+                "remoteTaskAccess"
+            ) or {}
+            return access.get("enabled") is enabled
+
+        wait_for(
+            f"App task access enabled={enabled}",
+            observed,
+        )
+
     def assert_cloud_goal_http_lifecycle(self, address: dict[str, str]) -> None:
         def goal(operation: str, **fields: Any) -> Any:
-            return checked(
-                self.api.post(
-                    f"/api/runtime-work/goal/{operation}",
-                    headers=bearer(self.owner_token),
-                    json={"address": address, **fields},
-                    timeout=10,
-                )
-            )
+            return checked(self.goal_request(operation, address, **fields))
 
         created = goal("set", objective=self.marker, status="paused", tokenBudget=1000)
         self.assertTrue(created["accepted"], created.get("error"))
@@ -482,6 +524,66 @@ class CloudGatewayGoalRecovery(unittest.TestCase):
                 30,
             )
             self.assert_cloud_goal_http_lifecycle(address)
+
+    def test_app_goal_clear_respects_remote_task_access(self) -> None:
+        with self.executor(device_type="app") as executor:
+            address = self.create_task(executor, self.owner_token)
+            app_device = wait_for(
+                "App device registration",
+                lambda: self.app_device(address["deviceId"]),
+            )
+            self.assertEqual(
+                app_device["runtime_features"]["remoteTaskAccess"]["enabled"],
+                False,
+            )
+            self.assertTrue(app_device["execution_target_id"])
+            address["deviceId"] = app_device["execution_target_id"]
+            wait_for(
+                "App task completion before the Goal consent lifecycle",
+                lambda: executor.rpc("runtime.tasks.get", taskId=self.marker)["task"][
+                    "status"
+                ]
+                == "done",
+                30,
+            )
+            paused = executor.rpc(
+                "runtime.tasks.goal.set",
+                address=address,
+                objective=self.marker,
+                status="paused",
+            )
+            self.assertTrue(paused["accepted"], paused.get("error"))
+
+            denied = self.goal_request("clear", address)
+            self.assertEqual(denied.status_code, 502, denied.text)
+            self.assertIn("Remote control is disabled for this app device", denied.text)
+            current = executor.rpc("runtime.tasks.goal.get", address=address)
+            self.assertEqual(current["goal"]["status"], "paused")
+
+            executor.rpc("executor.remote_task_access.update", enabled=True)
+            self.wait_for_app_task_access(address, True)
+            cleared = checked(self.goal_request("clear", address))
+            self.assertTrue(cleared["cleared"], cleared.get("error"))
+            self.assertIsNone(
+                executor.rpc("runtime.tasks.goal.get", address=address).get("goal")
+            )
+
+            paused = checked(
+                self.goal_request(
+                    "set",
+                    address,
+                    objective=self.marker,
+                    status="paused",
+                )
+            )
+            self.assertTrue(paused["accepted"], paused.get("error"))
+            executor.rpc("executor.remote_task_access.update", enabled=False)
+            self.wait_for_app_task_access(address, False)
+            denied = self.goal_request("clear", address)
+            self.assertEqual(denied.status_code, 502, denied.text)
+            self.assertIn("Remote control is disabled for this app device", denied.text)
+            current = executor.rpc("runtime.tasks.goal.get", address=address)
+            self.assertEqual(current["goal"]["status"], "paused")
 
 
 if __name__ == "__main__":
