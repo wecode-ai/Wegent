@@ -1047,6 +1047,7 @@ class SandboxManager(metaclass=SingletonMeta):
     def _record_container_removal(
         self, sandbox: Sandbox, lease: _TaskLifecycleLease
     ) -> bool:
+        """Record removal after the old runtime's callback binding was revoked."""
         sandbox.cleanup_container_removed = True
         return self._repository.save_sandbox(
             sandbox, lease_owner=(lease.lock_name, lease.owner_token)
@@ -1405,16 +1406,8 @@ class SandboxManager(metaclass=SingletonMeta):
         result: Dict[str, Any],
     ) -> Dict[str, Any]:
         try:
-            task_id = int(sandbox_id)
-            tracked = (
-                sandbox is not None
-                or self._repository.get_sandbox_activity_score(sandbox_id) is not None
-            )
-            binding = self._sandbox_cleanup_binding(task_id) if tracked else {}
             if sandbox is not None and sandbox.cleanup_container_removed:
-                result["redis_cleared"] = self._revoke_sandbox_cleanup_binding(
-                    task_id, binding, lease
-                ) and self._repository.delete_sandbox_if_current(
+                result["redis_cleared"] = self._repository.delete_sandbox_if_current(
                     sandbox_id,
                     sandbox,
                     lease_owner=(lease.lock_name, lease.owner_token),
@@ -1430,6 +1423,12 @@ class SandboxManager(metaclass=SingletonMeta):
                 }
             if not self._renew_deletion_lease(lease):
                 return {**result, "skipped": True, "reason": "lifecycle_busy"}
+            task_id = int(sandbox_id)
+            tracked = (
+                sandbox is not None
+                or self._repository.get_sandbox_activity_score(sandbox_id) is not None
+            )
+            binding = self._sandbox_cleanup_binding(task_id) if tracked else {}
             executor = ExecutorDispatcher.get_executor(EXECUTOR_DISPATCHER_MODE)
             container_name = sandbox.container_name if sandbox is not None else None
             delete_status = None

@@ -2075,6 +2075,12 @@ class TestSandboxManager:
         mocker.patch.object(
             manager._repository, "delete_sandbox_if_current", side_effect=[False, True]
         )
+        binding = mocker.patch.object(
+            manager._repository, "load_executor_binding_full", return_value=None
+        )
+        revoke = mocker.patch.object(
+            manager._repository, "revoke_executor_binding", return_value=True
+        )
         callback = mocker.patch.object(
             manager,
             "_post_workspace_archive_callback",
@@ -2090,6 +2096,10 @@ class TestSandboxManager:
         first = await manager.cleanup_sandbox_by_task_id(
             task_id=12345, archive_before_delete=True
         )
+        binding.return_value = {
+            "executor_name": "replacement",
+            "container_id": "b" * 64,
+        }
         second = await manager.cleanup_sandbox_by_task_id(
             task_id=12345, archive_before_delete=True
         )
@@ -2099,6 +2109,8 @@ class TestSandboxManager:
         assert stored.cleanup_container_removed and stored.cleanup_archive == "EMPTY"
         callback.assert_awaited_once()
         executor.delete_executor.assert_called_once()
+        binding.assert_called_once()
+        revoke.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_cleanup_retries_revocation_for_removed_docker_id(
