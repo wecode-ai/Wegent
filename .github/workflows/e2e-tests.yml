@@ -1124,6 +1124,13 @@ jobs:
           PYTHONPATH: ..:.
         run: uv run --no-sync python ../executor_manager/e2e_tests/docker_callback_lease.py
 
+      - name: Verify expired Docker leases retain instance ownership
+        if: matrix.shardIndex == 1
+        working-directory: ./executor_manager
+        env:
+          PYTHONPATH: ..:.
+        run: uv run --no-sync python e2e_tests/docker_binding_ownership.py
+
       - name: Run DingTalk private-chat AI Card E2E
         if: matrix.shardIndex == 1
         working-directory: ./backend

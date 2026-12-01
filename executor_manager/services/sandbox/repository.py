@@ -41,6 +41,10 @@ from executor_manager.models.sandbox import (
     Sandbox,
     SandboxStatus,
 )
+from executor_manager.services.sandbox.binding_scripts import (
+    RENEW_DOCKER_BINDING,
+    REVOKE_BINDING,
+)
 from shared.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -657,6 +661,18 @@ class SandboxRepository(metaclass=SingletonMeta):
         prefix = "sandbox_executor" if sandbox else "task_executor"
         return f"{prefix}:{task_id}"
 
+    @staticmethod
+    def _docker_callback_owner(
+        executor_name: str, token: str, container_id: str
+    ) -> str:
+        return json.dumps(
+            {
+                "executor_name": executor_name,
+                "container_id": container_id,
+                "callback_token_digest": hashlib.sha256(token.encode()).hexdigest(),
+            }
+        )
+
     def save_executor_binding(
         self,
         task_id: int,
@@ -693,7 +709,19 @@ class SandboxRepository(metaclass=SingletonMeta):
             if ttl is None:
                 ttl = self._config.executor.executor_binding_ttl
 
-            self.redis_client.setex(binding_key, ttl, json.dumps(binding_value))
+            token = extra_fields.get("callback_token")
+            container_id = extra_fields.get("container_id")
+            owner_key = f"{binding_key}:owner"
+            with self.redis_client.pipeline() as pipe:
+                pipe.setex(binding_key, ttl, json.dumps(binding_value))
+                if token and container_id:
+                    pipe.set(
+                        owner_key,
+                        self._docker_callback_owner(executor_name, token, container_id),
+                    )
+                else:
+                    pipe.delete(owner_key)
+                pipe.execute()
             logger.info(
                 f"[SandboxRepository] Stored executor binding: "
                 f"task_id={task_id} -> executor={executor_name}, "
@@ -736,31 +764,19 @@ class SandboxRepository(metaclass=SingletonMeta):
             "callback_token": token,
             "container_id": container_id,
         }
+        binding_key = self._executor_binding_key(task_id, sandbox)
         try:
             self.redis_client.eval(
-                """
-                local current = redis.call('GET', KEYS[1])
-                if not current then
-                    redis.call('SETEX', KEYS[1], ARGV[1], ARGV[2])
-                    return
-                end
-                local binding = cjson.decode(current)
-                if binding.executor_name == ARGV[3] and binding.callback_token == ARGV[4] then
-                    if not binding.container_id then
-                        binding.container_id = ARGV[5]
-                        redis.call('SETEX', KEYS[1], ARGV[1], cjson.encode(binding))
-                    elseif binding.container_id == ARGV[5] then
-                        redis.call('EXPIRE', KEYS[1], ARGV[1])
-                    end
-                end
-                """,
-                1,
-                self._executor_binding_key(task_id, sandbox),
+                RENEW_DOCKER_BINDING,
+                2,
+                binding_key,
+                f"{binding_key}:owner",
                 self._config.executor.executor_binding_ttl,
                 json.dumps(binding),
                 executor_name,
                 token,
                 container_id,
+                self._docker_callback_owner(executor_name, token, container_id),
             )
         except (redis.RedisError, ValueError) as error:
             logger.warning(
@@ -832,39 +848,47 @@ class SandboxRepository(metaclass=SingletonMeta):
         sandbox: bool = False,
     ) -> bool:
         """Delete a task-to-executor binding after runtime cleanup."""
+        return (
+            self.revoke_executor_binding(
+                task_id,
+                expected_executor_name=expected_executor_name,
+                expected_callback_token=expected_callback_token,
+                expected_container_id=expected_container_id,
+                expect_missing=expect_missing,
+                sandbox=sandbox,
+            )
+            is True
+        )
+
+    def revoke_executor_binding(
+        self,
+        task_id: int,
+        *,
+        expected_executor_name: str = "",
+        expected_callback_token: str = "",
+        expected_container_id: str = "",
+        expect_missing: bool = False,
+        sandbox: bool = False,
+    ) -> Optional[bool]:
+        """Return True for revoked, False for a different owner, or None on storage failure."""
         if self.redis_client is None:
-            return False
+            return None
 
         try:
             binding_key = self._executor_binding_key(task_id, sandbox)
             # An inventory pass may have inspected the container before deletion.
             # Retain no credential and prevent that pass from restoring the lease.
             revoked = self.redis_client.eval(
-                """
-                local current = redis.call('GET', KEYS[1])
-                if current and (
-                    ARGV[2] ~= '' or ARGV[3] ~= '' or ARGV[4] ~= '' or ARGV[5] == '1'
-                ) then
-                    local binding = cjson.decode(current)
-                    if not binding.revoked and (
-                        ARGV[5] == '1' or
-                        (ARGV[2] ~= '' and binding.executor_name ~= ARGV[2]) or
-                        (ARGV[3] ~= '' and binding.callback_token ~= ARGV[3]) or
-                        (ARGV[4] ~= '' and binding.container_id ~= ARGV[4])
-                    ) then
-                        return 0
-                    end
-                end
-                redis.call('SETEX', KEYS[1], ARGV[1], '{"revoked":true}')
-                return 1
-                """,
-                1,
+                REVOKE_BINDING,
+                2,
                 binding_key,
+                f"{binding_key}:owner",
                 max(300, self._config.executor.executor_binding_ttl),
                 expected_executor_name,
                 expected_callback_token,
                 expected_container_id,
                 "1" if expect_missing else "0",
+                hashlib.sha256(expected_callback_token.encode()).hexdigest(),
             )
             if not revoked:
                 return False
@@ -877,9 +901,9 @@ class SandboxRepository(metaclass=SingletonMeta):
             logger.warning(
                 "[SandboxRepository] Failed to delete executor binding for task %s: %s",
                 task_id,
-                e,
+                type(e).__name__,
             )
-            return False
+            return None
 
     # =========================================================================
     # E2B Sandbox ID Index Operations

@@ -48,6 +48,7 @@ from executor_manager.executors.docker.utils import (
     find_owned_container_id,
     get_container_ports,
     get_container_status,
+    get_container_task_identity,
     get_running_task_details,
     renew_running_docker_callback_bindings,
 )
@@ -1376,7 +1377,22 @@ class DockerExecutor(Executor):
 
         return result
 
-    def delete_executor(self, executor_name: str) -> Dict[str, Any]:
+    def get_executor_cleanup_target(
+        self, executor_name: str
+    ) -> Optional[tuple[int, str, bool]]:
+        """Resolve a cleanup target to the ID and task of an owned Docker container."""
+        container_id = find_owned_container_id(executor_name)
+        if container_id is None:
+            return None
+        identity = get_container_task_identity(container_id)
+        if identity is None:
+            raise RuntimeError("Could not confirm the Docker container task ID")
+        task_id, sandbox = identity
+        return int(task_id), container_id, sandbox
+
+    def delete_executor(
+        self, executor_name: str, *, expected_container_id: Optional[str] = None
+    ) -> Dict[str, Any]:
         """
         Delete a Docker container.
 
@@ -1387,8 +1403,19 @@ class DockerExecutor(Executor):
             Dict[str, Any]: Deletion result with unified structure.
         """
         try:
+            if expected_container_id:
+                # This ID was verified and recorded before the initial deletion.
+                return {
+                    **delete_container(expected_container_id),
+                    "container_id": expected_container_id,
+                }
             # Check if container exists and is owned by executor_manager
             container_id = find_owned_container_id(executor_name)
+            if expected_container_id == "" and container_id is not None:
+                return {
+                    "status": "failed",
+                    "error_msg": "Docker container changed; retry deletion",
+                }
             if container_id is None:
                 status = self.get_container_status(executor_name).get("status")
                 if status == "not_found":

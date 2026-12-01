@@ -13,12 +13,11 @@ from contextlib import contextmanager
 from uuid import uuid4
 
 import httpx
-from redis import Redis
-
 from app.db.session import SessionLocal
 from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
 from app.models.task import TaskResource
 from app.models.user import User
+from redis import Redis
 
 
 @contextmanager
@@ -173,6 +172,45 @@ def delete_executor(client: httpx.Client, name: str) -> None:
     assert response.json()["status"] == "success"
 
 
+def verify_delete_retry(
+    client: httpx.Client, redis: Redis, name: str, key: str, ttl: int
+) -> None:
+    identity = container_id(name)
+    # Make only this fixture's binding unreadable while Docker removal runs.
+    binding = redis.eval(
+        """
+        local binding = redis.call('GET', KEYS[1])
+        if not binding then return nil end
+        redis.call('DEL', KEYS[1])
+        redis.call('HSET', KEYS[1], 'unavailable', '1')
+        return binding
+        """,
+        1,
+        key,
+    )
+    assert binding, "Existing Docker executor has no callback lease"
+    try:
+        response = client.post(
+            "/executor/delete", json={"executor_name": name}, timeout=20
+        )
+        assert (
+            response.status_code == 503
+        ), "Incomplete revocation was reported as success"
+        remaining = subprocess.check_output(
+            ["docker", "ps", "-aq", "--filter", f"id={identity}"], text=True, timeout=5
+        )
+        assert (
+            not remaining.strip()
+        ), "The first request did not remove the Docker container"
+    finally:
+        redis.setex(key, ttl, binding)
+
+    delete_executor(client, name)
+    assert json.loads(redis.get(key)) == {"revoked": True}
+    assert not redis.exists(f"{key}:owner")
+    print("Docker cleanup retry finished revocation after the container was removed")
+
+
 def verify_callback_lease(
     client: httpx.Client, redis: Redis, ttl: int, image: str
 ) -> None:
@@ -236,6 +274,8 @@ def verify_callback_lease(
             print(
                 "Replacement Docker Executor dispatched and called back after old runtime cleanup"
             )
+            verify_delete_retry(client, redis, replacement, key, ttl)
+            replacement = None
         finally:
             try:
                 if not original_deleted:

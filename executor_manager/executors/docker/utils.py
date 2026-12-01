@@ -618,34 +618,33 @@ def _inspect_docker_callback_bindings(
     return bindings
 
 
-def get_container_task_id(container_name: str) -> Optional[str]:
-    """
-    Get task_id from container label.
-
-    Args:
-        container_name: Name of the container
-
-    Returns:
-        task_id string if found, None otherwise
-    """
+def get_container_task_identity(container_name: str) -> Optional[tuple[str, bool]]:
+    """Read the task ID and whether the container belongs to a sandbox."""
     try:
         cmd = [
             "docker",
             "inspect",
             "--format",
-            '{{index .Config.Labels "task_id"}}',
+            '{{index .Config.Labels "task_id"}}|'
+            '{{index .Config.Labels "aigc.weibo.com/task-type"}}',
             container_name,
         ]
         result = subprocess.run(cmd, capture_output=True, text=True)
 
         if result.returncode == 0:
-            task_id = result.stdout.strip()
+            task_id, _, task_type = result.stdout.strip().partition("|")
             if task_id and task_id != "<no value>":
-                return task_id
+                return task_id, task_type == "sandbox"
         return None
     except Exception as e:
         logger.warning(f"Error getting task_id for container '{container_name}': {e}")
         return None
+
+
+def get_container_task_id(container_name: str) -> Optional[str]:
+    """Read the task ID from the container label."""
+    identity = get_container_task_identity(container_name)
+    return identity[0] if identity else None
 
 
 if __name__ == "__main__":

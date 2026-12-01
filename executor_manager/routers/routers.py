@@ -25,13 +25,16 @@ import httpx
 from fastapi import APIRouter, Body, FastAPI, HTTPException, Request, Response
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from redis import RedisError
 
 from executor_manager.clients.executor_binding import BINDING_SCHEME, BINDING_TOKEN
 from executor_manager.common.config import ROUTE_PREFIX
 from executor_manager.config.config import EXECUTOR_DISPATCHER_MODE
 from executor_manager.executors.dispatcher import ExecutorDispatcher
 from executor_manager.executors.docker.constants import DEFAULT_DOCKER_HOST
+from executor_manager.executors.docker.executor import DockerExecutor
 from executor_manager.executors.docker.utils import get_running_task_details
+from executor_manager.services.sandbox.executor_cleanup import ExecutorCleanupRepository
 from executor_manager.tasks.task_processor import TaskProcessor
 from shared.logger import setup_logger
 from shared.models.attachment_sync import AttachmentSyncRequest, AttachmentSyncResponse
@@ -362,6 +365,8 @@ class DeleteExecutorRequest(BaseModel):
 
 @api_router.post("/executor/delete")
 async def delete_executor(request: DeleteExecutorRequest, http_request: Request):
+    from executor_manager.services.sandbox.repository import get_sandbox_repository
+
     try:
         client_ip = http_request.client.host if http_request.client else "unknown"
         logger.info(
@@ -372,55 +377,80 @@ async def delete_executor(request: DeleteExecutorRequest, http_request: Request)
         )
 
         executor = ExecutorDispatcher.get_executor(EXECUTOR_DISPATCHER_MODE)
+        repository = get_sandbox_repository()
+        cleanup = ExecutorCleanupRepository(
+            repository.redis_client, repository.active_sandboxes_zset
+        )
+        name = request.executor_name
+        namespace = (
+            ""
+            if isinstance(executor, DockerExecutor)
+            else (request.executor_namespace or "")
+        )
+        target = cleanup.get_pending_executor_cleanup(name, namespace)
+        if target is None:
+            if isinstance(executor, DockerExecutor):
+                target = executor.get_executor_cleanup_target(name)
+            else:
+                task_id = executor.get_executor_task_id(name)
+                if task_id:
+                    target = int(task_id), "", False
+            if target is not None:
+                target = cleanup.begin_executor_cleanup(name, namespace, target)
 
-        # Get task_id from executor before deletion (for cleanup)
-        task_id_str = executor.get_executor_task_id(request.executor_name)
-
-        try:
+        if isinstance(executor, DockerExecutor):
             result = executor.delete_executor(
-                request.executor_name,
-                executor_namespace=request.executor_namespace,
+                name, expected_container_id=target[1] if target else ""
             )
-        except TypeError:
-            result = executor.delete_executor(request.executor_name)
-
-        # Clean up running task state and the warm-pool binding if we got task_id.
-        if task_id_str and result.get("status") in ("success", "not_found"):
+        else:
             try:
-                from executor_manager.services.heartbeat_manager import (
-                    HeartbeatType,
-                    get_heartbeat_manager,
+                result = executor.delete_executor(
+                    name, executor_namespace=request.executor_namespace
                 )
-                from executor_manager.services.sandbox.repository import (
-                    get_sandbox_repository,
-                )
-                from executor_manager.services.task_heartbeat_manager import (
-                    get_running_task_tracker,
-                )
+            except TypeError:
+                result = executor.delete_executor(name)
 
-                task_id = int(task_id_str)
-                if not get_sandbox_repository().delete_executor_binding(
-                    task_id,
-                    expected_executor_name=request.executor_name,
-                    expected_container_id=result.get("container_id") or "",
-                ):
-                    return result
-                tracker = get_running_task_tracker()
-                heartbeat_mgr = get_heartbeat_manager()
+        if target is None or result.get("status") not in ("success", "not_found"):
+            return result
 
-                await heartbeat_mgr.delete_heartbeat(task_id_str, HeartbeatType.TASK)
-                logger.info(
-                    f"[DeleteExecutor] Removing task {task_id} from RunningTaskTracker "
-                    f"(source: delete_executor, executor_name={request.executor_name})"
-                )
-                tracker.remove_running_task(task_id)
-            except Exception as e:
-                logger.warning(f"Failed to clean up running task tracker: {e}")
-
+        task_id, container_id, sandbox = target
+        revoked = repository.revoke_executor_binding(
+            task_id,
+            expected_executor_name=name,
+            expected_container_id=container_id or result.get("container_id") or "",
+            sandbox=sandbox,
+        )
+        if revoked is None:
+            raise RedisError("Executor callback revocation is unavailable")
+        if revoked:
+            await _clear_deleted_executor_tracking(task_id, sandbox)
+        cleanup.finish_executor_cleanup(name, namespace, target)
+        if result["status"] == "not_found":
+            return {"status": "success", "executor_name": name}
         return result
+    except RedisError as exc:
+        raise HTTPException(
+            status_code=503, detail="Executor cleanup is incomplete; retry deletion"
+        ) from exc
     except Exception as e:
         logger.error(f"Error deleting executor '{request.executor_name}': {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+async def _clear_deleted_executor_tracking(task_id: int, sandbox: bool) -> None:
+    from executor_manager.services.heartbeat_manager import (
+        HeartbeatType,
+        get_heartbeat_manager,
+    )
+    from executor_manager.services.task_heartbeat_manager import (
+        get_running_task_tracker,
+    )
+
+    heartbeat_type = HeartbeatType.SANDBOX if sandbox else HeartbeatType.TASK
+    if not await get_heartbeat_manager().delete_heartbeat(str(task_id), heartbeat_type):
+        raise RedisError("Executor heartbeat cleanup is unavailable")
+    if not sandbox:
+        get_running_task_tracker().remove_running_task(task_id)
 
 
 @api_router.get("/executor/load")
