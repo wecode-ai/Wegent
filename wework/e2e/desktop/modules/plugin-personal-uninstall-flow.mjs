@@ -13,7 +13,12 @@ import {
   testId,
   until,
 } from './plugin-regression-fixture.mjs'
-import { CLOUD_DEVICE_ID, resultDir, WORKBENCH_READY_TIMEOUT_MS } from './shared.mjs'
+import {
+  CLOUD_DEVICE_ID,
+  DEFAULT_STEP_TIMEOUT_MS,
+  resultDir,
+  WORKBENCH_READY_TIMEOUT_MS,
+} from './shared.mjs'
 import { captureVerificationScreenshot } from './workspace-flows.mjs'
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -44,6 +49,11 @@ export async function uploadPersonalVersionFixture({
     method: 'PUT',
     headers: { 'Content-Type': 'application/zip' },
     body: packageBytes,
+    signal: AbortSignal.timeout(DEFAULT_STEP_TIMEOUT_MS),
+  }).catch(error => {
+    throw new Error(`Personal plugin fixture PUT package upload failed for ${pluginSlug}`, {
+      cause: error,
+    })
   })
   assert.equal(uploaded.status, 204, 'The HTTP boundary fixture package failed to upload')
   return initialized
