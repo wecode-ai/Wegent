@@ -35,7 +35,9 @@ RUN mkdir -p be-server/src be-server/examples \
 
 FROM ${DEPS_IMAGE} AS build
 # Preserve mtimes of identical inputs so Cargo can reuse unchanged local crates.
-RUN apt-get -o APT::Update::Error-Mode=any update \
+# Dependency images already include CA roots; keep source-refresh downloads on TLS.
+RUN sed -i 's#http://#https://#g' /etc/apt/sources.list.d/ubuntu.sources \
+    && apt-get -o APT::Update::Error-Mode=any update \
     && apt-get install -y --no-install-recommends rsync \
     && rm -rf /var/lib/apt/lists/*
 COPY shared/rust /source/shared/rust

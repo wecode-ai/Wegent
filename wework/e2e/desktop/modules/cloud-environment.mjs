@@ -582,7 +582,11 @@ class RealCloudEnvironment {
       ],
       {
         cwd: join(repoDir, 'backend'),
-        env: this.backendEnv,
+        env: {
+          ...this.backendEnv,
+          // Rust schedules managed Issue queues in this hybrid fixture; Celery must not prepare them concurrently.
+          ROBOT_QUEUE_SCHEDULER_ENABLED: 'false',
+        },
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',
       }
