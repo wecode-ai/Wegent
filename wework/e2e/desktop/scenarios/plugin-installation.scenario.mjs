@@ -13,7 +13,7 @@ import {
   verifyInstalledPersonalPluginDeletion,
   verifyPersonalPublicationDeletion,
 } from '../modules/plugin-personal-uninstall-flow.mjs'
-import { fetchJson, resultDir } from '../modules/shared.mjs'
+import { DEFAULT_STEP_TIMEOUT_MS, fetchJson, resultDir } from '../modules/shared.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 import { signInDesktopCloud } from '../modules/desktop-cloud-login.mjs'
 import { createZipFixture } from '../modules/zip-fixtures.mjs'
@@ -24,15 +24,20 @@ import {
   testId,
 } from '../modules/plugin-regression-fixture.mjs'
 
-function personalPluginRequest(cloud, path, method = 'GET', body) {
-  return fetchJson(`${cloud.backendUrl}/api${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${cloud.authToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  })
+async function personalPluginRequest(cloud, path, method = 'GET', body) {
+  try {
+    return await fetchJson(`${cloud.backendUrl}/api${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${cloud.authToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(DEFAULT_STEP_TIMEOUT_MS),
+    })
+  } catch (error) {
+    throw new Error(`Personal plugin fixture ${method} ${path} failed`, { cause: error })
+  }
 }
 
 async function publishPersonalWarningFixture(cloud, slug) {
