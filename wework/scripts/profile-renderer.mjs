@@ -318,15 +318,6 @@ export function installTurnUpdateProbe() {
   }
 }
 
-async function rendererPids(control) {
-  const { processes } = JSON.parse(await control.command('getOwnedProcessSnapshot', 'body'))
-  const pids = processes
-    .filter(process => process.source === 'electron' && process.kind === 'window')
-    .map(process => process.pid)
-  assert.ok(pids.length > 0, 'No isolated renderer process was found')
-  return pids
-}
-
 async function cpuSnapshot(pids) {
   const { stdout } = await run('ps', ['-p', pids.join(','), '-o', 'time=,utime=,stime='])
   const rows = stdout
@@ -893,7 +884,6 @@ export function createDesktopScenario({
       )
       assert.equal(provider, 'wework-e2e', 'The selected model must use the isolated model service')
       await waitForClosedStartupSplash(control, uiTimeoutMs)
-      pids = await rendererPids(control)
       const inventory = await requestExecutor(control, 'runtime.tasks.list', {}, uiTimeoutMs)
       const savedTaskCount = inventory.workspaces
         .flatMap(workspace => workspace.tasks)
@@ -902,6 +892,8 @@ export function createDesktopScenario({
       const textTimeoutMs = uiTimeoutMs + concurrentStreamPieces * streamIntervalMs
       const client = await createDevtoolsClient(resultDir, textTimeoutMs + 5000)
       const targets = await client({ action: 'targets' })
+      pids = [...new Set(targets.map(target => target.pid).filter(pid => pid > 0))]
+      assert.ok(pids.length > 0, 'No isolated renderer process was found')
       const rendererTarget = targets.find(
         entry =>
           entry.type === 'window' &&
