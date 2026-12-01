@@ -349,6 +349,12 @@ export const userApis = {
     )
   },
 
+  async getConnectorAuthorizationTarget(
+    slug: string
+  ): Promise<{ type: 'connector'; slug: string } | { type: 'unavailable' }> {
+    return apiClient.get(`/connector-apps/${encodeURIComponent(slug)}/authorization-target`)
+  },
+
   async getMcpProviderService(
     providerId: string,
     serviceId: string

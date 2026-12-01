@@ -21,6 +21,10 @@ from sqlalchemy.orm import Session
 
 from app.models.user import User
 from app.services.connector_apps import ConnectorApp, ConnectorAppService
+from app.services.connector_builtin_apps import (
+    resolve_builtin_connector_slug,
+    uses_builtin_connector_endpoint,
+)
 from app.services.mcp_provider_registry import (
     get_mcp_service_by_connector_slug,
     get_mcp_service_by_skill_name,
@@ -60,22 +64,35 @@ def _matches_mention(app: ConnectorApp, mention: str) -> bool:
     return app.name.casefold() in haystack or app.slug.casefold() in haystack
 
 
-def _matches_keywords(app: ConnectorApp, text: str) -> bool:
-    haystack = text.casefold()
+def connector_keywords_match(app: ConnectorApp, folded_text: str) -> bool:
+    normalized_text = None
+    ordinary_sheet = app.slug == "dingtalk_sheet" or uses_builtin_connector_endpoint(
+        app, "dingtalk_sheet"
+    )
     for keyword in app.keywords or []:
-        terms = [term for term in keyword.casefold().split() if term]
-        if terms and all(term in haystack for term in terms):
+        terms = keyword.casefold().split()
+        # Disjoint terms in these ordinary-sheet aliases also match AI tables.
+        if ordinary_sheet and terms in (
+            ["钉钉", "表格"],
+            ["dingtalk", "table"],
+        ):
+            if normalized_text is None:
+                normalized_text = " ".join(folded_text.split())
+            if " ".join(terms) in normalized_text:
+                return True
+            continue
+        if terms and all(term in folded_text for term in terms):
             return True
     return False
 
 
-def _has_personal_mcp_config(user: User, app: ConnectorApp) -> bool:
+def _has_personal_mcp_config(user: User, provider_slug: str) -> bool:
     """Whether the user still holds the legacy personal URL for this app.
 
     Those configurations (API key Streamable HTTP URLs) keep working through
     the provider Skill, so prompting for connector OAuth would be wrong.
     """
-    runtime = get_mcp_service_by_connector_slug(app.slug)
+    runtime = get_mcp_service_by_connector_slug(provider_slug)
     if runtime is None:
         return False
     provider, service = runtime
@@ -151,7 +168,9 @@ def _is_in_use(app: ConnectorApp, mention: str) -> bool:
     """Whether this turn's tool surface exposes the app."""
     if app.tool_loading_mode == "static":
         return True
-    return _matches_mention(app, mention) or _matches_keywords(app, mention)
+    return _matches_mention(app, mention) or connector_keywords_match(
+        app, mention.casefold()
+    )
 
 
 def build_connector_guidance_section(
@@ -164,6 +183,15 @@ def build_connector_guidance_section(
     """Return the guidance section for the user's connector apps."""
     try:
         available, pending = connector_apps_by_state(db, user)
+        visible_apps = [*available, *pending]
+        provider_connectors = {
+            resolve_builtin_connector_slug(db, slug, visible_apps): slug
+            for runtime in (
+                get_mcp_service_by_skill_name(skill_name)
+                for skill_name in provider_skills or set()
+            )
+            if runtime and (slug := runtime[1].get("connector_slug"))
+        }
     except Exception:  # Guidance must never block task execution.
         logger.exception(
             "[ConnectorGuidance] failed to resolve apps user_id=%s", user.id
@@ -172,18 +200,12 @@ def build_connector_guidance_section(
     # Static apps are expected to be directly available, so a pending static
     # app always warrants an authorization hint. Lazy apps are only surfaced
     # when the current message explicitly mentions or matches one of them.
-    provider_connectors = {
-        runtime[1].get("connector_slug")
-        for runtime in (
-            get_mcp_service_by_skill_name(skill_name)
-            for skill_name in provider_skills or set()
-        )
-        if runtime and runtime[1].get("connector_slug")
-    }
     selected = [
         app
         for app in pending
-        if not _has_personal_mcp_config(user, app)
+        if not _has_personal_mcp_config(
+            user, provider_connectors.get(app.slug, app.slug)
+        )
         and (app.slug in provider_connectors or _is_in_use(app, mention))
     ]
     in_use = [

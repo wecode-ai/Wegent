@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from importlib.resources import files
 from types import SimpleNamespace
@@ -27,6 +28,7 @@ from app.services.connector_apps import (
     CONNECTOR_APP_KIND,
     CONNECTOR_APP_NAMESPACE,
     CONNECTOR_APP_USER_ID,
+    ConnectorApp,
     ConnectorAppService,
 )
 
@@ -52,6 +54,36 @@ BUILTIN_CONNECTOR_APPS: tuple[BuiltinConnectorApp, ...] = tuple(
         files("shared").joinpath("data/builtin-connector-apps.json").read_text("utf-8")
     )
 )
+
+_BUILTIN_ENDPOINTS = {
+    app.slug: app.mcp_url.rstrip("/").casefold() for app in BUILTIN_CONNECTOR_APPS
+}
+
+
+def uses_builtin_connector_endpoint(app: ConnectorApp, slug: str) -> bool:
+    return _BUILTIN_ENDPOINTS.get(slug) == app.mcp_url.rstrip("/").casefold()
+
+
+def resolve_builtin_connector_slug(
+    db: Session, slug: str, visible_apps: Sequence[ConnectorApp]
+) -> str:
+    """Choose the same published app as conversation authorization."""
+    if slug not in _BUILTIN_ENDPOINTS or any(app.slug == slug for app in visible_apps):
+        return slug
+    alias = min(
+        (
+            app.slug
+            for app in visible_apps
+            if app.auth_type == "oauth2" and uses_builtin_connector_endpoint(app, slug)
+        ),
+        default=None,
+    )
+    if (
+        alias
+        and ConnectorAppService.get_app_by_slug(db, slug, include_inactive=True) is None
+    ):
+        return alias
+    return slug
 
 
 def _endpoint_taken(db: Session, mcp_url: str) -> bool:

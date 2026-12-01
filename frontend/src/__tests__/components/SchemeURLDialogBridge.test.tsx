@@ -11,7 +11,12 @@ const mockToast = jest.fn()
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }))
 jest.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast: mockToast }) }))
 jest.mock('@/hooks/useTranslation', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
-jest.mock('@/apis/user', () => ({ userApis: { getMcpAuthorizationTarget: jest.fn() } }))
+jest.mock('@/apis/user', () => ({
+  userApis: {
+    getMcpAuthorizationTarget: jest.fn(),
+    getConnectorAuthorizationTarget: jest.fn(),
+  },
+}))
 jest.mock('@/features/settings/components/ConnectorOAuthDialog', () => ({
   __esModule: true,
   default: ({ open, slug }: { open: boolean; slug: string }) =>
@@ -23,6 +28,7 @@ jest.mock('@/features/settings/components/McpProviderConfigDialog', () => ({
 }))
 
 const resolveTarget = jest.mocked(userApis.getMcpAuthorizationTarget)
+const resolveConnector = jest.mocked(userApis.getConnectorAuthorizationTarget)
 
 async function openLegacyLink(service: string) {
   await act(async () => {
@@ -55,6 +61,41 @@ test('opens personal configuration when the server explicitly selects it', async
   render(<SchemeURLDialogBridge />)
   await openLegacyLink('ai_table')
   expect(screen.getByText('personal:ai_table')).toBeInTheDocument()
+})
+
+test('opens the published connector from a link using the built-in slug', async () => {
+  resolveConnector.mockResolvedValueOnce({ type: 'connector', slug: 'published-ai-table' })
+  render(<SchemeURLDialogBridge />)
+  await act(async () => {
+    window.dispatchEvent(
+      new CustomEvent('wegent:open-dialog', {
+        detail: { type: 'connector-oauth', params: { slug: 'dingtalk_aitable' } },
+      })
+    )
+  })
+  expect(resolveConnector).toHaveBeenCalledWith('dingtalk_aitable')
+  expect(screen.getByText('connector:published-ai-table')).toBeInTheDocument()
+})
+
+test('ignores an authorization lookup completed after changing tasks', async () => {
+  let finish: (target: Awaited<ReturnType<typeof resolveTarget>>) => void = () => {}
+  resolveTarget.mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        finish = resolve
+      })
+  )
+  render(<SchemeURLDialogBridge />)
+  const original = window.location.href
+  window.history.replaceState(null, '', '/chat?taskId=1')
+  try {
+    await openLegacyLink('ai_table')
+    window.history.replaceState(null, '', '/chat?taskId=2')
+    await act(async () => finish({ type: 'personal' }))
+    expect(screen.queryByText(/^personal:/)).not.toBeInTheDocument()
+  } finally {
+    window.history.replaceState(null, '', original)
+  }
 })
 
 test.each(['unavailable', 'request failed'])(

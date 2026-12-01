@@ -63,6 +63,44 @@ export default function SchemeURLDialogBridge() {
     return isNaN(taskId) ? null : taskId
   }, [])
 
+  const openMcpAuthorization = useCallback(
+    async (source: { slug: string } | { provider: string; service: string }) => {
+      const request = ++authorizationRequest.current
+      const href = window.location.href
+      const isCurrent = () =>
+        request === authorizationRequest.current && href === window.location.href
+      setIsMcpProviderConfigOpen(false)
+      setIsConnectorOAuthOpen(false)
+      try {
+        const target =
+          'slug' in source
+            ? await userApis.getConnectorAuthorizationTarget(source.slug)
+            : await userApis.getMcpAuthorizationTarget(source.provider, source.service)
+        if (!isCurrent()) return
+        if (target.type === 'connector') {
+          setConnectorOAuthSlug(target.slug)
+          setIsConnectorOAuthOpen(true)
+        } else if (target.type === 'personal' && 'provider' in source) {
+          setMcpProviderId(source.provider)
+          setMcpProviderServiceId(source.service)
+          setIsMcpProviderConfigOpen(true)
+        } else {
+          toast({
+            variant: 'destructive',
+            title: t('common:integrations.connector_apps.unavailable'),
+          })
+        }
+      } catch {
+        if (!isCurrent()) return
+        toast({
+          variant: 'destructive',
+          title: t('common:integrations.connector_apps.load_failed'),
+        })
+      }
+    },
+    [t, toast]
+  )
+
   const handleOpenDialog = useCallback(
     (e: Event) => {
       const detail = (e as CustomEvent).detail as OpenDialogDetail | undefined
@@ -123,34 +161,7 @@ export default function SchemeURLDialogBridge() {
         const serviceId = Array.isArray(serviceParam) ? serviceParam[0] : serviceParam
         const provider = typeof providerId === 'string' && providerId ? providerId : 'dingtalk'
         const service = typeof serviceId === 'string' && serviceId ? serviceId : 'docs'
-        const request = ++authorizationRequest.current
-        setIsMcpProviderConfigOpen(false)
-        setIsConnectorOAuthOpen(false)
-        void userApis
-          .getMcpAuthorizationTarget(provider, service)
-          .then(target => {
-            if (request !== authorizationRequest.current) return
-            if (target.type === 'connector') {
-              setConnectorOAuthSlug(target.slug)
-              setIsConnectorOAuthOpen(true)
-            } else if (target.type === 'personal') {
-              setMcpProviderId(provider)
-              setMcpProviderServiceId(service)
-              setIsMcpProviderConfigOpen(true)
-            } else {
-              toast({
-                variant: 'destructive',
-                title: t('common:integrations.connector_apps.unavailable'),
-              })
-            }
-          })
-          .catch(() => {
-            if (request !== authorizationRequest.current) return
-            toast({
-              variant: 'destructive',
-              title: t('common:integrations.connector_apps.load_failed'),
-            })
-          })
+        void openMcpAuthorization({ provider, service })
         return
       }
 
@@ -165,10 +176,7 @@ export default function SchemeURLDialogBridge() {
           })
           return
         }
-        authorizationRequest.current += 1
-        setIsMcpProviderConfigOpen(false)
-        setConnectorOAuthSlug(slug)
-        setIsConnectorOAuthOpen(true)
+        void openMcpAuthorization({ slug })
         return
       }
 
@@ -249,7 +257,7 @@ export default function SchemeURLDialogBridge() {
 
       toast({ title: `Scheme dialog not implemented: ${dialogType || 'unknown'}` })
     },
-    [getCurrentTaskId, router, t, toast]
+    [getCurrentTaskId, openMcpAuthorization, router, t, toast]
   )
 
   const handleExportEvent = useCallback(
@@ -314,12 +322,15 @@ export default function SchemeURLDialogBridge() {
 
   return (
     <>
-      <McpProviderConfigDialog
-        open={isMcpProviderConfigOpen}
-        onOpenChange={setIsMcpProviderConfigOpen}
-        providerId={mcpProviderId}
-        serviceId={mcpProviderServiceId}
-      />
+      {isMcpProviderConfigOpen ? (
+        <McpProviderConfigDialog
+          key={`${mcpProviderId}/${mcpProviderServiceId}`}
+          open={true}
+          onOpenChange={setIsMcpProviderConfigOpen}
+          providerId={mcpProviderId}
+          serviceId={mcpProviderServiceId}
+        />
+      ) : null}
       <ConnectorOAuthDialog
         open={isConnectorOAuthOpen}
         slug={connectorOAuthSlug}

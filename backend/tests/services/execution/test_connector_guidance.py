@@ -6,6 +6,7 @@
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from sqlalchemy.orm import Session
 
 from app.models.user import User
@@ -289,6 +290,48 @@ def test_lazy_pending_app_is_listed_when_keywords_match(
 
     assert "wegent://modal/connector-oauth?slug=lazy-pending" in matched
     assert unmatched == ""
+
+
+@pytest.mark.parametrize("sheet_slug", ["dingtalk_sheet", "published-sheet"])
+def test_dingtalk_table_guidance_distinguishes_ai_table_from_spreadsheet(
+    test_db: Session, test_admin_user: User, test_user: User, sheet_slug: str
+) -> None:
+    _create_app(
+        test_db,
+        test_admin_user,
+        slug=sheet_slug,
+        mcp_url="https://mcp-gw.dingtalk.com/oauth/server/sheet/",
+        tool_loading_mode="lazy",
+        keywords=["钉钉表格", "钉钉\t表格", "dingtalk  table", "spreadsheet"],
+    )
+    _create_app(
+        test_db,
+        test_admin_user,
+        slug="dingtalk_aitable",
+        tool_loading_mode="lazy",
+        keywords=["钉钉 ai 表格", "dingtalk ai table"],
+    )
+    for message, expected in [
+        ("构建一个钉钉 AI 表格", {"dingtalk_aitable"}),
+        ("Create a DingTalk AI Table", {"dingtalk_aitable"}),
+        ("打开钉钉表格", {sheet_slug}),
+        ("打开钉钉 表格", {sheet_slug}),
+        ("Open a DingTalk table", {sheet_slug}),
+        ("打开钉钉  表格", {sheet_slug}),
+        ("Open a DingTalk\t table", {sheet_slug}),
+        (
+            "Compare a DingTalk AI Table with a DingTalk table",
+            {"dingtalk_aitable", sheet_slug},
+        ),
+    ]:
+        section = connector_guidance.build_connector_guidance_section(
+            test_db, test_user, mention=message
+        )
+        assert {
+            slug
+            for slug in (sheet_slug, "dingtalk_aitable")
+            if f"slug={slug}" in section
+        } == expected, message
 
 
 def test_lazy_pending_app_is_listed_when_a_provider_selects_its_skill(

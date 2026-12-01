@@ -35,8 +35,32 @@ async fn authorization_target(
     else {
         return Ok(AuthorizationTarget::Unavailable);
     };
-    let app = match service.connector_slug {
-        Some(slug) => connector_app_availability(&state.mysql, slug, &user.role)
+    resolve_authorization(
+        state,
+        &user.role,
+        service.connector_slug,
+        provider.configuration_mode == "user",
+    )
+    .await
+}
+
+#[brz_http_server::get("/api/connector-apps/:slug/authorization-target")]
+async fn connector_authorization_target(
+    #[inject(state)] state: &Arc<AppState>,
+    #[auth] user: SessionUser,
+    slug: &str,
+) -> Result<AuthorizationTarget, FastApiError> {
+    resolve_authorization(state, &user.role, Some(slug), false).await
+}
+
+async fn resolve_authorization(
+    state: &AppState,
+    role: &str,
+    slug: Option<&str>,
+    supports_personal: bool,
+) -> Result<AuthorizationTarget, FastApiError> {
+    let app = match slug {
+        Some(slug) => connector_app_availability(&state.mysql, slug, role)
             .await
             .map_err(|error| {
                 tracing::warn!(%error, "MCP authorization target lookup failed");
@@ -44,25 +68,13 @@ async fn authorization_target(
             })?,
         None => ConnectorAppAvailability::Missing,
     };
-    Ok(resolve_target(
-        service.connector_slug,
-        provider.configuration_mode == "user",
-        app,
-    ))
+    Ok(resolve_target(supports_personal, app))
 }
 
-fn resolve_target(
-    slug: Option<&str>,
-    supports_personal: bool,
-    app: ConnectorAppAvailability,
-) -> AuthorizationTarget {
-    match (app, slug) {
-        (ConnectorAppAvailability::OAuth, Some(slug)) => {
-            AuthorizationTarget::Connector { slug: slug.into() }
-        }
-        (ConnectorAppAvailability::Missing, _) if supports_personal => {
-            AuthorizationTarget::Personal
-        }
+fn resolve_target(supports_personal: bool, app: ConnectorAppAvailability) -> AuthorizationTarget {
+    match app {
+        ConnectorAppAvailability::OAuth { slug } => AuthorizationTarget::Connector { slug },
+        ConnectorAppAvailability::Missing if supports_personal => AuthorizationTarget::Personal,
         _ => AuthorizationTarget::Unavailable,
     }
 }
@@ -83,35 +95,29 @@ mod tests {
                 .iter()
                 .find(|s| s.service_id == service_id)
                 .unwrap();
+            assert_eq!(service.connector_slug, Some(expected));
             assert_eq!(
                 resolve_target(
-                    service.connector_slug,
                     true,
-                    ConnectorAppAvailability::OAuth
+                    ConnectorAppAvailability::OAuth {
+                        slug: "published-under-a-different-slug".into(),
+                    }
                 ),
                 AuthorizationTarget::Connector {
-                    slug: expected.into()
+                    slug: "published-under-a-different-slug".into(),
                 },
             );
             assert_eq!(
-                resolve_target(
-                    service.connector_slug,
-                    true,
-                    ConnectorAppAvailability::Unavailable
-                ),
+                resolve_target(true, ConnectorAppAvailability::Unavailable),
                 AuthorizationTarget::Unavailable,
             );
             assert_eq!(
-                resolve_target(
-                    service.connector_slug,
-                    true,
-                    ConnectorAppAvailability::Missing
-                ),
+                resolve_target(true, ConnectorAppAvailability::Missing),
                 AuthorizationTarget::Personal,
             );
         }
         assert_eq!(
-            resolve_target(None, false, ConnectorAppAvailability::Missing),
+            resolve_target(false, ConnectorAppAvailability::Missing),
             AuthorizationTarget::Unavailable,
         );
     }

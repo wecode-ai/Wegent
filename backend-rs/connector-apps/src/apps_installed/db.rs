@@ -219,6 +219,26 @@ pub(crate) async fn load_connector_app<M: Mysql>(
         .await
 }
 
+pub(crate) async fn connector_apps_at_endpoint(
+    mysql: &impl Mysql,
+    endpoint: &str,
+) -> MysqlResult<Vec<KindRow>> {
+    mysql
+        .fetch_all(
+            "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
+             kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
+             kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
+             kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
+             kinds.updated_at AS kinds_updated_at FROM kinds \
+             WHERE kinds.kind = 'ConnectorApp' AND kinds.namespace = 'system' \
+             AND kinds.user_id = 0 \
+             AND CAST(LOWER(TRIM(TRAILING '/' FROM JSON_UNQUOTE(JSON_EXTRACT(kinds.json, '$.spec.mcpUrl')))) AS BINARY) = ? \
+             ORDER BY CAST(kinds.name AS BINARY)",
+            (endpoint,),
+        )
+        .await
+}
+
 /// Load one user's stored connector authorization, mirroring
 /// `ConnectorConnectionService.get`'s
 /// `Kind.kind/namespace/name/user_id/is_active` lookup.

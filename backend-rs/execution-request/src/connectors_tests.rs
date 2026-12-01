@@ -24,6 +24,7 @@ fn app(slug: &str, mode: &str, available: bool) -> App {
         config: row_to_app(&row(slug, json!({"name": slug, "toolLoadingMode": mode}))),
         keywords: vec![],
         available,
+        provider_slug: None,
     }
 }
 
@@ -209,7 +210,66 @@ fn keyword_phrases_require_all_terms_and_preload_chat_or_direct_coding() {
             }
         }
     }
-    assert!(!keywords_match("anything", &[String::new(), "  ".into()]));
+    let mut blank_app = app("blank-keywords", "lazy", true);
+    blank_app.keywords = vec![String::new(), "  ".into()];
+    assert!(!keywords_match("anything", &blank_app));
+}
+
+#[test]
+fn dingtalk_table_keywords_distinguish_ai_table_in_guidance_and_preloading() {
+    for (prompt, expected) in [
+        ("构建一个钉钉 AI 表格", &["dingtalk_aitable"][..]),
+        ("Create a DingTalk AI Table", &["dingtalk_aitable"][..]),
+        ("打开钉钉表格", &["dingtalk_sheet"][..]),
+        ("打开钉钉 表格", &["dingtalk_sheet"][..]),
+        ("Open a DingTalk table", &["dingtalk_sheet"][..]),
+        ("打开钉钉  表格", &["dingtalk_sheet"][..]),
+        ("Open a DingTalk\t table", &["dingtalk_sheet"][..]),
+        (
+            "Compare a DingTalk AI Table with a DingTalk table",
+            &["dingtalk_aitable", "dingtalk_sheet"][..],
+        ),
+    ] {
+        for available in [false, true] {
+            let mut request = request("Chat");
+            request.prompt = json!(prompt);
+            let mut sheet = app("dingtalk_sheet", "lazy", available);
+            sheet.keywords = ["钉钉表格", "钉钉\t表格", "dingtalk  table", "spreadsheet"]
+                .map(str::to_owned)
+                .to_vec();
+            let mut ai = app("dingtalk_aitable", "lazy", available);
+            ai.keywords = ["钉钉 ai 表格", "dingtalk ai table"]
+                .map(str::to_owned)
+                .to_vec();
+            assemble(&mut request, &[sheet, ai], false);
+            for slug in ["dingtalk_sheet", "dingtalk_aitable"] {
+                let matched = if available {
+                    request
+                        .preload_skills
+                        .contains(&json!(format!("wegent-connector-{slug}")))
+                } else {
+                    request
+                        .system_prompt
+                        .contains(&format!("connector-oauth?slug={slug}"))
+                };
+                assert_eq!(matched, expected.contains(&slug), "{prompt}: {slug}");
+            }
+        }
+    }
+}
+
+#[test]
+fn custom_published_sheet_uses_the_ordinary_sheet_keyword_rules() {
+    let mut sheet = app("published-sheet", "lazy", true);
+    sheet.config = row_to_app(&row(
+        "published-sheet",
+        json!({"mcpUrl": "https://mcp-gw.dingtalk.com/oauth/server/sheet/"}),
+    ));
+    sheet.keywords = vec!["dingtalk table".into(), "钉钉 表格".into()];
+    assert!(!keywords_match("create a dingtalk ai table", &sheet));
+    assert!(!keywords_match("创建一个钉钉 ai 表格", &sheet));
+    assert!(keywords_match("open a dingtalk table", &sheet));
+    assert!(keywords_match("打开钉钉 表格", &sheet));
 }
 
 #[test]
@@ -329,6 +389,37 @@ fn selected_provider_skill_gets_one_scope_and_supersedes_personal_mcp() {
 }
 
 #[test]
+fn explicitly_selected_provider_skill_uses_published_alias_with_no_keyword_match() {
+    for available in [false, true] {
+        let mut request = request("Chat");
+        request.prompt = json!("Continue");
+        request.skill_configs = vec![json!({
+            "name": "dingtalk-ai-table", "connector_slug": "dingtalk_aitable"
+        })];
+        request.user_selected_skills = vec![json!("dingtalk-ai-table")];
+        let mut alias = app("published-ai-table", "lazy", available);
+        alias.provider_slug = Some("dingtalk_aitable");
+        assemble(&mut request, &[alias], false);
+        let skill = &request.skill_configs[0];
+        assert_eq!(skill["connector_slug"], "published-ai-table");
+        assert_eq!(skill["connector_available"], available);
+        if available {
+            assert_eq!(
+                skill["mcpServers"]["wegent-connector-published-ai-table"]["headers"]["X-Connector-App"],
+                "published-ai-table"
+            );
+        } else {
+            assert!(
+                request
+                    .system_prompt
+                    .contains("connector-oauth?slug=published-ai-table")
+            );
+            assert!(skill.get("mcpServers").is_none());
+        }
+    }
+}
+
+#[test]
 fn unauthorized_apps_have_guidance_but_no_callable_tools() {
     let mut request = request("Chat");
     let user_message = request.prompt.clone();
@@ -407,8 +498,20 @@ async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_pro
     let fixture = MysqlRows::start_results(|sql| {
         if sql.contains("'ConnectorApp'") {
             assert!(sql.contains("namespace = 'system'") && sql.contains("user_id = 0"));
+            let alias = sql_kind("published-ai-table", "ConnectorApp", json!({
+                "authType": "oauth2", "toolLoadingMode": "lazy",
+                "mcpUrl": "https://mcp-gw.dingtalk.com/oauth/server/aitable/"
+            }));
+            if sql.contains("AND kinds.name = ?") {
+                return (alias, Vec::new());
+            }
             let rows = vec![
                 sql_kind("allowed", "ConnectorApp", json!({"authType":"oauth2","toolLoadingMode":"lazy","keywords":["write document"]})),
+                sql_kind("published_ai_table", "ConnectorApp", json!({
+                    "authType": "oauth2", "toolLoadingMode": "lazy",
+                    "mcpUrl": "https://mcp-gw.dingtalk.com/oauth/server/aitable"
+                })),
+                alias,
                 sql_kind("hidden", "ConnectorApp", json!({"visibility":"roles","allowedRoles":["admin"],"authType":"oauth2"})),
                 sql_kind("disabled", "ConnectorApp", json!({"enabled":false})),
             ];
@@ -433,6 +536,10 @@ async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_pro
     }).await;
     let mut request = request("Chat");
     request.prompt = json!("write a document");
+    request.skill_configs = vec![json!({
+        "name": "dingtalk-ai-table", "connector_slug": "dingtalk_aitable"
+    })];
+    request.user_selected_skills = vec![json!("dingtalk-ai-table")];
     attach(&fixture.mysql, &mut request, false).await.unwrap();
     assert_eq!(request.mcp_servers.len(), 1);
     assert_eq!(request.mcp_servers[0]["auth"]["X-Connector-App"], "allowed");
@@ -440,5 +547,9 @@ async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_pro
         request.preload_skills,
         vec![json!("wegent-connector-allowed")]
     );
-    assert_eq!(fixture.queries().len(), 3);
+    assert_eq!(
+        request.skill_configs[0]["mcpServers"]["wegent-connector-published-ai-table"]["headers"]["X-Connector-App"],
+        "published-ai-table"
+    );
+    assert_eq!(fixture.queries().len(), 6);
 }
