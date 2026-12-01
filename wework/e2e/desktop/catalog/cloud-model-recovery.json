@@ -26,6 +26,7 @@
     "backend/tests/e2e/runtime_question_reply_fixture.py",
     "backend-rs/src/socketio/device_runtime_questions.rs",
     "backend/app/services/im/runtime_questions.py",
+    "wework/dsh/ui-feedback/**",
     "wework/e2e/desktop/modules/task-feedback-model-identity.mjs"
   ],
   "ci": {

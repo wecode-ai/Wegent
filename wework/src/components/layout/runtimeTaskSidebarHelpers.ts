@@ -1,6 +1,6 @@
 import type { RuntimeTaskSummary, RuntimeDeviceWorkspace, RuntimeTaskAddress } from '@/types/api'
 import {
-  isPrimaryStandInConversation,
+  isPersonalStandInConversation,
   isStandInMemoryReviewTask,
 } from '@/lib/runtime-task-visibility'
 
@@ -118,7 +118,7 @@ export function getRuntimeSidebarTaskItems(
   return sortRuntimeTaskItems(
     workspaces.flatMap(workspace =>
       workspace.tasks
-        .filter(task => !isPrimaryStandInConversation(task) && !isStandInMemoryReviewTask(task))
+        .filter(task => !isPersonalStandInConversation(task) && !isStandInMemoryReviewTask(task))
         .map(task => ({ workspace, task }))
     )
   )

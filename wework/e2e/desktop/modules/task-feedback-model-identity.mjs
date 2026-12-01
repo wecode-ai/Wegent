@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict'
 
 export async function assertFeedbackModelSnapshot(control, identity, expectedModelName) {
+  assert.equal(
+    JSON.parse(
+      await control.command('activateApplicationMenu', 'body', {
+        value: JSON.stringify({ id: 'help.issues' }),
+      })
+    ),
+    true,
+    'The loaded feedback plugin must expose the native Help menu action'
+  )
+  await control.command('waitFor', '[data-testid="task-feedback-dialog-overlay"]', {
+    visible: true,
+  })
+  await control.command('clickWhenEnabled', '[data-testid="task-feedback-close-button"]')
   await control.command('clickWhenEnabled', '[data-testid="topnav-feedback-button"]')
   try {
     await control.command('clickWhenEnabled', '[data-testid="task-feedback-manual-button"]')

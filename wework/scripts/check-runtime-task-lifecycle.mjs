@@ -1,4 +1,5 @@
-import { readdir, readFile } from 'node:fs/promises'
+import { rendererSourceFiles } from './lib/renderer-source-files.mjs'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -30,10 +31,11 @@ const rawRunningAllowedFiles = new Set([
   path.join(sourceRoot, 'features', 'workbench', 'useWorkbenchRuntimeTasks.ts'),
 ])
 
-const files = await collectSourceFiles(sourceRoot)
+let filesChecked = 0
 const violations = []
 
-for (const file of files) {
+for await (const file of rendererSourceFiles('{ts,tsx}')) {
+  filesChecked++
   const source = await readFile(file, 'utf8')
   const relative = path.relative(root, file)
   const lines = source.split('\n')
@@ -67,20 +69,8 @@ if (violations.length > 0) {
   process.exitCode = 1
 } else {
   console.log(
-    `Runtime task lifecycle boundary check passed (${files.length} source files checked).`
+    `Runtime task lifecycle boundary check passed (${filesChecked} source files checked).`
   )
-}
-
-async function collectSourceFiles(directory) {
-  const entries = await readdir(directory, { withFileTypes: true })
-  const nested = await Promise.all(
-    entries.map(entry => {
-      const entryPath = path.join(directory, entry.name)
-      if (entry.isDirectory()) return collectSourceFiles(entryPath)
-      return /\.(?:ts|tsx)$/.test(entry.name) ? [entryPath] : []
-    })
-  )
-  return nested.flat()
 }
 
 function addLineViolations(file, relative, lines, pattern, target) {

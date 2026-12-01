@@ -24,6 +24,7 @@ window.__ModuleLoader__.load({
     const pages = [
       {
         id: 'general',
+        order: 100,
         path: '/settings',
         icon: 'sliders-horizontal',
         labelKey: 'settings_nav_general',
@@ -31,15 +32,8 @@ window.__ModuleLoader__.load({
         ...personal,
       },
       {
-        id: 'connections',
-        path: '/settings/connections',
-        icon: 'globe-2',
-        labelKey: 'settings_nav_connections',
-        label: '云端连接',
-        ...personal,
-      },
-      {
         id: 'appearance',
+        order: 102,
         path: '/settings/appearance',
         icon: 'palette',
         labelKey: 'settings_nav_appearance',
@@ -48,6 +42,7 @@ window.__ModuleLoader__.load({
       },
       {
         id: 'context',
+        order: 103,
         path: '/settings/personal/context',
         icon: 'terminal',
         labelKey: 'settings_nav_context',
@@ -56,6 +51,7 @@ window.__ModuleLoader__.load({
       },
       {
         id: 'model-settings',
+        order: 104,
         path: '/settings/personal/models',
         aliases: ['/settings/personal'],
         icon: 'user-round',
@@ -65,6 +61,7 @@ window.__ModuleLoader__.load({
       },
       {
         id: 'proxy',
+        order: 105,
         path: '/settings/personal/proxy',
         icon: 'network',
         labelKey: 'settings_nav_proxy',
@@ -73,6 +70,7 @@ window.__ModuleLoader__.load({
       },
       {
         id: 'keyboard-shortcuts',
+        order: 106,
         path: '/settings/personal/keyboard-shortcuts',
         icon: 'keyboard',
         labelKey: 'settings_nav_keyboard_shortcuts',
@@ -82,6 +80,7 @@ window.__ModuleLoader__.load({
       },
       {
         id: 'quick-phrases',
+        order: 107,
         path: '/settings/personal/quick-phrases',
         icon: 'message-square-text',
         labelKey: 'settings_nav_quick_phrases',
@@ -90,6 +89,7 @@ window.__ModuleLoader__.load({
       },
       {
         id: 'runtimes',
+        order: 108,
         path: '/settings/personal/runtimes',
         icon: 'server',
         labelKey: 'settings_nav_runtimes',
@@ -98,6 +98,7 @@ window.__ModuleLoader__.load({
       },
       {
         id: 'about',
+        order: 109,
         path: '/settings/about',
         icon: 'info',
         labelKey: 'settings_nav_about',
@@ -106,6 +107,7 @@ window.__ModuleLoader__.load({
       },
       {
         id: 'appshots',
+        order: 110,
         path: '/settings/appshots',
         icon: 'scan-line',
         labelKey: 'settings_nav_appshots',
@@ -115,6 +117,7 @@ window.__ModuleLoader__.load({
       },
       {
         id: 'computer-use',
+        order: 111,
         path: '/settings/computer-use',
         icon: 'monitor-cog',
         labelKey: 'settings_nav_computer_use',
@@ -123,24 +126,8 @@ window.__ModuleLoader__.load({
         ...integrations,
       },
       {
-        id: 'plugins',
-        path: '/settings/plugins',
-        icon: 'package',
-        labelKey: 'settings_nav_plugins',
-        label: '插件',
-        ...integrations,
-      },
-      {
-        id: 'browser',
-        path: '/settings/browser',
-        aliases: ['/settings/browser/history'],
-        icon: 'app-window',
-        labelKey: 'settings_nav_browser',
-        label: '浏览器',
-        ...integrations,
-      },
-      {
         id: 'execution-environments',
+        order: 114,
         path: '/settings/execution-environments',
         icon: 'cpu',
         labelKey: 'settings_nav_execution_environments',
@@ -149,6 +136,7 @@ window.__ModuleLoader__.load({
       },
       {
         id: 'harnesses',
+        order: 115,
         path: '/settings/harnesses',
         icon: 'code-2',
         labelKey: 'settings_nav_harnesses',
@@ -158,6 +146,7 @@ window.__ModuleLoader__.load({
       },
       {
         id: 'hooks',
+        order: 116,
         path: '/settings/hooks',
         icon: 'webhook',
         labelKey: 'settings_nav_hooks',
@@ -166,6 +155,7 @@ window.__ModuleLoader__.load({
       },
       {
         id: 'archived-conversations',
+        order: 117,
         path: '/settings/archived-conversations',
         icon: 'archive',
         labelKey: 'settings_nav_archived_conversations',
@@ -179,7 +169,6 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('wework.settings.page', function* () {
           for (const page of pages) {
             yield ctx.wework.contributions.register(ctx, 'wework.settings.page', {
-              order: 100,
               ...page,
               module: 'plugins/wework-ui-core-settings.js',
             })
