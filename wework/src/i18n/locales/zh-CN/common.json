@@ -1573,6 +1573,7 @@
     "environment_device_unknown": "未知设备",
     "environment_workspace_path": "路径",
     "environment_copied": "已复制",
+    "environment_copy_failed": "复制失败，请重试",
     "environment_branch_empty": "暂无分支",
     "environment_branch_select": "选择分支",
     "environment_commit": "提交",

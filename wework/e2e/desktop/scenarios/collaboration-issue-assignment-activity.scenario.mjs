@@ -3,7 +3,11 @@ import { verifyCommentAssignment } from '../modules/comment-assignment.mjs'
 import { verifyIssueCommentWorkflow } from '../modules/issue-comment-workflow.mjs'
 import { setAssignmentNotification } from '../modules/issue-save-notification-flows.mjs'
 import { verifyAssignmentActivityReceipts } from '../modules/assignment-activity-receipts.mjs'
-import { verifyIssueWebLink, verifyLocalIssueHasNoWebLink } from '../modules/issue-web-link.mjs'
+import {
+  verifyIssueIdCopy,
+  verifyIssueWebLink,
+  verifyLocalIssueHasNoWebLink,
+} from '../modules/issue-web-link.mjs'
 
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { createLocalCollaborationProject, reloadMainWindow } from '../modules/workspace-flows.mjs'
@@ -249,6 +253,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
     await verifyAssignments(control, expected, null)
     await captureScreenshot(control, 'assignment-activity-02-local-persisted.png', CONTENT)
     await verifyLocalIssueHasNoWebLink(control)
+    await verifyIssueIdCopy(control, localIssueId)
     await verifyAssignmentActivityReceipts(control, null)
   }
 
@@ -375,6 +380,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       assert.deepEqual(await request(`/api/v1/loop-items/${issue.id}/tasks`), [])
       await captureScreenshot(control, 'assignment-activity-01-cloud-persisted.png', CONTENT)
       await verifyCommentTypingKeepsReadingPosition(control)
+      await verifyIssueIdCopy(control, issue.id)
       await verifyIssueWebLink(control, { request, project, issue })
       await verifyCommentAssignment(control, {
         request,
