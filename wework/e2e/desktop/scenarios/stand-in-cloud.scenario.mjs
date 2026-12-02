@@ -86,8 +86,8 @@ export function createDesktopScenario({
     assert.equal(response.ok, true, `${path}: ${JSON.stringify(result)}`)
     return result
   }
-  const rpc = async (method, params, deviceId = REMOTE_DOCKER_DEVICE_ID) => {
-    const ack = await socket.timeout(uiTimeoutMs).emitWithAck('runtime:request', {
+  const requestAck = (method, params, deviceId = REMOTE_DOCKER_DEVICE_ID) =>
+    socket.timeout(uiTimeoutMs).emitWithAck('runtime:request', {
       type: 'request',
       id: crypto.randomUUID(),
       method,
@@ -95,6 +95,8 @@ export function createDesktopScenario({
       device_id: deviceId,
       timeout_seconds: uiTimeoutMs / 1000,
     })
+  const rpc = async (method, params, deviceId) => {
+    const ack = await requestAck(method, params, deviceId)
     assert.equal(ack.ok, true, `${method}: ${JSON.stringify(ack.error)}`)
     return ack.result
   }
@@ -533,9 +535,13 @@ export function createDesktopScenario({
         const cloudIssue = await request(`/v1/loop-items/${cloud.issueId}`)
         const detailTitle = `${CONTENT} [data-testid="cloud-todo-detail-title"]`
         await selectCollaborationProjectView(control, CONTENT, 'board')
-        await control.command('clickWhenEnabled', `${CONTENT} [data-testid="cloud-todo-card-${cloud.issueId}"]`, {
-          timeoutMs: uiTimeoutMs,
-        })
+        await control.command(
+          'clickWhenEnabled',
+          `${CONTENT} [data-testid="cloud-todo-card-${cloud.issueId}"]`,
+          {
+            timeoutMs: uiTimeoutMs,
+          }
+        )
         await control.command('waitFor', detailTitle, { visible: true, timeoutMs: uiTimeoutMs })
         assert.equal(await control.command('getValue', detailTitle), cloudIssue.title)
         await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]')
@@ -543,7 +549,10 @@ export function createDesktopScenario({
         await chooseStandInExecutionDevice(control, CLOUD_DEVICE_ID, uiTimeoutMs, () =>
           assertStandInAccountDevice(user.id, CLOUD_DEVICE_ID, uiTimeoutMs, cloudEnvironment)
         )
-        await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-board"]')
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="workspace-tab-select-fixed-board"]'
+        )
         await control.command('waitFor', detailTitle, { visible: true, timeoutMs: uiTimeoutMs })
         assert.equal(await control.command('getValue', detailTitle), cloudIssue.title)
         assert.deepEqual(
@@ -605,7 +614,11 @@ export function createDesktopScenario({
           CLOUD_DEVICE_ID,
           modelResponseTimeoutMs
         )
-        assert.equal(threadId, before.threadId, 'The follow-up must reuse the original cloud thread')
+        assert.equal(
+          threadId,
+          before.threadId,
+          'The follow-up must reuse the original cloud thread'
+        )
         assert.deepEqual(
           (await bindings(cloudIssue)).map(row => [row.device_id, row.task_id]),
           [[cloud.deviceId, cloud.taskId]],
@@ -622,6 +635,15 @@ export function createDesktopScenario({
           uiTimeoutMs,
           assignmentNotice: notice,
           rpc: cloudRpc,
+          async readArchiveCode(taskId) {
+            const ack = await requestAck('runtime.tasks.get', { taskId }, cloud.deviceId)
+            assert.equal(
+              ack.ok,
+              false,
+              'The owning cloud executor must reject opening the archived task'
+            )
+            return ack.error?.code
+          },
         })
         assert.deepEqual(
           (await bindings(cloudIssue)).map(row => [row.device_id, row.task_id]),

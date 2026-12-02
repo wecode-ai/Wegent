@@ -12,6 +12,7 @@ export async function verifyArchivedStandInNotification({
   uiTimeoutMs,
   assignmentNotice,
   rpc = (method, payload) => requestExecutor(control, method, payload, uiTimeoutMs),
+  readArchiveCode = async taskId => (await rpc('runtime.tasks.get', { taskId })).code,
 }) {
   const notice =
     assignmentNotice ??
@@ -48,7 +49,7 @@ export async function verifyArchivedStandInNotification({
     '0'
   )
   assert.equal(
-    (await rpc('runtime.tasks.get', { taskId })).code,
+    await readArchiveCode(taskId),
     'task_archived',
     'Reading notification history must not restore or rerun the archived execution'
   )
