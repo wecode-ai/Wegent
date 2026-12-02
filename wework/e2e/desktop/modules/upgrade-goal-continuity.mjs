@@ -1,4 +1,9 @@
 import assert from 'node:assert/strict'
+import { createDecipheriv, createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { requestExecutor } from './executor-rpc.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
 import { waitForCompletedRuntimeTaskThread } from './runtime-task-evidence.mjs'
@@ -12,8 +17,14 @@ import {
 const OBJECTIVE = 'WEWORK_UPGRADE_PERSISTED_GOAL'
 
 /** Exercise persisted native Goals through the real task owner and startup recovery. */
-export function createUpgradeGoalContinuity(pair, control, timeoutMs) {
+export function createUpgradeGoalContinuity(pair, control, timeoutMs, executorHome) {
   const enabled = pair.to.afterStopPreparation === 1
+  const directory = join(executorHome, 'runtime-work')
+  const database = join(directory, 'turn-queue-v2.sqlite')
+  const legacyQueue = join(directory, 'turn-queue.json')
+  const legacyKey = join(directory, 'turn-queue.key')
+  let sourceKey
+  let preservedDigest
   const held = new Map()
   const phases = []
   let address
@@ -87,6 +98,14 @@ export function createUpgradeGoalContinuity(pair, control, timeoutMs) {
       })
       assert.equal(result.success, true)
       await waitInference(armedAt + 1)
+      if (preservedDigest) {
+        const digest = createHash('sha256').update(await readFile(legacyQueue)).digest('hex')
+        assert.equal(digest, preservedDigest, 'Target writes changed the rollback queue')
+        assert.ok(
+          sourceKey.equals(await readFile(legacyKey)),
+          'Target writes changed the rollback key'
+        )
+      }
       original = (await rpc('runtime.tasks.goal.get', { address })).goal
       assert.equal(original.status, 'active')
       assert.ok(original.tokensUsed > 0, 'Source Goal must persist nonzero accounting')
@@ -96,7 +115,40 @@ export function createUpgradeGoalContinuity(pair, control, timeoutMs) {
     async verifyResumed(stage) {
       if (!enabled) return
       // Observe inference before issuing any task/Goal read that could load a session.
-      await waitInference(armedAt + 1)
+      if (stage === 'upgrade' && sourceKey && existsSync(database)) {
+        const db = new DatabaseSync(database, { readOnly: true })
+        try {
+          assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2)
+          assert.equal(
+            db.prepare('SELECT count(*) AS n FROM records').get().n,
+            0,
+            'First use of the isolated queue must start empty'
+          )
+        } finally {
+          db.close()
+        }
+        assert.equal(requests, armedAt, 'Target executed the legacy Goal')
+        const bytes = await readFile(legacyQueue)
+        const envelope = JSON.parse(bytes)
+        assert.equal(envelope.version, 1)
+        assert.ok(sourceKey.equals(await readFile(legacyKey)), 'Upgrade replaced the rollback key')
+        const decipher = createDecipheriv(
+          'aes-256-gcm',
+          sourceKey,
+          Buffer.from(envelope.nonce, 'base64')
+        )
+        const ciphertext = Buffer.from(envelope.ciphertext, 'base64')
+        decipher.setAAD(Buffer.from('wework-runtime-turn-queue-v1'))
+        decipher.setAuthTag(ciphertext.subarray(-16))
+        const legacy = JSON.parse(
+          Buffer.concat([decipher.update(ciphertext.subarray(0, -16)), decipher.final()])
+        )
+        assert.equal(legacy.activeGoalTurns[address.taskId].localTaskId, address.taskId)
+        preservedDigest = createHash('sha256').update(bytes).digest('hex')
+      } else {
+        await waitInference(armedAt + 1)
+        phases.push(stage)
+      }
       const resumed = (await rpc('runtime.tasks.goal.get', { address })).goal
       for (const key of ['id', 'threadId', 'objective', 'status', 'tokenBudget', 'createdAt'])
         assert.deepEqual(resumed[key], original[key], `${stage} lost Goal ${key}`)
@@ -105,7 +157,6 @@ export function createUpgradeGoalContinuity(pair, control, timeoutMs) {
         resumed.timeUsedSeconds >= original.timeUsedSeconds,
         `${stage} reset Goal elapsed time`
       )
-      phases.push(stage)
       const paused = await rpc('runtime.tasks.goal.set', { address, status: 'paused' })
       assert.equal(paused.goal.status, 'paused')
       holding = false
@@ -126,9 +177,10 @@ export function createUpgradeGoalContinuity(pair, control, timeoutMs) {
       assert.ok(paused.tokensUsed >= original.tokensUsed, 'Paused startup reset Goal accounting')
       pausedStartupPreserved = true
     },
-    beforeRestart() {
-      if (enabled)
-        assert.equal(requests, armedAt, 'Target preparation must not recover the source Goal')
+    async beforeRestart() {
+      if (!enabled) return
+      assert.equal(requests, armedAt, 'Target preparation must not recover the source Goal')
+      if (!existsSync(database) && existsSync(legacyQueue)) sourceKey = await readFile(legacyKey)
     },
     assertStopped() {
       if (enabled)
@@ -144,6 +196,7 @@ export function createUpgradeGoalContinuity(pair, control, timeoutMs) {
             originalGoalPreserved: true,
             nonzeroAccounting: true,
             automaticallyResumed: phases,
+            isolatedLegacyQueueOnUpgrade: Boolean(preservedDigest),
             pausedStartupPreserved,
           }
         : undefined

@@ -180,7 +180,12 @@ export async function createDesktopScenario(options) {
   let passed = false
   let modelRequests = 0
   const continuity = createUpgradeConversationContinuity(() => control, workbenchReadyTimeoutMs)
-  const goalContinuity = createUpgradeGoalContinuity(pair, () => control, workbenchReadyTimeoutMs)
+  const goalContinuity = createUpgradeGoalContinuity(
+    pair,
+    () => control,
+    workbenchReadyTimeoutMs,
+    executorHome
+  )
   const team =
     checkpoint === 'app-rollback' &&
     pair.to.teamAssignmentProtocol === 1 &&
@@ -596,7 +601,7 @@ export async function createDesktopScenario(options) {
       }
       const readyCount = control.readyCount
       await writerWait.beforeRestart(workspace)
-      goalContinuity.beforeRestart()
+      await goalContinuity.beforeRestart()
       await control.command('click', '[data-testid="app-update-restart-confirm"]')
       await writerWait.afterRestart(root, () => goalContinuity.assertStopped())
       if (verifiesFailedActivation && !pair.from.readableDataSchemas.includes(pair.to.dataSchema))
