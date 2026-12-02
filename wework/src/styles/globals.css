@@ -67,6 +67,20 @@ body[data-wework-debug-panel-expanded] .electron-titlebar-drag-region {
   color: rgb(var(--color-sidebar-text-primary));
 }
 
+/* DSH loads the core app entry independently of its extracted stylesheets. */
+.wework-collaboration-desktop.collaboration-platform-app {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  background: transparent;
+}
+
+.wework-collaboration-desktop .collaboration-platform-sidebar {
+  height: 100%;
+  background: transparent;
+  border: 0;
+}
+
 /* Chromium can omit promoted sidebar overlays from the active dialog's backdrop filter. */
 [data-workspace-tab-content]:not([inert])
   [data-testid='desktop-workbench-surface']:not([aria-hidden='true']):has(
