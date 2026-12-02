@@ -502,13 +502,13 @@ describe("shared conversation cards without Electron", () => {
         disconnect() {}
       },
     );
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
-      function (this: HTMLElement) {
+    const measureBounds = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
         return this === container
           ? new DOMRect(0, 0, width, 600)
           : new DOMRect(0, top, width, 200);
-      },
-    );
+      });
     const scrollRef = { current: container };
     const firstLayout = vi.fn();
     const secondLayout = vi.fn();
@@ -553,6 +553,9 @@ describe("shared conversation cards without Electron", () => {
     try {
       mount(first);
       expect(placeholder()).toBeNull();
+      measureBounds.mockClear();
+      expect(first.getViewportRenders()).toEqual([]);
+      expect(measureBounds).not.toHaveBeenCalled();
       const chunk = container.querySelector("[data-markdown-window-chunk]")!;
       expect(firstLayout.mock.calls.filter(([, materialized]) => materialized)).toEqual([
         [chunk, true],
@@ -567,7 +570,10 @@ describe("shared conversation cards without Electron", () => {
       expect(
         placeholder()?.dataset.markdownPlaceholderRowWidth,
       ).toBeUndefined();
-      move(0);
+      top = 0;
+      const viewportRenders = second.getViewportRenders();
+      expect(viewportRenders).toHaveLength(1);
+      act(() => viewportRenders.forEach(renderChunk => renderChunk()));
       expect(placeholder()).toBeNull();
       expect(secondLayout.mock.calls.filter(([, materialized]) => materialized)).toEqual([
         [chunk, true],

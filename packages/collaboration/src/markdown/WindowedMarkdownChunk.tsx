@@ -243,7 +243,9 @@ export function WindowedMarkdownChunk({
   ])
 
   useLayoutEffect(() => {
-    if (effectiveEager) return
+    // Only placeholders can be materialized by a synchronous viewport check.
+    // Rendered chunks are still demoted by the intersection observer.
+    if (shouldRender) return
     if (scope) return scope.registerViewportCheck(viewport => viewportRender(viewport))
     const root = getChunkRoot(scope, chunkRef.current)
     const target = root ?? window
@@ -254,7 +256,7 @@ export function WindowedMarkdownChunk({
     }
     target.addEventListener('scroll', checkViewport)
     return () => target.removeEventListener('scroll', checkViewport)
-  }, [effectiveEager, scope, viewportRender])
+  }, [shouldRender, scope, viewportRender])
 
   useLayoutEffect(() => {
     if (effectiveEager || typeof IntersectionObserver === 'undefined') return
