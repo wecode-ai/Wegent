@@ -175,6 +175,9 @@ async fn committed_admission_retains_capacity_before_local_worker_starts() {
         "A delayed completion for the previous turn must not settle a committed admission"
     );
     drop(operation);
+    handler
+        .finish_command_execution("task-1", 1, None, None)
+        .await;
     let operation = handler.turn_queue_operation.lock().await;
     assert!(
         handler

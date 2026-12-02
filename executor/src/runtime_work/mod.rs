@@ -9,7 +9,7 @@ mod codex_legacy_search;
 mod codex_notifications;
 mod codex_rollout;
 mod codex_rollout_page;
-mod codex_timeline;
+pub(crate) mod codex_timeline;
 mod codex_transcript_page;
 mod codex_transcript_search;
 mod codex_user_input;

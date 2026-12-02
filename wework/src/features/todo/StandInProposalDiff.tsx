@@ -1,3 +1,4 @@
+import { StandInPromptDiff } from './StandInPromptDiff'
 import {
   CollapsibleRoot,
   CollapsibleTrigger,
@@ -54,7 +55,7 @@ export function StandInProposalDiff({
         dingTalkAccount={dingTalkAccount}
       />
       {descriptionChanged && !previous && description(identity) && (
-        <p className="whitespace-pre-wrap break-words text-sm">{description(identity)}</p>
+        <StandInPromptDiff before="" after={description(identity)} />
       )}
       {descriptionChanged && previous && (
         <CollapsibleRoot className="text-sm">
@@ -65,18 +66,7 @@ export function StandInProposalDiff({
             {t('standIn.workspace.instructions_changed')}
           </CollapsibleTrigger>
           <CollapsiblePanel>
-            {previous && description(previous) && (
-              <div className="mt-2">
-                <p className="text-xs text-text-muted">{t('standIn.workspace.before_change')}</p>
-                <p className="mt-1 whitespace-pre-wrap break-words">{description(previous)}</p>
-              </div>
-            )}
-            <div className="mt-2">
-              <p className="text-xs text-text-muted">{t('standIn.workspace.after_change')}</p>
-              <p className="mt-1 whitespace-pre-wrap break-words">
-                {description(identity) || t('standIn.workspace.instructions_cleared')}
-              </p>
-            </div>
+            <StandInPromptDiff before={description(previous)} after={description(identity)} />
           </CollapsiblePanel>
         </CollapsibleRoot>
       )}

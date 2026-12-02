@@ -43,6 +43,14 @@ pub(super) struct RuntimeCommand {
 
 pub(super) type CommandJournal = std::collections::BTreeMap<String, RuntimeCommand>;
 
+#[path = "interrupted_command_recovery.rs"]
+mod interrupted_recovery;
+#[cfg(test)]
+use interrupted_recovery::interrupted_native_binding;
+pub(super) use interrupted_recovery::{
+    restore_interrupted_turns, CONTINUATION_BINDING, INTERRUPTED_TURN,
+};
+
 fn command_id(turn: &SpawnTurnRequest) -> Result<Option<String>, AppIpcError> {
     let Some(value) = turn.request.extra.get("runtime_command_id") else {
         return Ok(None);
@@ -215,7 +223,7 @@ impl RuntimeCommand {
         if self
             .native
             .as_ref()
-            .is_some_and(|(recorded, _, _)| Some(*recorded) != generation)
+            .is_some_and(|(recorded, _, _)| *recorded != 0 && Some(*recorded) != generation)
         {
             return false;
         }
@@ -666,10 +674,9 @@ impl RuntimeWorkRpcHandler {
                         .expect("command journal poisoned");
                     match commands.get_mut(&id) {
                         Some(command)
-                            if command
-                                .native
-                                .as_ref()
-                                .is_some_and(|(recorded, _, _)| *recorded != generation) =>
+                            if command.native.as_ref().is_some_and(|(recorded, _, _)| {
+                                *recorded != 0 && *recorded != generation
+                            }) =>
                         {
                             return
                         }
@@ -709,7 +716,16 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
-        self.finish_scheduled_turn_locked(task, operation).await;
+        // Native completion may already have admitted the next queued turn.
+        // Its reservation is committed before it acquires a local execution or native generation.
+        let admitted = self.store.read_task(task, |link| {
+            use crate::runtime_work::lifecycle::{native_execution_state, NativeExecutionPhase};
+            native_execution_state(link)
+                .is_some_and(|state| state.phase == NativeExecutionPhase::Starting)
+        }) == Some(true);
+        if !admitted {
+            self.finish_scheduled_turn_locked(task, operation).await;
+        }
     }
 }
 

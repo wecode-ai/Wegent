@@ -3,7 +3,8 @@ import { connectionTools } from './connection-tools.js'
 import { collectObservation, collectionOptions } from './connection-observations.js'
 import { EventBus } from './event-bus.js'
 
-function queryKey(value) {
+// Diagnostic metadata must not split a shared provider poll.
+function queryKey({ observationId: _observationId, ...value }) {
   return JSON.stringify(value, (_, item) =>
     item && typeof item === 'object' && !Array.isArray(item)
       ? Object.fromEntries(
