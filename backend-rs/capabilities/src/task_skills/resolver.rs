@@ -217,11 +217,15 @@ pub async fn resolve_task_skills<M: Mysql>(
             &mut preload_skill_refs,
         )
         .await?;
+        let mut resolved_exact_names = HashSet::new();
         for requested in requested_refs {
             if let Some(row) =
                 find_requested_skill(kinds_cache, &requested, user_id, team_owner_id).await?
             {
                 let meta = SkillRefMeta::from_kind(&row);
+                if requested.skill_id.is_some() {
+                    resolved_exact_names.insert(requested.name.clone());
+                }
                 skills.insert(requested.name.clone());
                 skill_refs.insert(requested.name.clone(), meta.clone());
                 preload_skills.insert(requested.name.clone());
@@ -234,7 +238,7 @@ pub async fn resolve_task_skills<M: Mysql>(
             mysql,
             task,
             team_owner_id,
-            &task.team_namespace,
+            &resolved_exact_names,
             &mut skills,
             &mut skill_refs,
             &mut preload_skills,
@@ -395,6 +399,7 @@ pub async fn resolve_task_skills<M: Mysql>(
 
     // Requested task refs (labels) or legacy additional skills.
     let user_selected = parse_additional_skill_names_from_labels(task.labels.as_ref());
+    let mut resolved_exact_names = HashSet::new();
     if !requested_refs.is_empty() {
         for requested in requested_refs {
             let row = find_requested_skill(kinds_cache, &requested, user_id, team_owner_id).await?;
@@ -404,6 +409,9 @@ pub async fn resolve_task_skills<M: Mysql>(
             }
             if let Some(row) = row {
                 let meta = SkillRefMeta::from_kind(&row);
+                if requested.skill_id.is_some() {
+                    resolved_exact_names.insert(requested.name.clone());
+                }
                 skill_refs.insert(requested.name.clone(), meta.clone());
                 preload_skill_refs.insert(requested.name, meta);
             }
@@ -427,7 +435,7 @@ pub async fn resolve_task_skills<M: Mysql>(
         mysql,
         task,
         team_owner_id,
-        &team_namespace,
+        &resolved_exact_names,
         &mut skills,
         &mut skill_refs,
         &mut preload_skills,
@@ -775,7 +783,7 @@ async fn merge_provider_skill_refs<M: Mysql>(
     mysql: &M,
     task: &TaskContext,
     team_owner_id: i64,
-    team_namespace: &str,
+    resolved_exact_names: &HashSet<String>,
     skills: &mut HashSet<String>,
     skill_refs: &mut HashMap<String, SkillRefMeta>,
     preload_skills: &mut HashSet<String>,
@@ -792,6 +800,9 @@ async fn merge_provider_skill_refs<M: Mysql>(
         let Some(skill_name) = provider_skill_name(provider_id) else {
             continue;
         };
+        if resolved_exact_names.contains(skill_name) {
+            continue;
+        }
         let Some(skill) =
             find_skill_by_ref(mysql, skill_name, "default", true, team_owner_id).await?
         else {
@@ -803,7 +814,6 @@ async fn merge_provider_skill_refs<M: Mysql>(
         skill_refs.insert(skill_name.to_string(), meta.clone());
         preload_skill_refs.insert(skill_name.to_string(), meta);
     }
-    let _ = team_namespace;
     Ok(())
 }
 

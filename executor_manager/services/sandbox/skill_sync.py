@@ -218,8 +218,8 @@ class SandboxSkillSynchronizer:
         request_plan: Dict[str, Any] | None = None,
     ) -> ResolvedTaskSkills:
         """Validate and normalize the Backend response."""
-        skills = _string_list(payload.get("skills"))
-        preload_skills = _string_list(payload.get("preload_skills"))
+        skills = set(_string_list(payload.get("skills")))
+        preload_skills = set(_string_list(payload.get("preload_skills")))
         skill_refs = _object(payload.get("skill_refs"))
         preload_skill_refs = _object(payload.get("preload_skill_refs"))
 
@@ -251,26 +251,23 @@ class SandboxSkillSynchronizer:
             )
             if request_ref is None:
                 continue
-            if skill_name not in skills:
-                skills.append(skill_name)
+            skills.add(skill_name)
             skill_refs[skill_name] = request_ref
-            if skill_name in request_preload and skill_name not in preload_skills:
-                preload_skills.append(skill_name)
+            if skill_name in request_preload:
+                preload_skills.add(skill_name)
             # The executor prefers the preload map over the regular map.
             if skill_name in preload_skills or skill_name in preload_skill_refs:
                 preload_skill_refs[skill_name] = request_ref
 
-        skills.sort()
-        preload_skills.sort()
-        missing = sorted(set(required) - set(skills))
+        missing = sorted(set(required) - skills)
         if missing:
             raise SandboxSkillSyncError(
                 f"Required task Skills are unavailable: {', '.join(missing)}"
             )
         return ResolvedTaskSkills(
             team_namespace=str(payload.get("team_namespace") or "default"),
-            skills=skills,
-            preload_skills=preload_skills,
+            skills=sorted(skills),
+            preload_skills=sorted(preload_skills),
             skill_refs=skill_refs,
             preload_skill_refs=preload_skill_refs,
             required_skills=required,

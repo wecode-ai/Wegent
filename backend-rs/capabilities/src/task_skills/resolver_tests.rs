@@ -25,13 +25,18 @@ fn kind_result(id: i64, owner: i64, kind: &str, name: &str, namespace: &str, jso
 #[tokio::test]
 async fn requested_personal_skill_resolves_through_its_current_group_share() {
     const NAME: &str = "report-export";
-    for (team_id, role, bound_id, requested_name, allowed) in [
-        (Some(8), "Reporter", 42, NAME, true),
-        (Some(8), "RestrictedAnalyst", 42, NAME, false),
-        (None, "Reporter", 42, NAME, true),
-        (None, "Reporter", 99, NAME, false),
-        (None, "Reporter", 42, "another-report", false),
+    const PROVIDER: &str = "wegent-knowledge";
+    for (team_id, role, bound_id, name, requested_name, expected_id) in [
+        (Some(8), "Reporter", 42, NAME, NAME, Some(42)),
+        (Some(8), "RestrictedAnalyst", 42, NAME, NAME, None),
+        (None, "Reporter", 42, NAME, NAME, Some(42)),
+        (None, "Reporter", 99, NAME, NAME, None),
+        (None, "Reporter", 42, NAME, "another-report", None),
+        (Some(8), "Reporter", 42, PROVIDER, PROVIDER, Some(42)),
+        (None, "Reporter", 42, PROVIDER, PROVIDER, Some(42)),
+        (None, "RestrictedAnalyst", 42, PROVIDER, PROVIDER, Some(77)),
     ] {
+        let allowed = expected_id.is_some();
         let fixture = MysqlRows::start_results(move |sql| {
             if sql.contains("kinds.user_id = 0 AND kinds.kind = ?")
                 && let Some(team_id) = team_id
@@ -45,6 +50,21 @@ async fn requested_personal_skill_resolves_through_its_current_group_share() {
                     r#"{"spec":{"members":[]}}"#,
                 );
                 return (team.clone(), vec![team]);
+            }
+            if name == PROVIDER
+                && sql.contains("kinds.user_id = 0")
+                && sql.contains("kinds.kind = 'Skill'")
+                && sql.contains(PROVIDER)
+            {
+                let public_skill = kind_result(
+                    77,
+                    0,
+                    "Skill",
+                    PROVIDER,
+                    "default",
+                    r#"{"status":{"fileHash":"provider-hash"}}"#,
+                );
+                return (public_skill.clone(), vec![public_skill]);
             }
             if sql.contains("kinds.kind = 'SkillBinding'") && sql.contains("kinds.name = ?") {
                 let binding = kind_result(
@@ -85,7 +105,7 @@ async fn requested_personal_skill_resolves_through_its_current_group_share() {
                 42,
                 7,
                 "Skill",
-                NAME,
+                name,
                 "default",
                 r#"{"status":{"fileHash":"report-hash"}}"#,
             );
@@ -115,7 +135,10 @@ async fn requested_personal_skill_resolves_through_its_current_group_share() {
                 additional_skills: Some(serde_json::json!([requested_name]).to_string()),
                 ..Default::default()
             }),
-            external_knowledge_providers: vec![],
+            external_knowledge_providers: (name == PROVIDER)
+                .then(|| "wegent".to_owned())
+                .into_iter()
+                .collect(),
         };
 
         let response = resolve_task_skills(&fixture.mysql, &store, &store.kind_store(), &task, 17)
@@ -137,6 +160,13 @@ async fn requested_personal_skill_resolves_through_its_current_group_share() {
             response.preload_skill_refs.contains_key(requested_name),
             allowed
         );
+        assert_eq!(
+            response
+                .preload_skill_refs
+                .get(requested_name)
+                .map(|meta| meta.skill_id),
+            expected_id
+        );
 
         assert_eq!(
             response.skill_refs.get(requested_name).map(|meta| (
@@ -144,7 +174,14 @@ async fn requested_personal_skill_resolves_through_its_current_group_share() {
                 meta.namespace.as_str(),
                 meta.content_hash.as_deref(),
             )),
-            allowed.then_some((42, "default", Some("sha256:report-hash")))
+            expected_id.map(|id| {
+                let hash = if id == 42 {
+                    "sha256:report-hash"
+                } else {
+                    "sha256:provider-hash"
+                };
+                (id, "default", Some(hash))
+            })
         );
     }
 }
