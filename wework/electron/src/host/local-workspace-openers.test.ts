@@ -40,6 +40,11 @@ vi.mock('node:fs/promises', async importOriginal => ({
   access: accessMock,
 }))
 
+async function importFreshOpeners() {
+  vi.resetModules()
+  return import('./local-workspace-openers.js')
+}
+
 describe('local workspace openers', () => {
   test.each(['vscode', 'cursor', 'terminal', 'rex', 'file-manager', 'custom'])(
     'opens a file through the selected %s target',
@@ -491,20 +496,259 @@ describe('local workspace openers', () => {
       expect(shortcutScans).toBe(1)
 
       failRefresh = true
-      await expect(
-        listLocalWorkspaceOpeners(undefined, undefined, {
-          refreshWindowsShortcuts: true,
-        })
-      ).rejects.toThrow('Shortcut scan failed')
-      expect(shortcutScans).toBe(2)
-
-      const retained = await listLocalWorkspaceOpeners()
+      const retained = await listLocalWorkspaceOpeners(undefined, undefined, {
+        refreshWindowsShortcuts: true,
+      })
       expect(shortcutScans).toBe(2)
       expect(retained.find(opener => opener.id === 'zed')).toEqual(
         expect.objectContaining({ available: true })
       )
+
+      const cached = await listLocalWorkspaceOpeners()
+      expect(shortcutScans).toBe(2)
+      expect(cached.find(opener => opener.id === 'zed')).toEqual(
+        expect.objectContaining({ available: true })
+      )
     } finally {
       if (platform) Object.defineProperty(process, 'platform', platform)
+    }
+  })
+
+  test('resolves independent Windows openers when shortcut discovery fails', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    const previousVscodePath = process.env.WEGENT_VSCODE_PATH
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const executablePath = 'C:\\Tools\\VS Code\\Code.exe'
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    process.env.WEGENT_VSCODE_PATH = executablePath
+    accessMock.mockImplementation(async candidate => {
+      if (candidate === executablePath) return
+      throw new Error('Path is not installed')
+    })
+    execFileMock.mockImplementation((...args: unknown[]) => {
+      const file = String(args[0])
+      const callback = args.at(-1)
+      if (typeof callback !== 'function') return undefined
+      if (file === 'powershell.exe') callback(new Error('Shortcut folder unavailable'), '', '')
+      else callback(new Error('Not found'), '', '')
+      return undefined
+    })
+    try {
+      const fresh = await importFreshOpeners()
+      const openers = await fresh.listLocalWorkspaceOpeners()
+      expect(openers.find(opener => opener.id === 'vscode')).toEqual(
+        expect.objectContaining({ available: true })
+      )
+      expect(openers.find(opener => opener.id === 'file-manager')).toEqual(
+        expect.objectContaining({ available: true })
+      )
+      await fresh.openLocalWorkspace('vscode', 'C:\\Workspace')
+      expect(spawnMock).toHaveBeenCalledWith(executablePath, ['C:\\Workspace'], {
+        detached: true,
+        stdio: 'ignore',
+      })
+      expect(warn).toHaveBeenCalledWith(
+        '[WorkspaceOpeners] Windows shortcut discovery failed',
+        expect.objectContaining({ message: 'Shortcut folder unavailable' })
+      )
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform)
+      if (previousVscodePath === undefined) delete process.env.WEGENT_VSCODE_PATH
+      else process.env.WEGENT_VSCODE_PATH = previousVscodePath
+      warn.mockRestore()
+    }
+  })
+
+  test('honors configured PowerShell and CMD executable paths', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    const previousPwshPath = process.env.WEGENT_POWERSHELL_PATH
+    const previousCmdPath = process.env.WEGENT_CMD_PATH
+    const pwshPath = 'C:\\Tools\\PowerShell\\pwsh.exe'
+    const cmdPath = 'C:\\Tools\\CMD\\cmd.exe'
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    process.env.WEGENT_POWERSHELL_PATH = pwshPath
+    process.env.WEGENT_CMD_PATH = cmdPath
+    accessMock.mockImplementation(async candidate => {
+      if (candidate === pwshPath || candidate === cmdPath) return
+      throw new Error('Path is not installed')
+    })
+    try {
+      const fresh = await importFreshOpeners()
+      spawnMock.mockClear()
+      await fresh.openLocalWorkspace('powershell', 'C:\\Workspace')
+      expect(spawnMock).toHaveBeenCalledWith(
+        'cmd.exe',
+        [
+          '/C',
+          'start',
+          '',
+          pwshPath,
+          '-NoExit',
+          '-Command',
+          "Set-Location -LiteralPath 'C:\\Workspace'",
+        ],
+        { detached: true, stdio: 'ignore' }
+      )
+
+      spawnMock.mockClear()
+      await fresh.openLocalWorkspace('cmd', 'C:\\Workspace')
+      expect(spawnMock).toHaveBeenCalledWith(
+        'cmd.exe',
+        ['/C', 'start', '', cmdPath, '/K', 'cd /d "C:\\Workspace"'],
+        { detached: true, stdio: 'ignore' }
+      )
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform)
+      if (previousPwshPath === undefined) delete process.env.WEGENT_POWERSHELL_PATH
+      else process.env.WEGENT_POWERSHELL_PATH = previousPwshPath
+      if (previousCmdPath === undefined) delete process.env.WEGENT_CMD_PATH
+      else process.env.WEGENT_CMD_PATH = previousCmdPath
+    }
+  })
+
+  test('caches an ordinary shortcut scan failure until an explicit refresh succeeds', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    let shortcutScans = 0
+    execFileMock.mockImplementation((...args: unknown[]) => {
+      const file = String(args[0])
+      const callback = args.at(-1)
+      if (typeof callback !== 'function') return undefined
+      if (file === 'powershell.exe') {
+        shortcutScans += 1
+        callback(new Error('Shortcut folder unavailable'), '', '')
+      } else {
+        callback(new Error('Not found'), '', '')
+      }
+      return undefined
+    })
+    try {
+      const fresh = await importFreshOpeners()
+      const first = await fresh.listLocalWorkspaceOpeners()
+      const second = await fresh.listLocalWorkspaceOpeners()
+      expect(shortcutScans).toBe(1)
+      expect(first.find(opener => opener.id === 'file-manager')).toEqual(
+        expect.objectContaining({ available: true })
+      )
+      expect(second.find(opener => opener.id === 'file-manager')).toEqual(
+        expect.objectContaining({ available: true })
+      )
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform)
+    }
+  })
+
+  test('does not let an older scan overwrite a newer explicit refresh', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    const pendingScans: Array<(error: unknown, stdout?: string) => void> = []
+    execFileMock.mockImplementation((...args: unknown[]) => {
+      const file = String(args[0])
+      const callback = args.at(-1)
+      if (typeof callback !== 'function') return undefined
+      if (file === 'powershell.exe') {
+        pendingScans.push((error, stdout) => callback(error, stdout, ''))
+      } else {
+        callback(new Error('Not found'), '', '')
+      }
+      return undefined
+    })
+    accessMock.mockImplementation(async candidate => {
+      if (candidate === 'C:\\Old\\zed.exe' || candidate === 'C:\\New\\zed.exe') return
+      throw new Error('Path is not installed')
+    })
+    try {
+      const fresh = await importFreshOpeners()
+      const oldList = fresh.listLocalWorkspaceOpeners()
+      const refreshedList = fresh.listLocalWorkspaceOpeners(undefined, undefined, {
+        refreshWindowsShortcuts: true,
+      })
+      expect(pendingScans).toHaveLength(2)
+
+      pendingScans[1](null, 'zed.exe\tC:\\New\\zed.exe\n')
+      await refreshedList
+      pendingScans[0](null, 'zed.exe\tC:\\Old\\zed.exe\n')
+      await oldList
+
+      spawnMock.mockClear()
+      await fresh.openLocalWorkspace('zed', 'C:\\Workspace')
+      expect(spawnMock).toHaveBeenCalledWith('C:\\New\\zed.exe', ['C:\\Workspace'], {
+        detached: true,
+        stdio: 'ignore',
+      })
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform)
+    }
+  })
+
+  test('replaces cached shortcuts after a successful empty scan', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    let shortcutScans = 0
+    execFileMock.mockImplementation((...args: unknown[]) => {
+      const file = String(args[0])
+      const callback = args.at(-1)
+      if (typeof callback !== 'function') return undefined
+      if (file === 'powershell.exe') {
+        shortcutScans += 1
+        callback(null, shortcutScans === 1 ? 'zed.exe\tC:\\Apps\\Zed\\zed.exe\n' : '', '')
+      } else {
+        callback(new Error('Not found'), '', '')
+      }
+      return undefined
+    })
+    accessMock.mockImplementation(async candidate => {
+      if (candidate === 'C:\\Apps\\Zed\\zed.exe') return
+      throw new Error('Path is not installed')
+    })
+    try {
+      const fresh = await importFreshOpeners()
+      const withShortcut = await fresh.listLocalWorkspaceOpeners(undefined, undefined, {
+        refreshWindowsShortcuts: true,
+      })
+      expect(withShortcut.find(opener => opener.id === 'zed')).toEqual(
+        expect.objectContaining({ available: true })
+      )
+
+      const afterEmptyScan = await fresh.listLocalWorkspaceOpeners(undefined, undefined, {
+        refreshWindowsShortcuts: true,
+      })
+      expect(afterEmptyScan.find(opener => opener.id === 'zed')).toEqual(
+        expect.objectContaining({ available: false })
+      )
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform)
+    }
+  })
+
+  test('requests terminating errors for PowerShell folder enumeration', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    execFileMock.mockImplementation((...args: unknown[]) => {
+      const file = String(args[0])
+      const callback = args.at(-1)
+      if (typeof callback !== 'function') return undefined
+      if (file === 'powershell.exe') callback(new Error('Shortcut folder unavailable'), '', '')
+      else callback(new Error('Not found'), '', '')
+      return undefined
+    })
+    try {
+      const fresh = await importFreshOpeners()
+      await fresh.listLocalWorkspaceOpeners()
+      const powershellCall = execFileMock.mock.calls.find(
+        call => String(call[0]) === 'powershell.exe'
+      )
+      const script = String(powershellCall?.[1]?.[3])
+      expect(script).toContain("$ErrorActionPreference = 'Stop'")
+      expect(script).toContain('-ErrorAction Stop')
+      expect(warn).toHaveBeenCalledWith(
+        '[WorkspaceOpeners] Windows shortcut discovery failed',
+        expect.objectContaining({ message: 'Shortcut folder unavailable' })
+      )
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform)
+      warn.mockRestore()
     }
   })
 

@@ -489,17 +489,36 @@ export async function listLocalWorkspaceOpeners(
   }
 
   if (process.platform === 'win32') {
-    const shortcuts = await getWindowsShortcutTargets(options.refreshWindowsShortcuts)
+    const explicitShortcuts = options.refreshWindowsShortcuts
+      ? getWindowsShortcutTargets(true)
+      : null
+    if (explicitShortcuts) void explicitShortcuts.catch(() => {})
+    let shortcutFailureReported = false
     const availability = await Promise.all(
       WINDOWS_OPENERS.map(async opener => {
-        const executable = await resolveWindowsExecutable(opener, executables, shortcuts)
+        const builtInTerminal = opener.id === 'cmd' || opener.id === 'powershell'
+        let executable: string | null = null
+        try {
+          executable = await resolveWindowsExecutable(
+            opener,
+            executables,
+            builtInTerminal
+              ? () => Promise.resolve(new Map())
+              : () => explicitShortcuts ?? getWindowsShortcutTargets()
+          )
+        } catch (error) {
+          if (!shortcutFailureReported) {
+            shortcutFailureReported = true
+            console.warn('[WorkspaceOpeners] Windows shortcut discovery failed', error)
+          }
+        }
         const iconDataUrl = executable
           ? await loadWorkspaceOpenerIcon(executable, loadIcon)
           : undefined
         return {
           id: opener.id,
           category: opener.category,
-          available: ['cmd', 'powershell'].includes(opener.id) || Boolean(executable),
+          available: builtInTerminal || Boolean(executable),
           label: opener.id === 'custom' && executable ? executableLabel(executable) : opener.label,
           ...(iconDataUrl ? { iconDataUrl } : {}),
         }
@@ -533,14 +552,14 @@ export async function openLocalWorkspace(
   if (process.platform === 'win32') {
     const opener = WINDOWS_OPENERS.find(candidate => candidate.id === openerId)
     const executables = dataDirectory ? await readWindowsExecutableOverrides(dataDirectory) : {}
-    const alwaysInstalled = openerId === 'cmd' || openerId === 'powershell'
-    const shortcuts = alwaysInstalled
-      ? new Map<string, string>()
-      : await getWindowsShortcutTargets()
-    const detectedCommand =
-      opener && !alwaysInstalled
-        ? await resolveWindowsExecutable(opener, executables, shortcuts)
-        : null
+    const builtInTerminal = openerId === 'cmd' || openerId === 'powershell'
+    const detectedCommand = opener
+      ? await resolveWindowsExecutable(
+          opener,
+          executables,
+          builtInTerminal ? () => Promise.resolve(new Map()) : () => getWindowsShortcutTargets()
+        )
+      : null
     const command =
       detectedCommand ??
       (openerId === 'cmd' ? 'cmd.exe' : openerId === 'powershell' ? 'pwsh.exe' : null)
@@ -868,7 +887,7 @@ async function findMacApplicationByBundleId(bundleId: string): Promise<string | 
 async function resolveWindowsExecutable(
   opener: WindowsWorkspaceOpener,
   executables: Record<string, string>,
-  shortcuts: Map<string, string>
+  getShortcuts: () => Promise<Map<string, string>>
 ): Promise<string | null> {
   const saved = executables[opener.id]?.trim()
   if (saved && (await pathExists(saved))) return saved
@@ -889,11 +908,6 @@ async function resolveWindowsExecutable(
     if (executable) return executable
   }
 
-  for (const executableName of opener.executableNames) {
-    const target = shortcuts.get(executableName.toLowerCase())
-    if (target) return target
-  }
-
   for (const command of opener.commands) {
     try {
       const { stdout } = await execFileAsync('where.exe', [command])
@@ -905,6 +919,12 @@ async function resolveWindowsExecutable(
     } catch {
       continue
     }
+  }
+
+  const shortcuts = await getShortcuts()
+  for (const executableName of opener.executableNames) {
+    const target = shortcuts.get(executableName.toLowerCase())
+    if (target) return target
   }
   return null
 }
@@ -996,21 +1016,32 @@ function expandWindowsDirectory(template: string): string {
 async function getWindowsShortcutTargets(
   refreshWindowsShortcuts = false
 ): Promise<Map<string, string>> {
-  if (refreshWindowsShortcuts) return refreshWindowsShortcutTargets()
+  if (refreshWindowsShortcuts) {
+    try {
+      return await refreshWindowsShortcutTargets()
+    } catch (error) {
+      if (!windowsShortcutTargets) throw error
+      try {
+        const previousTargets = await windowsShortcutTargets
+        console.warn(
+          '[WorkspaceOpeners] Keeping the last successful Windows shortcut scan after refresh failure',
+          error
+        )
+        return previousTargets
+      } catch {
+        throw error
+      }
+    }
+  }
   windowsShortcutTargets ??= loadWindowsShortcutTargets()
   return windowsShortcutTargets
 }
 
 function loadWindowsShortcutTargets(): Promise<Map<string, string>> {
-  const request = scanWindowsShortcutTargets()
-    .then(targets => {
-      windowsShortcutTargets = Promise.resolve(targets)
-      return targets
-    })
-    .catch(error => {
-      if (windowsShortcutTargets === request) windowsShortcutTargets = null
-      throw error
-    })
+  const request = scanWindowsShortcutTargets().then(targets => {
+    if (windowsShortcutTargets === request) windowsShortcutTargets = Promise.resolve(targets)
+    return targets
+  })
   windowsShortcutTargets = request
   return request
 }
@@ -1031,7 +1062,7 @@ function refreshWindowsShortcutTargets(): Promise<Map<string, string>> {
 
 async function scanWindowsShortcutTargets(): Promise<Map<string, string>> {
   const script = `
-$ErrorActionPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $shell = New-Object -ComObject WScript.Shell
 $seen = @{}
@@ -1043,7 +1074,7 @@ $folders = @(
 )
 foreach ($dir in $folders) {
   if (-not $dir -or -not (Test-Path -LiteralPath $dir)) { continue }
-  Get-ChildItem -LiteralPath $dir -Filter *.lnk -File -Recurse | ForEach-Object {
+  Get-ChildItem -LiteralPath $dir -Filter *.lnk -File -Recurse -ErrorAction Stop | ForEach-Object {
     try {
       $shortcut = $shell.CreateShortcut($_.FullName)
       $target = $shortcut.TargetPath

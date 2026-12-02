@@ -26,8 +26,9 @@ export function WorkspaceOpenersSettingsPage() {
   const hidden = new Set(displayPreferences.hidden)
   const shown = ordered.filter(opener => !hidden.has(opener.id))
   const hiddenOpeners = ordered.filter(opener => hidden.has(opener.id))
-  const loading = !snapshot.settled
   const hasLoadedCatalog = snapshot.data !== undefined
+  const refreshPending = snapshot.status === 'loading'
+  const initialLoading = !hasLoadedCatalog && (refreshPending || !snapshot.settled)
   const hasDisplayPreferences =
     displayPreferences.hidden.length > 0 || displayPreferences.displayOrder.length > 0
 
@@ -201,9 +202,9 @@ export function WorkspaceOpenersSettingsPage() {
               data-testid="workspace-openers-refresh"
               data-refresh-completed={refreshCompletedCount}
               onClick={() => void refreshOpeners()}
-              disabled={loading}
+              disabled={refreshPending}
             >
-              {loading ? (
+              {refreshPending ? (
                 <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" />
               ) : (
                 <RefreshCw className="h-4 w-4" />
@@ -216,7 +217,7 @@ export function WorkspaceOpenersSettingsPage() {
 
       {loadError && !hasLoadedCatalog ? (
         loadError
-      ) : loading ? (
+      ) : initialLoading ? (
         <div className="flex items-center gap-2 py-6 text-sm text-text-secondary">
           <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" />
           {t('common.loading')}

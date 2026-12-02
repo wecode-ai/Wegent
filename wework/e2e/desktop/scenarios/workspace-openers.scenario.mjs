@@ -115,11 +115,22 @@ export function createDesktopScenario(options) {
       }
       const initialOrder = await orderOf(control, targetId)
       if (canReorderOpeners) {
-        assert.ok(initialOrder > 0, 'The file manager should not initially be first')
-        await control.command('click', `[data-testid="workspace-opener-move-up-${targetId}"]`)
+        const reorderableOpeners = []
+        for (const opener of catalog.filter(item => item.available)) {
+          const order = await orderOf(control, opener.id)
+          if (order > 0) reorderableOpeners.push({ id: opener.id, order })
+        }
+        const reorderTarget = reorderableOpeners.at(-1)
+        assert.ok(reorderTarget, 'A multi-opener catalog should expose a reorderable row')
+        await control.command(
+          'click',
+          `[data-testid="workspace-opener-move-up-${reorderTarget.id}"]`
+        )
         await control.command(
           'waitFor',
-          `[data-testid="workspace-opener-row-${targetId}"][data-order="${initialOrder - 1}"]`
+          `[data-testid="workspace-opener-row-${reorderTarget.id}"][data-order="${
+            reorderTarget.order - 1
+          }"]`
         )
       } else {
         assert.equal(
@@ -128,6 +139,7 @@ export function createDesktopScenario(options) {
           'A single detected opener should hold the only order position'
         )
       }
+      const targetOrderAfterReorder = await orderOf(control, targetId)
 
       await control.command('click', `[data-testid="workspace-opener-visible-${targetId}"]`)
       await control.command(
@@ -184,10 +196,7 @@ export function createDesktopScenario(options) {
         'waitFor',
         `[data-testid="workspace-openers-visible-section"] [data-testid="workspace-opener-row-${targetId}"][data-visible="true"]`
       )
-      assert.equal(
-        await orderOf(control, targetId),
-        canReorderOpeners ? initialOrder - 1 : initialOrder
-      )
+      assert.equal(await orderOf(control, targetId), targetOrderAfterReorder)
 
       await control.command('click', `[data-testid="workspace-opener-visible-${targetId}"]`)
       await control.command(
