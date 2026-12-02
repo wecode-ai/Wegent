@@ -187,12 +187,21 @@ export function createDesktopScenario({
     if (cloudModels) {
       // Guidance splits the turn. The completed reply follows the guidance,
       // while the subagent activity belongs to the preceding message.
+      const environment = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="environment-info-button"]`
+      await control.command('waitFor', environment, { visible: true, timeoutMs: uiTimeoutMs })
+      if (
+        (await control.command('getAttribute', environment, { value: 'aria-expanded' })) === 'false'
+      ) {
+        await control.command('clickWhenEnabled', environment)
+      }
       await control.command('clickWhenEnabled', '[data-testid="open-subagents-panel-button"]')
       await control.command('clickWhenEnabled', '[data-testid="subagent-overview-item"]')
     } else {
       const timeline = `${parent} [data-testid="final-processing-toggle"]`
       await control.command('waitFor', timeline, { timeoutMs: uiTimeoutMs })
-      if ((await control.command('getAttribute', timeline, { value: 'aria-expanded' })) === 'false') {
+      if (
+        (await control.command('getAttribute', timeline, { value: 'aria-expanded' })) === 'false'
+      ) {
         await control.command('clickWhenEnabled', timeline)
       }
       await control.command('clickWhenEnabled', `${parent} [data-testid="subagent-activity-chip"]`)
