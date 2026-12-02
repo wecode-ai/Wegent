@@ -18,7 +18,6 @@ import { modelRequestTexts } from '../modules/model-tool-output.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 import { setNativeCatalogOverride } from '../modules/model-catalog-recovery.mjs'
 import { createEventHumanWait } from '../modules/conversation-event-human-wait.mjs'
-import { ensureTaskRowVisible } from '../modules/memory-tool-flows.mjs'
 import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_SEND_BUTTON_SELECTOR,
@@ -494,11 +493,6 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
           assert.equal(address.taskId, originalAddress.taskId)
           assert.equal(address.workspacePath, originalAddress.workspacePath)
           if (phase === 'workflow') {
-            await ensureTaskRowVisible(
-              control,
-              `runtime-local-task-row-${address.taskId}`,
-              uiTimeoutMs
-            )
             await control.command(
               'waitFor',
               `[data-testid="runtime-local-task-event-${address.taskId}"][data-state="waiting"]`,

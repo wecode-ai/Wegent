@@ -7,7 +7,6 @@ import assert from 'node:assert/strict'
 import { access } from 'node:fs/promises'
 
 import { ensureProjectExpandedInActiveSidebar } from '../modules/project-sidebar.mjs'
-import { ensureTaskRowVisible } from '../modules/memory-tool-flows.mjs'
 import { waitForCompletedRuntimeTaskThread } from '../modules/runtime-task-evidence.mjs'
 import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
@@ -145,23 +144,23 @@ async function waitForSnapshot(control, predicate, message, timeoutMs) {
   throw new Error(`${message}; last testIds=${JSON.stringify(lastSnapshot?.testIds ?? [])}`)
 }
 
-async function assertProjectRunningState(
+async function assertProjectRunningStatus(
   control,
   projectId,
   { expanded, runningCount, timeoutMs }
 ) {
-  const projectButton = `[data-testid="project-row-${projectId}"] [data-testid="project-item-button"]`
-  await control.command('waitFor', `${projectButton}[aria-expanded="${expanded}"]`, {
+  const projectButton =
+    '[data-testid="project-row-' + projectId + '"] [data-testid="project-item-button"]'
+  await control.command('waitFor', projectButton + '[aria-expanded="' + expanded + '"]', {
     timeoutMs,
   })
-  const runningStatus = `[data-testid="project-running-status-${projectId}"]`
+  const runningStatus = '[data-testid="project-running-status-' + projectId + '"]'
   await control.command('waitFor', runningStatus, { timeoutMs })
   const label = await control.command('getAttribute', runningStatus, { value: 'aria-label' })
   assert.ok(
     label.includes(String(runningCount)),
-    `Project aggregate status did not include ${runningCount} running tasks: ${label}`
+    'Project aggregate status did not include ' + runningCount + ' running tasks: ' + label
   )
-  return projectButton
 }
 
 export async function assertQueuePosition(control, selector, expected, visible, message) {
@@ -385,19 +384,6 @@ export function createDesktopScenario({
         uiTimeoutMs
       )
       await waitForRequestCount(requests, 1, uiTimeoutMs)
-      const projectButton = await assertProjectRunningState(control, createdProjectId, {
-        expanded: false,
-        runningCount: 1,
-        timeoutMs: uiTimeoutMs,
-      })
-      await captureScreenshot(control, 'runtime-queue-project-01-collapsed-running.png', 'body')
-      await control.command('click', projectButton)
-      await assertProjectRunningState(control, createdProjectId, {
-        expanded: true,
-        runningCount: 1,
-        timeoutMs: uiTimeoutMs,
-      })
-      await ensureTaskRowVisible(control, first.rowTestId, uiTimeoutMs)
       await control.command(
         'waitFor',
         `${ACTIVE_WORKSPACE_TAB_SELECTOR} [data-testid="desktop-sidebar"] [data-testid="runtime-local-task-running-${first.taskId}"]`,
@@ -405,6 +391,27 @@ export function createDesktopScenario({
           timeoutMs: uiTimeoutMs,
         }
       )
+
+      const projectButtonSelector =
+        '[data-testid="project-row-' + createdProjectId + '"] [data-testid="project-item-button"]'
+      await assertProjectRunningStatus(control, createdProjectId, {
+        expanded: true,
+        runningCount: 1,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('click', projectButtonSelector)
+      await assertProjectRunningStatus(control, createdProjectId, {
+        expanded: false,
+        runningCount: 1,
+        timeoutMs: uiTimeoutMs,
+      })
+      await captureScreenshot(control, 'runtime-queue-project-01-collapsed-running.png', 'body')
+      await control.command('click', projectButtonSelector)
+      await assertProjectRunningStatus(control, createdProjectId, {
+        expanded: true,
+        runningCount: 1,
+        timeoutMs: uiTimeoutMs,
+      })
 
       const second = await sendNewTask(
         control,
@@ -414,7 +421,6 @@ export function createDesktopScenario({
         uiTimeoutMs,
         'git_worktree'
       )
-      await ensureTaskRowVisible(control, second.rowTestId, uiTimeoutMs)
       await control.command(
         'waitFor',
         `${ACTIVE_WORKSPACE_TAB_SELECTOR} [data-testid="desktop-sidebar"] [data-testid="runtime-local-task-queued-${second.taskId}"]`,
@@ -458,7 +464,6 @@ export function createDesktopScenario({
         PROMPTS.third,
         uiTimeoutMs
       )
-      await ensureTaskRowVisible(control, third.rowTestId, uiTimeoutMs)
       await control.command(
         'waitFor',
         `${sidebarSelector} [data-testid="runtime-local-task-queued-${third.taskId}"]`,
@@ -551,22 +556,6 @@ export function createDesktopScenario({
         [PROMPTS.first, PROMPTS.third],
         'Force start did not bypass the concurrency limit for the selected queued task'
       )
-      await assertProjectRunningState(control, createdProjectId, {
-        expanded: false,
-        runningCount: 2,
-        timeoutMs: uiTimeoutMs,
-      })
-      await captureScreenshot(
-        control,
-        'runtime-queue-project-02-recollapsed-two-running.png',
-        'body'
-      )
-      await control.command('click', projectButton)
-      await assertProjectRunningState(control, createdProjectId, {
-        expanded: true,
-        runningCount: 2,
-        timeoutMs: uiTimeoutMs,
-      })
       await control.command(
         'waitFor',
         `${sidebarSelector} [data-testid="runtime-local-task-running-${third.taskId}"]`,
@@ -574,6 +563,11 @@ export function createDesktopScenario({
           timeoutMs: uiTimeoutMs,
         }
       )
+      await assertProjectRunningStatus(control, createdProjectId, {
+        expanded: true,
+        runningCount: 2,
+        timeoutMs: uiTimeoutMs,
+      })
       await prepareScreenshot(control)
       await captureScreenshot(control, 'runtime-queue-04-force-started.png', 'body')
 
@@ -597,7 +591,6 @@ export function createDesktopScenario({
         'The queued worktree was not created after the task acquired a concurrency slot'
       )
       releases.get(PROMPTS.second)?.()
-      await ensureTaskRowVisible(control, second.rowTestId, uiTimeoutMs)
       await control.command('click', `${sidebarSelector} [data-testid="${second.rowTestId}"]`)
       await control.command(
         'waitFor',
@@ -618,13 +611,6 @@ export function createDesktopScenario({
         uiTimeoutMs
       )
       await waitForRequestCount(requests, 4, uiTimeoutMs)
-      await assertProjectRunningState(control, createdProjectId, {
-        expanded: false,
-        runningCount: 1,
-        timeoutMs: uiTimeoutMs,
-      })
-      await captureScreenshot(control, 'runtime-queue-project-03-next-run-collapsed.png', 'body')
-      await ensureTaskRowVisible(control, fourth.rowTestId, uiTimeoutMs)
       await control.command(
         'waitFor',
         `${sidebarSelector} [data-testid="runtime-local-task-running-${fourth.taskId}"]`,
@@ -633,7 +619,6 @@ export function createDesktopScenario({
           visible: sidebarVisible,
         }
       )
-      await ensureTaskRowVisible(control, second.rowTestId, uiTimeoutMs)
       await control.command('click', `${sidebarSelector} [data-testid="${second.rowTestId}"]`)
       await control.command('waitFor', COMPOSER_SELECTOR, { timeoutMs: uiTimeoutMs })
       await prepareScreenshot(control)
@@ -717,7 +702,6 @@ export function createDesktopScenario({
         PROMPTS.fifth,
         uiTimeoutMs
       )
-      await ensureTaskRowVisible(control, fifth.rowTestId, uiTimeoutMs)
       await control.command(
         'waitFor',
         `${sidebarSelector} [data-testid="runtime-local-task-queued-${fifth.taskId}"]`,
@@ -751,7 +735,6 @@ export function createDesktopScenario({
       await prepareScreenshot(control)
       await captureScreenshot(control, 'runtime-queue-06-limit-increase-drained.png', 'body')
 
-      await ensureTaskRowVisible(control, fourth.rowTestId, uiTimeoutMs)
       await control.command(
         'click',
         `${refreshedSidebarSelector} [data-testid="${fourth.rowTestId}"]`,
@@ -780,7 +763,6 @@ export function createDesktopScenario({
       )
       await captureScreenshot(control, 'runtime-queue-background-01-three-follow-ups.png', 'body')
 
-      await ensureTaskRowVisible(control, fifth.rowTestId, uiTimeoutMs)
       await control.command(
         'click',
         `${refreshedSidebarSelector} [data-testid="${fifth.rowTestId}"]`,
@@ -838,7 +820,6 @@ export function createDesktopScenario({
       )
       await captureScreenshot(control, 'runtime-queue-background-02-drained-while-away.png', 'body')
 
-      await ensureTaskRowVisible(control, fourth.rowTestId, uiTimeoutMs)
       await control.command(
         'click',
         `${refreshedSidebarSelector} [data-testid="${fourth.rowTestId}"]`,
@@ -931,7 +912,6 @@ export function createDesktopScenario({
         preservedRowIds,
         'Keeping the queue replaced or removed its original messages'
       )
-      await ensureTaskRowVisible(control, fifth.rowTestId, uiTimeoutMs)
       await control.command(
         'click',
         `${refreshedSidebarSelector} [data-testid="${fifth.rowTestId}"]`,
@@ -989,7 +969,6 @@ export function createDesktopScenario({
         'Resuming the background queue changed the active task'
       )
       await captureScreenshot(control, 'runtime-queue-resume-03-drained-while-away.png', 'body')
-      await ensureTaskRowVisible(control, fourth.rowTestId, uiTimeoutMs)
       await control.command(
         'click',
         `${refreshedSidebarSelector} [data-testid="${fourth.rowTestId}"]`,

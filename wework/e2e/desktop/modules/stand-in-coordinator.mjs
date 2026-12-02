@@ -65,20 +65,7 @@ export function createStandInCoordinatorVerification({
       const input = JSON.stringify(body.input ?? [])
       const project = input.includes('PROJECT_COORDINATOR_VERIFY')
       const latestUser = (body.input ?? []).findLast(item => item.role === 'user')
-      const calendarPrompt = modelMessageText(latestUser) === CALENDAR_PROMPT
-      if (calendarPrompt && !calendarRunActive) {
-        const id = `desktop-e2e-inactive-calendar-${Date.now()}`
-        response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
-        response.end(
-          createSse([
-            responseCreated(id),
-            assistantMessage('The calendar run has already completed.'),
-            responseCompleted(id),
-          ])
-        )
-        return true
-      }
-      const calendar = calendarRunActive && calendarPrompt
+      const calendar = calendarRunActive && modelMessageText(latestUser) === CALENDAR_PROMPT
       if (!project && !calendar) return false
       if (!project && !requestContainsToolOutput(body, CALENDAR_RISK_CALL)) {
         const command =

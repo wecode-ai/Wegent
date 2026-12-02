@@ -440,8 +440,6 @@ export function ProjectItem({
       >
         <div
           data-testid={`project-row-${project.id}`}
-          data-runtime-project-id={project.id}
-          data-runtime-project-key={runtimeProjectWork?.project.key}
           onContextMenu={event => {
             event.preventDefault()
             event.stopPropagation()
@@ -730,7 +728,6 @@ export function ProjectItem({
                       devices={devices}
                       task={task}
                       projectName={runtimeProjectWork?.project.name ?? project.name}
-                      runtimeProjectId={project.id}
                       selected={
                         getRuntimeTaskSplitGroup(splitGroupMemberships, workspace, task)?.active ||
                         isRuntimeTaskSelected(currentRuntimeTask, workspace, task)

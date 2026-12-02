@@ -34,85 +34,29 @@ import {
 } from './shared.mjs'
 
 import { captureVerificationScreenshot } from './workspace-flows.mjs'
-import { ensureProjectExpandedInActiveSidebar } from './project-sidebar.mjs'
 
 const MEMORY_RESPONSE_TIMEOUT_MS = 30_000
 
-async function findTaskRuntimeProjectKey(control, taskId) {
-  const runtimeWork = JSON.parse(await control.command('getLocalRuntimeWork', 'body'))
-  const workspaces = Array.isArray(runtimeWork.workspaces)
-    ? runtimeWork.workspaces
-    : Object.values(runtimeWork.workspaces ?? {})
-  const workspace = workspaces.find(workspace =>
-    workspace.tasks?.some(task => (task.taskId ?? task.task_id) === taskId)
-  )
-  return typeof workspace?.projectKey === 'string' ? workspace.projectKey : null
-}
-
-async function ensureTaskRowVisible(control, taskRowTestId, timeoutMs = DEFAULT_STEP_TIMEOUT_MS) {
-  const rowSelector = `[data-testid="${taskRowTestId}"]`
-  const taskId = taskRowTestId.replace('runtime-local-task-row-', '')
-  const startedAt = Date.now()
-  let resolvedProjectId = null
-  while (Date.now() - startedAt < timeoutMs) {
-    const visibleCount = Number(
-      await control.command('getElementCount', rowSelector, { visible: true })
+async function ensureTaskRowVisible(control, taskRowTestId) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const snapshot = await waitForSnapshot(
+      control,
+      value =>
+        value.testIds.includes(taskRowTestId) ||
+        value.testIds.some(testId => testId.startsWith('project-runtime-tasks-expand-')),
+      `Unable to find task row ${taskRowTestId} or a project task expansion control`,
+      WORKBENCH_READY_TIMEOUT_MS
     )
-    if (visibleCount > 0) return
-
-    const mountedCount = Number(await control.command('getElementCount', rowSelector))
-    if (mountedCount === 0) {
-      if (resolvedProjectId === null) {
-        const runtimeProjectKey = await findTaskRuntimeProjectKey(control, taskId)
-        if (runtimeProjectKey) {
-          const project = await ensureProjectExpandedInActiveSidebar(control, {
-            runtimeProjectKey,
-            timeoutMs,
-          })
-          resolvedProjectId =
-            Number.isInteger(project.projectId) && project.projectId > 0 ? project.projectId : null
-        }
-      }
-      if (resolvedProjectId !== null) {
-        const showMoreSelector = `[data-testid="project-runtime-tasks-expand-${resolvedProjectId}"]`
-        if (Number(await control.command('getElementCount', showMoreSelector)) > 0) {
-          await control.command('scrollIntoView', showMoreSelector)
-          await control.command('click', showMoreSelector)
-        }
-        continue
-      }
-      await new Promise(resolve => setTimeout(resolve, 100))
-      continue
-    }
-
-    const runtimeProjectId = Number(
-      resolvedProjectId ??
-        (await control.command('getAttribute', rowSelector, {
-          value: 'data-runtime-project-id',
-        }))
+    if (snapshot.testIds.includes(taskRowTestId)) return
+    const expandTasksButton = snapshot.testIds.find(testId =>
+      testId.startsWith('project-runtime-tasks-expand-')
     )
-    if (!Number.isInteger(runtimeProjectId) || runtimeProjectId <= 0) {
-      // Standalone chat rows can remain mounted briefly while a reload restores
-      // the active task and expands its section. Wait for that layout to settle.
-      await new Promise(resolve => setTimeout(resolve, 100))
-      continue
-    }
-    await ensureProjectExpandedInActiveSidebar(control, {
-      projectId: runtimeProjectId,
-      timeoutMs,
-    })
-    if (Number(await control.command('getElementCount', rowSelector, { visible: true })) > 0) {
-      return
-    }
-
-    const showMoreSelector = `[data-testid="project-runtime-tasks-expand-${runtimeProjectId}"]`
-    if (Number(await control.command('getElementCount', showMoreSelector, { visible: true })) > 0) {
-      await control.command('click', showMoreSelector)
-      continue
-    }
-    await new Promise(resolve => setTimeout(resolve, 100))
+    assert.ok(expandTasksButton)
+    await control.command('click', `[data-testid="${expandTasksButton}"]`)
   }
-  await control.command('waitFor', rowSelector, { visible: true, timeoutMs })
+  await control.command('waitFor', `[data-testid="${taskRowTestId}"]`, {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
 }
 
 async function verifyExpandedToolDetail(

@@ -63,7 +63,7 @@ function runtimeTask(
   return {
     taskId,
     workspacePath: '/repo/Wegent',
-    title: `Task ${taskId}`,
+    title: 'Task ' + taskId,
     runtime: 'codex',
     running,
     updatedAt: '2026-09-15T15:08:35Z',
@@ -71,12 +71,13 @@ function runtimeTask(
   }
 }
 
-function runningProjectRuntimeWork(
+function projectRuntimeWork(
   runningTaskIds: ReadonlySet<string>,
   extraTasks: RuntimeTaskSummary[] = []
 ) {
   const tasks = [
-    ...['first', 'second'].map(taskId => runtimeTask(taskId, runningTaskIds.has(taskId))),
+    runtimeTask('first', runningTaskIds.has('first')),
+    runtimeTask('second', runningTaskIds.has('second')),
     ...extraTasks,
   ]
   return {
@@ -102,6 +103,8 @@ function runningProjectRuntimeWork(
   }
 }
 
+type RuntimeWorkFixture = ReturnType<typeof projectRuntimeWork>
+
 await preloadDefaultDshUiTestModules()
 
 beforeEach(async () => {
@@ -110,14 +113,13 @@ beforeEach(async () => {
 })
 
 describe('DesktopSidebar running projects', () => {
-  test('collapses on execution start and keeps the aggregate running status', async () => {
+  test('shows the aggregate running count while the project stays collapsed', async () => {
     localStorage.setItem('wework.desktop.sidebar.expandedProjectIds.1', '[7]')
-    const runtimeWorkFor = runningProjectRuntimeWork
-    const initialRuntimeWork = runtimeWorkFor(new Set())
+    const initialRuntimeWork = projectRuntimeWork(new Set())
     const props = createSidebarProps({ projects: [], runtimeWork: initialRuntimeWork })
     const lifecycleStore = new RuntimeTaskLifecycleStore('desktop-sidebar-running-project-test')
     lifecycleStore.syncRuntimeWork(initialRuntimeWork)
-    const renderTree = (runtimeWork: typeof initialRuntimeWork) => (
+    const renderTree = (runtimeWork: RuntimeWorkFixture) => (
       <RuntimeTaskLifecycleProvider store={lifecycleStore}>
         <DesktopSidebar {...props} runtimeWork={runtimeWork} />
       </RuntimeTaskLifecycleProvider>
@@ -129,104 +131,60 @@ describe('DesktopSidebar running projects', () => {
     expect(projectButton).toHaveAttribute('aria-expanded', 'true')
     expect(screen.queryByTestId('project-running-status-7')).not.toBeInTheDocument()
 
-    await userEvent.click(screen.getByTestId('runtime-task-view-menu-button'))
-    await userEvent.click(screen.getByTestId('runtime-task-view-collapse-read'))
-    await waitFor(() =>
-      expect(screen.queryByTestId('runtime-local-task-row-first')).not.toBeInTheDocument()
-    )
-    await userEvent.click(projectButton)
-    await waitFor(() => expect(screen.getByTestId('runtime-local-task-row-first')).toBeVisible())
-    expect(projectButton).toHaveAttribute('aria-expanded', 'true')
-
-    const hiddenReviewTask = runtimeTask('hidden-review', true, {
-      runtimeHandle: { origin: { type: 'stand_in_schedule', memoryReview: true } },
-    })
-    const hiddenReviewRunning = runtimeWorkFor(new Set(), [hiddenReviewTask])
-    act(() => lifecycleStore.syncRuntimeWork(hiddenReviewRunning))
-    view.rerender(renderTree(hiddenReviewRunning))
-    await waitFor(() => expect(projectButton).toHaveAttribute('aria-expanded', 'true'))
-    expect(screen.queryByTestId('project-running-status-7')).not.toBeInTheDocument()
-
-    const twoRunning = runtimeWorkFor(new Set(['first', 'second']))
-    act(() => lifecycleStore.syncRuntimeWork(twoRunning))
-    view.rerender(renderTree(twoRunning))
-
-    await waitFor(() => expect(projectButton).toHaveAttribute('aria-expanded', 'false'))
-    expect(taskPanel).toHaveAttribute('aria-hidden', 'true')
-    expect(screen.getByTestId('project-running-status-7')).toHaveAccessibleName('2 个运行中')
-
-    await userEvent.click(projectButton)
-    expect(projectButton).toHaveAttribute('aria-expanded', 'true')
-    expect(taskPanel).toHaveAttribute('aria-hidden', 'false')
-    expect(screen.getByTestId('project-running-status-7')).toHaveAccessibleName('2 个运行中')
-
-    const oneRunning = runtimeWorkFor(new Set(['second']))
+    const oneRunning = projectRuntimeWork(new Set(['first']))
     act(() => lifecycleStore.syncRuntimeWork(oneRunning))
     view.rerender(renderTree(oneRunning))
     await waitFor(() =>
       expect(screen.getByTestId('project-running-status-7')).toHaveAccessibleName('1 个运行中')
     )
     expect(projectButton).toHaveAttribute('aria-expanded', 'true')
+    expect(taskPanel).toHaveAttribute('aria-hidden', 'false')
 
-    const idle = runtimeWorkFor(new Set())
+    await userEvent.click(projectButton)
+    await waitFor(() => expect(projectButton).toHaveAttribute('aria-expanded', 'false'))
+    expect(taskPanel).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.getByTestId('project-running-status-7')).toBeVisible()
+    expect(screen.getByTestId('project-running-status-7')).toHaveAccessibleName('1 个运行中')
+
+    const twoRunning = projectRuntimeWork(new Set(['first', 'second']))
+    act(() => lifecycleStore.syncRuntimeWork(twoRunning))
+    view.rerender(renderTree(twoRunning))
+    await waitFor(() =>
+      expect(screen.getByTestId('project-running-status-7')).toHaveAccessibleName('2 个运行中')
+    )
+    expect(projectButton).toHaveAttribute('aria-expanded', 'false')
+    expect(taskPanel).toHaveAttribute('aria-hidden', 'true')
+
+    await userEvent.click(projectButton)
+    await waitFor(() => expect(projectButton).toHaveAttribute('aria-expanded', 'true'))
+    expect(taskPanel).toHaveAttribute('aria-hidden', 'false')
+    expect(screen.getByTestId('project-running-status-7')).toHaveAccessibleName('2 个运行中')
+
+    const idle = projectRuntimeWork(new Set())
     act(() => lifecycleStore.syncRuntimeWork(idle))
     view.rerender(renderTree(idle))
     await waitFor(() =>
       expect(screen.queryByTestId('project-running-status-7')).not.toBeInTheDocument()
     )
     expect(projectButton).toHaveAttribute('aria-expanded', 'true')
-
-    const nextRun = runtimeWorkFor(new Set(['first']))
-    act(() => lifecycleStore.syncRuntimeWork(nextRun))
-    view.rerender(renderTree(nextRun))
-    await waitFor(() => expect(projectButton).toHaveAttribute('aria-expanded', 'false'))
-    expect(screen.getByTestId('project-running-status-7')).toHaveAccessibleName('1 个运行中')
   })
 
-  test('a new task selection reveals its auto-collapsed project', async () => {
+  test('ignores hidden stand-in memory review tasks when counting running work', async () => {
     localStorage.setItem('wework.desktop.sidebar.expandedProjectIds.1', '[7]')
-    const initialRuntimeWork = runningProjectRuntimeWork(new Set())
-    let currentRuntimeTask: { deviceId: string; taskId: string; workspacePath: string } | null =
-      null
-    const props = createSidebarProps({ projects: [], runtimeWork: initialRuntimeWork })
-    const lifecycleStore = new RuntimeTaskLifecycleStore('desktop-sidebar-selected-project-test')
-    lifecycleStore.syncRuntimeWork(initialRuntimeWork)
-    const renderTree = (runtimeWork: typeof initialRuntimeWork) => (
+    const memoryReview = runtimeTask('memory-review', true, {
+      runtimeHandle: { origin: { type: 'stand_in_schedule', memoryReview: true } },
+    })
+    const runtimeWork = projectRuntimeWork(new Set(), [memoryReview])
+    const props = createSidebarProps({ projects: [], runtimeWork })
+    const lifecycleStore = new RuntimeTaskLifecycleStore('desktop-sidebar-hidden-review-test')
+    lifecycleStore.syncRuntimeWork(runtimeWork)
+    render(
       <RuntimeTaskLifecycleProvider store={lifecycleStore}>
-        <DesktopSidebar
-          {...props}
-          currentRuntimeTask={currentRuntimeTask}
-          runtimeWork={runtimeWork}
-        />
+        <DesktopSidebar {...props} runtimeWork={runtimeWork} />
       </RuntimeTaskLifecycleProvider>
     )
-    const view = render(renderTree(initialRuntimeWork))
-    const projectButton = screen.getByTestId('project-item-button')
 
-    const twoRunning = runningProjectRuntimeWork(new Set(['first', 'second']))
-    act(() => lifecycleStore.syncRuntimeWork(twoRunning))
-    view.rerender(renderTree(twoRunning))
-    await waitFor(() => expect(projectButton).toHaveAttribute('aria-expanded', 'false'))
-
-    const idle = runningProjectRuntimeWork(new Set())
-    act(() => lifecycleStore.syncRuntimeWork(idle))
-    view.rerender(renderTree(idle))
-    await waitFor(() =>
-      expect(screen.queryByTestId('project-running-status-7')).not.toBeInTheDocument()
-    )
-    expect(projectButton).toHaveAttribute('aria-expanded', 'false')
-
-    currentRuntimeTask = {
-      deviceId: 'local-device',
-      taskId: 'second',
-      workspacePath: '/repo/Wegent',
-    }
-    view.rerender(renderTree(idle))
-    await waitFor(() => expect(projectButton).toHaveAttribute('aria-expanded', 'true'))
-
-    const nextRun = runningProjectRuntimeWork(new Set(['first', 'second']))
-    act(() => lifecycleStore.syncRuntimeWork(nextRun))
-    view.rerender(renderTree(nextRun))
-    await waitFor(() => expect(projectButton).toHaveAttribute('aria-expanded', 'false'))
+    expect(screen.getByTestId('project-item-button')).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.queryByTestId('project-running-status-7')).not.toBeInTheDocument()
   })
 })

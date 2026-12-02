@@ -18,7 +18,6 @@ import {
 } from '../modules/response-protocol.mjs'
 import { waitForCompletedRuntimeTaskThread } from '../modules/runtime-task-evidence.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
-import { ensureTaskRowVisible } from '../modules/memory-tool-flows.mjs'
 
 const LOAD_BUDGET_MS = 2_000
 const PROMPT = 'WEWORK_RUNTIME_LOAD_PERFORMANCE'
@@ -71,7 +70,7 @@ export function createDesktopScenario({ workspacePath, resultDir, uiTimeoutMs })
       assert.ok(task?.taskId, 'The speed fixture did not create a runtime task')
       await waitForCompletedRuntimeTaskThread(control, task.taskId, uiTimeoutMs)
       const row = `${SIDEBAR} [data-testid="runtime-local-task-row-${task.taskId}"]`
-      await ensureTaskRowVisible(control, `runtime-local-task-row-${task.taskId}`, uiTimeoutMs)
+      await control.command('waitFor', row, { visible: true, timeoutMs: uiTimeoutMs })
 
       // Reload from a blank conversation so sidebar data and transcript reads are
       // both cold, without preloading the task during the sidebar measurement.
@@ -99,7 +98,7 @@ export function createDesktopScenario({ workspacePath, resultDir, uiTimeoutMs })
         // Readiness is emitted before the app mounts. Measuring from that exact
         // event keeps process bootstrap outside the budget while counting the
         // first sidebar fetch and paint.
-        await ensureTaskRowVisible(control, `runtime-local-task-row-${task.taskId}`, uiTimeoutMs)
+        await control.command('waitFor', row, { visible: true, timeoutMs: uiTimeoutMs })
         sidebarElapsedMs = performance.now() - sidebarStartedAt
 
         await control.command('click', '[data-testid="new-chat-button"]')
