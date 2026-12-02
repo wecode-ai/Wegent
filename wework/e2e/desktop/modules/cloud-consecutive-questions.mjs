@@ -22,6 +22,7 @@ const FIRST = 'Who should receive the cloud report?'
 const SECOND = 'Which format should the cloud report use?'
 const THIRD = 'When should the cloud report be delivered?'
 const DRAFT = 'CLOUD_REPORT_STAFF'
+const STREAM_DEBUG_KEY = 'wework:debug-runtime-chat-stream'
 const FIRST_CALL = 'cloud-consecutive-audience'
 const SECOND_CALL = 'cloud-consecutive-format-and-date'
 const CARD = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="request-user-input-card"]`
@@ -89,6 +90,9 @@ export function createCloudConsecutiveQuestions({ modelResponseTimeoutMs, uiTime
         model.name,
         model.displayName || model.modelId || model.name
       )
+      await control.command('setLocalStorageItem', 'body', {
+        value: JSON.stringify({ key: STREAM_DEBUG_KEY, value: '1' }),
+      })
       try {
         await control.command('fill', composerSelector, { value: PROMPT })
         await control.command(
@@ -156,6 +160,9 @@ export function createCloudConsecutiveQuestions({ modelResponseTimeoutMs, uiTime
         assert.deepEqual(await readCloudProjectTask(control, cloud, workspacePath), address)
       } finally {
         secondQuestions.resolve()
+        await control
+          .command('removeLocalStorageItem', 'body', { value: STREAM_DEBUG_KEY })
+          .catch(error => console.warn('Could not reset cloud question stream diagnostics', error))
       }
     },
   }

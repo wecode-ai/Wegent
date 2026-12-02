@@ -4,6 +4,7 @@ import {
 } from '../runtimeConversationCacheStore'
 import { synchronizeRuntimeConversation } from '../runtimeConversationSynchronization'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
+import { isRuntimeChatStreamDebugEnabled } from '@/stream/runtimeStreamDiagnostics'
 import { isStandInIdentityTask } from '@/lib/runtime-task-visibility'
 import { syncRuntimeGoal } from '@/features/workbench/runtimeTaskLifecycle/goalSynchronization'
 import {
@@ -396,8 +397,15 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       if (
         hasAuthoritativeTask &&
         hasRuntimeTranscriptAuthority(address, terminalTurnId, outcome, store.notificationScope)
-      )
+      ) {
+        if (isRuntimeChatStreamDebugEnabled())
+          logRuntimeTaskCreateStage('terminal-transcript-authority', {
+            taskId: address.taskId,
+            terminalTurnId,
+            outcome,
+          })
         return
+      }
       const finishTranscriptRead =
         outcome === 'succeeded' &&
         terminalTurnId &&
@@ -415,6 +423,13 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
             signal: reads.signal,
           }
         )
+        if (isRuntimeChatStreamDebugEnabled())
+          logRuntimeTaskCreateStage('terminal-transcript-read', {
+            taskId: address.taskId,
+            terminalTurnId,
+            outcome,
+            turns: transcript.turns.map(turn => ({ id: turn.id, status: turn.status })),
+          })
         if (disposed) return
         const currentSnapshot = store.getTask(address)
         if (
@@ -506,6 +521,20 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
         const turnId = execution?.latestTurnId
         const turnOutcome = execution?.outcome
         const outcome = turnOutcome ?? execution?.executionOutcome
+        if (
+          current &&
+          (previous?.turn.active !== current.turn.active ||
+            previous?.turn.latestId !== current.turn.latestId ||
+            previous?.turn.outcome !== current.turn.outcome) &&
+          isRuntimeChatStreamDebugEnabled()
+        )
+          logRuntimeTaskCreateStage('terminal-transcript-candidate', {
+            taskId: current.address.taskId,
+            previousTurn: previous?.turn,
+            currentTurn: current.turn,
+            turnId,
+            outcome,
+          })
         // A task-list refresh or a watchdog lookup can settle a turn before
         // its response arrives. Read its canonical transcript at that transition.
         if (
