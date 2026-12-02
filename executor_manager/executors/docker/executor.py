@@ -13,6 +13,7 @@ Uses unified ExecutionRequest from shared.models.execution.
 """
 
 import os
+import re
 import subprocess
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
@@ -21,8 +22,11 @@ import httpx
 import requests
 
 from executor_manager.clients.executor_binding import (
+    BINDING_TOKEN,
+    CALLBACK_TOKEN,
     ObsoleteExecutorDispatch,
     bind_executor_for_dispatch,
+    generate_callback_token,
 )
 from executor_manager.config.config import EXECUTOR_ENV, PORT_RANGE_MAX, PORT_RANGE_MIN
 from executor_manager.executors.base import Executor
@@ -36,17 +40,17 @@ from executor_manager.executors.docker.constants import (
     DEFAULT_RUNTIME_PORT,
     DEFAULT_TASK_ID,
     DEFAULT_TIMEZONE,
-    DOCKER_CLEANUP_TIMEOUT_SECONDS,
     DOCKER_SOCKET_PATH,
     WORKSPACE_MOUNT_PATH,
 )
 from executor_manager.executors.docker.utils import (
     build_callback_url,
-    check_container_ownership,
     delete_container,
+    find_owned_container_id,
     get_container_ports,
     get_container_status,
     get_running_task_details,
+    renew_running_docker_callback_bindings,
 )
 from executor_manager.utils.executor_info import attach_executor_info
 from executor_manager.utils.executor_name import generate_executor_name
@@ -63,6 +67,9 @@ logger = setup_logger(__name__)
 
 class DockerExecutor(Executor):
     """Docker executor for running tasks in Docker containers"""
+
+    async def renew_callback_bindings(self) -> None:
+        await renew_running_docker_callback_bindings()
 
     def __init__(self, subprocess_module=subprocess, requests_module=None):
         """
@@ -419,7 +426,19 @@ class DockerExecutor(Executor):
         is_sandbox_task = get_metadata_field(task, "type") == "sandbox"
         prepare_only = bool(get_metadata_field(task, "prepare_only", False))
         executor_name = status["executor_name"]
-        self.create_instance(task, task_info, executor_name)
+        if not (is_sandbox_task or prepare_only) and (
+            get_metadata_field(task, BINDING_TOKEN) is not None
+        ):
+            namespace = get_metadata_field(task, "executor_namespace") or ""
+            task = bind_executor_for_dispatch(task, executor_name, namespace)
+        callback_token = generate_callback_token()
+        startup_task = task.copy()
+        metadata = task.get("metadata")
+        if isinstance(metadata, dict) and "task_id" in metadata:
+            startup_task["metadata"] = {**metadata, CALLBACK_TOKEN: callback_token}
+        else:
+            startup_task[CALLBACK_TOKEN] = callback_token
+        container_id = self.create_instance(startup_task, task_info, executor_name)
 
         if not is_sandbox_task:
             try:
@@ -435,18 +454,42 @@ class DockerExecutor(Executor):
                         executor_name,
                     )
                 else:
-                    try:
-                        delete_container(executor_name)
-                    except Exception as cleanup_error:
-                        logger.warning(
-                            f"Failed to cleanup container {executor_name} after "
-                            f"initial dispatch failure: {cleanup_error}"
-                        )
+                    self._cleanup_failed_start(
+                        container_id,
+                        int(task_info["task_id"]),
+                        executor_name,
+                        callback_token,
+                    )
                 raise
+
+    def _cleanup_failed_start(
+        self,
+        container_id: str,
+        task_id: int,
+        executor_name: str,
+        callback_token: Optional[str],
+        *,
+        sandbox: bool = False,
+    ) -> None:
+        from executor_manager.services.sandbox.repository import get_sandbox_repository
+
+        if delete_container(container_id).get("status") not in {"success", "not_found"}:
+            logger.warning(
+                "Could not remove executor %s after startup failure", executor_name
+            )
+            return
+        if callback_token:
+            get_sandbox_repository().delete_executor_binding(
+                task_id,
+                expected_executor_name=executor_name,
+                expected_callback_token=callback_token,
+                expected_container_id=container_id,
+                sandbox=sandbox,
+            )
 
     def create_instance(
         self, task: Dict[str, Any], task_info: Dict[str, Any], executor_name: str
-    ) -> None:
+    ) -> str:
         """Create a new Docker container instance."""
         task_id = task_info["task_id"]
         is_validation_task = get_metadata_field(task, "type") == "validation"
@@ -478,6 +521,9 @@ class DockerExecutor(Executor):
 
             # Record container ID
             container_id = result.stdout.strip()
+            callback_token = get_metadata_field(task, CALLBACK_TOKEN)
+            if callback_token:
+                self._publish_callback_binding(task, executor_name, container_id)
             logger.info(
                 f"Started Docker container {executor_name} with ID {container_id}"
             )
@@ -504,15 +550,39 @@ class DockerExecutor(Executor):
             # Check if container is still running after a short delay
             # This catches cases where the container exits immediately (e.g., binary incompatibility)
             if base_image:
-                self._check_container_health(task, executor_name, is_validation_task)
+                try:
+                    self._check_container_health(
+                        task, executor_name, container_id, is_validation_task
+                    )
+                except RuntimeError:
+                    if not self._should_keep_failed_validation_container(task):
+                        self._cleanup_failed_start(
+                            container_id,
+                            int(task_id),
+                            executor_name,
+                            callback_token,
+                            sandbox=get_metadata_field(task, "type") == "sandbox",
+                        )
+                    raise
+            return container_id
 
         except subprocess.CalledProcessError as e:
+            # Use the selected image and exit code only. Docker's diagnostics
+            # and command arguments can contain runtime credentials.
+            image = base_image or executor_image
+            error_msg = f"Docker run error: exited with status {e.returncode}"
+            if re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,254}"
+                r"(?:@[A-Za-z0-9_+.-]+:[0-9a-fA-F]{32,128})?",
+                image,
+            ):
+                error_msg += f" (image {image})"
             # For validation tasks, report image pull or container start failure
             if is_validation_task:
-                error_msg = e.stderr or str(e)
+                stderr = (e.stderr or "").lower()
                 stage = (
                     "pulling_image"
-                    if "pull" in error_msg.lower() or "not found" in error_msg.lower()
+                    if "pull" in stderr or "not found" in stderr
                     else "starting_container"
                 )
                 self._report_validation_stage(
@@ -524,7 +594,52 @@ class DockerExecutor(Executor):
                     error_message=error_msg,
                     valid=False,
                 )
-            raise
+            raise RuntimeError(error_msg) from None
+
+    def _publish_callback_binding(
+        self, task: Dict[str, Any], executor_name: str, container_id: str
+    ) -> None:
+        """Publish the credential only after Docker has created this instance."""
+        from executor_manager.services.sandbox.repository import get_sandbox_repository
+
+        task_type = get_metadata_field(task, "type")
+        task_id = int(get_metadata_field(task, "task_id"))
+        callback_token = get_metadata_field(task, CALLBACK_TOKEN)
+        sandbox = task_type == "sandbox"
+        repository = get_sandbox_repository()
+        if repository.save_executor_binding(
+            task_id,
+            executor_name,
+            sandbox=sandbox,
+            callback_token=callback_token,
+            container_id=container_id,
+        ):
+            return
+
+        # Redis may have applied the write before the connection failed.
+        binding = repository.load_executor_binding_full(task_id, sandbox=sandbox)
+        if (
+            binding
+            and binding.get("executor_name") == executor_name
+            and binding.get("container_id") == container_id
+            and binding.get("callback_token") == callback_token
+        ):
+            return
+
+        self._cleanup_failed_start(
+            container_id, task_id, executor_name, callback_token, sandbox=sandbox
+        )
+        message = "Could not persist executor callback credential"
+        if task_type == "validation":
+            self._report_validation_stage(
+                task,
+                stage="starting_container",
+                status="failed",
+                progress=100,
+                message=message,
+                valid=False,
+            )
+        raise RuntimeError(message)
 
     def wait_instance_ready(self, executor_name: str) -> Dict[str, Any]:
         """Wait for a Docker container instance to become ready."""
@@ -720,7 +835,11 @@ class DockerExecutor(Executor):
         )
 
     def _check_container_health(
-        self, task: Dict[str, Any], executor_name: str, is_validation_task: bool
+        self,
+        task: Dict[str, Any],
+        executor_name: str,
+        container_id: str,
+        is_validation_task: bool,
     ) -> None:
         """
         Check if container is still running after startup.
@@ -732,7 +851,8 @@ class DockerExecutor(Executor):
 
         Args:
             task: Task data
-            executor_name: Name of the container to check
+            executor_name: Display name for diagnostics
+            container_id: Immutable ID of the container just started
             is_validation_task: Whether this is a validation task
         """
         # Wait a short time for container to potentially fail
@@ -741,7 +861,7 @@ class DockerExecutor(Executor):
         try:
             # Check container status
             inspect_result = self.subprocess.run(
-                ["docker", "inspect", "--format", "{{.State.Status}}", executor_name],
+                ["docker", "inspect", "--format", "{{.State.Status}}", container_id],
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -756,7 +876,7 @@ class DockerExecutor(Executor):
             if container_status == "exited":
                 # Container has exited, get logs to understand why
                 logs_result = self.subprocess.run(
-                    ["docker", "logs", "--tail", "50", executor_name],
+                    ["docker", "logs", "--tail", "50", container_id],
                     capture_output=True,
                     text=True,
                     timeout=10,
@@ -769,7 +889,7 @@ class DockerExecutor(Executor):
                         "inspect",
                         "--format",
                         "{{.State.ExitCode}}",
-                        executor_name,
+                        container_id,
                     ],
                     capture_output=True,
                     text=True,
@@ -805,25 +925,12 @@ class DockerExecutor(Executor):
                         valid=False,
                     )
 
-                    # Clean up the failed container
-                    if self._should_keep_failed_validation_container(task):
-                        logger.info(
-                            "Keeping exited validation container %s for debugging "
-                            "(VALIDATION_KEEP_FAILED_CONTAINER=true)",
-                            executor_name,
-                        )
-                    else:
-                        try:
-                            self.subprocess.run(
-                                ["docker", "rm", "-f", executor_name],
-                                capture_output=True,
-                                timeout=10,
-                            )
-                        except Exception:
-                            pass
-
                     # Raise exception to mark task as failed
                     raise RuntimeError(f"Container exited immediately: {error_msg}")
+                if get_metadata_field(task, "type") == "sandbox":
+                    raise RuntimeError(
+                        f"Container exited immediately with code {exit_code}"
+                    )
 
         except subprocess.TimeoutExpired:
             logger.warning(f"Timeout checking container health for {executor_name}")
@@ -864,9 +971,8 @@ class DockerExecutor(Executor):
         if exit_code == "126":
             return "Permission denied or not executable: The entrypoint exists but cannot be executed."
 
-        # Default message with logs excerpt
-        logs_excerpt = logs[:500] if len(logs) > 500 else logs
-        return f"Container exited with code {exit_code}. Logs: {logs_excerpt}"
+        # Container output may contain credentials. Only report known diagnostics.
+        return f"Container exited with code {exit_code}. Check the container logs for details."
 
     def _ensure_executor_binary_updated(self, executor_image: str) -> None:
         """
@@ -1120,10 +1226,23 @@ class DockerExecutor(Executor):
             cmd.extend(["--network", network])
 
     def _add_callback_url(self, cmd: List[str], task: Dict[str, Any]) -> None:
-        """Add callback URL configuration"""
+        """Add callback URL and task-scoped authentication configuration."""
         callback_url = build_callback_url(task)
         if callback_url:
             cmd.extend(["-e", f"CALLBACK_URL={callback_url}"])
+        callback_token = get_metadata_field(task, CALLBACK_TOKEN)
+        if callback_token:
+            scope = (
+                "sandbox" if get_metadata_field(task, "type") == "sandbox" else "task"
+            )
+            cmd.extend(
+                [
+                    "-e",
+                    f"EXECUTOR_CALLBACK_TOKEN={callback_token}",
+                    "-e",
+                    f"EXECUTOR_CALLBACK_SCOPE={scope}",
+                ]
+            )
 
     def _add_heartbeat_env_vars(self, cmd: List[str], task: Dict[str, Any]) -> None:
         """Add environment variables for heartbeat service.
@@ -1250,8 +1369,9 @@ class DockerExecutor(Executor):
     ) -> None:
         """Handle exceptions during execution uniformly"""
         if isinstance(exception, subprocess.CalledProcessError):
-            logger.error(f"Docker run error for task {task_id}: {exception.stderr}")
-            error_msg = f"Docker run error: {exception.stderr}"
+            # Docker can include runtime environment values in its diagnostics.
+            error_msg = f"Docker run error: exited with status {exception.returncode}"
+            logger.error("Task %s: %s", task_id, error_msg)
         else:
             logger.error(f"Error for task {task_id}: {str(exception)}")
             error_msg = f"Error: {str(exception)}"
@@ -1274,8 +1394,31 @@ class DockerExecutor(Executor):
 
         return result
 
+    def get_executor_cleanup_target(
+        self, executor_name: str
+    ) -> Optional[tuple[int, str, bool]]:
+        """Resolve a cleanup target to the ID and task of an owned Docker container."""
+        container_id = find_owned_container_id(executor_name)
+        if container_id is None:
+            return None
+        details = get_running_task_details(
+            include_stopped=True, container_id=container_id
+        )
+        for container in details["containers"]:
+            if container["container_id"] == container_id and container["task_id"]:
+                return (
+                    int(container["task_id"]),
+                    container_id,
+                    container["task_type"] == "sandbox",
+                )
+        raise RuntimeError("Could not confirm the Docker container task ID")
+
     def delete_executor(
-        self, executor_name: str, *, can_delete: Callable[[], bool] | None = None
+        self,
+        executor_name: str,
+        *,
+        expected_container_id: Optional[str] = None,
+        can_delete: Callable[[], bool] | None = None,
     ) -> Dict[str, Any]:
         """
         Delete a Docker container.
@@ -1287,51 +1430,45 @@ class DockerExecutor(Executor):
             Dict[str, Any]: Deletion result with unified structure.
         """
         try:
-            if can_delete is not None:
-                inspected = subprocess.run(
-                    [
-                        "docker",
-                        "inspect",
-                        "--type",
-                        "container",
-                        "--format",
-                        '{{.Id}}|{{index .Config.Labels "owner"}}',
-                        "--",
-                        executor_name,
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=DOCKER_CLEANUP_TIMEOUT_SECONDS,
-                )
-                if inspected.returncode:
-                    status = (
-                        "not_found"
-                        if "no such" in inspected.stderr.lower()
-                        else "failed"
-                    )
-                    return {"status": status, "error_msg": inspected.stderr.strip()}
-                container_id, _, owner = inspected.stdout.strip().partition("|")
-                if owner != CONTAINER_OWNER:
-                    return {
-                        "status": "unauthorized",
-                        "error_msg": "Executor owner changed",
-                    }
-                if not container_id or not can_delete():
+            if expected_container_id:
+                if can_delete is not None and not can_delete():
                     return {
                         "status": "failed",
                         "error_msg": "Container deletion could not be fenced",
                     }
-                return delete_container(container_id)
-
+                # This ID was verified and recorded before the initial deletion.
+                return {
+                    **delete_container(expected_container_id),
+                    "container_id": expected_container_id,
+                }
             # Check if container exists and is owned by executor_manager
-            if not check_container_ownership(executor_name):
+            container_id = find_owned_container_id(executor_name)
+            if expected_container_id == "" and container_id is not None:
+                return {
+                    "status": "failed",
+                    "error_msg": "Docker container changed; retry deletion",
+                }
+            if container_id is None:
+                status = self.get_container_status(executor_name).get("status")
+                if status == "not_found":
+                    return {"status": "not_found"}
+                if status in {"error", "unknown", None}:
+                    return {
+                        "status": "failed",
+                        "error_msg": "Could not confirm the Docker container identity",
+                    }
                 return {
                     "status": "unauthorized",
                     "error_msg": f"Container '{executor_name}' is not owned by {CONTAINER_OWNER}",
                 }
 
             # Delete container
-            return delete_container(executor_name)
+            if can_delete is not None and not can_delete():
+                return {
+                    "status": "failed",
+                    "error_msg": "Container deletion could not be fenced",
+                }
+            return {**delete_container(container_id), "container_id": container_id}
         except Exception as e:
             logger.error(f"Error deleting container {executor_name}: {e}")
             return {
@@ -1647,7 +1784,11 @@ class DockerExecutor(Executor):
         return get_container_task_id(executor_name)
 
     def delete_executor_by_task_id(
-        self, task_id: str, *, can_delete: Callable[[], bool] | None = None
+        self,
+        task_id: str,
+        *,
+        sandbox_only: bool = False,
+        can_delete: Callable[[], bool] | None = None,
     ) -> Dict[str, Any]:
         """Delete a Docker container by task_id label (fallback method).
 
@@ -1657,6 +1798,7 @@ class DockerExecutor(Executor):
 
         Args:
             task_id: Task ID to search for
+            sandbox_only: Restrict cleanup to sandbox runtimes.
 
         Returns:
             Dict with status and error_msg if failed
@@ -1673,6 +1815,8 @@ class DockerExecutor(Executor):
                 }
 
             containers = result.get("containers", [])
+            if sandbox_only:
+                containers = [c for c in containers if c.get("task_type") == "sandbox"]
             if not containers:
                 logger.warning(f"No container found with task_id label '{task_id}'")
                 return {
@@ -1680,30 +1824,43 @@ class DockerExecutor(Executor):
                     "error_msg": f"No container found with task_id '{task_id}'",
                 }
 
-            # Remove the immutable container ID observed before the final lease check.
             deleted_containers = []
-            errors = []
+            absent_containers = []
+            failed_containers = []
+            confirmed_container_ids = {}
             for container in containers:
-                container_id = container.get("container_id")
-                if can_delete is not None and not can_delete():
-                    return {
-                        "status": "failed",
-                        "error_msg": "Container deletion could not be fenced",
-                    }
-                if not container_id:
-                    errors.append("Container lookup did not return an ID")
+                container_name = container.get("container_name")
+                if not container_name:
                     continue
+                container_id = container["container_id"]
+                if can_delete is not None and not can_delete():
+                    failed_containers.append(container_name)
+                    break
                 delete_result = delete_container(container_id)
-                if delete_result.get("status") == "success":
-                    deleted_containers.append(container["container_name"])
+                status = delete_result.get("status")
+                if status == "success":
+                    deleted_containers.append(container_name)
+                elif status == "not_found":
+                    absent_containers.append(container_name)
                 else:
-                    errors.append(
-                        delete_result.get("error_msg") or "Container removal failed"
-                    )
-            result = {"status": "success", "deleted_containers": deleted_containers}
-            if errors:
-                result.update(status="failed", error_msg="; ".join(errors))
-            return result
+                    failed_containers.append(container_name)
+                    continue
+                confirmed_container_ids[container_name] = container_id
+
+            outcomes = {
+                "deleted_containers": deleted_containers,
+                "absent_containers": absent_containers,
+                "confirmed_container_ids": confirmed_container_ids,
+            }
+            if failed_containers:
+                return {
+                    **outcomes,
+                    "status": "failed",
+                    "error_msg": f"Failed to delete containers: {', '.join(failed_containers)}",
+                }
+            if deleted_containers:
+                return {**outcomes, "status": "success"}
+            return {**outcomes, "status": "not_found"}
 
         except Exception as e:
             logger.error(f"Error deleting containers by task_id '{task_id}': {e}")
