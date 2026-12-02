@@ -178,6 +178,12 @@ export function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
       await waitForArchivedTasks(rpc, [chain[0].taskId], true, uiTimeoutMs)
+      // Cleanup can report its failure before the cloud archive refresh restores the row.
+      await control.command('waitFor', parentDelete, {
+        visible: true,
+        enabled: true,
+        timeoutMs: uiTimeoutMs,
+      })
       assert.equal(
         Number(await control.command('getElementCount', parentDelete)),
         1,
