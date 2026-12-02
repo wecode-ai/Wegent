@@ -1423,7 +1423,10 @@ async function verifyCloudCheckpoint({
       })
       const destination = join(resultDir, 'task-move-target')
       await mkdir(destination, { recursive: true })
-      await createCloudProjectFixture(control, destination)
+      const { projectUiId: destinationProjectUiId } = await createCloudProjectFixture(
+        control,
+        destination
+      )
       const sourceRow = `[data-testid="runtime-local-task-row-${source.taskId}"]`
       await control.command('clickWhenEnabled', sourceRow, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
       const moved = await moveTaskToProject(
@@ -1433,7 +1436,11 @@ async function verifyCloudCheckpoint({
         DEFAULT_STEP_TIMEOUT_MS
       )
       await restartDesktopApp()
-      await assertMovedProject(control, moved.projectKey, moved.address, WORKBENCH_READY_TIMEOUT_MS)
+      const destinationTaskRow = `[data-testid="project-runtime-task-sortable-${destinationProjectUiId}"] ${sourceRow}`
+      await control.command('clickWhenEnabled', destinationTaskRow, {
+        timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+      })
+      await assertMovedProject(control, moved.projectKey, moved.address, DEFAULT_STEP_TIMEOUT_MS)
       return
     }
     case 'workspace-attachments': {
