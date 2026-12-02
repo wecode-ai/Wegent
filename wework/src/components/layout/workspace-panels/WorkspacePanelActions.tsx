@@ -42,7 +42,15 @@ import type { DeviceInfo, ProjectWithTasks } from '@/types/api'
 import type { WorkspaceTarget } from '@/types/workspace-files'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { AlertCircle, Loader2, Maximize2, Minimize2, PanelBottom, PanelRight } from 'lucide-react'
+import {
+  AlertCircle,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  PanelBottom,
+  PanelRight,
+  RefreshCw,
+} from 'lucide-react'
 import { memo, useMemo, useState } from 'react'
 import { DESKTOP_TOP_BAR_BUTTON_CLASS } from '../DesktopTopBar'
 import { LocalWorkspaceOpenerIcon, LocalWorkspaceOpenerPicker } from './LocalWorkspaceOpenerMenu'
@@ -112,6 +120,10 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
     (catalog ?? []).map(item => [item.id, localWorkspaceOpenerLabel(item, t)])
   )
   const refreshLocalWorkspaceOpeners = openers.refresh
+  const openerLoadError =
+    openers.status === 'error'
+      ? String(openers.error)
+      : openers.data?.find(opener => opener.shortcutError)?.shortcutError
   const handleChooseOther = async () => {
     const picked = await pickLocalWorkspaceOpenerExe()
     if (picked) {
@@ -310,15 +322,33 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
           </ControlButton>
         </Tooltip>
       )}
-      {localWorkspaceEnabled && openers.status === 'error' && (
-        <p
+      {localWorkspaceEnabled && openerLoadError && (
+        <div
           role="alert"
           data-testid="workspace-opener-load-error"
-          className="max-w-64 truncate text-xs text-destructive"
-          title={String(openers.error)}
+          className="flex max-w-72 items-center gap-1 text-xs text-destructive"
         >
-          {String(openers.error)}
-        </p>
+          <span className="min-w-0 truncate" title={openerLoadError}>
+            {openerLoadError}
+          </span>
+          <Tooltip
+            label={t('workbench.workspace_openers_refresh')}
+            side="bottom"
+            align="end"
+            testId="workspace-opener-load-error-retry-tooltip"
+          >
+            <ControlButton
+              variant="unstyled"
+              type="button"
+              data-testid="workspace-opener-load-error-retry"
+              aria-label={t('workbench.workspace_openers_refresh')}
+              onClick={() => void refreshLocalWorkspaceOpeners()}
+              className="shrink-0 rounded p-0.5 transition-colors hover:bg-text-primary/[0.06] focus-visible:outline-none"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+            </ControlButton>
+          </Tooltip>
+        </div>
       )}
       {ideError && <CodeServerErrorDialog message={ideError} onClose={() => setIdeError(null)} />}
     </>

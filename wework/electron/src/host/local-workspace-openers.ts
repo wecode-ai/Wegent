@@ -754,6 +754,7 @@ async function resolveWindowsExecutable(
     }
   }
 
+  if (opener.executableNames.length === 0) return null
   const shortcuts = await getShortcuts()
   for (const executableName of opener.executableNames) {
     const target = shortcuts.get(executableName.toLowerCase())
@@ -930,12 +931,11 @@ foreach ($dir in $folders) {
   }
 }
 `
-  const { stdout } = await execFileAsync('powershell.exe', [
-    '-NoProfile',
-    '-NonInteractive',
-    '-Command',
-    script,
-  ])
+  const { stdout } = await execFileAsync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', script],
+    { timeout: 15_000 }
+  )
   return new Map(
     stdout.split(/\r?\n/).flatMap(line => {
       const separator = line.indexOf('\t')

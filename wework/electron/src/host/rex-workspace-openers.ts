@@ -147,6 +147,7 @@ async function selectRexWorkspaceSession(
 
 async function waitForRexAppClient(rexCli: string, server: string): Promise<string> {
   const deadline = Date.now() + 5_000
+  let discoveryError: unknown
   while (Date.now() < deadline) {
     try {
       const { stdout } = await rexExec(rexCli, server, ['client', 'ls', '--json'], 3_000)
@@ -173,10 +174,15 @@ async function waitForRexAppClient(rexCli: string, server: string): Promise<stri
       if (appClient && typeof appClient === 'object' && 'client_id' in appClient) {
         return String(appClient.client_id)
       }
-    } catch {
+    } catch (error) {
+      discoveryError = error
       // The app may still be starting while the selected server accepts clients.
     }
     await new Promise(resolve => setTimeout(resolve, 200))
+  }
+  if (discoveryError) {
+    const detail = discoveryError instanceof Error ? discoveryError.message : String(discoveryError)
+    throw new Error(`Rex app client discovery failed: ${detail}`, { cause: discoveryError })
   }
   throw new Error('Rex app client is not connected')
 }

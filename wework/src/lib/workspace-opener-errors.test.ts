@@ -30,6 +30,16 @@ describe('workspace opener error messages', () => {
     ).toBe('workbench.workspace_opener_target_missing')
   })
 
+  test('keeps target-missing guidance when the target path matches Rex wording', () => {
+    expect(
+      workspaceOpenerErrorMessage(
+        new Error('Workspace target not found: /workspace/Remote Control/readme.md'),
+        'Rex',
+        translate
+      )
+    ).toBe('workbench.workspace_opener_target_missing')
+  })
+
   test('explains how to recover when Rex cannot activate its new session', () => {
     expect(
       workspaceOpenerErrorMessage(

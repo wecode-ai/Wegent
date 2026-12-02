@@ -238,153 +238,156 @@ describe('local workspace openers', () => {
     )
     const previousRexServer = process.env.REX_SERVER
     process.env.REX_SERVER = 'remote.example:9999'
-    accessMock.mockImplementation(async path => {
-      if (path === rexApp || path === rexCli) return
-      throw new Error('Path is not installed')
-    })
-    let sessions: Array<{ session_id: string; label: string }> = []
-    execFileMock.mockImplementation((...args: unknown[]) => {
-      const file = String(args[0])
-      const commandArgs = Array.isArray(args[1]) ? args[1].map(String) : []
-      const rexArgs = commandArgs[0] === '-S' ? commandArgs.slice(2) : commandArgs
-      const callback = args.at(-1)
-      if (typeof callback !== 'function') return undefined
-      if (file === '/usr/bin/mdfind') {
-        callback(new Error('Spotlight result is unavailable'), '', '')
+    try {
+      accessMock.mockImplementation(async path => {
+        if (path === rexApp || path === rexCli) return
+        throw new Error('Path is not installed')
+      })
+      let sessions: Array<{ session_id: string; label: string }> = []
+      execFileMock.mockImplementation((...args: unknown[]) => {
+        const file = String(args[0])
+        const commandArgs = Array.isArray(args[1]) ? args[1].map(String) : []
+        const rexArgs = commandArgs[0] === '-S' ? commandArgs.slice(2) : commandArgs
+        const callback = args.at(-1)
+        if (typeof callback !== 'function') return undefined
+        if (file === '/usr/bin/mdfind') {
+          callback(new Error('Spotlight result is unavailable'), '', '')
+          return undefined
+        }
+        if (file === rexCli && commandArgs[0] === 'whoami') {
+          callback(null, JSON.stringify({ endpoint: rexServerEndpoint }), '')
+          return undefined
+        }
+        if (file === rexCli && rexArgs[0] === 'ls') {
+          callback(null, JSON.stringify({ sessions }), '')
+          return undefined
+        }
+        if (file === rexCli && rexArgs[0] === 'new') {
+          sessions = [{ session_id: 'session:test', label: rexArgs[1] }]
+          callback(
+            null,
+            JSON.stringify({
+              session_id: 'session:test',
+              initial_windows: [{ window_id: 'window:test', block_ids: ['block:test'] }],
+            }),
+            ''
+          )
+          return undefined
+        }
+        if (file === rexCli && rexArgs[0] === 'client' && rexArgs[1] === 'ls') {
+          callback(
+            null,
+            JSON.stringify({
+              clients: [
+                {
+                  client_id: 'client:lost',
+                  connection_state: 'lost',
+                  info: { kind: 'app', platform: 'macos' },
+                },
+                {
+                  client_id: 'client:app',
+                  connection_state: 'connected',
+                  info: { kind: 'app', platform: 'macos' },
+                },
+              ],
+            }),
+            ''
+          )
+          return undefined
+        }
+        if (file === rexCli && rexArgs[0] === '-C' && rexArgs[2] === 'do') {
+          callback(null, '', '')
+          return undefined
+        }
+        callback(new Error('Not found'), '', '')
         return undefined
-      }
-      if (file === rexCli && commandArgs[0] === 'whoami') {
-        callback(null, JSON.stringify({ endpoint: rexServerEndpoint }), '')
-        return undefined
-      }
-      if (file === rexCli && rexArgs[0] === 'ls') {
-        callback(null, JSON.stringify({ sessions }), '')
-        return undefined
-      }
-      if (file === rexCli && rexArgs[0] === 'new') {
-        sessions = [{ session_id: 'session:test', label: rexArgs[1] }]
-        callback(
-          null,
-          JSON.stringify({
-            session_id: 'session:test',
-            initial_windows: [{ window_id: 'window:test', block_ids: ['block:test'] }],
-          }),
-          ''
-        )
-        return undefined
-      }
-      if (file === rexCli && rexArgs[0] === 'client' && rexArgs[1] === 'ls') {
-        callback(
-          null,
-          JSON.stringify({
-            clients: [
-              {
-                client_id: 'client:lost',
-                connection_state: 'lost',
-                info: { kind: 'app', platform: 'macos' },
-              },
-              {
-                client_id: 'client:app',
-                connection_state: 'connected',
-                info: { kind: 'app', platform: 'macos' },
-              },
-            ],
-          }),
-          ''
-        )
-        return undefined
-      }
-      if (file === rexCli && rexArgs[0] === '-C' && rexArgs[2] === 'do') {
-        callback(null, '', '')
-        return undefined
-      }
-      callback(new Error('Not found'), '', '')
-      return undefined
-    })
+      })
 
-    await openLocalWorkspace('rex', '/workspace/rex/.')
+      await openLocalWorkspace('rex', '/workspace/rex/.')
 
-    const newCallsAfterCreate = execFileMock.mock.calls.filter(
-      call =>
-        String(call[0]) === rexCli &&
-        Array.isArray(call[1]) &&
-        call[1][0] === '-S' &&
-        call[1][2] === 'new'
-    )
-    expect(newCallsAfterCreate).toHaveLength(1)
-    const createdArgs = (newCallsAfterCreate[0][1] as string[]).slice(2)
-    const pathHash = createHash('sha256').update('/workspace/rex').digest('hex').slice(0, 6)
-    expect(createdArgs[1]).toBe(`[Wework]rex (${pathHash})`)
+      const newCallsAfterCreate = execFileMock.mock.calls.filter(
+        call =>
+          String(call[0]) === rexCli &&
+          Array.isArray(call[1]) &&
+          call[1][0] === '-S' &&
+          call[1][2] === 'new'
+      )
+      expect(newCallsAfterCreate).toHaveLength(1)
+      const createdArgs = (newCallsAfterCreate[0][1] as string[]).slice(2)
+      const pathHash = createHash('sha256').update('/workspace/rex').digest('hex').slice(0, 6)
+      expect(createdArgs[1]).toBe(`[Wework]rex (${pathHash})`)
 
-    expect(spawnMock).toHaveBeenCalledWith('/usr/bin/open', ['-a', rexApp], {
-      detached: true,
-      stdio: 'ignore',
-    })
-    expect(execFileMock).toHaveBeenCalledWith(
-      rexCli,
-      ['-S', rexServerEndpoint, 'new', createdArgs[1], '--cwd', '/workspace/rex', '--json'],
-      expect.objectContaining({ timeout: 10_000 }),
-      expect.any(Function)
-    )
-    expect(execFileMock).toHaveBeenCalledWith(
-      rexCli,
-      ['-S', rexServerEndpoint, 'client', 'ls', '--json'],
-      expect.objectContaining({ timeout: 3_000 }),
-      expect.any(Function)
-    )
-    expect(execFileMock).toHaveBeenCalledWith(
-      rexCli,
-      [
-        '-S',
-        rexServerEndpoint,
-        '-C',
-        'client:app',
-        'do',
-        'session.select',
-        'session_id=session:test',
-        'window_id=window:test',
-      ],
-      expect.objectContaining({ timeout: 8_000 }),
-      expect.any(Function)
-    )
+      expect(spawnMock).toHaveBeenCalledWith('/usr/bin/open', ['-a', rexApp], {
+        detached: true,
+        stdio: 'ignore',
+      })
+      expect(execFileMock).toHaveBeenCalledWith(
+        rexCli,
+        ['-S', rexServerEndpoint, 'new', createdArgs[1], '--cwd', '/workspace/rex', '--json'],
+        expect.objectContaining({ timeout: 10_000 }),
+        expect.any(Function)
+      )
+      expect(execFileMock).toHaveBeenCalledWith(
+        rexCli,
+        ['-S', rexServerEndpoint, 'client', 'ls', '--json'],
+        expect.objectContaining({ timeout: 3_000 }),
+        expect.any(Function)
+      )
+      expect(execFileMock).toHaveBeenCalledWith(
+        rexCli,
+        [
+          '-S',
+          rexServerEndpoint,
+          '-C',
+          'client:app',
+          'do',
+          'session.select',
+          'session_id=session:test',
+          'window_id=window:test',
+        ],
+        expect.objectContaining({ timeout: 8_000 }),
+        expect.any(Function)
+      )
 
-    await openLocalWorkspace('rex', '/workspace/rex')
+      await openLocalWorkspace('rex', '/workspace/rex')
 
-    const newCallsAfterReuse = execFileMock.mock.calls.filter(
-      call =>
-        String(call[0]) === rexCli &&
-        Array.isArray(call[1]) &&
-        call[1][0] === '-S' &&
-        call[1][2] === 'new'
-    )
-    expect(newCallsAfterReuse).toHaveLength(1)
-    expect(execFileMock).toHaveBeenCalledWith(
-      rexCli,
-      [
-        '-S',
-        rexServerEndpoint,
-        '-C',
-        'client:app',
-        'do',
-        'session.select',
-        'session_id=session:test',
-      ],
-      expect.objectContaining({ timeout: 8_000 }),
-      expect.any(Function)
-    )
+      const newCallsAfterReuse = execFileMock.mock.calls.filter(
+        call =>
+          String(call[0]) === rexCli &&
+          Array.isArray(call[1]) &&
+          call[1][0] === '-S' &&
+          call[1][2] === 'new'
+      )
+      expect(newCallsAfterReuse).toHaveLength(1)
+      expect(execFileMock).toHaveBeenCalledWith(
+        rexCli,
+        [
+          '-S',
+          rexServerEndpoint,
+          '-C',
+          'client:app',
+          'do',
+          'session.select',
+          'session_id=session:test',
+        ],
+        expect.objectContaining({ timeout: 8_000 }),
+        expect.any(Function)
+      )
 
-    const rexCalls = execFileMock.mock.calls.filter(call => String(call[0]) === rexCli)
-    for (const call of rexCalls) {
-      const options = call[2] as { env: NodeJS.ProcessEnv }
-      expect(options.env).not.toHaveProperty('REX_SERVER')
+      const rexCalls = execFileMock.mock.calls.filter(call => String(call[0]) === rexCli)
+      for (const call of rexCalls) {
+        const options = call[2] as { env: NodeJS.ProcessEnv }
+        expect(options.env).not.toHaveProperty('REX_SERVER')
+      }
+      const serverCalls = rexCalls.filter(call => Array.isArray(call[1]) && call[1][0] === '-S')
+      expect(serverCalls.length).toBeGreaterThan(0)
+      for (const call of serverCalls) {
+        expect((call[1] as string[])[1]).toBe(rexServerEndpoint)
+      }
+    } finally {
+      if (previousRexServer === undefined) delete process.env.REX_SERVER
+      else process.env.REX_SERVER = previousRexServer
     }
-    const serverCalls = rexCalls.filter(call => Array.isArray(call[1]) && call[1][0] === '-S')
-    expect(serverCalls.length).toBeGreaterThan(0)
-    for (const call of serverCalls) {
-      expect((call[1] as string[])[1]).toBe(rexServerEndpoint)
-    }
-    if (previousRexServer === undefined) delete process.env.REX_SERVER
-    else process.env.REX_SERVER = previousRexServer
   })
 
   test.runIf(process.platform === 'darwin')(
@@ -449,7 +452,6 @@ describe('local workspace openers', () => {
         '/Programs/Rider/bin/rider64.exe',
         '/Programs/PhpStorm/bin/phpstorm64.exe',
         '/EditPlus/editplus.exe',
-        '/2022/Community/Common7/IDE/devenv.exe',
       ]
       accessMock.mockImplementation(async candidate => {
         const normalized = String(candidate).replaceAll('\\', '/')
@@ -499,6 +501,12 @@ describe('local workspace openers', () => {
           expect.objectContaining({ id: 'editplus', label: 'EditPlus', available: true }),
         ])
       )
+      expect(
+        execFileMock.mock.calls.some(
+          call =>
+            String(call[0]) === 'where.exe' && Array.isArray(call[1]) && call[1][0] === 'devenv'
+        )
+      ).toBe(true)
       expect(openers.some(opener => opener.id === 'macvim')).toBe(false)
       expect(openers.some(opener => opener.id === 'notepad-plus-plus')).toBe(false)
       expect(openers.find(opener => opener.id === 'custom')).toEqual(
@@ -744,10 +752,11 @@ describe('local workspace openers', () => {
     try {
       const fresh = await importFreshOpeners()
       const oldList = fresh.listLocalWorkspaceOpeners()
+      await vi.waitFor(() => expect(pendingScans).toHaveLength(1))
       const refreshedList = fresh.listLocalWorkspaceOpeners(undefined, undefined, {
         refreshWindowsShortcuts: true,
       })
-      expect(pendingScans).toHaveLength(2)
+      await vi.waitFor(() => expect(pendingScans).toHaveLength(2))
 
       pendingScans[1](null, 'zed.exe\tC:\\New\\zed.exe\n')
       await refreshedList

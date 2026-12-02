@@ -136,7 +136,9 @@ export function WorkspaceFileToolbar({
     : openerSnapshot.settled
       ? []
       : null
-  const shortcutError = openerSnapshot.data?.find(opener => opener.shortcutError)?.shortcutError
+  const shortcutError = local
+    ? openerSnapshot.data?.find(opener => opener.shortcutError)?.shortcutError
+    : undefined
   const openerRetryItem: ActionMenuItem | null =
     openerSnapshot.failure || shortcutError
       ? {
