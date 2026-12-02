@@ -13,6 +13,7 @@ import {
   readGroupBindings,
   readTeamDetail,
 } from '../utils/group-agent-editor'
+import { deleteDedicatedBotModel } from '../utils/cleanup-dedicated-bot-model'
 
 test('revalidates default knowledge bindings when the Agent source team changes', async ({
   browser,
@@ -125,6 +126,7 @@ test('revalidates default knowledge bindings when the Agent source team changes'
         const query = new URLSearchParams({ force: 'true', confirm_name: team.name })
         expect((await api.delete(`/api/teams/${team.id}?${query}`)).status).toBe(200)
         for (const bot of detail.bots) {
+          await deleteDedicatedBotModel(api, bot.bot.name, bot.bot.namespace)
           expect((await api.delete(`/api/bots/${bot.bot_id}?force=true`)).status).toBe(200)
         }
       }

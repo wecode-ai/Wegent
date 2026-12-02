@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { KnowledgeDocumentPageDesktop } from '@/features/knowledge/document/components/KnowledgeDocumentPageDesktop'
 import { KnowledgeDocumentPageMobile } from '@/features/knowledge/document/components/KnowledgeDocumentPageMobile'
@@ -374,6 +374,27 @@ it.each(['document', 'after-create'])(
     expect(screen.getByTestId('permission-add-collaborator')).toHaveFocus()
   }
 )
+
+it('does not open a pending row action over a newly selected library', async () => {
+  data.personal.created_by_me = [row(), row({ ...baseKb, id: 8, name: 'Other' })]
+  let resolveEdit: (kb: KnowledgeBase) => void = () => {}
+  jest.mocked(getKnowledgeBase).mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        resolveEdit = resolve
+      })
+  )
+  render(<KnowledgeDocumentPageDesktop />)
+  const user = userEvent.setup()
+  await user.click(await screen.findByTestId('edit-kb-7'))
+  await user.click(screen.getByTestId('kb-row-8'))
+  await act(async () => resolveEdit(baseKb))
+  // The request for library 7 completes only after library 8 is selected.
+  await act(async () => {
+    await Promise.resolve()
+  })
+  expect(screen.queryByTestId('mock-edit-knowledge-base-dialog')).not.toBeInTheDocument()
+})
 
 it('recovers a failed team search and prevents selecting an existing team binding', async () => {
   const { searchGroups } = await import('@/apis/groups')

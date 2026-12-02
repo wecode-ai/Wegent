@@ -4,7 +4,7 @@
 
 'use client'
 
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ChevronDown, Lock, LockKeyholeOpen, SettingsIcon, Wand2, XIcon } from 'lucide-react'
 
 import type { SkillRefMeta } from '@/apis/bots'
@@ -218,6 +218,11 @@ export default function SimpleTeamEditForm({
   const [promptFineTuneOpen, setPromptFineTuneOpen] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(isEditing)
   const [additionalCapabilitiesOpen, setAdditionalCapabilitiesOpen] = useState(false)
+  // Conflicts and their removal controls live in this section, so keep it open
+  // while they block saving.
+  useEffect(() => {
+    if (knowledgeBinding?.blocksSave) setAdditionalCapabilitiesOpen(true)
+  }, [knowledgeBinding?.blocksSave])
   const showRequiresWorkspace = effectiveBindMode.includes('code')
   const bindModeSummary = useMemo(() => {
     const labelKey =

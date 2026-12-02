@@ -1333,6 +1333,37 @@ describe('Simple TeamEditDialog', () => {
     })
   })
 
+  it('shows a retained binding conflict and opens its removal controls', async () => {
+    const team = makeTeam()
+    const bot = makeBot({
+      default_knowledge_base_refs: [{ id: 11, name: 'Revoked Library' }],
+    })
+
+    render(
+      <TeamEditDialog
+        open
+        onClose={jest.fn()}
+        teams={[team]}
+        setTeams={jest.fn()}
+        editingTeamId={team.id}
+        bots={[bot]}
+        setBots={jest.fn()}
+        toast={jest.fn()}
+      />
+    )
+
+    // The catalog never returns library 11, so the retained binding is invalid.
+    const conflict = await screen.findByRole('alert')
+    expect(conflict).toHaveTextContent(/invalidBinding|Unavailable/)
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    expect(screen.getByTestId('simple-additional-capabilities-toggle')).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    )
+    // The section content, including the removal controls, is rendered.
+    expect(screen.getByRole('button', { name: 'Add knowledge' })).toBeInTheDocument()
+  })
+
   it('loads writable groups when no group list is provided', async () => {
     const team = makeTeam()
     ;(listGroups as jest.Mock).mockResolvedValueOnce({

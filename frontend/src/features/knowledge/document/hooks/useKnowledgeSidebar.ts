@@ -315,6 +315,21 @@ export function useKnowledgeSidebar({
           latestSelectedKbIdRef.current = null
         setSelectedKb(prev => (prev && ids.has(prev.id) ? prev : null))
         setSelectedKbId(prev => (prev !== null && ids.has(prev) ? prev : null))
+      } else if (latestSelectedKbIdRef.current !== null) {
+        // Catalog-only targets are absent from grouped data, so revalidate the
+        // selection and drop it when the server no longer grants access.
+        const catalogTarget = latestSelectedKbIdRef.current
+        try {
+          await getKnowledgeBase(catalogTarget, { cache: 'no-store' })
+        } catch (error) {
+          if (!current() || latestSelectedKbIdRef.current !== catalogTarget) return
+          if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+            latestSelectedKbIdRef.current = null
+            detailTarget.current = null
+            setSelectedKb(null)
+            setSelectedKbId(null)
+          }
+        }
       }
     } catch (error) {
       if (current()) setLoadError(error instanceof Error ? error.message : String(error))
@@ -381,9 +396,14 @@ export function useKnowledgeSidebar({
 
   const getKbGroupInfo = useCallback(
     (kb: KbDataItem): KbGroupInfo => {
+      const grouped = allKnowledgeBasesWithGroupInfo.find(item => item.id === kb.id)
+      const supplied = 'namespace_level' in kb ? (kb as NavigationKnowledgeBase) : undefined
+      // A library shared from a group the user has not joined has no grouped
+      // space fields; the supplied navigation row still names its space.
       const row =
-        allKnowledgeBasesWithGroupInfo.find(item => item.id === kb.id) ??
-        ('namespace_level' in kb ? (kb as NavigationKnowledgeBase) : undefined)
+        grouped && (grouped.namespace_level || grouped.namespace_display_name)
+          ? grouped
+          : (supplied ?? grouped)
       return {
         groupId: kb.namespace,
         groupName:
