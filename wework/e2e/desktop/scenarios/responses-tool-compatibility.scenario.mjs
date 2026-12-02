@@ -7,6 +7,7 @@ import {
   selectE2EModel,
   fetchJson,
   CLOUD_PUBLIC_MODEL_NAME,
+  IMAGE_ARTIFACT_BASE64,
   MODEL_REQUEST_TIMEOUT_MS,
 } from '../modules/shared.mjs'
 import {
@@ -37,6 +38,7 @@ const CLOUD_MODEL = 'responses-cloud-tool-compatibility'
 const PROMPT = 'RESPONSES_TOOL_COMPATIBILITY'
 const TOOL_OK = 'RESPONSES_SHELL_OK'
 const DONE = 'RESPONSES_TOOL_COMPLETED'
+const SAVED_MODEL_IMAGE = 'saved-model-context.png'
 const API_KEY = 'responses-protocol-fixture-key'
 const ERROR = "Unsupported custom tool: 'exec'. Only 'apply_patch' is supported."
 const PROJECT_KEY = 'responses-compatibility'
@@ -56,6 +58,8 @@ export function createDesktopScenario({
   let cloudEnvironment
   let cloudModelId
   const convertedWaitingContext = new Set()
+  let inspectedCloudImage = false
+  let inspectedCloudContext = false
   const cloudRequest = (path, options = {}) =>
     fetchJson(`${cloudEnvironment.backendUrl}${path}`, {
       ...options,
@@ -70,6 +74,18 @@ export function createDesktopScenario({
   const cloudArtifact = join(cloudWorkspacePath, artifactName)
   async function sendRound(control) {
     await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: `${PROMPT} ${round}` })
+    if (round === 4) {
+      await control.command('pasteFile', ACTIVE_COMPOSER_SELECTOR, {
+        filename: SAVED_MODEL_IMAGE,
+        mimeType: 'image/png',
+        value: IMAGE_ARTIFACT_BASE64,
+      })
+      await control.command(
+        'waitFor',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="attachment-image-preview-button"]`,
+        { visible: true }
+      )
+    }
     await control.command(
       'clickWhenEnabled',
       `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
@@ -107,6 +123,7 @@ export function createDesktopScenario({
               modelType: 'llm',
               isVisible: true,
               isWeworkAvailable: true,
+              modelCapabilities: { supportsImage: true },
               modelConfig: {
                 env: { ...upstream.json.spec.modelConfig.env, model_id: MODEL, api_key: API_KEY },
               },
@@ -257,6 +274,29 @@ export function createDesktopScenario({
       const outputFile = round >= 4 ? cloudArtifact : artifact
       const callId = `responses-exec-${round}`
       const result = accountCommandResult(body.input, callId)
+      if (!result && round === 4) {
+        const turn = body.input.findLast(
+          item => item.role === 'user' && item.content?.some(part => part.text?.includes(PROMPT))
+        )
+        const images = turn?.content.filter(part => part.type === 'input_image') ?? []
+        assert.deepEqual(
+          images.map(image => image.image_url),
+          ['data:image/png;base64,' + IMAGE_ARTIFACT_BASE64],
+          'The selected saved model must receive the cloud attachment exactly once'
+        )
+        inspectedCloudImage = true
+      }
+      if (!result && round === 5) {
+        const userText = body.input
+          .filter(item => item.role === 'user')
+          .flatMap(item => item.content?.map(part => part.text ?? '') ?? [])
+          .join('\n')
+        assert.ok(
+          userText.includes(PROMPT + ' 4') && userText.includes(PROMPT + ' 5'),
+          'The saved cloud model must receive the original conversation and the follow-up'
+        )
+        inspectedCloudContext = true
+      }
       let events
       if (result?.sessionId) {
         events = shellCommandPollResponse(body, result.pollId, result.sessionId)
@@ -405,6 +445,7 @@ export function createDesktopScenario({
             'Each cloud turn must advertise the tool and return its execution result'
           )
         }
+        assert.ok(inspectedCloudImage && inspectedCloudContext)
         assert.ok(requests.length >= 6, 'Local, cloud and native turns must execute real tools')
         assert.ok(requests.every(request => !request.rejected))
         assert.ok(
