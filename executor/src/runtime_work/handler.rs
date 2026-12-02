@@ -156,12 +156,15 @@ mod git_source_workspace;
 mod git_webhook_setup;
 mod goal_model_route;
 mod goal_status;
+mod history_inventory;
+mod history_maintenance;
 mod hooks;
 pub(super) mod lifecycle;
 mod mcp_app_source;
 mod mcp_approval_context;
 mod mcp_apps;
 mod notifications;
+mod orphan_archives;
 mod personal_pipeline;
 mod personal_stand_in;
 mod platform_continuation;
@@ -574,7 +577,6 @@ fn hook_rpc_error(error: String) -> AppIpcError {
 
 #[derive(Clone)]
 pub struct RuntimeWorkRpcHandler {
-    transcript_transfer_cleanup: Arc<super::transcript_transport::TransferCleanup>,
     #[cfg(test)]
     transcript_test_workers: Option<Arc<tokio::sync::Semaphore>>,
     device_id: String,
@@ -598,6 +600,7 @@ pub struct RuntimeWorkRpcHandler {
     command_journal: Arc<Mutex<command_journal::CommandJournal>>,
     turn_queue_operation: Arc<AsyncMutex<()>>,
     turn_queue_path: Arc<PathBuf>,
+    history_maintenance_wakeup: Arc<tokio::sync::Notify>,
     quota_wake: Arc<tokio::sync::Notify>,
     quota_waker_started: Arc<AtomicBool>,
     preparing_turns: Arc<Mutex<HashMap<String, PreparingTurn>>>,
@@ -1086,7 +1089,6 @@ impl RuntimeWorkRpcHandler {
             );
         }
         let handler = Self {
-            transcript_transfer_cleanup: Arc::default(),
             #[cfg(test)]
             transcript_test_workers: None,
             device_id,
@@ -1115,6 +1117,7 @@ impl RuntimeWorkRpcHandler {
             restore_startup_semaphore: Arc::new(Semaphore::new(restore_startup_concurrency)),
             turn_queue_operation: Arc::new(AsyncMutex::new(())),
             turn_queue_path: Arc::new(turn_queue_path),
+            history_maintenance_wakeup: Arc::default(),
             quota_wake: Arc::new(tokio::sync::Notify::new()),
             quota_waker_started: Arc::new(AtomicBool::new(false)),
             preparing_turns: Arc::new(Mutex::new(HashMap::new())),
@@ -1256,6 +1259,7 @@ impl RuntimeWorkRpcHandler {
             .store(true, Ordering::Release);
         handler.start_automation_scheduler();
         handler.start_local_issue_scheduler();
+        handler.start_history_maintenance();
         handler.start_connection_dispatcher();
         if has_backend {
             handler.start_backend_services();

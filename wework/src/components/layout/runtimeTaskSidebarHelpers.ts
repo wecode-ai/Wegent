@@ -120,22 +120,39 @@ export function getRuntimeTaskRuntimeLabel(runtime: string) {
   return runtime
 }
 
+// Workbench inventory updates replace workspace snapshots. Share the derived order
+// across the sidebar, task reminders and tray for the lifetime of that snapshot.
+const sidebarItems = new WeakMap<RuntimeDeviceWorkspace[], RuntimeSidebarTaskItem[]>()
+const chatItems = new WeakMap<RuntimeDeviceWorkspace[], RuntimeSidebarTaskItem[]>()
+
 export function getRuntimeSidebarTaskItems(
   workspaces: RuntimeDeviceWorkspace[] = []
 ): RuntimeSidebarTaskItem[] {
-  return sortRuntimeTaskItems(
+  const cached = sidebarItems.get(workspaces)
+  if (cached) return cached
+  const items = sortRuntimeTaskItems(
     workspaces.flatMap(workspace =>
       workspace.tasks
         .filter(task => !isPersonalStandInConversation(task) && !isStandInMemoryReviewTask(task))
         .map(task => ({ workspace, task }))
     )
   )
+  sidebarItems.set(workspaces, items)
+  return items
 }
 
 export function getRuntimeChatSidebarTaskItems(
   workspaces: RuntimeDeviceWorkspace[] = []
 ): RuntimeSidebarTaskItem[] {
-  return getRuntimeSidebarTaskItems(workspaces.filter(isRuntimeChatWorkspace))
+  const cached = chatItems.get(workspaces)
+  if (cached) return cached
+  const items = getRuntimeSidebarTaskItems(
+    workspaces.every(isRuntimeChatWorkspace)
+      ? workspaces
+      : workspaces.filter(isRuntimeChatWorkspace)
+  )
+  chatItems.set(workspaces, items)
+  return items
 }
 
 export function sortRuntimeTaskItems(items: RuntimeSidebarTaskItem[]) {

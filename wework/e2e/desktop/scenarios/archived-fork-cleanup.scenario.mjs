@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { seedHistoryRetention } from '../modules/history-retention.mjs'
 import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { createSse, streamingTextEvents } from '../modules/response-protocol.mjs'
@@ -60,7 +61,13 @@ async function latestTurnId(rpc, task) {
   return turnId
 }
 
-export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelResponseTimeoutMs }) {
+export function createDesktopScenario({
+  executorHome,
+  codexSqliteHome,
+  workspacePath,
+  uiTimeoutMs,
+  modelResponseTimeoutMs,
+}) {
   return {
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
@@ -93,6 +100,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
         uiTimeoutMs
       )
       const rootTask = await waitForTask(control, selected.taskId, uiTimeoutMs)
+      const retention = await seedHistoryRetention(executorHome, codexSqliteHome, threadId)
       const chain = [
         {
           deviceId: selected.deviceId,
@@ -174,6 +182,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
       await control.command('startRuntimeCleanupRecorder', 'body', {
         value: JSON.stringify({ taskIds }),
       })
+      await retention.verifyExpired()
       const deleted = await rpc('runtime.archived_conversations.delete_bulk', {
         items: chain.map(taskAddress),
       })
@@ -195,6 +204,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
           `Runtime cleanup failed for ${task.taskId}: ${JSON.stringify(result)}`
         )
       }
+      await retention.verifyDeleted()
       for (const task of chain) {
         await assert.rejects(
           () =>

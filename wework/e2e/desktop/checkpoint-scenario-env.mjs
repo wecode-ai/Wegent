@@ -10,6 +10,9 @@ export function checkpointScenarioEnv(env, checkpoint) {
   if (checkpoint === 'temporary-chat') {
     nextEnv.WEWORK_E2E_CONVERSATION_CACHE_IDLE_TTL_MS ??= '10000'
   }
+  if (checkpoint === 'archived-fork-cleanup') {
+    nextEnv.WEWORK_E2E_HISTORY_MAINTENANCE_INTERVAL_MS ??= '1000'
+  }
   if (checkpoint === 'coordination-history') {
     nextEnv.WEWORK_E2E_HISTORY_MAINTENANCE_INTERVAL_MS ??= '1000'
     nextEnv.WEWORK_E2E_STAND_IN_POLL_INTERVAL_MS ??= '500'
