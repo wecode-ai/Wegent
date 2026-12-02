@@ -671,7 +671,7 @@ impl RuntimeWorkRpcHandler {
         settings: &mut Value,
         previous: &Value,
     ) -> Result<(), AppIpcError> {
-        self.prepare_connection_boundaries_inner(settings, previous)
+        self.prepare_connection_boundaries_inner(settings, previous, false)
             .await
             .map_err(|error| {
                 let has_git = stand_in_identities(settings).iter().any(|role| {
@@ -689,10 +689,20 @@ impl RuntimeWorkRpcHandler {
             })
     }
 
+    pub(super) async fn prepare_resume_connection_boundaries(
+        &self,
+        settings: &mut Value,
+        previous: &Value,
+    ) -> Result<(), AppIpcError> {
+        self.prepare_connection_boundaries_inner(settings, previous, true)
+            .await
+    }
+
     async fn prepare_connection_boundaries_inner(
         &self,
         settings: &mut Value,
         previous: &Value,
+        resuming: bool,
     ) -> Result<(), AppIpcError> {
         let previous_identities =
             crate::task_runtime::personal_stand_in::stand_in_identities(previous);
@@ -715,7 +725,10 @@ impl RuntimeWorkRpcHandler {
                 identity["id"].clone()
             };
             let before = previous_identities.iter().find(|row| row["id"] == id);
-            let enabled = identity["enabled"] == true && previous["lifecycle"]["status"].is_null();
+            let enabled = identity["enabled"] == true;
+            if (resuming && !enabled) || (!resuming && !previous["lifecycle"]["status"].is_null()) {
+                continue;
+            }
             let preserve = before.is_some_and(|row| row["enabled"] == identity["enabled"]);
             for source in identity
                 .get_mut("connections")
@@ -731,10 +744,22 @@ impl RuntimeWorkRpcHandler {
                 {
                     continue;
                 }
-                if crate::task_runtime::personal_stand_in::source_provider(source)
-                    .starts_with(super::super::git_connections::PACKAGE)
-                {
-                    self.prepare_git_connection(source).await?;
+                let preparation = async {
+                    if crate::task_runtime::personal_stand_in::source_provider(source)
+                        .starts_with(super::super::git_connections::PACKAGE)
+                    {
+                        self.prepare_git_connection(source).await?;
+                    }
+                    Ok::<_, AppIpcError>(())
+                }
+                .await;
+                if let Err(error) = preparation {
+                    if !resuming {
+                        return Err(error);
+                    }
+                    source.as_object_mut().unwrap().remove("boundary");
+                    log_executor_event("assistant source resume deferred", &[("code", error.code)]);
+                    continue;
                 }
                 let existing = before.and_then(|row| {
                     crate::task_runtime::personal_stand_in::stand_in_collection_connection(
@@ -753,20 +778,36 @@ impl RuntimeWorkRpcHandler {
                 if let Some(boundary) = boundary {
                     source["boundary"] = boundary;
                 } else if enabled {
-                    let boundary = self
+                    match self
                         .connection_call(
                             "initialize",
                             source["providerId"].as_str(),
                             source.clone(),
                         )
-                        .await?;
-                    if !boundary["partition"].is_string() || !boundary["sequence"].is_u64() {
-                        return Err(AppIpcError::new(
-                            "connection_response_invalid",
-                            "Missing ordered connection boundary",
-                        ));
+                        .await
+                    {
+                        Ok(boundary)
+                            if boundary["partition"].is_string()
+                                && boundary["sequence"].is_u64() =>
+                        {
+                            source["boundary"] = boundary;
+                        }
+                        result => {
+                            let error = result.err().unwrap_or_else(|| {
+                                AppIpcError::new(
+                                    "connection_response_invalid",
+                                    "Missing ordered connection boundary",
+                                )
+                            });
+                            if !resuming {
+                                return Err(error);
+                            }
+                            log_executor_event(
+                                "assistant source resume deferred",
+                                &[("code", error.code)],
+                            );
+                        }
                     }
-                    source["boundary"] = boundary;
                 }
             }
         }

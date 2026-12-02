@@ -109,7 +109,7 @@ impl RuntimeWorkRpcHandler {
         let _processing = processing.lock().await;
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         if operation == "start" {
-            let mut previous = store
+            let previous = store
                 .read_personal_stand_in(user, &self.device_id)
                 .map_err(settings_error)?;
             if expected_version.is_some_and(|version| previous["version"] != version) {
@@ -119,8 +119,7 @@ impl RuntimeWorkRpcHandler {
             }
             if previous["lifecycle"]["status"] == "stopped" {
                 let mut prepared = LocalTaskStore::stand_in_resume_configuration(previous.clone());
-                previous.as_object_mut().unwrap().remove("lifecycle");
-                self.prepare_connection_boundaries(&mut prepared, &previous)
+                self.prepare_resume_connection_boundaries(&mut prepared, &previous)
                     .await?;
                 let _guard = self
                     .stand_in_lifecycle_gate

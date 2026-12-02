@@ -82,7 +82,7 @@ export function InactiveStandInSettings({ deviceId, localDeviceId, onClose, ...p
             key={selected}
             initialDeviceId={deviceId}
             initialProfileId={selected}
-            onCancel={returnToList}
+            onCancel={reloadList}
             onSaved={reloadList}
             onDeleted={reloadList}
           />
