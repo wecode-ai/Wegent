@@ -329,6 +329,31 @@ describe('desktop process lifecycle', () => {
   )
 
   posixTest(
+    'waits for the application group to disappear after its verified members exit',
+    async () => {
+      const { stopOwnedProcessTree } = await loadProcessLifecycle()
+      const fixture = await sqliteProcesses(false)
+      const group = -fixture.application.pid!
+      const nativeKill = process.kill.bind(process)
+      let probes = 0
+      const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+        if (pid === group && signal === 0 && ++probes === 1) return true
+        return nativeKill(pid, signal)
+      })
+      try {
+        await stopOwnedProcessTree(fixture.application, fixture.snapshot)
+        expect(probes).toBeGreaterThanOrEqual(2)
+        expect(kill).not.toHaveBeenCalledWith(group, 'SIGTERM')
+        expect(kill).not.toHaveBeenCalledWith(group, 'SIGKILL')
+      } finally {
+        kill.mockRestore()
+        await fixture.cleanup()
+      }
+    },
+    20_000
+  )
+
+  posixTest(
     'native shutdown capture drains the complete real tree without a renderer client',
     async () => {
       const fixture = await sqliteProcesses(true)

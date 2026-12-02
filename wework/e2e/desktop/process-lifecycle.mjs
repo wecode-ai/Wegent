@@ -311,6 +311,15 @@ export async function stopOwnedProcessTree(
   } catch (error) {
     errors.push(error)
   }
+  // A group can briefly outlive the last verifiable member after SIGTERM.
+  // Only signal verified groups, but require every group member to exit before restarting.
+  try {
+    if (!(await waitForProcessGroupExit(child.pid, PROCESS_GROUP_GRACE_PERIOD_MS))) {
+      throw new Error(`Application group ${child.pid} contains unverified live members`)
+    }
+  } catch (error) {
+    errors.push(error)
+  }
   throwShutdownErrors(errors)
   // Native identity can disappear before Node reaps a macOS zombie.
   await waitForProcessExit(child, PROCESS_STOP_TIMEOUT_MS, { requireExitEvent: true })
@@ -392,9 +401,6 @@ function createOwnedIdentityState(targets, readIdentity, child) {
         }
       }
       throwShutdownErrors(errors)
-      if (processGroupIsAlive(groupId)) {
-        throw new Error(`Application group ${groupId} contains unverified live members`)
-      }
       return false
     },
   }
