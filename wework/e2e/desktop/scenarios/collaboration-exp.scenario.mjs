@@ -698,7 +698,10 @@ export function createDesktopScenario({
         assert.equal(publishedCloud.filter(row => row.body === PUBLIC).length, 1)
         for (const secret of [DRAFT, PROMPT])
           assert.ok(!JSON.stringify(publishedCloud.map(row => row.body)).includes(secret))
-        assert.equal(await control.command('getValue', PRIVATE_INPUT), DRAFT)
+        assert.equal(
+          await control.command('getValueWhenReady', PRIVATE_INPUT, { visible: true }),
+          DRAFT
+        )
 
         await verifyCollaborationExpIssueCreateAndEdit({
           control,
