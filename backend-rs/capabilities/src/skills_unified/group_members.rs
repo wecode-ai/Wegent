@@ -6,9 +6,111 @@
 //! (`get_namespace_id_by_name` and `get_group_member`), on the pooled service
 //! and on a caller-owned request handle.
 
-use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
+use std::collections::{HashMap, HashSet};
 
-use super::quote_literal;
+use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
+use wegent_access::group_membership::{DirectoryMembership, ErpContext};
+
+use super::{highest_role, quote_literal, reporter_or_above};
+
+#[derive(FromMysqlRow)]
+struct GroupRoleCandidate {
+    group_name: String,
+    entity_id: String,
+    direct: i64,
+    role: String,
+}
+
+/// Resolve Reporter grants for candidate groups through the same sources as
+/// the single-group skill check, reading the groups and their ancestors together.
+pub(super) async fn has_reporter_in_groups<M: Mysql, R: brz_redis::Redis>(
+    mysql: &M,
+    erp: &ErpContext<'_, R>,
+    user_id: i32,
+    groups: &HashSet<String>,
+) -> MysqlResult<bool> {
+    if groups.is_empty() {
+        return Ok(false);
+    }
+    let mut scope = HashSet::new();
+    for group in groups {
+        for name in group_and_ancestors(group) {
+            if !scope.insert(name) {
+                break;
+            }
+        }
+    }
+    let members: Vec<GroupRoleCandidate> = mysql
+        .fetch_all(
+            "SELECT requested.group_name, rm.entity_id, rm.`role` AS role, \
+             CAST(rm.entity_type = 'user' AS SIGNED) AS direct \
+             FROM JSON_TABLE(?, '$[*]' COLUMNS(group_name VARCHAR(100) \
+                  CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$')) requested \
+             JOIN namespace ON namespace.name = requested.group_name AND namespace.is_active = 1 \
+             JOIN resource_members rm ON rm.resource_id = namespace.id \
+             WHERE rm.resource_type = 'Namespace' AND rm.status = 'approved' \
+             AND ((rm.entity_type = 'user' AND rm.entity_id = ?) \
+                  OR (rm.entity_type NOT IN ('', 'user', 'namespace') \
+                      AND BINARY rm.entity_type = BINARY ? AND LENGTH(rm.entity_id) > 0 \
+                      AND LENGTH(rm.`role`) > 0))",
+            (
+                Json(scope),
+                user_id.to_string(),
+                erp.erp.entity_type().unwrap_or(""),
+            ),
+        )
+        .await?;
+    let matched = matched_group_departments(erp, user_id, &members).await?;
+    let mut candidates: HashMap<String, Vec<String>> = HashMap::new();
+    for member in members {
+        if member.direct != 0 || matched.contains(&member.entity_id) {
+            candidates
+                .entry(member.group_name)
+                .or_default()
+                .push(member.role);
+        }
+    }
+    let roles: HashMap<_, _> = candidates
+        .into_iter()
+        .filter_map(|(name, roles)| highest_role(&roles).map(|role| (name, role)))
+        .collect();
+    Ok(groups.iter().any(|group| {
+        group_and_ancestors(group)
+            .find_map(|name| roles.get(name))
+            .is_some_and(|role| reporter_or_above(role))
+    }))
+}
+
+fn group_and_ancestors(group: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(group), |name| {
+        name.rsplit_once('/').map(|(parent, _)| parent)
+    })
+}
+
+async fn matched_group_departments<R: brz_redis::Redis>(
+    erp: &ErpContext<'_, R>,
+    user_id: i32,
+    members: &[GroupRoleCandidate],
+) -> MysqlResult<HashSet<String>> {
+    let departments: HashSet<_> = members
+        .iter()
+        .filter(|member| member.direct == 0)
+        .map(|member| member.entity_id.clone())
+        .collect();
+    if departments.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let Some(ssn) = erp.erp.resolve_employee_id(erp.redis, user_id).await? else {
+        return Ok(HashSet::new());
+    };
+    let departments = departments.into_iter().collect::<Vec<_>>();
+    Ok(
+        DirectoryMembership::matched_departments(erp, i64::from(user_id), &ssn, &departments)
+            .await
+            .into_iter()
+            .collect(),
+    )
+}
 
 /// `namespace` full projection constant (`db.query(Namespace)`).
 const NAMESPACE_COLUMNS: &str = "namespace.id AS namespace_id, \

@@ -619,19 +619,15 @@ pub async fn can_resolve_group_bound_skill<M: Mysql, R: brz_redis::Redis>(
             (format!("group-skill-{skill_id}"),),
         )
         .await?;
-    for binding in bindings {
-        let namespace = &binding.kinds_namespace;
-        if is_group_binding(binding.input(), namespace)
-            && extract_skill_id(binding.input()) == Some(skill_id)
-            && effective_role_in_group(mysql, erp, user_id, namespace)
-                .await?
-                .as_deref()
-                .is_some_and(reporter_or_above)
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let groups: HashSet<_> = bindings
+        .into_iter()
+        .filter(|binding| {
+            is_group_binding(binding.input(), &binding.kinds_namespace)
+                && extract_skill_id(binding.input()) == Some(skill_id)
+        })
+        .map(|binding| binding.kinds_namespace)
+        .collect();
+    group_members::has_reporter_in_groups(mysql, erp, user_id, &groups).await
 }
 
 /// `list_group_skill_ids_for_authorized_namespaces`: active SkillBinding
