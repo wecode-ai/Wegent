@@ -16,6 +16,7 @@ import { verifyNativeMcpCloudRouting } from './mcp-app-cloud-routing.mjs'
 import { verifyProjectRemovalCompletion } from './project-removal-completion.mjs'
 import { verifyRemoteConversationOwnerRejection } from './remote-conversation-owner.mjs'
 import { packagedComponentRoots } from './packaged-component-resources.mjs'
+import { savedModelAppBinary } from './saved-model-app.mjs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { extractRuntimeArchive } from '../../../scripts/lib/extract-runtime-archive.mjs'
@@ -600,13 +601,20 @@ async function cloneMacElectronApp(binaryPath, appIdentifier, codexBinary) {
   }
 }
 
-async function buildDesktopApp(appIdentifier, codexBinary) {
+async function buildDesktopApp(appIdentifier, codexBinary, useSavedModel = false) {
   const configured = process.env.WEWORK_E2E_APP_BIN
   assert.ok(
     configured,
     'Electron desktop E2E requires WEWORK_E2E_APP_BIN from pnpm ai:verify:electron:build'
   )
   const binaryPath = await resolveExecutable(configured, 'app', 'Configured Wework Electron app')
+  if (useSavedModel) {
+    return {
+      binaryPath: await savedModelAppBinary(binaryPath),
+      appBundlePath: null,
+      codexBinaryPath: codexBinary,
+    }
+  }
   return cloneMacElectronApp(binaryPath, appIdentifier, codexBinary)
 }
 
