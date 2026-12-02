@@ -7,6 +7,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { Script } from 'node:vm'
 import { startSettings, settingsHealth } from './settings.mjs'
+import { configStatus } from '../mcp/config.mjs'
 
 async function fixture(t, config) {
   const directory = await mkdtemp(path.join(tmpdir(), 'image-settings-'))
@@ -286,6 +287,12 @@ test('settings expiration closes the listener and browser failures disclose only
 })
 
 test('settings configure gateway authentication without reading disabled keys or returning headers', async t => {
+  const previousIdentity = process.env.WEGENT_SKILL_USER_NAME
+  delete process.env.WEGENT_SKILL_USER_NAME
+  t.after(() => {
+    if (previousIdentity === undefined) delete process.env.WEGENT_SKILL_USER_NAME
+    else process.env.WEGENT_SKILL_USER_NAME = previousIdentity
+  })
   const original = {
     version: 1,
     default_provider: 'primary',
@@ -306,8 +313,8 @@ test('settings configure gateway authentication without reading disabled keys or
   assert.equal(visible.providers[0].has_headers, true)
   const changed = update({
     auth: 'none',
-    headers: { 'X-Client': 'gateway-test' },
-    header_env: {},
+    headers: { 'X-Client': 'gateway-test', 'X-Task-User': '${task_data.user.name}' },
+    header_env: { 'X-User-Binding': 'WEGENT_SKILL_USER_NAME' },
     defaults: { n: 1 },
   })
   const reply = await current.request('/api/provider', changed)
@@ -317,7 +324,14 @@ test('settings configure gateway authentication without reading disabled keys or
   assert.equal(Object.hasOwn(publicReply.providers[0], 'headers'), false)
   assert.deepEqual(await settingsHealth(), { status: 'configured' })
   const saved = JSON.parse(await readFile(files.filename, 'utf8'))
-  assert.deepEqual(saved.providers.primary.headers, { 'X-Client': 'gateway-test' })
+  assert.deepEqual(saved.providers.primary.headers, {
+    ...changed.headers,
+    'X-Task-User': '{{user.name}}',
+  })
+  assert.deepEqual(saved.providers.primary.header_env, changed.header_env)
+  const readiness = await configStatus({ requireExplicitFile: true })
+  assert.equal(readiness.providers[0].requires_task_identity, true)
+  assert.equal(readiness.providers[0].configured, false)
   assert.equal(
     (
       await current.request('/api/provider', {

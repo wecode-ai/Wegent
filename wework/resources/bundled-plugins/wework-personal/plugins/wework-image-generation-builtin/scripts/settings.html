@@ -632,7 +632,9 @@
               <div class="details-body">
                 <p id="headers-hint" class="details-help">
                   现有请求头不回显，留空保留。输入 JSON 会替换该组设置；输入 {}
-                  清空。密钥使用上方密码框，或通过环境变量绑定传入。
+                  清空。密钥使用上方密码框，或通过环境变量绑定传入。 任务用户名可绑定
+                  WEGENT_SKILL_USER_NAME，或使用 {{user.name}}
+                  占位符。保存时允许暂缺任务身份；实际生图时必须由当前任务提供。
                 </p>
                 <div class="stack">
                   <div class="field">

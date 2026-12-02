@@ -189,6 +189,54 @@ class StdioClient {
   }
 }
 
+function cli(t, fixture, operation, args, environment = {}) {
+  const child = spawn(
+    process.execPath,
+    [path.join(PLUGIN, 'scripts/image-generation.mjs'), operation],
+    {
+      cwd: PLUGIN,
+      env: {
+        ...testEnvironment(fixture.root),
+        WEWORK_IMAGE_CONFIG: fixture.configFile,
+        ...environment,
+      },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    }
+  )
+  let stdout = ''
+  let stderr = ''
+  const exited = deferred()
+  child.stdout.setEncoding('utf8').on('data', chunk => {
+    stdout += chunk
+  })
+  child.stderr.setEncoding('utf8').on('data', chunk => {
+    stderr += chunk
+  })
+  child.once('error', error => exited.reject(error))
+  child.once('close', (code, signal) => exited.resolve({ code, signal }))
+  child.stdin.end(args === undefined ? '' : JSON.stringify(args))
+  const result = bounded(exited.promise, `CLI ${operation} did not finish`).then(exit => {
+    assert.equal(exit.signal, null, 'CLI must handle cancellation and return its result')
+    for (const output of [stdout, stderr]) {
+      assert.equal(output.includes(FIXTURE_KEY), false)
+      if (environment.WEGENT_SKILL_USER_NAME) {
+        assert.equal(output.includes(environment.WEGENT_SKILL_USER_NAME), false)
+        assert.equal(
+          output.includes(JSON.stringify(environment.WEGENT_SKILL_USER_NAME).slice(1, -1)),
+          false
+        )
+      }
+    }
+    return { ...exit, value: JSON.parse(stdout) }
+  })
+  void result.catch(() => {})
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    await bounded(exited.promise, 'CLI did not stop during cleanup', 1000)
+  })
+  return { process: child, result }
+}
+
 async function fixture(t, { adapter = 'openai-images', provider = {} } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'builtin-image-runtime-'))
   t.after(() => rm(root, { recursive: true, force: true }))
@@ -362,6 +410,120 @@ test(
 )
 
 test(
+  'Task CLI preserves image protocols and binds only the current task identity without leaking it',
+  { timeout: 15000 },
+  async t => {
+    const f = await fixture(t, {
+      provider: {
+        auth: 'none',
+        headers: { 'x-task-user': '${user.email}' },
+        header_env: { 'X-Task-User': 'WEGENT_SKILL_USER_NAME' },
+      },
+    })
+    const osIdentity = {
+      USER: 'SYNTHETIC-OS-USER',
+      LOGNAME: 'SYNTHETIC-OS-LOGNAME',
+      USERNAME: 'SYNTHETIC-OS-USERNAME',
+    }
+    const unavailable = await cli(t, f, 'config', undefined, osIdentity).result
+    assert.equal(unavailable.code, 0)
+    assert.equal(unavailable.value.providers[0].configured, false)
+    assert.equal(unavailable.value.providers[0].requires_task_identity, true)
+    const missing = await cli(t, f, 'generate', f.args(), osIdentity).result
+    assert.equal(missing.code, 1)
+    assert.equal(missing.value.error.code, 'identity_required')
+    assert.equal(missing.value.generation_state, 'not_started')
+    assert.equal(f.requests.length, 0)
+
+    const firstIdentity = { ...osIdentity, WEGENT_SKILL_USER_NAME: 'SYNTHETIC-TASK-ALICE' }
+    const configured = await cli(t, f, 'config', undefined, firstIdentity).result
+    assert.equal(configured.code, 0)
+    assert.equal(configured.value.providers[0].configured, true)
+    const generated = await cli(
+      t,
+      f,
+      'generate',
+      f.args({ options: { size: '1024x1024' } }),
+      firstIdentity
+    ).result
+    assert.equal(generated.code, 0)
+    await saved(generated.value, RED, f.output)
+    assert.equal(f.requests[0].headers['x-task-user'], firstIdentity.WEGENT_SKILL_USER_NAME)
+    assert.equal(f.requests[0].headers.authorization, undefined)
+    assert.deepEqual(JSON.parse(f.requests[0].body), {
+      model: 'image-test',
+      prompt: PROMPT,
+      size: '1024x1024',
+    })
+    f.respond(() => [200, imageResponse(BLUE)])
+    const secondIdentity = { ...osIdentity, WEGENT_SKILL_USER_NAME: 'SYNTHETIC-TASK-BOB' }
+    const edited = await cli(
+      t,
+      f,
+      'edit',
+      f.args({ images: f.originals, mask: f.mask }),
+      secondIdentity
+    ).result
+    assert.equal(edited.code, 0)
+    await saved(edited.value, BLUE, f.output)
+    assert.equal(f.requests[1].headers['x-task-user'], secondIdentity.WEGENT_SKILL_USER_NAME)
+    assert.equal(f.requests[1].path, '/v1/images/edits')
+    const form = await new Response(f.requests[1].body, {
+      headers: { 'Content-Type': f.requests[1].headers['content-type'] },
+    }).formData()
+    assert.deepEqual(
+      await Promise.all(
+        form.getAll('image[]').map(async image => Buffer.from(await image.arrayBuffer()))
+      ),
+      [RED, BLUE]
+    )
+    assert.deepEqual(Buffer.from(await form.get('mask').arrayBuffer()), MASK)
+
+    f.config.providers.test.header_env = {}
+    for (const reference of [
+      '${task_data.user.name}',
+      '${task_data.user.user_name}',
+      '${user.name}',
+      '${user.user_name}',
+      '{{user.name}}',
+    ]) {
+      f.config.providers.test.headers = { 'X-Task-User': reference }
+      await f.saveConfig()
+      const before = f.requests.length
+      const missing = await cli(t, f, 'generate', f.args(), osIdentity).result
+      assert.equal(missing.code, 1)
+      assert.equal(missing.value.error.code, 'identity_required')
+      assert.equal(
+        f.requests.length,
+        before,
+        'A header reference requires task identity before HTTP'
+      )
+      const result = await cli(t, f, 'generate', f.args(), firstIdentity).result
+      assert.equal(result.code, 0)
+      assert.equal(f.requests.at(-1).headers['x-task-user'], firstIdentity.WEGENT_SKILL_USER_NAME)
+    }
+    const count = f.requests.length
+    for (const [headers, identity, code] of [
+      [{ 'X-Task-User': '${task_data.user.name}' }, osIdentity, 'identity_required'],
+      [{ 'X-Task-User': '${user.email}' }, firstIdentity, 'invalid_config'],
+      [
+        { 'X-Task-User': '${user.name}' },
+        { WEGENT_SKILL_USER_NAME: 'SYNTHETIC\r\nX-Injected: true' },
+        'invalid_config',
+      ],
+    ]) {
+      f.config.providers.test.headers = headers
+      await f.saveConfig()
+      const result = await cli(t, f, 'generate', f.args(), identity).result
+      assert.equal(result.code, 1)
+      assert.equal(result.value.error.code, code)
+      assert.equal(result.value.generation_state, 'not_started')
+      assert.equal(f.requests.length, count, 'Invalid or absent task identity must not send HTTP')
+    }
+  }
+)
+
+test(
   'Seedream generation and edits map counts and preserve single and multiple references',
   { timeout: 15000 },
   async t => {
@@ -496,30 +658,39 @@ test(
   'Cancellation closes the real in-flight HTTP request without resubmitting',
   { timeout: 15000 },
   async t => {
-    const f = await fixture(t)
-    const received = deferred()
-    const disconnected = deferred()
-    f.respond(request => {
-      request.response.once('close', () => disconnected.resolve())
-      received.resolve()
-      return undefined
-    })
-    const pending = f.client.send('tools/call', { name: 'generate_image', arguments: f.args() })
-    await bounded(received.promise, 'Provider did not receive the image POST')
-    f.client.send(
-      'notifications/cancelled',
-      { requestId: pending.id, reason: 'User cancelled' },
-      true
-    )
-    const result = StdioClient.toolResult(await pending.result)
-    assert.equal(result.status, 'failed')
-    assert.equal(result.generation_state, 'unknown')
-    assert.equal(result.error.code, 'cancelled')
-    assert.deepEqual(result.images, [])
-    await bounded(disconnected.promise, 'Cancelled provider request remained connected')
-    assert.ok((await f.client.request('tools/list')).tools)
-    await f.client.close()
-    assert.equal(f.requests.length, 1)
+    for (const transport of ['mcp', 'cli']) {
+      const f = await fixture(t)
+      const received = deferred()
+      const disconnected = deferred()
+      f.respond(request => {
+        request.response.once('close', () => disconnected.resolve())
+        received.resolve()
+        return undefined
+      })
+      const pending =
+        transport === 'mcp'
+          ? f.client.send('tools/call', { name: 'generate_image', arguments: f.args() })
+          : cli(t, f, 'generate', f.args())
+      await bounded(received.promise, 'Provider did not receive the image POST')
+      if (transport === 'mcp')
+        f.client.send(
+          'notifications/cancelled',
+          { requestId: pending.id, reason: 'User cancelled' },
+          true
+        )
+      else assert.equal(pending.process.kill('SIGTERM'), true)
+      const completed = await pending.result
+      if (transport === 'cli') assert.equal(completed.code, 1)
+      const result = transport === 'mcp' ? StdioClient.toolResult(completed) : completed.value
+      assert.equal(result.status, 'failed')
+      assert.equal(result.generation_state, 'unknown')
+      assert.equal(result.error.code, 'cancelled')
+      assert.deepEqual(result.images, [])
+      await bounded(disconnected.promise, 'Cancelled provider request remained connected')
+      assert.ok((await f.client.request('tools/list')).tools)
+      await f.client.close()
+      assert.equal(f.requests.length, 1)
+    }
   }
 )
 

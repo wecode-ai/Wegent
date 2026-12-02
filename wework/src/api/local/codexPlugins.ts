@@ -42,7 +42,7 @@ import { raceWithTimeout } from '@/lib/promise-timeout'
 import { readStoredCloudConnection } from '@/features/cloud-connection/cloudConnectionStorage'
 import { createRequestCache } from '@wegent/chat-core/request-cache'
 import { createPluginDetailCache, type PluginDetailReadOptions } from './codexPluginDetails'
-import { isBundledPluginSource } from '@/components/plugins/pluginSourcePresentation'
+import { isBundledPluginIdentity } from '@/components/plugins/pluginSourcePresentation'
 import {
   createVersionedInstalledCatalog,
   ExpiredPluginInventoryRequest,
@@ -3369,7 +3369,16 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
       if (!isElectronRuntime()) {
         throw new Error('Deleting a personal plugin requires the Wework desktop app')
       }
-      const managedMarketplacePath = await resolveWeworkPersonalMarketplacePath().catch(() => null)
+      const bundled =
+        getInitializedBundledPluginMarketplace() ??
+        (await initializeBundledPluginMarketplace().catch(() => null))
+      const managedSource =
+        bundled?.path ??
+        cachedState?.marketplaces.find(item => item.id === WEWORK_PERSONAL_MARKETPLACE_ID)?.path
+      const managedMarketplacePath =
+        managedSource && isLocalMarketplacePath(managedSource)
+          ? normalizeMarketplaceSource(managedSource)
+          : null
       const sourcePath =
         sourceMarketplacePath && isLocalMarketplacePath(sourceMarketplacePath)
           ? sourceMarketplacePath.trim()
@@ -3377,11 +3386,24 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
       if (!sourcePath) {
         throw new Error(`The ${WEWORK_PERSONAL_MARKETPLACE_ID} marketplace is unavailable`)
       }
-      if (isBundledPluginSource(pluginName, sourcePath)) {
+      const isProtectedSource = (path: string) =>
+        Boolean(
+          bundled?.path &&
+          normalizeMarketplaceSource(path) === normalizeMarketplaceSource(bundled.path) &&
+          isBundledPluginIdentity(pluginName.trim(), bundled.id, bundled)
+        )
+      if (isProtectedSource(sourcePath)) {
         throw new Error('Built-in plugins cannot be deleted')
       }
+      if (
+        !bundled &&
+        managedMarketplacePath &&
+        normalizeMarketplaceSource(sourcePath) === managedMarketplacePath
+      ) {
+        throw new Error('Built-in plugin declaration is unavailable')
+      }
       const protectedManagedSource =
-        managedMarketplacePath && isBundledPluginSource(pluginName, managedMarketplacePath)
+        !bundled || Boolean(managedMarketplacePath && isProtectedSource(managedMarketplacePath))
       try {
         if (managedMarketplacePath && !protectedManagedSource) {
           const commit = await requestLocalExecutor<LocalPluginInstallCommitResult>(

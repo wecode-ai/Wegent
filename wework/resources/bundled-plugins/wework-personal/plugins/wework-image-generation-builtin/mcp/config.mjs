@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { templateReference } from './template-reference.mjs'
 
 export const configPath = () =>
   path.resolve(
@@ -29,6 +30,82 @@ function stringMap(value) {
     throw new ImageError('invalid_config', 'Provider headers and header_env must be string maps.')
   }
   return value
+}
+
+const TASK_USER_ENV = 'WEGENT_SKILL_USER_NAME'
+const LEGACY_TASK_USER_REFERENCE = /^\$\{(?:task_data\.)?user\.(?:name|user_name)\}$/
+
+function normalizeProviderHeaders(provider) {
+  if (!record(provider?.headers)) return
+  provider.headers = Object.fromEntries(
+    Object.entries(provider.headers).map(([name, value]) => [
+      name,
+      typeof value === 'string' && LEGACY_TASK_USER_REFERENCE.test(value) ? '{{user.name}}' : value,
+    ])
+  )
+}
+
+function requiresTaskIdentity(provider) {
+  const bindings = record(provider?.header_env) ? provider.header_env : {}
+  const headers = record(provider?.headers) ? provider.headers : {}
+  const boundNames = new Set(Object.keys(bindings).map(name => name.toLowerCase()))
+  return (
+    Object.values(bindings).includes(TASK_USER_ENV) ||
+    Object.entries(headers).some(
+      ([name, value]) =>
+        !boundNames.has(name.toLowerCase()) &&
+        typeof value === 'string' &&
+        templateReference(value) === 'user.name'
+    )
+  )
+}
+
+function taskUsername(deferTaskIdentity) {
+  const username = process.env[TASK_USER_ENV]?.trim()
+  if (username || deferTaskIdentity) return username
+  throw new ImageError(
+    'identity_required',
+    'This image service requires the current Wework task identity. Run the plugin task command while signed in; do not supply a username in chat.'
+  )
+}
+
+function providerHeaders(provider, deferTaskIdentity) {
+  const headers = new Headers()
+  const configured = stringMap(provider.headers)
+  const bindings = stringMap(provider.header_env)
+  const boundNames = new Set(Object.keys(bindings).map(name => name.toLowerCase()))
+  const setHeader = (name, value) => {
+    try {
+      headers.set(name, value)
+    } catch {
+      throw new ImageError('invalid_config', 'Provider contains an invalid HTTP header.')
+    }
+  }
+  for (const [name, value] of Object.entries(configured)) {
+    if (boundNames.has(name.toLowerCase())) continue
+    const reference = templateReference(value)
+    if (
+      (reference !== undefined && reference !== 'user.name') ||
+      (reference === undefined &&
+        (value.includes('{{') || value.includes('}}') || /\$\{[^}]+\}/.test(value)))
+    )
+      throw new ImageError(
+        'invalid_config',
+        'Header templates require the whole value {{user.name}}; use header_env for other environment bindings.'
+      )
+    setHeader(name, reference === 'user.name' ? (taskUsername(deferTaskIdentity) ?? '') : value)
+  }
+  for (const [name, variable] of Object.entries(bindings)) {
+    const value =
+      variable === TASK_USER_ENV ? taskUsername(deferTaskIdentity) : process.env[variable]
+    if (!value && !(deferTaskIdentity && variable === TASK_USER_ENV))
+      throw new ImageError(
+        'configuration_required',
+        'A configured provider header environment variable is missing.'
+      )
+    setHeader(name, value ?? '')
+  }
+  return headers
 }
 
 function validateAdapter(provider) {
@@ -137,10 +214,15 @@ export async function loadConfig({ requireExplicitFile = false } = {}) {
       'Configuration requires version 1, providers and a valid default_provider.'
     )
   }
+  for (const provider of Object.values(config.providers)) normalizeProviderHeaders(provider)
   return config
 }
 
-export async function resolveProvider(config, id = config.default_provider) {
+export async function resolveProvider(
+  config,
+  id = config.default_provider,
+  { deferTaskIdentity = false } = {}
+) {
   if (typeof id !== 'string' || !Object.hasOwn(config.providers, id))
     throw new ImageError(
       'invalid_provider',
@@ -180,26 +262,8 @@ export async function resolveProvider(config, id = config.default_provider) {
   }
   serviceUrl(provider.base_url)
   validateAdapter(provider)
-  const configuredHeaders = stringMap(provider.headers)
-  const environmentHeaders = stringMap(provider.header_env)
-  let headers
-  try {
-    headers = new Headers(configuredHeaders)
-  } catch {
-    throw new ImageError('invalid_config', 'Provider contains an invalid HTTP header.')
-  }
-  for (const [name, variable] of Object.entries(environmentHeaders)) {
-    if (!variable || !process.env[variable])
-      throw new ImageError(
-        'configuration_required',
-        'A configured provider header environment variable is missing.'
-      )
-    try {
-      headers.set(name, process.env[variable])
-    } catch {
-      throw new ImageError('invalid_config', 'Provider contains an invalid HTTP header.')
-    }
-  }
+  normalizeProviderHeaders(provider)
+  const headers = providerHeaders(provider, deferTaskIdentity)
   if (provider.auth !== 'none') {
     let key = provider.api_key_env ? process.env[provider.api_key_env] : undefined
     if (provider.api_key_file) {
@@ -240,19 +304,25 @@ export async function resolveProvider(config, id = config.default_provider) {
   return { ...provider, id, headers: Object.fromEntries(headers), timeout_seconds: timeout }
 }
 
-export async function configStatus(options) {
+export async function configStatus({ deferTaskIdentity = false, ...options } = {}) {
   const config = await loadConfig(options)
   const providers = []
   for (const id of Object.keys(config.providers)) {
     const provider = config.providers[id]
     let configured = false
     try {
-      await resolveProvider(config, id)
+      await resolveProvider(config, id, { deferTaskIdentity })
       configured = true
     } catch {
       /* Report readiness without exposing credentials. */
     }
-    providers.push({ id, adapter: provider?.adapter, model: provider?.model, configured })
+    providers.push({
+      id,
+      adapter: provider?.adapter,
+      model: provider?.model,
+      configured,
+      requires_task_identity: requiresTaskIdentity(provider),
+    })
   }
   return { config_path: configPath(), default_provider: config.default_provider, providers }
 }

@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "description": "可配置多供应商的图片生成与编辑，支持 OpenAI Images、Seedream 和 JSON 网关适配。",
   "author": {
-    "name": "Wegent"
+    "name": "Wework"
   },
   "license": "Apache-2.0",
   "keywords": ["image-generation", "image-editing", "openai", "seedream"],
@@ -13,7 +13,7 @@
     "displayName": "图片生成",
     "shortDescription": "使用默认图片服务生成和编辑图片",
     "longDescription": "在插件配置中设置供应商、默认模型、API Key 和 Base URL。日常对话只需描述图片或编辑要求；支持多个供应商配置以及私有 JSON 网关适配。",
-    "developerName": "Wegent",
+    "developerName": "Wework",
     "category": "Built-in Plugins",
     "capabilities": ["Read", "Write"],
     "defaultPrompt": ["生成一张阳光窗台上的小橘猫图片。", "将这张图片改成水彩风格，保留主体构图。"],

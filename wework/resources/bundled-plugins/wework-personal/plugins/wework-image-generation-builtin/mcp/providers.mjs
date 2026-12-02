@@ -1,29 +1,17 @@
 import { Blob } from 'node:buffer'
 import { ImageError } from './config.mjs'
+import { contextValue, templateReference } from './template-reference.mjs'
 
 const JSON_HEADERS = { 'content-type': 'application/json' }
-const REFERENCE = /^\{\{([^{}\s]+)\}\}$/
 
 function record(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function dotPath(value, path) {
-  if (path === '') return value
-  if (typeof path !== 'string') return undefined
-  for (const part of path.split('.')) {
-    if (!part || value === null || typeof value !== 'object' || !Object.hasOwn(value, part)) {
-      return undefined
-    }
-    value = value[part]
-  }
-  return value
-}
-
 function template(value, context) {
   if (typeof value === 'string') {
-    const reference = REFERENCE.exec(value)
-    if (reference) return dotPath(context, reference[1])
+    const reference = templateReference(value)
+    if (reference !== undefined) return contextValue(context, reference)
     if (value.includes('{{') || value.includes('}}')) {
       throw new ImageError(
         'invalid_config',
@@ -170,13 +158,13 @@ export function normalizeResponse(provider, payload) {
     throw new ImageError('invalid_config', 'Unknown image provider adapter')
   }
   const mapping = provider.adapter === 'json' ? provider.mapping?.response : undefined
-  const items = dotPath(payload, mapping?.items ?? 'data')
+  const items = contextValue(payload, mapping?.items ?? 'data')
   if (!Array.isArray(items) || !items.length) {
     throw new ImageError('invalid_response', 'Image response contains no image entries')
   }
   return items.map(item => {
-    const b64 = dotPath(item, mapping?.b64 === undefined ? 'b64_json' : mapping.b64)
-    const url = dotPath(item, mapping?.url === undefined ? 'url' : mapping.url)
+    const b64 = contextValue(item, mapping?.b64 === undefined ? 'b64_json' : mapping.b64)
+    const url = contextValue(item, mapping?.url === undefined ? 'url' : mapping.url)
     const image = {}
     if (typeof b64 === 'string' && b64.trim()) image.b64 = b64
     if (typeof url === 'string' && url.trim()) image.url = url

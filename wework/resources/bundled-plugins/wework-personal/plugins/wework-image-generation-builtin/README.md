@@ -1,12 +1,12 @@
 # 图片生成
 
-Wework 默认内置的 Skill + stdio MCP 插件，支持 **OpenAI Images、Seedream 生图和改图**。宿主通过通用的“插件配置”入口打开插件自带页面；图片协议适配、默认模型和参数仍由插件负责。代码采用 Apache-2.0；包内没有公司接口、密钥、员工身份或 Wegent Team 配置。
+Wework 默认内置的 Skill + 任务 CLI + stdio MCP 插件，支持 **OpenAI Images、Seedream 生图和改图**。宿主通过通用的“插件配置”入口打开插件自带页面；图片协议适配、默认模型和参数仍由插件负责。代码采用 Apache-2.0；包内没有公司接口、密钥、员工身份或 Wegent Team 配置。
 
 内置包标识为 `wework-image-generation-builtin`，界面名称仍为“图片生成”。独立标识避免与用户已导入的 `wework-image-generation` 测试插件按名称合并或覆盖其源目录；本机配置目录保持不变。
 
 ## 安装与配置
 
-运行时需要 Node.js 18+，没有 npm 依赖；当前 Wework 安装版会复用已有的 Electron Node 运行时，手动终端命令则需要该终端能找到 `node`。打开“插件”中的“图片生成”详情，在“插件配置”区域点击“默认配置”，浏览器会打开本机设置页。配置完成后可以再次点击同一按钮修改。选择供应商，配置默认模型、Base URL、API Key 和默认生图参数，保存即可。可以先后保存多个供应商，并选择默认供应商。日常对话只需描述图片或编辑要求，无须选模型或再次填写密钥。
+运行时需要 Node.js 18+，没有 npm 依赖。当前 Wework 安装版会将基于 Electron 的 `node` 启动器放入任务 PATH，任务 CLI 无需另装系统 Node；脱离 Wework 任务 shell 手动执行时，需要该终端能找到 `node`。打开“插件”中的“图片生成”详情，在“插件配置”区域点击“默认配置”，浏览器会打开本机设置页。配置完成后可以再次点击同一按钮修改。选择供应商，配置默认模型、Base URL、API Key 和默认生图参数，保存即可。可以先后保存多个供应商，并选择默认供应商。日常对话只需描述图片或编辑要求，无须选模型或再次填写密钥。
 
 插件根目录的 `wework.configuration.json` 声明页面打开命令及标题。宿主在“应用授权”之后、“包含能力”之前显示独立配置区域，执行当前已安装插件声明的命令；配置表单、持久化和供应商适配全部由插件实现。本插件不声明登录来源，配置入口不会变为“退出登录”。
 
@@ -18,7 +18,7 @@ Wework 默认内置的 Skill + stdio MCP 插件，支持 **OpenAI Images、Seedr
 node scripts/settings.mjs start
 ```
 
-可以通过 `WEWORK_IMAGE_CONFIG` 指定另一份配置文件。配置优先级为：指定路径的文件，或上述本机文件；没有本机文件时使用包内 `config/defaults.json`。用户配置整份覆盖包内默认值。显式指定的配置文件缺失时，生成请求会报错，不会转向公共服务；设置页仍可用默认模板初始化该文件。MCP 每次调用重新加载配置，无需重装插件。也支持 `api_key_env`，但桌面应用未必继承终端的环境变量，因此安装版推荐用本地设置页。
+可以通过 `WEWORK_IMAGE_CONFIG` 指定另一份配置文件。配置优先级为：指定路径的文件，或上述本机文件；没有本机文件时使用包内 `config/defaults.json`。用户配置整份覆盖包内默认值。显式指定的配置文件缺失时，生成请求会报错，不会转向公共服务；设置页仍可用默认模板初始化该文件。CLI 和 MCP 每次调用重新加载配置，无需重装插件。也支持 `api_key_env`，但桌面应用未必继承终端的环境变量，因此安装版推荐用本地设置页。
 
 内置公共示例为 OpenAI `https://api.openai.com/v1` / `gpt-image-2.6-flare` 与火山方舟 `https://ark.cn-beijing.volces.com/api/v3` / `doubao-seedream-5-0-pro-260628`；需要自行开通对应服务和密钥，模型可在设置页更改。**安装本身不会提供免费额度或公司认证。** 默认选择 OpenAI，Seedream 使用独立密钥。接口以 [OpenAI Images](https://developers.openai.com/api/reference/resources/images/methods/edit) 和 [火山方舟图片生成 API](https://docs.volcengine.com/docs/ark/image-generation-api) 为准。
 
@@ -91,6 +91,28 @@ node scripts/settings.mjs start
 `{{...}}` 仅替换整个值，保持 JSON 类型，不执行代码。上下文包括 `model`、`prompt`、`operation`、`images`（data URL 数组）、`image`（首张）、`mask`、`options` 和各默认/调用参数；支持对象字段点路径，缺失值会省略。响应 `items` 指向图片数组，`b64` / `url` 是每条结果内的字段路径；同时存在时优先保存 base64。`auth: "none"` 可用于明确无需认证的网关。API 请求禁止跨地址重定向；服务地址使用 HTTPS，本机回环调试允许 HTTP。图片下载支持签名 URL，不携带 API 认证头，不跟随重定向；HTTP 下载仅允许已配置服务的同源回环地址，供应商返回的 HTTP URL 不能访问其他本机服务。
 
 新增协议时，在 `mcp/providers.mjs` 实现请求构建和响应归一化，并在 `mcp/config.mjs` 注册适配器。共用的传输、取消、输出保存和 MCP 工具保持不变。公司适配应保留在私有配置或私有适配器中，不把公司认证、地址和员工身份写入通用版。
+
+私有网关如需当前任务的 Wework 用户名，推荐在本机供应商配置中设置 `"headers": { "X-Task-User": "{{user.name}}" }`。请求头与请求体统一使用 `{{...}}` 语法；请求头仅允许 `user.name` 这一身份引用，请求体保持 `{{model}}`、`{{prompt}}` 等业务上下文，不提供身份上下文。`X-Task-User` 仅为中性示例，请按网关要求填写请求头名称。高级环境变量绑定仍可使用 `"header_env": { "X-Task-User": "WEGENT_SKILL_USER_NAME" }`。Wework 将任务身份注入任务 shell，CLI 在内部读取并绑定，不需要把用户名交给模型填写。所需变量缺失时拒绝生成，不发送占位字符串，也不使用系统 `USER` / `USERNAME`、手填用户名或全局环境变量回退。受限任务可能有意不提供身份；独立终端或标准 MCP 客户端也不自动具有 Wework 任务身份。用户名请求头本身不替代网关的身份校验和授权。
+
+读取或保存已有配置时，旧用户名别名会归一化为 `{{user.name}}`，仅用于兼容已填写的值；新配置统一使用上述写法，不执行表达式。设置页可以在没有任务身份时保存绑定并完成配置，实际生图、改图和严格配置检查仍要求调用进程具备该身份。设置页不会持久化解析出的用户名。
+
+## 任务 CLI 与 MCP
+
+Skill 在当前任务 shell 中统一调用 `scripts/image-generation.mjs`，生成、改图和配置检查复用 MCP 的配置及引擎。CLI 不接受连接设置、身份或凭据参数。以下命令从已安装插件目录执行；也可使用脚本的绝对路径。
+
+```sh
+node scripts/image-generation.mjs config
+node scripts/image-generation.mjs generate <<'JSON'
+{"prompt":"一只坐在窗边的橘猫","options":{"n":1}}
+JSON
+node scripts/image-generation.mjs edit <<'JSON'
+{"prompt":"将背景改为浅蓝色","images":["/absolute/path/source.png"],"options":{"n":1}}
+JSON
+```
+
+生成和编辑只从标准输入读取一个 JSON 对象，最大 1 MiB，不创建请求临时文件。参数为 `prompt`、可选 `provider`、`output_directory`、`options`；编辑另接受有序 `images` 和可选 `mask`。`config` 只检查本机配置，不调用模型。CLI 向标准输出写一份 JSON；`failed` / `partial` 返回非零退出码，调用方仍应读取 JSON 并展示已保存图片。SIGINT / SIGTERM 会取消当前操作并保留引擎返回的 `unknown` 或部分结果，不自动重试。
+
+原有 `image_generation_config`、`generate_image`、`edit_image` 标准 MCP 工具继续供外部客户端使用。Skill 不会因 CLI 失败而换 MCP 或供应商再次提交；共享的 MCP 进程不能当作当前任务 shell 身份的来源。
 
 ## 结果与验证边界
 

@@ -30,7 +30,7 @@ function publicError(error) {
 
 export async function settingsHealth(options) {
   try {
-    const status = await configStatus(options)
+    const status = await configStatus({ ...options, deferTaskIdentity: true })
     const ready = status.providers.some(
       provider => provider.id === status.default_provider && provider.configured
     )
@@ -276,7 +276,7 @@ async function saveProviderConfig(config, provider, update, previousFile) {
     if (!Object.hasOwn(config.providers, config.default_provider)) {
       throw new ImageError('invalid_provider', HTTP_ERRORS.invalid_provider)
     }
-    await resolveProvider(config, update.id)
+    await resolveProvider(config, update.id, { deferTaskIdentity: true })
     await persistConfig(filename, config)
   } catch (error) {
     if (credentialFile) await unlink(credentialFile).catch(() => {})
