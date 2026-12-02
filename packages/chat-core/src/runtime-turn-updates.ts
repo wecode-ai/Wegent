@@ -681,6 +681,8 @@ export function boundVisibleRuntimeProcessingBlocks(
   turn: RuntimeConversationTurn,
   items: RuntimeConversationItem[],
 ): Pick<RuntimeConversationTurn, "items" | "contentTruncated"> {
+  if (items.length <= MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS)
+    return { items, contentTruncated: turn.contentTruncated };
   const blockCount = items.reduce(
     (count, item) =>
       count + (item.type === "block" && item.position === undefined ? 1 : 0),
@@ -726,25 +728,29 @@ export function settleRuntimeReconnectingBlocks(
 ): RuntimeConversationItem[] {
   // A WebView refresh can miss the dedicated completion event. Any later turn
   // progress proves the connection recovered, so the transient block must settle.
-  const completedAt = Date.now();
-  return items.map((item) => {
+  let next = items;
+  let completedAt: number | undefined;
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index];
     if (
       item.type !== "block" ||
       !isRuntimeReconnectingBlock(item.block) ||
       item.block.status === "done" ||
       item.block.status === "error"
     ) {
-      return item;
+      continue;
     }
-    return {
+    if (next === items) next = items.slice();
+    next[index] = {
       ...item,
       block: {
         ...item.block,
         status: "done",
-        completedAt: item.block.completedAt ?? completedAt,
+        completedAt: item.block.completedAt ?? (completedAt ??= Date.now()),
       },
     };
-  });
+  }
+  return next;
 }
 
 export function hasAssistantChunkProgress(
@@ -775,7 +781,9 @@ export function mergeProcessingBlockUpdate(
 }
 
 export function replaceAt<T>(items: T[], index: number, item: T): T[] {
-  return [...items.slice(0, index), item, ...items.slice(index + 1)];
+  const next = items.slice();
+  next[index] = item;
+  return next;
 }
 
 function findLastIndex<T>(
