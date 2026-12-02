@@ -29,7 +29,8 @@ export function collectMarkdownLinkUrls(source: string): string[] {
 function inspectMarkdown(source: string, collectLinks = false) {
   const ranges: SourceRange[] = []
   const htmlNodes: HtmlLiteralNode[] = []
-  const links: Array<{ start: number; url: string }> = []
+  const definitions = new Map<string, string>()
+  const links: Array<{ start: number; url?: string; reference?: string }> = []
   const visit = (node: Nodes) => {
     const start = node.position?.start.offset
     const end = node.position?.end.offset
@@ -40,6 +41,12 @@ function inspectMarkdown(source: string, collectLinks = false) {
     }
     if (collectLinks && node.type === 'link' && start !== undefined) {
       links.push({ start, url: node.url })
+    }
+    if (collectLinks && node.type === 'linkReference' && start !== undefined) {
+      links.push({ start, reference: node.identifier })
+    }
+    if (collectLinks && node.type === 'definition' && !definitions.has(node.identifier)) {
+      definitions.set(node.identifier, node.url)
     }
     if ('children' in node) node.children.forEach(visit)
   }
@@ -84,9 +91,11 @@ function inspectMarkdown(source: string, collectLinks = false) {
     }
   }
   let literalIndex = 0
-  const linkUrls = links.flatMap(({ start, url }) => {
+  const linkUrls = links.flatMap(({ start, url, reference }) => {
     while (merged[literalIndex]?.end <= start) literalIndex += 1
-    return merged[literalIndex]?.start <= start ? [] : [url]
+    if (merged[literalIndex]?.start <= start) return []
+    const href = url ?? (reference && definitions.get(reference))
+    return href ? [href] : []
   })
   return { literalRanges: merged, linkUrls }
 }

@@ -44,6 +44,13 @@ describe('stripConnectorAuthMarkers', () => {
     )
   })
 
+  test('preserves a reference-style authorization link without adding a duplicate', () => {
+    const content = '[Connect docs][login]\n\n[login]: wegent://modal/connector-oauth?slug=docs'
+    const text = `${content}\n\nconnector_auth_required connectorSlug=docs`
+
+    expect(renderConnectorAuthLinks(text, 'Authorize')).toBe(content)
+  })
+
   test('removes trailing markers printed on the last line', () => {
     expect(
       stripConnectorAuthMarkers(
