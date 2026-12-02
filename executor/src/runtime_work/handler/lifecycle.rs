@@ -134,17 +134,16 @@ impl RuntimeWorkRpcHandler {
             };
             if !self.is_current_local_task_execution(task_id, execution_id)
                 || link.thread_id.as_deref() != Some(thread_id)
-                || state.phase != NativeExecutionPhase::Starting
-                || state.turn_id.is_some()
             {
                 return;
             }
-            state.phase = NativeExecutionPhase::Running;
-            state.turn_id = Some(turn_id.to_owned());
-            state.latest_turn_id = Some(turn_id.to_owned());
-            state.request_turn_id = Some(turn_id.to_owned());
-            state.revision = next_runtime_event_sequence().to_string();
-            state.updated_at = now_ms();
+            let starting = state.phase == NativeExecutionPhase::Starting && state.turn_id.is_none();
+            let already_started = state.phase == NativeExecutionPhase::Running
+                && state.turn_id.as_deref() == Some(turn_id)
+                && state.request_turn_id.as_deref() == Some(turn_id);
+            if !starting && !already_started {
+                return;
+            }
             if request
                 .extra
                 .contains_key(command_journal::INTERRUPTED_TURN)
@@ -160,6 +159,15 @@ impl RuntimeWorkRpcHandler {
                         json!({"threadId":thread_id,"turnId":turn_id});
                 }
             }
+            if !starting {
+                return;
+            }
+            state.phase = NativeExecutionPhase::Running;
+            state.turn_id = Some(turn_id.to_owned());
+            state.latest_turn_id = Some(turn_id.to_owned());
+            state.request_turn_id = Some(turn_id.to_owned());
+            state.revision = next_runtime_event_sequence().to_string();
+            state.updated_at = now_ms();
             clear_preparation_failure(link);
             project_native_execution(link, &state);
             changed = true;
