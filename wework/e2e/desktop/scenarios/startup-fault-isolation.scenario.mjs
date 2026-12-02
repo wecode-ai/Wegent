@@ -95,7 +95,10 @@ export async function createDesktopScenario({
     await readFile(new URL('../../../electron/package.json', import.meta.url), 'utf8')
   )
   return {
-    appEnvironment: { WEWORK_E2E_BACKGROUND_WINDOW: '0' },
+    appEnvironment: {
+      WEWORK_E2E_BACKGROUND_WINDOW: '0',
+      WEWORK_E2E_SUPPRESS_STARTUP_NOTICES: '1',
+    },
     setRestartDesktopApp(restart) {
       restartDesktopApp = restart
     },

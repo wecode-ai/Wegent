@@ -1961,7 +1961,11 @@ async function reportStartupNotices(): Promise<void> {
     await showStartupRollback(rollback, parent)
     await releaseStore.acknowledgeStartupRollback()
   }
-  if (preferences?.readFailure && !quitting) {
+  if (
+    preferences?.readFailure &&
+    !quitting &&
+    process.env.WEWORK_E2E_SUPPRESS_STARTUP_NOTICES !== '1'
+  ) {
     await showUnreadablePreferences(preferences.readFailure, mainWindow ?? undefined)
   }
 }
