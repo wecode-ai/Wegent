@@ -1,11 +1,12 @@
 import { standInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
-import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
+import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.mjs'
+import { reloadMainWindow, waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { selectWorkbenchTheme } from '../modules/appearance-theme.mjs'
 import { selectE2EModel } from '../modules/shared.mjs'
 import { verifyIssueCreationColumns } from '../modules/independent-issue-draft.mjs'
@@ -524,7 +525,10 @@ export function createDesktopScenario({
       const issueAttachments = await request(`/v1/loop-items/${issue.id}/attachments`, {
         token: colleagueToken,
       })
-      assert.deepEqual(issueAttachments.map(file => file.id), [files[0].id])
+      assert.deepEqual(
+        issueAttachments.map(file => file.id),
+        [files[0].id]
+      )
       const attachmentContent = `/v1/loop-item-attachments/${files[0].id}/content`
       await assertAttachment(attachmentContent, colleagueToken, 200, generatedContent)
       await assertAttachment(attachmentContent, outsiderToken, 404)
@@ -1041,6 +1045,45 @@ export function createDesktopScenario({
       assert.match(userDetail.description, /^(?:你|You) · SELECTION_SHARE_FOLLOWUP$/)
       await captureScreenshot(control, '16-user-selection-saved-dark.png')
       await click(control, selector('independent-issue-close'))
+
+      const localNames = ['Share source A', 'Share source B']
+      for (const name of localNames) {
+        const path = join(workspacePath, name)
+        await mkdir(path, { recursive: true })
+        await control.command('seedLocalProject', 'body', { value: JSON.stringify({ name, path }) })
+      }
+      await reloadMainWindow(control)
+      const openNewProjectTaskShare = async (name, expectedTarget) => {
+        const { projectId } = await waitForSingleProjectByTitle(control, name, name, uiTimeoutMs)
+        const row = selector(`project-row-${projectId}`)
+        await control.command('hover', row)
+        await click(control, `${row} ${selector('project-new-conversation-button')}`)
+        await selectE2EModel(control)
+        await control.command('fill', composer, { value: reviewPrompt })
+        await click(control, `${activePane} ${selector('send-message-button')}`)
+        await wait(control, assistant, { text: reviewReply, timeoutMs: modelResponseTimeoutMs })
+        await click(control, share)
+        await wait(control, dialog, { visible: true })
+        await wait(control, selector('issue-project-loading'), { visible: false })
+        assert.equal(
+          Number(await control.command('getElementCount', selector('issue-project-retry'))),
+          0
+        )
+        await wait(
+          control,
+          `${selector('independent-issue-project')}:enabled[data-value="${expectedTarget}"]`
+        )
+      }
+      await openNewProjectTaskShare(localNames[0], '')
+      await selectProject(control, project)
+      await click(control, selector('independent-issue-close'))
+      await click(control, selector('independent-issue-discard-confirm'))
+      await openNewProjectTaskShare(localNames[1], '')
+      await click(control, selector('independent-issue-close'))
+      await reloadMainWindow(control)
+      await openNewProjectTaskShare(localNames[0], project.id)
+      await click(control, selector('independent-issue-close'))
+      await wait(control, dialog, { visible: false })
     },
   }
 }
