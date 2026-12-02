@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -282,6 +282,27 @@ export function createBuiltinPluginImageChecks({
         visible: true,
         timeoutMs: uiTimeoutMs,
       })
+      const canonicalWorkspacePath = await realpath(workspacePath)
+      await waitForValue(
+        async () => {
+          const environmentWorkspacePath = await control.command(
+            'getAttribute',
+            testId('environment-workspace-path-button'),
+            { value: 'title' }
+          )
+          return {
+            workspaceMatches:
+              Boolean(environmentWorkspacePath) &&
+              (await realpath(environmentWorkspacePath)) === canonicalWorkspacePath,
+            gitSectionCount: Number(
+              await control.command('getElementCount', testId('environment-git-section'))
+            ),
+          }
+        },
+        value => value.workspaceMatches && value.gitSectionCount === 0,
+        'The current workspace environment did not finish detecting a non-Git repository',
+        uiTimeoutMs
+      )
       assert.equal(
         Number(await control.command('getElementCount', testId('environment-git-section'))),
         0,
