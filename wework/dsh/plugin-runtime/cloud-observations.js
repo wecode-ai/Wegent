@@ -59,6 +59,7 @@ export async function runCloudObservation(request, collect, { expectedOwnerId } 
     page = await collect(
       observation.source.providerId,
       {
+        observationId: observation.id,
         source: observation.source,
         checkpoint: observation.checkpoint,
         ...collectionOptions({
