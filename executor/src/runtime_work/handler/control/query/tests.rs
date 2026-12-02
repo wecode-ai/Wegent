@@ -7,6 +7,23 @@ fn source(id: &str, items: Vec<Value>, more: bool) -> Value {
     json!({"source_id":id,"status":"available","result":{"items":items,"has_more":more}})
 }
 #[test]
+fn execution_status_filter_uses_the_outcome_of_idle_native_conversations() {
+    for (status, expected) in [
+        ("done", "succeeded"),
+        ("failed", "failed"),
+        ("cancelled", "cancelled"),
+    ] {
+        let row = json!({"status":status,"executionState":{"phase":"idle"}});
+        assert!(matches_filters(&row, &json!({"execution_status":expected})).unwrap());
+        assert!(!matches_filters(&row, &json!({"execution_status":"idle"})).unwrap());
+    }
+    let active = json!({"status":"done","executionState":{"phase":"running"}});
+    assert!(matches_filters(&active, &json!({"execution_status":"running"})).unwrap());
+    let unknown = json!({"executionState":{"phase":"idle"}});
+    assert!(matches_filters(&unknown, &json!({"execution_status":"unknown"})).unwrap());
+}
+
+#[test]
 fn federation_deduplicates_addresses_and_pages_equal_timestamps_without_loss() {
     let sources = vec![
         source("local", vec![item("local-z", 100), item("same", 90)], false),

@@ -323,11 +323,14 @@ fn project_id(item: &Value) -> Option<String> {
 }
 
 fn execution_status(item: &Value) -> &str {
-    if let Some(phase) = item["executionState"]["phase"].as_str() {
+    if let Some(phase) = item["executionState"]["phase"]
+        .as_str()
+        .filter(|phase| *phase != "idle")
+    {
         return phase;
     }
     match item["status"].as_str() {
-        Some("running" | "pending" | "failed" | "cancelled" | "succeeded") => {
+        Some("running" | "pending" | "queued" | "failed" | "cancelled" | "succeeded") => {
             item["status"].as_str().unwrap()
         }
         Some("done" | "completed") => "succeeded",
