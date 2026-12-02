@@ -49,7 +49,9 @@ node scripts/settings.mjs start
 }
 ```
 
-设置页支持 Bearer API Key 或“不使用 Bearer Key”认证方式。高级区域可配置 `headers` 和 `header_env`，用于网关路由和环境变量绑定；已保存的请求头不回显，留空保留，输入 JSON 替换，输入 `{}` 清空。公司网关可使用 `json` 适配器配置请求/返回映射，私有地址和请求头保留在本机。
+设置页支持 Bearer API Key 或“不使用 Bearer Key”认证方式。高级区域可配置 `headers` 和 `header_env`，用于网关路由和环境变量绑定；已保存的非敏感请求头和环境变量名绑定会回显，可直接编辑。含凭据请求头时，该组整体隐藏，未修改时保留原值；输入 JSON 替换该组，输入 `{}` 清空。API Key 和环境变量的实际值仍不回显。公司网关可使用 `json` 适配器配置请求/返回映射，私有地址和请求头保留在本机。
+
+先保存服务，再点击“完成设置”。默认服务校验失败时，页面会指出服务 ID 和原因，并聚焦“默认服务 → 对话使用”选择器；按提示补齐该服务配置并保存，或选择已配置的默认服务后，再完成设置。保存或完成校验失败不会清空未保存的输入。
 
 `defaults` 保存模型支持的图片参数，如 `size`、`quality`、`output_format`、`watermark`。单次工具调用的 `options` 覆盖这些默认值；连接参数不放在 `options`。可选的顶层 `output_directory` 指定图片保存目录；否则使用任务指定目录或 `~/Pictures/WeWork`。`timeout_seconds` 可在各供应商配置，默认 180 秒。
 

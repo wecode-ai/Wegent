@@ -634,8 +634,9 @@
               <summary data-testid="image-provider-headers-toggle">高级：网关请求头</summary>
               <div class="details-body">
                 <p id="headers-hint" class="details-help">
-                  现有请求头不回显，留空保留。输入 JSON 会替换该组设置；输入 {}
-                  清空。密钥使用上方密码框，或通过环境变量绑定传入。 任务用户名可绑定
+                  已保存的普通请求头和环境变量名会回显，可直接修改；环境变量实际值和密钥不回显。
+                  含认证信息的请求头整组隐藏，留空保留。输入 JSON 会替换该组设置；输入 {}
+                  清空。密钥使用上方密码框，或通过环境变量绑定传入。任务用户名可绑定
                   WEGENT_SKILL_USER_NAME，或使用 {{user.name}}
                   占位符。保存时允许暂缺任务身份；实际生图时必须由当前任务提供。
                 </p>

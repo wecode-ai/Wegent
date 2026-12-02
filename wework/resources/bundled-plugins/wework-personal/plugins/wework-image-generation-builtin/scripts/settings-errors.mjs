@@ -2,6 +2,7 @@ export const HTTP_ERRORS = {
   invalid_request: '配置内容无效，请检查服务字段后重试。',
   invalid_config: '本机配置无效，请检查配置文件后重试。',
   invalid_provider: '服务不存在，请重新选择服务。',
+  default_provider_invalid: '默认服务配置不完整，请编辑该服务，或更换默认服务后保存。',
   configuration_required: '本机凭据或环境变量未配置，请补全后重试。',
   identity_required: '此服务需要任务身份，请在已登录的 Wework 任务中使用。',
   storage_error: '本机配置无法写入，请检查配置目录后重试。',
@@ -54,4 +55,24 @@ export const REASONS = {
   disk_full: '磁盘空间或配额不足，请释放空间后再保存。',
   storage_unavailable: '配置目录或文件不可用，请检查本机配置路径。',
   request_too_large: '配置内容超过 64 KiB，请精简 JSON 内容后保存。',
+}
+
+export function settingsErrorResponse(code, field, reason, detailField) {
+  const safeCode = Object.hasOwn(HTTP_ERRORS, code) ? code : 'settings_error'
+  const safeField = Object.hasOwn(FIELDS, field) ? field : null
+  const safeReason = Object.hasOwn(REASONS, reason) ? reason : null
+  const safeDetail =
+    safeCode === 'default_provider_invalid' && Object.hasOwn(FIELDS, detailField)
+      ? detailField
+      : null
+  const label = safeDetail || safeField
+  return {
+    error:
+      (label ? FIELDS[label] + '：' : '') +
+      (safeReason ? REASONS[safeReason] : HTTP_ERRORS[safeCode]),
+    code: safeCode,
+    ...(safeField ? { field: safeField } : {}),
+    ...(safeReason ? { reason: safeReason } : {}),
+    ...(safeDetail ? { detail_field: safeDetail } : {}),
+  }
 }

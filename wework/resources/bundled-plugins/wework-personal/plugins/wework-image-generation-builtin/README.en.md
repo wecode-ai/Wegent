@@ -24,7 +24,9 @@ MCP reloads local configuration for each call. The bundled public profiles use O
 
 The browser setup stores API keys in separate private local files referenced through `api_key_file`. `api_key_env` is also supported, but a desktop application may not inherit terminal environment variables. New POSIX configuration directories and credential files use modes 0700 and 0600; Windows uses the account directory's system ACL. These files are local credentials, not a system keychain or host account synchronization. Uninstalling retains local settings and credentials. Never paste keys into a prompt or include private configuration in the plugin package.
 
-The settings page supports Bearer keys or explicit custom-header/no-Bearer authentication. Advanced fields edit `headers` and `header_env`; saved header values are never returned to the page. Blank fields retain them, entered JSON replaces them, and `{}` clears them. Private gateway addresses and identity headers remain local.
+The settings page supports Bearer keys or explicit custom-header/no-Bearer authentication. Advanced fields edit `headers` and `header_env`; saved non-sensitive headers and environment variable name bindings are shown for editing. A header group containing credentials remains hidden and is retained when unchanged. Entered JSON replaces the group, and `{}` clears it. API keys and resolved environment values are never shown. Private gateway addresses and identity headers remain local.
+
+Save the service before choosing Finish setup. If default-provider validation fails, the page identifies its service ID and reason and focuses the Default provider selector. Correct and save that service, or select a configured default provider, then finish again. Failed save or completion validation preserves unsaved input.
 
 Like `smart-app-builder`, the plugin uses the bundled marketplace `INSTALLED_BY_DEFAULT` policy and remains disableable and uninstallable. Its configuration section requires a Wework version implementing the generic action; importing the plugin cannot change an older installed host UI.
 

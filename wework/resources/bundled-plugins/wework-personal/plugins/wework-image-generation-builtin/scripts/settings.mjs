@@ -3,7 +3,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readFile, mkdir, open, rename, unlink, lstat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import path from 'node:path'
-import { HTTP_ERRORS, FIELDS, REASONS } from './settings-errors.mjs'
+import { settingsErrorResponse } from './settings-errors.mjs'
 import { pathToFileURL } from 'node:url'
 import {
   configPath,
@@ -28,20 +28,6 @@ const STORAGE_REASONS = {
   ENOTDIR: 'storage_unavailable',
   EISDIR: 'storage_unavailable',
   ENOENT: 'storage_unavailable',
-}
-
-function settingsErrorResponse(code, field, reason) {
-  const safeCode = Object.hasOwn(HTTP_ERRORS, code) ? code : 'settings_error'
-  const safeField = Object.hasOwn(FIELDS, field) ? field : null
-  const safeReason = Object.hasOwn(REASONS, reason) ? reason : null
-  return {
-    error:
-      (safeField ? FIELDS[safeField] + '：' : '') +
-      (safeReason ? REASONS[safeReason] : HTTP_ERRORS[safeCode]),
-    code: safeCode,
-    ...(safeField ? { field: safeField } : {}),
-    ...(safeReason ? { reason: safeReason } : {}),
-  }
 }
 
 function invalid(field, reason, code = 'invalid_request') {
@@ -95,27 +81,49 @@ function containsCredentials(value) {
   )
 }
 
+function publicHeaderSettings(value, environment = false) {
+  if (value === undefined) return { value: {}, redacted: false }
+  const readable =
+    validObject(value) &&
+    Object.entries(value).every(
+      ([name, item]) =>
+        typeof item === 'string' &&
+        (environment
+          ? /^[A-Za-z_][A-Za-z0-9_]*$/.test(item)
+          : !/auth|cookie|token|key|secret|pass(?:word|phrase)|credential|private|signature|session|csrf|xsrf|jwt/i.test(
+              name
+            ))
+    )
+  return { value: readable ? value : null, redacted: !readable }
+}
+
 async function publicConfig(current) {
   const config = current ?? (await loadConfig())
   return {
     config_path: configPath(),
     default_provider: config.default_provider,
-    providers: Object.entries(config.providers).map(([id, provider]) => ({
-      id,
-      adapter: ADAPTERS.has(provider?.adapter) ? provider.adapter : 'openai-images',
-      base_url: publicUrl(provider?.base_url),
-      model: typeof provider?.model === 'string' ? provider.model : '',
-      defaults: containsCredentials(provider?.defaults) ? null : (provider?.defaults ?? {}),
-      defaults_redacted: containsCredentials(provider?.defaults),
-      mapping: containsCredentials(provider?.mapping) ? null : (provider?.mapping ?? null),
-      mapping_redacted: containsCredentials(provider?.mapping),
-      auth: provider?.auth === 'none' ? 'none' : 'bearer',
-      has_headers: Boolean(Object.keys(provider?.headers || {}).length),
-      has_header_env: Boolean(Object.keys(provider?.header_env || {}).length),
-      has_credentials: Boolean(
-        provider?.api_key_file || provider?.api_key_env || provider?.auth === 'none'
-      ),
-    })),
+    providers: Object.entries(config.providers).map(([id, provider]) => {
+      const headers = publicHeaderSettings(provider?.headers)
+      const bindings = publicHeaderSettings(provider?.header_env, true)
+      return {
+        id,
+        adapter: ADAPTERS.has(provider?.adapter) ? provider.adapter : 'openai-images',
+        base_url: publicUrl(provider?.base_url),
+        model: typeof provider?.model === 'string' ? provider.model : '',
+        defaults: containsCredentials(provider?.defaults) ? null : (provider?.defaults ?? {}),
+        defaults_redacted: containsCredentials(provider?.defaults),
+        mapping: containsCredentials(provider?.mapping) ? null : (provider?.mapping ?? null),
+        mapping_redacted: containsCredentials(provider?.mapping),
+        auth: provider?.auth === 'none' ? 'none' : 'bearer',
+        headers: headers.value,
+        headers_redacted: headers.redacted,
+        header_env: bindings.value,
+        header_env_redacted: bindings.redacted,
+        has_credentials: Boolean(
+          provider?.api_key_file || provider?.api_key_env || provider?.auth === 'none'
+        ),
+      }
+    }),
     examples: Object.entries(exampleConfig.providers).map(([id, provider]) => ({
       id,
       adapter: provider.adapter,
@@ -347,7 +355,22 @@ function securityHeaders(response, nonce) {
 
 async function finishRequest(response, finish) {
   const config = await loadConfig({ requireExplicitFile: true })
-  await resolveProvider(config, config.default_provider, { deferTaskIdentity: true })
+  try {
+    await resolveProvider(config, config.default_provider, { deferTaskIdentity: true })
+  } catch (error) {
+    const failure = publicError(error)
+    sendJson(
+      response,
+      400,
+      settingsErrorResponse(
+        'default_provider_invalid',
+        'default_provider',
+        failure.reason,
+        failure.field
+      )
+    )
+    return
+  }
   response.once('finish', () => finish({ status: 'configured' }))
   sendJson(response, 200, { status: 'configured' })
 }

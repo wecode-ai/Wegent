@@ -1,23 +1,15 @@
-import { HTTP_ERRORS, FIELDS, REASONS } from './settings-errors.mjs'
-
-export function settingsErrorResponse(code, field, reason) {
-  const safeCode = Object.hasOwn(HTTP_ERRORS, code) ? code : 'settings_error'
-  const safeField = Object.hasOwn(FIELDS, field) ? field : null
-  const safeReason = Object.hasOwn(REASONS, reason) ? reason : null
-  return {
-    error:
-      (safeField ? FIELDS[safeField] + '：' : '') +
-      (safeReason ? REASONS[safeReason] : HTTP_ERRORS[safeCode]),
-    code: safeCode,
-    ...(safeField ? { field: safeField } : {}),
-    ...(safeReason ? { reason: safeReason } : {}),
-  }
-}
+import { settingsErrorResponse } from './settings-errors.mjs'
 
 class SettingsPageError extends Error {
   constructor(details) {
-    const safe = settingsErrorResponse(details.code, details.field, details.reason)
+    const safe = settingsErrorResponse(
+      details.code,
+      details.field,
+      details.reason,
+      details.detail_field
+    )
     super(safe.error)
+    this.code = safe.code
     this.field = safe.field
   }
 }
@@ -59,7 +51,11 @@ export function initializeSettingsPage(browser) {
   function showError(error, prefix) {
     const safe =
       error instanceof SettingsPageError ? error : new SettingsPageError({ code: 'settings_error' })
-    message(prefix + '：' + safe.message, true)
+    const description =
+      safe.code === 'default_provider_invalid' && config
+        ? `默认服务“${config.default_provider}”的${safe.message} 请编辑该服务，或更换默认服务后保存。`
+        : safe.message
+    message(prefix + '：' + description, true)
     let input = safe.field && field(fieldIds[safe.field] || safe.field)
     if (!input) return
     if (input.closest('[hidden]')) input = field('auth')
@@ -160,12 +156,15 @@ export function initializeSettingsPage(browser) {
     field('key').value = ''
     field('auth').value = provider?.auth ?? 'bearer'
     field('key-section').hidden = field('auth').value === 'none'
-    for (const [id, configured] of [
-      ['headers', provider?.has_headers],
-      ['header-env', provider?.has_header_env],
+    for (const [id, key] of [
+      ['headers', 'headers'],
+      ['header-env', 'header_env'],
     ]) {
-      field(id).value = ''
-      field(id).placeholder = configured ? '已有设置，留空保留；输入 JSON 替换，{} 清空。' : '{}'
+      const redacted = provider?.[`${key}_redacted`]
+      field(id).value = redacted ? '' : JSON.stringify(provider?.[key] ?? {}, null, 2)
+      field(id).placeholder = redacted
+        ? '已有设置含认证信息或无效绑定，已隐藏。留空保留；输入 JSON 替换，{} 清空。'
+        : '{}'
     }
     field('defaults').value = provider?.defaults_redacted
       ? ''

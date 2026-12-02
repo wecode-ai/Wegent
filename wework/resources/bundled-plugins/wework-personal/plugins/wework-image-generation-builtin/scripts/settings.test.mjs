@@ -7,7 +7,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { startSettings, settingsHealth } from './settings.mjs'
 import { configStatus } from '../mcp/config.mjs'
-import { settingsErrorResponse } from './settings-client.mjs'
+import { settingsErrorResponse } from './settings-errors.mjs'
 
 async function fixture(t, config) {
   const directory = await mkdtemp(path.join(tmpdir(), 'image-settings-'))
@@ -122,7 +122,12 @@ test('settings preserve profiles and hidden fields, rotate owned credentials and
         model: 'old-model',
         base_url: 'https://example.invalid/v1',
         api_key_file: external,
-        headers: { 'X-Private': 'SYNTHETIC-HEADER' },
+        headers: {
+          'X-Client': 'routing-value',
+          'X-Private': 'SYNTHETIC-HEADER',
+          'X-Api-Key': 'SYNTHETIC-API-KEY-HEADER',
+          'X-Auth-Token': 'SYNTHETIC-AUTH-TOKEN-HEADER',
+        },
         defaults: { n: 1, api_key: 'SYNTHETIC-LEGACY-DEFAULT' },
         mapping: { generate: { body: { token: 'SYNTHETIC-LEGACY-MAPPING' } } },
       },
@@ -131,6 +136,9 @@ test('settings preserve profiles and hidden fields, rotate owned credentials and
   await writeFile(files.filename, JSON.stringify(original), { mode: 0o600 })
   const visible = await (await current.request('/api/config')).json()
   assert.equal(JSON.stringify(visible).includes('SYNTHETIC'), false)
+  assert.equal(JSON.stringify(visible).includes(external), false)
+  assert.equal(visible.providers[0].headers, null)
+  assert.equal(visible.providers[0].headers_redacted, true)
   assert.equal(visible.providers[0].defaults_redacted, true)
   assert.equal(visible.providers[0].mapping_redacted, true)
   assert.equal(visible.providers[0].defaults, null)
@@ -210,9 +218,27 @@ test('settings reject foreign origins, hosts, missing tokens, oversized bodies a
     base_url: 'https://example.invalid/v1',
     api_key_file: externalKey,
     headers: { 'X-Private': 'SYNTHETIC-NULL-PROFILE-HEADER' },
+    header_env: { 'X-Project': 'SYNTHETIC INVALID BINDING' },
+  }
+  const sensitiveHeaders = ['X-Signature', 'X-Session-Id', 'X-CSRF']
+  for (const name of sensitiveHeaders) {
+    original.providers[name] = {
+      ...original.providers.primary,
+      headers: { [name]: `SYNTHETIC-${name}` },
+    }
   }
   await writeFile(files.filename, JSON.stringify(original), { mode: 0o600 })
   const current = await session(t)
+  const visible = await (await current.request('/api/config')).json()
+  const hidden = visible.providers.find(provider => provider.id === 'null')
+  assert.equal(hidden.header_env, null)
+  assert.equal(hidden.header_env_redacted, true)
+  for (const name of sensitiveHeaders) {
+    const provider = visible.providers.find(provider => provider.id === name)
+    assert.equal(provider.headers, null, `${name} must be hidden independently`)
+    assert.equal(provider.headers_redacted, true)
+  }
+  assert.equal(JSON.stringify(visible).includes('SYNTHETIC'), false)
   const newProvider = await current.request(
     '/api/provider',
     update({ id: 'fresh', previous_id: null })
@@ -339,12 +365,20 @@ test('settings expiration closes the listener and browser failures disclose only
   assert.equal(JSON.stringify(failed).includes('SYNTHETIC'), false)
 })
 
-test('settings configure gateway authentication without reading disabled keys or returning headers', async t => {
+test('settings round-trip safe gateway headers and isolate the invalid default provider', async t => {
   const previousIdentity = process.env.WEGENT_SKILL_USER_NAME
+  const previousProject = process.env.WEWORK_IMAGE_SETTINGS_PROJECT
+  const previousKey = process.env.WEWORK_IMAGE_SETTINGS_MISSING_KEY
   delete process.env.WEGENT_SKILL_USER_NAME
+  delete process.env.WEWORK_IMAGE_SETTINGS_MISSING_KEY
+  process.env.WEWORK_IMAGE_SETTINGS_PROJECT = 'SYNTHETIC-BOUND-ENV-VALUE'
   t.after(() => {
     if (previousIdentity === undefined) delete process.env.WEGENT_SKILL_USER_NAME
     else process.env.WEGENT_SKILL_USER_NAME = previousIdentity
+    if (previousProject === undefined) delete process.env.WEWORK_IMAGE_SETTINGS_PROJECT
+    else process.env.WEWORK_IMAGE_SETTINGS_PROJECT = previousProject
+    if (previousKey === undefined) delete process.env.WEWORK_IMAGE_SETTINGS_MISSING_KEY
+    else process.env.WEWORK_IMAGE_SETTINGS_MISSING_KEY = previousKey
   })
   const original = {
     version: 1,
@@ -357,30 +391,46 @@ test('settings configure gateway authentication without reading disabled keys or
         api_key_file: '/nonexistent/disabled-key-must-not-be-read',
         headers: { Authorization: 'SYNTHETIC-EXISTING-HEADER' },
       },
+      openai: {
+        adapter: 'openai-images',
+        model: 'other-model',
+        base_url: 'https://example.invalid/v1',
+        api_key_env: 'WEWORK_IMAGE_SETTINGS_MISSING_KEY',
+        defaults: { n: 2 },
+      },
     },
   }
   const files = await fixture(t, original)
   const current = await session(t)
   const visible = await (await current.request('/api/config')).json()
   assert.equal(JSON.stringify(visible).includes('SYNTHETIC'), false)
-  assert.equal(visible.providers[0].has_headers, true)
+  assert.equal(visible.providers[0].headers, null)
+  assert.equal(visible.providers[0].headers_redacted, true)
   const changed = update({
     auth: 'none',
     headers: { 'X-Client': 'gateway-test', 'X-Task-User': '${task_data.user.name}' },
-    header_env: { 'X-User-Binding': 'WEGENT_SKILL_USER_NAME' },
+    header_env: {
+      'X-User-Binding': 'WEGENT_SKILL_USER_NAME',
+      'X-Project': 'WEWORK_IMAGE_SETTINGS_PROJECT',
+    },
     defaults: { n: 1 },
   })
   const reply = await current.request('/api/provider', changed)
   assert.equal(reply.status, 200)
   const publicReply = await reply.json()
   assert.equal(publicReply.providers[0].auth, 'none')
-  assert.equal(Object.hasOwn(publicReply.providers[0], 'headers'), false)
+  const safeHeaders = { ...changed.headers, 'X-Task-User': '{{user.name}}' }
+  assert.deepEqual(publicReply.providers[0].headers, safeHeaders)
+  assert.equal(publicReply.providers[0].headers_redacted, false)
+  assert.deepEqual(publicReply.providers[0].header_env, changed.header_env)
+  assert.equal(publicReply.providers[0].header_env_redacted, false)
+  assert.equal(JSON.stringify(publicReply).includes('SYNTHETIC'), false)
+  const reopened = await (await current.request('/api/config')).json()
+  assert.deepEqual(reopened.providers[0].headers, safeHeaders)
+  assert.deepEqual(reopened.providers[0].header_env, changed.header_env)
   assert.deepEqual(await settingsHealth(), { status: 'configured' })
   const saved = JSON.parse(await readFile(files.filename, 'utf8'))
-  assert.deepEqual(saved.providers.primary.headers, {
-    ...changed.headers,
-    'X-Task-User': '{{user.name}}',
-  })
+  assert.deepEqual(saved.providers.primary.headers, safeHeaders)
   assert.deepEqual(saved.providers.primary.header_env, changed.header_env)
   const readiness = await configStatus({ requireExplicitFile: true })
   assert.equal(readiness.providers[0].requires_task_identity, true)
@@ -409,6 +459,37 @@ test('settings configure gateway authentication without reading disabled keys or
     400
   )
   assert.deepEqual(JSON.parse(await readFile(files.filename, 'utf8')), saved)
+  assert.equal((await current.request('/api/provider', update({ auth: 'none' }))).status, 200)
+  let preserved = JSON.parse(await readFile(files.filename, 'utf8'))
+  assert.deepEqual(preserved.providers.primary.headers, safeHeaders)
+  assert.deepEqual(preserved.providers.primary.header_env, changed.header_env)
+  assert.deepEqual(preserved.providers.openai, original.providers.openai)
+  assert.equal(
+    (
+      await current.request(
+        '/api/provider',
+        update({ auth: 'none', headers: {}, header_env: {}, default_provider: 'openai' })
+      )
+    ).status,
+    200
+  )
+  preserved = JSON.parse(await readFile(files.filename, 'utf8'))
+  assert.deepEqual(preserved.providers.primary.headers, {})
+  assert.deepEqual(preserved.providers.primary.header_env, {})
+  assert.deepEqual(preserved.providers.openai, original.providers.openai)
+  const beforeFinish = await readFile(files.filename, 'utf8')
+  const failed = await current.request('/api/finish', {})
+  assert.equal(failed.status, 400)
+  const error = await failed.json()
+  assert.equal(error.code, 'default_provider_invalid')
+  assert.equal(error.field, 'default_provider')
+  assert.equal(error.detail_field, 'api_key')
+  assert.equal(error.reason, 'api_key_missing')
+  assert.match(error.error, /API Key/)
+  assert.equal(JSON.stringify(error).includes('openai'), false)
+  assert.equal(JSON.stringify(error).includes('SYNTHETIC'), false)
+  assert.equal(await readFile(files.filename, 'utf8'), beforeFinish)
+  assert.equal((await current.request('/api/provider', update({ auth: 'none' }))).status, 200)
   assert.equal((await current.request('/api/finish', {})).status, 200)
   assert.deepEqual(await current.outcome, { status: 'configured' })
   await assertPortClosed(current.origin)
