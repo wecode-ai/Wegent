@@ -154,7 +154,7 @@ impl RuntimeWorkRpcHandler {
         };
         if self.stand_in_device_runs_here(device) {
             return match kind {
-                "projects" => self.control_list_projects(&payload["codeProjects"]),
+                "projects" => self.control_list_projects(&payload["codeProjects"], true),
                 _ => self.runner_catalog().await,
             };
         }

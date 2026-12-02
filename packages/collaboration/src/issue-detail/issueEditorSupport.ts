@@ -70,12 +70,7 @@ export interface SharedIssueDetailExtensions {
   dueDateFromSource?(value: string | null): string
   dueDateToSource?(value: string, context: DueDateSourceContext): string
   isExecutionActive?(item: SharedEditorIssue): boolean
-  openAttachment?(
-    attachmentId: string,
-    filename: string,
-    contentType: string | null,
-    sizeBytes: number
-  ): Promise<void>
+  openAttachment?(attachment: AttachmentRow, attachments?: AttachmentRow[]): void | Promise<void>
   renderDescriptionEditor?(context: {
     testId?: string
     value: string
