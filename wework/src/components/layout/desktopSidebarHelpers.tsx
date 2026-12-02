@@ -287,7 +287,10 @@ export function filterOfflineRuntimeProjectWorkspaces(
     const deviceWorkspaces = projectWork.deviceWorkspaces.filter(
       workspace => !isRuntimeWorkspaceOffline(workspace, devices)
     )
-    return deviceWorkspaces.length > 0 ? [{ ...projectWork, deviceWorkspaces }] : []
+    if (!deviceWorkspaces.length) return []
+    return deviceWorkspaces.length === projectWork.deviceWorkspaces.length
+      ? [projectWork]
+      : [{ ...projectWork, deviceWorkspaces }]
   })
 }
 
