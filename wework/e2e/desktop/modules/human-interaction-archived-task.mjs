@@ -98,9 +98,10 @@ export async function verifyCloudArchivedTaskInteractionCleanup(cloud, control, 
   })
   const address = await readCloudProjectTask(control, cloud, workspacePath)
   await archivePendingInteraction(control, address.taskId, timeoutMs)
-  await withCloudRuntimeRequest(cloud, async request => {
-    const task = await request('runtime.tasks.get', { address }, address.deviceId)
-    assert.equal(task.code, 'task_archived', 'Inbox refresh must never restore the cloud task')
+  await withCloudRuntimeRequest(cloud, async (_request, requestAck) => {
+    const ack = await requestAck('runtime.tasks.get', { address }, address.deviceId)
+    assert.equal(ack.ok, false)
+    assert.equal(ack.error?.code, 'task_archived', 'Inbox refresh must never restore the cloud task')
   })
 }
 
