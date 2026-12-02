@@ -387,7 +387,9 @@ mod tests {
         let mut forged = second.clone();
         forged.as_object_mut().unwrap().remove("lifecycle");
         forged["primary"]["enabled"] = json!(true);
-        assert!(store.save_personal_stand_in(7, "mac", forged).is_err());
+        let saved = store.save_personal_stand_in(7, "mac", forged).unwrap();
+        assert_eq!(saved["lifecycle"]["status"], "stopped");
+        assert_eq!(saved["primary"]["enabled"], false);
         assert!(handler
             .personal_stand_in_lifecycle(json!({"userId":7,"operation":"start"}))
             .await
