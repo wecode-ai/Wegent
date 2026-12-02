@@ -722,3 +722,8 @@ fn error(e: impl std::fmt::Display) -> String {
 #[cfg(test)]
 #[path = "provider_migration_tests.rs"]
 mod tests;
+
+pub(crate) fn read_rollout_header(path: &Path) -> Result<Value, String> {
+    let line = first_line(reader(path)?.as_mut())?;
+    serde_json::from_str(&line).map_err(error)
+}

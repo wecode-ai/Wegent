@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { mkdir, readFile, utimes, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { waitForValue } from './wait.mjs'
+
+const DAY = 86400
+
+// Seed the historical on-disk format in the isolated running Codex home.
+export async function seedHistoryRetention(executorHome, sqliteHome, parent) {
+  const db = new DatabaseSync(join(sqliteHome, 'state_5.sqlite'))
+  try {
+    db.exec('PRAGMA busy_timeout = 5000')
+    const row = db.prepare('SELECT * FROM threads WHERE id = ?').get(parent)
+    assert.ok(row, 'The native parent must be indexed before seeding retention history')
+    const template = JSON.parse((await readFile(row.rollout_path, 'utf8')).split('\n', 1)[0])
+    const seed = async (parentId, days, completed) => {
+      const id = randomUUID()
+      const turnId = randomUUID()
+      const at = Math.floor(Date.now() / 1000) - days * DAY
+      const timestamp = new Date(at * 1000).toISOString()
+      const stamp = timestamp.slice(0, 19).replaceAll(':', '-')
+      const path = join(
+        executorHome,
+        'codex',
+        'sessions',
+        ...stamp.slice(0, 10).split('-'),
+        `rollout-${stamp}-${id}.jsonl`
+      )
+      const source = { subagent: { other: 'guardian' } }
+      const meta = {
+        ...template.payload,
+        id,
+        session_id: parentId ?? id,
+        parent_thread_id: parentId,
+        timestamp,
+        history_mode: 'paginated',
+        source,
+        thread_source: 'guardian_review',
+      }
+      const events = [
+        { type: 'session_meta', payload: meta },
+        { type: 'event_msg', payload: { type: 'task_started', turn_id: turnId } },
+        {
+          type: 'event_msg',
+          payload: {
+            type: 'user_message',
+            message: 'review',
+            images: [],
+            local_images: [],
+            text_elements: [],
+          },
+        },
+      ]
+      if (completed)
+        events.push({ type: 'event_msg', payload: { type: 'task_complete', turn_id: turnId } })
+      await mkdir(dirname(path), { recursive: true })
+      await writeFile(
+        path,
+        events
+          .map((event, ordinal) => JSON.stringify({ timestamp, ordinal, ...event }))
+          .join('\n') + '\n'
+      )
+      await utimes(path, at, at)
+      db.prepare(
+        `INSERT INTO threads (id,rollout_path,created_at,updated_at,source,thread_source,
+        model_provider,cwd,title,sandbox_policy,approval_mode,history_mode)
+        VALUES(?,?,?,?,?,'guardian_review',?,?,?,?,?,'paginated')`
+      ).run(
+        id,
+        path,
+        at,
+        at,
+        JSON.stringify(source),
+        row.model_provider,
+        row.cwd,
+        'Guardian',
+        row.sandbox_policy,
+        row.approval_mode
+      )
+      return { id, path }
+    }
+    const linked = await seed(parent, 0, true)
+    const expired = await seed(null, 31, true)
+    const recent = await seed(null, 29, true)
+    const unfinished = await seed(null, 31, false)
+    const snapshots = []
+    for (const root of ['data', 'runtime-work']) {
+      const directory = join(executorHome, root, 'transcript-transfers', 'retention-fixture')
+      await mkdir(directory, { recursive: true })
+      const old = join(directory, 'expired.native.gz')
+      const fresh = join(directory, 'fresh.gz')
+      await writeFile(old, 'expired snapshot')
+      await writeFile(fresh, 'fresh snapshot')
+      const at = Date.now() / 1000 - DAY * 2
+      await utimes(old, at, at)
+      snapshots.push({ old, fresh })
+    }
+    const exists = item =>
+      existsSync(item.path) || db.prepare('SELECT 1 FROM threads WHERE id=?').get(item.id)
+    return {
+      async verifyExpired() {
+        await waitForValue(
+          () => !exists(expired) && snapshots.every(({ old }) => !existsSync(old)),
+          Boolean,
+          'Expired Guardian and both expired snapshot roots must be collected',
+          20000
+        )
+        for (const item of [linked, recent, unfinished]) assert.ok(existsSync(item.path))
+        for (const { fresh } of snapshots) assert.ok(existsSync(fresh))
+      },
+      async verifyDeleted() {
+        try {
+          await waitForValue(
+            () => !exists(linked),
+            Boolean,
+            'Deleting the parent must collect its Guardian',
+            20000
+          )
+          for (const item of [recent, unfinished]) assert.ok(existsSync(item.path))
+        } finally {
+          db.close()
+        }
+      },
+    }
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
