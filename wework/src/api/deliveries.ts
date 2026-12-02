@@ -21,6 +21,7 @@ import type {
   SkillRef,
 } from '@/types/api'
 import { saveBlobToDownloads } from '@/lib/blobDownload'
+import { gateRuntimeResponse } from '@/e2e/runtime-transport-gates'
 
 export type { CollaborationAssignmentReceipt as IssueAssignmentReceipt } from '@wegent/collaboration'
 
@@ -968,10 +969,16 @@ export function createDeliveryApi(client: HttpClient) {
       return client.get(`/v1/runtime-tasks/loop-item?${query.toString()}`)
     },
     findCloudContextForTask(task: RuntimeTaskAddress): Promise<CloudTaskContext> {
-      const query = new URLSearchParams({ device_id: task.deviceId, task_id: task.taskId })
-      return client.get(`/v1/runtime-tasks/cloud-context?${query.toString()}`, {
+      const params = { device_id: task.deviceId, task_id: task.taskId }
+      const query = new URLSearchParams(params)
+      const response = client.get<CloudTaskContext>(`/v1/runtime-tasks/cloud-context?${query}`, {
         expectedErrorStatuses: [404],
       })
+      if (import.meta.env.MODE !== 'e2e' && import.meta.env.VITE_WEWORK_E2E !== 'true')
+        return response
+      return response.then(context =>
+        gateRuntimeResponse('runtime_tasks.cloud_context', params, context)
+      )
     },
     getMilestonesCacheScope() {
       return client.getCacheScope?.() ?? client

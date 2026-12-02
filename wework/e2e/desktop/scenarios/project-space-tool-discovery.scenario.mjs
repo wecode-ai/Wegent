@@ -8,6 +8,7 @@ import {
 import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
 import { requestJson } from '../modules/collaboration-cloud-story-checks.mjs'
 import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
+import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { waitForTranscriptState } from '../modules/transcript-restoration.mjs'
@@ -30,6 +31,9 @@ const FOLLOWUP =
   'WEWORK_E2E_SPACE_FOLLOWUP: re-read the same Issue and use its current description.'
 const EDITED_DESCRIPTION = 'SPACE_DISCOVERY_DESCRIPTION_AFTER_EDIT'
 const FOLLOWUP_COMPLETE = 'SPACE_FOLLOWUP_COMPLETE'
+const CONTEXT_GATE = 'cloud-follow-up-background-context'
+const BOARD_TAB = '[data-testid="workspace-tab-select-fixed-board"]'
+const TASK_TAB = '[data-testid="workspace-tab-select-fixed-task"]'
 const ASSISTANTS = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`
 
 // A standalone personal session: only model responses are synthetic.
@@ -134,6 +138,17 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
           { enabled: true, timeoutMs: uiTimeoutMs }
         )
         await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+        if (prompt === FOLLOWUP) {
+          assert.ok(
+            (
+              await control.command(
+                'getText',
+                `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-user"]`
+              )
+            ).includes(FOLLOWUP),
+            'The cloud follow-up must appear immediately while its background context is pending'
+          )
+        }
         await control.command('waitFor', ASSISTANTS, {
           text: completion,
           timeoutMs: modelResponseTimeoutMs,
@@ -152,7 +167,6 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
           uiTimeoutMs
         )
         const original = await cloudFollowup.readTask()
-        await cloudFollowup.editIssue(issue, EDITED_DESCRIPTION)
         steps.push({
           name: 'get_board_item',
           args,
@@ -162,7 +176,10 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
           },
         })
         followup = true
-        await sendAndWait(FOLLOWUP, FOLLOWUP_COMPLETE)
+        await cloudFollowup.duringPendingContext(issue, original, async () => {
+          await cloudFollowup.editIssue(issue, EDITED_DESCRIPTION)
+          await sendAndWait(FOLLOWUP, FOLLOWUP_COMPLETE)
+        })
         await waitForTranscriptState(
           control,
           snapshot => snapshot.pane?.status?.isBusy === false,
@@ -183,7 +200,7 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
 export function createDesktopScenario(options) {
   let cloud
   let story = createDiscoveryStory(options)
-  const { workspacePath, uiTimeoutMs } = options
+  const { resultDir, workspacePath, uiTimeoutMs } = options
   return {
     requiresCloudEnvironment: true,
     setCloudEnvironment(environment) {
@@ -245,6 +262,39 @@ export function createDesktopScenario(options) {
         openProject: () => createCloudProjectFixture(control, workspacePath),
         cloudFollowup: {
           readTask: () => readCloudProjectTask(control, cloud, workspacePath),
+          async duringPendingContext(issue, address, followup) {
+            const binding = await backend('/api/v1/loop-items/' + issue.id + '/tasks', {
+              deviceId: address.deviceId,
+              taskId: address.taskId,
+              executionContext: { workspacePath: address.workspacePath },
+            })
+            assert.equal(binding.task_id, address.taskId)
+            const gates = runtimeTransportGates(control)
+            await control.command('clickWhenEnabled', BOARD_TAB)
+            await gates.arm({
+              id: CONTEXT_GATE,
+              kind: 'response',
+              name: 'runtime_tasks.cloud_context',
+              where: [
+                { path: 'params.device_id', equals: address.deviceId },
+                { path: 'params.task_id', equals: address.taskId },
+              ],
+            })
+            try {
+              await control.command('clickWhenEnabled', TASK_TAB)
+              const held = await gates.wait(CONTEXT_GATE, undefined, uiTimeoutMs)
+              assert.equal(String(held.value.result.loop_item?.id), issue.id)
+              await followup()
+              assert.equal(
+                (await gates.read(CONTEXT_GATE)).deliveries,
+                0,
+                'Cloud follow-up must complete while the original Issue context is pending'
+              )
+              await gates.save(resultDir, 'cloud-follow-up-background-context.json', [CONTEXT_GATE])
+            } finally {
+              await gates.reset()
+            }
+          },
           async editIssue(issue, description) {
             const path = '/api/v1/loop-items/' + issue.id
             const current = await backend(path)
