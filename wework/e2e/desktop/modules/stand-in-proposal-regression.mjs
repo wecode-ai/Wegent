@@ -206,18 +206,33 @@ export function createStandInProposalRegression({
         timeoutMs: modelResponseTimeoutMs,
       })
       const before = await rpc(control, 'runtime.stand_in.personal.get', { userId })
-      try {
-        const { primaryBefore, primaryAfter, delegatedTaskId } = await verifyWorkspace(
-          control,
-          before
-        )
-        assert.ok(primaryBefore.threadId, 'The cloud primary must have an original native thread')
-        assert.equal(primaryAfter.threadId, primaryBefore.threadId)
-        return { primaryThreadId: primaryAfter.threadId, delegatedTaskId }
-      } finally {
-        workspacePhase = null
-        await rpc(control, 'runtime.stand_in.personal.save', { userId, settings: before })
-      }
+      const { primaryBefore, primaryAfter, delegatedTaskId } = await verifyWorkspace(
+        control,
+        before
+      )
+      assert.ok(primaryBefore.threadId, 'The cloud primary must have an original native thread')
+      assert.equal(primaryAfter.threadId, primaryBefore.threadId)
+
+      // Accepting the proposal advances the settings version. Restore only its
+      // workspace changes, based on the current settings.
+      const current = await rpc(control, 'runtime.stand_in.personal.get', { userId })
+      const previousRoleWorkspace = before.roles.find(role => role.id === roleId)?.workspace
+      const restored = await rpc(control, 'runtime.stand_in.personal.save', {
+        userId,
+        settings: {
+          ...current,
+          primary: { ...current.primary, workspace: before.primary.workspace },
+          roles: current.roles.map(role =>
+            role.id === roleId ? { ...role, workspace: previousRoleWorkspace } : role
+          ),
+        },
+      })
+      assert.deepEqual(restored.primary.workspace, before.primary.workspace)
+      assert.deepEqual(
+        restored.roles.find(role => role.id === roleId)?.workspace,
+        previousRoleWorkspace
+      )
+      return { primaryThreadId: primaryAfter.threadId, delegatedTaskId }
     },
     async handleHttp(req, response, url) {
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
