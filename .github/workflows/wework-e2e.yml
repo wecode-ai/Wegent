@@ -378,11 +378,43 @@ jobs:
           zstd --version
           zstd -t "$archive"
 
-      - name: Upload Wework desktop Core E2E build
+      - name: Split shared Wework desktop E2E archive
+        run: node .github/scripts/wework-core-e2e-transport.mjs split .ci-artifacts/wework-core-e2e-build.tar.zst
+
+      - name: Upload Wework desktop Core E2E build part 0
         uses: actions/upload-artifact@v4
         with:
-          name: wework-desktop-core-e2e-build
-          path: .ci-artifacts/wework-core-e2e-build.tar.zst
+          name: wework-desktop-core-e2e-build-part-0
+          path: |
+            .ci-artifacts/wework-core-e2e-build.tar.zst.part-0
+            .ci-artifacts/wework-core-e2e-build.tar.zst.sha256
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      - name: Upload Wework desktop Core E2E build part 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: wework-desktop-core-e2e-build-part-1
+          path: .ci-artifacts/wework-core-e2e-build.tar.zst.part-1
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      - name: Upload Wework desktop Core E2E build part 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: wework-desktop-core-e2e-build-part-2
+          path: .ci-artifacts/wework-core-e2e-build.tar.zst.part-2
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      - name: Upload Wework desktop Core E2E build part 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: wework-desktop-core-e2e-build-part-3
+          path: .ci-artifacts/wework-core-e2e-build.tar.zst.part-3
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
@@ -466,11 +498,14 @@ jobs:
       - name: Download Wework desktop Core E2E build
         uses: actions/download-artifact@v6
         with:
-          name: wework-desktop-core-e2e-build
+          pattern: wework-desktop-core-e2e-build-part-*
+          merge-multiple: true
           path: .ci-artifacts
 
       - name: Restore Wework desktop Core E2E build
-        run: .github/scripts/restore-wework-core-e2e-build.sh
+        run: |
+          node .github/scripts/wework-core-e2e-transport.mjs join .ci-artifacts/wework-core-e2e-build.tar.zst
+          .github/scripts/restore-wework-core-e2e-build.sh
 
       - name: Set up Collaboration frontend
         if: contains(matrix.segments, 'collaboration-shared-core') || contains(matrix.segments, 'collaboration-agent-automation-chain')
@@ -988,11 +1023,14 @@ jobs:
       - name: Download shared Wework desktop E2E build
         uses: actions/download-artifact@v6
         with:
-          name: wework-desktop-core-e2e-build
+          pattern: wework-desktop-core-e2e-build-part-*
+          merge-multiple: true
           path: .ci-artifacts
 
       - name: Restore shared Wework desktop E2E build
-        run: .github/scripts/restore-wework-core-e2e-build.sh
+        run: |
+          node .github/scripts/wework-core-e2e-transport.mjs join .ci-artifacts/wework-core-e2e-build.tar.zst
+          .github/scripts/restore-wework-core-e2e-build.sh
 
       - name: Restore shared Python dependencies
         uses: ./.github/actions/setup-python-uv-cache
@@ -1182,11 +1220,14 @@ jobs:
       - name: Download shared Wework desktop E2E build
         uses: actions/download-artifact@v6
         with:
-          name: wework-desktop-core-e2e-build
+          pattern: wework-desktop-core-e2e-build-part-*
+          merge-multiple: true
           path: .ci-artifacts
 
       - name: Restore shared Wework desktop E2E build
-        run: .github/scripts/restore-wework-core-e2e-build.sh
+        run: |
+          node .github/scripts/wework-core-e2e-transport.mjs join .ci-artifacts/wework-core-e2e-build.tar.zst
+          .github/scripts/restore-wework-core-e2e-build.sh
 
       - name: Run Wework desktop ${{ matrix.name }} E2E
         env:
@@ -1373,13 +1414,20 @@ jobs:
         if: steps.publication.outputs.required == 'true'
         uses: actions/download-artifact@v6
         with:
-          name: wework-desktop-core-e2e-build
+          pattern: wework-desktop-core-e2e-build-part-*
+          merge-multiple: true
           path: .ci-artifacts
 
       - name: Publish PR-scoped Wework desktop build cache
         if: steps.publication.outputs.required == 'true'
         working-directory: .ci-artifacts
         run: |
+          archive=wework-core-e2e-build.tar.zst
+          expected="$(cat "$archive.sha256")"
+          [[ "$expected" =~ ^[a-f0-9]{64}$ ]]
+          for part in 0 1 2 3; do test -s "$archive.part-$part"; done
+          cat "$archive.part-0" "$archive.part-1" "$archive.part-2" "$archive.part-3" > "$archive"
+          printf '%s  %s\n' "$expected" "$archive" | sha256sum -c -
           oras push --artifact-type application/vnd.wegent.wework-core-e2e-build.v1 \
             "$CACHE_PUBLICATION_REF" wework-core-e2e-build.tar.zst:application/zstd
 

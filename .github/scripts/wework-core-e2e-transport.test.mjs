@@ -5,6 +5,7 @@ import {
   chmodSync,
   copyFileSync,
   cpSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -18,7 +19,9 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import {
   deduplicateCodex,
+  joinArchive,
   materializeCodex,
+  splitArchive,
 } from "./wework-core-e2e-transport.mjs";
 
 const scripts = resolve(".github/scripts");
@@ -108,7 +111,7 @@ test("symbolic-link Codex roots are rejected before changing any files", async (
   assert.throws(() => materializeCodex(build), /Expected directory/);
 });
 
-test("the real archive and restore scripts round-trip every Codex file independently", (t) => {
+test("the real archive and restore scripts round-trip every Codex file independently", async (t) => {
   const { root, packaged } = fixture(t);
   const repo = join(root, "repo");
   const app = join(repo, "wework/electron/release/WeWork-linux-x64");
@@ -178,6 +181,11 @@ for (const name of ['socket.io-client.cjs', 'lz-string.cjs', 'yaml.cjs', 'mobile
   );
   const rawCli = join(raw, "wework-core-e2e-build/codex", target, executable);
   assert.equal(lstatSync(rawApp).ino, lstatSync(rawCli).ino);
+  const complete = readFileSync(archive);
+  await splitArchive(archive);
+  rmSync(archive);
+  await joinArchive(archive);
+  assert.deepEqual(readFileSync(archive), complete);
   run("bash", [join(scripts, "restore-wework-core-e2e-build.sh")], options);
   const restored = join(repo, ".ci-artifacts/wework-core-e2e-build");
   for (const name of runtimeArchives)
@@ -209,4 +217,26 @@ for (const name of ['socket.io-client.cjs', 'lz-string.cjs', 'yaml.cjs', 'mobile
     options,
   );
   assert.notEqual(broken.status, 0);
+});
+
+test("a missing or corrupt transport part cannot replace an archive", async (t) => {
+  const { root } = fixture(t);
+  const archive = join(root, "archive.tar.zst");
+  const expected = randomBytes(128 * 1024 + 1);
+  write(archive, expected);
+  await splitArchive(archive);
+  const part = `${archive}.part-2`;
+  const correct = readFileSync(part);
+  rmSync(part);
+  await assert.rejects(joinArchive(archive), /ENOENT/);
+  assert.deepEqual(readFileSync(archive), expected);
+  write(part, Buffer.alloc(correct.length));
+  await assert.rejects(joinArchive(archive), /checksum mismatch/);
+  assert.deepEqual(readFileSync(archive), expected);
+  write(part, correct);
+  rmSync(archive);
+  await joinArchive(archive);
+  assert.deepEqual(readFileSync(archive), expected);
+  assert.equal(existsSync(part), false);
+  assert.equal(existsSync(`${archive}.sha256`), false);
 });
