@@ -120,10 +120,17 @@ def _request_skill_plan(metadata: Dict[str, Any]) -> Dict[str, Any]:
 class SandboxSkillSynchronizer:
     """Fetch task Skills and require executor confirmation before sandbox use."""
 
-    async def resolve(self, sandbox: Sandbox) -> ResolvedTaskSkills:
-        """Resolve the task's Skills with its task-scoped authorization token."""
+    async def resolve(
+        self,
+        sandbox: Sandbox,
+        *,
+        activation_metadata: Dict[str, Any] | None = None,
+    ) -> ResolvedTaskSkills:
+        """Resolve task Skills and use only the current activation's bot plan."""
         required = required_skill_names(sandbox.metadata)
-        request_plan = _request_skill_plan(sandbox.metadata)
+        request_plan = _request_skill_plan(
+            sandbox.metadata if activation_metadata is None else activation_metadata
+        )
         auth_token = str(sandbox.metadata.get("auth_token") or "").strip()
         if not auth_token:
             if required:

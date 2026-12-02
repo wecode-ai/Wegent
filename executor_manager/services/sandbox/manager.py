@@ -497,7 +497,7 @@ class SandboxManager(metaclass=SingletonMeta):
             # A Skill transport failure must not leave a healthy runtime expired.
             sandbox.extend_timeout(timeout)
             self._merge_activation_metadata(sandbox, metadata, bot_config)
-            error = await self._prepare_sandbox_skills(sandbox, base_url)
+            error = await self._prepare_sandbox_skills(sandbox, base_url, metadata)
 
         # Workspace or skill preparation can outlive the lease while a new owner
         # creates a replacement. Persist only if both ownership and identity hold.
@@ -580,11 +580,13 @@ class SandboxManager(metaclass=SingletonMeta):
         return None
 
     async def _prepare_sandbox_skills(
-        self, sandbox: Sandbox, base_url: str
+        self, sandbox: Sandbox, base_url: str, activation_metadata: Dict[str, Any]
     ) -> Optional[str]:
         """Synchronize newly active Skills before reusing a running sandbox."""
         try:
-            resolved = await self._skill_synchronizer.resolve(sandbox)
+            resolved = await self._skill_synchronizer.resolve(
+                sandbox, activation_metadata=activation_metadata
+            )
             desired_fingerprint = resolved.fingerprint
             if sandbox.metadata.get("synced_skill_fingerprint") == desired_fingerprint:
                 self._record_skill_sync_success(sandbox, resolved)

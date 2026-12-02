@@ -236,6 +236,12 @@ async def test_resolve_merges_required_request_scoped_skill(mocker):
     assert resolved.preload_skill_refs["report-export"]["skill_id"] == 44
     assert "inactive" not in resolved.skills
 
+    sandbox.metadata["required_skills"] = ["report-export"]
+    reused = await SandboxSkillSynchronizer().resolve(sandbox, activation_metadata={})
+
+    assert reused.skill_refs["report-export"]["skill_id"] == 6
+    assert reused.preload_skill_refs["report-export"]["skill_id"] == 6
+
 
 @pytest.mark.asyncio
 async def test_resolve_requires_task_id_when_auth_token_is_present():
