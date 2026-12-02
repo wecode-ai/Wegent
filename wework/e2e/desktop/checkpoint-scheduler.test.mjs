@@ -173,10 +173,11 @@ test('keeps the strict runtime load budget isolated from other Electron workload
   assert.deepEqual(overlaps, [])
 })
 
-test('isolates the task flow and CPU benchmarks on Linux Core only', async () => {
+test('isolates task flows, filesystem tracing and CPU benchmarks on Linux Core only', async () => {
   const isolated = [
     'core-task-flow',
     'human-interactions-hidden',
+    'idle-filesystem-io',
     'idle-executor-requests',
     'executor-stream-recovery',
   ]

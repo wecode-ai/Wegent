@@ -48,6 +48,26 @@ pub(crate) fn tools() -> Vec<Value> {
             &["url"],
         ),
         tool(
+            "browser_reload",
+            "Reload the current page in the Wework built-in browser and wait for the reload to finish. Use this instead of pressing Meta+r/F5 or reopening the same URL.",
+            &["timeoutMs", "includeJson"],
+            &[],
+        ),
+        tool(
+            "browser_reload_and_inspect",
+            "Reload the current page in the Wework built-in browser, wait for page stability, then return structured page inspection. Use this instead of pressing Meta+r/F5 or reopening the same URL.",
+            &[
+                "condition",
+                "pollMs",
+                "quietMs",
+                "timeoutMs",
+                "inspectOptions",
+                "inspectTimeoutMs",
+                "includeJson",
+            ],
+            &[],
+        ),
+        tool(
             "browser_snapshot",
             "Deprecated text-only page read. Use browser_inspect for structured page inspection and browser_take_screenshot for screenshots.",
             &["includeJson"],
@@ -55,8 +75,18 @@ pub(crate) fn tools() -> Vec<Value> {
         ),
         tool(
             "browser_click",
-            "Click an element by inspect index/ref or a specific CSS selector. A requested click is complete only when this action succeeds.",
-            &["ref", "index", "inspectId", "selector", "timeoutMs", "includeJson"],
+            "Click an element by inspect index/ref, semantic role/name, or a specific CSS selector. A requested click is complete only when this action succeeds.",
+            &[
+                "ref",
+                "index",
+                "inspectId",
+                "selector",
+                "role",
+                "name",
+                "exact",
+                "timeoutMs",
+                "includeJson",
+            ],
             &[],
         ),
         tool(
@@ -67,12 +97,15 @@ pub(crate) fn tools() -> Vec<Value> {
         ),
         tool(
             "browser_type",
-            "Append text to an editable element by inspect index/ref or CSS selector.",
+            "Append text to an editable element by inspect index/ref, semantic role/name, or CSS selector.",
             &[
                 "ref",
                 "index",
                 "inspectId",
                 "selector",
+                "role",
+                "name",
+                "exact",
                 "text",
                 "timeoutMs",
                 "includeJson",
@@ -81,12 +114,15 @@ pub(crate) fn tools() -> Vec<Value> {
         ),
         tool(
             "browser_fill",
-            "Replace an editable element's value by inspect index/ref or CSS selector. Continue any separately requested click or submit action after filling.",
+            "Replace an editable element's value by inspect index/ref, semantic role/name, or CSS selector. Continue any separately requested click or submit action after filling.",
             &[
                 "ref",
                 "index",
                 "inspectId",
                 "selector",
+                "role",
+                "name",
+                "exact",
                 "text",
                 "timeoutMs",
                 "includeJson",
@@ -100,7 +136,7 @@ pub(crate) fn tools() -> Vec<Value> {
         ),
         combined_target_tool(
             "browser_fill_and_inspect",
-            "Fill an editable element, wait for page stability, then return structured page inspection.",
+            "Fill an editable element, wait for page stability, then return structured page inspection. Prefer browser_batch instead whenever filling is immediately followed by clicking Send/Submit or pressing Enter.",
             &["text"],
         ),
         combined_target_tool(
@@ -116,6 +152,9 @@ pub(crate) fn tools() -> Vec<Value> {
                 "index",
                 "inspectId",
                 "selector",
+                "role",
+                "name",
+                "exact",
                 "key",
                 "timeoutMs",
                 "includeJson",
@@ -150,6 +189,9 @@ pub(crate) fn tools() -> Vec<Value> {
                 "index",
                 "inspectId",
                 "selector",
+                "role",
+                "name",
+                "exact",
                 "value",
                 "values",
                 "by",
@@ -166,11 +208,28 @@ pub(crate) fn tools() -> Vec<Value> {
                 "index",
                 "inspectId",
                 "selector",
+                "role",
+                "name",
+                "exact",
                 "checked",
                 "timeoutMs",
                 "includeJson",
             ],
             &["checked"],
+        ),
+        tool(
+            "browser_batch",
+            "Execute up to 10 sequential browser actions in a single round-trip (reusing one CDP session, bounded to a 40s execution budget) and optionally inspect the resulting page. Supports inspect index/ref, CSS selector, or visible semantic targets (`role` + `name`); steps targeting dynamic controls after a prior mutation automatically wait briefly for the target to appear, and `inspectAfter: true` auto-settles page stability before inspecting.",
+            &[
+                "steps",
+                "inspectAfter",
+                "inspectOptions",
+                "autoSettle",
+                "settleMs",
+                "timeoutMs",
+                "includeJson",
+            ],
+            &["steps"],
         ),
         tool(
             "browser_wait_for",
@@ -280,6 +339,9 @@ fn target_tool(name: &str, description: &str) -> Value {
             "index",
             "inspectId",
             "selector",
+            "role",
+            "name",
+            "exact",
             "timeoutMs",
             "includeJson",
         ],
@@ -296,6 +358,9 @@ fn combined_target_tool(name: &str, description: &str, required: &[&str]) -> Val
             "index",
             "inspectId",
             "selector",
+            "role",
+            "name",
+            "exact",
             "text",
             "condition",
             "pollMs",
@@ -368,20 +433,34 @@ fn property_schema(name: &str) -> Value {
             "type": "string",
             "description": "CSS selector when no fresh inspect ref/index is available; use it with the same action tool."
         }),
+        "role" => json!({
+            "type": "string",
+            "description": "Optional WAI-ARIA role for semantic target matching (e.g. button, link, textbox, menuitem, menuitemcheckbox, option, tab, checkbox, switch)."
+        }),
+        "name" => json!({
+            "type": "string",
+            "description": "Visible accessible name, label, placeholder, or button text for semantic target matching (exact match preferred, case-insensitive substring fallback unless exact=true)."
+        }),
         "text" => json!({ "type": "string" }),
         "value" => json!({ "type": "string" }),
         "values" => json!({ "type": "array", "items": { "type": "string" } }),
-        "checked" | "interactiveOnly" | "includeTextBlocks" | "includeHidden" | "includeJson"
-        | "reset" => {
+        "checked" | "exact" | "autoSettle" | "interactiveOnly" | "includeTextBlocks"
+        | "includeHidden" | "includeJson" | "inspectAfter" | "reset" => {
             json!({ "type": "boolean" })
         }
+        "steps" => batch_steps_schema(),
         "width" => json!({ "type": "integer", "minimum": 240, "maximum": 4096 }),
         "height" => json!({ "type": "integer", "minimum": 160, "maximum": 4096 }),
         "x" | "y" | "amount" | "maxNodes" | "maxTextChars" | "maxNameChars" | "maxValueChars"
-        | "viewportMargin" | "pollMs" | "quietMs" | "timeoutMs" | "inspectTimeoutMs" => {
+        | "viewportMargin" | "pollMs" | "quietMs" | "settleMs" | "waitForTargetMs"
+        | "timeoutMs" | "inspectTimeoutMs" => {
             json!({ "type": "number" })
         }
-        "condition" | "inspectOptions" => json!({ "type": "object" }),
+        "condition" => json!({
+            "type": "object",
+            "description": "Wait condition object. Supported keys: textVisible (or text), selectorVisible, selectorAttached (or selector), urlIncludes (or url), urlMatches, titleIncludes, expression, waitUntil ('pageStable' | 'domStable')."
+        }),
+        "inspectOptions" => json!({ "type": "object" }),
         "kinds" => json!({
             "type": "array",
             "items": { "type": "string", "enum": ["cookies", "cache", "storage", "history"] },
@@ -389,4 +468,86 @@ fn property_schema(name: &str) -> Value {
         }),
         _ => json!({ "type": "string" }),
     }
+}
+
+fn batch_steps_schema() -> Value {
+    let mut properties = Map::new();
+    properties.insert(
+        "action".to_owned(),
+        json!({
+            "type": "string",
+            "enum": [
+                "open",
+                "reload",
+                "click",
+                "clickCoordinates",
+                "fill",
+                "type",
+                "press",
+                "hover",
+                "focus",
+                "select",
+                "setChecked",
+                "scroll",
+                "scrollIntoView",
+                "waitFor",
+                "inspect"
+            ]
+        }),
+    );
+    for field in [
+        "url",
+        "ref",
+        "index",
+        "inspectId",
+        "selector",
+        "role",
+        "name",
+        "exact",
+        "waitForTargetMs",
+        "text",
+        "key",
+        "value",
+        "values",
+        "by",
+        "checked",
+        "x",
+        "y",
+        "direction",
+        "amount",
+        "mode",
+        "interactiveOnly",
+        "includeTextBlocks",
+        "includeHidden",
+        "includeJson",
+        "maxNodes",
+        "maxTextChars",
+        "maxNameChars",
+        "maxValueChars",
+        "viewportMargin",
+        "waitUntil",
+        "fn",
+        "expression",
+        "urlIncludes",
+        "urlMatches",
+        "titleIncludes",
+        "condition",
+        "pollMs",
+        "quietMs",
+        "timeoutMs",
+    ] {
+        properties.insert(field.to_owned(), property_schema(field));
+    }
+    json!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 10,
+        "description": "Ordered browser steps to run sequentially (max 10). Each step requires `action` (open, reload, click, clickCoordinates, fill, type, press, hover, focus, select, setChecked, scroll, scrollIntoView, waitFor, inspect) plus that action's fields (`clickCoordinates` requires both `x` and `y`).",
+        "items": {
+            "type": "object",
+            "required": ["action"],
+            "properties": Value::Object(properties),
+            "additionalProperties": false
+        }
+    })
 }

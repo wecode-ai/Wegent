@@ -6,7 +6,15 @@ import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 export const CURSOR_FADE_MS = 180
 const CURSOR_CURVE_THRESHOLD = 196
 const CURSOR_SPRING_DAMPING = 0.9
-const CURSOR_SPRING_DURATION_MULTIPLIER = 3_000
+const CURSOR_ARRIVAL_PROGRESS_THRESHOLD = 0.995
+const CURSOR_SPRING_MAX_DURATION_MULTIPLIER = 1_400
+const CURSOR_RIPPLE_SIZE_PX = 28
+const CURSOR_RIPPLE_DURATION_MS = 380
+const CURSOR_REDUCED_RIPPLE_DURATION_MS = 240
+const CURSOR_PRESS_DURATION_MS = 160
+const CURSOR_SETTLE_DURATION_MS = 1_410
+const CURSOR_SETTLE_PERIOD_MS = 660
+const CURSOR_SETTLE_MAX_ROTATION_DEG = 12.5
 interface CursorPoint {
   x: number
   y: number
@@ -20,11 +28,17 @@ export function createBrowserAgentCursorPort() {
   let visible = false
   let currentLabel: string | null = null
   let lease: symbol | null = null
+  const activeRipples = new Set<() => void>()
   function stop() {
     if (animationFrame !== null) window.cancelAnimationFrame(animationFrame)
     if (arrivalTimer !== null) window.clearTimeout(arrivalTimer)
     animationFrame = null
     arrivalTimer = null
+  }
+  function clearRipples() {
+    for (const removeRipple of Array.from(activeRipples)) {
+      removeRipple()
+    }
   }
   return {
     bind(
@@ -58,6 +72,7 @@ export function createBrowserAgentCursorPort() {
         acknowledgedSequence = 0
         currentPoint = null
         visible = false
+        clearRipples()
       }
       const cleanup = () => {
         if (lease !== binding) return
@@ -67,11 +82,13 @@ export function createBrowserAgentCursorPort() {
         })
         lease = null
         stop()
+        if (!element.isConnected) clearRipples()
       }
       if (!cursor || cursor.label !== label || !isCurrent()) {
         visible = false
         element.dataset.visible = 'false'
         element.style.opacity = '0'
+        clearRipples()
         return cleanup
       }
       const scheduleArrival = (delayMs: number) => {
@@ -104,6 +121,7 @@ export function createBrowserAgentCursorPort() {
         element.dataset.visible = 'false'
         element.style.opacity = '0'
         motionElement.style.transform = 'rotate(0deg) scale(1)'
+        clearRipples()
         return cleanup
       }
 
@@ -112,6 +130,25 @@ export function createBrowserAgentCursorPort() {
       const distance = previous ? distanceBetween(previous, point) : 0
       const shouldMove =
         visible && previous !== null && cursor.animateMovement && !reducedMotion && distance >= 0.5
+      const isNewMove = cursor.moveSequence > acknowledgedSequence
+      const triggerArrivalFeedback = () => {
+        if (!isNewMove) return
+        spawnArrivalRipple(element.parentElement, point, reducedMotion, activeRipples)
+        if (reducedMotion) return
+        const settleStartedAt = performance.now()
+        const animateSettle = (now: number) => {
+          if (!isCurrent()) return
+          const elapsedMs = Math.max(0, now - settleStartedAt)
+          if (elapsedMs >= CURSOR_SETTLE_DURATION_MS) {
+            animationFrame = null
+            motionElement.style.transform = 'rotate(0deg) scale(1)'
+            return
+          }
+          renderCursorSettle(motionElement, elapsedMs)
+          animationFrame = window.requestAnimationFrame(animateSettle)
+        }
+        animationFrame = window.requestAnimationFrame(animateSettle)
+      }
 
       visible = true
       element.dataset.visible = 'true'
@@ -120,14 +157,15 @@ export function createBrowserAgentCursorPort() {
       if (!shouldMove || !previous) {
         currentPoint = point
         renderCursor(element, motionElement, point, 0, 1)
-        scheduleArrival(reducedMotion ? 0 : CURSOR_FADE_MS)
+        scheduleArrival(0)
+        triggerArrivalFeedback()
         return cleanup
       }
 
       const curved = distance > CURSOR_CURVE_THRESHOLD
       const control = curved ? curveControlPoint(previous, point, element.parentElement) : null
-      const responseSeconds = curved ? Math.min(0.34, 0.24 + distance / 4_000) : 0.22
-      const durationMs = responseSeconds * CURSOR_SPRING_DURATION_MULTIPLIER
+      const responseSeconds = curved ? Math.min(0.28, 0.21 + distance / 6_000) : 0.19
+      const maxDurationMs = responseSeconds * CURSOR_SPRING_MAX_DURATION_MULTIPLIER
       const startedAt = performance.now()
       const animate = (now: number) => {
         if (!isCurrent()) return
@@ -149,11 +187,12 @@ export function createBrowserAgentCursorPort() {
         )
         currentPoint = nextPoint
         renderCursor(element, motionElement, nextPoint, rotation, 1 - motionAmount * 0.12)
-        if (elapsedMs >= durationMs) {
+        if (progress >= CURSOR_ARRIVAL_PROGRESS_THRESHOLD || elapsedMs >= maxDurationMs) {
           animationFrame = null
           currentPoint = point
           renderCursor(element, motionElement, point, 0, 1)
           scheduleArrival(0)
+          triggerArrivalFeedback()
           return
         }
         animationFrame = window.requestAnimationFrame(animate)
@@ -163,6 +202,73 @@ export function createBrowserAgentCursorPort() {
       return cleanup
     },
   }
+}
+
+function spawnArrivalRipple(
+  container: HTMLElement | null,
+  point: CursorPoint,
+  reducedMotion: boolean,
+  activeRipples: Set<() => void>
+) {
+  if (!container || !container.isConnected) return
+  const ripple = container.ownerDocument.createElement('div')
+  const radius = CURSOR_RIPPLE_SIZE_PX / 2
+  ripple.dataset.testid = 'workspace-browser-agent-cursor-ripple'
+  ripple.setAttribute('aria-hidden', 'true')
+  Object.assign(ripple.style, {
+    position: 'absolute',
+    left: `${roundCursorValue(point.x - radius)}px`,
+    top: `${roundCursorValue(point.y - radius)}px`,
+    width: `${CURSOR_RIPPLE_SIZE_PX}px`,
+    height: `${CURSOR_RIPPLE_SIZE_PX}px`,
+    borderRadius: '9999px',
+    border: '2px solid rgb(59 130 246 / 85%)',
+    backgroundColor: 'rgb(59 130 246 / 18%)',
+    boxShadow: '0 0 10px rgb(59 130 246 / 45%)',
+    pointerEvents: 'none',
+    willChange: 'transform, opacity',
+  })
+  container.appendChild(ripple)
+  const durationMs = reducedMotion ? CURSOR_REDUCED_RIPPLE_DURATION_MS : CURSOR_RIPPLE_DURATION_MS
+  let fallbackTimer: number | null = null
+  const remove = () => {
+    if (fallbackTimer !== null) {
+      window.clearTimeout(fallbackTimer)
+      fallbackTimer = null
+    }
+    activeRipples.delete(remove)
+    ripple.remove()
+  }
+  activeRipples.add(remove)
+  fallbackTimer = window.setTimeout(remove, durationMs + 80)
+  if (typeof ripple.animate === 'function') {
+    const keyframes = reducedMotion
+      ? [{ opacity: 0.75 }, { opacity: 0 }]
+      : [
+          { transform: 'scale(0.35)', opacity: 0.92 },
+          { transform: 'scale(1.65)', opacity: 0 },
+        ]
+    const animation = ripple.animate(keyframes, {
+      duration: durationMs,
+      easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+      fill: 'forwards',
+    })
+    animation.onfinish = remove
+    animation.oncancel = remove
+  }
+}
+
+function renderCursorSettle(motionElement: HTMLDivElement, elapsedMs: number) {
+  const pressScale =
+    elapsedMs < CURSOR_PRESS_DURATION_MS
+      ? 1 - 0.16 * Math.sin((elapsedMs / CURSOR_PRESS_DURATION_MS) * Math.PI)
+      : 1
+  const envelope = Math.sin(Math.min(1, elapsedMs / CURSOR_SETTLE_DURATION_MS) * Math.PI)
+  const rotation =
+    CURSOR_SETTLE_MAX_ROTATION_DEG *
+    Math.sin((elapsedMs / CURSOR_SETTLE_PERIOD_MS) * Math.PI * 2) *
+    envelope
+  motionElement.style.transform = `rotate(${roundCursorValue(rotation)}deg) scale(${roundCursorValue(pressScale)})`
 }
 
 function renderCursor(

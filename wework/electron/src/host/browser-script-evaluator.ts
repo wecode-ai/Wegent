@@ -4,6 +4,8 @@ import { withDebuggerSession } from './debugger-session.js'
 export interface BrowserScriptEvaluationOptions {
   awaitPromise?: boolean
   readOnly?: boolean
+  timeoutMs?: number
+  signal?: AbortSignal
 }
 
 export class BrowserExpressionError extends Error {
@@ -24,7 +26,16 @@ export class BrowserScriptEvaluator {
     expression: string,
     options: BrowserScriptEvaluationOptions = {}
   ): Promise<unknown> {
+    if (options.signal?.aborted) {
+      throw new Error('Browser operation cancelled')
+    }
     const awaitPromise = options.readOnly ? false : (options.awaitPromise ?? true)
+    const timeoutMs =
+      typeof options.timeoutMs === 'number' &&
+      Number.isFinite(options.timeoutMs) &&
+      options.timeoutMs > 0
+        ? Math.ceil(options.timeoutMs)
+        : undefined
     let complete: (() => void) | undefined
     const action = !awaitPromise
       ? new Promise<void>(resolve => {
@@ -34,12 +45,16 @@ export class BrowserScriptEvaluator {
     if (action) this.actions.add(action)
     try {
       return await withDebuggerSession(this.contents, async target => {
+        if (options.signal?.aborted) {
+          throw new Error('Browser operation cancelled')
+        }
         const { result, exceptionDetails } = await target.sendCommand('Runtime.evaluate', {
           expression,
           returnByValue: true,
           awaitPromise,
           userGesture: !options.readOnly,
           ...(options.readOnly ? { throwOnSideEffect: true } : {}),
+          ...(timeoutMs !== undefined ? { timeout: timeoutMs } : {}),
         })
         if (exceptionDetails) {
           const description = exceptionDetails.exception?.description ?? exceptionDetails.text
