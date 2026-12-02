@@ -82,6 +82,7 @@ impl SpawnTurnRequest {
             "runtime_generated_user_message",
             "additionalContext",
             "additional_context",
+            command_journal::INTERRUPTED_TURN,
         ] {
             self.request.extra.remove(key);
         }

@@ -104,7 +104,8 @@ fn interrupted_native_binding(
     link: &RuntimeTaskLink,
     command: &RuntimeCommand,
 ) -> Option<(String, String)> {
-    if matches!(link.status.as_str(), "archived" | "cancelled" | "failed")
+    // The command receipt owns recovery even if a past preflight marked the task failed.
+    if matches!(link.status.as_str(), "archived" | "cancelled")
         || link.interaction_status.is_some()
         || link.goal_status.as_deref() == Some("active")
         || link.runtime_handle["executionRequest"]["runtime_command_id"] != command.id
