@@ -22,6 +22,28 @@ sidebar_position: 89
 
 按 navigation_link_opened 的 entry 和 destination 观察回流入口。native 表示由系统链接唤起并完成导航，in_app 表示应用内链接完成导航。统计同会话内随后完成成果行为的独立标识，再比较下周复用。此事件不携带链接、来源站点或资源标识，也无法确认点击者由哪位用户邀请。
 
+## 来宾事项触达
+
+`invited_issue_detail_viewed` 表示拥有事项详情权限的来宾实际看到了对应面板。每次打开最多记录一次，重复访问可以产生多个事件。以完整自然周内观测到该事件的独立标识为队列，按标识计算首次触达后 7 天内产生桌面成果行为的比例，并与前一完整周的同龄队列比较。两个队列都要走满后续 7 天。这个口径描述来宾后续采用，不能用发送端的项目成员邀请数作为分母，项目成员与事项来宾是两种授权关系。
+
+## 核对复制事件覆盖
+
+按平台、构建版本比较成功复制的产物类型。旧桌面版本可能缺少类型，且共享 Markdown 的复制曾被归为聊天复制。分析助手成果采用时只比较实现了新口径的版本。重复复制可以是正常操作，按标识去重可衡量采用范围；仅凭事件次数无法判断重复投递。
+
+移动端以同意遥测且被采样的匿名安装标识为单位。在支持版本上，取首次观测到 mobile_app_installed 且已满 24 小时的安装为分母，统计随后 24 小时内成功复制助手输出的安装占比。移动端只计整条回复和代码块。桌面和移动端分开计算。
+
+```sql
+SELECT event, properties.app_version AS version, properties.output_kind AS kind,
+       count() AS copies, uniqExact(distinct_id) AS identifiers
+FROM events
+WHERE ((event = 'ai_output_action_completed' AND properties.action = 'copy')
+       OR event = 'mobile_ai_output_copied')
+  AND timestamp >= toStartOfDay(now()) - INTERVAL 7 DAY
+  AND timestamp < toStartOfDay(now())
+GROUP BY event, version, kind
+ORDER BY version, copies DESC
+```
+
 ## 周度分析示例
 
 以下 HogQL 比较连续两个完整的七天窗口，以前一窗口创建过会话的标识为队列，衡量已采用者的重复采用和未采用者的首次观测采用。生产报告固定窗口截止日期、时区和版本，排除尚未走完观察窗的队列。
@@ -33,14 +55,14 @@ SELECT count() AS creators,
        countIf(first_value = 0 AND next_value > 0) AS newly_observed
 FROM (
   SELECT distinct_id,
-         countIf(event = 'conversation_created' AND timestamp < now() - INTERVAL 7 DAY) AS creates,
-         countIf(value_action AND timestamp < now() - INTERVAL 7 DAY) AS first_value,
-         countIf(value_action AND timestamp >= now() - INTERVAL 7 DAY) AS next_value
+         countIf(event = 'conversation_created' AND timestamp < toStartOfDay(now()) - INTERVAL 7 DAY) AS creates,
+         countIf(value_action AND timestamp < toStartOfDay(now()) - INTERVAL 7 DAY) AS first_value,
+         countIf(value_action AND timestamp >= toStartOfDay(now()) - INTERVAL 7 DAY) AS next_value
   FROM (
     SELECT distinct_id, event, timestamp,
            (event = 'delivery_completed' OR (event = 'ai_output_action_completed'
              AND properties.action IN ('copy','apply','run','accept'))) AS value_action
-    FROM events WHERE timestamp >= now() - INTERVAL 14 DAY AND timestamp < now()
+    FROM events WHERE timestamp >= toStartOfDay(now()) - INTERVAL 14 DAY AND timestamp < toStartOfDay(now())
   )
   GROUP BY distinct_id HAVING creates > 0
 )

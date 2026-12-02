@@ -104,7 +104,7 @@ Older builds emitted AI events in a different shape: `runtime-<id>` trace ids wi
 
 Beyond the lifecycle and AI analytics events above, the client reports bounded metadata about the quality loop and friction points so product decisions can be informed without exposing content:
 
-- `ai_output_action_completed` (`action`: `copy`, `open_file`, `run`, `apply`, `expand`, `accept`, or `reject`; `source`: `chat`, `workbench`, or `board`) — emitted when the user acts on an AI output, such as copying a code block or opening a file the agent touched. It records only the action type, never the copied text or file path.
+- `ai_output_action_completed` — Desktop chat emits `action=copy` after a successful copy of a full assistant reply, code block or table, with `output_kind` set to `assistant_message`, `code_block` or `table` respectively. The event excludes clipboard contents. For successful copies of assistant reply content, `output_kind` identifies the whole reply (`assistant_message`), a code block (`code_block`), or a Markdown table (`table`). Older events may omit this property.
 - `generation_regenerated` — emitted when a task runs again after a previous run, signaling the user re-asked/modified their request. It is counted separately from `task_interrupted`: re-asking queues a new turn and never marks the run as stopped.
 - `task_interrupted` — emitted only when the user explicitly stops a running response (the pause button or "interrupt and send"); `after_first_response` distinguishes stopping before versus after the first response. A normal re-ask does not fire this event.
 - `task_retried` — emitted when the same task is re-run within 60 seconds of a previous completion (`previous_result`), signaling impatience or a failing flow.
