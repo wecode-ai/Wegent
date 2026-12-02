@@ -493,7 +493,7 @@ impl RuntimeWorkRpcHandler {
             "runtime.hooks.test" => boxed_rpc(move || async move { self.test_hook(payload).await }),
             "runtime.runner.catalog" => boxed_rpc(move || async move {
                 if let Some(projects) = payload.get("codeProjects") {
-                    return self.control_list_projects(projects);
+                    return self.control_list_projects(projects, true);
                 }
                 self.runner_catalog().await
             }),

@@ -65,6 +65,15 @@ pub(super) fn normalize_stand_in_identity(
         .get_mut("workspace")
         .and_then(Value::as_object_mut)
         .is_some_and(|workspace| workspace.remove("workspacePath").is_some());
+    if let Some(options) = identity
+        .get_mut("modelOptions")
+        .and_then(Value::as_object_mut)
+    {
+        if let Some(effort) = options.remove("reasoningEffort") {
+            options.entry("reasoning").or_insert(effort);
+            changed = true;
+        }
+    }
     Ok(changed)
 }
 
@@ -998,6 +1007,7 @@ impl LocalTaskStore {
             }
             validate_task_permissions(primary)?;
             validate_connections(primary)?;
+            super::stand_in::validate_execution_settings(primary)?;
         }
         teams::validate_teams(&value)?;
         let mut ids = HashSet::new();

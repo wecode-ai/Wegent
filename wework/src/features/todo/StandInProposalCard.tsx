@@ -1,6 +1,8 @@
-import type { PersonalStandInSettings } from '@/api/personalStandIn'
+import type { PersonalStandInSettings, StandInIdentity } from '@/api/personalStandIn'
 import type { StandInExecutorApi, StandInProposal } from '@/api/standIn'
+import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
+import type { RuntimeWorkListResponse } from '@/types/api'
 import type { CollaborationProject } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { dequal } from 'dequal'
@@ -12,6 +14,12 @@ import {
 import { useMemo, useSyncExternalStore } from 'react'
 import { StandInGhostEvidence } from './StandInGhostEvidence'
 import { StandInProposalDiff } from './StandInProposalDiff'
+import {
+  hasStandInWorkspaceChange,
+  normalizeStandInWorkspace,
+  useStandInDeviceProjects,
+  type StandInDeviceProjectLookup,
+} from './useStandInRuntimeWork'
 
 export function StandInProposalCard({
   proposal,
@@ -22,6 +30,9 @@ export function StandInProposalCard({
   result,
   api,
   deviceId,
+  devices,
+  runtimeWork,
+  runtimeWorkApi,
 }: {
   proposal: StandInProposal
   current: PersonalStandInSettings
@@ -31,18 +42,109 @@ export function StandInProposalCard({
   result?: 'accepted' | 'rejected'
   api?: StandInExecutorApi
   deviceId?: string
+  devices?: ReadonlyArray<{ device_id: string; name?: string | null }>
+  runtimeWork?: RuntimeWorkListResponse | null
+  runtimeWorkApi?: WorkbenchServices['runtimeWorkApi']
 }) {
   const { t } = useTranslation('common')
+  const normalizeForDiff = <
+    T extends { version?: unknown; workspace?: StandInIdentity['workspace'] },
+  >(
+    value: T | undefined
+  ) =>
+    value
+      ? {
+          ...value,
+          version: undefined,
+          workspace: normalizeStandInWorkspace(value.workspace),
+        }
+      : undefined
   const changed = proposal.settings.roles.filter(
     role =>
       !dequal(
-        { ...role, version: undefined },
-        { ...current.roles.find(row => row.id === role.id), version: undefined }
+        normalizeForDiff(role),
+        normalizeForDiff(current.roles.find(row => row.id === role.id))
       )
   )
   const removed = current.roles.filter(
     role => !proposal.settings.roles.some(row => row.id === role.id)
   )
+  const primaryNextDevice = proposal.settings.executionDeviceId || deviceId
+  const primaryPrevDevice = current.executionDeviceId || deviceId
+  const primaryWorkspaceChanged =
+    Boolean(proposal.settings.primary) &&
+    hasStandInWorkspaceChange(
+      proposal.settings.primary?.workspace,
+      current.primary?.workspace,
+      primaryNextDevice,
+      primaryPrevDevice
+    )
+  const primaryChanged =
+    Boolean(proposal.settings.primary) &&
+    (!dequal(normalizeForDiff(current.primary), normalizeForDiff(proposal.settings.primary)) ||
+      primaryWorkspaceChanged)
+  const { workspaceProjectLookups, hasWorkspaceChange } = useMemo(() => {
+    const byDevice = new Map<string, Set<string>>()
+    const recordProject = (
+      targetDeviceId: string | undefined,
+      workspace: StandInIdentity['workspace']
+    ) => {
+      const key = normalizeStandInWorkspace(workspace)?.projectKey
+      if (!targetDeviceId || !key) return
+      let keys = byDevice.get(targetDeviceId)
+      if (!keys) {
+        keys = new Set<string>()
+        byDevice.set(targetDeviceId, keys)
+      }
+      keys.add(key)
+    }
+    let workspaceChanged = false
+    for (const role of changed) {
+      const previous = current.roles.find(row => row.id === role.id)
+      const nextDevice = role.executionDeviceId || proposal.settings.executionDeviceId || deviceId
+      const prevDevice = previous
+        ? previous.executionDeviceId || current.executionDeviceId || deviceId
+        : undefined
+      if (!hasStandInWorkspaceChange(role.workspace, previous?.workspace, nextDevice, prevDevice)) {
+        continue
+      }
+      workspaceChanged = true
+      recordProject(nextDevice, role.workspace)
+      recordProject(prevDevice, previous?.workspace)
+    }
+    if (primaryWorkspaceChanged) {
+      workspaceChanged = true
+      recordProject(primaryNextDevice, proposal.settings.primary?.workspace)
+      recordProject(primaryPrevDevice, current.primary?.workspace)
+    }
+    const lookups: StandInDeviceProjectLookup[] = [...byDevice.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([id, keys]) => [id, [...keys].sort()] as const)
+    return { workspaceProjectLookups: lookups, hasWorkspaceChange: workspaceChanged }
+  }, [
+    changed,
+    current,
+    deviceId,
+    primaryNextDevice,
+    primaryPrevDevice,
+    primaryWorkspaceChanged,
+    proposal.settings,
+  ])
+  const deviceProjects = useStandInDeviceProjects(
+    runtimeWorkApi,
+    workspaceProjectLookups,
+    runtimeWork,
+    proposal.id
+  )
+  const deviceNamesById = useMemo(() => {
+    if (!devices?.length) return undefined
+    const names: Record<string, string> = {}
+    for (const device of devices) {
+      const label = device.name?.trim()
+      if (label) names[device.device_id] = label
+    }
+    return names
+  }, [devices])
   const providerId = '@wegent/dsh-connection-dingtalk/dingtalk'
   const needsAccount = [proposal.settings.primary, ...changed].some(identity =>
     identity?.connections?.some(source => source.providerId === providerId && source.profile)
@@ -96,6 +198,14 @@ export function StandInProposalCard({
                   previous={previous}
                   projects={projects}
                   dingTalkAccount={account}
+                  deviceId={
+                    role.executionDeviceId || proposal.settings.executionDeviceId || deviceId
+                  }
+                  previousDeviceId={
+                    previous?.executionDeviceId || current.executionDeviceId || deviceId
+                  }
+                  deviceProjects={deviceProjects}
+                  deviceNamesById={deviceNamesById}
                 />
               )
             })}
@@ -106,14 +216,26 @@ export function StandInProposalCard({
                 })}
               </p>
             ))}
-            {!dequal(current.primary, proposal.settings.primary) && proposal.settings.primary && (
+            {primaryChanged && proposal.settings.primary && (
               <StandInProposalDiff
                 name={t('standIn.workspace.update_primary')}
                 identity={proposal.settings.primary}
                 previous={current.primary}
                 projects={projects}
                 dingTalkAccount={account}
+                deviceId={proposal.settings.executionDeviceId || deviceId}
+                previousDeviceId={current.executionDeviceId || deviceId}
+                deviceProjects={deviceProjects}
+                deviceNamesById={deviceNamesById}
               />
+            )}
+            {hasWorkspaceChange && (
+              <p
+                className="py-2 text-xs text-text-muted"
+                data-testid="stand-in-proposal-workspace-scope"
+              >
+                {t('standIn.workspace.workspace_new_tasks_only')}
+              </p>
             )}
           </div>
         )}

@@ -72,6 +72,7 @@ impl RuntimeWorkRpcHandler {
     pub(in crate::runtime_work::handler) fn control_list_projects(
         &self,
         args: &Value,
+        local_only: bool,
     ) -> Result<Value, AppIpcError> {
         let query = args["query"]
             .as_str()
@@ -82,11 +83,15 @@ impl RuntimeWorkRpcHandler {
             .projects()
             .iter()
             .filter(|project| {
-                query.as_ref().is_none_or(|query| {
-                    project.key.to_lowercase().contains(query)
-                        || project.name.to_lowercase().contains(query)
-                        || project.workspace_path.to_lowercase().contains(query)
-                })
+                (!local_only
+                    || crate::runtime_work::handler::stand_in_workspace::is_stand_in_local_project(
+                        project,
+                    ))
+                    && query.as_ref().is_none_or(|query| {
+                        project.key.to_lowercase().contains(query)
+                            || project.name.to_lowercase().contains(query)
+                            || project.workspace_path.to_lowercase().contains(query)
+                    })
             })
             .map(|project| {
                 json!({
