@@ -10,7 +10,7 @@ import type { ComponentProps } from 'react'
 import { createBodyFlagRef } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Download, X } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useReducer, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 const markFilePreviewOpen = createBodyFlagRef('data-wework-file-preview-open')
@@ -36,13 +36,11 @@ export function CloudFilePreviewDialog({
 }) {
   const { t, i18n } = useTranslation('common')
   const translate = createCollaborationTranslator(i18n.language.startsWith('zh') ? 'zh-CN' : 'en')
-  const [downloadState, setDownloadState] = useState<{
-    source: typeof loadFile
-    pending: boolean
-    error?: string
-  } | null>(null)
-  const downloading = downloadState?.source === loadFile && downloadState.pending
-  const downloadError = downloadState?.source === loadFile ? downloadState.error : undefined
+  const [downloads] = useState(() => new WeakMap<typeof loadFile, 'pending' | Error>())
+  const [, refreshDownloads] = useReducer(revision => revision + 1, 0)
+  const downloadState = downloads.get(loadFile)
+  const downloading = downloadState === 'pending'
+  const downloadError = downloadState instanceof Error ? downloadState.message : undefined
   const { preview, failed, errorMessage, loading, markLoaded, markFailed, retry } =
     useAttachmentPreview(loadFile, filename, contentType)
   const kind = preview?.kind
@@ -51,18 +49,19 @@ export function CloudFilePreviewDialog({
   const dialogRef = useRef<HTMLElement>(null)
 
   async function download() {
-    const source = loadFile
-    setDownloadState({ source, pending: true })
-    const finish = (error?: string) =>
-      setDownloadState(current =>
-        current?.source === source ? { source, pending: false, error } : current
-      )
+    if (downloads.get(loadFile) === 'pending') return
+    downloads.set(loadFile, 'pending')
+    refreshDownloads()
     try {
       await onDownload()
-      finish()
+      downloads.delete(loadFile)
     } catch (cause) {
-      finish(cause instanceof Error ? cause.message : t('todo.file_preview_failed', '预览失败'))
+      downloads.set(
+        loadFile,
+        cause instanceof Error ? cause : new Error(t('todo.file_preview_failed', '预览失败'))
+      )
     }
+    refreshDownloads()
   }
 
   return createPortal(
