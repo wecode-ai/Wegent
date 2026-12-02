@@ -98,6 +98,7 @@ fn chat_authorization_does_not_borrow_grants_from_another_publication() {
         publication("review_docs", "Shared Docs", false),
         publication("author_docs", "Shared Docs", true),
         publication("docs", "Shared Docs", false),
+        publication("review_docs.archive", "Shared Docs", false),
     ];
 
     let named_apps = [
@@ -115,6 +116,17 @@ fn chat_authorization_does_not_borrow_grants_from_another_publication() {
             "Read from Shared Docs review_docs",
             apps.as_slice(),
             Some("review_docs"),
+        ),
+        (
+            "Read from Shared Docs review_docs.",
+            apps.as_slice(),
+            Some("review_docs"),
+        ),
+        ("Read from review_docs.other", apps.as_slice(), None),
+        (
+            "Read from review_docs.archive.",
+            apps.as_slice(),
+            Some("review_docs.archive"),
         ),
         (
             "Read from review_docs",

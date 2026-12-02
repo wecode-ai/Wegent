@@ -410,22 +410,27 @@ fn directly_requested_connector<'a>(apps: &'a [App], message: &str) -> Option<&'
         farthest_end = farthest_end.max(*end);
         *end = farthest_end;
     }
-    let mut candidates = apps.iter().filter(|app| {
-        let slug = app.config.slug.to_lowercase();
-        message.match_indices(&slug).any(|(start, _)| {
-            let before_end =
-                name_mentions.partition_point(|(offset, _)| *offset < start + slug.len());
-            let inside_name = before_end > 0 && name_mentions[before_end - 1].1 > start;
-            !inside_name
-                && standalone_slug(message, start, slug.len())
-                && requests_connector_action(message, start)
-        })
-    });
-    let app = candidates.next()?;
-    candidates
-        .next()
-        .is_none()
-        .then_some(app.config.slug.as_str())
+    // Prefer exact slugs before interpreting a trailing period as punctuation.
+    for allow_trailing_period in [false, true] {
+        let mut candidates = apps.iter().filter(|app| {
+            let slug = app.config.slug.to_lowercase();
+            message.match_indices(&slug).any(|(start, _)| {
+                let before_end =
+                    name_mentions.partition_point(|(offset, _)| *offset < start + slug.len());
+                let inside_name = before_end > 0 && name_mentions[before_end - 1].1 > start;
+                !inside_name
+                    && standalone_slug(message, start, slug.len(), allow_trailing_period)
+                    && requests_connector_action(message, start)
+            })
+        });
+        if let Some(app) = candidates.next() {
+            return candidates
+                .next()
+                .is_none()
+                .then_some(app.config.slug.as_str());
+        }
+    }
+    None
 }
 
 fn standalone_display_name(message: &str, start: usize, name: &str) -> bool {
@@ -440,14 +445,25 @@ fn standalone_display_name(message: &str, start: usize, name: &str) -> bool {
         || name.bytes().last().is_some_and(is_word) && after.copied().is_some_and(is_word))
 }
 
-fn standalone_slug(message: &str, start: usize, length: usize) -> bool {
+fn standalone_slug(
+    message: &str,
+    start: usize,
+    length: usize,
+    allow_trailing_period: bool,
+) -> bool {
     let is_slug_character = |byte: &u8| byte.is_ascii_alphanumeric() || b"_.:-".contains(byte);
     let bytes = message.as_bytes();
+    let suffix = &bytes[start + length..];
+    let suffix = if allow_trailing_period {
+        suffix.strip_prefix(b".").unwrap_or(suffix)
+    } else {
+        suffix
+    };
     !start
         .checked_sub(1)
         .and_then(|offset| bytes.get(offset))
         .is_some_and(is_slug_character)
-        && !bytes.get(start + length).is_some_and(is_slug_character)
+        && !suffix.first().is_some_and(is_slug_character)
 }
 
 fn requests_connector_action(message: &str, target_offset: usize) -> bool {
