@@ -69,7 +69,7 @@ export async function verifyArchivedTaskInteractionCleanup(control, timeoutMs) {
     timeoutMs
   )
   const taskId = state.workbench.currentRuntimeTask.taskId
-  await archivePendingInteraction(control, taskId, timeoutMs)
+  await archivePendingInteraction(control, taskId, timeoutMs, { startsInHistory: true })
   const task = await requestExecutor(control, 'runtime.tasks.get', { taskId }, timeoutMs)
   assert.equal(task.code, 'task_archived', 'Inbox refresh must never restore an archived task')
 }
@@ -104,11 +104,12 @@ export async function verifyCloudArchivedTaskInteractionCleanup(cloud, control, 
   })
 }
 
-async function archivePendingInteraction(control, taskId, timeoutMs) {
+async function archivePendingInteraction(control, taskId, timeoutMs, { startsInHistory = false } = {}) {
   await control.command('click', '[data-testid="workspace-tab-select-pending-interactions"]')
-  await control.command('waitFor', PAGE, { visible: true, timeoutMs })
   const historyCount = `${PAGE} [data-testid="interactions-history-count"]`
-  if (Number(await control.command('getElementCount', historyCount)) > 0)
+  if (startsInHistory) await control.command('waitFor', historyCount, { visible: true, timeoutMs })
+  else await control.command('waitFor', PAGE, { visible: true, timeoutMs })
+  if (startsInHistory || Number(await control.command('getElementCount', historyCount)) > 0)
     await control.command('clickWhenEnabled', `${PAGE} [data-testid="interactions-history"]`)
   await control.command('waitFor', `${PAGE} [data-testid="interaction-list-item"]`, {
     text: QUESTION,
