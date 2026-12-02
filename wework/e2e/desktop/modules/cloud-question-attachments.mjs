@@ -154,7 +154,14 @@ export function createCloudQuestionAttachments({ modelResponseTimeoutMs }) {
       }
       const task = await cloud.waitForRuntimeTask(address)
       assert.equal(task.status, 'done')
-      await verifyResolvedQuestionSource(control, interactionId, address, modelResponseTimeoutMs)
+      assert.ok(task.title, 'The cloud question transcript must have a task title')
+      await verifyResolvedQuestionSource(
+        control,
+        interactionId,
+        address,
+        task.title,
+        modelResponseTimeoutMs
+      )
       assert.deepEqual(await readCloudProjectTask(control, cloud, workspacePath), address)
       const readyCount = control.readyCount
       await control.command('reloadMainWindow', 'body')
@@ -252,7 +259,7 @@ async function verifySocketAnswer(control, timeoutMs) {
   return interactionId
 }
 
-async function verifyResolvedQuestionSource(control, interactionId, address, timeoutMs) {
+async function verifyResolvedQuestionSource(control, interactionId, address, taskTitle, timeoutMs) {
   const row = INTERACTION_ROW + `[data-interaction-id=${JSON.stringify(interactionId)}]`
   await control.command(
     'clickWhenEnabled',
@@ -276,7 +283,7 @@ async function verifyResolvedQuestionSource(control, interactionId, address, tim
   await control.command('waitFor', row, { text: PROMPT, visible: true, timeoutMs })
   await control.command('clickWhenEnabled', row, { timeoutMs })
   await control.command('waitFor', INTERACTIONS + ' [data-testid="interaction-question-heading"]', {
-    text: PROMPT,
+    text: taskTitle,
     visible: true,
     timeoutMs,
   })
