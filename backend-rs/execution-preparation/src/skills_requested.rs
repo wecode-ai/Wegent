@@ -26,7 +26,10 @@ pub async fn append_requested_skills<M: Mysql, T: UserMcpAccessTokens>(
             .await
             .map_err(super::dependency)?;
         let ghost_resolved = existing.iter().any(|existing| existing == name);
-        match requested_skill_outcome(ghost_resolved, skill.is_some()) {
+        match requested_skill_outcome(
+            ghost_resolved && reference.skill_id.is_none(),
+            skill.is_some(),
+        ) {
             RequestedSkillOutcome::Skipped => continue,
             RequestedSkillOutcome::Preloaded => record_requested_skill(result, name),
             RequestedSkillOutcome::Resolved => {
@@ -176,9 +179,16 @@ async fn find_skill_by_ref<M: Mysql>(
 ) -> MysqlResult<Option<SkillKindRow>> {
     let name = reference.name.to_string();
     if let Some(skill_id) = reference.skill_id {
-        return mysql
+        let namespace = match reference.namespace {
+            "" => "default",
+            namespace => namespace,
+        };
+        let skill: Option<SkillKindRow> = mysql
             .fetch_optional(attached_skill_statement(), (skill_id, name))
-            .await;
+            .await?;
+        return Ok(skill.filter(|skill| {
+            skill.kinds_name == reference.name && skill.kinds_namespace == namespace
+        }));
     }
     if reference.is_public {
         return mysql
@@ -739,8 +749,7 @@ fn requested_skill_names(request: &wegent_protocol::dispatch::ExecutionRequest) 
 
 /// The explicit refs `resolve_request_preload_skills` builds for the requested
 /// names (`request_builder.py:870-889`): the stored ref's namespace/is_public
-/// and skill id, overridden to the public default for an MCP provider Skill and
-/// for `wegent-knowledge` while the request carries knowledge bases.
+/// and skill id. A provider name with no stored skill id uses the public default.
 fn user_preload_skill_refs(
     request: &wegent_protocol::dispatch::ExecutionRequest,
     requested: &[String],
@@ -767,13 +776,10 @@ fn user_preload_skill_refs(
             });
             if let Some(skill_id) = stored
                 .and_then(|reference| reference.get("skill_id"))
-                .filter(|value| !value.is_null())
+                .and_then(Value::as_i64)
             {
-                reference["skill_id"] = skill_id.clone();
-            }
-            // `SELECTED_KB_PRELOAD_SKILL` is the Source's knowledge provider
-            // Skill name; its row, id and hash come from the Skill loader.
-            if crate::mcp_provider_registry::get_mcp_service_by_skill_name(name).is_some()
+                reference["skill_id"] = Value::from(skill_id);
+            } else if crate::mcp_provider_registry::get_mcp_service_by_skill_name(name).is_some()
                 || (name == "wegent-knowledge" && has_knowledge_bases)
             {
                 reference["namespace"] = Value::String("default".to_string());

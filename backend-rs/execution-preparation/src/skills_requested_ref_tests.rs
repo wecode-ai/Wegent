@@ -155,7 +155,7 @@ async fn a_selected_skill_replaces_same_named_ghost_config_and_reference() {
         ]
     })
     .await;
-    let mut result = BotSkills {
+    let bot = || BotSkills {
         existing_skill_names: vec!["report-export".to_owned()],
         skills: vec![json!({
             "name": "report-export", "skill_id": 6, "prompt": "Ghost instructions"
@@ -164,6 +164,24 @@ async fn a_selected_skill_replaces_same_named_ghost_config_and_reference() {
         ..Default::default()
     };
 
+    let mut result = bot();
+    append_requested_skills(
+        &fixture.mysql,
+        &mut result,
+        &[json!({"name": "report-export", "namespace": "another-group", "skill_id": 42})],
+        17,
+        None,
+        &StubTokens,
+        "default",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.skills[0]["skill_id"], 6);
+    assert!(result.user_selected_skills.is_empty());
+    assert_eq!(preload_skill_refs(&result), json!({}));
+
+    let mut result = bot();
     append_requested_skills(
         &fixture.mysql,
         &mut result,

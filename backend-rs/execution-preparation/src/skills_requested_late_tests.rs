@@ -58,14 +58,14 @@ fn the_provider_skill_ref_becomes_the_public_default() {
     assert!(references[0].get("content_hash").is_none());
 }
 
-/// Without knowledge bases the same name keeps its stored identity.
+/// A stored exact ref keeps its identity even when a provider shares its name.
 #[test]
 fn a_stored_ref_supplies_its_identity_and_a_bare_name_stays_private() {
     let request = request_with(
         vec![json!("wegent-knowledge"), json!("bare")],
         vec![],
         json!({"wegent-knowledge": {"skill_id": 7, "namespace": "ns", "is_public": true}}),
-        None,
+        Some(json!([157464])),
     );
     let references = user_preload_skill_refs(
         &request,
