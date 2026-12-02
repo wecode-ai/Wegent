@@ -50,6 +50,8 @@ async fn start_server_config(
             {"device_id":"app-alias","runtime_instance_id":"control-test-device","status":"online"},
             {"device_id":"unrelated-shell","bind_shell":"chat","status":"online"},
             {"device_id":"other-device","device_type":"remote","status":"online"}
+            ,{"device_id":"offline-remote","device_type":"remote","status":"offline","bind_shell":"chat"}
+            ,{"device_id":"busy-remote","device_type":"remote","status":"busy","bind_shell":"chat"}
             ]).as_array().unwrap().clone();
             if slow_device { items.push(json!({"device_id":"slow-device","status":"online"})); }
             Json(json!({"items":items}))
@@ -77,9 +79,12 @@ async fn start_server_config(
         }))
         .route("/deployment/api/subtasks", get(|axum::extract::Query(params):axum::extract::Query<std::collections::HashMap<String,String>>| async move {
             assert_eq!(params["task_id"],"123");
-            assert_eq!(params["from_latest"],"false");
+            assert_eq!(params["from_latest"],"true");
             let page:usize = params["page"].parse().unwrap();
-            let items:Vec<_> = (((page-1)*100)..(page*100).min(251)).map(|index|json!({"id":index+1,"role":"ASSISTANT","message_id":index+1,"result":{"value":"cloud weekly work"}})).collect();
+            let limit:usize = params["limit"].parse().unwrap();
+            let newest = params.get("before_message_id").map(|value| value.parse::<usize>().unwrap() - 1).unwrap_or(251).min(251);
+            let end = newest.saturating_sub((page - 1) * limit);
+            let items:Vec<_> = ((end.saturating_sub(limit) + 1)..=end).map(|id|json!({"id":id,"role":"ASSISTANT","message_id":id,"result":{"value":"cloud weekly work"}})).collect();
             Json(json!({"total":251,"items":items}))
         }));
     if serve_websocket {
@@ -150,6 +155,10 @@ async fn serve_socket(mut socket: WebSocket, slow_device: bool) {
                 }
                 "runtime.archived_conversations.list" => {
                     json!({"success":true,"items":[{"taskId":"archived-task","title":"Archived remote conversation","workspacePath":"/code/archive"}]})
+                }
+                "runtime.runner.catalog" => {
+                    assert_eq!(request["params"]["codeProjects"], json!({}));
+                    json!({"items":[{"key":"eredis","name":"eredis","workspace_path":"/home/wegent/eredis"}],"total":1})
                 }
                 "runtime.tasks.get" => json!({"success":true,"task":task}),
                 "runtime.tasks.transcript.search" => {

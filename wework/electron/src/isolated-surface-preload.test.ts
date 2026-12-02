@@ -50,6 +50,7 @@ describe('isolated surface preload', () => {
     expect(source).not.toContain('cloud-credentials:clear')
     expect(source).not.toContain("'weworkElectron'")
     expect(source).not.toContain("'weworkElectronFiles'")
+    expect(source).not.toContain("'weworkElectronClipboard'")
     expect(source).not.toContain("'weworkElectronLifecycle'")
     expect(source).not.toContain("'weworkElectronExecutionEnvironments'")
   })

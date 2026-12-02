@@ -292,41 +292,49 @@ impl LocalTaskStore {
         );
         let candidate_tasks = {
             let mut statement = transaction.prepare(
-                "SELECT id FROM loop_items
-             WHERE resource_type = 'task'
-               AND id IN (
-                   SELECT loop_item_id
-                   FROM loop_items
-                   WHERE resource_type = 'execution'
-                     AND device_id = ?2 AND task_id = ?3
-                     AND unlinked_at IS NULL AND loop_item_id IS NOT NULL
-                     AND json_extract(metadata, '$.workflow_node_id') IS NULL
-                     AND NOT EXISTS (
-                         SELECT 1
-                         FROM loop_item_executions dispatch_execution
-                         WHERE dispatch_execution.id = CAST(
-                             json_extract(loop_items.metadata, '$.execution_id') AS INTEGER
-                         )
-                     )
-                     AND CAST(COALESCE(
-                         json_extract(metadata, '$.runtime_status_observed_at_ms'),
-                         0
-                     ) AS INTEGER) < ?5
-               )
-               AND status != ?1
-               AND (NOT ?4 OR status NOT IN ('completed', 'in_review'))",
+                "UPDATE loop_items
+                 SET metadata = json_set(
+                         COALESCE(metadata, '{}'),
+                         '$.runtime_status_observed_at_ms',
+                         ?1
+                     ),
+                     version = version + 1,
+                     updated_at = ?2
+                 WHERE resource_type = 'execution'
+                   AND device_id = ?3 AND task_id = ?4
+                   AND unlinked_at IS NULL AND loop_item_id IS NOT NULL
+                   AND json_extract(metadata, '$.workflow_node_id') IS NULL
+                   AND NOT EXISTS (
+                       SELECT 1
+                       FROM loop_item_executions dispatch_execution
+                       WHERE dispatch_execution.id = CAST(
+                           json_extract(loop_items.metadata, '$.execution_id') AS INTEGER
+                       )
+                   )
+                   AND CAST(COALESCE(
+                       json_extract(metadata, '$.runtime_status_observed_at_ms'),
+                       0
+                   ) AS INTEGER) < ?1
+                 RETURNING (
+                     SELECT task.id FROM loop_items task
+                     WHERE task.id = loop_items.loop_item_id AND task.resource_type = 'task'
+                       AND task.status != ?5
+                       AND (NOT ?6 OR task.status NOT IN ('completed', 'in_review'))
+                 )",
             )?;
             let rows = statement.query_map(
                 params![
-                    next_status,
+                    observed_at_ms,
+                    timestamp,
                     device_id,
                     task_id,
-                    preserve_reviewed,
-                    observed_at_ms,
+                    next_status,
+                    preserve_reviewed
                 ],
-                |row| row.get::<_, String>(0),
+                |row| row.get::<_, Option<String>>(0),
             )?;
-            rows.collect::<Result<Vec<_>, _>>()?
+            rows.filter_map(Result::transpose)
+                .collect::<Result<std::collections::BTreeSet<_>, _>>()?
         };
         let mut changed_tasks = Vec::new();
         for item_id in candidate_tasks {
@@ -367,32 +375,6 @@ impl LocalTaskStore {
             )?;
             changed_tasks.push((item_id, task.status));
         }
-        transaction.execute(
-            "UPDATE loop_items
-             SET metadata = json_set(
-                     COALESCE(metadata, '{}'),
-                     '$.runtime_status_observed_at_ms',
-                     ?1
-                 ),
-                 version = version + 1,
-                 updated_at = ?2
-             WHERE resource_type = 'execution'
-               AND device_id = ?3 AND task_id = ?4
-               AND unlinked_at IS NULL AND loop_item_id IS NOT NULL
-               AND json_extract(metadata, '$.workflow_node_id') IS NULL
-               AND NOT EXISTS (
-                   SELECT 1
-                   FROM loop_item_executions dispatch_execution
-                   WHERE dispatch_execution.id = CAST(
-                       json_extract(loop_items.metadata, '$.execution_id') AS INTEGER
-                   )
-               )
-               AND CAST(COALESCE(
-                   json_extract(metadata, '$.runtime_status_observed_at_ms'),
-                   0
-               ) AS INTEGER) < ?1",
-            params![observed_at_ms, timestamp, device_id, task_id],
-        )?;
         for (item_id, previous) in &changed_tasks {
             local_automation::on_status_changed(&transaction, item_id, previous.as_deref(), None)?;
         }

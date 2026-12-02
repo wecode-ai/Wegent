@@ -4,8 +4,6 @@ import { createPortal, flushSync } from 'react-dom'
 import { useDOMEvent, useElementGeometry } from '@wegent/collaboration/dom-events'
 import {
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   Download,
   ExternalLink,
   FolderOpen,
@@ -28,6 +26,7 @@ import { useLocalWorkspaceOpeners } from '@/hooks/useLocalWorkspaceOpeners'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import { AttachmentPreviewContext } from '../AttachmentPreviewContext'
+import { ImageNavigationButtons } from './ImageNavigationButtons'
 import { ImageEditContext, useScopedImageEditor } from './ImageEditContext'
 import { useImagePreviewEditor } from './ImagePreviewEditor'
 import { publishSavedImageMarkup } from './savedImageMarkupStore'
@@ -453,26 +452,7 @@ function ImagePreviewDialog({
         )}
       </div>
       {onPrevious && onNext && !editor.mode && !busy && (
-        <>
-          <Button
-            type="button"
-            className={`${buttonClass} absolute left-2 top-1/2`}
-            data-testid="attachment-image-previous"
-            aria-label={t('image_preview.previous')}
-            onClick={onPrevious}
-          >
-            <ChevronLeft className="size-4" />
-          </Button>
-          <Button
-            type="button"
-            className={`${buttonClass} absolute right-2 top-1/2`}
-            data-testid="attachment-image-next"
-            aria-label={t('image_preview.next')}
-            onClick={onNext}
-          >
-            <ChevronRight className="size-4" />
-          </Button>
-        </>
+        <ImageNavigationButtons onPrevious={onPrevious} onNext={onNext} />
       )}
       <div ref={setMenuContainer} />
       {url && editSubmission && editor.toolbar}
