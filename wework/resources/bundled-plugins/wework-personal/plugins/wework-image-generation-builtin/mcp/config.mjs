@@ -14,9 +14,11 @@ export const exampleConfig = JSON.parse(
 )
 
 export class ImageError extends Error {
-  constructor(code, message) {
+  constructor(code, message, { field, reason } = {}) {
     super(message)
     this.code = code
+    this.field = field
+    this.reason = reason
   }
 }
 
@@ -24,10 +26,13 @@ function record(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function stringMap(value) {
+function stringMap(value, field) {
   if (value === undefined) return {}
   if (!record(value) || Object.values(value).some(item => typeof item !== 'string')) {
-    throw new ImageError('invalid_config', 'Provider headers and header_env must be string maps.')
+    throw new ImageError('invalid_config', 'Provider headers and header_env must be string maps.', {
+      field,
+      reason: 'object_required',
+    })
   }
   return value
 }
@@ -65,20 +70,24 @@ function taskUsername(deferTaskIdentity) {
   if (username || deferTaskIdentity) return username
   throw new ImageError(
     'identity_required',
-    'This image service requires the current Wework task identity. Run the plugin task command while signed in; do not supply a username in chat.'
+    'This image service requires the current Wework task identity. Run the plugin task command while signed in; do not supply a username in chat.',
+    { field: 'headers', reason: 'identity_required' }
   )
 }
 
 function providerHeaders(provider, deferTaskIdentity) {
   const headers = new Headers()
-  const configured = stringMap(provider.headers)
-  const bindings = stringMap(provider.header_env)
+  const configured = stringMap(provider.headers, 'headers')
+  const bindings = stringMap(provider.header_env, 'header_env')
   const boundNames = new Set(Object.keys(bindings).map(name => name.toLowerCase()))
-  const setHeader = (name, value) => {
+  const setHeader = (name, value, field = 'headers') => {
     try {
       headers.set(name, value)
     } catch {
-      throw new ImageError('invalid_config', 'Provider contains an invalid HTTP header.')
+      throw new ImageError('invalid_config', 'Provider contains an invalid HTTP header.', {
+        field,
+        reason: 'header_invalid',
+      })
     }
   }
   for (const [name, value] of Object.entries(configured)) {
@@ -91,7 +100,8 @@ function providerHeaders(provider, deferTaskIdentity) {
     )
       throw new ImageError(
         'invalid_config',
-        'Header templates require the whole value {{user.name}}; use header_env for other environment bindings.'
+        'Header templates require the whole value {{user.name}}; use header_env for other environment bindings.',
+        { field: 'headers', reason: 'template_invalid' }
       )
     setHeader(name, reference === 'user.name' ? (taskUsername(deferTaskIdentity) ?? '') : value)
   }
@@ -101,9 +111,10 @@ function providerHeaders(provider, deferTaskIdentity) {
     if (!value && !(deferTaskIdentity && variable === TASK_USER_ENV))
       throw new ImageError(
         'configuration_required',
-        'A configured provider header environment variable is missing.'
+        'A configured provider header environment variable is missing.',
+        { field: 'header_env', reason: 'environment_missing' }
       )
-    setHeader(name, value ?? '')
+    setHeader(name, value ?? '', 'header_env')
   }
   return headers
 }
@@ -128,7 +139,10 @@ function validateAdapter(provider) {
     !record(mapping) ||
     !['generate', 'edit'].some(operation => Object.hasOwn(mapping, operation))
   ) {
-    throw new ImageError('invalid_config', 'JSON adapter requires at least one request mapping.')
+    throw new ImageError('invalid_config', 'JSON adapter requires at least one request mapping.', {
+      field: 'mapping',
+      reason: 'mapping_invalid',
+    })
   }
   for (const operation of ['generate', 'edit']) {
     if (!Object.hasOwn(mapping, operation)) continue
@@ -144,7 +158,8 @@ function validateAdapter(provider) {
     ) {
       throw new ImageError(
         'invalid_config',
-        'Each JSON request mapping requires a path and object body or whole-value reference.'
+        'Each JSON request mapping requires a path and object body or whole-value reference.',
+        { field: 'mapping', reason: 'mapping_invalid' }
       )
     }
   }
@@ -158,7 +173,10 @@ function validateAdapter(provider) {
             (mapping.response[key] !== '' && mapping.response[key].split('.').some(part => !part)))
       ))
   ) {
-    throw new ImageError('invalid_config', 'JSON response mapping fields must be dot paths.')
+    throw new ImageError('invalid_config', 'JSON response mapping fields must be dot paths.', {
+      field: 'mapping',
+      reason: 'mapping_invalid',
+    })
   }
 }
 
@@ -167,19 +185,24 @@ export function serviceUrl(value) {
   try {
     url = new URL(value)
   } catch {
-    throw new ImageError('invalid_config', 'Invalid service URL.')
+    throw new ImageError('invalid_config', 'Invalid service URL.', {
+      field: 'base_url',
+      reason: 'url_invalid',
+    })
   }
   const local = ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)
-  if (
-    (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash
-  ) {
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) {
     throw new ImageError(
       'invalid_config',
-      'Use HTTPS without URL credentials, query or fragment (loopback HTTP is allowed).'
+      'Use HTTPS without URL credentials, query or fragment (loopback HTTP is allowed).',
+      { field: 'base_url', reason: 'url_scheme' }
+    )
+  }
+  if (url.username || url.password || url.search || url.hash) {
+    throw new ImageError(
+      'invalid_config',
+      'Use a service base URL without credentials, query or fragment.',
+      { field: 'base_url', reason: 'url_components' }
     )
   }
   return url
@@ -275,21 +298,24 @@ export async function resolveProvider(
       } catch {
         throw new ImageError(
           'configuration_required',
-          'Cannot read the provider API key file. Configure credentials locally.'
+          'Cannot read the provider API key file. Configure credentials locally.',
+          { field: 'api_key', reason: 'credential_file_unavailable' }
         )
       }
     }
     if (!key)
       throw new ImageError(
         'configuration_required',
-        'Configure this provider API key locally in image settings; never send it in chat.'
+        'Configure this provider API key locally in image settings; never send it in chat.',
+        { field: 'api_key', reason: 'api_key_missing' }
       )
     try {
       headers.set('Authorization', `Bearer ${key}`)
     } catch {
       throw new ImageError(
         'invalid_config',
-        'Provider credential cannot be used in an HTTP header.'
+        'Provider credential cannot be used in an HTTP header.',
+        { field: 'api_key', reason: 'header_invalid' }
       )
     }
   }

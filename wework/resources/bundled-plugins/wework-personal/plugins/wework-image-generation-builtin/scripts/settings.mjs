@@ -3,6 +3,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readFile, mkdir, open, rename, unlink, lstat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import path from 'node:path'
+import { HTTP_ERRORS, FIELDS, REASONS } from './settings-errors.mjs'
 import { pathToFileURL } from 'node:url'
 import {
   configPath,
@@ -17,15 +18,43 @@ import {
 const SETUP_TIMEOUT_MS = 5 * 60 * 1000
 const MAX_BODY_BYTES = 64 * 1024
 const ADAPTERS = new Set(['openai-images', 'seedream', 'json'])
-const HTTP_ERRORS = {
-  invalid_request: 'Check the provider fields and JSON values.',
-  invalid_config: 'Check the provider configuration and service URL.',
-  invalid_provider: 'Choose an existing provider or a new provider ID.',
-  configuration_required: 'Configure credentials or header environment bindings locally.',
+const STORAGE_REASONS = {
+  EACCES: 'file_permissions',
+  EPERM: 'file_permissions',
+  EROFS: 'file_permissions',
+  ENOSPC: 'disk_full',
+  EDQUOT: 'disk_full',
+  EIO: 'storage_unavailable',
+  ENOTDIR: 'storage_unavailable',
+  EISDIR: 'storage_unavailable',
+  ENOENT: 'storage_unavailable',
+}
+
+function settingsErrorResponse(code, field, reason) {
+  const safeCode = Object.hasOwn(HTTP_ERRORS, code) ? code : 'settings_error'
+  const safeField = Object.hasOwn(FIELDS, field) ? field : null
+  const safeReason = Object.hasOwn(REASONS, reason) ? reason : null
+  return {
+    error:
+      (safeField ? FIELDS[safeField] + '：' : '') +
+      (safeReason ? REASONS[safeReason] : HTTP_ERRORS[safeCode]),
+    code: safeCode,
+    ...(safeField ? { field: safeField } : {}),
+    ...(safeReason ? { reason: safeReason } : {}),
+  }
+}
+
+function invalid(field, reason, code = 'invalid_request') {
+  return new ImageError(code, 'Invalid local settings.', { field, reason })
 }
 
 function publicError(error) {
-  return HTTP_ERRORS[error?.code] || 'The local configuration could not be saved.'
+  const storage = Object.hasOwn(STORAGE_REASONS, error?.code) ? STORAGE_REASONS[error.code] : null
+  return settingsErrorResponse(
+    storage ? 'storage_error' : error instanceof ImageError ? error.code : 'settings_error',
+    error instanceof ImageError ? error.field : null,
+    storage || (error instanceof ImageError ? error.reason : null)
+  )
 }
 
 export async function settingsHealth(options) {
@@ -101,75 +130,65 @@ function validObject(value) {
   return value && typeof value === 'object' && !Array.isArray(value)
 }
 
-function requiredText(value, maxLength = 4096) {
-  if (
-    typeof value !== 'string' ||
-    !value.trim() ||
-    value.length > maxLength ||
-    value.includes('\0')
-  ) {
-    throw new ImageError('invalid_request', HTTP_ERRORS.invalid_request)
-  }
+function requiredText(value, field, maxLength = 4096) {
+  if (typeof value !== 'string' || !value.trim()) throw invalid(field, 'required')
+  if (value.length > maxLength) throw invalid(field, 'text_too_long')
+  if (value.includes('\0')) throw invalid(field, 'text_invalid')
   return value.trim()
 }
 
 function headerMap(value, environment = false) {
   if (value === undefined) return undefined
+  const field = environment ? 'header_env' : 'headers'
+  if (!validObject(value)) throw invalid(field, 'object_required')
   if (
-    !validObject(value) ||
     Object.entries(value).some(
       ([name, item]) =>
         !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) ||
         typeof item !== 'string' ||
-        /[\0\r\n]/.test(item) ||
-        (environment && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(item))
+        /[\0\r\n]/.test(item)
     )
   ) {
-    throw new ImageError('invalid_request', HTTP_ERRORS.invalid_request)
+    throw invalid(field, 'header_invalid')
   }
+  if (environment && Object.values(value).some(item => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(item)))
+    throw invalid(field, 'environment_name_invalid')
   if (!environment && containsCredentials(value)) {
-    throw new ImageError(
-      'invalid_request',
-      'Use the API key field or environment bindings for secret headers.'
-    )
+    throw invalid(field, 'credentials_forbidden')
   }
   return value
 }
 
 function providerUpdate(body) {
-  if (
-    !validObject(body) ||
-    !ADAPTERS.has(body.adapter) ||
-    (body.defaults !== undefined && !validObject(body.defaults))
-  ) {
-    throw new ImageError('invalid_request', HTTP_ERRORS.invalid_request)
-  }
+  if (!validObject(body)) throw invalid(null, 'object_required')
+  if (!ADAPTERS.has(body.adapter)) throw invalid('adapter', 'adapter_invalid')
+  if (body.defaults !== undefined && !validObject(body.defaults))
+    throw invalid('defaults', 'object_required')
   if (
     typeof body.api_key !== 'string' ||
     body.api_key.length > 16 * 1024 ||
     /[\0\r\n]/.test(body.api_key)
   ) {
-    throw new ImageError('invalid_request', HTTP_ERRORS.invalid_request)
+    throw invalid('api_key', 'api_key_invalid')
   }
   if (body.mapping !== undefined && body.mapping !== null && !validObject(body.mapping)) {
-    throw new ImageError('invalid_request', HTTP_ERRORS.invalid_request)
+    throw invalid('mapping', 'object_required')
   }
-  if (containsCredentials(body.defaults) || containsCredentials(body.mapping)) {
-    throw new ImageError('invalid_request', HTTP_ERRORS.invalid_request)
-  }
+  for (const field of ['defaults', 'mapping'])
+    if (containsCredentials(body[field])) throw invalid(field, 'credentials_forbidden')
   if (body.auth !== undefined && !['bearer', 'none'].includes(body.auth)) {
-    throw new ImageError('invalid_request', HTTP_ERRORS.invalid_request)
+    throw invalid('auth', 'auth_invalid')
   }
   if (body.auth === 'none' && body.api_key.trim()) {
-    throw new ImageError('invalid_request', 'Choose API key authentication before entering a key.')
+    throw invalid('api_key', 'auth_key_mismatch')
   }
   return {
-    id: requiredText(body.id, 128),
-    previousId: body.previous_id ? requiredText(body.previous_id, 128) : null,
-    defaultProvider: requiredText(body.default_provider, 128),
+    id: requiredText(body.id, 'id', 128),
+    previousId: body.previous_id ? requiredText(body.previous_id, 'previous_id', 128) : null,
+    defaultProvider: requiredText(body.default_provider, 'default_provider', 128),
     adapter: body.adapter,
-    model: requiredText(body.model),
-    base_url: serviceUrl(requiredText(body.base_url)).toString().replace(/\/$/, ''),
+    model: requiredText(body.model, 'model'),
+    base_url: serviceUrl(requiredText(body.base_url, 'base_url')).toString().replace(/\/$/, ''),
     defaults: body.defaults,
     mapping: body.mapping,
     key: body.api_key.trim(),
@@ -203,10 +222,10 @@ async function saveProvider(body) {
   const update = providerUpdate(body)
   const config = await loadConfig()
   if (update.previousId && !Object.hasOwn(config.providers, update.previousId)) {
-    throw new ImageError('invalid_provider', HTTP_ERRORS.invalid_provider)
+    throw invalid('previous_id', 'provider_missing', 'invalid_provider')
   }
   if (update.id !== update.previousId && Object.hasOwn(config.providers, update.id)) {
-    throw new ImageError('invalid_request', HTTP_ERRORS.invalid_request)
+    throw invalid('id', 'duplicate_provider')
   }
   const previous = update.previousId === null ? undefined : config.providers[update.previousId]
   const provider = {
@@ -274,7 +293,7 @@ async function saveProviderConfig(config, provider, update, previousFile) {
     config.default_provider =
       update.defaultProvider === update.previousId ? update.id : update.defaultProvider
     if (!Object.hasOwn(config.providers, config.default_provider)) {
-      throw new ImageError('invalid_provider', HTTP_ERRORS.invalid_provider)
+      throw invalid('default_provider', 'default_missing', 'invalid_provider')
     }
     await resolveProvider(config, update.id, { deferTaskIdentity: true })
     await persistConfig(filename, config)
@@ -300,19 +319,19 @@ function tokenMatches(received, expected) {
 
 async function readBody(request) {
   if (request.headers['content-type']?.split(';')[0] !== 'application/json') {
-    throw new ImageError('invalid_request', HTTP_ERRORS.invalid_request)
+    throw invalid(null, 'json_invalid')
   }
   const chunks = []
   let bytes = 0
   for await (const chunk of request) {
     bytes += chunk.length
-    if (bytes > MAX_BODY_BYTES) throw new ImageError('invalid_request', HTTP_ERRORS.invalid_request)
+    if (bytes > MAX_BODY_BYTES) throw invalid(null, 'request_too_large')
     chunks.push(chunk)
   }
   try {
     return JSON.parse(Buffer.concat(chunks).toString('utf8'))
   } catch {
-    throw new ImageError('invalid_request', HTTP_ERRORS.invalid_request)
+    throw invalid(null, 'json_invalid')
   }
 }
 
@@ -327,11 +346,8 @@ function securityHeaders(response, nonce) {
 }
 
 async function finishRequest(response, finish) {
-  const status = await settingsHealth({ requireExplicitFile: true })
-  if (status.status !== 'configured') {
-    sendJson(response, 400, { error: 'Configure the default provider before finishing.' })
-    return
-  }
+  const config = await loadConfig({ requireExplicitFile: true })
+  await resolveProvider(config, config.default_provider, { deferTaskIdentity: true })
   response.once('finish', () => finish({ status: 'configured' }))
   sendJson(response, 200, { status: 'configured' })
 }
@@ -361,6 +377,9 @@ export async function startSettings({
   const html = await readFile(new URL('./settings.html', import.meta.url), 'utf8')
   const token = randomBytes(32).toString('hex')
   const nonce = randomBytes(18).toString('base64')
+  const expiresAt = Date.now() + timeoutMs
+  const client = await readFile(new URL('./settings-client.mjs', import.meta.url), 'utf8')
+  const errors = await readFile(new URL('./settings-errors.mjs', import.meta.url), 'utf8')
   const browser = new AbortController()
   const sockets = new Set()
   let finish
@@ -381,6 +400,9 @@ export async function startSettings({
       token,
       nonce,
       html,
+      client,
+      errors,
+      expiresAt,
       finish,
       save: body => {
         const work = writes.then(() => saveProvider(body))
@@ -388,7 +410,7 @@ export async function startSettings({
         return work
       },
     }).catch(error => {
-      if (!response.headersSent) sendJson(response, 400, { error: publicError(error) })
+      if (!response.headersSent) sendJson(response, 400, publicError(error))
       else response.destroy()
     })
   })
@@ -438,19 +460,37 @@ async function handleRequest(request, response, session) {
     request.headers.host !== expected.host ||
     (request.headers.origin && request.headers.origin !== session.origin)
   ) {
-    sendJson(response, 403, { error: 'This settings request is not allowed.' })
+    sendJson(response, 403, settingsErrorResponse('request_forbidden'))
     return
   }
   if (request.method === 'GET' && request.url === '/') {
     response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-    response.end(session.html.replaceAll('__NONCE__', session.nonce))
+    response.end(
+      session.html
+        .replaceAll('__NONCE__', session.nonce)
+        .replaceAll('__EXPIRES_AT__', String(session.expiresAt))
+    )
+    return
+  }
+  if (request.method === 'GET' && request.url === '/settings-client.mjs') {
+    response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' })
+    response.end(session.client)
+    return
+  }
+  if (request.method === 'GET' && request.url === '/settings-errors.mjs') {
+    response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' })
+    response.end(session.errors)
     return
   }
   if (
     !tokenMatches(request.headers['x-image-settings-token'], session.token) ||
     (request.method === 'POST' && request.headers.origin !== session.origin)
   ) {
-    sendJson(response, 403, { error: 'This settings request is not allowed.' })
+    const code =
+      request.method === 'POST' && request.headers.origin !== session.origin
+        ? 'request_forbidden'
+        : 'session_expired'
+    sendJson(response, 403, settingsErrorResponse(code))
     return
   }
   if (request.method === 'GET' && request.url === '/api/config') {

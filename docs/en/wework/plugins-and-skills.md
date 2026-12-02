@@ -59,6 +59,8 @@ Advanced settings use the same `{{...}}` placeholder syntax. For a gateway requi
 
 Settings can save an identity binding without task context and never persist the resolved username. The Skill consistently invokes the plugin CLI in the current task shell. Generation and editing strictly validate required identity before sending a request; missing context is rejected without asking for a username in chat or substituting an OS username, a manually entered value, or a global environment variable. Standard MCP clients do not automatically inherit Wework task context, and a failed CLI operation is not automatically resubmitted through MCP.
 
+Save errors identify the field and reason, expand its section, and focus the invalid input while preserving the unsaved key and other drafts. JSON syntax, service URLs, credentials, environment bindings, and local file permissions have separate messages. Errors never display secrets, header contents, or raw JSON. Reopen configuration from the plugin details when the window expires.
+
 Configuration and credentials stay on the device and should not be entered in chat. Settings changes do not require reinstalling the plugin. For edits, provide local originals; results are saved as new files and each image is displayed once in the reply. Maintainers supply private company endpoints and authentication through private configuration; the public bundled package contains public-service examples only.
 
 ## Conversation picker and app authorization

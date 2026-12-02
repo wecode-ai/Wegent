@@ -5,9 +5,9 @@ import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { Script } from 'node:vm'
 import { startSettings, settingsHealth } from './settings.mjs'
 import { configStatus } from '../mcp/config.mjs'
+import { settingsErrorResponse } from './settings-client.mjs'
 
 async function fixture(t, config) {
   const directory = await mkdtemp(path.join(tmpdir(), 'image-settings-'))
@@ -220,12 +220,53 @@ test('settings reject foreign origins, hosts, missing tokens, oversized bodies a
   assert.equal(newProvider.status, 400)
   assert.deepEqual(JSON.parse(await readFile(files.filename, 'utf8')), original)
   assert.equal(await readFile(externalKey, 'utf8'), 'SYNTHETIC-NULL-PROFILE-KEY')
-  for (const headers of [{ Origin: 'https://example.invalid' }, { 'X-Image-Settings-Token': '' }])
-    assert.equal(
-      (await current.request('/api/config', undefined, headers)).status,
-      403,
-      JSON.stringify(headers)
-    )
+  for (const [change, field, reason] of [
+    [{ id: '' }, 'id', 'required'],
+    [{ model: '' }, 'model', 'required'],
+    [
+      { base_url: 'http://images.example.invalid/v1?key=SYNTHETIC-PRIVATE' },
+      'base_url',
+      'url_scheme',
+    ],
+    [
+      { base_url: 'https://SYNTHETIC-PRIVATE:secret@images.example.invalid/v1' },
+      'base_url',
+      'url_components',
+    ],
+    [{ adapter: 'SYNTHETIC-UNKNOWN' }, 'adapter', 'adapter_invalid'],
+    [{ auth: 'SYNTHETIC-UNKNOWN' }, 'auth', 'auth_invalid'],
+    [{ defaults: [] }, 'defaults', 'object_required'],
+    [{ mapping: [] }, 'mapping', 'object_required'],
+    [{ defaults: { authorization: 'SYNTHETIC-PRIVATE' } }, 'defaults', 'credentials_forbidden'],
+    [{ headers: { 'Bad Header': 'SYNTHETIC-PRIVATE' } }, 'headers', 'header_invalid'],
+    [
+      { header_env: { 'X-Private': 'SYNTHETIC INVALID' } },
+      'header_env',
+      'environment_name_invalid',
+    ],
+    [{ id: 'null' }, 'id', 'duplicate_provider'],
+    [{ previous_id: 'missing' }, 'previous_id', 'provider_missing'],
+    [{ default_provider: 'missing' }, 'default_provider', 'default_missing'],
+    [{ auth: 'none', api_key: 'SYNTHETIC-PRIVATE' }, 'api_key', 'auth_key_mismatch'],
+    [{ auth: 'bearer', previous_id: null, id: 'missing-key' }, 'api_key', 'api_key_missing'],
+  ]) {
+    const response = await current.request('/api/provider', update(change))
+    assert.equal(response.status, 400)
+    const error = await response.json()
+    assert.equal(error.field, field)
+    assert.equal(error.reason, reason)
+    assert.match(error.error, /[\u4e00-\u9fff]/)
+    assert.equal(JSON.stringify(error).includes('SYNTHETIC'), false)
+    assert.deepEqual(JSON.parse(await readFile(files.filename, 'utf8')), original)
+  }
+  for (const [headers, code] of [
+    [{ Origin: 'https://example.invalid' }, 'request_forbidden'],
+    [{ 'X-Image-Settings-Token': '' }, 'session_expired'],
+  ]) {
+    const response = await current.request('/api/config', undefined, headers)
+    assert.equal(response.status, 403)
+    assert.equal((await response.json()).code, code)
+  }
   const foreignHost = await new Promise((resolve, reject) => {
     const request = httpRequest(
       `${current.origin}/api/config`,
@@ -264,9 +305,21 @@ test('settings reject foreign origins, hosts, missing tokens, oversized bodies a
   const page = await fetch(`${current.origin}/`)
   assert.ok(page.headers.get('content-security-policy').includes("default-src 'none'"))
   const html = await page.text()
-  const source = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)?.[1]
-  assert.ok(source)
-  new Script(source)
+  const client = await fetch(`${current.origin}/settings-client.mjs`)
+  assert.equal(client.status, 200)
+  assert.match(client.headers.get('content-type'), /javascript/)
+  const source = await client.text()
+  const errors = await fetch(`${current.origin}/settings-errors.mjs`)
+  assert.equal(errors.status, 200)
+  const catalog = await import(
+    `data:text/javascript;base64,${Buffer.from(await errors.text()).toString('base64')}`
+  )
+  assert.ok(catalog.HTTP_ERRORS.settings_error)
+  const safe = settingsErrorResponse('SYNTHETIC-UNKNOWN', 'SYNTHETIC-FIELD', 'SYNTHETIC-REASON')
+  assert.equal(safe.code, 'settings_error')
+  assert.equal(JSON.stringify(safe).includes('SYNTHETIC'), false)
+  assert.equal(source.includes(current.token), false)
+  assert.match(html, /<script type="module" nonce="[^"]+" src="\/settings-client\.mjs"><\/script>/)
   assert.equal((await current.request('/api/cancel', {})).status, 200)
   assert.deepEqual(await current.outcome, { status: 'cancelled' })
   await assertPortClosed(current.origin)
