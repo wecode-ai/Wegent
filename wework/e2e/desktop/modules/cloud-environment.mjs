@@ -1579,7 +1579,7 @@ class RealCloudEnvironment {
       await crashOwnedProcessTree(this.remoteExecutor, snapshot)
     } else {
       if (shutdown === 'graceful') {
-        await stopProcess(this.remoteExecutor)
+        await stopProcess(this.remoteExecutor, { gracefulOnly: true })
         assert.equal(
           this.remoteExecutor.exitCode,
           0,
