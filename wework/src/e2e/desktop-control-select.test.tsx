@@ -249,10 +249,17 @@ test('selects a cloud device by ID from the lazy grouped project picker', async 
   function DevicePicker() {
     const [value, setValue] = useState(dockerDeviceId)
     const [loaded, setLoaded] = useState(false)
+    const [busy, setBusy] = useState(false)
     return (
       <SelectParts.SelectRoot
         value={value}
-        onValueChange={next => next !== null && setValue(next)}
+        disabled={busy}
+        onValueChange={next => {
+          if (next !== null) {
+            setBusy(true)
+            setValue(next)
+          }
+        }}
         onOpenChange={open => {
           if (open) void devicesLoaded.then(() => setLoaded(true))
         }}
@@ -301,6 +308,7 @@ test('selects a cloud device by ID from the lazy grouped project picker', async 
     expect(await selection).toBe('云设备 · Wework E2E Cloud Device · 127.0.0.1')
     expect(await desktopControlSelectionValue(trigger)).toBe(cloudDeviceId)
     expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(trigger.matches(':disabled')).toBe(true)
   } finally {
     await act(async () => root.unmount())
     container.remove()

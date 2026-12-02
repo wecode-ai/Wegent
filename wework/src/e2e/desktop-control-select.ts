@@ -213,12 +213,7 @@ export async function selectDesktopControlChoice(
       : ''
     throw new Error(`Unable to find select option by ${mode} "${selection}"${diagnostics}`)
   }
-  const result = await selectionAgent.act({
-    steps: [{ ref: target.ref, action: 'setValue', args: [option.value] }],
-  })
-  if (!result.ok) throw new Error(result.error?.message ?? 'Unable to select option')
-  await waitForSelection(element, target.ref, option.value, timeoutMs)
-  // The SDK value action leaves a lazily opened Select popup open.
+  // Close the popup while the control is still enabled. A selection may start a pending save.
   if (
     target.component === 'select' &&
     target.actions.includes('setOpen') &&
@@ -232,6 +227,11 @@ export async function selectDesktopControlChoice(
       throw new Error(closed.error?.message ?? 'Unable to close selection target')
     }
   }
+  const result = await selectionAgent.act({
+    steps: [{ ref: target.ref, action: 'setValue', args: [option.value] }],
+  })
+  if (!result.ok) throw new Error(result.error?.message ?? 'Unable to select option')
+  await waitForSelection(element, target.ref, option.value, timeoutMs)
   return option.label.trim()
 }
 

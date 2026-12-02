@@ -239,7 +239,7 @@ export default function ResizableSidebar({
           aria-valuenow={embedded ? sidebarWidth : undefined}
           aria-valuetext={embedded ? t('sidebar.width_pixels', { width: sidebarWidth }) : undefined}
           data-testid={embedded ? 'wework-web-sidebar-resize' : undefined}
-          className="web-workbench-resize absolute top-0 right-0 bottom-0 w-1 cursor-col-resize touch-none hover:bg-primary/30 transition-colors group"
+          className="web-workbench-resize absolute top-0 right-0 bottom-0 z-[80] w-1 cursor-col-resize touch-none hover:bg-primary/30 transition-colors group"
           onPointerDown={handlePointerDown}
           onKeyDown={
             embedded
@@ -260,9 +260,6 @@ export default function ResizableSidebar({
                 }
               : undefined
           }
-          style={{
-            zIndex: embedded ? 80 : 10,
-          }}
         >
           {/* Visual indicator on hover */}
           {!embedded && (
