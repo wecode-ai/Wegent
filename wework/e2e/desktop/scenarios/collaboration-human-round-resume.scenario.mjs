@@ -1,3 +1,4 @@
+import { createRemoteHandoff } from '../modules/collaboration-remote-handoff.mjs'
 import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import assert from 'node:assert/strict'
@@ -429,8 +430,23 @@ export function createDesktopScenario({
   })
   const request = (pathname, options) => requestJson(backendUrl, authToken, pathname, options)
 
+  const handoff = createRemoteHandoff({
+    request,
+    waitForValue,
+    deviceId: REMOTE_DOCKER_DEVICE_ID,
+    uiTimeoutMs,
+    modelResponseTimeoutMs,
+  })
+
   return {
     requiresCloudEnvironment: true,
+    cloudModelCatalogOverrides: [
+      { slug: MODEL, fields: { experimental_supported_tools: ['request_user_input_async'] } },
+      {
+        slug: 'wework-gpt-6.1-sol',
+        fields: { experimental_supported_tools: ['request_user_input_async'] },
+      },
+    ],
 
     async prepareCloud(cloud) {
       backendUrl = cloud.backendUrl
@@ -456,6 +472,11 @@ export function createDesktopScenario({
       const kind = codexRequestKind(body)
       if (kind === 'prewarm' || kind === 'compaction') {
         writeEvents(response, responseId, [assistantMessage('Ready')])
+        return true
+      }
+      const handoffEvents = await handoff.events(body, serialized)
+      if (handoffEvents) {
+        writeEvents(response, responseId, handoffEvents)
         return true
       }
       if (serialized.includes(privatePrompt)) {
@@ -972,11 +993,34 @@ export function createDesktopScenario({
       await control.command('clickWhenEnabled', '[data-testid="project-coordinator-open"]')
       const dialog = '[data-testid="project-coordinator-dialog"]'
       const chat = '[data-testid="project-coordinator-chat"]'
+      const groups = await request(`/api/v1/cloud-projects/${project.id}/collaboration-groups`)
+      const group = groups.items.find(row => row.name === GROUP)
+      assert.ok(group)
+      const local = JSON.parse(await control.command('getLocalExecutorStatus', 'body'))
+      const coordinatorBinding = () =>
+        request(`/api/v1/cloud-projects/${project.id}/coordinator-bindings/${group.id}`)
+      await control.command('clickWhenEnabled', '[data-testid="project-coordination-enable"]', {
+        text: '让负责人自动处理',
+      })
+      await control.command('waitFor', '[data-testid="project-coordination-check"]')
+      const beforeTakeover = (await coordinatorBinding()).binding
+      assert.equal(beforeTakeover.deviceId, local.deviceId)
       await control.command('clickWhenEnabled', dialog + ' [data-testid="stand-in-device"]')
       await control.command(
         'clickWhenEnabled',
         `[role="option"][data-value="${REMOTE_DOCKER_DEVICE_ID}"]`
       )
+      await control.command('clickWhenEnabled', '[data-testid="project-coordination-enable"]', {
+        text: '接管',
+      })
+      await control.command(
+        'clickWhenEnabled',
+        '[data-testid="project-coordination-takeover-confirm"]'
+      )
+      await control.command('waitFor', '[data-testid="project-coordination-check"]')
+      const afterTakeover = (await coordinatorBinding()).binding
+      assert.equal(afterTakeover.deviceId, REMOTE_DOCKER_DEVICE_ID)
+      assert.notEqual(afterTakeover.generation, beforeTakeover.generation)
       await selectE2EModel(control, MODEL, MODEL_LABEL, chat)
       await control.command('fill', chat + ' [data-testid="chat-message-input"]', {
         value: privatePrompt,
@@ -986,8 +1030,6 @@ export function createDesktopScenario({
         text: privateReply,
         timeoutMs: modelResponseTimeoutMs,
       })
-      const groups = await request(`/api/v1/cloud-projects/${project.id}/collaboration-groups`)
-      const group = groups.items.find(row => row.name === GROUP)
       await withCloudRuntimeRequest(cloudEnvironment, async rpc => {
         const conversation = await rpc(
           'runtime.project_coordinator.conversation',
@@ -1004,6 +1046,7 @@ export function createDesktopScenario({
           { taskId: conversation.taskId },
           REMOTE_DOCKER_DEVICE_ID
         )
+        assert.ok(transcript.threadId)
         assert.ok(JSON.stringify(transcript.turns).includes(privateReply))
       })
       const comments = () =>
@@ -1041,6 +1084,22 @@ export function createDesktopScenario({
         draft
       )
       assert.equal(privateTurns, 1)
+      await control.command('clickWhenEnabled', '[data-testid="project-coordination-stop"]')
+      await control.command('waitFor', '[data-testid="project-coordination-enable"]', {
+        text: '让负责人自动处理',
+      })
+      assert.equal((await coordinatorBinding()).binding.enabled, false)
+      await control.command('clickWhenEnabled', '[data-testid="project-coordinator-close"]')
+      await control.command('waitFor', dialog, { visible: false })
+      await withCloudRuntimeRequest(cloudEnvironment, rpc =>
+        handoff.verify(control, {
+          project,
+          leader: LEADER,
+          ownerId: owner.id,
+          readThread: taskId =>
+            rpc('runtime.tasks.transcript', { taskId }, REMOTE_DOCKER_DEVICE_ID),
+        })
+      )
     },
 
     diagnostics() {

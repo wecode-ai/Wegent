@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createCloudConfigModelService } from '../modules/cloud-config-model-service.mjs'
+import { queueCloudQuotaGoals } from '../modules/cloud-quota-goal-recovery.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { createSingleRootLocalProject, DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
@@ -12,6 +13,7 @@ export function createDesktopScenario({ workspacePath }) {
   let holdQuota = false
   let usageHold
   let restartDesktopApp
+  let cloud
   const model = createCloudConfigModelService({
     readUsage: async () => {
       const held = usageHold
@@ -40,6 +42,15 @@ export function createDesktopScenario({ workspacePath }) {
     },
   })
   return {
+    requiresCloudEnvironment: true,
+    modelProviderId: 'openai',
+    modelId: MODEL,
+    prepareRemoteEnvironment({ modelServerUrl, ...options }) {
+      return model.prepareApp({ ...options, control: { url: modelServerUrl }, target: 'cloud' })
+    },
+    setCloudEnvironment(environment) {
+      cloud = environment
+    },
     prepareApp: model.prepareApp,
     attachServer: model.attachServer,
     handleHttp: model.handleHttp,
@@ -232,7 +243,20 @@ export function createDesktopScenario({ workspacePath }) {
       await control.command('waitFor', `[data-testid="runtime-local-task-row-${taskId}"]`)
       await control.command('click', `[data-testid="runtime-local-task-row-${taskId}"]`)
       await control.command('waitFor', '[data-testid="runtime-quota-wait-status"]')
-      await restartDesktopApp()
+      const cloudGoals = await queueCloudQuotaGoals({
+        cloud,
+        control,
+        model,
+        modelId: MODEL,
+        enterQuotaWait() {
+          holdQuota = true
+          resetAt = Math.max(resetAt, Math.floor(Date.now() / 1000) + 5)
+          return resetAt
+        },
+        workspacePath,
+      })
+      await Promise.all([restartDesktopApp(), cloud.restartCloudExecutor()])
+      await cloudGoals.verifyDurableWait()
       const restored = await waitForRestoredQuota(taskId)
       assert.equal(restored.threadId, beforeRestart.threadId)
       assert.equal(plan.count, 1, 'Recovery ran before the restored wait was observed')
@@ -414,6 +438,7 @@ export function createDesktopScenario({ workspacePath }) {
         'The cancellation observation window did not finish',
         15_000
       )
+      await cloudGoals.verifyAfterReset()
       assert.equal((await task('quota-cancel')).runtimeHandle?.quotaWait, undefined)
       const finalSuccessor = await task(stoppedPreparation.taskId)
       assert.equal(finalSuccessor.status, 'done', 'A late cancellation stopped the successor')

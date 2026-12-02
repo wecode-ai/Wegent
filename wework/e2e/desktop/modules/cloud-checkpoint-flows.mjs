@@ -1,3 +1,4 @@
+import { createDesktopScenario as createMcpResumeRecovery } from '../scenarios/mcp-resume-recovery.scenario.mjs'
 import { createDesktopScenario as createMcpApps } from '../scenarios/mcp-apps.scenario.mjs'
 import { createLoadedCompactionProfileVerification } from '../scenarios/loaded-compaction-profile.mjs'
 import { createInterruptedCompactionScenario } from '../scenarios/interrupted-context-compaction.mjs'
@@ -1183,6 +1184,26 @@ async function verifyCloudCheckpoint({
           control.setDesktopScenario(desktopScenario)
           await writeFile(configPath, originalConfig)
         }
+      })
+      setPhase('cloud-mcp-resume-recovery')
+      await withCloudRuntimeRequest(cloudEnvironment, async request => {
+        const rpc = (method, params) => request(method, params, CLOUD_DEVICE_ID)
+        const recovery = createMcpResumeRecovery({
+          resultDir,
+          workspacePath,
+          uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+          workbenchReadyTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+          modelResponseTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+          cloudProject: {
+            rpc,
+            executorBinary: cloudEnvironment.executorBinary,
+            executorLogPath: remoteExecutorLogPath,
+            open: () => control.command('clickWhenEnabled', newChatSelector),
+            readTaskAddress: verifySubmittedTask,
+          },
+        })
+        await rpc('runtime.codex.app_server.restart', {})
+        await withScenario(recovery, () => recovery.verify(control))
       })
       return
     }
