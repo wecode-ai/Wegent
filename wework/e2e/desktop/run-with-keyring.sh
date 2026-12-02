@@ -34,11 +34,13 @@ wework-isolated-e2e-keyring
 EOF
 keyring_pid=$!
 gdbus wait --session --timeout 10 org.freedesktop.secrets
-keyring_locked=$(gdbus call --session --dest org.freedesktop.secrets \
-  --object-path /org/freedesktop/secrets/collection/login \
-  --method org.freedesktop.DBus.Properties.Get org.freedesktop.Secret.Collection Locked)
-if [ "$keyring_locked" != '(<false>,)' ]; then
-  echo 'The isolated Secret Service did not unlock its login collection' >&2
+# Probe through libsecret, as Electron does. A short-lived raw D-Bus
+# property call can crash gnome-keyring while it initializes its client session.
+if ! printf '%s' 'checkpoint-ready' | timeout 10 secret-tool store \
+  --label='Wework E2E readiness' wework-e2e probe ||
+  [ "$(timeout 10 secret-tool lookup wework-e2e probe)" != 'checkpoint-ready' ] ||
+  ! timeout 10 secret-tool clear wework-e2e probe; then
+  echo 'The isolated Secret Service failed its readiness round trip' >&2
   exit 1
 fi
 echo '[desktop-e2e-keyring] isolated Secret Service ready' >&2

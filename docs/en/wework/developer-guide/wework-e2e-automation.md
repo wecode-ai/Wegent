@@ -838,6 +838,20 @@ The memory scenario is macOS-only. It keeps the bottom Terminal mounted, execute
 
 The concurrent-memory scenario is also macOS-only. It creates and holds 10 Responses streams at the same time, samples the process-group physical footprint for the Wework main process, Electron renderer/GPU/network processes, Executor processes, and the Codex app-server, and writes the evidence to `concurrent-memory.json`. Relative to the stable baseline, both the peak and active settled plateau may grow by at most 320 MiB, while the settled sampling window may vary by at most 64 MiB. The limits can be adjusted with `WEWORK_E2E_CONCURRENT_MEMORY_MAX_PEAK_GROWTH_KIB`, `WEWORK_E2E_CONCURRENT_MEMORY_MAX_SETTLED_GROWTH_KIB`, and `WEWORK_E2E_CONCURRENT_MEMORY_MAX_SETTLED_SAMPLE_RANGE_KIB`. The scenario also switches between the first and last tasks and waits for each task's prompt content to reappear.
 
+### Verify a desktop conversation with a real model
+
+Run this from a local terminal with a visible desktop.
+
+```bash
+pnpm --filter wework e2e:desktop --segment model-compatibility --real-model MODEL_ID
+```
+
+Replace `MODEL_ID` with the model ID used by the model picker. The command starts an isolated Wework instance using the ChatGPT sign-in, custom model configuration, or Wegent cloud connection saved on this device. The main instance can be closed. On the first run, macOS may ask whether the test application can access Keychain. Choose **Always Allow** to reuse that authorization for the same test application. macOS may ask again if the application signature changes.
+
+The test uses an isolated workspace and random values to verify conversation, follow-ups, MCP tool calls, skills, file editing, context recall after manual compaction, and image understanding. The selected service receives the test prompts and synthetic fixtures and may charge against its quota. Repeat `--real-model MODEL_ID` to verify multiple models in one run.
+
+The terminal reports each check, input, cached input, output, and reasoning tokens, and the cache hit rate. The per-turn rate divides cached input tokens by input tokens. The model summary weights all measured turns by input tokens. The runtime records missing cache details as zero. The report lists turns without usage data and counts measured turns in the model summary. The runner removes its temporary result directory after printing the report. On macOS it keeps the signature-verified test application in its cache. Omit `--real-model` to run the mock-model version used by CI.
+
 ## Responses API Mock
 
 `wework/e2e/utils/mock-response-api-server.mjs` provides a real HTTP service that validates local-model capability probes:
