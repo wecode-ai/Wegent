@@ -7,7 +7,9 @@ import { projectTest } from '../../utils/collaboration-project-fixture'
 
 projectTest(
   'opens the selected Issue link and requests the Wework download when no client handles it',
-  async ({ page, scheduledProject: { path, issueId } }) => {
+  async ({ context, scheduledProject: { path, issueId } }) => {
+    // Keep the fixture page on Wegent for authenticated project cleanup.
+    const page = await context.newPage()
     await page.goto(`${path}/issues/${encodeURIComponent(issueId)}`)
     const link = page.getByTestId('issue-open-in-wework')
     await expect(link).toBeVisible({ timeout: 10_000 })
