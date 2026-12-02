@@ -65,7 +65,7 @@ export interface DesktopSidebarProps {
   hideResizeHandle?: boolean
   sidebarWidth?: number
   resizing?: boolean
-  onResizeStart?: (event: PointerEvent<HTMLButtonElement>) => void
+  onResizeStart?: (event: PointerEvent<HTMLElement>) => void
   onResizeCollapse?: () => void
   onResizeStateChange?: (resizing: boolean) => void
   onPointerEnter?: PointerEventHandler<HTMLElement>

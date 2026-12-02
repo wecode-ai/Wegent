@@ -745,7 +745,7 @@ export function settleRuntimeReconnectingBlocks(
   // A WebView refresh can miss the dedicated completion event. Any later turn
   // progress proves the connection recovered, so the transient block must settle.
   let next = items;
-  const completedAt = Date.now();
+  let completedAt: number | undefined;
   for (let index = 0; index < items.length; index++) {
     const item = items[index];
     if (
@@ -753,15 +753,16 @@ export function settleRuntimeReconnectingBlocks(
       !isRuntimeReconnectingBlock(item.block) ||
       item.block.status === "done" ||
       item.block.status === "error"
-    )
+    ) {
       continue;
+    }
     if (next === items) next = items.slice();
     next[index] = {
       ...item,
       block: {
         ...item.block,
         status: "done",
-        completedAt: item.block.completedAt ?? completedAt,
+        completedAt: item.block.completedAt ?? (completedAt ??= Date.now()),
       },
     };
   }

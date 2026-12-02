@@ -34,6 +34,7 @@ import { cn } from '@/lib/utils'
 import { SidebarWorklistsScroll } from './SidebarWorklistsScroll'
 
 import { DesktopSidebarAccount } from './DesktopSidebarAccount'
+import { DesktopSidebarFrame } from './DesktopSidebarFrame'
 import {
   DesktopSidebarHeader,
   DesktopSidebarNavItem,
@@ -64,8 +65,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
   const {
     nowMs,
     containerTestId,
-    isWindowsDesktop,
-    background,
     collapsed,
     onPointerEnter,
     onPointerLeave,
@@ -178,24 +177,14 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
     handleResizeStart,
   } = model
   return (
-    <aside
-      data-testid={containerTestId}
-      data-sidebar-translucent={
-        isWindowsDesktop && !(background.imagePath && background.inSidebar) ? 'false' : undefined
-      }
-      aria-hidden={collapsed}
-      inert={collapsed}
+    <DesktopSidebarFrame
+      containerTestId={containerTestId}
+      width={sidebarWidth}
+      collapsed={collapsed}
+      resizing={resizing}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
-      className={cn(
-        'group/sidebar relative h-full shrink-0 overflow-visible transition-[width,background-color] duration-[300ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none will-change-[width] max-md:max-w-[calc(100dvw-3rem)]',
-        background.imagePath && background.inSidebar
-          ? 'bg-background/25'
-          : 'bg-[rgb(var(--color-sidebar))]',
-        resizing && 'transition-none',
-        collapsed && 'pointer-events-none'
-      )}
-      style={{ width: collapsed ? 0 : sidebarWidth }}
+      onResizeStart={hideResizeHandle ? undefined : handleResizeStart}
     >
       <div className="h-full overflow-hidden">
         <div
@@ -946,17 +935,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
           <DesktopSidebarProjectEditDialogs {...model.projectEditDialogs} />
         </div>
       </div>
-
-      {!collapsed && !hideResizeHandle && (
-        <ControlButton
-          variant="unstyled"
-          type="button"
-          data-testid="sidebar-resize-handle"
-          onPointerDown={handleResizeStart}
-          className="absolute right-[-14px] top-0 z-[80] h-full w-[18px] cursor-col-resize touch-none bg-transparent after:absolute after:left-1 after:top-0 after:h-full after:w-px after:bg-transparent after:transition-colors after:duration-150 hover:after:bg-primary/35"
-          aria-label={t('workbench.resize_sidebar', '调整侧边栏宽度')}
-        />
-      )}
-    </aside>
+    </DesktopSidebarFrame>
   )
 })

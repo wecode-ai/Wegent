@@ -8,7 +8,16 @@ export async function verifyStandInInstantReturn(control) {
   const primary = `${workspace} [data-testid="stand-in-primary-open"]`
   const composer = `${workspace} [data-testid="stand-in-conversation"] [data-testid="chat-message-input"]`
   const settingsButtonId = 'stand-in-details-open'
+  const frame = '[data-testid="stand-in-workbench-frame"]'
+  const taskFrame =
+    '[data-workspace-tab-content][aria-hidden="false"] [data-testid="desktop-workbench-frame"]'
   await control.command('waitFor', `${primary}[aria-current="page"]`)
+  await control.command('waitFor', frame, { visible: true, timeoutMs: 3000 })
+  assert.equal(
+    await control.command('getComputedStyleValue', frame, { value: 'border-top-left-radius' }),
+    '16px'
+  )
+  const shadow = await control.command('getComputedStyleValue', frame, { value: 'box-shadow' })
   await openStandInSettings(control)
   await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-connections-open"]')
   await control.command('waitFor', '[data-testid="stand-in-connection-settings"]')
@@ -23,6 +32,12 @@ export async function verifyStandInInstantReturn(control) {
   await control.command('waitFor', composer)
   await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
   await control.command('waitFor', workspace, { visible: false })
+  await control.command('waitFor', taskFrame, { visible: true, timeoutMs: 3000 })
+  assert.equal(
+    await control.command('getComputedStyleValue', taskFrame, { value: 'box-shadow' }),
+    shadow,
+    'Tasks and My assistants must share the same content-frame elevation'
+  )
   // Assert readiness in the next browser macrotask, not after a data-loading wait.
   await control.command('clickThenMacrotask', '[data-testid="personal-stand-in-button"]', {
     target: composer,
