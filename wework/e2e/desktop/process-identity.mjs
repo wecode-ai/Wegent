@@ -116,9 +116,8 @@ export function ownedProcessIdentityMatches(expected, actual) {
   return expected.startedAt === actual.startedAt
 }
 
-class DescendantOwnershipChangedError extends Error {}
-
-function captureOwnedProcessSnapshotOnce(
+/** Enumerate the complete isolated application tree without any renderer action. */
+export function captureOwnedProcessSnapshot(
   applicationIdentity,
   { platform = process.platform, execute = execFileSync, readLinux = linuxIdentity } = {}
 ) {
@@ -165,11 +164,7 @@ function captureOwnedProcessSnapshotOnce(
           current.parentPid !== record.parentPid ||
           current.processGroupId !== record.processGroupId
         ) {
-          const message = `Process ${pid} changed ownership during enumeration`
-          if (pid !== applicationIdentity.pid) {
-            throw new DescendantOwnershipChangedError(message)
-          }
-          throw new Error(message)
+          throw new Error(`Process ${pid} changed ownership during enumeration`)
         }
         record.instanceToken = current.instanceToken
       }
@@ -189,17 +184,4 @@ function captureOwnedProcessSnapshotOnce(
     throw new Error('The isolated application changed identity before shutdown')
   }
   return { applicationPid: applicationIdentity.pid, platform, capturedAt, degraded: [], processes }
-}
-
-/** Enumerate the complete isolated application tree without any renderer action. */
-export function captureOwnedProcessSnapshot(applicationIdentity, options = {}) {
-  const maxAttempts = 3
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      return captureOwnedProcessSnapshotOnce(applicationIdentity, options)
-    } catch (error) {
-      if (error instanceof DescendantOwnershipChangedError && attempt < maxAttempts) continue
-      throw error
-    }
-  }
 }

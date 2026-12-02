@@ -170,8 +170,12 @@ PY
 
 mint_device_api_key() {
   local key_file="$DEVICE_API_KEY_FILE"
-  if [ -s "$key_file" ]; then
-    chmod 600 "$key_file" 2>/dev/null || true
+  local meta_file="${DEVICE_API_KEY_FILE}.meta"
+  local normalized_backend_url="${BACKEND_URL%/}"
+  local expected_meta
+  expected_meta="$(printf 'backend_url=%s\nuser_id=%s\nuser=%s\ndevice_id=%s' "$normalized_backend_url" "$DEVICE_USER_ID" "$DEVICE_USER" "$DEVICE_ID")"
+  if [ -s "$key_file" ] && [ -s "$meta_file" ] && [ "$(cat "$meta_file")" = "$expected_meta" ]; then
+    chmod 600 "$key_file" "$meta_file" 2>/dev/null || true
     tr -d '\r\n' <"$key_file"
     printf '\n'
     return 0
@@ -208,6 +212,7 @@ PY
   (
     umask 077
     printf '%s\n' "$token" >"$key_file"
+    printf '%s\n' "$expected_meta" >"$meta_file"
   )
   printf '%s\n' "$token"
 }

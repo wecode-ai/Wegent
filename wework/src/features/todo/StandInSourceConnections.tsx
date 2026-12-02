@@ -404,7 +404,7 @@ function StandInSourceConnectionsContent({
                       type="button"
                       data-testid={`${prefix}-refresh`}
                       disabled={disabled}
-                      onClick={onReady}
+                      onClick={model.authorized}
                       className="min-h-9 text-sm underline"
                     >
                       {t('standIn.workspace.connection_retry')}

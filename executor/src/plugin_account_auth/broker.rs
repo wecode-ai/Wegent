@@ -3,6 +3,7 @@
 
 use super::{
     automation::PendingLogins, execute, local_http::LocalAuthContext, AuthError, ExecutionRequest,
+    NativeAuthGateway,
 };
 mod reconciliation;
 use axum::{
@@ -41,6 +42,12 @@ type LocalExecutor = Arc<
         + Sync,
 >;
 
+type LocalAccountsLister = Arc<
+    dyn Fn(u64, String) -> Pin<Box<dyn Future<Output = Result<Vec<String>, AuthError>> + Send>>
+        + Send
+        + Sync,
+>;
+
 #[derive(Clone)]
 struct Endpoint {
     url: String,
@@ -52,6 +59,7 @@ struct Endpoint {
     pending_logins: Arc<PendingLogins>,
     account_scope: Arc<dyn Fn() -> Option<Value> + Send + Sync>,
     execute: LocalExecutor,
+    list_accounts: LocalAccountsLister,
 }
 
 fn endpoint() -> &'static Mutex<Option<Endpoint>> {
@@ -109,6 +117,19 @@ pub(crate) async fn execute_local(request: ExecutionRequest) -> Result<String, A
         .map(|endpoint| endpoint.execute.clone())
         .ok_or(AuthError("plugin_auth_broker_unavailable"))?;
     executor(request).await
+}
+
+pub(crate) async fn list_local_accounts(
+    installed_plugin_id: u64,
+    connector_slug: &str,
+) -> Result<Vec<String>, AuthError> {
+    let lister = endpoint()
+        .lock()
+        .map_err(|_| AuthError("plugin_auth_broker_unavailable"))?
+        .as_ref()
+        .map(|endpoint| endpoint.list_accounts.clone())
+        .ok_or(AuthError("plugin_auth_broker_unavailable"))?;
+    lister(installed_plugin_id, connector_slug.to_owned()).await
 }
 
 /// Backend registration requests a full audit.
@@ -225,6 +246,20 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
             Ok(request),
         ))
     });
+    let accounts_transport = transport.clone();
+    let accounts_connected = connected.clone();
+    let accounts_cancel = cancel.clone();
+    let accounts_capacity = capacity.clone();
+    let local_list_accounts: LocalAccountsLister = Arc::new(move |installed_plugin_id, slug| {
+        Box::pin(run_authorized_accounts(
+            accounts_transport.clone(),
+            accounts_connected.clone(),
+            accounts_cancel.clone(),
+            accounts_capacity.clone(),
+            installed_plugin_id,
+            slug,
+        ))
+    });
     let endpoint_value = Endpoint {
         url: format!("http://{address}/v1/run"),
         token,
@@ -235,6 +270,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
         pending_logins: pending_logins.clone(),
         account_scope: Arc::new(move || scope_transport.account_scope()),
         execute: local_execute,
+        list_accounts: local_list_accounts,
     };
     let revocation_transport = transport.clone();
     let revocation_home = endpoint_value.home.clone();
@@ -360,12 +396,43 @@ async fn run_authorized_request<T: super::PluginAuthTransport>(
     let request = request?;
     let mut cancelled = cancel.subscribe();
     if *cancelled.borrow() {
-        return Err(AuthError("plugin_auth_backend_unavailable"));
+        return Err(AuthError("plugin_auth_execution_cancelled"));
     }
     tokio::select! {
         result = execute(transport, &home, request) => result,
-        _ = cancelled.changed() => Err(AuthError("plugin_auth_backend_unavailable")),
+        _ = cancelled.changed() => Err(AuthError("plugin_auth_execution_cancelled")),
     }
+}
+
+async fn run_authorized_accounts<T: super::PluginAuthTransport>(
+    transport: T,
+    connected: Arc<AtomicBool>,
+    cancel: watch::Sender<bool>,
+    capacity: Arc<Semaphore>,
+    installed_plugin_id: u64,
+    connector_slug: String,
+) -> Result<Vec<String>, AuthError> {
+    if !transport.available(connected.load(Ordering::Acquire)) {
+        return Err(AuthError("plugin_auth_backend_unavailable"));
+    }
+    let _permit = capacity
+        .try_acquire()
+        .map_err(|_| AuthError("plugin_auth_broker_busy"))?;
+    let mut cancelled = cancel.subscribe();
+    if *cancelled.borrow() {
+        return Err(AuthError("plugin_auth_execution_cancelled"));
+    }
+    let gateway = NativeAuthGateway::new(transport.for_plugin(installed_plugin_id, true));
+    tokio::select! {
+        result = gateway.accounts(installed_plugin_id, &connector_slug) => result,
+        _ = cancelled.changed() => Err(AuthError("plugin_auth_execution_cancelled")),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
 #[cfg(test)]
@@ -402,6 +469,7 @@ mod tests {
 
     #[tokio::test]
     async fn local_execute_runs_concurrently_for_cloud_and_local_modes() {
+        let _guard = test_lock().lock().await;
         let home = tempfile::tempdir().unwrap();
         let req = || ExecutionRequest {
             installed_plugin_id: 42,
@@ -435,5 +503,55 @@ mod tests {
             drop(running);
             assert!(!is_available());
         }
+    }
+
+    #[tokio::test]
+    async fn dropping_broker_cancels_inflight_execute_with_distinct_error() {
+        let _guard = test_lock().lock().await;
+        let home = tempfile::tempdir().unwrap();
+        let started = Arc::new(tokio::sync::Notify::new());
+        #[derive(Clone)]
+        struct HangingTransport(Arc<tokio::sync::Notify>);
+        impl PluginAuthTransport for HangingTransport {
+            fn exchange<'a>(
+                &'a self,
+                operation: &'a str,
+                _: Value,
+                _: Duration,
+            ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'a>> {
+                let notify = self.0.clone();
+                let is_execute = operation == "plugin.auth.execute";
+                Box::pin(async move {
+                    if is_execute {
+                        notify.notify_one();
+                        std::future::pending::<Result<Value, String>>().await
+                    } else {
+                        Ok(json!({"success": true, "packages": []}))
+                    }
+                })
+            }
+        }
+        let connected = Arc::new(AtomicBool::new(true));
+        let running = start(
+            HangingTransport(started.clone()),
+            home.path().to_owned(),
+            connected,
+            true,
+        )
+        .await
+        .unwrap();
+        let inflight = tokio::spawn(execute_local(ExecutionRequest {
+            installed_plugin_id: 42,
+            connector_slug: "dingtalk".into(),
+            account_id: Some("corp1:user1".into()),
+            args: vec!["chat".into(), "message".into(), "reply".into()],
+            working_directory: None,
+        }));
+        started.notified().await;
+        drop(running);
+        assert_eq!(
+            inflight.await.unwrap(),
+            Err(AuthError("plugin_auth_execution_cancelled"))
+        );
     }
 }

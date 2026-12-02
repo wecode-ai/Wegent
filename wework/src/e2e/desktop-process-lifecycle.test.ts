@@ -776,57 +776,6 @@ describe('desktop process lifecycle', () => {
     ])
   })
 
-  test('native capture retries transient descendant ownership changes without masking root changes', async () => {
-    const { captureOwnedProcessSnapshot } = await loadProcessIdentity()
-    const started = 'Tue Oct 20 00:15:30 2026'
-    const application = { pid: 42, startedAt: Date.parse(started), instanceToken: '100' }
-    let attempts = 0
-    const recovered = captureOwnedProcessSnapshot(application, {
-      platform: 'linux',
-      execute: () => {
-        attempts += 1
-        return attempts === 1
-          ? `42 7 42 S ${started}\n43 42 42 S ${started}\n`
-          : `42 7 42 S ${started}\n43 42 99 S ${started}\n`
-      },
-      readLinux: pid =>
-        pid === 42
-          ? { instanceToken: '100', parentPid: 7, processGroupId: 42 }
-          : { instanceToken: '200', parentPid: 42, processGroupId: 99 },
-    })
-    expect(attempts).toBe(2)
-    expect(recovered.processes.map((record: { pid: number }) => record.pid)).toEqual([42, 43])
-
-    let rootAttempts = 0
-    expect(() =>
-      captureOwnedProcessSnapshot(application, {
-        platform: 'linux',
-        execute: () => {
-          rootAttempts += 1
-          return `42 7 42 S ${started}\n`
-        },
-        readLinux: () => ({ instanceToken: '100', parentPid: 1, processGroupId: 42 }),
-      })
-    ).toThrow('Process 42 changed ownership during enumeration')
-    expect(rootAttempts).toBe(1)
-
-    let persistentAttempts = 0
-    expect(() =>
-      captureOwnedProcessSnapshot(application, {
-        platform: 'linux',
-        execute: () => {
-          persistentAttempts += 1
-          return `42 7 42 S ${started}\n43 42 42 S ${started}\n`
-        },
-        readLinux: pid =>
-          pid === 42
-            ? { instanceToken: '100', parentPid: 7, processGroupId: 42 }
-            : { instanceToken: '200', parentPid: 42, processGroupId: 99 },
-      })
-    ).toThrow('Process 43 changed ownership during enumeration')
-    expect(persistentAttempts).toBe(3)
-  })
-
   posixTest(
     'capture rejection and known group rejection preserve both original failures',
     async () => {
