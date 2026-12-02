@@ -517,6 +517,7 @@ export interface LocalWorkspaceOpenerAvailability {
   available: boolean
   label?: string
   iconDataUrl?: string
+  shortcutError?: string
 }
 
 let workspaceOpenersRequest: Promise<LocalWorkspaceOpenerAvailability[]> | null = null

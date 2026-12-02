@@ -136,15 +136,17 @@ export function WorkspaceFileToolbar({
     : openerSnapshot.settled
       ? []
       : null
-  const openerRetryItem: ActionMenuItem | null = openerSnapshot.failure
-    ? {
-        testId: 'workspace-file-opener-retry',
-        icon: RefreshCw,
-        label: t('workbench.workspace_openers_refresh'),
-        description: t('workbench.workspace_openers_load_failed'),
-        onSelect: () => openerSnapshot.refresh(),
-      }
-    : null
+  const shortcutError = openerSnapshot.data?.find(opener => opener.shortcutError)?.shortcutError
+  const openerRetryItem: ActionMenuItem | null =
+    openerSnapshot.failure || shortcutError
+      ? {
+          testId: 'workspace-file-opener-retry',
+          icon: RefreshCw,
+          label: t('workbench.workspace_openers_refresh'),
+          description: shortcutError ?? t('workbench.workspace_openers_load_failed'),
+          onSelect: () => openerSnapshot.refresh(),
+        }
+      : null
   const hostedResource = useMemo(
     () =>
       createAsyncResource(
@@ -174,7 +176,9 @@ export function WorkspaceFileToolbar({
     : undefined
   const actionError =
     operationError ??
-    (readFailure && readFailure !== dismissedReadFailure ? String(readFailure.error) : null)
+    (readFailure && readFailure !== dismissedReadFailure ? String(readFailure.error) : null) ??
+    shortcutError ??
+    null
   const normalizedPath = normalizeWorkspaceSeparators(path)
   const separator = normalizedPath.lastIndexOf('/')
   const name = normalizedPath.slice(separator + 1) || path

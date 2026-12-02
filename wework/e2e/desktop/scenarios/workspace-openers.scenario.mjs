@@ -165,7 +165,7 @@ export function createDesktopScenario(options) {
           value: 'data-refresh-completed',
         })
       )
-      await control.command('click', '[data-testid="workspace-openers-refresh"]')
+      await control.command('clickWhenEnabled', '[data-testid="workspace-openers-refresh"]')
       await control.command(
         'waitFor',
         `[data-testid="workspace-openers-refresh"][data-refresh-completed="${

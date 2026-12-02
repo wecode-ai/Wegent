@@ -501,7 +501,7 @@ describe('local workspace openers', () => {
       })
       expect(shortcutScans).toBe(2)
       expect(retained.find(opener => opener.id === 'zed')).toEqual(
-        expect.objectContaining({ available: true })
+        expect.objectContaining({ available: true, shortcutError: 'Shortcut scan failed' })
       )
 
       const cached = await listLocalWorkspaceOpeners()
@@ -537,7 +537,7 @@ describe('local workspace openers', () => {
       const fresh = await importFreshOpeners()
       const openers = await fresh.listLocalWorkspaceOpeners()
       expect(openers.find(opener => opener.id === 'vscode')).toEqual(
-        expect.objectContaining({ available: true })
+        expect.objectContaining({ available: true, shortcutError: 'Shortcut folder unavailable' })
       )
       expect(openers.find(opener => opener.id === 'file-manager')).toEqual(
         expect.objectContaining({ available: true })

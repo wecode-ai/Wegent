@@ -13,6 +13,7 @@ export interface LocalWorkspaceOpenerAvailability {
   available: boolean
   label?: string
   iconDataUrl?: string
+  shortcutError?: string
 }
 
 export type LocalWorkspaceOpenerIconLoader = (path: string) => Promise<string | null>
@@ -489,29 +490,29 @@ export async function listLocalWorkspaceOpeners(
   }
 
   if (process.platform === 'win32') {
-    const explicitShortcuts = options.refreshWindowsShortcuts
-      ? getWindowsShortcutTargets(true)
-      : null
-    if (explicitShortcuts) void explicitShortcuts.catch(() => {})
-    let shortcutFailureReported = false
+    let shortcutDiscovery: Promise<{
+      targets: Map<string, string>
+      error?: unknown
+    }> | null = null
+    const discoverShortcuts = () => {
+      shortcutDiscovery ??= resolveWindowsShortcutDiscovery(
+        options.refreshWindowsShortcuts ?? false
+      )
+      return shortcutDiscovery
+    }
     const availability = await Promise.all(
       WINDOWS_OPENERS.map(async opener => {
         const builtInTerminal = opener.id === 'cmd' || opener.id === 'powershell'
-        let executable: string | null = null
-        try {
-          executable = await resolveWindowsExecutable(
-            opener,
-            executables,
-            builtInTerminal
-              ? () => Promise.resolve(new Map())
-              : () => explicitShortcuts ?? getWindowsShortcutTargets()
-          )
-        } catch (error) {
-          if (!shortcutFailureReported) {
-            shortcutFailureReported = true
-            console.warn('[WorkspaceOpeners] Windows shortcut discovery failed', error)
-          }
-        }
+        const executable = await resolveWindowsExecutable(
+          opener,
+          executables,
+          builtInTerminal
+            ? () => Promise.resolve(new Map())
+            : async () => {
+                const result = await discoverShortcuts()
+                return result.targets
+              }
+        )
         const iconDataUrl = executable
           ? await loadWorkspaceOpenerIcon(executable, loadIcon)
           : undefined
@@ -524,7 +525,17 @@ export async function listLocalWorkspaceOpeners(
         }
       })
     )
-    return withFileManager(availability, await fileManagerAvailability(loadIcon))
+    const discovery = shortcutDiscovery ? await shortcutDiscovery : null
+    if (discovery?.error) {
+      console.warn('[WorkspaceOpeners] Windows shortcut discovery failed', discovery.error)
+    }
+    const catalog = discovery?.error
+      ? availability.map(opener => ({
+          ...opener,
+          shortcutError: errorMessage(discovery.error),
+        }))
+      : availability
+    return withFileManager(catalog, await fileManagerAvailability(loadIcon))
   }
 
   return [await fileManagerAvailability(loadIcon)]
@@ -553,17 +564,35 @@ export async function openLocalWorkspace(
     const opener = WINDOWS_OPENERS.find(candidate => candidate.id === openerId)
     const executables = dataDirectory ? await readWindowsExecutableOverrides(dataDirectory) : {}
     const builtInTerminal = openerId === 'cmd' || openerId === 'powershell'
+    let shortcutDiscovery: Promise<{
+      targets: Map<string, string>
+      error?: unknown
+    }> | null = null
     const detectedCommand = opener
       ? await resolveWindowsExecutable(
           opener,
           executables,
-          builtInTerminal ? () => Promise.resolve(new Map()) : () => getWindowsShortcutTargets()
+          builtInTerminal
+            ? () => Promise.resolve(new Map())
+            : async () => {
+                shortcutDiscovery ??= resolveWindowsShortcutDiscovery(false)
+                const result = await shortcutDiscovery
+                return result.targets
+              }
         )
       : null
     const command =
       detectedCommand ??
       (openerId === 'cmd' ? 'cmd.exe' : openerId === 'powershell' ? 'pwsh.exe' : null)
     if (!command) {
+      if (shortcutDiscovery) {
+        const discovery = await shortcutDiscovery
+        if (discovery.error) {
+          throw new Error(`Windows shortcut discovery failed: ${errorMessage(discovery.error)}`, {
+            cause: discovery.error,
+          })
+        }
+      }
       throw new Error(`Workspace opener ${openerId} is not installed`)
     }
     await launchWindowsOpener(openerId, command, workspacePath)
@@ -1016,25 +1045,21 @@ function expandWindowsDirectory(template: string): string {
 async function getWindowsShortcutTargets(
   refreshWindowsShortcuts = false
 ): Promise<Map<string, string>> {
-  if (refreshWindowsShortcuts) {
-    try {
-      return await refreshWindowsShortcutTargets()
-    } catch (error) {
-      if (!windowsShortcutTargets) throw error
-      try {
-        const previousTargets = await windowsShortcutTargets
-        console.warn(
-          '[WorkspaceOpeners] Keeping the last successful Windows shortcut scan after refresh failure',
-          error
-        )
-        return previousTargets
-      } catch {
-        throw error
-      }
-    }
-  }
+  if (refreshWindowsShortcuts) return refreshWindowsShortcutTargets()
   windowsShortcutTargets ??= loadWindowsShortcutTargets()
   return windowsShortcutTargets
+}
+
+async function resolveWindowsShortcutDiscovery(refresh: boolean): Promise<{
+  targets: Map<string, string>
+  error?: unknown
+}> {
+  try {
+    return { targets: await getWindowsShortcutTargets(refresh) }
+  } catch (error) {
+    const previous = windowsShortcutTargets ? await windowsShortcutTargets.catch(() => null) : null
+    return { targets: previous ?? new Map(), error }
+  }
 }
 
 function loadWindowsShortcutTargets(): Promise<Map<string, string>> {
@@ -1124,4 +1149,8 @@ async function readWindowsExecutableOverrides(
 function executableLabel(executablePath: string): string {
   const normalizedPath = executablePath.replaceAll('\\', '/')
   return basename(normalizedPath, extname(normalizedPath))
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }

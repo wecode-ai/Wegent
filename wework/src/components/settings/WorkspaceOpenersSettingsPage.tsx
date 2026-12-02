@@ -29,6 +29,7 @@ export function WorkspaceOpenersSettingsPage() {
   const hasLoadedCatalog = snapshot.data !== undefined
   const refreshPending = snapshot.status === 'loading'
   const initialLoading = !hasLoadedCatalog && (refreshPending || !snapshot.settled)
+  const shortcutError = snapshot.data?.find(opener => opener.shortcutError)?.shortcutError
   const hasDisplayPreferences =
     displayPreferences.hidden.length > 0 || displayPreferences.displayOrder.length > 0
 
@@ -74,11 +75,18 @@ export function WorkspaceOpenersSettingsPage() {
   }
 
   const loadError =
-    snapshot.status === 'error' ? (
+    snapshot.status === 'error' || shortcutError ? (
       <SettingsGroup data-testid="workspace-openers-load-error">
         <SettingsRow
           label={
             <span className="text-destructive">{t('workbench.workspace_openers_load_failed')}</span>
+          }
+          description={
+            shortcutError ? (
+              <span className="text-xs text-destructive" title={shortcutError}>
+                {shortcutError}
+              </span>
+            ) : undefined
           }
         >
           <ControlButton
