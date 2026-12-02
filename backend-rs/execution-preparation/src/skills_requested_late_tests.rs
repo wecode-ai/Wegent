@@ -79,6 +79,24 @@ fn a_stored_ref_supplies_its_identity_and_a_bare_name_stays_private() {
     assert!(references[1].get("skill_id").is_none());
 }
 
+#[test]
+fn an_unresolved_preload_is_not_advertised_in_the_leader_bot() {
+    let mut leader = json!({"skills": ["configured"]});
+    let resolved = serde_json::Map::from_iter([(
+        "resolved".to_owned(),
+        json!({"skill_id": 42, "namespace": "default"}),
+    )]);
+
+    add_resolved_preload_skills(
+        &mut leader,
+        &["missing".to_owned(), "resolved".to_owned()],
+        &resolved,
+    );
+
+    assert_eq!(leader["skills"], json!(["configured", "resolved"]));
+    assert_eq!(leader["skill_refs"], Value::Object(resolved));
+}
+
 /// `_skill_refs_match` (`request_builder.py:2336-2339`): only a ref that
 /// agrees on `skill_id` and `namespace` is replaced, and the namespace
 /// defaults to `"default"` only when the member is absent.

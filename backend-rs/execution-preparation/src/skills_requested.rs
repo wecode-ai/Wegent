@@ -574,26 +574,32 @@ pub async fn resolve_request_preload_skills<
     let Some(leader) = bots.first_mut() else {
         return Ok(());
     };
+    add_resolved_preload_skills(leader, &missing, &skills.skill_refs);
+
+    // The execution builder compiles the complete final Skill set after
+    // connector availability has replaced any superseded personal servers.
+    Ok(())
+}
+
+fn add_resolved_preload_skills(
+    leader: &mut Value,
+    missing: &[String],
+    resolved: &serde_json::Map<String, Value>,
+) {
     let mut names: Vec<Value> = leader
         .get("skills")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    for name in &missing {
-        if !names
-            .iter()
-            .any(|existing| existing.as_str() == Some(name.as_str()))
-        {
-            names.push(Value::String(name.clone()));
-        }
-    }
+    let existing: HashSet<_> = names.iter().filter_map(Value::as_str).collect();
+    let additions: Vec<_> = missing
+        .iter()
+        .filter(|name| resolved.contains_key(name.as_str()) && !existing.contains(name.as_str()))
+        .map(|name| Value::String(name.clone()))
+        .collect();
+    names.extend(additions);
     leader["skills"] = Value::Array(names);
-
-    sync_bot_skill_refs(leader, &skills.skill_refs);
-
-    // The execution builder compiles the complete final Skill set after
-    // connector availability has replaced any superseded personal servers.
-    Ok(())
+    sync_bot_skill_refs(leader, resolved);
 }
 
 /// `_sync_skill_refs_to_bot_configs` for one bot config (`:2312-2333`): a bot
