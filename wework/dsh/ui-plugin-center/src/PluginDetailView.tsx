@@ -330,12 +330,13 @@ export function PluginDetailView({
   const PrimaryActionIcon =
     primaryActionIcon === 'install' ? Plus : primaryActionIcon === 'try' ? MessageCircle : null
   const showMenuCopy = Boolean(tertiaryActionLabel && onTertiaryAction)
+  const deleteAction = bundled ? undefined : onDeleteAction
   const showActionMenu =
     showUninstall ||
     Boolean(onEditAction) ||
     Boolean(onSyncToAccount) ||
     showMenuCopy ||
-    Boolean(onDeleteAction)
+    Boolean(deleteAction)
 
   const actionMenu = showActionMenu ? (
     <ActionMenu
@@ -382,7 +383,7 @@ export function PluginDetailView({
               },
             ]
           : []),
-        ...(onDeleteAction
+        ...(deleteAction
           ? [
               { id: 'delete-separator', label: '', separator: true },
               {
@@ -390,7 +391,7 @@ export function PluginDetailView({
                 label: deleteActionLabel || t('workbench.plugins_delete_plugin', '删除插件'),
                 danger: true,
                 disabled: deleteActionDisabled,
-                onSelect: onDeleteAction,
+                onSelect: deleteAction,
               },
             ]
           : []),

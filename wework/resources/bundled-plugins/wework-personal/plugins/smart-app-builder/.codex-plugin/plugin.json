@@ -13,6 +13,9 @@
     "developerName": "Wework",
     "category": "Built-in Plugins",
     "capabilities": ["Read", "Write"],
-    "defaultPrompt": "帮我创建或继续开发一个智能工作台：先读取现有目录和配置，再准备 DSH 环境、增量添加所需插件或开发工作台代码，在 Wework 内置浏览器验证，并按需导出 ZIP。"
+    "defaultPrompt": "帮我创建或继续开发一个智能工作台：先读取现有目录和配置，再准备 DSH 环境、增量添加所需插件或开发工作台代码，在 Wework 内置浏览器验证，并按需导出 ZIP。",
+    "composerIcon": "./assets/icon.svg",
+    "logo": "./assets/icon.svg",
+    "brandColor": "#4F46E5"
   }
 }

@@ -40,6 +40,36 @@ struct LegacyRecoveryRegistry {
     marketplace_paths: Vec<String>,
 }
 
+pub(super) fn is_bundled_plugin_source(
+    marketplace_root: &Path,
+    plugin_name: &str,
+    source: Option<&Path>,
+    destination: &Path,
+) -> Result<bool, String> {
+    let is_destination = destination
+        .canonicalize()
+        .is_ok_and(|canonical| canonical == marketplace_root);
+    let Some(source) = source.filter(|path| !path.as_os_str().is_empty()) else {
+        if is_destination {
+            return Err("Bundled plugin marketplace source is unavailable".to_owned());
+        }
+        return Ok(false);
+    };
+    let is_bundled_marketplace = is_destination
+        || source
+            .canonicalize()
+            .is_ok_and(|canonical| canonical == marketplace_root);
+    if !is_bundled_marketplace {
+        return Ok(false);
+    }
+    // The packaged catalog is authoritative; the writable personal marketplace
+    // may also contain user-authored plugins and must not classify them by name.
+    let names = marketplace_plugin_names(&source.join(".agents/plugins/marketplace.json"))?;
+    Ok(names
+        .binary_search_by(|name| name.as_str().cmp(plugin_name))
+        .is_ok())
+}
+
 pub fn initialize_bundled_plugin_marketplace() -> Result<BundledPluginMarketplace, String> {
     let source = non_empty_path(BUNDLED_PLUGIN_MARKETPLACE_SOURCE_ENV).ok_or_else(|| {
         format!("{BUNDLED_PLUGIN_MARKETPLACE_SOURCE_ENV} is required to initialize bundled plugins")

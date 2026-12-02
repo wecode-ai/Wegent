@@ -2914,6 +2914,7 @@
     "plugins_deleting_plugin": "正在删除",
     "plugins_delete_success": "{{name}} 已删除",
     "plugins_delete_failed": "删除插件失败，请稍后重试",
+    "plugins_builtin_delete_protected": "内置插件不能删除，你可以卸载或停用。",
     "plugins_creator_preview_status": "已创建预览，尚未安装",
     "plugins_creator_view_plugin": "查看插件",
     "plugins_creator_workspace_status": "已保存在当前对话工作区",

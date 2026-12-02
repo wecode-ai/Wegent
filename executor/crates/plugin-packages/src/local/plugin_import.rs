@@ -43,7 +43,7 @@ use marketplace::prepare_personal_marketplace_root_for_executor_home;
 use marketplace::validated_personal_marketplace_path_for_executor_home;
 #[cfg(test)]
 use marketplace::{
-    personal_marketplace_path, prepare_personal_marketplace_root_for_capabilities,
+    prepare_personal_marketplace_root_for_capabilities,
     validated_personal_marketplace_path_for_capabilities,
 };
 #[cfg(test)]
@@ -70,13 +70,13 @@ use distribution::{collect_plugin_files, ensure_personal_plugin_at, package_plug
 mod marketplace;
 use marketplace::{
     cleanup_stale_personal_package_artifacts, create_directory_without_symlink,
-    list_personal_plugins_at, marketplace_root_from_path, prepare_direct_child_directory,
-    prepare_local_marketplace_root, prepare_personal_marketplace_manifest_paths,
-    prepare_personal_marketplace_root, prepare_personal_package_artifact_root,
-    regular_plugin_manifest, reject_symlink, remove_personal_package_artifact,
-    resolve_existing_marketplace_root, resolve_managed_personal_plugin,
-    validate_personal_package_cleanup_token, validate_personal_plugin_name, validate_plugin_name,
-    validated_personal_marketplace_path,
+    list_personal_plugins_at, marketplace_root_from_path, personal_marketplace_path,
+    prepare_direct_child_directory, prepare_local_marketplace_root,
+    prepare_personal_marketplace_manifest_paths, prepare_personal_marketplace_root,
+    prepare_personal_package_artifact_root, regular_plugin_manifest, reject_symlink,
+    remove_personal_package_artifact, resolve_existing_marketplace_root,
+    resolve_managed_personal_plugin, validate_personal_package_cleanup_token,
+    validate_personal_plugin_name, validate_plugin_name, validated_personal_marketplace_path,
 };
 mod registry;
 use registry::{
@@ -589,11 +589,37 @@ pub fn unlink_plugin_release(request: UnlinkPluginReleaseRequest) -> Result<(), 
 }
 
 pub fn delete_personal_plugin(request: DeletePersonalPluginRequest) -> Result<(), String> {
+    let bundled_source = env::var_os(super::bundled_plugins::BUNDLED_PLUGIN_MARKETPLACE_SOURCE_ENV)
+        .map(PathBuf::from);
+    let manifest_path = super::capabilities::default_manifest_path();
+    let capabilities_root = manifest_path
+        .parent()
+        .ok_or_else(|| "Capabilities manifest has no parent directory".to_owned())?;
+    delete_personal_plugin_at(
+        request,
+        bundled_source.as_deref(),
+        &personal_marketplace_path(capabilities_root),
+    )
+}
+
+fn delete_personal_plugin_at(
+    request: DeletePersonalPluginRequest,
+    bundled_source: Option<&Path>,
+    bundled_destination: &Path,
+) -> Result<(), String> {
     let plugin_name = validate_plugin_name(&request.plugin_name)?;
     let resolved = Path::new(&request.marketplace_path)
         .canonicalize()
         .map_err(|error| format!("Failed to resolve personal marketplace: {error}"))?;
     let marketplace_root = marketplace_root_from_path(&resolved);
+    if super::bundled_plugins::is_bundled_plugin_source(
+        &marketplace_root,
+        plugin_name,
+        bundled_source,
+        bundled_destination,
+    )? {
+        return Err("PLUGIN_BUNDLED_SOURCE_DELETE_FORBIDDEN".to_owned());
+    }
     let _mutation_lock = acquire_personal_marketplace_lock(&marketplace_root)?;
     let plugin_path = marketplace_root.join("plugins").join(plugin_name);
     let canonical_plugin = match fs::symlink_metadata(&plugin_path) {

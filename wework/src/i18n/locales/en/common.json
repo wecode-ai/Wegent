@@ -2923,6 +2923,7 @@
     "plugins_deleting_plugin": "Deleting",
     "plugins_delete_success": "{{name}} deleted",
     "plugins_delete_failed": "Failed to delete plugin. Please try again.",
+    "plugins_builtin_delete_protected": "Built-in plugins cannot be deleted. You can uninstall or disable them.",
     "plugins_creator_preview_status": "Preview created, not installed yet",
     "plugins_creator_view_plugin": "View plugin",
     "plugins_creator_workspace_status": "Saved in this conversation's Task workspace",

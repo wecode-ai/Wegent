@@ -30,7 +30,7 @@ const mocks = vi.hoisted(() => ({
   request: vi.fn(),
   deviceId: 'device-a',
   runtimeInstanceId: 'runtime-a',
-  bundled: null as { id: string; path: string } | null,
+  bundled: null as { id: string; path: string; defaultPluginNames?: string[] } | null,
 }))
 
 const cloudSession = (userId: number, backendUrl = 'https://plugins.example') => ({
@@ -130,6 +130,36 @@ describe('local plugin source isolation', () => {
         return { marketplaces: empty.has(source) ? [] : [marketplace] }
       throw new Error(`Unexpected source ${source}`)
     })
+  })
+
+  test('protects the bundled source while deleting another marketplace source with the same name', async () => {
+    mocks.bundled = {
+      id: 'wework-personal',
+      path: '/personal',
+      defaultPluginNames: ['personal-tool'],
+    }
+    const api = createLocalCodexPluginApi()
+    await api.readState({ mergeAllMarketplaces: true, refresh: true })
+    const original = mocks.request.getMockImplementation()!
+    const mutations: Array<{ method: string; marketplacePath: string }> = []
+    mocks.request.mockImplementation((method, params) => {
+      if (
+        method === 'runtime.codex.plugin.uninstall_local' ||
+        method === 'executor.plugins.personal.delete'
+      ) {
+        mutations.push({ method, marketplacePath: params.marketplacePath })
+        return { localCommitted: true }
+      }
+      return original(method, params)
+    })
+    await expect(api.deletePersonalPlugin('personal-tool', '/personal')).rejects.toThrow(
+      'Built-in plugins cannot be deleted'
+    )
+    expect(mutations).toEqual([])
+    await api.deletePersonalPlugin('personal-tool', '/other')
+    expect(mutations).toEqual([
+      { method: 'executor.plugins.personal.delete', marketplacePath: '/other' },
+    ])
   })
 
   test('installs a disk-only personal plugin using its marketplace manifest', async () => {

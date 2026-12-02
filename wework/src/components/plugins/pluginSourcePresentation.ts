@@ -1,4 +1,5 @@
 import { getInitializedBundledPluginMarketplace } from '@/desktop/localExecutor'
+import { normalizeMarketplaceSource } from '@wegent/chat-core/codex-installed-plugins'
 import type { InstalledPlugin, PluginMarketplaceItem } from '@/types/api'
 import { installedPluginMarketplaceId, marketplaceItemMarketplaceId } from './pluginDistribution'
 
@@ -36,6 +37,16 @@ export function isBundledMarketplacePlugin(plugin: PluginMarketplaceItem): boole
     typeof plugin.id === 'string' &&
     plugin.latestReleaseId == null &&
     isBundledPluginIdentity(plugin.name, marketplaceItemMarketplaceId(plugin))
+  )
+}
+
+export function isBundledPluginSource(pluginKey: string, marketplacePath?: string | null): boolean {
+  const declaration = getInitializedBundledPluginMarketplace()
+  return Boolean(
+    declaration?.path &&
+    normalizeMarketplaceSource(marketplacePath || declaration.path) ===
+      normalizeMarketplaceSource(declaration.path) &&
+    isBundledPluginIdentity(pluginKey.trim(), declaration.id, declaration)
   )
 }
 

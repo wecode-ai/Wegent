@@ -42,6 +42,7 @@ import { raceWithTimeout } from '@/lib/promise-timeout'
 import { readStoredCloudConnection } from '@/features/cloud-connection/cloudConnectionStorage'
 import { createRequestCache } from '@wegent/chat-core/request-cache'
 import { createPluginDetailCache, type PluginDetailReadOptions } from './codexPluginDetails'
+import { isBundledPluginSource } from '@/components/plugins/pluginSourcePresentation'
 import {
   createVersionedInstalledCatalog,
   ExpiredPluginInventoryRequest,
@@ -3376,8 +3377,13 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
       if (!sourcePath) {
         throw new Error(`The ${WEWORK_PERSONAL_MARKETPLACE_ID} marketplace is unavailable`)
       }
+      if (isBundledPluginSource(pluginName, sourcePath)) {
+        throw new Error('Built-in plugins cannot be deleted')
+      }
+      const protectedManagedSource =
+        managedMarketplacePath && isBundledPluginSource(pluginName, managedMarketplacePath)
       try {
-        if (managedMarketplacePath) {
+        if (managedMarketplacePath && !protectedManagedSource) {
           const commit = await requestLocalExecutor<LocalPluginInstallCommitResult>(
             'runtime.codex.plugin.uninstall_local',
             {
@@ -3390,7 +3396,7 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
           }
         }
         const marketplacePaths = new Map<string, string>()
-        for (const path of [sourcePath, managedMarketplacePath]) {
+        for (const path of [sourcePath, protectedManagedSource ? null : managedMarketplacePath]) {
           if (path) marketplacePaths.set(normalizeMarketplaceSource(path), path)
         }
         for (const marketplacePath of marketplacePaths.values()) {

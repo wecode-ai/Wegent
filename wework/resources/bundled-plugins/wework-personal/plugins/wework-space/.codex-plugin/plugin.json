@@ -13,6 +13,9 @@
     "developerName": "Wework",
     "category": "Built-in Plugins",
     "capabilities": ["Read", "Write"],
-    "defaultPrompt": "Use the current Wework project-space context."
+    "defaultPrompt": "Use the current Wework project-space context.",
+    "composerIcon": "./assets/icon.svg",
+    "logo": "./assets/icon.svg",
+    "brandColor": "#A85172"
   }
 }

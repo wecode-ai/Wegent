@@ -36,6 +36,7 @@ vi.mock('@/desktop/localExecutor', async importOriginal => ({
   getKnownLocalExecutorRuntimeInstanceId: () => 'test-runtime',
   getInitializedBundledPluginMarketplace: () => ({
     id: 'wework-personal',
+    path: '/personal',
     defaultPluginNames: ['bundled'],
   }),
 }))
@@ -80,6 +81,62 @@ const first = installedItem('local-first', 'wework-personal', 'first').raw
 const second = installedItem('local-second', 'wework-personal', 'second').raw
 const cloudRelease = (name: string, id: number) =>
   item({ id, name, visibility: 'personal', accessRole: 'owner', latestReleaseId: id + 100 })
+
+test('blocks built-in deletion before confirmation while allowing a same-name cloud record and other source', async () => {
+  const deleteSource = vi.fn()
+  const deleteCloud = vi.fn()
+  const uninstall = vi.fn()
+  const view = renderHook(() =>
+    usePluginWorkspaceDeletion({
+      cloudMarketplaceAvailable: false,
+      cloudToken: null,
+      catalog: {
+        captureScope: () => () => true,
+        getSnapshot: () => ({ installedPlugins: [] }),
+        showNotice: vi.fn(),
+      },
+      localPluginApi: { deletePersonalPlugin: deleteSource, uninstallInstalledPlugin: uninstall },
+      pluginApi: {
+        getMarketplacePluginDeleteImpact: async () => ({ impactRevision: 'current' }),
+        deleteMarketplacePlugin: deleteCloud,
+      },
+      publicationRequests: [],
+      publications: {},
+      setSelectedPluginId: () => {},
+      setSelectedMarketplacePluginId: () => {},
+      refreshLocalMarketplace: () => {},
+      t: (key: string) => key,
+      marketplaceCacheKeyValue: 'personal-install/builtin-delete',
+    } as unknown as Parameters<typeof usePluginWorkspaceDeletion>[0])
+  )
+  const source = { pluginName: 'bundled', displayName: 'Bundled', marketplacePath: '/personal' }
+  await act(async () => view.result.current.requestDeletePersonalPlugin(source))
+  expect(view.result.current.pendingPersonalPluginDelete).toBeNull()
+  expect(deleteSource).not.toHaveBeenCalled()
+  expect(uninstall).not.toHaveBeenCalled()
+  await act(async () =>
+    view.result.current.requestDeletePersonalPlugin({ ...source, cloudPluginId: 42 })
+  )
+  expect(view.result.current.pendingPersonalPluginDelete?.deleteLocalSource).toBe(false)
+  await act(async () => view.result.current.confirmDeletePersonalPlugin())
+  expect(deleteCloud).toHaveBeenCalledOnce()
+  expect(deleteSource).not.toHaveBeenCalled()
+  await act(async () =>
+    view.result.current.requestDeletePersonalPlugin({ ...source, marketplacePath: '/other' })
+  )
+  const pending = view.result.current.pendingPersonalPluginDelete!
+  await act(async () =>
+    view.result.current.setPendingPersonalPluginDelete({ ...pending, marketplacePath: '/personal' })
+  )
+  await act(async () => view.result.current.confirmDeletePersonalPlugin())
+  expect(view.result.current.pendingPersonalPluginDelete).toBeNull()
+  expect(deleteSource).not.toHaveBeenCalled()
+  await act(async () =>
+    view.result.current.requestDeletePersonalPlugin({ ...source, marketplacePath: '/other' })
+  )
+  await act(async () => view.result.current.confirmDeletePersonalPlugin())
+  expect(deleteSource).toHaveBeenCalledExactlyOnceWith('bundled', '/other')
+})
 
 test.each([
   {

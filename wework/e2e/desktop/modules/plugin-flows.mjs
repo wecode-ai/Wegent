@@ -20,6 +20,7 @@ import { waitForBlankConversation } from './memory-tool-flows.mjs'
 import { telemetryEvents } from './response-protocol.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { verifyGitMarketplaceVersions } from './plugin-git-marketplace-versions.mjs'
+import { verifyBundledPluginSourceDeletion } from './plugin-source-protection.mjs'
 import {
   preparePluginConfigurationFixture,
   verifyPluginConfiguration,
@@ -1198,6 +1199,8 @@ async function verifyMarketplacePluginLifecycle({
     blockingNetworkProxy.release()
     await control.command('setLocalProxyUrl', 'body', { value: '' })
   }
+
+  await verifyBundledPluginSourceDeletion(control, marketplacePath)
 
   await control.command('click', '[data-testid="plugins-create-button"]')
   await control.command('waitFor', '[data-testid="plugins-create-menu"]', {

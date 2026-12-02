@@ -41,7 +41,7 @@ For inconsistent installation state, use management's refresh/repair entry and i
 
 Open **left sidebar → Plugins** to inspect installed plugins and manage their capabilities. Review a plugin's tools and permissions before enabling it for a workspace.
 
-Plugins shipped with Wework, such as Wework Docs, Smart App Builder, and Image generation, show **Built-in Plugins** as both their source and category. Use the source filter to view them separately. Plugins you create or import into the personal marketplace remain **Personal**.
+Plugins shipped with Wework, such as Wework Docs, Smart App Builder, and Image generation, show **Built-in Plugins** as both their source and category. Use the source filter to view them separately. Built-in plugins do not offer Delete plugin; they can still be disabled or uninstalled, and their bundled source files are protected. Plugins you create or import into the personal marketplace remain **Personal**. Same-named plugins in other marketplaces can be managed independently.
 
 When installing an unofficial plugin from Enterprise, Personal, or an external marketplace, including public community submissions, the confirmation dialog warns that it may execute code, access local files, or send data to external services. Public visibility does not establish official provenance. Only continue if you trust its source. Focus starts on **Cancel**, and Escape closes the dialog. Trying an uninstalled unofficial plugin also requires confirmation before installation and placing the example in a new conversation. OpenAI official and Wework official plugins retain their existing installation flow. Personal ZIP imports show the same source warning in the preview dialog.
 

@@ -161,6 +161,84 @@ fn deleting_personal_copy_cleans_provenance_and_rolls_it_back_on_failure() {
 }
 
 #[test]
+fn deleting_bundled_sources_rejects_before_writes_without_blocking_other_sources() {
+    use crate::local::bundled_plugins::directory_content_hash;
+
+    let temp = TempDir::new().unwrap();
+    let source = temp.path().join("resources/wework-personal");
+    let destination = temp
+        .path()
+        .join("capabilities/bundled-marketplaces/wework-personal");
+    let other = temp.path().join("other-marketplace");
+    let delete = |marketplace: &Path, catalog: Option<&Path>| {
+        delete_personal_plugin_at(
+            DeletePersonalPluginRequest {
+                marketplace_path: marketplace.display().to_string(),
+                plugin_name: "example-plugin".into(),
+            },
+            catalog,
+            &destination,
+        )
+    };
+    for root in [&source, &destination, &other] {
+        write_personal_plugin(root, "example-plugin");
+        for path in [
+            ".agents/plugins/marketplace.json",
+            ".claude-plugin/marketplace.json",
+        ] {
+            upsert_marketplace_plugin_entry(&root.join(path), "example-plugin").unwrap();
+        }
+    }
+    let user_data = destination.join(".wegent/user-data.json");
+    fs::create_dir_all(user_data.parent().unwrap()).unwrap();
+    fs::write(copy_registry_path(&destination), b"untouched provenance").unwrap();
+    fs::write(&user_data, b"untouched user data").unwrap();
+    let before = directory_content_hash(temp.path()).unwrap();
+    for marketplace in [
+        source.clone(),
+        destination.join(".agents/plugins/marketplace.json"),
+    ] {
+        let error = delete(&marketplace, Some(&source)).unwrap_err();
+        assert_eq!(error, "PLUGIN_BUNDLED_SOURCE_DELETE_FORBIDDEN");
+        assert_eq!(directory_content_hash(temp.path()).unwrap(), before);
+    }
+
+    // An unrelated source with the same plugin name and category remains deletable.
+    delete(&other, Some(&source)).unwrap();
+    assert!(!other.join("plugins/example-plugin").exists());
+    assert!(destination
+        .join("plugins/example-plugin/README.md")
+        .is_file());
+
+    write_personal_plugin(&other, "example-plugin");
+    for path in [
+        ".agents/plugins/marketplace.json",
+        ".claude-plugin/marketplace.json",
+    ] {
+        upsert_marketplace_plugin_entry(&other.join(path), "example-plugin").unwrap();
+    }
+    fs::write(
+        source.join(".agents/plugins/marketplace.json"),
+        b"invalid catalog",
+    )
+    .unwrap();
+    let before = directory_content_hash(temp.path()).unwrap();
+    for catalog in [None, Some(source.as_path())] {
+        let error = delete(&destination, catalog).unwrap_err();
+        let expected = if catalog.is_none() {
+            "Bundled plugin marketplace source is unavailable"
+        } else {
+            "Failed to parse "
+        };
+        assert!(error.starts_with(expected), "{error}");
+        assert_eq!(directory_content_hash(temp.path()).unwrap(), before);
+    }
+    // The malformed bundled catalog does not affect another marketplace's deletion.
+    delete(&other, Some(&source)).unwrap();
+    assert!(!other.join("plugins/example-plugin").exists());
+}
+
+#[test]
 fn personal_plugin_copy_rejects_checksum_and_archive_path_escape() {
     let temp = TempDir::new().unwrap();
     let marketplace = temp.path().join("wework-personal");
