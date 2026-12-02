@@ -146,7 +146,7 @@ export function createLiveModelCompatibility({
       const editCode = `EDIT-${code}`
       await turn(
         'edit-file',
-        `Use apply_patch to replace the single line Before in compatibility.txt with ${editCode}, preserving the trailing newline. Discover only apply_patch if needed. Reply with ${editCode} after editing.`,
+        `Use apply_patch to replace the single line Before in compatibility.txt with ${editCode}, preserving the trailing newline. Pass the patch directly as a string, not a JSON object. Start with *** Begin Patch, use *** Update File: compatibility.txt and an @@ hunk, and end with *** End Patch. Once the patch succeeds, reply with ${editCode}. The test will verify the file contents, so do not read the file again.`,
         editCode,
         TOOL_TURN_BUDGET,
         async () => {
