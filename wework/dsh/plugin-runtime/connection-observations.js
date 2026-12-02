@@ -23,6 +23,7 @@ export async function initializeObservation(registry, providerId, source, option
 /** Collection demand must survive every transport and the event bus's query key. */
 export function collectionOptions(input) {
   return {
+    ...(input.observationId && { observationId: input.observationId }),
     force: input.force === true,
     ...(input.includeReviewFeedback === true
       ? { includeReviewFeedback: true, reviewFeedbackSince: input.reviewFeedbackSince }

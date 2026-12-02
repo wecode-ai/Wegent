@@ -627,10 +627,20 @@ pub(super) fn payload_plugin_ids(payload: &Value) -> Vec<i64> {
 
 /// `validate_ack`: only an explicit, generation-matching acknowledgement can
 /// materialize a versioned snapshot. Returns the source's error text.
-pub(crate) fn validate_plugin_ack(payload: &Value, response: &Value) -> Option<&'static str> {
+pub(crate) fn validate_plugin_ack<'a>(payload: &Value, response: &'a Value) -> Option<&'a str> {
     let metadata = payload.get("plugin_sync")?;
     if !response.get("success").is_some_and(Value::is_boolean) {
         return Some("Device returned invalid plugin acknowledgement success");
+    }
+    if response["success"] == false
+        && ["plugin_sync", "scope", "plugins"]
+            .iter()
+            .all(|field| response.get(*field).is_none())
+        && let Some(error) = response["error"]
+            .as_str()
+            .filter(|error| !error.trim().is_empty())
+    {
+        return Some(error);
     }
     let Some(acknowledgement) = response.get("plugin_sync").and_then(Value::as_object) else {
         return Some("Device returned a mismatched plugin snapshot acknowledgement");
@@ -1019,6 +1029,12 @@ mod tests {
                          "version": "1.0.0", "checksum": "sha256:a"}],
         });
         assert_eq!(validate_plugin_ack(&payload, &base), None);
+
+        let rejected = json!({"success":false,"error":"Could not validate credentials"});
+        assert_eq!(
+            validate_plugin_ack(&payload, &rejected),
+            Some("Could not validate credentials")
+        );
 
         let mut obsolete = base.clone();
         obsolete["plugins"][0]["generation"] = json!(162);

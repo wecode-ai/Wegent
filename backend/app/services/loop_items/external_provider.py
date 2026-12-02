@@ -1591,9 +1591,8 @@ class ExternalLoopItemProvider:
                 actor_user_id=user_id,
                 assignment_id=assignment.id,
                 task_title=str(issue.get("title") or item_id),
-                instructions=(
-                    str(issue.get(self._body_key(project)) or "").strip()
-                    or str(issue.get("title") or item_id)
+                instructions=self._with_parent(
+                    str(issue.get(self._body_key(project)) or ""), None
                 ),
                 notification_target=self._notification_target(project, issue, item_id),
             )

@@ -12,13 +12,11 @@ import { openExternalUrl } from '@/lib/external-links'
 import { readElectronLocalFile } from '@/lib/electron-local-file'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 import { navigateTo } from '@/lib/navigation'
-import { track } from '@/telemetry/client'
 import { CodexInlineVisualizationHost } from './CodexInlineVisualizationHost'
 import { createElement } from 'react'
 import { useAttachmentDownload } from './AttachmentDownloadContext'
 
 const readLocalFile = async (path: string) => new Blob([await readElectronLocalFile(path)])
-const onCopy = () => track('ai_output_action_completed', { action: 'copy', source: 'chat' })
 const desktopStreamingTextFlushIntervalMs = 125
 
 export function useDesktopMarkdownServices(): MarkdownServices {
@@ -41,7 +39,6 @@ export function useDesktopMarkdownServices(): MarkdownServices {
               ? commonTranslate(key)
               : commonTranslate(key, fallback),
       copyText: copyTextToClipboard,
-      onCopy,
       openExternalUrl,
       openAuthorizationUrl: (url: string) => openExternalUrl(url, { target: 'system' }),
       navigateTo,

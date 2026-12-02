@@ -43,6 +43,7 @@ export interface ScrollableMessageAreaProps extends Pick<
   MessageListProps,
   | 'userMessageServices'
   | 'showProcessingStatus'
+  | 'timelineItem'
   | 'virtualize'
   | 'useContentVisibility'
   | 'onVirtualMeasurement'

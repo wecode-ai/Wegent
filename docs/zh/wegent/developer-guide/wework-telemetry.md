@@ -104,7 +104,7 @@ generation 的 token 数（`$ai_input_tokens`、`$ai_output_tokens`、`$ai_total
 
 除上述生命周期与 AI 分析事件外，客户端还会上报关于质量闭环与摩擦点的有界元数据，以便在不暴露内容的前提下支撑产品决策：
 
-- `ai_output_action_completed`（`action`：`copy`、`open_file`、`run`、`apply`、`expand`、`accept` 或 `reject`；`source`：`chat`、`workbench` 或 `board`）——用户对 AI 产出执行操作（如复制代码块、打开 agent 动过的文件）时上报。只记录动作类型，绝不包含被复制文本或文件路径。
+- `ai_output_action_completed` 的 `action` 允许 `copy`、`open_file`、`run`、`apply`、`expand`、`accept` 和 `reject`，`source` 允许 `chat`、`workbench` 和 `board`。桌面聊天上报 `source=chat`。统计助手回复复制时，筛选 `action=copy` 且 `output_kind` 为 `assistant_message`、`code_block` 或 `table` 的事件，分别代表成功复制整条回复、代码块或表格。该口径覆盖关联任务的聊天，包括有任务地址且处于非助手视图的临时聊天。当前的行内差异复制、工作区文件打开请求以及部分历史事件都省略 `output_kind`。事件不含复制文本和文件路径。
 - `generation_regenerated` —— 任务在已有一次运行后再次运行时上报，表示用户重新提问/修改了请求。它与 `task_interrupted` 分开统计：重新提问只会排入新的一轮，不会把运行标记为停止。
 - `task_interrupted` —— 仅在用户显式停止当前回复时上报（暂停按钮或"打断并立即发送"）；`after_first_response` 区分在首次回复前还是之后停止。普通的重新提问不会触发该事件。
 - `task_retried` —— 同一任务在上次完成后 60 秒内再次运行时上报（含 `previous_result`），用于识别不耐烦或反复失败的场景。

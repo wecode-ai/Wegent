@@ -145,6 +145,7 @@ export function TemporaryChatPanel({
   renderStarter,
   starterOpen,
   onValidSubmit,
+  timelineItem,
   contentFooter,
   renderMessageGaps,
   onRestoreConversation,
@@ -972,7 +973,8 @@ export function TemporaryChatPanel({
       : nativeConversation
         ? sending
         : busy
-  const messageCount = presentation.messages.length + Number(showReplyWaitingIndicator)
+  const messageCount =
+    presentation.messages.length + Number(showReplyWaitingIndicator) + Number(Boolean(timelineItem))
   const showStarter = Boolean(
     renderStarter && (starterOpen ?? (!messageCount && !historyLoading && !historyError))
   )
@@ -1211,6 +1213,7 @@ export function TemporaryChatPanel({
         contentClassName="min-h-full shrink-0"
         messageListClassName={`${DESKTOP_MESSAGE_LIST_CLASS} pb-4 pt-5`}
         renderGapAfterMessage={messageGaps && (message => messageGaps.get(message.id))}
+        timelineItem={timelineItem}
         contentFooter={contentFooter}
         contentFooterClassName={DESKTOP_MESSAGE_LIST_CLASS}
         scrollTestId="right-workspace-chat-scroll-area"
