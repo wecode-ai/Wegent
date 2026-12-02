@@ -3,7 +3,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
-import time
 import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
@@ -1486,25 +1485,29 @@ async def test_list_runtime_work_queries_online_devices_concurrently(
         ),
     )
 
-    async def rpc_side_effect(**_kwargs):
-        await asyncio.sleep(0.2)
+    started_devices = set()
+    both_started = asyncio.Event()
+
+    async def rpc_side_effect(*, device_id, **_kwargs):
+        started_devices.add(device_id)
+        if started_devices == {"device-1", "device-2"}:
+            both_started.set()
+        await both_started.wait()
         return {"workspaces": []}
 
     rpc = AsyncMock(side_effect=rpc_side_effect)
     monkeypatch.setattr(runtime_work_service.runtime_rpc_service, "call", rpc)
 
-    started_at = time.perf_counter()
-    response = await runtime_work_service.list_runtime_work(
-        db=test_db,
-        user_id=test_user.id,
+    response = await asyncio.wait_for(
+        runtime_work_service.list_runtime_work(db=test_db, user_id=test_user.id),
+        timeout=5,
     )
-    elapsed = time.perf_counter() - started_at
 
     assert response.projects == []
     assert response.chats == []
     assert response.total_tasks == 0
     assert rpc.await_count == 2
-    assert elapsed < 0.35
+    assert started_devices == {"device-1", "device-2"}
 
 
 @pytest.mark.asyncio
