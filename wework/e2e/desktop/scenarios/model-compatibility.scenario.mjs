@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
-import { setTimeout as delay } from 'node:timers/promises'
 import {
   createSse,
   handleEmptyReplyPrediction,
@@ -14,6 +13,7 @@ import {
   selectE2EModel,
 } from '../modules/shared.mjs'
 import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.mjs'
+import { waitForValue } from '../modules/wait.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
 import { waitForTranscriptState } from '../modules/transcript-restoration.mjs'
 import { createLiveModelCompatibility } from './model-compatibility-live.mjs'
@@ -22,22 +22,39 @@ const PROJECT = 'Model compatibility'
 const ASSISTANT = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`
 const CATALOG_CONFIRM = '[data-testid="cloud-model-catalog-sync-confirm-button"]'
 
-async function waitForReply(control, text, timeoutMs, realModel) {
-  if (realModel) {
-    const deadline = Date.now() + timeoutMs
-    while (Date.now() < deadline) {
-      const snapshot = JSON.parse(await control.command('snapshot', ACTIVE_WORKBENCH_SELECTOR))
-      if (snapshot.testIds.includes('chat-input-error')) {
+async function waitForLiveReply(control, previousMessageId, timeoutMs) {
+  const { pane } = await waitForValue(
+    async () => {
+      const widget = JSON.parse(await control.command('snapshot', ACTIVE_WORKBENCH_SELECTOR))
+      if (widget.testIds.includes('chat-input-error')) {
         throw new Error('The composer reported a model or submission error')
       }
-      if (snapshot.text.includes(text)) break
       if (Number(await control.command('getElementCount', CATALOG_CONFIRM, { visible: true }))) {
         await control.command('clickWhenEnabled', CATALOG_CONFIRM)
       }
-      await delay(100)
-    }
-    timeoutMs = Math.max(1, deadline - Date.now())
+      const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+      return { pane: snapshot.pane }
+    },
+    ({ pane }) => {
+      const last = pane?.messageSummary.lastMessage
+      return (
+        pane?.currentRuntimeTask &&
+        !pane.status.isBusy &&
+        last?.id !== previousMessageId &&
+        last?.role === 'assistant' &&
+        last.status === 'done'
+      )
+    },
+    'The current model turn did not finish a new assistant reply',
+    timeoutMs
+  )
+  return {
+    taskId: pane.currentRuntimeTask.taskId,
+    reply: await control.command('getText', ASSISTANT),
   }
+}
+
+async function waitForReply(control, text, timeoutMs) {
   await control.command('waitFor', ASSISTANT, { text, timeoutMs })
   return waitForTranscriptState(
     control,
@@ -120,13 +137,14 @@ export function createDesktopScenario({
       const send = async (prompt, expected, attach) => {
         await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: prompt })
         await attach?.()
+        const before = live
+          ? JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+          : null
         await control.command('clickWhenEnabled', ACTIVE_SEND_BUTTON_SELECTOR)
-        return waitForReply(
-          control,
-          expected,
-          realModel ? 120_000 : modelResponseTimeoutMs,
-          realModel
-        )
+        if (live) {
+          return waitForLiveReply(control, before.pane?.messageSummary.lastMessage?.id, 120_000)
+        }
+        return waitForReply(control, expected, modelResponseTimeoutMs)
       }
       if (live) {
         await live.verifyConversation(send, firstPrompt, initial, followupPrompt, continuation)

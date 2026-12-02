@@ -22,7 +22,7 @@ export function createLiveModelCompatibility({
   uiTimeoutMs,
   code,
 }) {
-  const readUsage = createModelUsageReader(codexHome, `FIRST-${code}`, uiTimeoutMs)
+  const readUsage = createModelUsageReader(codexHome, code, uiTimeoutMs)
   const report = []
   const skillCode = `SKILL-${code}`
   const editedFile = join(workspacePath, 'compatibility.txt')
@@ -49,6 +49,15 @@ export function createLiveModelCompatibility({
     if (row.usage.total_tokens > budget) {
       row.failure = `Turn used ${row.usage.total_tokens} tokens (budget ${budget})`
     }
+  }
+
+  async function verifyTurn(row, send, prompt, expected, budget, attach) {
+    const result = await send(prompt, expected, attach)
+    await recordUsage(row, budget)
+    const matches =
+      expected instanceof RegExp ? expected.test(result.reply) : result.reply.includes(expected)
+    if (!matches) row.failure ??= 'The completed reply did not match the test fixture'
+    return result
   }
 
   return {
@@ -87,22 +96,22 @@ export function createLiveModelCompatibility({
       let first
       let followupTokens
       await check('conversation', async row => {
-        first = await send(firstPrompt, initial)
-        await recordUsage(row, TEXT_TURN_BUDGET)
+        first = await verifyTurn(row, send, firstPrompt, initial, TEXT_TURN_BUDGET)
       })
       await check('follow-up', async row => {
-        const second = await send(followupPrompt, continuation)
-        assert.equal(second.pane.currentRuntimeTask.taskId, first.pane.currentRuntimeTask.taskId)
-        await recordUsage(row, TEXT_TURN_BUDGET)
+        const second = await verifyTurn(row, send, followupPrompt, continuation, TEXT_TURN_BUDGET)
+        assert.equal(second.taskId, first.taskId)
         followupTokens = row.usage.input_tokens
       })
       await check('repeat-follow-up', async row => {
         const prefix = 'REPEAT-'
-        await send(
+        await verifyTurn(
+          row,
+          send,
           'Reply again with the original test code, this time prefixed with REPEAT-.',
-          prefix + code
+          prefix + code,
+          TEXT_TURN_BUDGET
         )
-        await recordUsage(row, TEXT_TURN_BUDGET)
         // Codex can attach deferred runtime instructions on the first continuation.
         // Compare two short follow-ups after that context has been attached.
         const inputCeiling = followupTokens + Math.max(2_000, Math.ceil(followupTokens * 0.25))
@@ -114,9 +123,10 @@ export function createLiveModelCompatibility({
     async verifyProtocols(control, send, timeoutMs) {
       const turn = (name, prompt, expected, budget = TEXT_TURN_BUDGET, verify) =>
         check(name, async row => {
-          await send(prompt, expected)
-          await recordUsage(row, budget)
-          await verify?.()
+          await verifyTurn(row, send, prompt, expected, budget)
+          await verify?.().catch(error => {
+            row.failure ??= error.message
+          })
         })
 
       await turn(
@@ -166,21 +176,18 @@ export function createLiveModelCompatibility({
         `RESTORED-${code}`
       )
       await check('image', async row => {
-        await send(
+        await verifyTurn(
+          row,
+          send,
           'What is the dominant color of the attached image? Reply as COLOR: followed by the lowercase English color name.',
-          'COLOR:',
+          /\bCOLOR:\s*red\b/i,
+          TEXT_TURN_BUDGET,
           () =>
             control.command('pasteFile', ACTIVE_COMPOSER_SELECTOR, {
               filename: 'color.png',
               mimeType: 'image/png',
               value: IMAGE_ARTIFACT_BASE64,
             })
-        )
-        await recordUsage(row, TEXT_TURN_BUDGET)
-        assert.match(
-          await control.command('getText', '[data-testid="message-assistant"]', { visible: true }),
-          /\bCOLOR:\s*red\b/i,
-          'The model did not identify the color in the attached image'
         )
       })
     },
