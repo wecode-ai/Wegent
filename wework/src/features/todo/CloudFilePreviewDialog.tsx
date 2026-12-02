@@ -1,3 +1,4 @@
+import { ImageNavigationButtons } from '@/components/chat/image-preview/ImageNavigationButtons'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
   IssueActivityMarkdown,
@@ -22,6 +23,7 @@ export function CloudFilePreviewDialog({
   onDownload,
   onClose,
   finalFocus,
+  onNavigate,
 }: {
   filename: string
   contentType: string | null
@@ -29,6 +31,7 @@ export function CloudFilePreviewDialog({
   loadFile: () => Promise<Blob>
   onDownload: () => Promise<void>
   onClose: () => void
+  onNavigate?: (direction: -1 | 1) => void
   finalFocus?: ComponentProps<typeof DialogSurface>['finalFocus']
 }) {
   const { t, i18n } = useTranslation('common')
@@ -79,7 +82,7 @@ export function CloudFilePreviewDialog({
             tabIndex={-1}
             aria-label={filename}
             data-testid="cloud-file-preview-dialog"
-            className="flex h-[calc(100vh-72px)] w-[min(960px,calc(100vw-48px))] flex-col overflow-hidden rounded-2xl bg-background shadow-2xl"
+            className="relative flex h-[calc(100vh-72px)] w-[min(960px,calc(100vw-48px))] flex-col overflow-hidden rounded-2xl bg-background shadow-2xl"
           />
         }
       >
@@ -191,6 +194,9 @@ export function CloudFilePreviewDialog({
             </div>
           )}
         </div>
+        {onNavigate && (
+          <ImageNavigationButtons onPrevious={() => onNavigate(-1)} onNext={() => onNavigate(1)} />
+        )}
       </DialogSurface>
     </div>,
     document.body
