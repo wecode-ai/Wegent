@@ -16,6 +16,8 @@ import type {
   KnowledgeDocument,
 } from '@/types/knowledge'
 import type { InteractiveFormAnswerPayload } from '@/types/api'
+import { correctionApis } from '@/apis/correction'
+import { adminApis, type UserConnectorApp } from '@/apis/admin'
 
 const messageBubbleRenderSpy = jest.fn()
 const saveToKnowledgeDialogRenderSpy = jest.fn()
@@ -265,6 +267,57 @@ describe('MessagesArea memoization', () => {
     }
   })
 
+  it.each([false, true])(
+    'keeps authorization actionable in correction mode (saved correction: %s)',
+    hasSavedCorrection => {
+      const correctResponse = jest
+        .spyOn(correctionApis, 'correctResponse')
+        .mockImplementation(() => new Promise(() => {}))
+      mockTaskSession.selectedTaskDetail = { id: 707, title: 'Task 707', status: 'COMPLETED' }
+      mockMessages[1] = {
+        ...mockMessages[1],
+        content: '[Authorize Docs](wegent://modal/connector-oauth?slug=docs)',
+        result: {
+          termination_reason: 'connector_auth_required',
+          ...(hasSavedCorrection
+            ? {
+                correction: {
+                  model_id: 'review-model',
+                  scores: { accuracy: 0, logic: 0, completeness: 0 },
+                  corrections: [],
+                  summary: '',
+                  improved_answer: 'Old correction',
+                  is_correct: false,
+                },
+              }
+            : {}),
+        },
+      }
+
+      try {
+        render(
+          <MessagesArea
+            enableCorrectionMode
+            correctionModelId="review-model"
+            selectedModel={{ name: 'chat', provider: 'test', modelId: 'chat' }}
+            onSendMessageWithModel={jest.fn()}
+          />
+        )
+
+        expect(correctResponse).not.toHaveBeenCalled()
+        expect(messageBubbleRenderSpy).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            msg: expect.objectContaining({ content: expect.stringContaining('[Authorize Docs]') }),
+            isLastAiMessage: true,
+            onContinueConnectorRequest: expect.any(Function),
+          })
+        )
+      } finally {
+        correctResponse.mockRestore()
+      }
+    }
+  )
+
   it('does not re-render message bubbles when parent re-renders with identical props', () => {
     const props = {
       selectedTeam: null,
@@ -279,6 +332,81 @@ describe('MessagesArea memoization', () => {
     rerender(<MessagesArea {...props} />)
 
     expect(messageBubbleRenderSpy).toHaveBeenCalledTimes(firstRenderCount)
+  })
+
+  it('ignores an authorization check started before leaving and returning to a task', async () => {
+    const connectedApp: UserConnectorApp = {
+      id: 1,
+      slug: 'docs',
+      name: 'Docs',
+      description: '',
+      icon_url: null,
+      auth_type: 'oauth2',
+      tool_loading_mode: 'lazy',
+      connection: { status: 'connected' },
+    }
+    let resolveOriginal!: (apps: UserConnectorApp[]) => void
+    const getApps = jest
+      .spyOn(adminApis, 'getUserConnectorApps')
+      .mockReturnValueOnce(new Promise(resolve => (resolveOriginal = resolve)))
+      .mockResolvedValue([connectedApp])
+    const task = { id: 707, title: 'Task 707', status: 'COMPLETED' }
+    mockTaskSession.selectedTaskDetail = task
+    mockMessages[1] = {
+      ...mockMessages[1],
+      content: 'connector_auth_required connectorSlug=docs',
+      result: { termination_reason: 'connector_auth_required' },
+    }
+    const selectedModel = { name: 'chat', provider: 'test', modelId: 'chat' }
+    const onSendMessageWithModel = jest.fn()
+    const area = (hasMessages = false) => (
+      <MessagesArea
+        currentTaskId={mockTaskSession.selectedTaskDetail?.id}
+        hasMessages={hasMessages}
+        selectedModel={selectedModel}
+        onSendMessageWithModel={onSendMessageWithModel}
+      />
+    )
+    const continueLastMessage = () =>
+      messageBubbleRenderSpy.mock.lastCall?.[0].onContinueConnectorRequest?.(1)
+
+    try {
+      const { rerender } = render(area())
+      const originalCheck = continueLastMessage()
+      expect(getApps).toHaveBeenCalledTimes(1)
+
+      mockTaskSession.selectedTaskDetail = { ...task, id: 708 }
+      rerender(area())
+      mockTaskSession.selectedTaskDetail = task
+      rerender(area())
+      resolveOriginal([connectedApp])
+      await originalCheck
+      expect(onSendMessageWithModel).not.toHaveBeenCalled()
+
+      await continueLastMessage()
+      expect(onSendMessageWithModel).toHaveBeenCalledWith('hello', selectedModel, undefined, {
+        preserveDraft: true,
+      })
+
+      const nextQuestion: DisplayMessage = {
+        id: 'user-new',
+        type: 'user',
+        content: 'new question',
+        timestamp: Date.now(),
+        status: 'pending',
+      }
+      mockMessages = [...mockMessages, nextQuestion]
+      messageBubbleRenderSpy.mockClear()
+      rerender(area(true))
+      expect(messageBubbleRenderSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          msg: expect.objectContaining({ subtaskId: 2 }),
+          onContinueConnectorRequest: undefined,
+        })
+      )
+    } finally {
+      getApps.mockRestore()
+    }
   })
 
   it('clears externally rendered actions when the messages area unmounts', () => {

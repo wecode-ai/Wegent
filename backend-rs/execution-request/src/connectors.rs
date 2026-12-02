@@ -379,31 +379,65 @@ fn requested_authorizations(
 }
 
 fn directly_requested_connector<'a>(apps: &'a [App], message: &str) -> Option<&'a str> {
-    // Grants belong to catalog entries. Equal upstream URLs don't make two
-    // publications interchangeable, and an ambiguous display name can't
-    // select either one before the model resolves the request.
-    // Match full names before slugs that might be words inside those names.
-    for use_slug in [false, true] {
-        let mut candidates = apps.iter().filter(|app| {
-            let identity = if use_slug {
-                &app.config.slug
-            } else {
-                &app.config.name
-            };
-            let identity = identity.to_lowercase();
-            message.match_indices(&identity).any(|(offset, _)| {
-                (!use_slug || standalone_slug(message, offset, identity.len()))
-                    && requests_connector_action(message, offset)
-            })
-        });
-        if let Some(candidate) = candidates.next() {
-            return candidates
-                .next()
-                .is_none()
-                .then_some(candidate.config.slug.as_str());
+    let mut name_mentions = Vec::new();
+    let mut named_app = None;
+    let mut ambiguous_name = false;
+    for app in apps {
+        let name = app.config.name.to_lowercase();
+        let count = name_mentions.len();
+        name_mentions.extend(
+            message
+                .match_indices(&name)
+                .filter(|(start, _)| {
+                    standalone_display_name(message, *start, &name)
+                        && requests_connector_action(message, *start)
+                })
+                .map(|(start, _)| (start, start + name.len())),
+        );
+        if name_mentions.len() != count {
+            ambiguous_name |= named_app.replace(app).is_some();
         }
     }
-    None
+    if let Some(app) = named_app.filter(|_| !ambiguous_name) {
+        return Some(&app.config.slug);
+    }
+
+    // A word inside a display-name mention isn't an explicit publication slug.
+    // Track the farthest end so overlap checks also cover nested names.
+    name_mentions.sort_unstable();
+    let mut farthest_end = 0;
+    for (_, end) in &mut name_mentions {
+        farthest_end = farthest_end.max(*end);
+        *end = farthest_end;
+    }
+    let mut candidates = apps.iter().filter(|app| {
+        let slug = app.config.slug.to_lowercase();
+        message.match_indices(&slug).any(|(start, _)| {
+            let before_end =
+                name_mentions.partition_point(|(offset, _)| *offset < start + slug.len());
+            let inside_name = before_end > 0 && name_mentions[before_end - 1].1 > start;
+            !inside_name
+                && standalone_slug(message, start, slug.len())
+                && requests_connector_action(message, start)
+        })
+    });
+    let app = candidates.next()?;
+    candidates
+        .next()
+        .is_none()
+        .then_some(app.config.slug.as_str())
+}
+
+fn standalone_display_name(message: &str, start: usize, name: &str) -> bool {
+    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let bytes = message.as_bytes();
+    let Some(first) = name.bytes().next() else {
+        return false;
+    };
+    let before = start.checked_sub(1).and_then(|offset| bytes.get(offset));
+    let after = bytes.get(start + name.len());
+    !(is_word(first) && before.copied().is_some_and(is_word)
+        || name.bytes().last().is_some_and(is_word) && after.copied().is_some_and(is_word))
 }
 
 fn standalone_slug(message: &str, start: usize, length: usize) -> bool {

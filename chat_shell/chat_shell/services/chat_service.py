@@ -90,12 +90,11 @@ def _connector_authorization_message(
         name = re.sub(r"([^\w\s-])", r"\\\1", " ".join(name.split()))
         label = f"授权{name}" if chinese else f"Authorize {name}"
         href = f"wegent://modal/connector-oauth?slug={quote(slug)}"
-        if f"]({href})" in existing_answer:
-            continue
-        links.append(f"- [{label}]({href})")
+        if f"]({href})" not in existing_answer:
+            links.append(f"- [{label}]({href})")
         markers.append(f"connector_auth_required connectorSlug={slug}")
     if not links:
-        return ""
+        return "\n".join(markers)
     introduction = (
         "本次请求需要先授权以下连接器。"
         if chinese
@@ -636,6 +635,12 @@ class ChatService(ChatInterface):
                 if authorization_message and not state.is_silent_exit:
                     if not await core.process_token(f"\n\n{authorization_message}"):
                         return
+                    # Continuing resends the prompt, so avoid repeating tool work.
+                    if (
+                        state.termination_reason == "normal_completion"
+                        and not on_tool_event.started_non_skill_tool
+                    ):
+                        state.termination_reason = "connector_auth_required"
                 if context_metrics_tracker is not None:
                     final_messages = _resolve_final_context_metric_messages(
                         initial_messages=messages,

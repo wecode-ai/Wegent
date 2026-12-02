@@ -19,6 +19,7 @@ import { SubagentGroupBlock } from './components/SubagentGroupBlock'
 import { GuidanceBlock } from './components/GuidanceBlock'
 import ReasoningDisplay from './ReasoningDisplay'
 import EnhancedMarkdown from '@/components/common/EnhancedMarkdown'
+import { renderConnectorAuthLinks } from '@/lib/connectorAuthMarkers'
 import { useTranslation } from '@/hooks/useTranslation'
 import { processCitePatterns } from '../../../utils/processCitePatterns'
 import type { GeminiAnnotation } from '@/types/socket'
@@ -676,7 +677,10 @@ const MixedContentView = memo(function MixedContentView({
               : item.content
           return (
             <div key={key} className="text-sm">
-              <EnhancedMarkdown source={textContent} theme={theme} />
+              <EnhancedMarkdown
+                source={renderConnectorAuthLinks(textContent, t('actions.authorize_connector'))}
+                theme={theme}
+              />
             </div>
           )
         } else if (item.type === 'video') {

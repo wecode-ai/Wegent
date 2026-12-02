@@ -87,41 +87,56 @@ fn chat_document_action_carries_connector_authorization_even_with_personal_confi
 
 #[test]
 fn chat_authorization_does_not_borrow_grants_from_another_publication() {
-    let publication = |slug: &str, available| App {
+    let publication = |slug: &str, name: &str, available| App {
         config: row_to_app(&row(
             slug,
-            json!({"name": "Shared Docs", "mcpUrl": "https://example.com/mcp", "authType": "oauth2"}),
+            json!({"name": name, "mcpUrl": "https://example.com/mcp", "authType": "oauth2"}),
         )),
         ..app(slug, "lazy", available)
     };
     let apps = [
-        publication("review_docs", false),
-        publication("author_docs", true),
-        publication("docs", false),
+        publication("review_docs", "Shared Docs", false),
+        publication("author_docs", "Shared Docs", true),
+        publication("docs", "Shared Docs", false),
     ];
 
-    let mut explicit = request("Chat");
-    explicit.prompt = json!("Read from review_docs");
-    assemble(&mut explicit, &apps, false);
-    assert_eq!(
-        explicit
-            .connector_authorization
-            .iter()
-            .filter(|authorization| authorization.preflight)
-            .map(|authorization| authorization.slug.as_str())
-            .collect::<Vec<_>>(),
-        ["review_docs"]
-    );
-
-    let mut ambiguous = request("Chat");
-    ambiguous.prompt = json!("Read from Shared Docs");
-    assemble(&mut ambiguous, &apps, false);
-    assert!(
-        ambiguous
-            .connector_authorization
-            .iter()
-            .all(|authorization| !authorization.preflight)
-    );
+    let named_apps = [
+        publication("review_docs", "Shared Docs", false),
+        publication("docs", "Docs", false),
+    ];
+    for (prompt, catalog, expected) in [
+        (
+            "Read from review_docs",
+            apps.as_slice(),
+            Some("review_docs"),
+        ),
+        ("Read from Shared Docs", apps.as_slice(), None),
+        (
+            "Read from Shared Docs review_docs",
+            apps.as_slice(),
+            Some("review_docs"),
+        ),
+        (
+            "Read from review_docs",
+            named_apps.as_slice(),
+            Some("review_docs"),
+        ),
+        ("Read from Docs.", named_apps.as_slice(), Some("docs")),
+    ] {
+        let mut request = request("Chat");
+        request.prompt = json!(prompt);
+        assemble(&mut request, catalog, false);
+        assert_eq!(
+            request
+                .connector_authorization
+                .iter()
+                .filter(|authorization| authorization.preflight)
+                .map(|authorization| authorization.slug.as_str())
+                .collect::<Vec<_>>(),
+            expected.into_iter().collect::<Vec<_>>(),
+            "{prompt}",
+        );
+    }
 }
 
 #[test]

@@ -5,6 +5,7 @@
 import {
   connectorAuthSlug,
   connectorAuthSlugs,
+  renderConnectorAuthLinks,
   stripConnectorAuthMarkers,
 } from '@/lib/connectorAuthMarkers'
 
@@ -17,6 +18,20 @@ describe('stripConnectorAuthMarkers', () => {
     ].join('\n')
     expect(connectorAuthSlugs(text)).toEqual(['docs', 'sheet'])
     expect(connectorAuthSlug(text)).toBe('docs')
+  })
+
+  test('adds a link for every unlinked connector while preserving literal examples', () => {
+    const example = '```markdown\n[example](wegent://modal/connector-oauth?slug=docs)\n```'
+    const existing = '[Connect sheets](wegent://modal/connector-oauth?slug=sheets)'
+    const text = [
+      example,
+      existing,
+      'connector_auth_required connectorSlug=docs\nconnector_auth_required connectorSlug=sheets',
+    ].join('\n\n')
+
+    expect(renderConnectorAuthLinks(text, 'Authorize')).toBe(
+      [example, existing, '[Authorize](wegent://modal/connector-oauth?slug=docs)'].join('\n\n')
+    )
   })
 
   test('removes trailing markers printed on the last line', () => {

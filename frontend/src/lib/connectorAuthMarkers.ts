@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { collectMarkdownLiteralRanges } from '@wegent/collaboration/markdown/composerReferenceMarkdown'
+import { extractMarkdownLinks } from '@wegent/collaboration/markdown/assistantMarkdownLinks'
+
+export const CONNECTOR_AUTH_REQUIRED = 'connector_auth_required'
 
 const AUTH_MARKER = /\bconnector_auth_required\b/
 const FIELD = '`?(?:connectorSlug|pluginKey)`?\\s*[=:]\\s*`?[A-Za-z0-9_.:-]+`?'
@@ -14,6 +17,7 @@ const INLINE_MARKER = new RegExp(
 )
 const SLUG = /connectorSlug`?\s*[=:]\s*`?([A-Za-z0-9_.:-]+)`?/
 const CODE_ATOM = /^`[A-Za-z0-9_.:=-]+`$/
+const CONNECTOR_OAUTH_URL = 'wegent://modal/connector-oauth'
 
 interface MarkerLine {
   original: string
@@ -107,4 +111,28 @@ export function connectorAuthSlug(text: string): string | null {
 
 export function connectorAuthSlugs(text: string): string[] {
   return authorizationMarkers(text).slugs
+}
+
+export function renderConnectorAuthLinks(text: string, authorizeLabel: string): string {
+  const { content, slugs } = authorizationMarkers(text)
+  if (!slugs.length) return content
+
+  const visibleParts = []
+  let cursor = 0
+  for (const range of collectMarkdownLiteralRanges(content)) {
+    visibleParts.push(content.slice(cursor, range.start))
+    cursor = range.end
+  }
+  visibleParts.push(content.slice(cursor))
+  const linkedSlugs = new Set<string>()
+  for (const { href } of extractMarkdownLinks(visibleParts.join('\n'))) {
+    const prefix = `${CONNECTOR_OAUTH_URL}?`
+    if (!href.startsWith(prefix)) continue
+    const slug = new URLSearchParams(href.slice(prefix.length)).get('slug')
+    if (slug) linkedSlugs.add(slug)
+  }
+  const links = slugs
+    .filter(slug => !linkedSlugs.has(slug))
+    .map(slug => `[${authorizeLabel}](${CONNECTOR_OAUTH_URL}?slug=${encodeURIComponent(slug)})`)
+  return links.length ? [content, ...links].filter(Boolean).join('\n\n') : content
 }

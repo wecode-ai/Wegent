@@ -36,7 +36,11 @@ import MixedContentView from './thinking/MixedContentView'
 import ThinkingDisplay from './thinking/ThinkingDisplay'
 import FinalPromptMessage from './FinalPromptMessage'
 import { parseMarkdownFinalPrompt } from './finalPromptParser'
-import { connectorAuthSlug, stripConnectorAuthMarkers } from '@/lib/connectorAuthMarkers'
+import {
+  CONNECTOR_AUTH_REQUIRED,
+  renderConnectorAuthLinks,
+  stripConnectorAuthMarkers,
+} from '@/lib/connectorAuthMarkers'
 import ClarificationAnswerSummary from '../clarification/ClarificationAnswerSummary'
 import ContextBadgeList from './ContextBadgeList'
 import StreamingWaitIndicator from './StreamingWaitIndicator'
@@ -703,12 +707,10 @@ const MessageBubble = memo(
       // Process [cite: X, Y, Z] patterns to clickable markdown links
       // Only process when annotations are available from Gemini Deep Research
       const annotations = msg.result?.annotations
-      const connectorSlug = connectorAuthSlug(rawMarkdownResult)
-      let visibleResult = stripConnectorAuthMarkers(rawMarkdownResult)
-      if (connectorSlug && !visibleResult.includes('wegent://modal/connector-oauth')) {
-        const authorizeLabel = t('chat:actions.authorize_connector')
-        visibleResult = `${visibleResult}\n\n[${authorizeLabel}](wegent://modal/connector-oauth?slug=${encodeURIComponent(connectorSlug)})`
-      }
+      const visibleResult = renderConnectorAuthLinks(
+        rawMarkdownResult,
+        t('chat:actions.authorize_connector')
+      )
       const normalizedResult = getSaveableMarkdown(visibleResult, annotations)
       const saveableMarkdown = `${promptPart ? promptPart + '\n\n' : ''}${normalizedResult}`
 
@@ -1376,7 +1378,7 @@ const MessageBubble = memo(
                 isLastAiMessage &&
                 !isStreaming &&
                 onContinueConnectorRequest &&
-                msg.result?.termination_reason === 'connector_auth_required' && (
+                msg.result?.termination_reason === CONNECTOR_AUTH_REQUIRED && (
                   <Button
                     type="button"
                     variant="outline"

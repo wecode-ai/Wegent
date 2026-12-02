@@ -176,6 +176,31 @@ test.describe('Provider-native binding state and contracts', () => {
     await expect(page.getByTestId('connector-oauth-authorize')).toBeEnabled({ timeout: 5_000 })
   })
 
+  test('offers continuation when the model discovers it needs Connector OAuth', async ({
+    page,
+    request,
+  }) => {
+    const prompt = makePrompt('discovered-oauth', '我需要处理钉钉文档，能帮忙吗？')
+    await configureDingTalkService(
+      request,
+      resources.token,
+      'docs',
+      true,
+      '/unavailable-personal-mcp'
+    )
+    const href = 'wegent://modal/connector-oauth?slug=dingtalk_docs'
+    await scenario(request, prompt, [
+      { toolCalls: [{ toolName: 'load_skill', arguments: { skill_name: 'dingtalk-docs' } }] },
+      { responseContent: `请先[打开钉钉文档授权](${href})。` },
+    ])
+
+    const task = await sendCurrentTask(page, request, prompt)
+    expect(extractTaskAnswer(task)).toContain('connector_auth_required connectorSlug=dingtalk_docs')
+    const action = page.getByRole('link', { name: '打开钉钉文档授权' })
+    await expect(action).toHaveAttribute('href', href, { timeout: 5_000 })
+    await expect(page.getByTestId('continue-connector-request')).toBeVisible({ timeout: 5_000 })
+  })
+
   test('E2E-A2-029 opens ConnectorApp authorization from historical DingTalk links', async ({
     page,
     request,

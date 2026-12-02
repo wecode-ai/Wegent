@@ -44,6 +44,15 @@ def test_connector_action_survives_failed_personal_tool_discovery():
     assert _connector_authorization_message(
         request, context, loaded_skills=["dingtalk-docs"]
     )
+    assert (
+        _connector_authorization_message(
+            request,
+            context,
+            loaded_skills=["dingtalk-docs"],
+            existing_answer="[授权](wegent://modal/connector-oauth?slug=dingtalk_docs)",
+        )
+        == "connector_auth_required connectorSlug=dingtalk_docs"
+    )
 
     registered_tools.append(
         SimpleNamespace(_wegent_mcp_server_label="dingtalk-docs_dingtalk_docs")

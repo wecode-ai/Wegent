@@ -44,7 +44,7 @@ import ExportSelectModal, {
 import { taskApis } from '@/apis/tasks'
 import { subtaskApis } from '@/apis/subtasks'
 import { adminApis } from '@/apis/admin'
-import { connectorAuthSlugs } from '@/lib/connectorAuthMarkers'
+import { CONNECTOR_AUTH_REQUIRED, connectorAuthSlugs } from '@/lib/connectorAuthMarkers'
 import { TaskMembersPanel } from '../group-chat'
 import { useUser } from '@/features/common/UserContext'
 import { SendToCollaborationDialog } from '@/features/collaboration/SendToCollaborationDialog'
@@ -335,16 +335,24 @@ function MessagesArea({
     isGroupChat,
     pendingTaskId,
   })
-  const continuationTarget = useRef<string | null>(null)
+  const continuationTarget = useRef<{ subtaskId: number } | null>(null)
   const taskId = selectedTaskDetail?.id
-  const lastSubtaskId = messages.at(-1)?.subtaskId
+  const lastMessage = messages.at(-1)
+  const blockedSubtaskId =
+    !isGroupChat &&
+    !isStreaming &&
+    lastMessage?.type === 'ai' &&
+    lastMessage.status === 'completed' &&
+    lastMessage.result?.termination_reason === CONNECTOR_AUTH_REQUIRED &&
+    messages.at(-2)?.type === 'user'
+      ? lastMessage.subtaskId
+      : undefined
   useLayoutEffect(() => {
-    continuationTarget.current =
-      taskId && lastSubtaskId && !isStreaming ? `${taskId}:${lastSubtaskId}` : null
+    continuationTarget.current = taskId && blockedSubtaskId ? { subtaskId: blockedSubtaskId } : null
     return () => {
       continuationTarget.current = null
     }
-  }, [isStreaming, lastSubtaskId, taskId])
+  }, [blockedSubtaskId, taskId, user?.id])
 
   // Task share modal state
   const [showShareModal, setShowShareModal] = useState(false)
@@ -526,6 +534,7 @@ function MessagesArea({
       if (!msg.subtaskId) return
       // Skip failed messages (status === 'error') - no need to correct failed responses
       if (msg.status === 'error') return
+      if (msg.result?.termination_reason === CONNECTOR_AUTH_REQUIRED) return
       // Skip empty AI messages - nothing to correct
       if (!msg.content || !msg.content.trim()) return
       // Skip if already has result, is loading, or has been attempted (to avoid infinite retry loops)
@@ -1013,15 +1022,16 @@ function MessagesArea({
     async (index: number) => {
       const original = messages[index - 1]
       const blocked = messages[index]
-      const target = `${taskId}:${blocked?.subtaskId}`
-      const slugs = connectorAuthSlugs(blocked?.content ?? '')
+      const target = continuationTarget.current
       if (
         !selectedModel ||
         original?.type !== 'user' ||
-        !slugs.length ||
-        continuationTarget.current !== target
+        !target ||
+        target.subtaskId !== blocked?.subtaskId
       )
         return
+      const slugs = connectorAuthSlugs(blocked.content)
+      if (!slugs.length) return
 
       try {
         const apps = await adminApis.getUserConnectorApps()
@@ -1052,7 +1062,7 @@ function MessagesArea({
         preserveDraft: true,
       })
     },
-    [messages, onSendMessageWithModel, selectedModel, t, taskId, toast]
+    [messages, onSendMessageWithModel, selectedModel, t, toast]
   )
 
   // Memoize share and export buttons
@@ -1238,16 +1248,11 @@ function MessagesArea({
   const convertToMessage = useCallback(
     (msg: DisplayMessage): Message => {
       // For AI messages, check if there's an applied correction to use instead
-      let content = msg.content
-      if (msg.type === 'ai') {
-        // Check if this message has an applied correction
-        const appliedContent = msg.subtaskId ? appliedCorrections.get(msg.subtaskId) : undefined
-        if (appliedContent) {
-          content = '${$$}$' + appliedContent
-        } else {
-          content = '${$$}$' + msg.content
-        }
-      }
+      const appliedContent =
+        msg.subtaskId && msg.result?.termination_reason !== CONNECTOR_AUTH_REQUIRED
+          ? appliedCorrections.get(msg.subtaskId)
+          : undefined
+      const content = msg.type === 'ai' ? '${$$}$' + (appliedContent || msg.content) : msg.content
 
       return {
         type: msg.type,
@@ -1432,6 +1437,7 @@ function MessagesArea({
             if (
               msg.type === 'ai' &&
               enableCorrectionMode &&
+              msg.result?.termination_reason !== CONNECTOR_AUTH_REQUIRED &&
               (hasCorrectionResult || isCorrecting)
             ) {
               // Find the corresponding user message (previous message)
@@ -1537,7 +1543,11 @@ function MessagesArea({
                   isLastAiMessage={isLastAiMessage}
                   onRegenerate={!isGroupChat ? handleRegenerate : undefined}
                   onContinueConnectorRequest={
-                    !isGroupChat && !isStreaming && selectedModel && onSendMessageWithModel
+                    msg === lastMessage &&
+                    taskId &&
+                    blockedSubtaskId &&
+                    selectedModel &&
+                    onSendMessageWithModel
                       ? continueConnectorRequest
                       : undefined
                   }
