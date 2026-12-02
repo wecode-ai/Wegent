@@ -18,12 +18,14 @@ type StoreResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const QUEUE: i64 = 1;
 const GOAL: i64 = 2;
 const COMMAND: i64 = 3;
+pub(super) const QUOTA_RECHECK_POSITION: i64 = -1;
 pub(super) const FILE_NAME: &str = "turn-queue-v2.sqlite";
 
 #[derive(Default)]
 pub(super) struct Changes {
     pub(super) isolation: Arc<Isolation>,
     pub(super) replace: bool,
+    pub(super) keep_quota_rechecks: bool,
     pub(super) queued: Vec<(String, i64, SpawnTurnRequest)>,
     pub(super) moved: Vec<(String, i64)>,
     pub(super) removed: Vec<String>,
@@ -239,15 +241,19 @@ pub(super) fn write(path: &Path, changes: Changes) -> StoreResult<()> {
     }
     if changes.replace {
         if changes.isolation.rows.is_empty() {
-            tx.execute("DELETE FROM records", [])?;
+            tx.execute(
+                "DELETE FROM records WHERE NOT (? AND kind=? AND position=?)",
+                params![changes.keep_quota_rechecks, QUEUE, QUOTA_RECHECK_POSITION],
+            )?;
         } else {
             tx.execute_batch("CREATE TEMP TABLE preserved(kind INTEGER,id BLOB,PRIMARY KEY(kind,id)) WITHOUT ROWID")?;
             for (kind, id) in &changes.isolation.rows {
                 tx.execute("INSERT INTO preserved VALUES(?,?)", params![kind, id])?;
             }
             tx.execute(
-                "DELETE FROM records WHERE (kind,id) NOT IN (SELECT kind,id FROM preserved)",
-                [],
+                "DELETE FROM records WHERE (kind,id) NOT IN (SELECT kind,id FROM preserved)
+                 AND NOT (? AND kind=? AND position=?)",
+                params![changes.keep_quota_rechecks, QUEUE, QUOTA_RECHECK_POSITION],
             )?;
         }
     }

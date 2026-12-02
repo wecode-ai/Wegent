@@ -29,6 +29,23 @@ pub(super) fn is_ready(turn: &SpawnTurnRequest, now: i64) -> bool {
         || wait(turn).is_none_or(|wait| wait.next_check_at <= now)
 }
 
+pub(super) fn recheck_key(turn: &SpawnTurnRequest) -> Option<String> {
+    if turn.request.extra.contains_key("runtime_command_id") {
+        return None;
+    }
+    let recovery = turn.request.extra.get(MARKER)?.get("recovery")?;
+    let native_turn = recovery.get("turnId")?.as_str()?;
+    Some(
+        json!([
+            turn.local_task_id,
+            turn.request.subtask_id,
+            "quota-recheck",
+            native_turn
+        ])
+        .to_string(),
+    )
+}
+
 pub(super) fn restore_dispatches(state: &mut turns::RuntimeTurnQueueState) {
     for command in state.commands.values_mut() {
         if command.state != command_journal::CommandState::Dispatching
@@ -446,6 +463,11 @@ impl RuntimeWorkRpcHandler {
                 set_wait(&mut turn, &wait);
             }
             Ok(None) => {
+                if let Err(error) = self.clear_quota_recheck(&turn).await {
+                    self.finish_local_task_execution(&turn.local_task_id, execution);
+                    self.end_quota_turn(&turn, &error.message).await;
+                    return;
+                }
                 // The queue reservation is still owned while the native runner starts.
                 self.finish_local_task_execution(&turn.local_task_id, execution);
                 self.start_turn(turn);
@@ -623,6 +645,15 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn finish_quota_command(&self, turn: &SpawnTurnRequest) {
+        if let Err(error) = self.clear_quota_recheck(turn).await {
+            log_executor_event(
+                "quota recovery dispatch cleanup failed",
+                &[
+                    ("task_id", turn.local_task_id.clone()),
+                    ("code", error.code),
+                ],
+            );
+        }
         let prepared = self
             .preparing_turns
             .lock()
@@ -671,6 +702,53 @@ impl RuntimeWorkRpcHandler {
             Some(command_journal::CommandState::Cancelled),
         )
         .await;
+    }
+
+    async fn clear_quota_recheck(&self, turn: &SpawnTurnRequest) -> Result<(), AppIpcError> {
+        let Some(key) = recheck_key(turn) else {
+            return Ok(());
+        };
+        self.remove_quota_recheck(key).await
+    }
+
+    async fn remove_quota_recheck(&self, key: String) -> Result<(), AppIpcError> {
+        let _operation = self.turn_queue_operation.lock().await;
+        self.delete_quota_recheck(key).await
+    }
+
+    pub(super) async fn cancel_reserved_quota_recheck(
+        &self,
+        key: String,
+    ) -> Result<(), AppIpcError> {
+        let _operation = self.turn_queue_operation.lock().await;
+        let parked_again = {
+            let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
+            scheduler
+                .queued_turns
+                .iter()
+                .position(|turn| recheck_key(turn).as_ref() == Some(&key))
+                .map(|position| {
+                    let previous = scheduler.clone();
+                    scheduler.queued_turns.remove(position);
+                    (previous, scheduler.queued_turns.clone())
+                })
+        };
+        if let Some((previous, queued)) = parked_again {
+            if let Err(error) = self.persist_turn_queue(queued, Some(&previous), &[]).await {
+                *self.turn_scheduler.lock().expect("turn scheduler poisoned") = previous;
+                return Err(error);
+            }
+            return Ok(());
+        }
+        self.delete_quota_recheck(key).await
+    }
+
+    async fn delete_quota_recheck(&self, key: String) -> Result<(), AppIpcError> {
+        self.commit_queue_changes(turn_queue_store::Changes {
+            removed: vec![key],
+            ..Default::default()
+        })
+        .await
     }
 }
 

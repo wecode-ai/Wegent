@@ -302,6 +302,7 @@ impl RuntimeWorkRpcHandler {
             .collect();
         let mut changes = turn_queue_store::Changes {
             replace: baseline.is_none(),
+            keep_quota_rechecks: self.queue_reconciled.load(Ordering::Acquire),
             ..Default::default()
         };
         let mut changed_turns = VecDeque::new();
@@ -346,6 +347,15 @@ impl RuntimeWorkRpcHandler {
         let mut commands = journal;
         command_journal::project_queue(&mut commands, &changed_turns, starting)?;
         changes.removed.extend(old.into_keys());
+        // Command-free quota checks leave an encrypted queue record until
+        // they are parked again, cancelled, or admitted to the native runner.
+        changes
+            .removed
+            .extend(changed_turns.iter().filter_map(quota_recovery::recheck_key));
+        changes.queued.extend(starting.iter().filter_map(|turn| {
+            quota_recovery::recheck_key(turn)
+                .map(|key| (key, turn_queue_store::QUOTA_RECHECK_POSITION, turn.clone()))
+        }));
         changes.commands.extend(
             commands
                 .iter()
@@ -387,15 +397,16 @@ impl RuntimeWorkRpcHandler {
         self.commit_queue_changes(changes).await?;
         for turn in starting {
             if turn.request.extra.contains_key(quota_recovery::MARKER) {
-                let durable_dispatch = turn
-                    .request
-                    .extra
-                    .get("runtime_command_id")
-                    .and_then(Value::as_str)
-                    .and_then(|id| commands.get(&command_journal::key(&turn.local_task_id, id)))
-                    .is_some_and(|command| {
-                        command.state == command_journal::CommandState::Dispatching
-                    });
+                let durable_dispatch = quota_recovery::recheck_key(turn).is_some()
+                    || turn
+                        .request
+                        .extra
+                        .get("runtime_command_id")
+                        .and_then(Value::as_str)
+                        .and_then(|id| commands.get(&command_journal::key(&turn.local_task_id, id)))
+                        .is_some_and(|command| {
+                            command.state == command_journal::CommandState::Dispatching
+                        });
                 log_executor_event(
                     "quota recovery dispatch committed",
                     &[
@@ -1171,7 +1182,7 @@ impl RuntimeWorkRpcHandler {
         .await
     }
 
-    async fn commit_queue_changes(
+    pub(super) async fn commit_queue_changes(
         &self,
         mut changes: turn_queue_store::Changes,
     ) -> Result<(), AppIpcError> {
@@ -1345,6 +1356,7 @@ impl RuntimeWorkRpcHandler {
             .insert(
                 turn.local_task_id.clone(),
                 PreparingTurn {
+                    quota_recheck_key: quota_recovery::recheck_key(turn),
                     owner_request: turn
                         .request
                         .extra

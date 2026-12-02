@@ -280,12 +280,35 @@ fn quota_wait_can_be_cancelled_between_dequeue_and_preflight() {
                 RuntimeTaskLink::new_pending("waiting".into(), "/work".into(), "Wait".into());
             link.thread_id = Some("thread".into());
             handler.store.upsert_task(link);
+            let operation = handler.turn_queue_operation.lock().await;
             handler
-                .turn_scheduler
-                .lock()
-                .unwrap()
-                .enqueue_forced(turn.clone());
-            handler.reserve_turn_preparation(&turn);
+                .park_quota_turn_locked(turn.clone(), None)
+                .await
+                .unwrap();
+            let previous = handler.turn_scheduler.lock().unwrap().clone();
+            {
+                let mut scheduler = handler.turn_scheduler.lock().unwrap();
+                scheduler.queued_turns.clear();
+                scheduler.enqueue_forced(turn.clone());
+            }
+            handler
+                .commit_reserved_turns(previous, VecDeque::new(), std::slice::from_ref(&turn))
+                .await
+                .unwrap();
+            let restored = || turns::read_runtime_turn_state(&handler.turn_queue_path).unwrap();
+            let state = restored();
+            assert!(state.commands.is_empty());
+            assert_eq!(state.queued_turns.len(), 1);
+            assert_eq!(
+                wait(&state.queued_turns[0]).unwrap().recovery.turn_id,
+                "failed"
+            );
+            handler
+                .persist_turn_queue(VecDeque::new(), None, &[])
+                .await
+                .unwrap();
+            assert_eq!(restored().queued_turns.len(), 1);
+            drop(operation);
             assert_eq!(
                 tokio::time::timeout(
                     Duration::from_secs(2),
@@ -296,6 +319,7 @@ fn quota_wait_can_be_cancelled_between_dequeue_and_preflight() {
                 .unwrap()["accepted"],
                 true
             );
+            assert!(restored().queued_turns.is_empty());
             handler.start_quota_turn(turn).await;
             assert!(!handler.is_active_local_task("waiting"));
             let scheduler = handler.turn_scheduler.lock().unwrap();
