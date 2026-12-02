@@ -1,3 +1,4 @@
+import { waitForSingleProjectByTitle } from './project-identity-flows.mjs'
 import { createDesktopScenario as createSubagentInterruption } from '../scenarios/streaming-subagent-interruption.scenario.mjs'
 import { waitForRestoredTranscript } from './transcript-restoration.mjs'
 import { resumeBrowserTaskHistory } from '../scenarios/browser-history-resume-regression.mjs'
@@ -164,11 +165,6 @@ export async function createCloudProjectFixture(
   await control.command('waitFor', '[data-testid="projects-create-button"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
-  const projectRowsBeforeCreate = new Set(
-    JSON.parse(await control.command('snapshot', 'body')).testIds.filter(testId =>
-      testId.startsWith('project-row-')
-    )
-  )
   await control.command('click', '[data-testid="projects-create-button"]')
   await control.command('click', '[data-testid="project-create-remote-option"]')
   await control.command('waitFor', '[data-testid="standalone-folder-project-dialog"]', {
@@ -206,12 +202,13 @@ export async function createCloudProjectFixture(
     'The cloud checkpoint folder picker did not retain the workspace path'
   )
   await control.command('clickWhenEnabled', '[data-testid="confirm-device-folder-picker-button"]')
-  const projectRowTestId = await waitForStableCloudProjectRow(
+  const { projectId: projectUiId } = await waitForSingleProjectByTitle(
     control,
-    projectRowsBeforeCreate,
-    'The cloud checkpoint project was not shown in the sidebar'
+    basename(workspacePath),
+    'The cloud checkpoint project was not shown in the sidebar',
+    WORKBENCH_READY_TIMEOUT_MS,
+    COMPOSER_READY_STABILITY_MS * 2
   )
-  const projectUiId = projectRowTestId.slice('project-row-'.length)
   const projectRowSelector = `[data-testid="project-row-${projectUiId}"]`
   await openCloudProjectConversation(control, projectRowSelector, modelId, modelLabel)
   return {
