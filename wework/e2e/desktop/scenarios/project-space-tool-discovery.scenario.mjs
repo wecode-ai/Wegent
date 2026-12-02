@@ -2,12 +2,11 @@ import assert from 'node:assert/strict'
 import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
-  CLOUD_DEVICE_ID,
   createSingleRootLocalProject,
   selectE2EModel,
 } from '../modules/shared.mjs'
 import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
-import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
+import { requestJson } from '../modules/collaboration-cloud-story-checks.mjs'
 import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
@@ -76,12 +75,10 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
       response.end(createSse([responseCreated('space-discovery'), ...events]))
       return true
     },
-    async verify(control, rpc, openProject) {
-      project = await rpc('projects.create', { name: 'On-demand project discovery' })
-      issue = await rpc('todos.create', {
-        project_id: project.id,
-        todo: { title: 'On-demand Issue', description: PRIVATE_DESCRIPTION },
-      })
+    async verify(control, { prepareIssue, openProject, readComments }) {
+      const target = await prepareIssue()
+      project = target.project
+      issue = target.issue
       steps = [
         { name: 'get_current_context', args: () => ({}), verify: assertUnbound },
         {
@@ -127,11 +124,8 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
         }
       )
       assert.equal(stepIndex, steps.length)
-      const comments = await rpc('todos.comment.list', {
-        project_id: project.id,
-        task_id: issue.id,
-      })
-      assert.equal(comments.filter(comment => comment.content === COMMENT).length, 1)
+      const comments = await readComments(project, issue)
+      assert.equal(comments.filter(comment => comment === COMMENT).length, 1)
       // The checkpoint runner discards its isolated Executor home and workspace.
     },
   }
@@ -150,22 +144,63 @@ export function createDesktopScenario(options) {
       return story.handleHttp(...args)
     },
     async verify(control) {
-      await story.verify(
-        control,
-        (method, params) => requestExecutor(control, method, params, uiTimeoutMs),
-        async () => {
+      const local = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
+      await story.verify(control, {
+        async prepareIssue() {
+          const project = await local('projects.create', { name: 'On-demand project discovery' })
+          const issue = await local('todos.create', {
+            project_id: project.id,
+            todo: { title: 'On-demand Issue', description: PRIVATE_DESCRIPTION },
+          })
+          return { project, issue }
+        },
+        async openProject() {
           await createSingleRootLocalProject(control, workspacePath, 'project-space-discovery')
           await selectE2EModel(control)
-        }
-      )
+        },
+        async readComments(project, issue) {
+          const comments = await local('todos.comment.list', {
+            project_id: project.id,
+            task_id: issue.id,
+          })
+          return comments.map(comment => comment.content)
+        },
+      })
       story = createDiscoveryStory(options)
-      await withCloudRuntimeRequest(cloud, request =>
-        story.verify(
-          control,
-          (method, params) => request(method, params, CLOUD_DEVICE_ID),
-          () => createCloudProjectFixture(control, workspacePath)
+      const backend = (path, body) =>
+        requestJson(
+          cloud.backendUrl,
+          cloud.authToken,
+          path,
+          body && {
+            method: 'POST',
+            body: JSON.stringify(body),
+          }
         )
-      )
+      await story.verify(control, {
+        async prepareIssue() {
+          const workspace = await backend('/api/v1/workspaces', {
+            name: 'On-demand discovery workspace',
+          })
+          const project = await backend(`/api/v1/workspaces/${workspace.id}/projects`, {
+            name: 'On-demand cloud project discovery',
+            task_provider: 'local',
+            visibility: 'private',
+          })
+          const issue = await backend(`/api/v1/cloud-projects/${project.id}/loop-items`, {
+            title: 'On-demand cloud Issue',
+            description: PRIVATE_DESCRIPTION,
+          })
+          return { project: { id: String(project.id) }, issue: { id: String(issue.id) } }
+        },
+        openProject: () => createCloudProjectFixture(control, workspacePath),
+        async readComments(project, issue) {
+          const comments = await backend(
+            `/api/v1/cloud-projects/${project.id}/loop-items/${issue.id}/activity-comments`
+          )
+          return comments.map(comment => comment.body)
+        },
+      })
       await readCloudProjectTask(control, cloud, workspacePath)
     },
   }
