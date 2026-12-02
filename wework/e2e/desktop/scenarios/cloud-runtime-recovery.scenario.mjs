@@ -24,6 +24,10 @@ import { createRuntimeNotificationReconnect } from '../modules/runtime-notificat
 import { createRuntimeImQuestions } from '../modules/runtime-im-questions.mjs'
 import { createCloudQuestionAttachments } from '../modules/cloud-question-attachments.mjs'
 import { createCloudConsecutiveQuestions } from '../modules/cloud-consecutive-questions.mjs'
+import {
+  archivedTaskInteractionEvents,
+  verifyCloudArchivedTaskInteractionCleanup,
+} from '../modules/human-interaction-archived-task.mjs'
 
 const PROMPT = 'WEWORK_E2E_CLOUD_STREAM_RECOVERY'
 const PARTIAL = 'CLOUD_STREAM_PARTIAL'
@@ -84,6 +88,7 @@ export function createDesktopScenario(options) {
       const questionResponseId = `cloud-question-${++questionResponseCount}`
       const questionEvents =
         questionFiles.respond(body) ??
+        archivedTaskInteractionEvents(body) ??
         (await consecutiveQuestions.respond(body, questionResponseId))
       if (questionEvents) {
         response.writeHead(200, { 'content-type': 'text/event-stream' })
@@ -215,6 +220,11 @@ export function createDesktopScenario(options) {
       try {
         await questionFiles.verify(cloud, control)
         await consecutiveQuestions.verify(cloud, control)
+        await verifyCloudArchivedTaskInteractionCleanup(
+          cloud,
+          control,
+          options.modelResponseTimeoutMs
+        )
       } finally {
         active = false
       }

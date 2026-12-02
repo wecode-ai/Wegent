@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   questionCleanup: vi.fn(),
   questionFilesVerify: vi.fn(),
   consecutiveQuestionsVerify: vi.fn(),
+  archivedTaskInteractionVerify: vi.fn(),
   proxyStop: vi.fn(),
   existingCleanup: vi.fn(),
   disconnected: false,
@@ -52,6 +53,11 @@ vi.mock('../e2e/desktop/modules/cloud-consecutive-questions.mjs', async importOr
     }),
   }
 })
+
+vi.mock('../e2e/desktop/modules/human-interaction-archived-task.mjs', async importOriginal => ({
+  ...(await importOriginal()),
+  verifyCloudArchivedTaskInteractionCleanup: state.archivedTaskInteractionVerify,
+}))
 
 vi.mock('../e2e/desktop/modules/task-feedback-model-identity.mjs', () => ({
   assertFeedbackModelSnapshot: vi.fn(),
@@ -220,6 +226,7 @@ test('accepts the completed runtime-work list projection without native executio
   assert.deepEqual(state.questionVerify.mock.calls, [[cloud, control]])
   assert.deepEqual(state.questionFilesVerify.mock.calls, [[cloud, control]])
   assert.deepEqual(state.consecutiveQuestionsVerify.mock.calls, [[cloud, control]])
+  assert.deepEqual(state.archivedTaskInteractionVerify.mock.calls, [[cloud, control, 1000]])
   assert.equal(cloud.waitForRuntimeTask.mock.calls.length, 1)
   assert.ok(control.command.mock.calls.some(([command]) => command === 'getWorkbenchDebugSnapshot'))
   assert.equal(state.disconnected, false)

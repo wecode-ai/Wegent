@@ -1,15 +1,20 @@
 import { selectedToolCall } from './model-tool-calls.mjs'
 import assert from 'node:assert/strict'
+import { mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { readCloudProjectTask } from './cloud-attachment-flow.mjs'
+import { createCloudProjectFixture } from './cloud-checkpoint-flows.mjs'
+import { readSeededCloudPublicModel } from './cloud-model-recovery.mjs'
+import { withCloudRuntimeRequest } from './cloud-runtime-request.mjs'
 import {
   assistantMessage,
   createSse,
-  functionCall,
   responseCompleted,
   responseCreated,
   selectTool,
   toolOutputText,
 } from './response-protocol.mjs'
-import { selectE2EModel } from './shared.mjs'
+import { fetchJson, selectE2EModel } from './shared.mjs'
 import { reloadMainWindow, waitForWorkbenchDebugState } from './workspace-flows.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 
@@ -20,17 +25,19 @@ const ORIGINAL = `${ACTIVE} [data-testid="desktop-workbench-surface"][aria-hidde
 const PAGE = `${ACTIVE} [data-testid="runtime-interactions-page"]`
 const COMPOSER = `${ACTIVE} [data-active-workbench-pane="true"] [data-testid="chat-message-input"][contenteditable="true"]`
 
+export function archivedTaskInteractionEvents(body) {
+  if (!JSON.stringify(body.input ?? '').includes(PROMPT)) return
+  if (toolOutputText(body, PROMPT) !== null) return [assistantMessage('问题已提出，等待归档测试。')]
+  return selectedToolCall(
+    PROMPT,
+    selectTool(body, 'request_user_input_async', { questions: [{ title: QUESTION }] }),
+    1
+  )
+}
+
 export function handleArchivedTaskInteractionModel(body, response) {
-  if (!JSON.stringify(body.input).includes(PROMPT)) return false
-  const items =
-    toolOutputText(body, PROMPT) === null
-      ? (() => {
-          const tool = selectTool(body, 'request_user_input_async', {
-            questions: [{ title: QUESTION }],
-          })
-          return selectedToolCall(PROMPT, tool, 1)
-        })()
-      : [assistantMessage('问题已提出，等待归档测试。')]
+  const items = archivedTaskInteractionEvents(body)
+  if (!items) return false
   response.end(createSse([responseCreated(PROMPT), ...items, responseCompleted(PROMPT)]))
   return true
 }
@@ -62,13 +69,54 @@ export async function verifyArchivedTaskInteractionCleanup(control, timeoutMs) {
     timeoutMs
   )
   const taskId = state.workbench.currentRuntimeTask.taskId
+  await archivePendingInteraction(control, taskId, timeoutMs)
+  const task = await requestExecutor(control, 'runtime.tasks.get', { taskId }, timeoutMs)
+  assert.equal(task.code, 'task_archived', 'Inbox refresh must never restore an archived task')
+}
+
+export async function verifyCloudArchivedTaskInteractionCleanup(cloud, control, timeoutMs) {
+  const workspacePath = join(cloud.runtimeWorkspaceRoot, 'archived-interaction')
+  await mkdir(workspacePath, { recursive: true })
+  const model = await readSeededCloudPublicModel(path =>
+    fetchJson(cloud.backendUrl + path, {
+      headers: { Authorization: 'Bearer ' + cloud.authToken },
+    })
+  )
+  const { composerSelector } = await createCloudProjectFixture(
+    control,
+    workspacePath,
+    model.name,
+    model.displayName || model.modelId || model.name
+  )
+  await control.command('fill', composerSelector, { value: PROMPT })
+  await control.command('clickWhenEnabled', `${ORIGINAL} [data-testid="send-message-button"]`, {
+    timeoutMs,
+  })
+  await control.command('waitFor', `${ORIGINAL} [data-testid="request-user-input-card"]`, {
+    text: QUESTION,
+    timeoutMs,
+  })
+  const address = await readCloudProjectTask(control, cloud, workspacePath)
+  await archivePendingInteraction(control, address.taskId, timeoutMs)
+  await withCloudRuntimeRequest(cloud, async request => {
+    const task = await request('runtime.tasks.get', { address }, address.deviceId)
+    assert.equal(task.code, 'task_archived', 'Inbox refresh must never restore the cloud task')
+  })
+}
+
+async function archivePendingInteraction(control, taskId, timeoutMs) {
   await control.command('click', '[data-testid="workspace-tab-select-pending-interactions"]')
-  await control.command('clickWhenEnabled', `${PAGE} [data-testid="interactions-history"]`)
+  await control.command('waitFor', PAGE, { visible: true, timeoutMs })
+  const historyCount = `${PAGE} [data-testid="interactions-history-count"]`
+  if (Number(await control.command('getElementCount', historyCount)) > 0)
+    await control.command('clickWhenEnabled', `${PAGE} [data-testid="interactions-history"]`)
   await control.command('waitFor', `${PAGE} [data-testid="interaction-list-item"]`, {
     text: QUESTION,
     timeoutMs,
   })
-  await control.command('click', `${PAGE} [data-testid="interaction-list-item"]`)
+  await control.command('click', `${PAGE} [data-testid="interaction-list-item"]`, {
+    text: QUESTION,
+  })
   await control.command('clickWhenEnabled', `${PAGE} [data-testid="interaction-open-original"]`)
   await control.command('hover', `[data-testid="runtime-local-task-row-${taskId}"]`)
   await control.command('click', `[data-testid="runtime-local-task-archive-${taskId}"]`)
@@ -95,6 +143,4 @@ export async function verifyArchivedTaskInteractionCleanup(control, timeoutMs) {
     timeoutMs,
   })
   assert.equal(await control.command('getElementCount', `${PAGE} [role="alert"]`), '0')
-  const task = await requestExecutor(control, 'runtime.tasks.get', { taskId }, timeoutMs)
-  assert.equal(task.code, 'task_archived', 'Inbox refresh must never restore an archived task')
 }
