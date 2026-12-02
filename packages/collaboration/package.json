@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./platform-task-continuation": "./src/platform-task-continuation.ts",
+    "./workbench-layout": "./src/workbench-layout.ts",
     "./tailwind-preset": "./tailwind-preset.js",
     ".": {
       "types": "./src/index.ts",

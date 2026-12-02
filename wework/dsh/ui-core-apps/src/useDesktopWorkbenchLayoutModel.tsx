@@ -572,9 +572,10 @@ export function useDesktopWorkbenchLayoutModel({
     onCollapse: collapseSidebar,
     onResizeStateChange: setSidebarResizing,
   })
-  useDesktopSidebarToggleRequest(() => {
-    updateSidebarCollapsed(!effectiveSidebarCollapsed)
-  })
+  useDesktopSidebarToggleRequest(
+    () => updateSidebarCollapsed(!effectiveSidebarCollapsed),
+    routeActive && !settingsOpen && !routeWorkItemsOpen
+  )
   useWorkbenchShellEventHandlers({
     enabled: routeActive,
     onCreateProjectMode: openProjectFromWorkMenu,

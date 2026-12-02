@@ -41,6 +41,7 @@ import { createPersistentInteractionNoticeCase } from '../modules/human-interact
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { readProjectChatMessages } from '../modules/project-chat-snapshot.mjs'
 import { waitForElementInsideScroller, waitForSnapshot } from '../modules/conversation-layout.mjs'
+import { until } from '../modules/plugin-regression-fixture.mjs'
 import {
   assignHumanInteractionIssueToResponsible,
   startHumanInteractionIssue,
@@ -60,6 +61,74 @@ const FOLLOWUP_COMPLETION = '原任务的后续会话已继续。'
 const HIDDEN_TASK_TITLE = '隐藏执行的订单规则 Review'
 const CONTEXT =
   '已检查现有订单校验实现：旧规则保留客户自定义阈值，新规则改用统一阈值。直接切换会改变存量客户的校验结果。当前尚未修改代码，需要先明确兼容性要求。'
+
+async function verifyInputLayout(control, page) {
+  const sidebar = `${page} [data-testid="interactions-sidebar-frame"]`
+  const frame = `${page} [data-testid="interactions-workbench-frame"]`
+  const handle = `${sidebar} [data-testid="interactions-sidebar-resize-handle"]`
+  const refresh = `${sidebar} [data-testid="interactions-refresh"]`
+  const bounds = async selector =>
+    JSON.parse(await control.command('getElementMetrics', selector))[0]
+  const width = async () =>
+    Number(await control.command('getAttribute', handle, { value: 'aria-valuenow' }))
+  const waitForWidth = expected =>
+    until(
+      () => bounds(sidebar),
+      value => Math.abs(value.width - expected) <= 1,
+      `The pending list must have width ${expected}px`,
+      3000
+    )
+  const verifyAlignment = async () => {
+    const side = await bounds(sidebar)
+    const detail = await bounds(frame)
+    const refreshBounds = await bounds(refresh)
+    assert.ok(Math.abs(detail.left - side.right) <= 1, 'The detail must follow the list edge')
+    assert.ok(
+      refreshBounds.width > 0 && refreshBounds.right < side.right,
+      'Refresh must fit inside the list'
+    )
+  }
+  await control.command('waitFor', handle, { visible: true, timeoutMs: 3000 })
+  assert.equal(
+    await control.command('getComputedStyleValue', frame, { value: 'border-top-left-radius' }),
+    '16px'
+  )
+  assert.equal(await control.command('getAttribute', handle, { value: 'role' }), 'separator')
+  assert.equal(
+    Number(
+      await control.command('getElementCount', `${sidebar} .interaction-queue > header button`)
+    ),
+    1,
+    'The pending list header should retain only its refresh action'
+  )
+  await verifyAlignment()
+  const initial = await width()
+  const maximum = Number(await control.command('getAttribute', handle, { value: 'aria-valuemax' }))
+  const grow = initial + 16 <= maximum
+  const resized = initial + (grow ? 16 : -16)
+  const handleBounds = await bounds(handle)
+  const startX = Math.floor(handleBounds.left + handleBounds.width / 2)
+  await control.command('dragBy', handle, {
+    value: JSON.stringify({ x: resized - startX, y: 0 }),
+  })
+  await waitForWidth(resized)
+  await verifyAlignment()
+  await control.command('nativePress', handle, { key: grow ? 'ArrowLeft' : 'ArrowRight' })
+  await waitForWidth(initial)
+  await control.command('nativePress', handle, {
+    key: process.platform === 'win32' ? 'Control+B' : 'Meta+B',
+  })
+  await waitForWidth(0)
+  await control.command(
+    'clickWhenEnabled',
+    `${frame} [data-testid="interactions-expand-sidebar"]`,
+    {
+      timeoutMs: 3000,
+    }
+  )
+  await waitForWidth(initial)
+  await verifyAlignment()
+}
 
 export function createDesktopScenario({
   checkpoint,
@@ -393,6 +462,7 @@ export function createDesktopScenario({
         openFromMenu: true,
         expectedProjectCount: 0,
       })
+      if (checkpoint === 'human-interactions') await verifyInputLayout(control, page)
       const openPendingContext = async () => {
         if (issueFixture) return
         await control.command(
@@ -568,6 +638,14 @@ export function createDesktopScenario({
         await control.command('waitFor', `${page} [data-testid="interactions-back-to-list"]`, {
           visible: true,
         })
+        await control.command(
+          'waitFor',
+          `${page} [data-testid="interactions-sidebar-resize-handle"]`,
+          {
+            visible: false,
+            timeoutMs: 3000,
+          }
+        )
         await verifyInteractionTime(control, page, { visible: 'detail', expected: questionTime })
         focusDiagnostics.narrowContext = await waitForElementInsideScroller(
           control,

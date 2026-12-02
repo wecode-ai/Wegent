@@ -369,6 +369,15 @@ export async function createDesktopScenario({
         (await api('/plugin-connections')).find(
           item => item.installed_plugin_id === installedId && item.connector_slug === slug
         )
+      // Device grants also advance the connection revision.
+      const mailWithDeviceGrants = () =>
+        waitForValue(
+          () => connectionFor('mail'),
+          item =>
+            [CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID].every(id => item?.device_ids.includes(id)),
+          workbenchReadyTimeoutMs,
+          'Mail connection did not receive both device grants'
+        )
       await control.command(
         'waitFor',
         `[data-testid="plugins-installed-strip-item-${installedId}"]`,
@@ -473,17 +482,7 @@ export async function createDesktopScenario({
               { mode: 0o600 }
             )
             await signalAutomaticRetry()
-            // Device grants also advance the revision; settle both grants before
-            // using a revision change as proof that the source credential changed.
-            const mail = await waitForValue(
-              () => connectionFor('mail'),
-              item =>
-                [CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID].every(id =>
-                  item?.device_ids.includes(id)
-                ),
-              workbenchReadyTimeoutMs,
-              'Local login did not automatically reach cloud'
-            )
+            const mail = await mailWithDeviceGrants()
             command = `python3 ${quote(join(cloudRoot, 'scripts/cli.py'))} read`
             await rm(sourceAuth)
             await invokeCloud('cloud-account-read')
@@ -900,6 +899,7 @@ export async function createDesktopScenario({
           installedId,
           signalAutomaticRetry,
           connectionFor,
+          mailWithDeviceGrants,
           resultDir,
           timeoutMs: workbenchReadyTimeoutMs,
           invokeLocal: async root => {

@@ -16,6 +16,7 @@ import AuthGuard from '@/features/common/AuthGuard'
 import I18nProvider from '@/components/I18nProvider'
 import { ThemeProvider } from '@/features/theme/ThemeProvider'
 import { ThemeScript } from '@/features/theme/ThemeScript'
+import { WeworkPresentationScript } from '@/features/layout/WeworkPresentationScript'
 import ErrorBoundary from '@/features/common/ErrorBoundary'
 import ServiceWorkerRegistration from '@/components/ServiceWorkerRegistration'
 import TelemetryInit from '@/components/TelemetryInit'
@@ -49,6 +50,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en" translate="no" suppressHydrationWarning>
       <head>
         <ThemeScript />
+        <WeworkPresentationScript />
       </head>
       <body className="font-sans antialiased bg-base text-text-primary" suppressHydrationWarning>
         <CSSLoadFixer />
