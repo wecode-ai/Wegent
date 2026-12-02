@@ -165,7 +165,9 @@ export function createBuiltinPluginImageChecks({
       command = `node -e "eval(Buffer.from('${Buffer.from(script).toString('base64')}','base64').toString('utf8'))"`
       active = true
       const composer = `${PANE} [data-testid="chat-message-input"][contenteditable="true"]`
-      await control.command('fill', composer, { value: TURN })
+      await control.command('fill', composer, {
+        value: `Use the installed image generation plugin to generate an image. ${TURN}`,
+      })
       await control.command('clickWhenEnabled', `${PANE} [data-testid="send-message-button"]`, {
         timeoutMs: uiTimeoutMs,
       })

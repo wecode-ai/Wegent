@@ -12,7 +12,7 @@
   "interface": {
     "displayName": "图片生成",
     "shortDescription": "使用默认图片服务生成和编辑图片",
-    "longDescription": "在插件配置中设置供应商、默认模型、API Key 和 Base URL。日常对话只需描述图片或编辑要求；支持多个供应商配置以及私有 JSON 网关适配。",
+    "longDescription": "默认优先使用当前任务可用的原生生图工具；没有对应原生工具，或明确选择本插件或已配置供应商时使用插件。在插件配置中设置供应商、默认模型、API Key 和 Base URL。支持多个供应商配置以及私有 JSON 网关适配。",
     "developerName": "Wework",
     "category": "Built-in Plugins",
     "capabilities": ["Read", "Write"],

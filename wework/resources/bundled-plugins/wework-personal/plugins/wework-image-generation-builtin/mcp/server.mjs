@@ -24,14 +24,14 @@ const tools = [
   {
     name: 'image_generation_config',
     description:
-      'Inspect available image provider profiles and credential readiness. Never read or return credentials. Configure image services through Plugin configuration → Default configuration in plugin details.',
+      'Inspect available plugin image provider profiles and credential readiness. Prefer an available native image tool unless the user explicitly selects this plugin or a configured provider; native generation does not require this configuration check. Never read or return credentials. Configure image services through Plugin configuration → Default configuration in plugin details.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true },
   },
   {
     name: 'generate_image',
     description:
-      'Generate and save images using the configured default provider. Returns local image paths, not inline images. Display each saved image once in the final Markdown response. This operation can incur provider charges. Never automatically retry failed or uncertain generations.',
+      'Generate and save images using a configured provider when no native image generation tool is available in the current task, or the user explicitly selects this plugin or a configured provider. Prefer an available native tool by default. Returns local image paths, not inline images. Display each saved image once in the final Markdown response. This operation can incur provider charges. Never automatically retry or switch routes after errors, quota exhaustion, timeouts, cancellation, partial results or unknown outcomes.',
     inputSchema: { type: 'object', properties, required: ['prompt'], additionalProperties: false },
     annotations: {
       readOnlyHint: false,
@@ -43,7 +43,7 @@ const tools = [
   {
     name: 'edit_image',
     description:
-      'Edit existing local images with a prompt. Preserves originals and saves new files. Use source images from the user or prior results, rather than generating a replacement from scratch. Display each result once; never automatically retry uncertain operations.',
+      'Edit existing local images when no native tool supports the requested edit in the current task, or the user explicitly selects this plugin or a configured provider. Prefer an available native editing tool by default. Preserves originals and saves new files. Use source images from the user or prior results, rather than generating a replacement from scratch. Display each result once; never automatically retry or switch routes after errors, quota exhaustion, timeouts, cancellation, partial results or unknown outcomes.',
     inputSchema: {
       type: 'object',
       properties: {
