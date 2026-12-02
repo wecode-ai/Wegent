@@ -21,6 +21,7 @@ export async function verifyAssistantTeamCreation(control, rpc, settings, captur
   const open = async role => {
     await click('stand-in-overview-role-' + role.id)
     await openStandInSettings(control)
+    await control.command('waitFor', select('stand-in-prompt'), { visible: true, timeoutMs: 5000 })
   }
   const create = async (name, teamId) => {
     const previous = new Set((await read()).map(role => role.id))
@@ -78,7 +79,6 @@ export async function verifyAssistantTeamCreation(control, rpc, settings, captur
   assert.equal(linked.teamRef, source.id)
   assert.ok(!linked.prompt.includes('Discard this new-Team draft'))
   await open(linked)
-  await control.command('waitFor', select('stand-in-prompt'), { timeoutMs: 5000 })
   await waitForValue(
     () => control.command('getValue', select('stand-in-prompt')),
     value => value === original.system_prompt,

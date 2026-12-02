@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { normalize } from 'node:path'
+import { mkdtemp } from 'node:fs/promises'
+import { join, normalize } from 'node:path'
 
 import { verifyLocalExecutorUsesCloudSocketUrl } from '../modules/cloud-environment.mjs'
+import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { modelRequestTexts } from '../modules/model-tool-output.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
@@ -82,6 +84,8 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     findValue,
   })
   let active = false
+  let remoteProject
+  let projectLookupStarted
   let localControl
   let sourceId
   let sourceTaskId
@@ -138,7 +142,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     ],
     [
       'list_conversations',
-      () => ({ limit: 100 }),
+      () => ({ count: 100 }),
       value => assert.ok(findValue(value, item => item.conversation_id === sourceId)),
     ],
     [
@@ -213,7 +217,26 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     [
       'list_devices',
       () => ({}),
-      value => assert.ok(findValue(value, item => Array.isArray(item.items))),
+      value => {
+        const result = findValue(value, item => Array.isArray(item.items))
+        assert.ok(result?.items.length)
+        assert.ok(result.items.every(item => item.status === 'online'))
+        assert.equal(result.total, result.items.length)
+      },
+    ],
+    [
+      'search_projects',
+      () => {
+        projectLookupStarted ??= performance.now()
+        return { device_id: REMOTE_DOCKER_DEVICE_ID, query: 'eredis', match_by: 'name' }
+      },
+      value => {
+        const result = findValue(value, item => Array.isArray(item.items))
+        assert.deepEqual(result?.items, [remoteProject])
+        assert.equal(result.next_cursor, null)
+        const elapsedMs = Math.round(performance.now() - projectLookupStarted)
+        assert.ok(elapsedMs < 10_000, `Remote eredis project lookup took ${elapsedMs}ms`)
+      },
     ],
     [
       'list_projects',
@@ -318,7 +341,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     ],
     [
       'search_conversations',
-      () => ({ query: CLOUD_TITLE, scope: 'current_device' }),
+      () => ({ query: CLOUD_TITLE, match_by: 'name', scope: 'current_device' }),
       value => {
         assert.ok(findValue(value, item => item.conversation_id === cloudCreatedId))
         const coverage = findValue(value, item => item.scope === 'owning_device')
@@ -327,7 +350,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     ],
     [
       'list_conversations',
-      () => ({ limit: 100, scope: 'current_device' }),
+      () => ({ count: 100, scope: 'current_device' }),
       value => {
         assert.ok(findValue(value, item => item.conversation_id === cloudCreatedId))
         const coverage = findValue(value, item => item.scope === 'owning_device')
@@ -367,7 +390,25 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       ],
       [
         'search_conversations',
-        () => ({ device_id: deviceId, query: UNIFIED_HISTORY, limit: 100 }),
+        () => ({ device_id: deviceId, query: UNIFIED_HISTORY, match_by: 'name' }),
+        value => {
+          const page = findValue(
+            value,
+            item => Array.isArray(item.items) && item.coverage?.scope === 'device'
+          )
+          assert.ok(page)
+          assert.equal(page.coverage.authorized_index_complete, true)
+          assert.deepEqual(page.items, [])
+        },
+      ],
+      [
+        'search_conversations',
+        () => ({
+          device_id: deviceId,
+          query: UNIFIED_HISTORY,
+          match_by: 'content',
+          count: 100,
+        }),
         value => {
           const page = findValue(
             value,
@@ -422,7 +463,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       ],
       [
         'read_conversation',
-        () => ({ conversation_id: remoteIds.at(-1), limit: 100 }),
+        () => ({ conversation_id: remoteIds.at(-1), count: 100 }),
         value => {
           assert.ok(JSON.stringify(value).includes(`${REMOTE_FOLLOW_UP} ${deviceId}`))
           assert.ok(JSON.stringify(value).includes('WEWORK_CONTROL_REMOTE_RESUMED'))
@@ -452,7 +493,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     ],
     [
       'read_conversation',
-      () => ({ conversation_id: scopedConversationId, limit: 100 }),
+      () => ({ conversation_id: scopedConversationId, count: 100 }),
       value => {
         assert.ok(JSON.stringify(value).includes(SCOPED_FOLLOW_UP))
         assert.ok(JSON.stringify(value).includes('WEWORK_CONTROL_SCOPED_RESUMED'))
@@ -460,7 +501,12 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     ],
     [
       'search_conversations',
-      () => ({ query: UNIFIED_HISTORY, limit: 100, include_archived: true }),
+      () => ({
+        query: UNIFIED_HISTORY,
+        match_by: 'content',
+        count: 100,
+        include_archived: true,
+      }),
       value => {
         const page = findValue(
           value,
@@ -472,9 +518,8 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         }
         for (const [id, desktopTask] of desktopTasks) {
           const conversation = page.items.find(item => item.conversation_id === id)
-          assert.equal(conversation.taskId, desktopTask.taskId)
-          assert.equal(conversation.title, desktopTask.title)
-          assert.equal(conversation.workspacePath, desktopTask.workspacePath)
+          assert.equal(conversation.name, desktopTask.title)
+          assert.equal(conversation.workspace_path, desktopTask.workspacePath)
         }
         assert.equal(page.coverage.authorized_index_complete, true)
         for (const source of ['cloud_history', CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID]) {
@@ -488,7 +533,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     ],
     ...[() => storedCloudId, () => remoteIds[0], () => remoteIds[1]].map(id => [
       'read_conversation',
-      () => ({ conversation_id: id(), limit: 100 }),
+      () => ({ conversation_id: id(), count: 100 }),
       value => assert.ok(JSON.stringify(value).includes(UNIFIED_HISTORY)),
     ])
   )
@@ -653,6 +698,27 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       const { workspacePath } = cloudEnvironment
       assert.ok(typeof workspacePath === 'string' && workspacePath.length > 0)
       await collaboration.verify(control, workspacePath)
+      const remoteProjectPath = await mkdtemp(join(workspacePath, 'control-eredis-'))
+      const saved = await withCloudRuntimeRequest(
+        { backendUrl: cloudEnvironment.socketUrl, authToken: cloudEnvironment.authToken },
+        rpc =>
+          rpc(
+            'runtime.projects.upsert_local',
+            {
+              projectKey: 'control-eredis',
+              name: 'eredis',
+              roots: [remoteProjectPath],
+              runtime: 'codex',
+            },
+            REMOTE_DOCKER_DEVICE_ID
+          )
+      )
+      assert.equal(saved.accepted, true)
+      remoteProject = {
+        project_id: saved.projectKey,
+        name: 'eredis',
+        workspace_path: saved.roots[0],
+      }
       active = true
       const issue = await request(`/api/v1/cloud-projects/${cloudProject.id}/loop-items`, {
         title: 'Scoped continuation',

@@ -33,7 +33,7 @@ impl RuntimeWorkRpcHandler {
         let context = &read;
         let active = self.cloud_task_pages(context, false);
         let archived = async {
-            if args["include_archived"] == true {
+            if requests_archived(args) {
                 self.cloud_task_pages(context, true).await
             } else {
                 Ok(Vec::new())
@@ -60,28 +60,16 @@ impl RuntimeWorkRpcHandler {
                         return Ok(None);
                     }
                     if let Some(query) = args["query"].as_str() {
-                        if text_match(view["title"].as_str().unwrap_or_default(), query).is_none()
-                            && text_match(view["workspacePath"].as_str().unwrap_or_default(), query)
-                                .is_none()
-                        {
-                            let messages = self
-                                .cloud_messages(
-                                    context,
-                                    &self
-                                        .cloud_task_detail(
-                                            context,
-                                            task["id"].as_i64().ok_or_else(invalid_response)?,
-                                        )
-                                        .await?,
-                                )
-                                .await?;
-                            let query = query.to_lowercase();
-                            let Some(hit) = messages.iter().find(|message| {
-                                message.to_string().to_lowercase().contains(&query)
-                            }) else {
+                        if args["match_by"] == "content" {
+                            let id = task["id"].as_i64().ok_or_else(invalid_response)?;
+                            let Some(locator) =
+                                self.cloud_content_match(context, id, query).await?
+                            else {
                                 return Ok(None);
                             };
-                            view["match"] = hit.clone();
+                            view["match"] = locator;
+                        } else if !matches_name(&view, query) {
+                            return Ok(None);
                         }
                     }
                     Ok::<_, AppIpcError>(Some(view))
@@ -132,7 +120,11 @@ impl RuntimeWorkRpcHandler {
                     continue;
                 }
                 if task["client_origin"] == "wework" && task["is_group_chat"] != true {
-                    tasks.push(task.clone());
+                    let mut task = task.clone();
+                    if archived {
+                        task["status"] = json!("archived");
+                    }
+                    tasks.push(task);
                 }
             }
             // The existing list API filters display rows after its database page
@@ -167,7 +159,19 @@ impl RuntimeWorkRpcHandler {
         if operation == "get_conversation" {
             return cloud_view(&task);
         }
-        message_page(self.cloud_messages(context, &task).await?, args)
+        let cursor = CloudHistoryCursor::parse(id, args["cursor"].as_str())?;
+        let count = args["count"].as_u64().unwrap_or(50) as usize;
+        let mut window = self
+            .cloud_message_window(context, &task, cursor, count + 1)
+            .await?;
+        let next_cursor = window.get(count).map(|(cursor, _)| cursor.encode());
+        window.truncate(count);
+        let messages: Vec<_> = window
+            .into_iter()
+            .rev()
+            .map(|(_, message)| message)
+            .collect();
+        Ok(json!({"messages":messages,"next_cursor":next_cursor}))
     }
 
     async fn cloud_task_detail(
@@ -187,54 +191,95 @@ impl RuntimeWorkRpcHandler {
         Ok(task)
     }
 
-    async fn cloud_messages(
+    async fn cloud_content_match(
+        &self,
+        context: &CloudRead<'_>,
+        id: i64,
+        query: &str,
+    ) -> Result<Option<Value>, AppIpcError> {
+        let task = self.cloud_task_detail(context, id).await?;
+        let mut cursor = CloudHistoryCursor::parse(id, None)?;
+        loop {
+            let mut window = self
+                .cloud_message_window(context, &task, cursor, 101)
+                .await?;
+            let next = if window.len() > 100 {
+                window.pop().map(|(next, _)| next)
+            } else {
+                None
+            };
+            if let Some((location, message)) = window
+                .iter()
+                .find(|(_, message)| text_match(&message["content"].to_string(), query).is_some())
+            {
+                return Ok(Some(
+                    json!({"message_id":message["id"],"cursor":location.encode()}),
+                ));
+            }
+            let Some(next) = next else { return Ok(None) };
+            cursor = next;
+        }
+    }
+
+    async fn cloud_message_window(
         &self,
         context: &CloudRead<'_>,
         task: &Value,
-    ) -> Result<Vec<Value>, AppIpcError> {
-        let id = task["id"].as_i64().ok_or_else(invalid_response)?;
-        let mut messages = Vec::new();
-        let mut seen = HashSet::new();
-        // Task detail is the frontend's authorized inherited-history projection.
-        // Never follow a fork parent with a separate, weaker authorization path.
-        for item in task["subtasks"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|item| item["inherited"] == true)
-        {
-            if seen.insert(item["id"].as_i64().ok_or_else(invalid_response)?) {
-                messages.push(cloud_message(item));
+        mut cursor: CloudHistoryCursor,
+        count: usize,
+    ) -> Result<Vec<(CloudHistoryCursor, Value)>, AppIpcError> {
+        const SOURCE_PAGE_SIZE: usize = 100;
+        let mut window = Vec::new();
+        while !cursor.inherited && window.len() < count {
+            let page_size = if cursor.offset == 0 {
+                count.min(SOURCE_PAGE_SIZE)
+            } else {
+                SOURCE_PAGE_SIZE
+            };
+            let page = cursor.offset / page_size + 1;
+            let mut path = format!(
+                "/subtasks?task_id={}&from_latest=true&page={page}&limit={page_size}",
+                cursor.task_id
+            );
+            if let Some(before) = cursor.before {
+                path.push_str(&format!("&before_message_id={before}"));
             }
-        }
-        let mut page = 1;
-        let mut current_count = 0;
-        loop {
-            let response = self
-                .cloud_get(
-                    context,
-                    &format!("/subtasks?task_id={id}&from_latest=false&page={page}&limit=100"),
-                )
-                .await?;
-            let items = response["items"].as_array().ok_or_else(invalid_response)?;
-            let total = response["total"].as_u64().ok_or_else(invalid_response)?;
-            for item in items {
-                let row_id = item["id"].as_i64().ok_or_else(invalid_response)?;
-                if !seen.insert(row_id) {
-                    return Err(invalid_response());
-                }
-                messages.push(cloud_message(item));
-                current_count += 1;
+            let result = self.cloud_get(context, &path).await?;
+            let items = result["items"].as_array().ok_or_else(invalid_response)?;
+            if cursor.before.is_none() && cursor.offset == 0 {
+                cursor.before = items
+                    .iter()
+                    .filter_map(|item| item["message_id"].as_i64())
+                    .max()
+                    .and_then(|id| id.checked_add(1));
             }
-            if current_count >= total {
-                break;
-            }
-            if items.is_empty() {
+            if items.len() > page_size {
                 return Err(invalid_response());
             }
-            page += 1;
+            let skip = cursor.offset % page_size;
+            for item in items.iter().rev().skip(skip).take(count - window.len()) {
+                window.push((cursor, cloud_message(item)));
+                cursor.offset += 1;
+            }
+            if items.len() < page_size && cursor.offset % page_size >= items.len() {
+                cursor.inherited = true;
+                cursor.offset = 0;
+            }
         }
-        Ok(messages)
+        if cursor.inherited {
+            let mut seen = HashSet::new();
+            let inherited = task["subtasks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .rev()
+                .filter(|item| item["inherited"] == true && seen.insert(item["id"].clone()));
+            for item in inherited.skip(cursor.offset).take(count - window.len()) {
+                window.push((cursor, cloud_message(item)));
+                cursor.offset += 1;
+            }
+        }
+        Ok(window)
     }
 }
 
@@ -246,7 +291,7 @@ fn cloud_message(item: &Value) -> Value {
         &item["result"]
     };
     let mut message = json!({"id":item["id"],"role":role,"content":content,"created_at":item["created_at"],
-        "message_id":item["message_id"],"attachments":item["contexts"],"subtask":item});
+        "message_id":item["message_id"],"attachments":item["contexts"]});
     redact_execution_profile_secrets(&mut message);
     message
 }
@@ -275,6 +320,9 @@ fn cloud_view(task: &Value) -> Result<Value, AppIpcError> {
             .unwrap_or_default()
     };
     let mut view = task.clone();
+    view.as_object_mut()
+        .ok_or_else(invalid_response)?
+        .remove("subtasks");
     view["conversation_id"] = json!(format!("cloudconv_{id}"));
     view["taskId"] = json!(id.to_string());
     view["source"] = json!("cloud_history");
@@ -285,42 +333,35 @@ fn cloud_view(task: &Value) -> Result<Value, AppIpcError> {
     Ok(view)
 }
 
-fn message_page(messages: Vec<Value>, args: &Value) -> Result<Value, AppIpcError> {
-    let cursor = |name: &str| -> Result<Option<usize>, AppIpcError> {
-        args[name]
-            .as_str()
-            .map(|cursor| {
-                let id = cursor
-                    .strip_prefix("cloudmsg_")
-                    .and_then(|id| id.parse::<i64>().ok())
-                    .ok_or_else(|| AppIpcError::new("bad_request", "Invalid history cursor"))?;
-                messages
-                    .iter()
-                    .position(|item| item["id"] == id)
-                    .ok_or_else(|| AppIpcError::new("bad_request", "Unknown history cursor"))
-            })
-            .transpose()
-    };
-    let before = cursor("before_cursor")?;
-    let after = cursor("after_cursor")?;
-    if before.is_some() && after.is_some() {
-        return Err(AppIpcError::new("bad_request", "Use one history direction"));
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
+struct CloudHistoryCursor {
+    task_id: i64,
+    before: Option<i64>,
+    offset: usize,
+    inherited: bool,
+}
+
+impl CloudHistoryCursor {
+    fn parse(task_id: i64, cursor: Option<&str>) -> Result<Self, AppIpcError> {
+        let Some(cursor) = cursor else {
+            return Ok(Self {
+                task_id,
+                before: None,
+                offset: 0,
+                inherited: false,
+            });
+        };
+        URL_SAFE_NO_PAD
+            .decode(cursor)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
+            .filter(|cursor| cursor.task_id == task_id && cursor.offset <= i64::MAX as usize / 100)
+            .ok_or_else(|| AppIpcError::new("bad_request", "Invalid conversation history cursor"))
     }
-    let limit = args["limit"].as_u64().unwrap_or(50).clamp(1, 200) as usize;
-    let end = before.unwrap_or(messages.len());
-    let start = after
-        .map(|index| index + 1)
-        .unwrap_or_else(|| end.saturating_sub(limit));
-    let end = if after.is_some() {
-        (start + limit).min(messages.len())
-    } else {
-        end
-    };
-    let items = &messages[start..end];
-    Ok(
-        json!({"messages":items,"has_more_before":start > 0,"has_more_after":end < messages.len(),
-        "before_cursor":items.first().map(|v|format!("cloudmsg_{}",v["id"])),"after_cursor":items.last().map(|v|format!("cloudmsg_{}",v["id"]))}),
-    )
+
+    fn encode(self) -> String {
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&self).expect("cloud history cursor"))
+    }
 }
 
 #[cfg(test)]
