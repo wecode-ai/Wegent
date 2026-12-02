@@ -4,7 +4,7 @@ sidebar_position: 13
 
 # Connect stand-ins to GitHub and GitLab
 
-<!-- ui-source: src/components/settings/GitHostingSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-git/src/GitHostingSettingsPage.tsx -->
 
 ## Global Git hosting and task status
 

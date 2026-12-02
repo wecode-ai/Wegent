@@ -45,7 +45,7 @@ import {
   consumeWorkbenchWorkspaceLaunch,
 } from '@/features/workbench/workspaceLaunchRequest'
 import type { WorkspaceFileOpenOptions } from '@/types/workspace-files'
-import { useExperienceDraftInput } from '@/features/collaboration-exp/useExperienceDraftInput'
+import { useExperienceDraftInput } from '../../../../dsh/ui-collaboration-exp/src/useExperienceDraftInput'
 
 const attachment: Attachment = {
   id: -1,
@@ -676,6 +676,9 @@ vi.mock('@/features/workbench/runtimeTaskLifecycle', async () => {
       getTask: () => snapshot,
       getTaskRevision: () => revision,
       syncTranscript: mocks.syncTranscript,
+      subscribeTask(_address: RuntimeTaskAddress, listener: () => void) {
+        return this.subscribe(listener)
+      },
       subscribe(listener: () => void) {
         subscribers.add(listener)
         return () => subscribers.delete(listener)

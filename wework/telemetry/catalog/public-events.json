@@ -1032,7 +1032,15 @@
         "en": "Confirmed result of: Complete plugin automatic update pass"
       },
       "eventSchemaVersion": 1,
-      "failureStages": ["request", "confirm"],
+      "failureStages": [
+        "request",
+        "confirm",
+        "authorization",
+        "rate_limited",
+        "server",
+        "client_request",
+        "aborted"
+      ],
       "key": "plugin.auto_update",
       "kind": "operation",
       "name": "plugin_auto_update_failed",
@@ -1040,7 +1048,19 @@
       "outcome": "failed",
       "properties": [
         { "name": "domain", "type": "enum", "values": ["plugin"] },
-        { "name": "failure_stage", "type": "enum", "values": ["request", "confirm"] }
+        {
+          "name": "failure_stage",
+          "type": "enum",
+          "values": [
+            "request",
+            "confirm",
+            "authorization",
+            "rate_limited",
+            "server",
+            "client_request",
+            "aborted"
+          ]
+        }
       ],
       "title": { "zh-CN": "完成插件自动更新批次", "en": "Complete plugin automatic update pass" }
     },
@@ -1862,6 +1882,38 @@
             "interrupted",
             "permission",
             "unknown"
+          ]
+        },
+        {
+          "name": "error_code",
+          "type": "enum",
+          "values": [
+            "agent_device_conflict",
+            "agent_model_conflict",
+            "assignment_already_handled",
+            "assignment_claimed",
+            "bad_request",
+            "cloud_request_failed",
+            "cloud_response_invalid",
+            "cloud_unavailable",
+            "forbidden",
+            "invalid_assignment",
+            "model_reasoning_unavailable",
+            "model_unavailable",
+            "permission_denied",
+            "runtime_task_save_failed",
+            "source_removed",
+            "stand_in_agent_unavailable",
+            "stand_in_busy",
+            "stand_in_settings",
+            "stand_in_start_failed",
+            "stand_in_team_missing",
+            "stand_in_workspace_unavailable",
+            "task_device_mismatch",
+            "unauthorized",
+            "unknown",
+            "workspace_unavailable",
+            "wrong_device"
           ]
         }
       ],

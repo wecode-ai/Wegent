@@ -426,7 +426,15 @@ export function useDesktopPanePanelActions({
     ) {
       return
     }
-    track('workspace_panel_removed', { panel: rightPanelTabType(tab) })
+    track('workspace_panel_removed', {
+      panel: rightPanelTabType(tab),
+      source: 'close_action',
+      ...(tab === 'files'
+        ? { file_view: 'tree' as const }
+        : isWorkspaceFileTab(tab)
+          ? { file_view: 'document' as const }
+          : {}),
+    })
     if (tab.startsWith('chat:')) {
       temporaryChatInitialInputsRef.current.delete(tab as RightWorkspaceChatTab)
       setTemporaryChatAddresses(current => {

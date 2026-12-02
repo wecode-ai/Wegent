@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
-import { access, mkdir, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { availableParallelism, freemem, loadavg } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -27,7 +27,7 @@ import { waitForWorkbenchDebugState } from '../e2e/desktop/modules/workspace-flo
 import { requestExecutor } from '../e2e/desktop/modules/executor-rpc.mjs'
 import { waitForValue } from '../e2e/desktop/modules/workspace-agent-setup.mjs'
 import { waitForClosedStartupSplash } from '../e2e/desktop/modules/native-window-state.mjs'
-import { withTimeout } from '../e2e/desktop/modules/shared.mjs'
+import { waitForLogPattern, withTimeout } from '../e2e/desktop/modules/shared.mjs'
 import {
   createDevtoolsClient,
   startPerformanceRecording,
@@ -316,15 +316,6 @@ export function installTurnUpdateProbe() {
         })
     },
   }
-}
-
-async function rendererPids(control) {
-  const { processes } = JSON.parse(await control.command('getOwnedProcessSnapshot', 'body'))
-  const pids = processes
-    .filter(process => process.source === 'electron' && process.kind === 'window')
-    .map(process => process.pid)
-  assert.ok(pids.length > 0, 'No isolated renderer process was found')
-  return pids
 }
 
 async function cpuSnapshot(pids) {
@@ -893,7 +884,6 @@ export function createDesktopScenario({
       )
       assert.equal(provider, 'wework-e2e', 'The selected model must use the isolated model service')
       await waitForClosedStartupSplash(control, uiTimeoutMs)
-      pids = await rendererPids(control)
       const inventory = await requestExecutor(control, 'runtime.tasks.list', {}, uiTimeoutMs)
       const savedTaskCount = inventory.workspaces
         .flatMap(workspace => workspace.tasks)
@@ -902,6 +892,8 @@ export function createDesktopScenario({
       const textTimeoutMs = uiTimeoutMs + concurrentStreamPieces * streamIntervalMs
       const client = await createDevtoolsClient(resultDir, textTimeoutMs + 5000)
       const targets = await client({ action: 'targets' })
+      pids = [...new Set(targets.map(target => target.pid).filter(pid => pid > 0))]
+      assert.ok(pids.length > 0, 'No isolated renderer process was found')
       const rendererTarget = targets.find(
         entry =>
           entry.type === 'window' &&
@@ -984,6 +976,9 @@ export function createDesktopScenario({
       const command = (method, params) => client({ action: 'command', target, method, params })
       let probingTurnUpdates = false
       try {
+        // Bundled plugin synchronization can restart the shared app-server during warmup.
+        const readCatalogActivity = () => evaluate(`(${readRendererCatalogActivity.toString()})()`)
+        const startupMaintenance = await waitForBundledStartup(control, readCatalogActivity)
         if (measureHistory) {
           const taskIds = new Set()
           while (taskIds.size < historyTaskCount) {
@@ -1012,6 +1007,8 @@ export function createDesktopScenario({
             await control.command('waitFor', composer, { visible: true, timeoutMs: uiTimeoutMs })
           }
         }
+        const executorLog = join(resultDir, 'executor.log')
+        const warmupOffset = (await readFile(executorLog, 'utf8')).length
         await control.command('fill', composer, { value: warmupPrompt })
         await control.command('press', composer, { key: 'Enter' })
         await observeText(client, target, warmupText, textTimeoutMs)
@@ -1021,6 +1018,12 @@ export function createDesktopScenario({
           'The renderer warmup turn did not settle',
           textTimeoutMs,
           'pane-activity'
+        )
+        // Reply prediction continues after the task stops counting as running.
+        await waitForLogPattern(
+          executorLog,
+          /request finished .*method=runtime\.text\.predict_reply .*ok=true/,
+          { fromOffset: warmupOffset, timeoutMs: modelResponseTimeoutMs }
         )
         await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]', {
           visible: true,
@@ -1034,9 +1037,6 @@ export function createDesktopScenario({
           uiTimeoutMs
         )
         assert.equal(running.runningCount, 0, 'The idle profile requires zero running tasks')
-        // Startup cache upgrades run independently of task admission and window availability.
-        const readCatalogActivity = () => evaluate(`(${readRendererCatalogActivity.toString()})()`)
-        const startupMaintenance = await waitForBundledStartup(control, readCatalogActivity)
         const before = await windowState()
         assert.equal(before.activity, 'foreground', 'Measure the foreground presentation path')
         if (capture) {

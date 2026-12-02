@@ -11,8 +11,9 @@
     }
   },
   "paths": [
+    "wework/e2e/desktop/modules/process-explorer-observation.mjs",
     "packages/process-explorer/src/**",
-    "wework/src/features/process-explorer/*",
+    "wework/dsh/ui-process-explorer/**",
     "wework/electron/src/host/process-explorer-*"
   ]
 }
