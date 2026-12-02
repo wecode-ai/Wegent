@@ -170,6 +170,8 @@ Type **#** and select a matching Issue from this project. After switching projec
 
 Open **Milestones** in the project. The Issue-detail selector only associates existing milestones and is not the management page.
 
+Open a milestone and use the dropdown arrow next to **Status**, **Assignments**, or **Tags** to filter linked Issues. Select **All** to clear that filter. **New Issue** preselects the current milestone. Add tags in the properties under the title and enter the description in the body field.
+
 | Feature         | Steps                                                                                                                                                                  |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Browse/filter   | Switch Open/Closed, select a milestone for its Issues and use Back to leave details                                                                                    |
@@ -468,7 +470,7 @@ all tags; switching projects or views resets it. Filtering does not change share
 
 ## Edit Issue properties
 
-An empty editable Issue shows “Add a description with background, goals, or requirements…”; click the description area to start writing. Read-only Issues show “No description yet”. Hints are never saved as description content.
+The description area shows a loading message while it fetches the body. If loading fails, select “Retry” to fetch the body again. An editable Issue with a confirmed empty description shows “Add a description with background, goals, or requirements…”; click the description area to start writing. Read-only Issues show “No description yet”. Hints are never saved as description content.
 
 Issue details show status, assignee, milestone (when supported), date range, tags, and participants below the title. Add or remove tags and participants directly; read-only Issues display existing values with editing disabled. Choose **Show more properties** in the same area to view the parent, priority, and assignment details. Select **Parent issue** to search for a parent; choose **No parent issue** to remove the association. Choose **Show fewer properties** to collapse these controls and remove them from the Tab sequence. Tags and participants remain visible. The top-right **Actions** menu provides archival when permitted. Narrow windows prioritize the detail dialog; closing it restores project navigation.
 

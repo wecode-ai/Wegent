@@ -19,6 +19,14 @@
   "scenario": "./scenarios/stand-in-cloud-device.scenario.mjs",
   "scenarioOnly": true,
   "paths": [
+    "wework/e2e/desktop/modules/stand-in-cloud-storage.mjs",
+    "wework/e2e/desktop/modules/cloud-team-conversation.mjs",
+    "wework/e2e/desktop/modules/stand-in-cloud-dingtalk-story.mjs",
+    "wework/e2e/desktop/modules/stand-in-dingtalk-fixture.mjs",
+    "wework/e2e/desktop/scenarios/stand-in-welcome.scenario.mjs",
+    "wework/e2e/desktop/modules/stand-in-cloud-dingtalk.mjs",
+    "wework/e2e/desktop/modules/stand-in-cloud-cold-start.mjs",
+    "wework/dsh/connection-dingtalk/**",
     "wework/e2e/desktop/modules/stand-in-instance-flows.mjs",
     "wework/e2e/desktop/modules/stand-in-cloud-peer-client.mjs"
   ],

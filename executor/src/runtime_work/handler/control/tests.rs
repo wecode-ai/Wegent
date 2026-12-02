@@ -93,7 +93,6 @@ fn control_context_preserves_personal_authority_and_denies_all_dispatch_aliases(
         assert!(ControlContext::from_request(&delegated).is_none(), "{key}");
     }
     for origin_type in [
-        "stand_in_identity",
         "connection_work",
         "dingtalk_work",
         "stand_in_coordinator",
@@ -532,6 +531,7 @@ fn remote_creation_passes_project_space_to_backend_without_client_binding() {
                             assert_eq!(body["modelId"], "target-model");
                             assert_eq!(body["modelType"], "runtime");
                             assert_eq!(body["modelOptions"]["reasoning"], "high");
+                            assert_eq!(body["bot"][0]["shell_type"], "ClaudeCode");
                             assert_eq!(body["origin"]["loopItemId"], "ISSUE-1");
                             assert_eq!(body["origin"]["projectStore"], "cloud");
                             assert_eq!(

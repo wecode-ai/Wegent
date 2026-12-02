@@ -174,8 +174,6 @@ pub(crate) use diagnostics::redact_diagnostic_text;
 use diagnostics::{json_scalar_field, json_string_field};
 #[cfg(test)]
 use home::prepare_wework_codex_home;
-#[cfg(all(test, unix))]
-use home::prepare_wework_codex_home_with_auth;
 use home::WEGENT_CODEX_HOME_ENV;
 #[cfg(test)]
 use home::WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV;
@@ -477,6 +475,14 @@ impl CodexAppServerClient {
         self.home.is_some()
     }
 
+    pub(crate) fn binary(&self) -> &str {
+        &self.binary
+    }
+
+    pub(crate) async fn binary_available(&self) -> bool {
+        Path::new(&self.binary).is_file() || self.state.lock().await.process.is_some()
+    }
+
     fn process_environment(
         &self,
         runtime: &BTreeMap<String, String>,
@@ -559,9 +565,8 @@ impl CodexAppServerClient {
     /// cloud-config refresh failure blocks a request.
     ///
     /// Codex caches that failure for the lifetime of the app-server, so a
-    /// simple retry cannot recover. Dropping the auth link makes the next
-    /// process use the WeWork router/provider config only, which keeps cloud
-    /// and local models usable while ChatGPT is unreachable.
+    /// simple retry cannot recover. The router process uses an in-memory
+    /// credential store so it can initialize without loading the saved account.
     async fn degrade_auth_after_cloud_config_failure(
         &self,
         method: &str,
@@ -1782,6 +1787,7 @@ struct CodexNotificationHub {
     mcp_recovery: Arc<mcp_recovery::McpRecovery>,
     pending_server_interactions: Arc<StdMutex<HashMap<String, PendingServerInteraction>>>,
     thread_activity_changed: Arc<tokio::sync::Notify>,
+    closed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl CodexNotificationHub {
@@ -1808,7 +1814,12 @@ impl CodexNotificationHub {
             mcp_recovery: Arc::new(mcp_recovery::McpRecovery::default()),
             pending_server_interactions: Arc::default(),
             thread_activity_changed,
+            closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::Acquire)
     }
 
     fn subscribe_all(&self) -> broadcast::Receiver<CodexNotification> {
@@ -1955,7 +1966,7 @@ impl CodexAppServerProcess {
     }
 
     fn has_exited(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(Some(_)))
+        matches!(self.child.try_wait(), Ok(Some(_))) || self.notifications.is_closed()
     }
 }
 
@@ -2106,6 +2117,14 @@ async fn start_persistent_codex_app_server(
     } else {
         Some(auth_mode)
     };
+    if private_turn.is_none()
+        && auth_mode == CodexAuthMode::WeworkRouter
+        && home::codex_subscription_enabled()
+    {
+        launch_config
+            .config_overrides
+            .push(r#"cli_auth_credentials_store="ephemeral""#.to_owned());
+    }
     let (home, auth_lease) = acquire_codex_app_server_home(&launch_config, requested_auth)?;
     let catalog = if private_turn.is_some() {
         None
@@ -2412,6 +2431,9 @@ fn log_codex_mcp_startup_status(message: &Value, process_generation: u64) {
 }
 
 async fn notify_shared_process_closed(notifications: &CodexNotificationHub, message: &str) {
+    notifications
+        .closed
+        .store(true, std::sync::atomic::Ordering::Release);
     notifications
         .pending_server_interactions
         .lock()
@@ -6312,7 +6334,7 @@ fn append_managed_mcp_config(
 }
 
 fn embedded_browser_label(request: &ExecutionRequest) -> Option<String> {
-    let task_id = request.task_id.trim();
+    let task_id = super::task_identity::effective_local_task_id(request);
     if task_id.is_empty() {
         return None;
     }

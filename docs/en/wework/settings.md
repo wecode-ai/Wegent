@@ -48,10 +48,12 @@ cannot be enabled or disabled separately from the plugin management page.
 
 <a id="settings-controls"></a>
 
-<!-- ui-source: src/components/settings/GeneralSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/GeneralSettingsPage.tsx -->
+
+On desktop, open **Settings → Personal → General → Import work from other AI apps → Import** and select Codex to import configuration, instructions, plugins, and skills. Choose **Sign in to Codex in model settings** to open Models, then open **Codex subscription → Manage account**. Choose **Sign in** if there is no account, or **Add account** if an account is already configured.
 
 If General shows a preference loading error, choose Retry at the bottom. With experimental features enabled, a failed Smart app list for Fixed tabs has its own Retry; other general controls remain available. Cloud quota issues do not prevent saving local preferences.
-<!-- ui-source: src/components/settings/RuntimeConcurrencySettings.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/RuntimeConcurrencySettings.tsx -->
 
 Open **bottom-left account menu → Settings → Personal → General**. The page groups basic preferences, runtime, AI assistance, privacy and the popout window. Most switches save immediately; check the page for save errors.
 
@@ -67,7 +69,7 @@ The workbench remains open when the settings file is damaged or unreadable, and 
 | Show main window after launch              | Toggle whether startup displays the main window                                                              | Separate from closing the window to the background                                                                                                  |
 | Experimental features                      | Enable, then look for experiment-marked entries                                                              | Does not authorize external accounts or remove OS restrictions                                                                                      |
 | Collaboration experience preview           | Enable Experimental features, then this switch; add Collaboration exp from Fixed tabs                        | Off by default and saved immediately; disabling retains hidden tabs and data. See [Collaboration experience preview](./collaboration-experience.md) |
-| Import work from other AI apps             | Open import, select a supported source and content, then confirm                                             | Do not share imported credential or session files in chat                                                                                           |
+| Import work from other AI apps             | Open import, select a supported source and content, then confirm                                             | Sign in to Codex in model settings                                                                                           |
 | Task, stand-in and agent concurrency       | Select each concurrency limit in the runtime group                                                           | Controls scheduling, not reasoning effort; high limits increase device load                                                                         |
 | Keep running after closing the main window | Enable to retain background work when closing the window                                                     | Quitting the application stops managed local execution processes                                                                                    |
 | Prevent sleep while tasks are running      | Enable the running-task sleep prevention preference                                                          | Does not allow execution through shutdown or loss of connectivity                                                                                   |
@@ -124,8 +126,8 @@ and per-process resource changes around that time.
 
 ## Archived conversations and worktree cleanup
 
-<!-- ui-source: src/components/settings/ArchivedConversationsSettingsPage.tsx -->
-<!-- ui-source: src/components/settings/WorktreesSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/ArchivedConversationsSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-git/src/WorktreesSettingsPage.tsx -->
 
 Local and remote archives load independently, so records appear as each source returns, with a loading indicator for pending sources. If one source fails, available records remain visible and you can retry. Delete all and delete project become available after the complete list loads successfully; individual records remain actionable. Switching API sources closes the previous deletion confirmation. If the device refuses a restore or deletion, the record remains visible with an error; deletion can be retried in the confirmation dialog.
 
@@ -155,7 +157,7 @@ verified, cleanup preserves the directory and reports the reason so you can repa
 
 ## Local device proxy
 
-<!-- ui-source: src/components/settings/ProxySettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/ProxySettingsPage.tsx -->
 
 Open **Settings → Personal → Proxy**, distinguish the local card from cloud-device cards, select a mode or edit the URL, and save that card. Saving local configuration does not update cloud devices. Cloud operations require a connection and corresponding permissions.
 
@@ -175,7 +177,7 @@ Local and cloud proxies load independently; local settings stay editable when cl
 
 ## Node.js execution environment
 
-<!-- ui-source: src/components/settings/ExecutionEnvironmentsSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/ExecutionEnvironmentsSettingsPage.tsx -->
 
 Open **Settings → Coding → Execution environments** and inspect each environment card's version, executable and readiness. On the Node.js card choose a custom executable or restore the built-in one; refresh Python detection on its card. Read card errors before retrying. This global preparation is distinct from initializing a project's repositories.
 
@@ -200,7 +202,7 @@ If a version-notice card appears in the sidebar after an upgrade, open its versi
 
 Open the **bottom-left account menu** and expand **Codex remaining usage** or the cloud quota row to inspect periods and usage. Inspect loading errors before retrying. The Codex row is hidden when the local subscription is off; the cloud quota name can be server-defined. This differs from model selection and tray display preferences.
 
-<!-- ui-source: src/components/settings/AboutSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/AboutSettingsPage.tsx -->
 
 Under **Settings → Personal → About**, toggle **Automatic updates** and **Receive Beta updates**. The latter opts into prerelease updates; it does not immediately replace the running version. Check About for the actual version. Update, restart and diagnostic export retain their own confirmation flows.
 
@@ -217,7 +219,7 @@ the update action again reopens the confirmation without downloading it again. W
 updates have already finished the download in the background, selecting the update action enters
 the same restart-confirmation flow immediately.
 
-<!-- ui-source: src/components/settings/KeyboardShortcutsSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/KeyboardShortcutsSettingsPage.tsx -->
 
 In **Settings → Personal → Shortcuts**, search for an action and click its binding or unset value. Press a new combination to save automatically; Esc cancels recording. Clear removes the binding; Reset restores its default. A duplicate combination may replace another action's binding, so inspect related actions after editing.
 
@@ -235,7 +237,7 @@ Common macOS shortcuts include:
 
 ## Local harnesses
 
-<!-- ui-source: src/components/settings/HarnessSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/HarnessSettingsPage.tsx -->
 
 | Field             | Steps and effect                                                                                                  |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -391,7 +393,7 @@ Codex credentials participate in cloud synchronization only after an explicit up
 
 ## Appearance controls
 
-<!-- ui-source: src/features/appearance/AppearanceSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/AppearanceSettingsPage.tsx -->
 
 Open **Settings → Personal → Appearance**. Changes stay on this device. **Reset** at the top restores appearance defaults; consider whether you want to keep custom values first.
 
@@ -417,8 +419,8 @@ Reselecting a palette resets its color overrides; the light and dark choices rem
 
 ## Context and default instructions
 
-<!-- ui-source: src/components/settings/ContextSettingsPage.tsx -->
-<!-- ui-source: src/components/settings/CodexPersonalitySettings.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/ContextSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/CodexPersonalitySettings.tsx -->
 
 Open **Settings → Personal → Context**:
 
@@ -434,9 +436,9 @@ Open **Settings → Personal → Context**:
 
 ## Quick phrases, Runtime and Hooks
 
-<!-- ui-source: src/components/settings/QuickPhrasesSettingsPage.tsx -->
-<!-- ui-source: src/components/settings/RuntimeSettingsPage.tsx -->
-<!-- ui-source: src/features/hooks/HooksSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/QuickPhrasesSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/RuntimeSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/HooksSettingsPage.tsx -->
 
 | Entry                                | Features and steps                                                                                                               | Limits                                                                      |
 | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
@@ -458,8 +460,8 @@ The script owns all Git capture. Its initial snapshot is an internal comparison 
 
 ## Appshots and computer use
 
-<!-- ui-source: src/components/settings/AppshotsSettingsPage.tsx -->
-<!-- ui-source: src/components/settings/ComputerUseSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/AppshotsSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/ComputerUseSettingsPage.tsx -->
 
 | Entry and feature                                             | Steps and result                                                                    | Conditions or risks                                                     |
 | ------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |

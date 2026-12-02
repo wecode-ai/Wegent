@@ -54,10 +54,12 @@ Wework 会记住最近一次选择。新建独立对话时，完整访问沿用�
 
 <a id="settings-controls"></a>
 
-<!-- ui-source: src/components/settings/GeneralSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/GeneralSettingsPage.tsx -->
+
+桌面端在 **设置 → 个人 → 通用 → 从其他 AI 应用导入工作内容 → 导入** 中选择 Codex，可以导入配置、指令、插件和技能。点击 **前往模型设置登录 Codex** 可打开模型页，然后展开 **Codex 订阅 → 管理账号**。没有账号时选择 **登录**，已有账号时选择 **添加账号**。
 
 若通用页显示本机偏好读取错误，点击页底“重试”。开启实验性功能后，固定标签所需的 Smart 应用列表读取失败时，可在该区域单独重试，其他通用设置仍可使用。云端额度读取异常不会阻止保存本机偏好。
-<!-- ui-source: src/components/settings/RuntimeConcurrencySettings.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/RuntimeConcurrencySettings.tsx -->
 
 从 **左下角账户菜单 → 设置 → 个人 → 通用** 进入。页面按基础配置、运行、AI 辅助、隐私和弹出窗口组织；多数开关选中后立即保存，失败时查看页内提示。
 
@@ -79,7 +81,7 @@ Wework 会记住最近一次选择。新建独立对话时，完整访问沿用�
 | 启动应用后显示主界面       | 打开或关闭开关                                                            | 决定应用启动是否显示主窗口                                                                  |
 | 实验性功能                 | 开启后再查看带实验标识的功能                                              | 不代表授权外部账号，也不解除系统权限限制                                                    |
 | 协作体验预览               | 先开启实验性功能，再开启此开关；随后添加“协作 exp”标签                    | 默认关闭，立即保存；关闭隐藏标签并保留数据，见[协作体验预览](./collaboration-experience.md) |
-| 从其他 AI 应用导入工作内容 | 点击导入，按弹窗选择支持的来源和内容后确认                                | 不要把导入凭据或会话文件发到聊天里                                                          |
+| 从其他 AI 应用导入工作内容 | 点击导入，按弹窗选择支持的来源和内容后确认                                | Codex 账号在模型设置中登录                                                          |
 | 任务、助理、智能体并发数   | 在运行分组分别选择对应的并发上限                                          | 调整的是执行调度，不是模型推理等级；过高会增加设备负载                                      |
 | 关闭主窗口后后台运行       | 开启后关闭主窗口会留在后台                                                | 完全退出应用与关闭窗口不同，本机执行进程会停止                                              |
 | 任务运行时阻止电脑休眠     | 开启运行期间的防休眠                                                      | 不等于电脑关机、断网后仍能执行                                                              |
@@ -128,8 +130,8 @@ Wework 会记住最近一次选择。新建独立对话时，完整访问沿用�
 
 ## 归档会话与工作树清理
 
-<!-- ui-source: src/components/settings/ArchivedConversationsSettingsPage.tsx -->
-<!-- ui-source: src/components/settings/WorktreesSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/ArchivedConversationsSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-git/src/WorktreesSettingsPage.tsx -->
 
 本地与远程归档会独立读取，先返回的记录可先查看；其余来源仍在加载时会显示进度。部分来源失败时保留已读取的记录，可点击重试。只有完整列表读取成功后才能选择删除全部或删除整个项目；单条记录仍可操作。切换数据来源会关闭旧的删除确认。恢复或删除被设备拒绝时，记录会保留并显示错误，删除可在确认框中重试。
 
@@ -156,7 +158,7 @@ Git 元数据损坏或无法确认仓库身份，清理会保留目录并报告�
 
 ## 本地设备代理
 
-<!-- ui-source: src/components/settings/ProxySettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/ProxySettingsPage.tsx -->
 
 操作顺序：打开 **设置 → 个人 → 代理**，先区分本地设备卡片与云端设备卡片，再选择模式或修改代理地址，点击该卡片的保存。保存本地配置不会更新云端设备；云端设备操作需要连接及对应权限。
 
@@ -175,7 +177,7 @@ Git 元数据损坏或无法确认仓库身份，清理会保留目录并报告�
 
 ## Node.js 执行环境
 
-<!-- ui-source: src/components/settings/ExecutionEnvironmentsSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/ExecutionEnvironmentsSettingsPage.tsx -->
 
 在 **设置 → 编码 → 执行环境** 打开环境卡片：查看版本、可执行文件路径及准备状态；Node.js 卡片可选择自定义执行文件或恢复内置版本，Python 卡片可刷新检测。失败时先阅读卡片错误，不要把设置页的环境准备与项目空间的仓库初始化混为一谈。
 
@@ -198,7 +200,7 @@ MCP 和任务进程才会使用更新后的环境。
 
 打开 **左下角账户菜单**，展开 **Codex 剩余额度** 或云端额度行，查看周期与使用状态；加载失败时查看错误后重试。本地 Codex 订阅关闭时不显示其额度入口，云端额度行名称可由服务端配置。这里查看的是额度，不是模型选择器，也不是托盘显示内容开关。
 
-<!-- ui-source: src/components/settings/AboutSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/AboutSettingsPage.tsx -->
 
 在 **设置 → 个人 → 关于** 可切换 **自动更新** 和 **接收 Beta 版本更新**。Beta 开关决定是否接收预发布更新，不代表当前版本立即切换；实际版本以关于页显示为准。更新、重启和诊断导出仍需经过各自的确认流程。
 
@@ -214,7 +216,7 @@ Wework 会先完成更新包下载，下载过程中不会弹出重启确认；�
 
 ## 默认快捷键
 
-<!-- ui-source: src/components/settings/KeyboardShortcutsSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/KeyboardShortcutsSettingsPage.tsx -->
 
 在 **设置 → 个人 → 快捷键** 中搜索操作，点击对应按键或未设置进入录制，按下新组合键后自动保存，Esc 取消录制；清除取消绑定，恢复默认重新使用默认组合键。同键可能替换其他操作的绑定，修改后检查相关操作，避免意外覆盖。
 
@@ -232,7 +234,7 @@ Windows 和 Linux 使用界面中显示的对应组合键。
 
 ## 本地运行工具
 
-<!-- ui-source: src/components/settings/HarnessSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/HarnessSettingsPage.tsx -->
 
 桌面端可以把已安装的 OpenCode、Claude Code 或 Kimi Code 作为本地运行工具直接启动。在
 **设置 → 编码 → 编码工具** 中可以：
@@ -352,7 +354,7 @@ DeepSeek profile 使用原生 Responses API，展示当前可用于 Codex 的 `d
 
 ## 外观逐项设置
 
-<!-- ui-source: src/features/appearance/AppearanceSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/AppearanceSettingsPage.tsx -->
 
 进入 **设置 → 个人 → 外观**，按下列控件调整。修改保存在当前设备；右上角 **恢复默认** 会恢复外观配置，操作前确认是否需要保留自定义内容。
 
@@ -377,8 +379,8 @@ Wework 原版配色提供浅色白底、深色 `#181818` 背景和 `#2563eb` 蓝
 
 ## 上下文与默认指令
 
-<!-- ui-source: src/components/settings/ContextSettingsPage.tsx -->
-<!-- ui-source: src/components/settings/CodexPersonalitySettings.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/ContextSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/CodexPersonalitySettings.tsx -->
 
 进入 **设置 → 个人 → 上下文**：
 
@@ -394,9 +396,9 @@ Wework 原版配色提供浅色白底、深色 `#181818` 背景和 `#2563eb` 蓝
 
 ## 快捷短语、Runtime 与 Hooks
 
-<!-- ui-source: src/components/settings/QuickPhrasesSettingsPage.tsx -->
-<!-- ui-source: src/components/settings/RuntimeSettingsPage.tsx -->
-<!-- ui-source: src/features/hooks/HooksSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/QuickPhrasesSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/RuntimeSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/HooksSettingsPage.tsx -->
 
 | 入口                            | 功能点与操作                                                                                          | 边界                                        |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------- |
@@ -416,8 +418,8 @@ Git 采集全部由脚本处理；首次快照仅作为内部比较基线，不�
 
 ## 应用快照与电脑操控
 
-<!-- ui-source: src/components/settings/AppshotsSettingsPage.tsx -->
-<!-- ui-source: src/components/settings/ComputerUseSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/AppshotsSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/ComputerUseSettingsPage.tsx -->
 
 | 入口与功能点                           | 操作与结果                                   | 条件或风险                                   |
 | -------------------------------------- | -------------------------------------------- | -------------------------------------------- |

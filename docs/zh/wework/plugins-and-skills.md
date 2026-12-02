@@ -22,7 +22,7 @@ Skill 为 AI 提供特定任务的操作说明和资源；插件可以组合 Ski
 
 出现“已安装，可在插件详情中完成授权”时，表示插件包已经安装；需要登录的应用仍须在插件详情完成连接后使用。刷新不会替你授权或切换账号。中断后可重新打开插件页并刷新，恢复尚未完成的本机操作。
 
-<!-- ui-source: src/components/settings/PluginSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-plugin-center/src/PluginSettingsPage.tsx -->
 
 ### 插件页逐项操作
 
@@ -287,7 +287,9 @@ Wework 优先使用 [Agent Plugins](https://agent-plugins.org/) 标准的 `plugi
 
 ## 在任务中使用 Skill
 
-在输入框中输入 `/`，从列表中选择 Skill；也可以直接在任务说明中点名需要使用的 Skill。选择后，Wework 会把相应说明提供给 AI。
+在输入框中输入 `$` 或 `/`，从列表中选择 Skill。也可以直接在任务说明中点名需要使用的 Skill。选择后，Wework 会把相应说明提供给 AI。
+
+在 Codex 会话中安装 Skill 后，再次输入 `$` 打开技能列表即可读取新技能，无需重开会话。
 
 协作首页创建 Issue 任务时也使用同一斜杠选择器。技能列表读取完成后即可选择，不必等待插件图标加载。
 

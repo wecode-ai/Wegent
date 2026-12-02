@@ -47,7 +47,7 @@ async function installSharedPlugin({ control, recipientCloud, plugin, executorHo
     await control.command('clickWhenEnabled', testId(`plugin-marketplace-install-${plugin.id}`))
     await control.command(
       'waitFor',
-      `${testId('plugin-operation-notice')}[data-notice-kind="error"]`
+      `${testId('plugin-operation-notice')}[data-notice-kind="error"][data-notice-id="install-device-disconnected-${plugin.id}"]`
     )
     assert.match(
       await control.command('getText', testId('plugin-operation-notice')),

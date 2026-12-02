@@ -1,4 +1,4 @@
-import { parseCollaborationExpDeepLink } from '@/features/collaboration-exp/integration/deepLinks'
+import { parseCollaborationExpDeepLink } from '../../../dsh/ui-collaboration-exp/routing'
 
 export type WeworkDestination =
   | { kind: 'collaboration-exp'; contentRoute: string }

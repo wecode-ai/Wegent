@@ -6,6 +6,7 @@ import {
 import { startResourceBudget } from '../resource-budget-report.mjs'
 
 import { tmpdir } from 'node:os'
+import { appendFile } from 'node:fs/promises'
 import { startAsyncResourceDiagnostics } from '../../../../.github/scripts/node-async-resource-diagnostics.mjs'
 import { closeExitedProcessOutput, flushProcessOutput } from '../process-output.mjs'
 import { processIsAlive } from '../process-lifecycle.mjs'
@@ -152,6 +153,7 @@ import {
 } from './windows-network-diagnostics.mjs'
 import { collectCodexSqliteDiagnostics } from './codex-sqlite-diagnostics.mjs'
 import { collectPluginRuntimeDiagnostics } from './plugin-runtime-diagnostics.mjs'
+import { captureMacCommandDeliveryStacks } from './startup-native-stack.mjs'
 import { captureFailureFollowup, failedWaitCondition } from './failure-followup.mjs'
 import { startRendererCpuProfile } from './renderer-cpu-profile.mjs'
 import { verifyWorkspaceReviewRefresh } from './workspace-review-refresh-flow.mjs'
@@ -266,6 +268,7 @@ import {
   confirmLocalProjectName,
   createOfficialPluginMarketplaceFixture,
   createPluginMarketplaceFixture,
+  createNativeShutdownCapture,
   createSingleRootLocalProject,
   ensureModelOptionVisible,
   join,
@@ -284,6 +287,7 @@ import {
   shouldStopAfterDesktopCheckpoint,
   spawn,
   spawnSync,
+  prepareDesktopAppQuit,
   stopDesktopAppProcess,
   triggerModelReloadUntilCloudFailure,
   validateDesktopSegmentOptions,
@@ -1111,10 +1115,12 @@ async function main() {
   const releaseAssetToken = process.env.WEWORK_E2E_RELEASE_ASSET_TOKEN
   delete process.env.WEWORK_E2E_RELEASE_ASSET_TOKEN
   validateDesktopSegmentOptions()
+  const realModel =
+    DESKTOP_SEGMENT === 'model-compatibility' ? process.env.WEWORK_E2E_REAL_MODEL : undefined
   const runsProjectPluginE2E = DESKTOP_SEGMENT === 'project-ai-settings'
   await mkdir(resultDir, { recursive: true })
   await markDesktopE2EResultActive(resultDir, { ownerProcessId: process.pid })
-  console.log(`[desktop-e2e] result directory: ${resultDir}`)
+  console.log(`[desktop-e2e] ${realModel ? 'temporary ' : ''}result directory: ${resultDir}`)
   const workspacePath = join(resultDir, 'workspace')
   const secondaryProjectPath = join(resultDir, 'Codex', 'secondary-project-root')
   const composerProjectPath = join(resultDir, 'composer-project')
@@ -1254,6 +1260,11 @@ async function main() {
   const stopAsyncDiagnostics = startAsyncResourceDiagnostics(
     join(resultDir, 'node-async-resource-diagnostics.jsonl')
   )
+  const interrupt = () => control.fail(new Error('Real model compatibility test interrupted'))
+  if (realModel) {
+    process.on('SIGINT', interrupt)
+    process.on('SIGTERM', interrupt)
+  }
   try {
     await control.start()
     // Publish bound ports for scenarios without releasing the listening sockets.
@@ -1262,6 +1273,7 @@ async function main() {
     desktopScenario = await loadDesktopScenario(process.env.WEWORK_E2E_DESKTOP_SCENARIO_MODULE, {
       appIdentifier,
       checkpoint: SELECTED_DESKTOP_SEGMENT,
+      realModel,
       async measureCheckpoint(checkpoint, run) {
         const finish = await startResourceBudget(checkpoint, cloudEnvironment, resultDir)
         try {
@@ -1357,13 +1369,18 @@ async function main() {
       executorBinary = await buildExecutor()
     }
     desktopScenario?.setExecutorBinary?.(executorBinary)
-    const desktopAppPromise = buildDesktopApp(appIdentifier, codexBinary)
+    const desktopAppPromise = buildDesktopApp(appIdentifier, codexBinary, Boolean(realModel))
     const desktopApp =
       cloudEnvironment && !localAssistantStory && desktopScenario?.requiresRemoteExecutor !== false
         ? (
             await Promise.all([
               desktopAppPromise,
-              cloudEnvironment.startRemoteExecutor(executorBinary),
+              cloudEnvironment.startRemoteExecutor(
+                desktopScenario?.prepareRemoteExecutor
+                  ? await desktopScenario.prepareRemoteExecutor(executorBinary)
+                  : executorBinary,
+                desktopScenario?.prepareRemoteEnvironment
+              ),
             ])
           )[0]
         : await desktopAppPromise
@@ -1371,7 +1388,7 @@ async function main() {
     const appBinary = desktopApp.binaryPath
     appBundlePath = desktopApp.appBundlePath
     const resolvedAppCodexBinary = desktopApp.codexBinaryPath ?? codexBinary
-    if (!RUNS_PLUGIN_E2E) {
+    if (!RUNS_PLUGIN_E2E && !realModel) {
       const codexFixtureHome = desktopScenario?.codexFixtureHome ?? codexHome
       const usesModelRoutingSubscription = DESKTOP_SEGMENT === 'model-routing' || MODEL_SWITCH_ONLY
       const modelRoutingConfigToml = usesModelRoutingSubscription
@@ -1450,6 +1467,9 @@ async function main() {
     }
     const appEnvironment = {
       ...process.env,
+      WEWORK_E2E_REAL_MODEL_PROFILE: realModel
+        ? process.env.WEWORK_E2E_REAL_MODEL_PROFILE
+        : undefined,
       CODEX_BINARY_PATH: resolvedAppCodexBinary,
       CODEX_BIN: resolvedAppCodexBinary,
       CODEX_SQLITE_HOME: codexSqliteHome,
@@ -1660,6 +1680,9 @@ async function main() {
         }
         await owned?.resume()
         await scenarioStartup
+        if (process.platform !== 'win32' && !desktopScenario?.usesReleasePackageRuntimeAssets) {
+          application.captureShutdownSnapshot = createNativeShutdownCapture(application, resultDir)
+        }
         if (nativeInspector) {
           control.nativeInspectorPort = Number(new URL(await nativeInspector).port)
         }
@@ -1903,7 +1926,11 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         `${JSON.stringify(control.modelRequests, null, 2)}\n`,
         'utf8'
       )
-      console.log(`Wework desktop extension scenario E2E passed. Evidence: ${resultDir}`)
+      console.log(
+        realModel
+          ? 'Wework desktop real-model scenario E2E passed.'
+          : `Wework desktop extension scenario E2E passed. Evidence: ${resultDir}`
+      )
       return
     }
 
@@ -4856,6 +4883,10 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     console.log(`Wework desktop task-flow E2E passed. Diagnostics: ${resultDir}`)
   } catch (error) {
     testFailed = true
+    if (realModel) {
+      await writeFile(join(resultDir, 'failure.txt'), String(error) + '\n', 'utf8')
+      throw error
+    }
     // Anchor the follow-up measurement to the failure itself; the diagnostic
     // captures below can consume several seconds of wall-clock time.
     const failedAt = Date.now()
@@ -4863,6 +4894,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     finishResourceBudget = undefined
     await finish?.({ failed: true }).catch(console.error)
     if (String(error).includes('Timed out delivering UI action')) {
+      await captureMacCommandDeliveryStacks(app)
       // Sample the stalled renderer without retrying or relaxing the failed command.
       const stopProfile = await startRendererCpuProfile(
         resultDir,
@@ -5026,16 +5058,31 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     if (finishResourceBudget) {
       await runTeardownStep('resource budget', finishResourceBudget)
     }
+    let applicationStopped = false
     await runTeardownStep('desktop application', async () => {
+      const shutdownErrors = []
       try {
         if (process.platform === 'linux' && !testFailed && app && processIsAlive(app.pid)) {
-          // Host quit waits for its managed runtime, including Codex writers
-          // in separate process groups, before exiting.
+          // Host quit waits for managed runtime writers. Capture them while the owner is alive.
+          await prepareDesktopAppQuit(app)
           await control.command('quitApp', 'body', { exitProcessId: app.pid })
         }
-      } finally {
-        await stopDesktopAppProcess(app)
+      } catch (error) {
+        shutdownErrors.push(error)
       }
+      try {
+        await stopDesktopAppProcess(app)
+        applicationStopped = true
+      } catch (error) {
+        shutdownErrors.push(error)
+      }
+      if (shutdownErrors.length > 1) {
+        throw new AggregateError(
+          shutdownErrors,
+          `Desktop graceful quit and process stop failed: ${shutdownErrors.join('; ')}`
+        )
+      }
+      if (shutdownErrors.length) throw shutdownErrors[0]
     })
     await runTeardownStep('native cloud authorization', async () => nativeCloudLogin?.restore())
     // Scenario fixtures can still need the controller, proxies, and backend during cleanup.
@@ -5050,7 +5097,22 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         })
       }
     })
-    await runTeardownStep('desktop controller', async () => control.close())
+    await runTeardownStep('desktop controller', async () => {
+      try {
+        await control.close()
+      } catch (error) {
+        if (control.fatalError && control.fatalError !== error) {
+          throw new AggregateError(
+            [control.fatalError, error],
+            'Desktop scenario and controller shutdown failed'
+          )
+        }
+        throw error
+      }
+      // Native teardown must not bypass a model/scenario assertion retained by
+      // the controller merely because no renderer command is needed anymore.
+      await control.guard(Promise.resolve())
+    })
     await runTeardownStep('blocking network proxy', async () => blockingNetworkProxy?.stop())
     await runTeardownStep('cloud history search proxy', async () => cloudHistorySearch?.cleanup())
     await runTeardownStep('cloud environment', async () => cloudEnvironment?.stop())
@@ -5060,19 +5122,25 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       }
       await flushProcessOutput()
     })
-    await runTeardownStep('Codex SQLite home', async () =>
-      rm(codexSqliteHome, {
-        recursive: true,
-        force: true,
-        maxRetries: process.platform === 'win32' ? 20 : 0,
-        retryDelay: 100,
-      })
-    )
+    if (applicationStopped) {
+      await runTeardownStep('Codex SQLite home', async () =>
+        rm(codexSqliteHome, {
+          recursive: true,
+          force: true,
+          maxRetries: process.platform === 'win32' ? 20 : 0,
+          retryDelay: 100,
+        })
+      )
+    } else {
+      console.error('[desktop-e2e] Retained Codex SQLite home because application shutdown failed')
+    }
     await runTeardownStep('macOS Launch Services registration', async () => {
       if (appBundlePath && process.platform === 'darwin') {
         spawnSync(MACOS_LAUNCH_SERVICES_REGISTER, ['-u', appBundlePath])
       }
     })
+    process.off('SIGINT', interrupt)
+    process.off('SIGTERM', interrupt)
     let cleanupError
     if (teardownFailures.length === 0) {
       try {
@@ -5093,6 +5161,19 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       console.error(`[desktop-e2e] ${failure.label} teardown failed:`, failure.error)
     }
     if (testFailed) {
+      if (teardownFailures.length > 0) {
+        try {
+          await appendFile(
+            join(resultDir, 'failure.txt'),
+            `\nTeardown failures:\n${teardownFailures
+              .map(failure => `${failure.label}: ${failure.error?.stack ?? failure.error}`)
+              .join('\n')}\n`,
+            'utf8'
+          )
+        } catch (error) {
+          console.error('[desktop-e2e] Teardown diagnostic append failed:', error)
+        }
+      }
       if (cleanupError) {
         console.error(`[desktop-e2e] result cleanup failed: ${String(cleanupError)}`)
       }
@@ -5104,7 +5185,20 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
             .map(failure => `${failure.label}: ${failure.error}`)
             .join('; ')}`
         )
-        await writeFile(join(resultDir, 'failure.txt'), `${error.stack ?? error.message}\n`)
+        try {
+          await writeFile(
+            join(resultDir, 'failure.txt'),
+            `${error.stack}\n${teardownFailures
+              .map(failure => `${failure.label}: ${failure.error?.stack ?? failure.error}`)
+              .join('\n')}\n`,
+            'utf8'
+          )
+        } catch (diagnosticError) {
+          console.error(
+            '[desktop-e2e] Teardown failure diagnostics could not be written:',
+            diagnosticError
+          )
+        }
         throw error
       }
       if (cleanupError) throw cleanupError

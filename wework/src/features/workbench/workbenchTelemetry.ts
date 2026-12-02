@@ -1,6 +1,6 @@
 import type { WorkbenchSessionState } from './workbenchSessionState'
 import type { DeviceInfo, ProjectWithTasks, RuntimeTaskSummary } from '@/types/api'
-import type { RuntimeTaskLifecycleStoreSnapshot } from './runtimeTaskLifecycle'
+import type { RuntimeTaskLifecycleSnapshot } from './runtimeTaskLifecycle/types'
 import type { TelemetryFailureReason, TelemetryResult } from '@/telemetry/events'
 import { track } from '@/telemetry/client'
 import { telemetryExecutionTarget } from '@/telemetry/executionTarget'
@@ -14,12 +14,6 @@ import {
   publishPluginInvocationDevices,
   publishPluginInvocationTask,
 } from '@/features/plugins/pluginInvocationTelemetry'
-
-interface WorkbenchTelemetryInput {
-  currentProject: ProjectWithTasks | null
-  devices: DeviceInfo[]
-  lifecycle: RuntimeTaskLifecycleStoreSnapshot
-}
 
 interface ObservedTask {
   firstResponseRecorded: boolean
@@ -62,14 +56,14 @@ function projectSource(project: ProjectWithTasks): 'local' | 'cloud' | 'unknown'
 export function createWorkbenchTelemetry(state: WorkbenchSessionState) {
   let projectId: number | null = null
   const tasks = new Map<string, ObservedTask>()
-  let lastLifecycle: WorkbenchTelemetryInput['lifecycle'] | undefined
-  let lastDevices: WorkbenchTelemetryInput['devices'] | undefined
+  const changedTasks = new Set<string>()
+  let lastDevices: DeviceInfo[] | undefined
   let active = false
   let generation = 0
   let scheduled = false
   let stopState: (() => void) | undefined
   let stopLifecycle: (() => void) | undefined
-  const update = () => {
+  const update = (initialize = false) => {
     if (!active) return
     const { currentProject, devices } = state.getSnapshot().state
     const lifecycle = state.lifecycleStore.getSnapshot()
@@ -77,11 +71,12 @@ export function createWorkbenchTelemetry(state: WorkbenchSessionState) {
       projectId = currentProject.id
       track('project_opened', { source: projectSource(currentProject) })
     }
-    if (lastLifecycle === lifecycle && lastDevices === devices) return
-    lastLifecycle = lifecycle
-    lastDevices = devices
-    publishPluginInvocationDevices(devices)
-    lifecycle.tasks.forEach((snapshot, key) => {
+    if (initialize || lastDevices !== devices) {
+      lastDevices = devices
+      publishPluginInvocationDevices(devices)
+    }
+    if (!initialize && changedTasks.size === 0) return
+    const observe = (snapshot: RuntimeTaskLifecycleSnapshot, key: string) => {
       publishPluginInvocationTask(snapshot.address.deviceId, snapshot.address.taskId, snapshot.task)
       const previous = tasks.get(key)
       const nextRunning = snapshot.derived.isRunning
@@ -187,7 +182,16 @@ export function createWorkbenchTelemetry(state: WorkbenchSessionState) {
         turnActive: nextTurnActive,
         stopping: nextStopping,
       })
-    })
+    }
+    if (initialize) {
+      lifecycle.tasks.forEach(observe)
+    } else {
+      for (const key of changedTasks) {
+        const snapshot = lifecycle.tasks.get(key)
+        if (snapshot) observe(snapshot, key)
+      }
+    }
+    changedTasks.clear()
   }
   const flushOpenRuns = () => {
     for (const snapshot of state.lifecycleStore.getSnapshot().tasks.values()) {
@@ -223,9 +227,12 @@ export function createWorkbenchTelemetry(state: WorkbenchSessionState) {
       active = true
       generation += 1
       stopState = state.subscribe(schedule)
-      stopLifecycle = state.lifecycleStore.subscribe(schedule)
+      stopLifecycle = state.lifecycleStore.subscribeTaskChanges(keys => {
+        for (const key of keys) changedTasks.add(key)
+        schedule()
+      })
       window.addEventListener('beforeunload', flushOpenRuns)
-      update()
+      update(true)
     },
     deactivate() {
       if (!active) return

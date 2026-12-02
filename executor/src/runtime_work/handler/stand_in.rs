@@ -955,18 +955,42 @@ impl RuntimeWorkRpcHandler {
         {
             *effort = json!(normalize_reasoning_effort_alias(effort.as_str().unwrap()));
         }
-        if config["model"].is_object()
+        let needs_routing = config["model"].is_object()
             || options.contains_key("reasoning")
             || agent["model_policy"]["mode"] == "fixed"
-            || payload["origin"]["type"] == "project_coordinator"
-        {
+            || payload["origin"]["type"] == "project_coordinator";
+        let can_use_cloud_codex_fallback = config["model"].is_null()
+            && agent["model_policy"]["mode"] != "fixed"
+            && agent["runtime"].as_str().unwrap_or("codex") == "codex"
+            && self.active_backend_connection().is_some();
+
+        let (catalog, fallback_cloud_model) = if needs_routing || can_use_cloud_codex_fallback {
             let catalog = self.runner_catalog().await?;
+            let cloud_model = if can_use_cloud_codex_fallback
+                && !super::stand_in_agent::default_stand_in_model(&catalog, "codex")
+                    .is_some_and(super::stand_in_agent::native_codex_default_is_usable)
+            {
+                self.default_cloud_codex_model().await
+            } else {
+                None
+            };
+            (Some(catalog), cloud_model)
+        } else {
+            (None, None)
+        };
+
+        if needs_routing || fallback_cloud_model.is_some() {
+            let catalog = catalog.as_ref().expect("catalog loaded for routing");
+            let selected_model = config
+                .get("model")
+                .filter(|model| model.is_object())
+                .or(fallback_cloud_model.as_ref());
             apply_stand_in_agent(
                 &mut payload,
                 &agent,
-                &catalog,
+                catalog,
                 &self.device_id,
-                config.get("model").filter(|model| model.is_object()),
+                selected_model,
             )?;
             if let Some(effort) = options.get("reasoning").and_then(Value::as_str) {
                 let selected = &payload["runnerRouting"]["model"];

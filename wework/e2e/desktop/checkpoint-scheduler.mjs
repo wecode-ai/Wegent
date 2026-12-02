@@ -21,6 +21,9 @@ const LINUX_CORE_EXCLUSIVE_CHECKPOINTS = new Set([
   // The real task flow took 241s alone and 548s alongside other Electron sessions.
   'core-task-flow',
   'human-interactions-hidden',
+  // The trace gate timed out at 10s with the real cleanup still pending while
+  // the four-vCPU runner was saturated (run 46745905680, Core extra shard 1).
+  'idle-filesystem-io',
   // Concurrent desktop sessions inflate these CPU samples on four-vCPU runners.
   'idle-executor-requests',
   'executor-stream-recovery',
@@ -52,6 +55,10 @@ const PYTHON_RUNTIME_STARTUP_PEERS = [
   'desktop-device-identity',
   'stand-in',
   'goal-state-sync',
+  // These three were active during the descriptor body timeout in run 46648011939.
+  'claude-runtime-personal-team',
+  'project-automation',
+  'collaboration-personal-issues',
 ]
 
 export function linuxCoreCheckpointResources(checkpoint) {

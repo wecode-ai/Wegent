@@ -9,7 +9,7 @@
     "executor/src/runtime_work/handler/hooks.rs",
     "executor/src/runtime_work/handler/turns.rs",
     "executor/src/runtime_work/handler/claude_turns.rs",
-    "wework/src/features/hooks/**"
+    "wework/dsh/ui-core-settings/src/[Hh]ook*"
   ],
   "ci": { "core": { "order": 103100, "shard": 7, "position": 8100 } }
 }

@@ -43,6 +43,7 @@ export interface CollaborationWorkspaceControllerState extends IssueReadProjecti
   externalPageLoading: Record<string, boolean>
   boardLoadRevision: number
   selectedIssue: CollaborationIssue | null
+  selectedIssueLoad: { issueId: string; status: 'loading' | 'failed' } | null
   attachments: CollaborationAttachment[]
   comments: CollaborationComment[]
   assignments: CollaborationAssignment[]
@@ -187,8 +188,8 @@ export type CollaborationWorkspaceControllerAction =
       nextCursor: string | null
     }
   | {
-      type: 'issue-loaded'
-      issue: CollaborationIssue
+      type: 'issue-collections-loaded'
+      issueId: string
       attachments: CollaborationAttachment[]
       comments: CollaborationComment[]
       assignments: CollaborationAssignment[]
@@ -197,7 +198,9 @@ export type CollaborationWorkspaceControllerAction =
       preserveComments?: boolean
       preserveAssignments?: boolean
     }
-  | { type: 'issue-selected'; issue: CollaborationIssue }
+  | { type: 'issue-load-started'; issueId: string; summary: CollaborationIssue | null }
+  | { type: 'issue-detail-loaded'; issue: CollaborationIssue }
+  | { type: 'issue-load-failed'; issueId: string }
   | { type: 'clear-project' }
   | { type: 'clear-selected-issue' }
   | { type: 'replace-project'; project: CollaborationProject }

@@ -1,4 +1,6 @@
+import { useCallback, useState } from 'react'
 import { Button as ControlButton } from '../markdown/Button'
+import { useDetailViewObservation } from './useDetailViewObservation'
 import { IssueDeliveryContent } from './IssueDeliveryContent'
 import { IssueDeliveryEditor } from './IssueDeliveryEditor'
 import { ArrowLeft, X } from 'lucide-react'
@@ -7,6 +9,8 @@ import type { IssueDetailModel } from './useSharedIssueDetailModel'
 export function IssueDetailDeliveryView({ model }: { model: IssueDetailModel }) {
   const {
     props,
+    project,
+    extensions,
     onClose,
     editorPort,
     t,
@@ -23,9 +27,29 @@ export function IssueDetailDeliveryView({ model }: { model: IssueDetailModel }) 
     editItemId,
     handleKeyDown,
   } = model
+  // Use the immutable receipt key from this detail opening.
+  const [correlationId] = useState(() => selectedDelivery?.delivery_correlation_id)
+  const viewerId = Number(props.currentUserId ?? project?.current_user_id)
+  const creatorId = selectedDelivery?.created_by_user_id ?? 0
+  const onViewed = extensions?.onDeliveryDetailViewed
+  const observe = Boolean(
+    correlationId &&
+    onViewed &&
+    selectedDelivery?.status === 'delivered' &&
+    creatorId > 0 &&
+    Number.isSafeInteger(viewerId) &&
+    viewerId > 0 &&
+    viewerId !== creatorId
+  )
+  const reportViewed = useCallback(() => {
+    if (correlationId) onViewed?.(correlationId)
+  }, [correlationId, onViewed])
+  const panelRef = useDetailViewObservation(observe ? reportViewed : undefined)
+
   if (!selectedDelivery || !item) return null
   return (
     <aside
+      ref={panelRef}
       data-testid="todo-detail-delivery-panel"
       className={cn(
         'flex min-h-0 min-w-0 flex-col overflow-hidden bg-background',

@@ -1,0 +1,427 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+//! HTTP Goal operations for one owned Runtime task.
+
+use brz_http_server::StatusCode;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::auth::SessionUser;
+use crate::http_compat::FastApiError;
+use crate::runtime_work_transcript::{ensure_owned_device, touch_workspace_mapping};
+use crate::{CallFailure, NormalizedAddress, RuntimeRequestServices, RuntimeWorkState};
+
+const CONTROL_TIMEOUT_SECONDS: i64 = 30;
+
+#[brz_http_server::post("/api/runtime-work/goal/get")]
+async fn get_goal(
+    #[inject(state)] state: &RuntimeWorkState,
+    #[auth] user: SessionUser,
+    body: Value,
+) -> Result<GoalResponse, FastApiError> {
+    let request: GoalRequest = decode_request(body)?;
+    let address = request.address.normalize()?;
+    let result = call_goal(
+        state,
+        user.id,
+        &address,
+        "runtime.tasks.goal.get",
+        address.payload(),
+    )
+    .await?;
+    result.response(address.task_id, "Runtime goal read failed")
+}
+
+#[brz_http_server::post("/api/runtime-work/goal/set")]
+async fn set_goal(
+    #[inject(state)] state: &RuntimeWorkState,
+    #[auth] user: SessionUser,
+    body: Value,
+) -> Result<GoalSetResponse, FastApiError> {
+    let request: GoalSetRequest = decode_request(body)?;
+    let address = request.address.normalize()?;
+    let payload = request.patch.payload(&address)?;
+    let result = call_goal(state, user.id, &address, "runtime.tasks.goal.set", payload).await?;
+    let resumed = result.accepted() && result.resumed;
+    Ok(GoalSetResponse {
+        response: result.response(address.task_id, "Runtime goal update failed")?,
+        resumed,
+    })
+}
+
+#[brz_http_server::post("/api/runtime-work/goal/clear")]
+async fn clear_goal(
+    #[inject(state)] state: &RuntimeWorkState,
+    #[auth] user: SessionUser,
+    body: Value,
+) -> Result<GoalClearResponse, FastApiError> {
+    let request: GoalRequest = decode_request(body)?;
+    let address = request.address.normalize()?;
+    let result = call_goal(
+        state,
+        user.id,
+        &address,
+        "runtime.tasks.goal.clear",
+        address.payload(),
+    )
+    .await?;
+    let cleared = result.accepted() && result.cleared;
+    Ok(GoalClearResponse {
+        outcome: result.outcome(address.task_id, "Runtime goal clear failed"),
+        cleared,
+    })
+}
+
+#[tracing::instrument(skip_all, fields(user_id, method))]
+async fn call_goal(
+    state: &RuntimeWorkState,
+    user_id: i32,
+    address: &NormalizedAddress,
+    method: &str,
+    payload: Map<String, Value>,
+) -> Result<GoalResult, FastApiError> {
+    let owner = i64::from(user_id);
+    ensure_owned_device(state, owner, &address.device_id).await?;
+    touch_workspace_mapping(state, owner, address).await?;
+    let services = RuntimeRequestServices {
+        auth: &state.auth,
+        mysql: &state.devices.mysql,
+        transport: state.devices.as_ref().into(),
+        proxy: state.proxy.as_ref(),
+    };
+    let result = crate::call_owned_runtime(
+        &services,
+        owner,
+        &address.device_id,
+        method,
+        Value::Object(payload),
+        CONTROL_TIMEOUT_SECONDS,
+        false,
+        None,
+    )
+    .await
+    .map_err(|error| match error {
+        CallFailure::Rpc(error) => gateway_error(error.message),
+        CallFailure::Internal => FastApiError::unhandled(),
+    })?;
+    serde_json::from_value(result).map_err(|_| gateway_error("Invalid Runtime goal response"))
+}
+
+#[derive(Deserialize)]
+struct GoalRequest {
+    address: GoalAddress,
+}
+
+#[derive(Deserialize)]
+struct GoalSetRequest {
+    address: GoalAddress,
+    #[serde(flatten)]
+    patch: GoalPatch,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GoalAddress {
+    #[serde(alias = "device_id")]
+    device_id: String,
+    #[serde(alias = "workspace_path")]
+    workspace_path: Option<String>,
+    #[serde(alias = "localTaskId", alias = "local_task_id")]
+    task_id: String,
+    #[serde(alias = "runtime_handle")]
+    runtime_handle: Option<Map<String, Value>>,
+}
+
+impl GoalAddress {
+    fn normalize(self) -> Result<NormalizedAddress, FastApiError> {
+        if self.device_id.trim().is_empty() {
+            return Err(validation_error(
+                &["body", "address", "deviceId"],
+                "Device ID is required",
+            ));
+        }
+        if self.task_id.trim().is_empty() {
+            return Err(validation_error(
+                &["body", "address", "taskId"],
+                "Task ID is required",
+            ));
+        }
+        let handle = self.runtime_handle.map(Value::Object);
+        Ok(NormalizedAddress::new(
+            self.device_id,
+            self.workspace_path.as_deref(),
+            &self.task_id,
+            handle.as_ref(),
+        ))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GoalPatch {
+    #[serde(default, deserialize_with = "present_field")]
+    objective: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present_field")]
+    status: Option<Option<GoalStatus>>,
+    #[serde(default, alias = "token_budget", deserialize_with = "present_field")]
+    token_budget: Option<Option<i64>>,
+}
+
+impl GoalPatch {
+    fn payload(self, address: &NormalizedAddress) -> Result<Map<String, Value>, FastApiError> {
+        if self
+            .objective
+            .as_ref()
+            .and_then(Option::as_ref)
+            .is_some_and(String::is_empty)
+        {
+            return Err(validation_error(
+                &["body", "objective"],
+                "Objective must not be empty",
+            ));
+        }
+        if self.token_budget.flatten().is_some_and(|budget| budget < 1) {
+            return Err(validation_error(
+                &["body", "tokenBudget"],
+                "Token budget must be at least 1",
+            ));
+        }
+        let mut payload = address.payload();
+        if let Some(objective) = self.objective {
+            payload.insert("objective".into(), json!(objective));
+        }
+        if let Some(status) = self.status {
+            payload.insert("status".into(), json!(status));
+        }
+        if let Some(token_budget) = self.token_budget {
+            payload.insert("tokenBudget".into(), json!(token_budget));
+        }
+        Ok(payload)
+    }
+}
+
+// Explicit null clears an optional field. An omitted field leaves it untouched.
+fn present_field<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum GoalStatus {
+    Active,
+    Paused,
+    Blocked,
+    UsageLimited,
+    BudgetLimited,
+    Complete,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeGoal {
+    #[serde(alias = "thread_id")]
+    thread_id: String,
+    objective: String,
+    status: GoalStatus,
+    #[serde(alias = "token_budget")]
+    token_budget: Option<i64>,
+    #[serde(default, alias = "tokens_used")]
+    tokens_used: i64,
+    #[serde(default, alias = "time_used_seconds")]
+    time_used_seconds: i64,
+    #[serde(alias = "created_at")]
+    created_at: i64,
+    #[serde(alias = "updated_at")]
+    updated_at: i64,
+    #[serde(flatten)]
+    additional: Map<String, Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GoalResult {
+    success: Option<bool>,
+    accepted: Option<bool>,
+    task_id: Option<String>,
+    error: Option<String>,
+    goal: Option<Value>,
+    #[serde(default)]
+    resumed: bool,
+    #[serde(default)]
+    cleared: bool,
+}
+
+impl GoalResult {
+    fn accepted(&self) -> bool {
+        self.success != Some(false) && self.accepted != Some(false)
+    }
+
+    fn outcome(self, task_id: String, default_error: &str) -> GoalOutcome {
+        let accepted = self.accepted();
+        GoalOutcome {
+            accepted,
+            task_id: self.task_id.filter(|id| !id.is_empty()).unwrap_or(task_id),
+            error: (!accepted).then(|| {
+                self.error
+                    .filter(|error| !error.is_empty())
+                    .unwrap_or_else(|| default_error.to_owned())
+            }),
+        }
+    }
+
+    fn response(
+        mut self,
+        task_id: String,
+        default_error: &str,
+    ) -> Result<GoalResponse, FastApiError> {
+        let goal = if self.accepted() {
+            self.goal.take().map(decode_goal).transpose()?
+        } else {
+            None
+        };
+        Ok(GoalResponse {
+            outcome: self.outcome(task_id, default_error),
+            goal,
+        })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GoalOutcome {
+    accepted: bool,
+    task_id: String,
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct GoalResponse {
+    #[serde(flatten)]
+    outcome: GoalOutcome,
+    goal: Option<RuntimeGoal>,
+}
+
+#[derive(Serialize)]
+struct GoalSetResponse {
+    #[serde(flatten)]
+    response: GoalResponse,
+    resumed: bool,
+}
+
+#[derive(Serialize)]
+struct GoalClearResponse {
+    #[serde(flatten)]
+    outcome: GoalOutcome,
+    cleared: bool,
+}
+
+fn decode_request<T: serde::de::DeserializeOwned>(body: Value) -> Result<T, FastApiError> {
+    serde_json::from_value(body).map_err(|error| validation_error(&["body"], &error.to_string()))
+}
+
+fn decode_goal(body: Value) -> Result<RuntimeGoal, FastApiError> {
+    serde_json::from_value::<RuntimeGoal>(body)
+        .ok()
+        .filter(|goal| !goal.thread_id.is_empty())
+        .ok_or_else(|| gateway_error("Runtime goal response did not match the Goal contract"))
+}
+
+fn validation_error(location: &[&str], message: &str) -> FastApiError {
+    FastApiError::request_validation([
+        json!({"type": "value_error", "loc": location, "msg": message}),
+    ])
+}
+
+fn gateway_error(detail: impl Into<String>) -> FastApiError {
+    FastApiError::json_body(
+        StatusCode::BAD_GATEWAY,
+        json!({"error_code": 502, "detail": detail.into()}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn goal_patch_preserves_explicit_null_and_only_forwards_public_fields() {
+        let request: GoalSetRequest = decode_request(json!({
+            "address": {
+                "deviceId": "device-1",
+                "localTaskId": " task-1 ",
+                "workspacePath": " /repo/Wegent/ ",
+                "runtimeHandle": {"wegentTeam": {"id": 42}, "private": true}
+            },
+            "status": "paused",
+            "token_budget": null,
+            "eventGoalExpected": {"status": "active"}
+        }))
+        .unwrap();
+        let address = request.address.normalize().unwrap();
+        assert_eq!(
+            Value::Object(request.patch.payload(&address).unwrap()),
+            json!({
+                "deviceId": "device-1", "taskId": "task-1", "workspacePath": "/repo/Wegent",
+                "runtimeHandle": {"wegentTeam": {"id": 42}}, "status": "paused", "tokenBudget": null
+            }),
+        );
+    }
+
+    #[test]
+    fn goal_patch_validates_objective_and_budget() {
+        let address = NormalizedAddress::new("device-1".into(), None, "task-1", None);
+        for invalid in [json!({"objective": ""}), json!({"tokenBudget": 0})] {
+            let patch: GoalPatch = decode_request(invalid).unwrap();
+            assert_eq!(
+                patch.payload(&address).unwrap_err().status(),
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+        }
+        let patch: GoalPatch = decode_request(json!({"objective": "x", "tokenBudget": 1})).unwrap();
+        assert_eq!(patch.payload(&address).unwrap()["tokenBudget"], 1);
+    }
+
+    #[test]
+    fn goal_result_distinguishes_missing_goal_rejection_and_invalid_success_data() {
+        for (rpc, expected) in [
+            (
+                json!({"success": true, "accepted": true, "goal": null}),
+                json!({"accepted": true, "taskId": "task-1", "error": null, "goal": null}),
+            ),
+            (
+                json!({"success": false, "error": "session is not ready", "goal": {}}),
+                json!({"accepted": false, "taskId": "task-1", "error": "session is not ready", "goal": null}),
+            ),
+            (
+                json!({"accepted": true, "taskId": "task-1", "goal": {
+                    "thread_id": "thread-1", "objective": "Ship the fix", "status": "usageLimited",
+                    "created_at": 1790000000000_i64, "updatedAt": 1790000001000_i64, "provider": "codex"
+                }}),
+                json!({"accepted": true, "taskId": "task-1", "error": null, "goal": {
+                    "threadId": "thread-1", "objective": "Ship the fix", "status": "usageLimited",
+                    "createdAt": 1790000000000_i64, "updatedAt": 1790000001000_i64, "provider": "codex",
+                    "tokenBudget": null, "tokensUsed": 0, "timeUsedSeconds": 0
+                }}),
+            ),
+        ] {
+            let result: GoalResult = serde_json::from_value(rpc).unwrap();
+            let response = result.response("task-1".into(), "read failed").unwrap();
+            assert_eq!(serde_json::to_value(response).unwrap(), expected);
+        }
+
+        let result: GoalResult =
+            serde_json::from_value(json!({"accepted": true, "goal": {}})).unwrap();
+        assert_eq!(
+            result
+                .response("task-1".into(), "read failed")
+                .err()
+                .unwrap()
+                .status(),
+            StatusCode::BAD_GATEWAY,
+        );
+    }
+}

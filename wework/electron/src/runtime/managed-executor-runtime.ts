@@ -1,13 +1,4 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import {
-  copyFileSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readlinkSync,
-  rmSync,
-  symlinkSync,
-} from 'node:fs'
 import { homedir } from 'node:os'
 import { rm } from 'node:fs/promises'
 import { createConnection } from 'node:net'
@@ -15,7 +6,6 @@ import type { Socket } from 'node:net'
 import { isAbsolute, join, resolve } from 'node:path'
 import { RuntimeSupervisor } from './runtime-supervisor.js'
 import { recordReleaseDiagnostic } from './release-diagnostics.js'
-import { writeManagedAuthMarker } from './managed-auth-marker.js'
 
 export interface ManagedExecutorRuntimeOptions {
   command: string
@@ -223,26 +213,6 @@ export function prepareManagedExecutorEnvironment(
   const executorHome = managedExecutorHome(options)
   const codexHome = options.environment.WEGENT_CODEX_HOME?.trim() || join(executorHome, 'codex')
   const nativeCodexHome = resolveNativeCodexHome(options.environment, codexHome)
-  if (nativeCodexHome && options.environment.WEWORK_CODEX_SUBSCRIPTION_ENABLED !== 'unavailable') {
-    if (isCodexSubscriptionEnabled(options.environment)) {
-      try {
-        prepareCodexAuth(
-          nativeCodexHome,
-          codexHome,
-          options.environment.WEWORK_AI_VERIFY_AUTH_OWNER
-        )
-      } catch (error) {
-        console.warn(
-          '[codex-auth] Native credential import is unavailable; sign-in remains accessible',
-          {
-            errorType: error instanceof Error ? error.name : typeof error,
-          }
-        )
-      }
-    } else {
-      removeCodexAuthLink(nativeCodexHome, codexHome)
-    }
-  }
   return {
     ...options.environment,
     CODEX_HOME: codexHome,
@@ -279,92 +249,6 @@ function resolveNativeCodexHome(
   if (configured && resolve(configured) !== resolve(managedCodexHome)) return configured
   const home = environment.HOME?.trim() || homedir()
   return join(home, '.codex')
-}
-
-function isCodexSubscriptionEnabled(environment: NodeJS.ProcessEnv): boolean {
-  return environment.WEWORK_CODEX_SUBSCRIPTION_ENABLED !== 'false'
-}
-
-// Marker file written alongside a wework-managed Codex auth so the disable
-// path can distinguish its own copy/link from a user-managed auth file.
-const MANAGED_AUTH_MARKER = '.wework-managed-auth'
-
-function prepareCodexAuth(
-  nativeCodexHome: string,
-  managedCodexHome: string,
-  ownerId?: string
-): void {
-  const source = join(nativeCodexHome, 'auth.json')
-  const target = join(managedCodexHome, 'auth.json')
-  mkdirSync(managedCodexHome, { recursive: true, mode: 0o700 })
-  if (samePath(source, target) || !existsSync(source)) return
-  if (existsSync(target)) {
-    // An existing target was not created here. Leave it and its marker state
-    // untouched so a user-managed auth file is never reclassified as managed.
-    return
-  }
-  try {
-    const metadata = lstatSync(target)
-    if (!metadata.isSymbolicLink()) return
-    const linked = resolve(managedCodexHome, readlinkSync(target))
-    if (linked === resolve(source)) return
-    rmSync(target, { force: true })
-  } catch {
-    // Missing targets are expected on first launch.
-  }
-  if (process.platform === 'win32') {
-    copyFileSync(source, target)
-  } else {
-    symlinkSync(source, target)
-  }
-  writeManagedAuthMarker(managedCodexHome, ownerId)
-}
-
-// Removes a wework-managed Codex auth when the subscription is disabled. On
-// unix it removes a symlink that points at the native auth.json; on Windows
-// (where the auth is copied as a real file) it removes the copy only when the
-// managed marker is present. User-managed auth files are always preserved.
-function removeCodexAuthLink(nativeCodexHome: string, managedCodexHome: string): void {
-  const source = join(nativeCodexHome, 'auth.json')
-  const target = join(managedCodexHome, 'auth.json')
-  if (samePath(source, target)) return
-  try {
-    const metadata = lstatSync(target)
-    if (metadata.isSymbolicLink()) {
-      // A symlink may point at the native auth (unix) or have gone stale. Only
-      // remove it when it resolves to the native source; other links are
-      // user-managed and left in place.
-      const linked = resolve(managedCodexHome, readlinkSync(target))
-      if (linked === resolve(source)) {
-        rmSync(target, { force: true })
-        removeManagedAuthMarker(managedCodexHome)
-      }
-      return
-    }
-    // Real file (Windows copy or a user upload): remove only if wework created it.
-    if (hasManagedAuthMarker(managedCodexHome)) {
-      rmSync(target, { force: true })
-      removeManagedAuthMarker(managedCodexHome)
-    }
-  } catch {
-    // Missing or unreadable target is expected when the subscription was never linked.
-  }
-}
-
-function hasManagedAuthMarker(managedCodexHome: string): boolean {
-  return existsSync(join(managedCodexHome, MANAGED_AUTH_MARKER))
-}
-
-function removeManagedAuthMarker(managedCodexHome: string): void {
-  try {
-    rmSync(join(managedCodexHome, MANAGED_AUTH_MARKER), { force: true })
-  } catch {
-    // Best-effort cleanup.
-  }
-}
-
-function samePath(left: string, right: string): boolean {
-  return resolve(left) === resolve(right)
 }
 
 function connectExecutorSocket(

@@ -57,9 +57,11 @@ const CLOUD_DEVICE_LIFECYCLE_SIBLING_VERSION = '998.0.2'
 export const MANAGED_CLOUD_SANDBOX_ID = 'wework-e2e-managed-cloud-sandbox'
 const MYSQL_READY_TIMEOUT_MS = 60_000
 const MYSQL_HELPER = join(repoDir, 'wework', 'e2e', 'desktop', 'support', 'mysql-helper.py')
+const backendUvRunArgs =
+  process.env.WEWORK_E2E_BACKEND_DEPENDENCIES_READY === 'true' ? ['run', '--no-sync'] : ['run']
 
 async function mysqlRequest(request) {
-  const output = await commandOutputAsync('uv', ['run', 'python', MYSQL_HELPER], {
+  const output = await commandOutputAsync('uv', [...backendUvRunArgs, 'python', MYSQL_HELPER], {
     cwd: join(repoDir, 'backend'),
     env: {
       ...process.env,
@@ -500,7 +502,7 @@ class RealCloudEnvironment {
       this.setExecutorLatestVersion('1.0.0')
     )
     await this.observePreparation('database-migrate', () =>
-      runChecked('uv', ['run', 'alembic', 'upgrade', 'head'], {
+      runChecked('uv', [...backendUvRunArgs, 'alembic', 'upgrade', 'head'], {
         cwd: backendDirectory,
         env: backendEnv,
       })
@@ -564,7 +566,7 @@ class RealCloudEnvironment {
     this.pythonBackend = spawn(
       'uv',
       [
-        'run',
+        ...backendUvRunArgs,
         'python',
         '-u',
         '-m',
@@ -661,12 +663,13 @@ class RealCloudEnvironment {
       mysqlRequest({
         ...this.mysqlConnectionOptions,
         operation: 'query',
-        sql: `SELECT DIGEST AS digest, COUNT_STAR AS statements,
-                     SUM_ROWS_EXAMINED AS rowsExamined
-              FROM performance_schema.events_statements_summary_by_digest
+        // MySQL bug 35239372 exposes discarded digest slots through this index.
+        sql: `SELECT DIGEST AS digest, DIGEST_TEXT AS statementPattern, COUNT_STAR AS statements,
+                     SUM_ROWS_EXAMINED AS rowsExamined, FIRST_SEEN AS firstSeen, LAST_SEEN AS lastSeen
+              FROM performance_schema.events_statements_summary_by_digest IGNORE INDEX (SCHEMA_NAME)
               WHERE SCHEMA_NAME = %s AND DIGEST IS NOT NULL
               UNION ALL
-              SELECT NULL, VARIABLE_VALUE, 0
+              SELECT NULL, NULL, VARIABLE_VALUE, 0, NULL, NULL
               FROM performance_schema.global_status
               WHERE VARIABLE_NAME = 'Performance_schema_digest_lost'
                 AND EXISTS (SELECT 1 FROM performance_schema.setup_consumers
@@ -694,6 +697,9 @@ class RealCloudEnvironment {
           .filter(row => row.digest !== null)
           .map(row => ({
             digest: row.digest,
+            statementPattern: row.statementPattern,
+            firstSeen: row.firstSeen,
+            lastSeen: row.lastSeen,
             statements: Number(row.statements),
             rowsExamined: Number(row.rowsExamined),
           })),
@@ -775,10 +781,14 @@ class RealCloudEnvironment {
 
   async publishOfficialSmartApp(sourcePath) {
     assert.ok(this.backendEnv, 'Cloud backend environment is not initialized')
-    await runChecked('uv', ['run', 'python', 'scripts/publish_official_smart_app.py', sourcePath], {
-      cwd: join(repoDir, 'backend'),
-      env: this.backendEnv,
-    })
+    await runChecked(
+      'uv',
+      [...backendUvRunArgs, 'python', 'scripts/publish_official_smart_app.py', sourcePath],
+      {
+        cwd: join(repoDir, 'backend'),
+        env: this.backendEnv,
+      }
+    )
   }
 
   async seedPluginAutoUpdateFixtures(count = 6) {
@@ -810,7 +820,14 @@ class RealCloudEnvironment {
     }
   }
 
-  async publishPluginRelease({ slug, version, packageRoot: providedRoot, prebuilt, skills = {} }) {
+  async publishPluginRelease({
+    slug,
+    version,
+    packageRoot: providedRoot,
+    prebuilt,
+    skills = {},
+    visibility = 'workspace',
+  }) {
     const packageRoot =
       providedRoot ?? join(resultDir, 'plugin-auto-update-fixtures', `${slug}-${version}`)
     if (!providedRoot && !prebuilt) {
@@ -843,7 +860,7 @@ class RealCloudEnvironment {
     const output = await commandOutputAsync(
       'uv',
       [
-        'run',
+        ...backendUvRunArgs,
         'python',
         'scripts/publish_official_plugin.py',
         prebuilt?.path ?? packageRoot,
@@ -851,7 +868,7 @@ class RealCloudEnvironment {
         '--slug',
         slug,
         '--visibility',
-        'workspace',
+        visibility,
         '--created-by-user-id',
         '1',
         '--publisher',
@@ -976,7 +993,7 @@ class RealCloudEnvironment {
     return environment
   }
 
-  async startRemoteExecutor(executorBinary) {
+  async startRemoteExecutor(executorBinary, prepareEnvironment) {
     this.executorBinary = executorBinary
     const remoteHome = join(resultDir, 'cloud-executor-home')
     const remoteDockerHome = join(resultDir, 'remote-docker-executor-home')
@@ -1031,6 +1048,10 @@ class RealCloudEnvironment {
       this.remoteDockerExecutorEnv.WEGENT_EXECUTOR_VERSION = CLOUD_DEVICE_LIFECYCLE_SIBLING_VERSION
       await this.provisionLifecycleSandbox()
     }
+    await prepareEnvironment?.({
+      codexHome: this.remoteCodexHome,
+      appEnvironment: this.remoteExecutorEnv,
+    })
     this.remoteExecutor = await this.spawnExecutor(
       this.remoteExecutorEnv,
       this.remoteExecutorLogPath

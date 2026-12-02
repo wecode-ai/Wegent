@@ -5,6 +5,7 @@ sidebar_position: 7
 # Devices and cloud work
 
 <!-- ui-source: src/components/settings/ConnectionsSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-cloud-work/src/ConnectionsDeviceSettingsPage.tsx -->
 
 If the device list fails to load, it shows the error and a **Retry** action. A failed refresh preserves devices already read for the current connection; switching cloud accounts never carries over the previous account’s list.
 

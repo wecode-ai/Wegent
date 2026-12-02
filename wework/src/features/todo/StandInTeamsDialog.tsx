@@ -85,9 +85,10 @@ function StandInTeamsDialog({
   const leadRoles = settings.roles.filter(
     role => role.executionDeviceId === settings.executionDeviceId
   )
-  const directory = new Map([...roles, ...settings.roles].map(role => [role.id, role]))
+  const directory = new Map<string, StandInRole>()
   const memberDevices = new Map<string, Map<string, StandInRole>>()
   for (const role of [...roles, ...settings.roles]) {
+    directory.set(role.id, role)
     const locations = memberDevices.get(role.id) ?? new Map<string, StandInRole>()
     locations.set(role.executionDeviceId, role)
     memberDevices.set(role.id, locations)

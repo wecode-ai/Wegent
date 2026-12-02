@@ -4,13 +4,15 @@ sidebar_position: 19
 
 # Model settings
 
-<!-- ui-source: src/components/settings/ModelSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/ModelSettingsPage.tsx -->
 
 <a id="model-controls"></a>
 
 ## Individual model controls
 
 Open **bottom-left account menu → Settings → Personal → Models**. The task composer model selector chooses a model; it is not the provider configuration form.
+
+On a new device, select **Codex subscription → Manage account → Sign in** and complete authorization in your browser.
 
 In an existing conversation, use **Task composer → model selector → choose a model → Switch model**.
 The next message uses that model. Switching between an OpenAI account, custom models and cloud

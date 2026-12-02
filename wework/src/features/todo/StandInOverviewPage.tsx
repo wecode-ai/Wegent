@@ -605,6 +605,74 @@ export function StandInOverviewPage({
                 : t('standIn.personal.default_role')
             }
             requestLeave={leavePanel}
+            conversationTaskId={conversationTaskId}
+            onOpenConversation={() =>
+              leavePanel(() => {
+                setDetailsAnchor(null)
+                setProfile(null)
+                focusConversation.current = true
+              })
+            }
+            version={saved.version}
+            currentPrompt={savedRole?.prompt ?? saved.primary?.prompt ?? ''}
+            teamRef={savedRole?.teamRef ?? (roleId ? undefined : saved.primary?.teamRef)}
+            onApply={async (before, after) => {
+              const linked = (savedRole ?? saved.primary)?.teamRef?.startsWith('LA-')
+              const latest = await api.personalGet(
+                saved.userId,
+                reportDeviceId,
+                linked ? { promptTeamRoleId: roleId ?? '@primary' } : undefined
+              )
+              const identity = roleId ? latest.roles.find(row => row.id === roleId) : latest.primary
+              const actual = linked ? latest.referencedTeamPrompt : identity?.prompt
+              if (
+                !identity ||
+                identity.teamRef !== (savedRole ?? saved.primary)?.teamRef ||
+                actual !== before
+              )
+                throw new Error(t('standIn.workspace.learning_report.stale'))
+              const update = roleId
+                ? {
+                    ...latest,
+                    roles: latest.roles.map(row =>
+                      row.id === roleId ? { ...row, prompt: after } : row
+                    ),
+                  }
+                : { ...latest, primary: { ...latest.primary!, prompt: after } }
+              const receipt = await api.personalSave(
+                saved.userId,
+                update,
+                reportDeviceId,
+                undefined,
+                {
+                  kind: 'update',
+                  roleId: roleId ?? '@primary',
+                  ...(linked ? { copyTeam: true, copyTeamPrompt: true } : {}),
+                }
+              )
+              const persisted = roleId
+                ? receipt.roles.find(row => row.id === roleId)
+                : receipt.primary
+              if (persisted?.prompt !== after)
+                throw new Error(t('standIn.workspace.learning_report.save_unverified'))
+              reload()
+              return receipt.version
+            }}
+            onReviewHistory={async prompt => {
+              await api.conversation(
+                saved.userId,
+                reportDeviceId,
+                [
+                  t('standIn.workspace.learning_report.candidate_request'),
+                  t('standIn.workspace.learning_report.review_request'),
+                  prompt,
+                ]
+                  .filter(Boolean)
+                  .join('\n\n'),
+                roleId,
+                { clientUserMessageId: crypto.randomUUID() }
+              )
+            }}
             pendingProposal={
               deviceId === reportDeviceId && currentProposal?.id.startsWith('ghost:')
                 ? {
@@ -1333,7 +1401,7 @@ export function StandInOverviewPage({
         })
       }
       bypass={Boolean(
-        (deviceId && state.currentDeviceId && deviceId !== state.currentDeviceId) ||
+        (!starterHome && deviceId && state.currentDeviceId && deviceId !== state.currentDeviceId) ||
         props.initialProfileId ||
         profile ||
         (roleId && primaryDeviceId && primaryDeviceId !== deviceId) ||
