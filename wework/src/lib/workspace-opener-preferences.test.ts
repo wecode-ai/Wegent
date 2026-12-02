@@ -64,6 +64,26 @@ describe('workspace opener display preferences', () => {
     expect(getWorkspaceOpenerDisplayPreferences()).toEqual(preferences)
   })
 
+  test('ignores storage write failures without dispatching a preference change', () => {
+    const listener = vi.fn()
+    window.addEventListener('wework:workspace-opener-preferences-changed', listener)
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('storage unavailable')
+    })
+
+    try {
+      expect(() =>
+        setWorkspaceOpenerDisplayPreferences({
+          displayOrder: ['zed'],
+          hidden: ['vscode'],
+        })
+      ).not.toThrow()
+      expect(listener).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener('wework:workspace-opener-preferences-changed', listener)
+    }
+  })
+
   test('resets display preferences while preserving the preferred opener', () => {
     setPreferredWorkspaceOpener('/project', 'zed')
     setWorkspaceOpenerDisplayPreferences({ displayOrder: ['emacs'], hidden: ['vscode'] })

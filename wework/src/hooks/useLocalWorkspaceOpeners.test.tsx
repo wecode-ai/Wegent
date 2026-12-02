@@ -92,15 +92,29 @@ test('isolates native catalog failures and recovers on an explicit refresh', asy
 
 test('passively refreshes the catalog when the application regains focus', async () => {
   const load = vi.mocked(listLocalWorkspaceOpeners).mockReset().mockResolvedValue(editors)
+  const now = vi.spyOn(Date, 'now')
+  let clock = 10_000_000_000_000
+  now.mockImplementation(() => clock)
   const { unmount } = render(<Probe id="focus-catalog" active />)
-  await waitFor(() => expect(screen.getByTestId('focus-catalog')).toHaveTextContent('VS Code'))
-  const beforeFocus = load.mock.calls.length
+  try {
+    await waitFor(() => expect(screen.getByTestId('focus-catalog')).toHaveTextContent('VS Code'))
+    const beforeFocus = load.mock.calls.length
 
-  act(() => window.dispatchEvent(new Event('focus')))
+    act(() => window.dispatchEvent(new Event('focus')))
 
-  await waitFor(() => expect(load).toHaveBeenCalledTimes(beforeFocus + 1))
-  expect(load).toHaveBeenLastCalledWith(true)
-  unmount()
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(beforeFocus + 1))
+    expect(load).toHaveBeenLastCalledWith(true)
+
+    act(() => window.dispatchEvent(new Event('focus')))
+    expect(load).toHaveBeenCalledTimes(beforeFocus + 1)
+
+    clock += 30_001
+    act(() => window.dispatchEvent(new Event('focus')))
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(beforeFocus + 2))
+  } finally {
+    unmount()
+    now.mockRestore()
+  }
 })
 
 test('retains the last successful catalog after a refresh failure', async () => {

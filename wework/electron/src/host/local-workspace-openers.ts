@@ -323,7 +323,10 @@ const WINDOWS_OPENERS: WindowsWorkspaceOpener[] = [
     category: 'general',
     environmentVariables: ['WEGENT_INTELLIJ_IDEA_PATH'],
     commands: ['idea64', 'idea'],
-    commonDirectories: [],
+    commonDirectories: [
+      '%LOCALAPPDATA%/Programs/IntelliJ IDEA/bin',
+      '%LOCALAPPDATA%/Programs/IntelliJ IDEA Community Edition/bin',
+    ],
     executableNames: ['idea64.exe', 'idea.exe'],
   },
   {
@@ -332,7 +335,10 @@ const WINDOWS_OPENERS: WindowsWorkspaceOpener[] = [
     category: 'general',
     environmentVariables: ['WEGENT_PYCHARM_PATH'],
     commands: ['pycharm'],
-    commonDirectories: ['%LOCALAPPDATA%/Programs/PyCharm'],
+    commonDirectories: [
+      '%LOCALAPPDATA%/Programs/PyCharm/bin',
+      '%LOCALAPPDATA%/Programs/PyCharm Community Edition/bin',
+    ],
     executableNames: ['pycharm64.exe', 'pycharm.exe'],
   },
   {
@@ -341,7 +347,7 @@ const WINDOWS_OPENERS: WindowsWorkspaceOpener[] = [
     category: 'general',
     environmentVariables: ['WEGENT_WEBSTORM_PATH'],
     commands: ['webstorm'],
-    commonDirectories: ['%LOCALAPPDATA%/Programs/WebStorm'],
+    commonDirectories: ['%LOCALAPPDATA%/Programs/WebStorm/bin'],
     executableNames: ['webstorm64.exe', 'webstorm.exe'],
   },
   {
@@ -350,7 +356,7 @@ const WINDOWS_OPENERS: WindowsWorkspaceOpener[] = [
     category: 'general',
     environmentVariables: ['WEGENT_GOLAND_PATH'],
     commands: ['goland'],
-    commonDirectories: ['%LOCALAPPDATA%/Programs/GoLand'],
+    commonDirectories: ['%LOCALAPPDATA%/Programs/GoLand/bin'],
     executableNames: ['goland64.exe', 'goland.exe'],
   },
   {
@@ -359,7 +365,7 @@ const WINDOWS_OPENERS: WindowsWorkspaceOpener[] = [
     category: 'general',
     environmentVariables: ['WEGENT_CLION_PATH'],
     commands: ['clion'],
-    commonDirectories: ['%LOCALAPPDATA%/Programs/CLion'],
+    commonDirectories: ['%LOCALAPPDATA%/Programs/CLion/bin'],
     executableNames: ['clion64.exe', 'clion.exe'],
   },
   {
@@ -368,7 +374,7 @@ const WINDOWS_OPENERS: WindowsWorkspaceOpener[] = [
     category: 'general',
     environmentVariables: ['WEGENT_RIDER_PATH'],
     commands: ['rider'],
-    commonDirectories: ['%LOCALAPPDATA%/Programs/Rider'],
+    commonDirectories: ['%LOCALAPPDATA%/Programs/Rider/bin'],
     executableNames: ['rider64.exe', 'rider.exe'],
   },
   {
@@ -377,7 +383,7 @@ const WINDOWS_OPENERS: WindowsWorkspaceOpener[] = [
     category: 'general',
     environmentVariables: ['WEGENT_PHPSTORM_PATH'],
     commands: ['phpstorm'],
-    commonDirectories: ['%LOCALAPPDATA%/Programs/PhpStorm'],
+    commonDirectories: ['%LOCALAPPDATA%/Programs/PhpStorm/bin'],
     executableNames: ['phpstorm64.exe', 'phpstorm.exe'],
   },
   {
@@ -453,6 +459,7 @@ const WINDOWS_OPENERS: WindowsWorkspaceOpener[] = [
 const WORKSPACE_OPENER_STORE = 'local-workspace-openers.json'
 
 let windowsShortcutTargets: Promise<Map<string, string>> | null = null
+let windowsShortcutRefresh: Promise<Map<string, string>> | null = null
 const rexWorkspaceSessionPromises = new Map<string, Promise<RexWorkspaceSession>>()
 
 export async function listLocalWorkspaceOpeners(
@@ -460,9 +467,6 @@ export async function listLocalWorkspaceOpeners(
   loadIcon?: LocalWorkspaceOpenerIconLoader,
   options: { refreshWindowsShortcuts?: boolean } = {}
 ): Promise<LocalWorkspaceOpenerAvailability[]> {
-  if (process.platform === 'win32' && options.refreshWindowsShortcuts) {
-    windowsShortcutTargets = null
-  }
   const executables = dataDirectory ? await readWindowsExecutableOverrides(dataDirectory) : {}
 
   if (process.platform === 'darwin') {
@@ -485,9 +489,10 @@ export async function listLocalWorkspaceOpeners(
   }
 
   if (process.platform === 'win32') {
+    const shortcuts = await getWindowsShortcutTargets(options.refreshWindowsShortcuts)
     const availability = await Promise.all(
       WINDOWS_OPENERS.map(async opener => {
-        const executable = await resolveWindowsExecutable(opener, executables)
+        const executable = await resolveWindowsExecutable(opener, executables, shortcuts)
         const iconDataUrl = executable
           ? await loadWorkspaceOpenerIcon(executable, loadIcon)
           : undefined
@@ -528,7 +533,14 @@ export async function openLocalWorkspace(
   if (process.platform === 'win32') {
     const opener = WINDOWS_OPENERS.find(candidate => candidate.id === openerId)
     const executables = dataDirectory ? await readWindowsExecutableOverrides(dataDirectory) : {}
-    const detectedCommand = opener ? await resolveWindowsExecutable(opener, executables) : null
+    const alwaysInstalled = openerId === 'cmd' || openerId === 'powershell'
+    const shortcuts = alwaysInstalled
+      ? new Map<string, string>()
+      : await getWindowsShortcutTargets()
+    const detectedCommand =
+      opener && !alwaysInstalled
+        ? await resolveWindowsExecutable(opener, executables, shortcuts)
+        : null
     const command =
       detectedCommand ??
       (openerId === 'cmd' ? 'cmd.exe' : openerId === 'powershell' ? 'pwsh.exe' : null)
@@ -622,8 +634,9 @@ async function launchMacRexWorkspace(
   const rexCli = await resolveRexCli()
   if (rexCli) {
     await launchDetached('/usr/bin/open', ['-a', applicationPath])
-    const label = rexWorkspaceSessionLabel(workspacePath)
-    const session = await resolveRexWorkspaceSession(rexCli, workspacePath, label)
+    const resolvedWorkspacePath = resolve(workspacePath)
+    const label = rexWorkspaceSessionLabel(resolvedWorkspacePath)
+    const session = await resolveRexWorkspaceSession(rexCli, resolvedWorkspacePath, label)
     await selectRexWorkspaceSession(rexCli, session)
     return
   }
@@ -663,13 +676,14 @@ async function createRexWorkspaceSession(
 }
 
 function rexWorkspaceSessionLabel(workspacePath: string): string {
+  const resolvedWorkspacePath = resolve(workspacePath)
   const projectName =
-    basename(workspacePath)
+    basename(resolvedWorkspacePath)
       .replace(/\s+/g, '-')
       .replace(/[^\p{L}\p{N}._-]+/gu, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 80) || 'workspace'
-  const pathHash = createHash('sha256').update(resolve(workspacePath)).digest('hex').slice(0, 6)
+  const pathHash = createHash('sha256').update(resolvedWorkspacePath).digest('hex').slice(0, 6)
   return `[Wework]${projectName} (${pathHash})`
 }
 
@@ -853,7 +867,8 @@ async function findMacApplicationByBundleId(bundleId: string): Promise<string | 
 
 async function resolveWindowsExecutable(
   opener: WindowsWorkspaceOpener,
-  executables: Record<string, string>
+  executables: Record<string, string>,
+  shortcuts: Map<string, string>
 ): Promise<string | null> {
   const saved = executables[opener.id]?.trim()
   if (saved && (await pathExists(saved))) return saved
@@ -874,7 +889,6 @@ async function resolveWindowsExecutable(
     if (executable) return executable
   }
 
-  const shortcuts = await getWindowsShortcutTargets()
   for (const executableName of opener.executableNames) {
     const target = shortcuts.get(executableName.toLowerCase())
     if (target) return target
@@ -979,9 +993,40 @@ function expandWindowsDirectory(template: string): string {
   )
 }
 
-async function getWindowsShortcutTargets(): Promise<Map<string, string>> {
-  windowsShortcutTargets ??= scanWindowsShortcutTargets()
+async function getWindowsShortcutTargets(
+  refreshWindowsShortcuts = false
+): Promise<Map<string, string>> {
+  if (refreshWindowsShortcuts) return refreshWindowsShortcutTargets()
+  windowsShortcutTargets ??= loadWindowsShortcutTargets()
   return windowsShortcutTargets
+}
+
+function loadWindowsShortcutTargets(): Promise<Map<string, string>> {
+  const request = scanWindowsShortcutTargets()
+    .then(targets => {
+      windowsShortcutTargets = Promise.resolve(targets)
+      return targets
+    })
+    .catch(error => {
+      if (windowsShortcutTargets === request) windowsShortcutTargets = null
+      throw error
+    })
+  windowsShortcutTargets = request
+  return request
+}
+
+function refreshWindowsShortcutTargets(): Promise<Map<string, string>> {
+  if (windowsShortcutRefresh) return windowsShortcutRefresh
+  const request = scanWindowsShortcutTargets()
+    .then(targets => {
+      windowsShortcutTargets = Promise.resolve(targets)
+      return targets
+    })
+    .finally(() => {
+      if (windowsShortcutRefresh === request) windowsShortcutRefresh = null
+    })
+  windowsShortcutRefresh = request
+  return request
 }
 
 async function scanWindowsShortcutTargets(): Promise<Map<string, string>> {
@@ -1010,25 +1055,21 @@ foreach ($dir in $folders) {
   }
 }
 `
-  try {
-    const { stdout } = await execFileAsync('pwsh.exe', [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      script,
-    ])
-    return new Map(
-      stdout.split(/\r?\n/).flatMap(line => {
-        const separator = line.indexOf('\t')
-        if (separator < 1) return []
-        const name = line.slice(0, separator).trim().toLowerCase()
-        const path = line.slice(separator + 1).trim()
-        return name && path ? [[name, path] as const] : []
-      })
-    )
-  } catch {
-    return new Map()
-  }
+  const { stdout } = await execFileAsync('powershell.exe', [
+    '-NoProfile',
+    '-NonInteractive',
+    '-Command',
+    script,
+  ])
+  return new Map(
+    stdout.split(/\r?\n/).flatMap(line => {
+      const separator = line.indexOf('\t')
+      if (separator < 1) return []
+      const name = line.slice(0, separator).trim().toLowerCase()
+      const path = line.slice(separator + 1).trim()
+      return name && path ? [[name, path] as const] : []
+    })
+  )
 }
 
 async function readWindowsExecutableOverrides(

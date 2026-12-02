@@ -96,6 +96,10 @@ import {
   showRetainedNotification,
   type ElectronNotificationHandle,
 } from './notification-lifecycle.js'
+import {
+  resolveAllowedMacApplicationPath,
+  resolveContainedMacBundleFilePath,
+} from './mac-application-icon-path.js'
 
 export { captureWebContentsDataUrl } from './web-contents-capture.js'
 
@@ -115,11 +119,15 @@ function loadWorkspaceOpenerIcon(path: string): Promise<string | null> {
 
 async function loadPlatformWorkspaceOpenerIcon(path: string): Promise<string | null> {
   if (process.platform === 'darwin') {
-    if (!isAllowedMacIconReadPath(path)) return null
+    const applicationPath = await resolveAllowedMacApplicationPath(path, {
+      homeDirectory: app.getPath('home'),
+    })
+    if (!applicationPath) return null
     if (path.endsWith('.app')) {
-      const bundleIcon = await readMacBundleIcon(path)
+      const bundleIcon = await readMacBundleIcon(applicationPath)
       if (bundleIcon) return bundleIcon
     }
+    path = applicationPath
   }
   try {
     const image = await app.getFileIcon(path, { size: 'normal' })
@@ -129,35 +137,31 @@ async function loadPlatformWorkspaceOpenerIcon(path: string): Promise<string | n
   }
 }
 
-function isAllowedMacIconReadPath(path: string): boolean {
-  const normalizedPath = resolve(path)
-  const allowedRoots = [
-    '/Applications',
-    '/System/Applications',
-    '/System/Library/CoreServices',
-    join(app.getPath('home'), 'Applications'),
-  ].map(root => resolve(root))
-  return allowedRoots.some(root => normalizedPath === root || normalizedPath.startsWith(`${root}/`))
-}
-
 async function readMacBundleIcon(applicationPath: string): Promise<string | null> {
   try {
+    const infoPlistPath = await resolveContainedMacBundleFilePath(
+      applicationPath,
+      'Contents',
+      'Info.plist'
+    )
+    if (!infoPlistPath) return null
     const { stdout } = await execFileAsync('/usr/bin/plutil', [
       '-extract',
       'CFBundleIconFile',
       'raw',
       '-o',
       '-',
-      join(applicationPath, 'Contents', 'Info.plist'),
+      infoPlistPath,
     ])
     const iconName = stdout.trim()
     if (!iconName) return null
-    const iconPath = join(
+    const iconPath = await resolveContainedMacBundleFilePath(
       applicationPath,
       'Contents',
       'Resources',
       iconName.endsWith('.icns') ? iconName : `${iconName}.icns`
     )
+    if (!iconPath) return null
     const directory = await mkdtemp(join(app.getPath('temp'), 'wework-app-icon-'))
     const outputPath = join(directory, 'icon.png')
     try {

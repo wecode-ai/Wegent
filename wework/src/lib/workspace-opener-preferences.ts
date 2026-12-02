@@ -144,7 +144,12 @@ export function useWorkspaceOpenerDisplayPreferences(): WorkspaceOpenerDisplayPr
 }
 
 function writePreferences(preferences: OpenerPreferences): void {
-  localStorage.setItem(storageKey, JSON.stringify(preferences))
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(preferences))
+  } catch (error) {
+    console.warn('Failed to save workspace opener preferences', error)
+    return
+  }
   cachedDisplayRaw = undefined
   window.dispatchEvent(new Event(changedEvent))
 }

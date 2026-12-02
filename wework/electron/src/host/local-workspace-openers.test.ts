@@ -289,7 +289,7 @@ describe('local workspace openers', () => {
       return undefined
     })
 
-    await openLocalWorkspace('rex', '/workspace/rex')
+    await openLocalWorkspace('rex', '/workspace/rex/.')
 
     const newCallsAfterCreate = execFileMock.mock.calls.filter(
       call => String(call[0]) === rexCli && Array.isArray(call[1]) && call[1][0] === 'new'
@@ -352,12 +352,13 @@ describe('local workspace openers', () => {
         '/Programs/Zed/zed.exe',
         '/Programs/Neovide/neovide.exe',
         '/Emacs/bin/runemacs.exe',
-        '/Programs/PyCharm/pycharm64.exe',
-        '/Programs/WebStorm/webstorm64.exe',
-        '/Programs/GoLand/goland64.exe',
-        '/Programs/CLion/clion64.exe',
-        '/Programs/Rider/rider64.exe',
-        '/Programs/PhpStorm/phpstorm64.exe',
+        '/Programs/IntelliJ IDEA/bin/idea64.exe',
+        '/Programs/PyCharm/bin/pycharm64.exe',
+        '/Programs/WebStorm/bin/webstorm64.exe',
+        '/Programs/GoLand/bin/goland64.exe',
+        '/Programs/CLion/bin/clion64.exe',
+        '/Programs/Rider/bin/rider64.exe',
+        '/Programs/PhpStorm/bin/phpstorm64.exe',
         '/EditPlus/editplus.exe',
         '/2022/Community/Common7/IDE/devenv.exe',
       ]
@@ -378,6 +379,10 @@ describe('local workspace openers', () => {
           )
           return undefined
         }
+        if (file === 'powershell.exe' && typeof callback === 'function') {
+          callback(null, '', '')
+          return undefined
+        }
         if (typeof callback === 'function') callback(new Error('Not found'), '', '')
         return undefined
       })
@@ -390,6 +395,7 @@ describe('local workspace openers', () => {
           expect.objectContaining({ id: 'zed', label: 'Zed', available: true }),
           expect.objectContaining({ id: 'neovide', label: 'Neovide', available: true }),
           expect.objectContaining({ id: 'emacs', label: 'Emacs', available: true }),
+          expect.objectContaining({ id: 'intellij-idea', label: 'IntelliJ IDEA', available: true }),
           expect.objectContaining({ id: 'pycharm', label: 'PyCharm', available: true }),
           expect.objectContaining({ id: 'webstorm', label: 'WebStorm', available: true }),
           expect.objectContaining({ id: 'goland', label: 'GoLand', available: true }),
@@ -422,7 +428,7 @@ describe('local workspace openers', () => {
       const file = String(args[0])
       const callback = args.at(-1)
       if (typeof callback !== 'function') return undefined
-      if (file === 'pwsh.exe') {
+      if (file === 'powershell.exe') {
         shortcutScans += 1
         callback(null, '', '')
         return undefined
@@ -431,9 +437,14 @@ describe('local workspace openers', () => {
       return undefined
     })
     try {
-      await listLocalWorkspaceOpeners(undefined, undefined, {
-        refreshWindowsShortcuts: true,
-      })
+      await Promise.all([
+        listLocalWorkspaceOpeners(undefined, undefined, {
+          refreshWindowsShortcuts: true,
+        }),
+        listLocalWorkspaceOpeners(undefined, undefined, {
+          refreshWindowsShortcuts: true,
+        }),
+      ])
       expect(shortcutScans).toBe(1)
 
       await listLocalWorkspaceOpeners()
@@ -443,6 +454,55 @@ describe('local workspace openers', () => {
         refreshWindowsShortcuts: true,
       })
       expect(shortcutScans).toBe(2)
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform)
+    }
+  })
+
+  test('keeps the last successful Windows shortcut catalog when refresh fails', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    let failRefresh = false
+    let shortcutScans = 0
+    execFileMock.mockImplementation((...args: unknown[]) => {
+      const file = String(args[0])
+      const callback = args.at(-1)
+      if (typeof callback !== 'function') return undefined
+      if (file === 'powershell.exe') {
+        shortcutScans += 1
+        if (failRefresh) {
+          callback(new Error('Shortcut scan failed'), '', '')
+        } else {
+          callback(null, 'zed.exe\tC:\\Apps\\Zed\\zed.exe\n', '')
+        }
+        return undefined
+      }
+      callback(new Error('Not found'), '', '')
+      return undefined
+    })
+    accessMock.mockImplementation(async candidate => {
+      if (candidate === 'C:\\Apps\\Zed\\zed.exe') return
+      throw new Error('Path is not installed')
+    })
+    try {
+      await listLocalWorkspaceOpeners(undefined, undefined, {
+        refreshWindowsShortcuts: true,
+      })
+      expect(shortcutScans).toBe(1)
+
+      failRefresh = true
+      await expect(
+        listLocalWorkspaceOpeners(undefined, undefined, {
+          refreshWindowsShortcuts: true,
+        })
+      ).rejects.toThrow('Shortcut scan failed')
+      expect(shortcutScans).toBe(2)
+
+      const retained = await listLocalWorkspaceOpeners()
+      expect(shortcutScans).toBe(2)
+      expect(retained.find(opener => opener.id === 'zed')).toEqual(
+        expect.objectContaining({ available: true })
+      )
     } finally {
       if (platform) Object.defineProperty(process, 'platform', platform)
     }
@@ -462,6 +522,14 @@ describe('local workspace openers', () => {
       accessMock.mockImplementation(async candidate => {
         if (candidate === executablePath) return
         throw new Error('Path is not installed')
+      })
+      execFileMock.mockImplementation((...args: unknown[]) => {
+        const file = String(args[0])
+        const callback = args.at(-1)
+        if (typeof callback !== 'function') return undefined
+        if (file === 'powershell.exe') callback(null, '', '')
+        else callback(new Error('Not found'), '', '')
+        return undefined
       })
       const openers = await listLocalWorkspaceOpeners(dataDirectory)
       expect(openers.find(opener => opener.id === 'custom')).toEqual(

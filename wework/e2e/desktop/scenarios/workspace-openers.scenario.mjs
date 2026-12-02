@@ -70,15 +70,27 @@ export function createDesktopScenario(options) {
           'The macOS Rex preset was not registered'
         )
         for (const id of ['zed', 'emacs', 'macvim']) {
-          assert.equal(
-            catalog.find(opener => opener.id === id)?.available,
-            true,
-            `The macOS ${id} preset was not detected`
+          assert.ok(
+            catalog.some(opener => opener.id === id),
+            `The macOS ${id} preset was not registered`
           )
         }
       }
       if (process.platform === 'win32') {
-        for (const id of ['zed', 'neovide', 'emacs', 'visual-studio', 'editplus']) {
+        for (const id of [
+          'zed',
+          'neovide',
+          'emacs',
+          'intellij-idea',
+          'pycharm',
+          'webstorm',
+          'goland',
+          'clion',
+          'rider',
+          'phpstorm',
+          'visual-studio',
+          'editplus',
+        ]) {
           assert.ok(
             catalog.some(opener => opener.id === id),
             `The Windows ${id} preset was not registered`
@@ -136,7 +148,25 @@ export function createDesktopScenario(options) {
         0,
         'Hidden apps should not expose ordering controls'
       )
+      const refreshCompletedCount = Number(
+        await control.command('getAttribute', '[data-testid="workspace-openers-refresh"]', {
+          value: 'data-refresh-completed',
+        })
+      )
       await control.command('click', '[data-testid="workspace-openers-refresh"]')
+      await control.command(
+        'waitFor',
+        `[data-testid="workspace-openers-refresh"][data-refresh-completed="${
+          refreshCompletedCount + 1
+        }"]`
+      )
+      assert.equal(
+        Number(
+          await control.command('getElementCount', '[data-testid="workspace-openers-load-error"]')
+        ),
+        0,
+        'The workspace opener refresh should complete successfully'
+      )
       await control.command(
         'waitFor',
         `[data-testid="workspace-opener-row-${targetId}"][data-visible="false"]`

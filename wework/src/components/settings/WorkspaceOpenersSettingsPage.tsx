@@ -12,12 +12,14 @@ import {
 import { SettingsGroup, SettingsRow } from '@wegent/collaboration/controls/SettingsLayout'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ArrowDown, ArrowUp, Loader2, RefreshCw, RotateCcw } from 'lucide-react'
+import { useState } from 'react'
 import { LocalWorkspaceOpenerIcon } from '../layout/workspace-panels/LocalWorkspaceOpenerMenu'
 import { SettingsPage, SettingsPageHeader, SettingsSwitch } from './settings-ui'
 
 export function WorkspaceOpenersSettingsPage() {
   const { t } = useTranslation('common')
   const snapshot = useLocalWorkspaceOpeners(true)
+  const [refreshCompletedCount, setRefreshCompletedCount] = useState(0)
   const displayPreferences = useWorkspaceOpenerDisplayPreferences()
   const available = (snapshot.data ?? []).filter(opener => opener.available)
   const ordered = orderWorkspaceOpeners(available, displayPreferences)
@@ -31,6 +33,11 @@ export function WorkspaceOpenersSettingsPage() {
 
   const saveDisplayPreferences = (next: WorkspaceOpenerDisplayPreferences) => {
     setWorkspaceOpenerDisplayPreferences(next)
+  }
+
+  const refreshOpeners = async () => {
+    await snapshot.refresh()
+    setRefreshCompletedCount(count => count + 1)
   }
 
   const setVisible = (id: string, visible: boolean) => {
@@ -67,7 +74,7 @@ export function WorkspaceOpenersSettingsPage() {
 
   const loadError =
     snapshot.status === 'error' ? (
-      <SettingsGroup>
+      <SettingsGroup data-testid="workspace-openers-load-error">
         <SettingsRow
           label={
             <span className="text-destructive">{t('workbench.workspace_openers_load_failed')}</span>
@@ -77,7 +84,7 @@ export function WorkspaceOpenersSettingsPage() {
             variant="secondary"
             size="sm"
             type="button"
-            onClick={() => void snapshot.refresh()}
+            onClick={() => void refreshOpeners()}
           >
             {t('workbench.retry')}
           </ControlButton>
@@ -192,7 +199,8 @@ export function WorkspaceOpenersSettingsPage() {
               size="sm"
               type="button"
               data-testid="workspace-openers-refresh"
-              onClick={() => void snapshot.refresh()}
+              data-refresh-completed={refreshCompletedCount}
+              onClick={() => void refreshOpeners()}
               disabled={loading}
             >
               {loading ? (

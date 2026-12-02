@@ -21,7 +21,7 @@ import {
 import type { WorkspaceFileApi, WorkspaceFileEntry, WorkspaceTarget } from '@/types/workspace-files'
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { ChevronDown, FileOutput, Folder, Loader2, X } from 'lucide-react'
+import { ChevronDown, FileOutput, Folder, Loader2, RefreshCw, X } from 'lucide-react'
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { LocalWorkspaceOpenerIcon } from './LocalWorkspaceOpenerMenu'
 import { WorkspaceFileBreadcrumbs } from './WorkspaceFileBreadcrumbs'
@@ -133,6 +133,17 @@ export function WorkspaceFileToolbar({
         openerSnapshot.data.filter(item => item.available && item.id !== 'file-manager'),
         openerDisplayPreferences
       )
+    : openerSnapshot.settled
+      ? []
+      : null
+  const openerRetryItem: ActionMenuItem | null = openerSnapshot.failure
+    ? {
+        testId: 'workspace-file-opener-retry',
+        icon: RefreshCw,
+        label: t('workbench.workspace_openers_refresh'),
+        description: t('workbench.workspace_openers_load_failed'),
+        onSelect: () => openerSnapshot.refresh(),
+      }
     : null
   const hostedResource = useMemo(
     () =>
@@ -257,6 +268,7 @@ export function WorkspaceFileToolbar({
       : []),
     ...(local
       ? [
+          ...(openerRetryItem ? [openerRetryItem] : []),
           ...(contextHostedFileTarget
             ? [
                 {
@@ -392,6 +404,7 @@ export function WorkspaceFileToolbar({
                   triggerClassName="flex items-center justify-center rounded-r-lg text-text-secondary hover:bg-muted"
                   items={[
                     ...applicationItems(path),
+                    ...(openerRetryItem ? [openerRetryItem] : []),
                     { testId: 'workspace-file-opener-separator', label: '', separator: true },
                     {
                       testId: 'workspace-file-reveal-location-button',
