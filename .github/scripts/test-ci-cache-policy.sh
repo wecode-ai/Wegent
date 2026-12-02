@@ -121,6 +121,8 @@ assert_warmup_case "Claude CLI lock" "$node_and_wework_target" \
 
 python_only="${warmup_all_false/python=false/python=true}"
 assert_warmup_case "uv lock" "$python_only" "backend/uv.lock"
+assert_warmup_case "knowledge doc converter uv lock" "$python_only" "knowledge_doc_converter/uv.lock"
+assert_warmup_case "knowledge runtime uv lock" "$python_only" "knowledge_runtime/uv.lock"
 
 executor_lock="${warmup_all_false/docker=false/docker=true}"
 executor_lock="${executor_lock/executor_rust=false/executor_rust=true}"
@@ -409,7 +411,8 @@ if [[ "$macos_warmup_section" != *'name: Warm Wework macOS Electron Build Cache'
   [[ "$macos_warmup_section" != *'runs-on: macos-15'* ]] ||
   [[ "$macos_warmup_section" != *"needs.changes.outputs.wework_target == 'true'"* ]] ||
   [[ "$macos_build_source" != *'uses: ./.github/actions/setup-rust-cache'* ]] ||
-  [[ "$macos_build_source" != *'wework-electron-app-v3-'* ]] ||
+  [[ "$macos_build_source" != *'wework-executor-release-target-v1-'* ]] ||
+  [[ "$macos_build_source" != *'wework-backend-dev-target-v1-'* ]] ||
   [[ "$macos_build_source" != *'pnpm-store-v2-'* ]] ||
   [[ "$macos_build_source" != *"'wework/electron/pnpm-lock.yaml'"* ]] ||
   [[ "$macos_build_source" != *'executor/target'* ]] ||
