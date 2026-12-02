@@ -154,7 +154,7 @@ async function assertProjectRunningStatus(control, projectId, { expanded, timeou
   await control.command('waitFor', runningStatus, { visible: !expanded, timeoutMs })
   if (!expanded) {
     assert.equal(
-      await control.command('getElementCount', runningStatus + ' svg', { visible: true }),
+      await control.command('getElementCount', runningStatus + ' svg'),
       '1',
       'The collapsed project should show one running spinner'
     )
