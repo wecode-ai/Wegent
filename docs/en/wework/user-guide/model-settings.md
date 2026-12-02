@@ -4,7 +4,7 @@ sidebar_position: 19
 
 # Model settings
 
-<!-- ui-source: src/components/settings/ModelSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/ModelSettingsPage.tsx -->
 
 <a id="model-controls"></a>
 

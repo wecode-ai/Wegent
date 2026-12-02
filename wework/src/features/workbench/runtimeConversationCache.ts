@@ -56,7 +56,7 @@ import {
   metadataByConversation,
   MAX_RUNTIME_SUBAGENT_STATUSES,
   notifyRuntimeConversation,
-  pendingStreamingNotifications,
+  scheduleStreamingConversationNotification,
   projectedMessagesByConversation,
   queuedMessagesByConversation,
   queuedMessagesPausedByConversation,
@@ -435,6 +435,9 @@ export function applyRuntimeConversationAction(
     }
   }
   const superseded = supersededTurnIdsByConversation.get(key)
+  const measureStart =
+    import.meta.env.VITE_WEWORK_E2E === 'true' && action.type === 'assistant_started'
+  const reduceStartedAt = measureStart ? performance.now() : 0
   const reduced = reduceRuntimeConversationTurns(currentTurns, action)
   const nextTurns = superseded?.size
     ? reduced.filter(turn => !turn.id || !superseded.has(turn.id))
@@ -452,8 +455,22 @@ export function applyRuntimeConversationAction(
         false,
     })
   }
+  const cacheStartedAt = measureStart ? performance.now() : 0
   cacheRuntimeConversationTurns(key, nextTurns)
+  const publishStartedAt = measureStart ? performance.now() : 0
   publishRuntimeConversationAction(key, action, nextTurns)
+  if (measureStart) {
+    const finishedAt = performance.now()
+    if (finishedAt - reduceStartedAt >= 16) {
+      logRuntimeTaskCreateStage('slow-assistant-start-projection', {
+        reduceStartedAt,
+        reduceMs: cacheStartedAt - reduceStartedAt,
+        cacheMs: publishStartedAt - cacheStartedAt,
+        notifyMs: finishedAt - publishStartedAt,
+        turnCount: nextTurns.length,
+      })
+    }
+  }
 }
 
 export function appendAcceptedRuntimeConversationMessage(
@@ -1042,19 +1059,6 @@ function publishRuntimeConversationAction(
   }
   cancelPendingStreamingNotification(key)
   notifyRuntimeConversation(key, action)
-}
-
-function scheduleStreamingConversationNotification(key: string): void {
-  if (pendingStreamingNotifications.has(key)) return
-
-  const flush = () => {
-    pendingStreamingNotifications.delete(key)
-    notifyRuntimeConversation(key, undefined, true)
-  }
-  // Leave time for queued native events before another expensive transcript layout.
-  // Completion and interactive actions cancel this timer and publish immediately.
-  const timer = globalThis.setTimeout(flush, 100)
-  pendingStreamingNotifications.set(key, () => globalThis.clearTimeout(timer))
 }
 
 function isStreamingTextBlock(block: ProcessingBlock): boolean {

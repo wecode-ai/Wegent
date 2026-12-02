@@ -345,7 +345,7 @@ test('plugin cache changes retain the recovery scenario in its existing cloud sh
 })
 
 test('theme changes retain real content and auxiliary window regressions', () => {
-  const result = classified('wework/src/features/appearance/ThemeSelector.tsx')
+  const result = classified('wework/dsh/ui-core-settings/src/ThemeSelector.tsx')
   const checkpoints = JSON.parse(result.wework_desktop_core_e2e_matrix).include.flatMap(shard =>
     shard.segments.split(',')
   )
@@ -378,7 +378,10 @@ test('database counters exclude the sampler and enforce declared limits', () => 
     mysql: {
       processId: 1,
       lost: 0,
-      digests: [{ digest: 'a', statements: 2, rowsExamined: 10 }],
+      digests: [
+        { digest: 'a', statements: 0, rowsExamined: 0 },
+        { digest: 'a', statements: 2, rowsExamined: 10 },
+      ],
     },
     redis: parseRedisUsage('run_id:abc\r\n# Commandstats\r\ncmdstat_info:calls=2,usec=0\r\n', 1),
   }
@@ -386,6 +389,7 @@ test('database counters exclude the sampler and enforce declared limits', () => 
     mysql: {
       ...before.mysql,
       digests: [
+        { digest: 'a', statements: 0, rowsExamined: 0 },
         { digest: 'a', statements: 3, rowsExamined: 14 },
         { digest: 'b', statements: 2, rowsExamined: 7 },
       ],
@@ -409,18 +413,6 @@ test('database counters exclude the sampler and enforce declared limits', () => 
   }
   assert.deepEqual(summarizeResourceBudget(budget, actual, true).exceeded, ['mysqlStatements'])
   assert.throws(() => measureResourceUsage(after, before), /reset resource counter/)
-  const splitAfter = {
-    ...after,
-    mysql: {
-      ...after.mysql,
-      digests: [
-        { digest: 'a', statements: 1, rowsExamined: 4 },
-        { digest: 'a', statements: 2, rowsExamined: 10 },
-        { digest: 'b', statements: 2, rowsExamined: 7 },
-      ],
-    },
-  }
-  assert.deepEqual(measureResourceUsage(before, splitAfter), actual)
   assert.throws(
     () => measureResourceUsage(before, { ...after, redis: { ...after.redis, identity: 'new' } }),
     /service restarted/

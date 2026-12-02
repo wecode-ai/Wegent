@@ -22,6 +22,7 @@ function fixture() {
     getURL: () => 'file:///app/index.html',
     getTitle: () => 'App',
     getType: () => 'window',
+    getOSProcessId: () => 42,
   })
   const devtools = new VerificationDevtools(() => [target] as never)
   return { session, target, devtools }
@@ -30,6 +31,9 @@ function fixture() {
 describe('VerificationDevtools', () => {
   test('forwards arbitrary domains and flat child sessions, preserving one connection', async () => {
     const { session, devtools } = fixture()
+    await expect(devtools.dispatch({ action: 'targets' })).resolves.toMatchObject([
+      { id: 1, pid: 42 },
+    ])
     await expect(
       devtools.dispatch({
         action: 'command',

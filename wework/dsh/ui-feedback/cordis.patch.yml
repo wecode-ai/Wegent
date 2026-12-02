@@ -1,0 +1,3 @@
+- insert:
+    - id: wework-ui-feedback
+      name: '@wegent/dsh-ui-feedback'

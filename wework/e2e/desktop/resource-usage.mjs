@@ -25,30 +25,13 @@ function increment(before, after, label) {
   return after - before
 }
 
-function aggregateMySqlDigests(rows) {
+function totalsByDigest(rows) {
   const totals = new Map()
-  for (const row of rows) {
-    if (
-      !Number.isSafeInteger(row.statements) ||
-      row.statements < 0 ||
-      !Number.isSafeInteger(row.rowsExamined) ||
-      row.rowsExamined < 0
-    ) {
-      throw new Error(
-        `Invalid or reset resource counter: ${row.digest} (statements=${row.statements}, rowsExamined=${row.rowsExamined})`
-      )
-    }
-    const existing = totals.get(row.digest)
-    if (existing) {
-      existing.statements += row.statements
-      existing.rowsExamined += row.rowsExamined
-    } else {
-      totals.set(row.digest, {
-        digest: row.digest,
-        statements: row.statements,
-        rowsExamined: row.rowsExamined,
-      })
-    }
+  for (const { digest, statementPattern, statements, rowsExamined } of rows) {
+    const total = totals.get(digest) ?? { digest, statementPattern, statements: 0, rowsExamined: 0 }
+    total.statements += increment(0, statements, `COUNT_STAR ${digest}`)
+    total.rowsExamined += increment(0, rowsExamined, `SUM_ROWS_EXAMINED ${digest}`)
+    totals.set(digest, total)
   }
   return totals
 }
@@ -63,13 +46,24 @@ export function measureResourceUsage(before, after) {
   if (before.mysql.lost !== 0 || after.mysql.lost !== 0) {
     throw new Error('MySQL Performance Schema lost statement digests')
   }
-  const previous = aggregateMySqlDigests(before.mysql.digests)
+  const previous = totalsByDigest(before.mysql.digests)
   const digests = []
-  for (const row of aggregateMySqlDigests(after.mysql.digests).values()) {
+  for (const row of totalsByDigest(after.mysql.digests).values()) {
     const old = previous.get(row.digest)
-    const statements = increment(old?.statements ?? 0, row.statements, row.digest)
-    const rowsExamined = increment(old?.rowsExamined ?? 0, row.rowsExamined, row.digest)
-    if (statements || rowsExamined) digests.push({ digest: row.digest, statements, rowsExamined })
+    const statements = increment(old?.statements ?? 0, row.statements, `COUNT_STAR ${row.digest}`)
+    const rowsExamined = increment(
+      old?.rowsExamined ?? 0,
+      row.rowsExamined,
+      `SUM_ROWS_EXAMINED ${row.digest}`
+    )
+    if (statements || rowsExamined) {
+      digests.push({
+        digest: row.digest,
+        statementPattern: row.statementPattern,
+        statements,
+        rowsExamined,
+      })
+    }
     previous.delete(row.digest)
   }
   if (previous.size > 0) throw new Error('MySQL statement digest counters disappeared')

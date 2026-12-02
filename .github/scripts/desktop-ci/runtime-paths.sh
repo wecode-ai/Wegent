@@ -110,7 +110,7 @@ classify_path() {
       ;;
     wework/src/features/plugins/pluginDeviceApi* | \
       wework/src/desktop/localExecutor* | \
-      wework/src/components/plugins/PluginsWorkspace*)
+      wework/dsh/ui-plugin-center/src/PluginsWorkspace*)
       select_target "cloud:plugin-runtime-route-refresh"
       select_target "cloud:plugin-background-sync-isolation"
       ;;
@@ -230,8 +230,8 @@ classify_path() {
       wework/src/api/pluginUninstall* | wework/src/api/plugins.ts | \
       wework/src/features/plugins/pluginInventory* | \
       wework/src/features/plugins/pluginMarketplaceCache* | \
-      wework/src/components/plugins/PluginsWorkspace* | \
-      wework/src/components/plugins/PluginManagementWorkspace* | \
+      wework/dsh/ui-plugin-center/src/PluginsWorkspace* | \
+      wework/dsh/ui-plugin-center/src/PluginManagementWorkspace* | \
       packages/chat-core/src/installed-plugin-merge.ts)
       select_uninstall_checkpoints
       ;;
@@ -248,7 +248,7 @@ classify_path() {
     packages/collaboration/src/composer/PluginPickerMenu.tsx | \
       wework/src/components/chat/composer/PluginPickerMenu* | \
       wework/src/components/chat/composer/composerAppsSnapshot* | \
-      wework/src/components/plugins/PluginManagementWorkspace* | \
+      wework/dsh/ui-plugin-center/src/PluginManagementWorkspace* | \
       wework/src/features/plugins/pluginInventory*)
       select_target "cloud:plugin-collaboration-composer-isolation"
       ;;
@@ -318,7 +318,7 @@ classify_path() {
 
   case "$path" in
     sdk/plugin-creator/* | sdk/plugin-auth/* | executor/src/local/plugin_creator.rs | \
-      wework/src/components/plugins/PluginCreateWorkspace* | \
+      wework/dsh/ui-plugin-center/src/PluginCreateWorkspace* | \
       wework/e2e/desktop/modules/plugin-flows.mjs)
       select_target "plugins:plugin-marketplace-lifecycle"
       if [[ "$path" == wework/e2e/desktop/modules/plugin-flows.mjs ]]; then

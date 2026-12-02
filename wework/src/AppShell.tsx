@@ -5,10 +5,7 @@ import { RuntimeInteractionsProvider } from '@/features/notifications/RuntimeInt
 import { RuntimeInteractionNotice } from '@/features/notifications/RuntimeInteractionNotice'
 import { PluginPythonRuntimeNotice } from '@/components/plugins/PluginPythonRuntimeNotice'
 import { INTERACTIONS_PATH } from '@/features/notifications/RuntimeInteractionsContext'
-import {
-  COLLABORATION_EXP_PATH,
-  isCollaborationExpPath,
-} from '@/features/collaboration-exp/collaborationExpFeature'
+import { COLLABORATION_EXP_PATH, isCollaborationExpPath } from '../dsh/ui-collaboration-exp/routing'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { useAuth } from '@/features/auth/useAuth'
 import { RunnerSelectionHost } from '@/features/collaboration/RunnerSelectionHost'
@@ -16,9 +13,6 @@ import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnersh
 import { RuntimeTaskCloseGuard } from '@/features/workbench/RuntimeTaskCloseGuard'
 import { getWorkbenchBackground, useOptionalAppearance } from '@/features/appearance'
 import { ChromeTitlebar } from '@/components/topnav/ChromeTitlebar'
-import { DESKTOP_TOP_BAR_BUTTON_CLASS } from '@/components/layout/DesktopTopBar'
-import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Settings } from 'lucide-react'
 import { useChromeTabs } from '@/components/topnav/useChromeTabs'
 import {
   getDesktopWindowLabel,
@@ -36,15 +30,12 @@ import { createHttpClient } from '@/api/http'
 import { createRuntimeWorkApi } from '@/api/runtimeWork'
 import { KEYBINDINGS_CHANGED_EVENT } from '@/lib/keybindings'
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
-import { navigateTo } from '@/lib/navigation'
 import { useTranslation } from '@/hooks/useTranslation'
 import { WorkspaceTabsProvider } from '@/features/workspace-tabs/WorkspaceTabsContext'
 import { createWorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
 import { harnessAppRoute } from '@/features/harness-apps/harnessAppTabs'
 import { useDshClientContext } from '@/features/dsh-runtime/DshClientContext'
-import { type WeworkDshRoute } from '@/features/dsh-runtime/dshRoutes'
-import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
-import { useDshSlotEntries } from '@/features/dsh-runtime/useDshSlotEntries'
+import { useAvailableDshRoutes } from '@/features/dsh-runtime/useAvailableDshRoutes'
 import { deviceSurfaceExtension } from '@extensions/device-surface'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { createAppShellSession } from './appShellSession'
@@ -82,7 +73,8 @@ function AppShellContent() {
     ? getWorkbenchBackground(appearanceContext.appearance, appearanceContext.resolvedMode)
     : null
   const hasWorkbenchBackground = Boolean(workbenchBackground?.imagePath)
-  const registeredRoutes = useDshSlotEntries<WeworkDshRoute>(WEWORK_DSH_SLOTS.route)
+  const registeredRoutes = useAvailableDshRoutes()
+  const experienceAvailable = registeredRoutes.some(route => route.path === COLLABORATION_EXP_PATH)
   const appPreferences = useAppPreferencesState()
   const telemetryEnabled = useTelemetryEnabled()
   const sessionConsent = useSessionTelemetryConsent()
@@ -147,7 +139,6 @@ function AppShellContent() {
           ])
         ),
         [INTERACTIONS_PATH]: t('interactions.title', '待你处理'),
-        [COLLABORATION_EXP_PATH]: t('workbench.workspace_tab_collaboration_exp', '协作 exp'),
       },
     }),
     [registeredRoutes, t]
@@ -191,15 +182,13 @@ function AppShellContent() {
   const startupWorkspaceTabId = useMemo(() => {
     if (!isMainWindow || !appPreferences?.loaded) return undefined
     const visibleFixedTabs = fixedWorkspaceTabs.filter(
-      tab =>
-        appPreferences.preferences.collaborationExperienceEnabled ||
-        !isCollaborationExpPath(tab.contentRoute)
+      tab => experienceAvailable || !isCollaborationExpPath(tab.contentRoute)
     )
     const preferredId = appPreferences.preferences.startupWorkspaceTabId
     return visibleFixedTabs.some(tab => tab.id === preferredId)
       ? preferredId
       : visibleFixedTabs[0]?.id
-  }, [appPreferences, fixedWorkspaceTabs, isMainWindow])
+  }, [appPreferences, experienceAvailable, fixedWorkspaceTabs, isMainWindow])
   const updateImNotificationPresence = useMemo(() => {
     if (!cloudApiBaseUrl || !cloudToken) return undefined
     return createRuntimeWorkApi(
@@ -366,11 +355,7 @@ function AppShellContent() {
         startupTabId={startupWorkspaceTabId}
         restoreSessionTabs={!isMainWindow}
         retainedTabPaths={isMainWindow ? COLLABORATION_EXP_TAB_PATHS : undefined}
-        hiddenTabPaths={
-          appPreferences?.preferences.collaborationExperienceEnabled
-            ? undefined
-            : COLLABORATION_EXP_TAB_PATHS
-        }
+        hiddenTabPaths={experienceAvailable ? undefined : COLLABORATION_EXP_TAB_PATHS}
       >
         <RuntimeInteractionsProvider accountKey={ownershipKey}>
           <div
@@ -388,25 +373,7 @@ function AppShellContent() {
             )}
           >
             {showChromeTitlebar && (
-              <ChromeTitlebar
-                showWorkspacePortals={activeAppKey !== 'wework'}
-                afterTabs={
-                  isCollaborationExpPath(path) &&
-                  appPreferences?.preferences.collaborationExperienceEnabled ? (
-                    <ControlButton
-                      variant="unstyled"
-                      type="button"
-                      className={DESKTOP_TOP_BAR_BUTTON_CLASS}
-                      aria-label={t('workbench.settings')}
-                      title={t('workbench.settings')}
-                      data-testid="collaboration-host-settings"
-                      onClick={() => navigateTo('/settings')}
-                    >
-                      <Settings aria-hidden="true" />
-                    </ControlButton>
-                  ) : undefined
-                }
-              />
+              <ChromeTitlebar showWorkspacePortals={activeAppKey !== 'wework'} />
             )}
             {isDesktop && !isPopoutWindow && !isWorkspaceWindow ? <RuntimeTaskCloseGuard /> : null}
             <CloudModelCatalogSyncDialogHost />

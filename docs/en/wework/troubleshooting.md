@@ -5,7 +5,7 @@ sidebar_position: 10
 # Troubleshooting
 
 <!-- ui-source: src/components/common/WorkbenchErrorPage.tsx -->
-<!-- ui-source: src/pages/ProcessExplorerPage.tsx -->
+<!-- ui-source: dsh/ui-process-explorer/src/ProcessExplorerPage.tsx -->
 
 ## Inspect process resource usage
 

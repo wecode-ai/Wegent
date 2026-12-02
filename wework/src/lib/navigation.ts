@@ -1,7 +1,7 @@
 import { getRuntimeConfig } from '@/config/runtime'
 import type { DesktopAppKey } from '@/components/layout/DesktopAppSwitcher'
 import { resolveDshApp } from '@/features/dsh-runtime/dshApps'
-import { canonicalAssistantRoute } from '@/features/collaboration-exp/integration/deepLinks'
+import { canonicalAssistantRoute } from '../../dsh/ui-collaboration-exp/routing'
 import {
   resolveWorkspaceTabKind,
   type WorkspaceTabKind,

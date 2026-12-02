@@ -10,7 +10,7 @@ Wework 内置一个默认关闭的前端性能诊断开关，用于定位 releas
 
 每个可执行 checkpoint 在 `e2e/desktop/catalog/` 声明 `resourceBudget`。分组读取成员的预算。纯本地用例填写 `"local"`，MySQL 语句数、扫描行数和 Redis 命令数的预算均为零。云端用例给 `mysqlStatements`、`mysqlRowsExamined`、`redisCommands` 分别填写整数 `expected` 和 `max`，并在 `reason` 说明预计操作和数据规模。
 
-runner 从桌面控制器就绪后测到 checkpoint 结束。窗口内的后台操作和测试辅助操作也会计入。结果目录的 `resource-budget-<checkpoint>.json` 包含预算、实测、差值、SQL digest 和 Redis 命令。托管子用例有独立报告，其消耗也计入宿主。采集错误会使通过功能断言的用例失败。
+runner 从桌面控制器就绪后测到 checkpoint 结束。窗口内的后台操作和测试辅助操作也会计入。结果目录的 `resource-budget-<checkpoint>.json` 包含预算、实测、差值、SQL digest、归一化 SQL 模板和 Redis 命令。托管子用例有独立报告，其消耗也计入宿主。采集错误会使通过功能断言的用例失败。
 
 初始预算使用 `"observe"` 报告超限。用稳定的 CI 数据校准后设为 `"enforce"`，超过 `max` 会让现有 E2E job 失败。提高上限时在 PR 附实测结果和新增工作量。对集合处理，用固定的分页或批次上限验证更大的候选集合。
 

@@ -117,7 +117,7 @@ PR status in the interface shares connector collection with conversation subscri
 
 In the **Codex conversation composer**, describe an operation such as “Create a task for today at 18:00”. The AI can generate an interactive interface inside the message for that scenario, prefill known values and let you complete missing fields in its form. Submitting calls real tools and displays their results in place. New schedules inherit the current conversation’s model, workspace and execution settings; Wework must remain running on the owning device.
 
-<!-- ui-source: src/features/automations/AutomationsPage.tsx -->
+<!-- ui-source: dsh/ui-automations/src/AutomationsPage.tsx -->
 
 1. Open **left sidebar → Scheduled**, search existing schedules or create one.
 2. Enter a name and instructions. Choose a new task per run or an existing pinned task; enable a persistent goal only when intended and specify it.

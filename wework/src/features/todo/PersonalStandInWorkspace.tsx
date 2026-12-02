@@ -11,7 +11,11 @@ import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
 import { CircleStop } from 'lucide-react'
 import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
-import { CollaborationExpErrorBoundary } from '@/features/collaboration-exp/CollaborationExpRoute'
+import { importDshUiModule, retryUnloadedDshUiModule } from '@/features/dsh-runtime/dshUiModules'
+import { useDshSlotEntries } from '@/features/dsh-runtime/useDshSlotEntries'
+import type { WeworkDshRoute } from '@/features/dsh-runtime/dshRoutes'
+import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
+import { ExperienceErrorBoundary } from '@/components/common/ExperienceErrorBoundary'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
@@ -30,6 +34,7 @@ import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { dequal } from 'dequal'
 import {
+  type ComponentProps,
   lazy,
   Suspense,
   useCallback,
@@ -80,8 +85,31 @@ type PersonalStandInWorkspaceProps = {
   experienceEnabled?: boolean
 }
 
-const loadAssistantWorkspace = () =>
-  import('@/features/collaboration-exp/assistant/AssistantWorkspace')
+type CollaborationModule = Pick<
+  typeof import('../../../dsh/ui-collaboration-exp/src/route'),
+  'loadAssistantWorkspace'
+>
+
+type AssistantComponent = Awaited<
+  ReturnType<CollaborationModule['loadAssistantWorkspace']>
+>['default']
+
+function AssistantWorkspaceSurface({
+  module,
+  ...props
+}: { module: string } & ComponentProps<AssistantComponent>) {
+  const [Assistant] = useState(() =>
+    lazy(async () => {
+      const plugin = await importDshUiModule<CollaborationModule>(module)
+      return plugin.loadAssistantWorkspace()
+    })
+  )
+  return (
+    <Suspense fallback={<StandInRouteLoading />}>
+      <Assistant {...props} />
+    </Suspense>
+  )
+}
 
 export function PersonalStandInWorkspace(props: PersonalStandInWorkspaceProps) {
   const cloud = useContext(CloudConnectionContext)
@@ -132,7 +160,7 @@ function AccountStandInWorkspace({
   embedded = false,
   homeProjects = [],
   collaborationWork,
-  experienceEnabled = false,
+  experienceEnabled: preferenceEnabled = false,
   account,
   publishAccount,
   readAccount,
@@ -142,6 +170,11 @@ function AccountStandInWorkspace({
   readAccount?: () => PersonalAssistantAccount | undefined
 }) {
   const { t, i18n } = useTranslation('common')
+  const routes = useDshSlotEntries<WeworkDshRoute>(WEWORK_DSH_SLOTS.route)
+  const experienceModule = routes.find(
+    route => route.id === 'collaboration-experience.root'
+  )?.module
+  const experienceEnabled = preferenceEnabled && Boolean(experienceModule)
   const { t: experienceT } = useTranslation('collaborationExp')
   const cloud = useContext(CloudConnectionContext)
   const [reentry, setReentry] = useState(0)
@@ -203,11 +236,7 @@ function AccountStandInWorkspace({
   )
   const configuredDeviceOffline = findWorkbenchDevice(devices, deviceId)?.status === 'offline'
   const assistantServices = cloudAssistantServices
-  const [experience, setExperience] = useState(() => ({
-    revision: 0,
-    Workspace: lazy(loadAssistantWorkspace),
-  }))
-  const AssistantWorkspace = experience.Workspace
+  const [experienceRevision, setExperienceRevision] = useState(0)
   const overview = useRef<Pick<StandInSettingsHandle, 'requestLeave'>>(null)
   const connected = Boolean(cloud?.isConnected)
   const availableDevices = useMemo(
@@ -768,55 +797,52 @@ function AccountStandInWorkspace({
             />
           )}
         </StandInHomeSetup>
-      ) : showAssistantExperience ? (
-        <CollaborationExpErrorBoundary
-          key={experience.revision}
+      ) : showAssistantExperience && experienceModule ? (
+        <ExperienceErrorBoundary
+          key={JSON.stringify([experienceModule, experienceRevision])}
           fallback={
             <StandInRouteFailure
               title={experienceT('assistant.entry.loadTitle')}
               description={experienceT('assistant.entry.loadFailed')}
-              onRetry={() =>
-                setExperience(current => ({
-                  revision: current.revision + 1,
-                  Workspace: lazy(loadAssistantWorkspace),
-                }))
-              }
+              onRetry={() => {
+                retryUnloadedDshUiModule(experienceModule)
+                setExperienceRevision(current => current + 1)
+              }}
             />
           }
         >
-          <Suspense fallback={<StandInRouteLoading />}>
-            <AssistantWorkspace
-              active={active}
-              binding={target}
-              services={assistantServices}
-              conversation={entry.kind === 'conversation' ? entry : undefined}
-              projects={projects}
-              localDeviceId={localDeviceId}
-              devices={devices}
-              onSelectDevice={bindDevice}
-              onOpenWelcome={starterHome ? () => setDashboardOpen(false) : undefined}
-              headerActions={
-                !configuredDeviceOffline && binding.status === 'active' ? (
-                  <Tooltip label={t('standIn.instance.stop')}>
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      className="experience-header-tool"
-                      data-testid="stand-in-instance-stop"
-                      aria-label={t('standIn.instance.stop')}
-                      disabled={busy}
-                      onClick={requestStop}
-                    >
-                      <CircleStop size={16} aria-hidden="true" />
-                    </Button>
-                  </Tooltip>
-                ) : undefined
-              }
-              onClose={onClose}
-            />
-          </Suspense>
-        </CollaborationExpErrorBoundary>
+          <AssistantWorkspaceSurface
+            module={experienceModule}
+            active={active}
+            binding={target}
+            services={assistantServices}
+            conversation={entry.kind === 'conversation' ? entry : undefined}
+            projects={projects}
+            localDeviceId={localDeviceId}
+            devices={devices}
+            onSelectDevice={bindDevice}
+            onOpenWelcome={starterHome ? () => setDashboardOpen(false) : undefined}
+            headerActions={
+              !configuredDeviceOffline && binding.status === 'active' ? (
+                <Tooltip label={t('standIn.instance.stop')}>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    className="experience-header-tool"
+                    data-testid="stand-in-instance-stop"
+                    aria-label={t('standIn.instance.stop')}
+                    disabled={busy}
+                    onClick={requestStop}
+                  >
+                    <CircleStop size={16} aria-hidden="true" />
+                  </Button>
+                </Tooltip>
+              ) : undefined
+            }
+            onClose={onClose}
+          />
+        </ExperienceErrorBoundary>
       ) : api ? (
         <>
           {experienceEnabled && !starterHome && (

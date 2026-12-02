@@ -44,7 +44,7 @@ When a browser action needs your confirmation, **Continue** and **Cancel** appea
 
 ### Individual browsing-history operations
 
-<!-- ui-source: src/components/settings/BrowserHistoryPage.tsx -->
+<!-- ui-source: dsh/browser-runtime/src/BrowserHistoryPage.tsx -->
 
 <a id="browser-history-controls"></a>
 
@@ -77,7 +77,7 @@ Late search or pagination responses do not replace current results. Failed refre
 
 When a download finishes, use the notification to open the file or show it in its folder. The folder button at the top of the list opens your downloads folder. Select a completed file's name to open it or its folder button to reveal it. Choose **… → Remove from list** to remove the record and keep the file. You can pause, resume, or delete an unfinished download according to its status.
 
-<!-- ui-source: src/components/settings/BrowserSettingsPage.tsx -->
+<!-- ui-source: dsh/browser-runtime/src/BrowserSettingsPage.tsx -->
 
 <a id="browser-controls"></a>
 
