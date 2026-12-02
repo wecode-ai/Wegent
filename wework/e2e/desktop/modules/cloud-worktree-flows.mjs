@@ -1,3 +1,4 @@
+import { assertProjectRunningStatus } from './workspace-flows.mjs'
 import { sep } from 'node:path'
 import { openBottomWorkspaceTerminal } from './conversation-layout.mjs'
 import { verifyWorkspaceFileDrag } from './path-attachment-flows.mjs'
@@ -607,6 +608,11 @@ async function verifyCloudQueuePriority(context, waitingTask) {
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
     await position(waitingTask, '1')
+    await assertProjectRunningStatus(control, context.projectUiId, {
+      expanded: true,
+      runningCount: 2,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
     control.releaseScenarioResponse(WORKTREE_RESTART_SCENARIO)
     await control.command('waitFor', '[data-testid="message-assistant"]', {
       text: `${WORKTREE_RESTART_SCENARIO.toUpperCase()}_COMPLETE`,
@@ -639,6 +645,21 @@ async function verifyQueuedCancel(context) {
       `[data-testid="runtime-local-task-running-${first.taskId}"]`,
       { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
     )
+
+    const projectButton = context.projectRowSelector + ' [data-testid="project-item-button"]'
+    for (const expanded of [true, false]) {
+      await assertProjectRunningStatus(context.control, context.projectUiId, {
+        expanded,
+        runningCount: 1,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+      await context.control.command('click', projectButton)
+    }
+    await assertProjectRunningStatus(context.control, context.projectUiId, {
+      expanded: true,
+      runningCount: 1,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
 
     const queuedModelRequestsBefore = scenarioRequestCount(context.control, 'checkpoint_task')
     const queued = await launchTask(context, {
@@ -975,6 +996,7 @@ async function verifyCloudWorktreeCheckpoint({
     control,
     initialComposerAvailable: true,
     projectRowSelector,
+    projectUiId,
     workspacePath,
   }
   const checkpoints = checkpoint === 'cloud-git-worktree' ? WORKTREE_CHECKPOINTS : [checkpoint]

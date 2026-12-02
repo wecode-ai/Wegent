@@ -11,7 +11,7 @@ import { verifyQueuedWorktreeCancellation } from '../modules/cloud-worktree-flow
 import { ensureProjectExpandedInActiveSidebar } from '../modules/project-sidebar.mjs'
 import { waitForCompletedRuntimeTaskThread } from '../modules/runtime-task-evidence.mjs'
 import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.mjs'
-import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
+import { assertProjectRunningStatus, waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { handleEmptyReplyPrediction } from '../modules/response-protocol.mjs'
 
 const ACTIVE_WORKBENCH_SELECTOR =
@@ -145,25 +145,6 @@ async function waitForSnapshot(control, predicate, message, timeoutMs) {
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   throw new Error(`${message}; last testIds=${JSON.stringify(lastSnapshot?.testIds ?? [])}`)
-}
-
-async function assertProjectRunningStatus(
-  control,
-  projectId,
-  { expanded, runningCount, timeoutMs }
-) {
-  const projectButton =
-    '[data-testid="project-row-' + projectId + '"] [data-testid="project-item-button"]'
-  await control.command('waitFor', projectButton + '[aria-expanded="' + expanded + '"]', {
-    timeoutMs,
-  })
-  const runningStatus = '[data-testid="project-running-status-' + projectId + '"]'
-  await control.command('waitFor', runningStatus, { timeoutMs })
-  const label = await control.command('getAttribute', runningStatus, { value: 'aria-label' })
-  assert.ok(
-    label.includes(String(runningCount)),
-    'Project aggregate status did not include ' + runningCount + ' running tasks: ' + label
-  )
 }
 
 export async function assertQueuePosition(control, selector, expected, visible, message) {
