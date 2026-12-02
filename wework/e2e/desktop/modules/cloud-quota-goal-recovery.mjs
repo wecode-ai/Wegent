@@ -12,6 +12,8 @@ import { waitForValue } from './workspace-agent-setup.mjs'
 
 const FINISH = 'WEWORK_CLOUD_QUOTA_GOAL_COMPLETE'
 const TIMEOUT = 60_000
+const ORDINARY_TASK = 'WEWORK_CLOUD_ORDINARY_QUOTA'
+const SUCCESSOR = 'WEWORK_CLOUD_ORDINARY_AFTER_CANCEL'
 
 export async function queueCloudQuotaGoals({
   cloud,
@@ -29,14 +31,21 @@ export async function queueCloudQuotaGoals({
   )
   const request = (method, params) =>
     withCloudRuntimeRequest(cloud, rpc => rpc(method, params, CLOUD_DEVICE_ID))
+  const open = () =>
+    control.command(
+      'clickWhenEnabled',
+      `${projectRowSelector} [data-testid="project-new-conversation-button"]`
+    )
+  const send = async message => {
+    await control.command('fill', composerSelector, { value: message })
+    await control.command(
+      'clickWhenEnabled',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
+    )
+  }
   const goals = []
   for (const action of ['continue', 'paused', 'clear']) {
-    if (goals.length) {
-      await control.command(
-        'clickWhenEnabled',
-        `${projectRowSelector} [data-testid="project-new-conversation-button"]`
-      )
-    }
+    if (goals.length) await open()
     const marker = `WEWORK_CLOUD_QUOTA_GOAL_${action}`
     const plan = model.plan(
       marker,
@@ -55,11 +64,7 @@ export async function queueCloudQuotaGoals({
     )
     await control.command('click', '[data-testid="set-goal-button"]')
     await control.command('waitFor', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="goal-draft-pill"]`)
-    await control.command('fill', composerSelector, { value: marker })
-    await control.command(
-      'clickWhenEnabled',
-      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
-    )
+    await send(marker)
     await control.command('waitFor', '[data-testid="runtime-quota-wait-status"]', {
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
@@ -82,14 +87,38 @@ export async function queueCloudQuotaGoals({
     }
   }
 
+  await open()
+  const ordinary = model.plan(
+    ORDINARY_TASK,
+    [{ usageLimit: enterQuotaWait }, { text: ORDINARY_TASK + '_OBSOLETE' }],
+    'cloud'
+  )
+  await selectE2EModel(control, modelId, 'GPT-6.1 Sol', ACTIVE_WORKBENCH_SELECTOR, 'openai')
+  await send(ORDINARY_TASK)
+  await control.command('waitFor', '[data-testid="runtime-quota-wait-status"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  const ordinaryAddress = await readCloudProjectTask(control, cloud, workspacePath)
+  const ordinaryInitial = await readQueuedTask(request, ordinaryAddress)
+  assert.ok(ordinaryInitial.threadId, 'The ordinary cloud task must have a native thread')
+  assert.equal(ordinary.count, 1)
+  const reopenOrdinaryTask = async () => {
+    await control.command(
+      'clickWhenEnabled',
+      `[data-testid="runtime-local-task-row-${ordinaryAddress.taskId}"]`,
+      { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+    )
+    await control.command('waitFor', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-user"]`, {
+      text: ORDINARY_TASK,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    assert.deepEqual(await readCloudProjectTask(control, cloud, workspacePath), ordinaryAddress)
+  }
+
   return {
     predictionProject: {
       request,
-      open: () =>
-        control.command(
-          'clickWhenEnabled',
-          projectRowSelector + ' [data-testid="project-new-conversation-button"]'
-        ),
+      open,
       readTask: () => readCloudProjectTask(control, cloud, workspacePath),
       logPath: cloud.remoteExecutorLogPath,
     },
@@ -99,6 +128,22 @@ export async function queueCloudQuotaGoals({
       const { goal: restored } = await request('runtime.tasks.goal.get', { address })
       assert.equal(restored.threadId, goal.threadId)
       assert.equal(plan.count, 1)
+
+      const waiting = await readQueuedTask(request, ordinaryAddress)
+      assert.equal(waiting.threadId, ordinaryInitial.threadId)
+      await reopenOrdinaryTask()
+      await control.command(
+        'clickWhenEnabled',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="cancel-quota-recovery"]`,
+        { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+      )
+      await waitForValue(
+        () => readTask(request, ordinaryAddress),
+        task => task && !task.running && !task.runtimeHandle?.quotaWait,
+        'Cancelling the cloud conversation did not remove its durable quota wait',
+        DEFAULT_STEP_TIMEOUT_MS
+      )
+      assert.equal(ordinary.count, 1)
     },
     async verifyAfterReset() {
       const [{ address, goal, initial, marker, plan }, ...stopped] = goals
@@ -134,6 +179,35 @@ export async function queueCloudQuotaGoals({
         assert.equal(current?.status ?? null, action === 'clear' ? null : 'paused')
         assert.equal(plan.count, 1, `The ${action} cloud Goal consumed another model request`)
       }
+
+      assert.equal(ordinary.count, 1, 'The cancelled cloud conversation retried after quota reset')
+      assert.equal((await readTask(request, ordinaryAddress)).runtimeHandle?.quotaWait, undefined)
+      const successorReply = SUCCESSOR + '_COMPLETE'
+      const successor = model.plan(SUCCESSOR, [{ text: successorReply }], 'cloud')
+      await reopenOrdinaryTask()
+      await send(SUCCESSOR)
+      const resumed = await waitForValue(
+        () => readTask(request, ordinaryAddress),
+        task => task?.status === 'done' && successor.count === 1,
+        'A successor did not finish in the cancelled cloud conversation',
+        TIMEOUT
+      )
+      assert.equal(resumed.threadId, ordinaryInitial.threadId)
+      assert.equal(resumed.runtimeHandle?.quotaWait, undefined)
+      const history = await request('runtime.tasks.transcript', {
+        address: ordinaryAddress,
+        refresh: true,
+      })
+      assert.deepEqual(
+        history.messages.filter(message => message.role === 'user').map(message => message.content),
+        [ORDINARY_TASK, SUCCESSOR]
+      )
+      const replies = history.messages
+        .filter(message => message.role === 'assistant')
+        .map(message => message.content)
+      assert.equal(replies.filter(content => content === successorReply).length, 1)
+      assert.ok(!replies.includes(ORDINARY_TASK + '_OBSOLETE'))
+      assert.equal(ordinary.count, 1)
     },
   }
 }
