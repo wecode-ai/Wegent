@@ -59,13 +59,15 @@ export function StandInProposalCard({
           workspace: normalizeStandInWorkspace(value.workspace),
         }
       : undefined
-  const changed = proposal.settings.roles.filter(
-    role =>
-      !dequal(
-        normalizeForDiff(role),
-        normalizeForDiff(current.roles.find(row => row.id === role.id))
-      )
-  )
+  const changed = proposal.settings.roles.filter(role => {
+    const previous = current.roles.find(row => row.id === role.id)
+    if (!dequal(normalizeForDiff(role), normalizeForDiff(previous))) return true
+    const nextDevice = role.executionDeviceId || proposal.settings.executionDeviceId || deviceId
+    const prevDevice = previous
+      ? previous.executionDeviceId || current.executionDeviceId || deviceId
+      : undefined
+    return hasStandInWorkspaceChange(role.workspace, previous?.workspace, nextDevice, prevDevice)
+  })
   const removed = current.roles.filter(
     role => !proposal.settings.roles.some(row => row.id === role.id)
   )
