@@ -158,6 +158,9 @@ export function createDesktopScenario(options) {
       await control.command('waitFor', '[data-testid="local-workspace-titlebar-control"]', {
         timeoutMs: options.uiTimeoutMs,
       })
+      const projectLocation = new URL(
+        JSON.parse(await control.command('snapshot', 'body')).location
+      ).pathname
       const availableOpeners = catalog.filter(opener => opener.available).map(opener => opener.id)
       assert.deepEqual(
         await readOpenerMenu(control, options.uiTimeoutMs),
@@ -277,6 +280,17 @@ export function createDesktopScenario(options) {
       )
       assert.equal(await countInSection(control, 'hidden', targetId), 1)
 
+      await control.command('navigate', 'body', { value: projectLocation })
+      await control.command('waitFor', '[data-testid="local-workspace-titlebar-control"]', {
+        timeoutMs: options.uiTimeoutMs,
+      })
+      assert.ok(
+        !(await readOpenerMenu(control, options.uiTimeoutMs)).includes(targetId),
+        'The opener menu must honor hidden preferences'
+      )
+      await closeOpenerMenu(control)
+      await openOpenersSettings(control)
+
       await restartDesktopApp()
       await openOpenersSettings(control)
       assert.equal(await visibilityOf(control, targetId), 'false')
@@ -303,6 +317,17 @@ export function createDesktopScenario(options) {
       )
       assert.equal(await countInSection(control, 'hidden', targetId), 0)
       await options.captureScreenshot(control, 'workspace-openers-managed.png', 'body')
+
+      await control.command('navigate', 'body', { value: projectLocation })
+      await control.command('waitFor', '[data-testid="local-workspace-titlebar-control"]', {
+        timeoutMs: options.uiTimeoutMs,
+      })
+      assert.deepEqual(
+        await readOpenerMenu(control, options.uiTimeoutMs),
+        availableOpeners,
+        'Reset must restore the default opener menu order and visibility'
+      )
+      await closeOpenerMenu(control)
     },
   }
 }
