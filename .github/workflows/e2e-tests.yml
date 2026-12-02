@@ -232,7 +232,6 @@ jobs:
       - name: Build Backend Rust E2E runtime
         if: steps.image-check.outputs.exists != 'true'
         env:
-          IMAGE: ${{ steps.runtime.outputs.image }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           dependencies="$(.github/scripts/resolve-backend-rs-e2e-dependencies.sh)"
@@ -241,15 +240,14 @@ jobs:
           if [[ -n "$dependencies" ]]; then
             arguments+=(--build-arg "DEPS_IMAGE=$dependencies")
           fi
-          docker buildx build --load --platform linux/amd64 \
+          output="$(mktemp -d)"
+          trap 'rm -rf "$output"' EXIT
+          docker buildx build --platform linux/amd64 \
             --file .github/runtime-images/backend-rs-builder.Dockerfile \
-            --target runtime --tag "$IMAGE" "${arguments[@]}" .
-          container_id="$(docker create "$IMAGE")"
-          trap 'docker rm -f "$container_id" >/dev/null 2>&1 || true' EXIT
+            --target runtime --output "type=local,dest=$output" "${arguments[@]}" .
           mkdir -p .ci-artifacts
           for binary in wegent-backend-rs attachment-s3-e2e attachment-hosting-e2e; do
-            docker cp "$container_id:/app/$binary" ".ci-artifacts/$binary"
-            chmod 0755 ".ci-artifacts/$binary"
+            install -m 0755 "$output/app/$binary" ".ci-artifacts/$binary"
           done
 
       - name: Publish content-addressed Backend Rust E2E image
@@ -295,8 +293,12 @@ jobs:
           RUNTIME_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           IMAGE: ${{ steps.runtime.outputs.image }}
         run: |
-          node .github/scripts/runtime-artifact.mjs create .ci-artifacts backend-rs "$IMAGE" \
-            wegent-backend-rs attachment-s3-e2e attachment-hosting-e2e
+          node .github/scripts/runtime-artifact.mjs create .ci-artifacts backend-rs "$IMAGE" wegent-backend-rs
+          mkdir -p .ci-artifacts/backend-rs-attachments
+          mv .ci-artifacts/attachment-s3-e2e .ci-artifacts/attachment-hosting-e2e \
+            .ci-artifacts/backend-rs-attachments/
+          node .github/scripts/runtime-artifact.mjs create .ci-artifacts/backend-rs-attachments \
+            backend-rs "$IMAGE" attachment-s3-e2e attachment-hosting-e2e
 
       - name: Upload Backend Rust E2E runtime
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -304,12 +306,24 @@ jobs:
           name: backend-rs-e2e-runtime
           path: |
             .ci-artifacts/wegent-backend-rs
-            .ci-artifacts/attachment-s3-e2e
-            .ci-artifacts/attachment-hosting-e2e
             .ci-artifacts/backend-rs-runtime-manifest.json
           if-no-files-found: error
           retention-days: 1
-          compression-level: 0
+          # The raw binaries are downloaded by every Platform E2E runner and the desktop builder.
+          compression-level: 1
+
+      - name: Upload Backend Rust attachment E2E binaries
+        if: needs.changes.outputs.platform_e2e == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: backend-rs-e2e-attachments
+          path: |
+            .ci-artifacts/backend-rs-attachments/attachment-s3-e2e
+            .ci-artifacts/backend-rs-attachments/attachment-hosting-e2e
+            .ci-artifacts/backend-rs-attachments/backend-rs-runtime-manifest.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
 
   verify-backend-delivery-image:
     name: Verify Backend Delivery Image
@@ -462,7 +476,7 @@ jobs:
           if docker manifest inspect "$image" >/dev/null 2>&1; then
             echo "image=$image" >> "$GITHUB_OUTPUT"
           else
-            echo "image=builder-deps" >> "$GITHUB_OUTPUT"
+            echo "image=builder-sources" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Resolve Executor E2E image transport
@@ -489,7 +503,7 @@ jobs:
           tags: ${{ steps.runtime.outputs.image }}
           cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/wegent-executor:buildcache-e2e
 
-      - name: Build fork Executor E2E image
+      - name: Build fork Executor E2E binary
         if: steps.access.outputs.artifact == 'true' && steps.image-check.outputs.exists != 'true'
         uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25
         with:
@@ -498,8 +512,8 @@ jobs:
           build-args: |
             BASE_IMAGE=${{ steps.runtime.outputs.base-image }}
             DEPS_IMAGE=${{ steps.dependencies.outputs.image }}
-          load: true
-          tags: wegent/e2e-claudecode-executor:latest
+          target: executor-binary
+          outputs: type=local,dest=executor/target/release
           cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/wegent-executor:buildcache-e2e
 
       - name: Set up ORAS for the same-PR Executor binary
@@ -541,7 +555,7 @@ jobs:
           fi
 
       - name: Extract Executor binary
-        if: steps.executor-pr-cache.outputs.cache-hit != 'true'
+        if: (steps.access.outputs.artifact != 'true' || steps.image-check.outputs.exists == 'true') && steps.executor-pr-cache.outputs.cache-hit != 'true'
         env:
           EXECUTOR_E2E_IMAGE: ${{ steps.access.outputs.artifact == 'true' && 'wegent/e2e-claudecode-executor:latest' || steps.runtime.outputs.image }}
         run: |
@@ -551,15 +565,14 @@ jobs:
           docker cp "$container_id:/app/executor" executor/target/release/wegent-executor
           chmod 0755 executor/target/release/wegent-executor
 
-      - name: Archive fork Executor E2E runtime
-        if: steps.transport.outputs.artifact == 'true'
-        run: .github/scripts/archive-executor-e2e-runtime.sh
-
       - name: Describe Executor E2E artifact
         env:
           RUNTIME_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           IMAGE: ${{ steps.runtime.outputs.image }}
-        run: node .github/scripts/runtime-artifact.mjs create executor/target/release executor "$IMAGE" wegent-executor
+        run: |
+          test -s executor/target/release/wegent-executor
+          chmod 0755 executor/target/release/wegent-executor
+          node .github/scripts/runtime-artifact.mjs create executor/target/release executor "$IMAGE" wegent-executor
 
       - name: Upload Executor E2E binary
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -570,7 +583,38 @@ jobs:
             executor/target/release/executor-runtime-manifest.json
           if-no-files-found: error
           retention-days: 1
-          compression-level: 0
+          compression-level: 1
+
+      # Reuse the exact exported binary; this target has no Rust build dependency.
+      - name: Build fork Executor E2E image
+        if: steps.access.outputs.artifact == 'true' && steps.image-check.outputs.exists != 'true'
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25
+        with:
+          context: .
+          file: frontend/e2e/fixtures/claudecode-executor/Dockerfile
+          build-args: |
+            BASE_IMAGE=${{ steps.runtime.outputs.base-image }}
+            DEPS_IMAGE=${{ steps.dependencies.outputs.image }}
+          target: runtime-from-binary
+          build-contexts: executor-binary-context=executor/target/release
+          load: true
+          tags: wegent/e2e-claudecode-executor:latest
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/wegent-executor:buildcache-e2e
+
+      - name: Verify fork Executor image matches exported binary
+        if: steps.access.outputs.artifact == 'true' && steps.image-check.outputs.exists != 'true'
+        env:
+          RUNTIME_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          IMAGE: ${{ steps.runtime.outputs.image }}
+        run: |
+          .github/scripts/verify-executor-e2e-image.sh \
+            wegent/e2e-claudecode-executor:latest "$IMAGE" executor/target/release
+
+      - name: Archive fork Executor E2E runtime
+        if: steps.transport.outputs.artifact == 'true'
+        run: |
+          .github/scripts/archive-executor-e2e-runtime.sh
+          node .github/scripts/wework-core-e2e-transport.mjs split .ci-artifacts/e2e-claudecode-executor-image.tar.zst
 
       - name: Publish same-PR Executor binary
         if: steps.image-check.outputs.cache-ref != '' && steps.executor-pr-cache.outputs.cache-hit != 'true'
@@ -581,14 +625,45 @@ jobs:
           oras push --artifact-type application/vnd.wegent.executor-e2e-binary.v1 \
             "$CACHE_REF" wegent-executor:application/octet-stream
 
-      - name: Upload fork Executor E2E runtime
+      - name: Upload fork Executor E2E runtime part 0
         if: steps.transport.outputs.artifact == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: executor-e2e-runtime
+          name: executor-e2e-runtime-part-0
+          # Consumers already restore and verify the separately uploaded binary.
           path: |
-            .ci-artifacts/e2e-claudecode-executor-image.tar.zst
-            .ci-artifacts/wegent-executor
+            .ci-artifacts/e2e-claudecode-executor-image.tar.zst.part-0
+            .ci-artifacts/e2e-claudecode-executor-image.tar.zst.sha256
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      - name: Upload fork Executor E2E runtime part 1
+        if: steps.transport.outputs.artifact == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: executor-e2e-runtime-part-1
+          path: .ci-artifacts/e2e-claudecode-executor-image.tar.zst.part-1
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      - name: Upload fork Executor E2E runtime part 2
+        if: steps.transport.outputs.artifact == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: executor-e2e-runtime-part-2
+          path: .ci-artifacts/e2e-claudecode-executor-image.tar.zst.part-2
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      - name: Upload fork Executor E2E runtime part 3
+        if: steps.transport.outputs.artifact == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: executor-e2e-runtime-part-3
+          path: .ci-artifacts/e2e-claudecode-executor-image.tar.zst.part-3
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
@@ -845,6 +920,22 @@ jobs:
             .ci-artifacts
           chmod 0755 .ci-artifacts/wegent-backend-rs
 
+      - name: Download Backend Rust attachment E2E binaries
+        if: matrix.shardIndex == 2 || matrix.shardIndex == 3
+        env:
+          ACTIONS_ARTIFACT_WAIT_SECONDS: "1500"
+          ACTIONS_ARTIFACT_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          ACTIONS_ARTIFACT_JOB: Build Backend Rust E2E Runtime
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/download-actions-artifact.sh \
+            backend-rs-e2e-attachments \
+            .ci-artifacts/backend-rs-attachments
+          source_ref="$(node -p "require('./.ci-artifacts/backend-rs-runtime-manifest.json').sourceRef")"
+          RUNTIME_HEAD_SHA="$ACTIONS_ARTIFACT_HEAD_SHA" \
+            node .github/scripts/runtime-artifact.mjs verify .ci-artifacts/backend-rs-attachments \
+            backend-rs "$source_ref" attachment-s3-e2e attachment-hosting-e2e
+
       # Runs 40548056927 and 40547828678: shard 1 was slowest; shard 3
       # had the shortest browser phase and shard 4 had room for remote indexing.
       - name: Run attachment storage E2E on shared services
@@ -876,7 +967,7 @@ jobs:
             binary=attachment-hosting-e2e
           fi
           export E2E_REPORT_DIR="$GITHUB_WORKSPACE/.ci-artifacts/attachment-$suite"
-          export WEGENT_RS_BINARY_PATH="$GITHUB_WORKSPACE/.ci-artifacts/$binary"
+          export WEGENT_RS_BINARY_PATH="$GITHUB_WORKSPACE/.ci-artifacts/backend-rs-attachments/$binary"
           export WEGENT_HOSTING_BINARY_PATH="$WEGENT_RS_BINARY_PATH"
           E2E_TEST_SHA="$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)"
           export E2E_TEST_SHA
@@ -1912,29 +2003,6 @@ jobs:
           FRONTEND_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: .github/scripts/restore-frontend-e2e-build.sh
 
-      - name: Download fork Executor E2E runtime
-        if: needs.build-executor-e2e-runtime.outputs.artifact == 'true'
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          .github/scripts/download-actions-artifact.sh \
-            executor-e2e-runtime \
-            .ci-artifacts
-
-      - name: Restore fork Executor E2E runtime
-        if: needs.build-executor-e2e-runtime.outputs.artifact == 'true'
-        run: .github/scripts/restore-executor-e2e-runtime.sh
-
-      - name: Verify Executor E2E image against the same-head binary manifest
-        env:
-          RUNTIME_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          EXECUTOR_E2E_IMAGE: ${{ needs.build-executor-e2e-runtime.outputs.image }}
-          USE_EXECUTOR_ARTIFACT: ${{ needs.build-executor-e2e-runtime.outputs.artifact }}
-        run: |
-          image="$EXECUTOR_E2E_IMAGE"
-          if [[ "$USE_EXECUTOR_ARTIFACT" == "true" ]]; then image=wegent/e2e-claudecode-executor:latest; fi
-          .github/scripts/verify-executor-e2e-image.sh "$image" "$EXECUTOR_E2E_IMAGE"
-
       - name: Run database migrations
         working-directory: ./backend
         env:
@@ -1962,11 +2030,43 @@ jobs:
           ACTIONS_ARTIFACT_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           ACTIONS_ARTIFACT_JOB: Build Backend Rust E2E Runtime
           GITHUB_TOKEN: ${{ github.token }}
+          USE_EXECUTOR_ARTIFACT: ${{ needs.build-executor-e2e-runtime.outputs.artifact }}
         run: |
+          # The Backend and fork image artifacts have independent producers.
           .github/scripts/download-actions-artifact.sh \
             backend-rs-e2e-runtime \
-            .ci-artifacts
+            .ci-artifacts &
+          pids=("$!")
+          if [[ "$USE_EXECUTOR_ARTIFACT" == "true" ]]; then
+            for part in 0 1 2 3; do
+              ACTIONS_ARTIFACT_JOB= ACTIONS_ARTIFACT_HEAD_SHA= ACTIONS_ARTIFACT_WAIT_SECONDS=0 \
+                .github/scripts/download-actions-artifact.sh \
+                  "executor-e2e-runtime-part-$part" .ci-artifacts &
+              pids+=("$!")
+            done
+          fi
+          status=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || status=$?
+          done
+          if ((status != 0)); then exit "$status"; fi
           chmod 0755 .ci-artifacts/wegent-backend-rs
+
+      - name: Restore fork Executor E2E runtime
+        if: needs.build-executor-e2e-runtime.outputs.artifact == 'true'
+        run: |
+          node .github/scripts/wework-core-e2e-transport.mjs join .ci-artifacts/e2e-claudecode-executor-image.tar.zst
+          .github/scripts/restore-executor-e2e-runtime.sh
+
+      - name: Verify Executor E2E image against the same-head binary manifest
+        env:
+          RUNTIME_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXECUTOR_E2E_IMAGE: ${{ needs.build-executor-e2e-runtime.outputs.image }}
+          USE_EXECUTOR_ARTIFACT: ${{ needs.build-executor-e2e-runtime.outputs.artifact }}
+        run: |
+          image="$EXECUTOR_E2E_IMAGE"
+          if [[ "$USE_EXECUTOR_ARTIFACT" == "true" ]]; then image=wegent/e2e-claudecode-executor:latest; fi
+          .github/scripts/verify-executor-e2e-image.sh "$image" "$EXECUTOR_E2E_IMAGE"
 
       - name: Start backend server
         env:

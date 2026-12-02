@@ -7,10 +7,10 @@ import {
 } from '../controls/ScrollArea'
 import { ArrowRightToLine, Copy, CopyCheck, TextWrap } from 'lucide-react'
 import type { CSSProperties, HTMLProps, ReactNode } from 'react'
-import { memo, useState } from 'react'
+import { memo, useContext, useState } from 'react'
 import { Button as ControlButton } from './Button'
 import { codeThemeCSS } from './codeTheme'
-import { useMarkdownServices } from './MarkdownServices'
+import { MarkdownOutputActionContext, useMarkdownServices } from './MarkdownServices'
 import { useCodeHighlight } from './useCodeHighlight'
 
 import type { HighlightedCode } from './highlightCode'
@@ -67,7 +67,8 @@ export function MarkdownCodeBlock({
   isStreaming = false,
   sourceLine,
 }: MarkdownCodeBlockProps) {
-  const { copyText, onCopy, translate: t, theme } = useMarkdownServices()
+  const { copyText, translate: t, theme } = useMarkdownServices()
+  const onOutputAction = useContext(MarkdownOutputActionContext)
   const [copied, setCopied] = useState(false)
   const text = String(children).replace(/\n$/, '')
   const language = normalizeLanguage(lang)
@@ -90,7 +91,7 @@ export function MarkdownCodeBlock({
 
   const handleCopy = async () => {
     await copyText(text)
-    onCopy?.()
+    onOutputAction?.('copy', 'code_block')
     setCopied(true)
     window.setTimeout(() => setCopied(false), 1500)
   }

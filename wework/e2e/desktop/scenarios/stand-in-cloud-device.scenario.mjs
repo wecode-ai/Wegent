@@ -3,7 +3,6 @@ import { verifyCloudTeamConversation } from '../modules/cloud-team-conversation.
 import { createCloudDingTalkStory } from '../modules/stand-in-cloud-dingtalk-story.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { createRequire } from 'node:module'
 import {
   openStandInManualCreate,
   openStandInDetails,
@@ -35,6 +34,11 @@ import {
   OFFLINE_SWITCH_COMPLETE,
 } from '../modules/stand-in-cloud-peer-client.mjs'
 import { CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID, fetchJson } from '../modules/shared.mjs'
+import {
+  createCloudColdStartModelHandler,
+  createCloudDeviceRpcClient,
+  verifyCloudDeviceKeySyncAndColdStart,
+} from '../modules/stand-in-cloud-cold-start.mjs'
 import {
   assistantMessage,
   createSse,
@@ -75,14 +79,20 @@ export function createDesktopScenario({
   workspacePath,
 }) {
   let cloud
+  const remoteClient = createCloudDeviceRpcClient({
+    getCloud: () => cloud,
+    deviceId: CLOUD_DEVICE_ID,
+    timeoutMs: uiTimeoutMs,
+  })
+  const remoteRpc = (method, params) => remoteClient.call(method, params)
   const support = createCloudDingTalkStory(
     { resultDir, uiTimeoutMs, workbenchReadyTimeoutMs, modelResponseTimeoutMs, captureScreenshot },
     remoteRpc,
     USER
   )
   let modelRequests = 0
+  const coldStartModel = createCloudColdStartModelHandler()
   const heldTurns = new Map()
-  let remoteSocket
   const peerClient = createStandInCloudPeerClient({
     resultDir,
     workspacePath,
@@ -119,37 +129,6 @@ export function createDesktopScenario({
       body: JSON.stringify({ revision: current.revision, desired: { definitions } }),
       signal: AbortSignal.timeout(uiTimeoutMs),
     })
-  }
-  async function remoteRpc(method, params) {
-    if (!remoteSocket) {
-      const { io } = createRequire(
-        new URL('../../../../packages/chat-core/package.json', import.meta.url)
-      )(process.env.WEWORK_E2E_SOCKET_IO_CLIENT || 'socket.io-client')
-      remoteSocket = io(`${cloud.backendUrl}/wework-runtime`, {
-        path: '/socket.io',
-        transports: ['websocket'],
-        auth: { token: cloud.authToken },
-        autoConnect: false,
-        forceNew: true,
-        reconnection: false,
-        timeout: uiTimeoutMs,
-      })
-      await new Promise((resolve, reject) => {
-        remoteSocket.once('connect', resolve)
-        remoteSocket.once('connect_error', reject)
-        remoteSocket.connect()
-      })
-    }
-    const ack = await remoteSocket.timeout(uiTimeoutMs).emitWithAck('runtime:request', {
-      type: 'request',
-      id: randomUUID(),
-      method,
-      params,
-      device_id: CLOUD_DEVICE_ID,
-      timeout_seconds: uiTimeoutMs / 1000,
-    })
-    assert.equal(ack.ok, true, `${method}: ${ack.error?.message}`)
-    return ack.result
   }
   async function createRole(control, name, deviceId) {
     await openStandInManualCreate(control)
@@ -455,7 +434,7 @@ export function createDesktopScenario({
     prepareApp: peerClient.prepareApp,
     async cleanup() {
       for (const { response } of heldTurns.values()) response.end()
-      remoteSocket?.disconnect()
+      remoteClient.disconnect()
       await peerClient.cleanup()
     },
     async handleHttp(req, res, url) {
@@ -464,6 +443,7 @@ export function createDesktopScenario({
         return false
       const body = await readRequestBody(req)
       const input = modelMessageText(body.input?.findLast(item => item.role === 'user'))
+      if (coldStartModel.tryRespond({ req, res, input })) return true
       const localReopened = input.includes(LOCAL_REOPEN_PROMPT)
       const reopened = input.includes(REOPEN_PROMPT) || localReopened
       const peerFallback = input.includes(PEER_FALLBACK_PROMPT)
@@ -969,6 +949,14 @@ export function createDesktopScenario({
       }
       await verifyUnreachableSourceInitialization(control, readInitialAssistant)
       await verifyRegularBinding(control, localDevice, localTeam.id)
+      const coldStartEvidence = await verifyCloudDeviceKeySyncAndColdStart({
+        cloud,
+        resultDir,
+        userId: USER,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+        observedColdStartRequests: coldStartModel.observedRequests,
+      })
       await writeFile(
         join(resultDir, 'stand-in-cloud-device-evidence.json'),
         JSON.stringify({
@@ -977,6 +965,7 @@ export function createDesktopScenario({
           roleId: role.id,
           taskId,
           modelRequests,
+          coldStartEvidence,
           realTurnCancelled: true,
           cancellation: { local: localCancelled.task.taskId, cloud: cloudCancelled.task.taskId },
           offlineBindingRetained: true,

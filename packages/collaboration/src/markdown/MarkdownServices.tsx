@@ -1,5 +1,10 @@
 import { createContext, useContext, type ReactNode } from 'react'
 
+export type MarkdownOutputKind = 'code_block' | 'table'
+export const MarkdownOutputActionContext = createContext<
+  ((action: 'copy', kind: MarkdownOutputKind) => void) | undefined
+>(undefined)
+
 export interface MarkdownFileOpenOptions {
   lineStart?: number
   lineEnd?: number
@@ -11,7 +16,6 @@ export interface MarkdownFileOpenOptions {
 export interface MarkdownServices {
   translate: (key: string, fallback?: string) => string
   copyText: (text: string) => Promise<void>
-  onCopy?: () => void
   openExternalUrl: (url: string) => void | Promise<unknown>
   openAuthorizationUrl?: (url: string) => void | boolean | Promise<unknown>
   navigateTo?: (path: string) => void

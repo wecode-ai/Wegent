@@ -2,6 +2,7 @@ import { createContext, useContext, type ReactNode } from "react";
 import type { RequestUserInputCardProps } from "./RequestUserInputCard";
 import type { ToolBlock } from "./blocks/types";
 import type { RuntimeTaskAddress } from "@wegent/chat-core/runtime";
+import type { MarkdownOutputKind } from "../markdown/MarkdownServices";
 export interface ToolInteractionServices {
   renderRequestUserInput?: (props: RequestUserInputCardProps) => ReactNode;
   requestUserInputSource?: RuntimeTaskAddress;
@@ -9,7 +10,7 @@ export interface ToolInteractionServices {
   openProxySettings?: () => void;
   onOutputAction?: (
     action: "copy" | "open_file",
-    outputKind?: "assistant_message",
+    outputKind?: "assistant_message" | MarkdownOutputKind,
   ) => void;
   readImageFile?: (path: string) => Promise<Blob>;
 }
