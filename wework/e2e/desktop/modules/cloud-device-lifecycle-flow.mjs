@@ -416,6 +416,7 @@ async function reloadConnectionsPage(control, absentSelector) {
 
 async function verifyUnmanagedCloudDeviceDeletion(control, cloud) {
   const fixtures = []
+  let verificationError
   try {
     fixtures.push(await seedUnmanagedCloudDevice(cloud, 'delete'))
     fixtures.push(await seedUnmanagedCloudDevice(cloud, 'retry'))
@@ -519,12 +520,23 @@ async function verifyUnmanagedCloudDeviceDeletion(control, cloud) {
       '[cloud-device-lifecycle] Unmanaged cloud deletion persisted across refresh and recovered after retry'
     )
     await control.command('navigate', 'body', { value: '/cloud-work' })
+  } catch (error) {
+    verificationError = error
+    throw error
   } finally {
     const cleanup = await Promise.allSettled(
       fixtures.map(fixture => deleteUnmanagedCloudDeviceFixture(cloud, fixture))
     )
     const cleanupFailure = cleanup.find(result => result.status === 'rejected')
-    if (cleanupFailure?.status === 'rejected') throw cleanupFailure.reason
+    if (cleanupFailure?.status === 'rejected') {
+      if (verificationError) {
+        throw new AggregateError(
+          [verificationError, cleanupFailure.reason],
+          'Unmanaged cloud deletion verification and fixture cleanup both failed'
+        )
+      }
+      throw cleanupFailure.reason
+    }
   }
 }
 
