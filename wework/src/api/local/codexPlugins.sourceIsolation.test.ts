@@ -15,7 +15,7 @@ import { getLocalCodexAuthStatus } from './runtimeAuthStatus'
 import { ExpiredPluginInventoryRequest } from './codexInstalledCatalog'
 import { withPersonalInventoryDetails } from './codexPersonalInventory'
 import { toInstalledPluginItem } from '@/components/plugins/installedPluginPresentation'
-import { findPackableCreatedPlugin } from '@/components/plugins/pluginOwnerLocalPackage'
+import { findPackableCreatedPlugin } from '../../../dsh/ui-plugin-center/src/pluginOwnerLocalPackage'
 import {
   clearStoredCloudConnection,
   saveStoredCloudConnection,

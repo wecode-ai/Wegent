@@ -1,9 +1,8 @@
-import { readdir, readFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 
-const SOURCE_ROOT = new URL('../src/', import.meta.url)
-const SOURCE_EXTENSIONS = new Set(['.css', '.ts', '.tsx'])
+import { rendererSourceFiles } from './lib/renderer-source-files.mjs'
 const DISALLOWED_PATTERNS = [
   {
     description: 'arbitrary Tailwind font size',
@@ -23,30 +22,20 @@ const DISALLOWED_PATTERNS = [
   },
 ]
 
-async function collectSourceFiles(directoryUrl) {
-  const entries = await readdir(directoryUrl, { withFileTypes: true })
-  const files = await Promise.all(
-    entries.map(entry => {
-      const entryUrl = new URL(`${entry.name}${entry.isDirectory() ? '/' : ''}`, directoryUrl)
-      if (entry.isDirectory()) return collectSourceFiles(entryUrl)
-      return SOURCE_EXTENSIONS.has(path.extname(entry.name)) ? [entryUrl] : []
-    })
-  )
-  return files.flat()
-}
-
 function lineNumberAt(source, index) {
   return source.slice(0, index).split('\n').length
 }
 
 const violations = []
-for (const fileUrl of await collectSourceFiles(SOURCE_ROOT)) {
-  const source = await readFile(fileUrl, 'utf8')
+for await (const file of rendererSourceFiles('{css,ts,tsx}')) {
+  // Exported HTML defines its own print typography outside the workbench.
+  if (file.endsWith(path.join('conversation-export', 'src', 'formatConversation.ts'))) continue
+  const source = await readFile(file, 'utf8')
   for (const { description, pattern } of DISALLOWED_PATTERNS) {
     for (const match of source.matchAll(pattern)) {
       violations.push({
         description,
-        file: path.relative(process.cwd(), fileUrl.pathname),
+        file: path.relative(process.cwd(), file),
         line: lineNumberAt(source, match.index ?? 0),
         value: match[0],
       })

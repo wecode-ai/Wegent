@@ -143,6 +143,15 @@ export function createOwnerFollowupStory({ tool, reply }) {
       await waitForReply(turns[0].result)
       const readTask = async id => (await rpc('runtime.tasks.get', { taskId: id })).task
       const parentThread = await waitForCompletedOwnerTaskThread(readTask, parentId, uiTimeoutMs)
+      const sidebar = JSON.parse(await control.command('snapshot', 'body')).testIds
+      assert.ok(
+        sidebar.includes('personal-stand-in-button'),
+        'The workbench sidebar must be mounted'
+      )
+      assert.ok(
+        !sidebar.includes(`runtime-local-task-row-${parentId}`),
+        'A direct conversation with a named assistant must stay out of the task list'
+      )
       const { task: original } = await rpc('runtime.tasks.get', { taskId })
       assert.equal(original.taskId, taskId)
       assert.equal(original.runtimeHandle.origin.standInId, specialist.id)

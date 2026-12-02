@@ -79,6 +79,18 @@ describe('remote runtime work cache', () => {
     localStorage.clear()
   })
 
+  test('omits direct assistant chats before discarding their identity in the offline cache', () => {
+    const remote = workspace('remote-a', 'ordinary')
+    remote.tasks.push({
+      ...remote.tasks[0],
+      taskId: 'stand-in-chat-7-role-review',
+      runtimeHandle: { origin: { type: 'stand_in_identity', userId: 7, standInId: 'review' } },
+    })
+    writeCachedRemoteRuntimeWork(OWNER, runtimeWork(remote))
+    const [project] = readCachedRemoteRuntimeWork(OWNER).projects
+    expect(project.deviceWorkspaces[0].tasks.map(task => task.taskId)).toEqual(['ordinary'])
+  })
+
   test('retains full project settings and owner identity across offline reload', () => {
     const input = runtimeWork(workspace('remote-a', 'task'))
     Object.assign(input.projects[0].project, {

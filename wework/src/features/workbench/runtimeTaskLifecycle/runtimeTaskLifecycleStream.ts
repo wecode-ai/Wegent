@@ -537,22 +537,21 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
     }
 
     // Restored active turns may not replay a start event after a renderer reload.
-    const refreshActiveSettlementChecks = () => {
-      if (disposed) return
-      const activeKeys = new Set<string>()
-      for (const address of store.getActiveTurnAddresses()) {
-        const key = runtimeConversationKey(address)
-        activeKeys.add(key)
-        watchActiveTurnSettlement(address)
+    const unsubscribeStore = store.subscribeTaskChanges((keys, before, after) => {
+      for (const key of keys) {
+        const previous = before.get(key)
+        const current = after.get(key)
+        if (
+          previous &&
+          (!current?.turn.active ||
+            runtimeConversationKey(previous.address) !== runtimeConversationKey(current.address))
+        ) {
+          clearSettlementCheck(previous.address)
+        }
+        if (current?.turn.active) watchActiveTurnSettlement(current.address)
       }
-      for (const [key, timer] of settlementChecks) {
-        if (activeKeys.has(key)) continue
-        clearTimeout(timer)
-        settlementChecks.delete(key)
-      }
-    }
-    const unsubscribeStore = store.subscribe(refreshActiveSettlementChecks)
-    refreshActiveSettlementChecks()
+    })
+    for (const address of store.getActiveTurnAddresses()) watchActiveTurnSettlement(address)
 
     const unsubscribe = services.chatStream.subscribe({
       onRuntimeSupervisorUpdated: payload => {

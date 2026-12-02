@@ -1,7 +1,7 @@
 import {
   COLLABORATION_EXP_TAB_ID,
   isCollaborationExpPath,
-} from '@/features/collaboration-exp/collaborationExpFeature'
+} from '../../../dsh/ui-collaboration-exp/routing'
 
 export type WorkspaceTabKind = 'task' | 'board' | 'agent' | 'auxiliary'
 

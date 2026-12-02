@@ -244,6 +244,16 @@ impl SocketEmitters {
         })
     }
 
+    /// Start receiving authorized Issue updates before the initial snapshot is read.
+    pub fn join_issue_chat(&self, socket_id: &str, room: &str) -> Option<()> {
+        let socket = self
+            .io
+            .of(crate::RUNTIME_NAMESPACE)?
+            .get_socket(socket_id.parse().ok()?)?;
+        socket.join(room.to_owned());
+        Some(())
+    }
+
     /// `get_participants`: an adapter RPC is delivered only by the process
     /// that has a recipient in the addressed executor room.
     pub fn has_local_runtime_recipient(&self, room: &str) -> bool {

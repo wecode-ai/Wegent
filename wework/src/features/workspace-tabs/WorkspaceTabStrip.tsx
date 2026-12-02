@@ -8,12 +8,12 @@ import {
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
 import { CloudConnectionDialog } from '@/features/cloud-connection/CloudConnectionDialog'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
-import { COLLABORATION_EXP_PATH } from '@/features/collaboration-exp/collaborationExpFeature'
+import { COLLABORATION_EXP_PATH } from '../../../dsh/ui-collaboration-exp/routing'
 import { DshIcon } from '@/features/dsh-runtime/DshIcon'
 import { resolveDshRoute } from '@/features/dsh-runtime/dshRoutes'
 import { dshWorkspaceTabRoute, dshWorkspaceTabs } from '@/features/dsh-runtime/dshWorkspaceTabs'
 import { ExperimentalBadge } from '@/features/experimental-features/ExperimentalBadge'
-import { useAppPreferenceFeatureState } from '@/features/experimental-features/useAppPreferenceFeatureState'
+import { useAvailableDshRoutes } from '@/features/dsh-runtime/useAvailableDshRoutes'
 import { useExperimentalFeaturesEnabled } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
 import { harnessAppRoute } from '@/features/harness-apps/harnessAppTabs'
 import {
@@ -296,7 +296,9 @@ export function WorkspaceTabStrip({
   const issueAssignmentCount = useIssueAssignmentCount(cloud, availableKinds.includes('board'))
   const appPreferences = useAppPreferencesState()
   const experimentalFeaturesEnabled = useExperimentalFeaturesEnabled()
-  const collaborationExperience = useAppPreferenceFeatureState('collaborationExperienceEnabled')
+  const experienceAvailable = useAvailableDshRoutes().some(
+    route => route.path === COLLABORATION_EXP_PATH
+  )
   const {
     tabs,
     openTab,
@@ -637,7 +639,7 @@ export function WorkspaceTabStrip({
                   },
                 ]
               : []),
-            ...(availableKindSet.has('auxiliary') && collaborationExperience.enabled
+            ...(availableKindSet.has('auxiliary') && experienceAvailable
               ? [
                   {
                     testId: 'workspace-tab-add-collaboration-exp',

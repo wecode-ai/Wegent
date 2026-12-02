@@ -1,3 +1,4 @@
+import { track } from '@/telemetry/client'
 import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
 import { sendTemporaryConversationMessage } from './temporaryChatConversationSend'
 import { sendTemporaryChatMessage } from './temporaryChatSend'
@@ -12,7 +13,7 @@ import { RequestUserInputComposer } from '@/components/chat/RequestUserInputComp
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { conversationOutcomePresentation } from './conversationOutcomePresentation'
-import { selectPrivateHistory } from '@/features/collaboration-exp/private/privateConversationHistory'
+import { selectPrivateHistory } from '@/lib/privateConversationHistory'
 import { useRuntimeInteractionInputHost } from '@/features/notifications/useRuntimeInteractionInputHost'
 
 import { modelSelectionKey } from '@wegent/collaboration/controls/model-ui'
@@ -784,6 +785,7 @@ export function TemporaryChatPanel({
     )
       return false
     if (modelControls && !canSendWithCurrentModel()) return false
+    track('failed_message_retry_requested', { surface: 'side_chat' })
     sessionCommands.setRetryPending(true)
     setError(null)
     try {
