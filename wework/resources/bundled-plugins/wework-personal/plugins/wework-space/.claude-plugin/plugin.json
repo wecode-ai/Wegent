@@ -3,8 +3,8 @@
   "version": "0.3.0",
   "description": "Provides project-space, Issue, attachment, and delivery tools to Wework Agent sessions.",
   "interface": {
-    "composerIcon": "./assets/icon.svg",
-    "logo": "./assets/icon.svg",
-    "brandColor": "#A85172"
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png",
+    "brandColor": "#6653D8"
   }
 }

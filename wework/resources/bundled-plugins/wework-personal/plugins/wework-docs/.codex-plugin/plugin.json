@@ -14,8 +14,8 @@
     "category": "Built-in Plugins",
     "capabilities": ["Read"],
     "defaultPrompt": "根据 Wework 文档，介绍如何开始使用并完成我的任务。",
-    "composerIcon": "./assets/icon.svg",
-    "logo": "./assets/icon.svg",
-    "brandColor": "#3978B9"
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png",
+    "brandColor": "#3478F6"
   }
 }

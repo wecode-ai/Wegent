@@ -17,8 +17,8 @@
       "帮我创建一个 Wework Core DSH 插件，并在插件调试面板中运行。",
       "检查当前项目的 Wework 插件结构、Skill 和可调试性。"
     ],
-    "composerIcon": "./assets/icon.svg",
-    "logo": "./assets/icon.svg",
-    "brandColor": "#B87930"
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png",
+    "brandColor": "#E97526"
   }
 }
