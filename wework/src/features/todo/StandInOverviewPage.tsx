@@ -552,6 +552,8 @@ export function StandInOverviewPage({
       onResolve={applyProposal}
       api={active ? api : undefined}
       deviceId={deviceId}
+      devices={props.devices}
+      runtimeWorkApi={active ? props.services.runtimeWorkApi : undefined}
     />
   )
   const proposalFailure = proposalFailureMessage && (
