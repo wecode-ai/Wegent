@@ -20,7 +20,7 @@ from app.models.project_chat_message import ProjectChatMessage
 from app.models.user import User
 from app.models.wework_notification import WeworkNotification
 from app.services.delivery.service import delivery_service
-from app.services.notification_copy import NotificationTarget
+from app.services.notification_copy import NotificationTarget, detail_preview
 from app.services.notification_target import board_notification_target
 from app.services.wework_notifications import create_notification
 
@@ -187,7 +187,8 @@ def notify_direct_human_assignment(
     """Notify a direct assignee without creating or mutating another Issue."""
 
     resolved_title = (task_title or issue.title).strip()
-    resolved_instructions = (instructions or issue.description or "").strip()
+    description = instructions if instructions is not None else issue.description
+    description = (description or "").strip()
     human_assignment_id = direct_human_assignment_id(
         issue_id=issue.id,
         assignment_id=assignment_id,
@@ -205,9 +206,9 @@ def notify_direct_human_assignment(
         round_id=DIRECT_HUMAN_ROUND_ID,
         assignment_id=assignment_id,
         task_title=resolved_title,
-        instructions=resolved_instructions or resolved_title,
+        instructions=description or resolved_title,
         workflow_stage_id=None,
-        body="这个事项已分配给你。打开后可直接处理，或按需使用 AI 辅助。",
+        body=detail_preview(description),
         action="open_issue",
         notification_target=notification_target,
     )
