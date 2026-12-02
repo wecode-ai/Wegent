@@ -2,8 +2,11 @@ import assert from 'node:assert/strict'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
 import {
   assistantMessage,
+  createSse,
   mcpToolRequestEvents,
   requestContainsToolOutput,
+  responseCompleted,
+  responseCreated,
   selectTool,
   selectedToolCall,
 } from './response-protocol.mjs'
@@ -12,6 +15,7 @@ import { waitForTestIdByText } from './workspace-flows.mjs'
 
 const QUESTION = '远端任务的发布范围是什么？'
 const ANSWER = '只交付内部版本，保留远端任务原线程。'
+const PROGRESS = '等待用户确认发布范围。'
 const COMPLETE = '远端任务已收到原事项的人工答复。'
 const CALL = 'remote-issue-handoff-question'
 const BLOCK = 'remote-issue-handoff-block'
@@ -54,11 +58,21 @@ export function createRemoteHandoff({
   let issue
   let project
   let answered = 0
+  let held
   const requests = async () =>
     (await request(`/api/v1/loop-items/${issue.id}/human-requests`)).items
 
+  function releaseModelResponse() {
+    if (!held) return
+    const { response, responseId, message } = held
+    held = undefined
+    if (!response.writableEnded && !response.destroyed)
+      response.end(createSse([responseCompleted(responseId, [message.item])]))
+  }
+
   return {
-    async events(body, serialized) {
+    cleanup: releaseModelResponse,
+    async events(body, serialized, response, responseId) {
       if (!issue) return null
       const answeredQuestion = serialized.includes(ANSWER)
       const nativeQuestionReturned = requestContainsToolOutput(body, CALL)
@@ -77,7 +91,16 @@ export function createRemoteHandoff({
       if (markedBlocking) {
         const result = JSON.parse(readMcpToolOutput(body, BLOCK))
         assert.equal(result.blocks_progress, true)
-        return [assistantMessage('等待用户确认发布范围。')]
+        assert.equal(
+          held,
+          undefined,
+          'The blocking question must leave exactly one model turn running'
+        )
+        const message = assistantMessage(PROGRESS)
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.write(createSse([responseCreated(responseId), message]))
+        held = { response, responseId, message }
+        return true
       }
       if (nativeQuestionReturned) {
         const question = await waitForValue(
@@ -144,11 +167,7 @@ export function createRemoteHandoff({
       assert.ok(question.runtime_task_id)
       const before = await waitForValue(
         () => options.readThread(question.runtime_task_id),
-        transcript =>
-          transcript.threadId &&
-          transcript.messages?.some(
-            entry => entry.role === 'assistant' && entry.content.includes('等待用户确认发布范围。')
-          ),
+        transcript => Boolean(held && transcript.threadId),
         'The blocking question must be addressed to a persisted remote thread',
         modelResponseTimeoutMs
       )
@@ -235,6 +254,27 @@ export function createRemoteHandoff({
         'clickWhenEnabled',
         surface + ' ' + id('request-user-input-submit-button')
       )
+      const queued = await waitForValue(
+        requests,
+        items => items.find(item => item.id === question.id && item.status === 'answering'),
+        'The remote answer was not saved as queued while the original turn was running',
+        uiTimeoutMs
+      )
+      assert.ok(queued.answer_message_id)
+      assert.equal(queued.waiting_since, returned.waiting_since)
+      assert.equal(queued.blocks_progress, true)
+      assert.equal(queued.runtime_device_id, deviceId)
+      assert.equal(queued.runtime_task_id, question.runtime_task_id)
+      assert.ok(held, 'The original cloud model stream must remain open while the answer is queued')
+      const running = await options.readTask(question.runtime_task_id)
+      assert.equal(running.running, true)
+      assert.equal(running.threadId, before.threadId)
+      assert.equal(
+        answered,
+        0,
+        'The model must not receive the answer while the prior turn is held'
+      )
+      releaseModelResponse()
       const resolved = await waitForValue(
         requests,
         items => items.find(item => item.id === question.id && item.status === 'resolved'),
@@ -242,7 +282,7 @@ export function createRemoteHandoff({
         modelResponseTimeoutMs
       )
       assert.equal(resolved.runtime_task_id, question.runtime_task_id)
-      assert.ok(resolved.answer_message_id)
+      assert.equal(resolved.answer_message_id, queued.answer_message_id)
       assert.deepEqual(
         resolved.events.slice(-2).map(event => event.type),
         ['answered', 'accepted']
@@ -251,6 +291,9 @@ export function createRemoteHandoff({
         () => options.readThread(question.runtime_task_id),
         value =>
           value.threadId === before.threadId &&
+          value.messages?.some(
+            entry => entry.role === 'assistant' && entry.content.includes(PROGRESS)
+          ) &&
           value.messages?.some(
             entry => entry.role === 'assistant' && entry.content.includes(COMPLETE)
           ),

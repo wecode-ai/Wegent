@@ -479,7 +479,8 @@ export function createDesktopScenario({
         writeEvents(response, responseId, [assistantMessage('Ready')])
         return true
       }
-      const handoffEvents = await handoff.events(body, serialized)
+      const handoffEvents = await handoff.events(body, serialized, response, responseId)
+      if (handoffEvents === true) return true
       if (handoffEvents) {
         writeEvents(response, responseId, handoffEvents)
         return true
@@ -1097,15 +1098,21 @@ export function createDesktopScenario({
       assert.equal((await coordinatorBinding()).binding.enabled, false)
       await control.command('clickWhenEnabled', '[data-testid="project-coordinator-close"]')
       await control.command('waitFor', dialog, { visible: false })
-      await withCloudRuntimeRequest(cloudEnvironment, rpc =>
-        handoff.verify(control, {
-          project,
-          leader: LEADER,
-          ownerId: owner.id,
-          readThread: taskId =>
-            rpc('runtime.tasks.transcript', { taskId }, REMOTE_DOCKER_DEVICE_ID),
-        })
-      )
+      await withCloudRuntimeRequest(cloudEnvironment, async rpc => {
+        try {
+          await handoff.verify(control, {
+            project,
+            leader: LEADER,
+            ownerId: owner.id,
+            readThread: taskId =>
+              rpc('runtime.tasks.transcript', { taskId }, REMOTE_DOCKER_DEVICE_ID),
+            readTask: async taskId =>
+              (await rpc('runtime.tasks.get', { taskId }, REMOTE_DOCKER_DEVICE_ID)).task,
+          })
+        } finally {
+          handoff.cleanup()
+        }
+      })
     },
 
     diagnostics() {
