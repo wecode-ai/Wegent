@@ -425,7 +425,7 @@ export function usePluginsWorkspaceController({
   const marketplaceUninstallId = (item: PluginMarketplaceItem) =>
     resolveMarketplaceUninstallId(item, installedPlugins)
   const confirmUninstallPlugin = () => {
-    if (!pendingPluginUninstall) return
+    if (!pendingPluginUninstall || reconciliationBlocksActions) return
     const { id, name } = pendingPluginUninstall
     setPendingPluginUninstall(null)
     uninstallInstalledPlugin(id, name)

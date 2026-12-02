@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    attachments::upload::Param, auth::SessionUser, http_compat::FastApiError, state::AppState,
+    attachments::upload::Param,
+    auth::{RuntimeAccount, SessionUser},
+    http_compat::FastApiError,
+    state::AppState,
 };
 
 const NAMESPACE: &str = "personal-assistant";
@@ -357,7 +360,7 @@ async fn lock_account_owner(tx: &mut impl MysqlTransaction, user: i64) -> MysqlR
 #[brz_http_server::get("/api/v1/personal-assistant")]
 async fn get(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
 ) -> Result<Value, FastApiError> {
     read_account(&state.mysql, i64::from(user.id))
         .await
