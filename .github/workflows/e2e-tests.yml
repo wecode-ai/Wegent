@@ -634,7 +634,7 @@ jobs:
             providerShardIndex: 3
           - shardIndex: 2
             shardTotal: 8
-            dingtalkOAuth: true
+            dingtalkOAuth: false
             providerShardIndex: 2
           - shardIndex: 3
             shardTotal: 8
@@ -643,10 +643,11 @@ jobs:
           - shardIndex: 4
             shardTotal: 8
             dingtalkOAuth: false
-            providerShardIndex: 4
+            # Shard 4 already runs the serial knowledge remote index suite.
+            providerShardIndex: 8
           - shardIndex: 5
             shardTotal: 8
-            dingtalkOAuth: false
+            dingtalkOAuth: true
             providerShardIndex: 5
           - shardIndex: 6
             shardTotal: 8
@@ -660,7 +661,7 @@ jobs:
           - shardIndex: 8
             shardTotal: 8
             dingtalkOAuth: false
-            providerShardIndex: 8
+            providerShardIndex: 4
 
     services:
       mysql:
@@ -672,7 +673,7 @@ jobs:
           --health-cmd="mysqladmin ping"
           --health-interval=2s
           --health-timeout=5s
-          --health-start-period=5s
+          --health-start-period=45s
           --health-retries=30
 
       redis:
@@ -1467,7 +1468,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      # Run 41478921743: OAuth took 162s on the 862s shard 1; shard 2 took 545s.
+      # Run 46458639799: OAuth took 158s on the 675s shard 2; shard 5 took 340s.
       # Keep its HTTPS fixture, sole NET_ADMIN grant and report on the same runner.
       - name: Run DingTalk document protocol integration tests
         id: dingtalk_oauth_e2e
@@ -1672,7 +1673,7 @@ jobs:
           retention-days: 7
 
   executor-e2e-tests:
-    name: Executor E2E Tests (${{ matrix.suite }})
+    name: Executor E2E Tests (${{ matrix.name }})
     permissions:
       actions: read
       contents: read
@@ -1686,8 +1687,19 @@ jobs:
         include:
           - suite: device
             project: executor-device-chromium
+            name: device-conversations
+            spec: 'agent-conversation-regression\.spec\.ts$'
+            deviceChecks: false
+          - suite: device
+            project: executor-device-chromium
+            name: device-lifecycle
+            spec: '^(?!.*agent-conversation-regression\.spec\.ts$).*\.spec\.ts$'
+            deviceChecks: true
           - suite: sandbox
             project: executor-chromium
+            name: sandbox
+            spec: ''
+            deviceChecks: false
 
     services:
       mysql:
@@ -2122,7 +2134,7 @@ jobs:
             || (cat backend/backend.log && cat backend/chat_shell.log && cat frontend/next-dev.log && cat frontend/mock-model-server.log && cat executor/local-executor.log && cat executor_manager/executor_manager.log && cat backend/executor-recovery.log && exit 1)
 
       - name: Run Executor Manager resilience E2E tests
-        if: matrix.suite == 'device'
+        if: matrix.deviceChecks
         working-directory: ./executor_manager
         env:
           E2E_REDIS_URL: redis://localhost:6379/15
@@ -2131,7 +2143,7 @@ jobs:
         run: uv run pytest e2e_tests/ --no-cov -v
 
       - name: Verify retired artifact revision against real MySQL
-        if: matrix.suite == 'device'
+        if: matrix.deviceChecks
         working-directory: ./backend
         env:
           WEGENT_MIGRATION_TEST_DATABASE_URL: mysql+pymysql://root:test123@localhost:3306/wegent_test
@@ -2141,6 +2153,7 @@ jobs:
       - name: Run Executor E2E tests
         env:
           E2E_EXECUTOR_PROJECT: ${{ matrix.project }}
+          E2E_EXECUTOR_SPEC_FILTER: ${{ matrix.spec }}
           DATABASE_URL: mysql+pymysql://root:test123@localhost:3306/wegent_test
           PLATFORM_E2E_IMAGE: ${{ needs.prepare-platform-e2e-image.outputs.image }}
           E2E_BASE_URL: http://localhost:3000
@@ -2166,6 +2179,10 @@ jobs:
           repository_name="${GITHUB_REPOSITORY##*/}"
           container_workspace="/__w/$repository_name/$repository_name"
           playwright_status=0
+          spec_arguments=()
+          if [[ -n "$E2E_EXECUTOR_SPEC_FILTER" ]]; then
+            spec_arguments+=("$E2E_EXECUTOR_SPEC_FILTER")
+          fi
           docker run --rm \
             --network bridge \
             --add-host wegent-e2e-runner:host-gateway \
@@ -2201,7 +2218,7 @@ jobs:
             --env GITHUB_RUN_ATTEMPT \
             --env CI \
             "$PLATFORM_E2E_IMAGE" \
-            node ./node_modules/@playwright/test/cli.js test --project="$E2E_EXECUTOR_PROJECT" || playwright_status=$?
+            node ./node_modules/@playwright/test/cli.js test --project="$E2E_EXECUTOR_PROJECT" "${spec_arguments[@]}" || playwright_status=$?
 
           sandbox_probe_status=0
           if [[ -n "$sandbox_probe_pid" ]]; then
@@ -2210,7 +2227,7 @@ jobs:
           [[ "$playwright_status" == 0 && "$sandbox_probe_status" == 0 ]]
 
       - name: Run Responses device cancellation E2E
-        if: matrix.suite == 'device'
+        if: matrix.deviceChecks
         working-directory: ./backend
         env:
           E2E_API_URL: http://127.0.0.1:8000
@@ -2220,7 +2237,7 @@ jobs:
         run: uv run --no-sync python -m tests.e2e.responses_device_cancel
 
       - name: Run cloud model gateway Goal recovery E2E
-        if: ${{ !matrix.suite || matrix.suite == 'device' }}
+        if: matrix.deviceChecks
         working-directory: ./backend
         env:
           E2E_API_URL: http://127.0.0.1:8000
@@ -2399,7 +2416,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: blob-report-executor-${{ matrix.suite }}
+          name: blob-report-executor-${{ matrix.name }}
           path: frontend/blob-report/
           retention-days: 14
 
@@ -2415,7 +2432,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: playwright-traces-executor-${{ matrix.suite }}
+          name: playwright-traces-executor-${{ matrix.name }}
           path: |
             frontend/test-results/
             frontend/test-results-stalled/
@@ -2425,7 +2442,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: backend-logs-executor-${{ matrix.suite }}
+          name: backend-logs-executor-${{ matrix.name }}
           path: |
             backend/backend.log
             backend/executor-recovery.log

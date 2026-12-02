@@ -48,6 +48,7 @@ export interface Delivery {
   status: 'draft' | 'delivered'
   created_at: string
   delivered_at: string | null
+  delivery_correlation_id?: string | null
   assets: DeliveryAsset[]
   fulfillments: DeliveryFulfillment[]
 }
