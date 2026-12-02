@@ -1,3 +1,5 @@
+import { createDesktopScenario as createSubagentInterruption } from '../scenarios/streaming-subagent-interruption.scenario.mjs'
+import { waitForRestoredTranscript } from './transcript-restoration.mjs'
 import { resumeBrowserTaskHistory } from '../scenarios/browser-history-resume-regression.mjs'
 import { waitForCompletedOwnerTaskThread } from './runtime-task-evidence.mjs'
 import { createDesktopScenario as createGoalStateSync } from '../scenarios/goal-state-sync.scenario.mjs'
@@ -1225,6 +1227,52 @@ async function verifyCloudCheckpoint({
         readCloudTask: verifySubmittedTask,
       })
       await withScenario(childApproval, () => childApproval.verify(control))
+      setPhase('cloud-subagent-interruption')
+      const readCloudTask = async () => {
+        const address = await verifySubmittedTask()
+        const { task } = await withCloudRuntimeRequest(cloudEnvironment, request =>
+          request('runtime.tasks.get', { address }, address.deviceId)
+        )
+        assert.ok(task?.threadId, 'The owning cloud executor must persist the parent thread')
+        return { ...address, threadId: task.threadId }
+      }
+      const interruption = createSubagentInterruption({
+        resultDir,
+        workspacePath,
+        uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        modelResponseTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+        cloud: {
+          async openProject() {
+            await control.command('clickWhenEnabled', newChatSelector)
+            await selectE2EModel(control)
+          },
+          readTask: readCloudTask,
+          async interrupt({ taskId }) {
+            await cloudEnvironment.restartCloudExecutor()
+            const readyCount = control.readyCount
+            await control.command('reloadMainWindow', 'body')
+            await withTimeout(
+              control.awaitReadyAfter(readyCount),
+              WORKBENCH_READY_TIMEOUT_MS,
+              'Wework did not reconnect after the cloud subagent interruption'
+            )
+            await control.command(
+              'clickWhenEnabled',
+              `[data-testid="runtime-local-task-row-${taskId}"]`,
+              { timeoutMs: WORKBENCH_READY_TIMEOUT_MS }
+            )
+            await waitForRestoredTranscript(control, taskId, WORKBENCH_READY_TIMEOUT_MS)
+          },
+          async verifyRestoredTask(address) {
+            assert.deepEqual(await readCloudTask(), address)
+          },
+        },
+      })
+      try {
+        await withScenario(interruption, () => interruption.verify(control))
+      } finally {
+        interruption.cleanup()
+      }
       return
     }
     case 'conversation-state': {
