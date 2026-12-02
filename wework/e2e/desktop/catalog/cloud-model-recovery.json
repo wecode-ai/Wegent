@@ -20,6 +20,7 @@
   "scenarioOnly": true,
   "paths": [
     "wework/e2e/desktop/modules/cloud-question-attachments.mjs",
+    "wework/e2e/desktop/modules/cloud-consecutive-questions.mjs",
     "wework/e2e/desktop/modules/runtime-im-questions.mjs",
     "wework/e2e/desktop/modules/runtime-im-question-understanding.mjs",
     "backend/app/services/im/question_context.py",

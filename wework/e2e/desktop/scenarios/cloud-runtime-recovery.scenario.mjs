@@ -23,6 +23,7 @@ import { waitForTranscriptState } from '../modules/transcript-restoration.mjs'
 import { createRuntimeNotificationReconnect } from '../modules/runtime-notification-reconnect.mjs'
 import { createRuntimeImQuestions } from '../modules/runtime-im-questions.mjs'
 import { createCloudQuestionAttachments } from '../modules/cloud-question-attachments.mjs'
+import { createCloudConsecutiveQuestions } from '../modules/cloud-consecutive-questions.mjs'
 
 const PROMPT = 'WEWORK_E2E_CLOUD_STREAM_RECOVERY'
 const PARTIAL = 'CLOUD_STREAM_PARTIAL'
@@ -42,6 +43,7 @@ export function createDesktopScenario(options) {
   const notifications = createRuntimeNotificationReconnect(options)
   const questions = createRuntimeImQuestions(options)
   const questionFiles = createCloudQuestionAttachments(options)
+  const consecutiveQuestions = createCloudConsecutiveQuestions(options)
   const appEnvironment = { ...existing.appEnvironment }
   let cloud
   let proxy
@@ -78,7 +80,8 @@ export function createDesktopScenario(options) {
         return false
       const body = await readRequestBody(request)
       if (handleEmptyReplyPrediction(body, response)) return true
-      const questionEvents = questionFiles.respond(body)
+      const questionEvents =
+        questionFiles.respond(body) ?? (await consecutiveQuestions.respond(body))
       if (questionEvents) {
         response.writeHead(200, { 'content-type': 'text/event-stream' })
         response.end(
@@ -208,6 +211,7 @@ export function createDesktopScenario(options) {
       active = true
       try {
         await questionFiles.verify(cloud, control)
+        await consecutiveQuestions.verify(cloud, control)
       } finally {
         active = false
       }
