@@ -15,6 +15,7 @@ def upgrade() -> None:
     user_id BIGINT NOT NULL,
     device_record_id BIGINT NOT NULL,
     version BIGINT NOT NULL DEFAULT 1,
+    execution_version BIGINT NOT NULL DEFAULT 1,
     next_run_at DATETIME(6) NULL,
     last_run_at DATETIME(6) NULL,
     imported_device_id BIGINT NULL,
@@ -45,6 +46,7 @@ def upgrade() -> None:
     updated_at DATETIME(6) NOT NULL,
     check_after DATETIME(6) NULL,
     UNIQUE KEY uq_wework_automation_run (automation_id, request_key),
+    KEY ix_wework_automation_active_run (automation_id, status),
     KEY ix_wework_automation_history (automation_id, id),
     KEY ix_wework_automation_check (check_after, id),
     KEY ix_wework_automation_device_runs (device_record_id, status)
@@ -55,6 +57,7 @@ def upgrade() -> None:
     user_id BIGINT NOT NULL,
     sandbox_id VARCHAR(191) COLLATE utf8mb4_bin NOT NULL,
     state VARCHAR(16) NOT NULL,
+    backup_verified BOOL NOT NULL DEFAULT 0,
     created_at DATETIME(6) NOT NULL,
     check_after DATETIME(6) NULL,
     PRIMARY KEY (user_id, sandbox_id),

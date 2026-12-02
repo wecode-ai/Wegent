@@ -11,7 +11,7 @@ use super::model::{Definition, Schedule, Target};
 use crate::device_identity::{DeviceKindRow, lock_device_owner, resolve_owned_device_alias_on};
 use crate::{AppState, http_compat::FastApiError};
 
-const COLUMNS: &str = "k.id,k.user_id,k.name,k.json,s.device_record_id,s.version, \
+const COLUMNS: &str = "k.id,k.user_id,k.name,k.json,s.device_record_id,s.version,s.execution_version, \
     s.next_run_at,s.last_run_at,k.created_at,k.updated_at,d.is_active AS device_active";
 const FROM: &str = " FROM wework_automation_schedules s JOIN kinds k ON k.id=s.automation_id \
     AND k.user_id=s.user_id AND k.kind='WeworkAutomation' AND k.namespace='default' AND k.is_active \
@@ -28,6 +28,7 @@ pub(super) struct Arrangement {
     json: Json<Value>,
     pub device_record_id: i64,
     pub version: i64,
+    pub execution_version: i64,
     pub next_run_at: Option<NaiveDateTime>,
     pub last_run_at: Option<NaiveDateTime>,
     created_at: NaiveDateTime,
@@ -274,7 +275,7 @@ pub(super) async fn create(
     definition: Definition,
 ) -> Result<Arrangement, FastApiError> {
     let now = Utc::now().naive_utc();
-    definition.validate(now)?;
+    definition.validate()?;
     let next = next_if_enabled(&definition, now, false)?;
     let name = super::random_id().map_err(|_| crate::devices::internal_error())?;
     let inserted = app
@@ -358,11 +359,9 @@ pub(super) async fn update(
     change: Change,
 ) -> Result<Arrangement, FastApiError> {
     let now = Utc::now().naive_utc();
-    definition.validate(now)?;
+    definition.validate()?;
     let old = current.definition()?;
-    let rescheduled = old.timezone != definition.timezone
-        || serde_json::to_value(&old.schedule).ok()
-            != serde_json::to_value(&definition.schedule).ok();
+    let rescheduled = old.timezone != definition.timezone || old.schedule != definition.schedule;
     let target_changed =
         old.execution.target().device_id != definition.execution.target().device_id;
     if target_changed && !matches!(change, Change::Rebind) {
@@ -370,8 +369,17 @@ pub(super) async fn update(
     }
     let keep_due =
         !rescheduled && old.enabled && definition.enabled && !matches!(change, Change::Rebind);
-    let next = next_if_enabled(&definition, now, false)?;
+    let next = if keep_due {
+        None
+    } else {
+        next_if_enabled(&definition, now, false)?
+    };
     let device_required = matches!(change, Change::Rebind) || !old.enabled && definition.enabled;
+    let execution_changed = rescheduled
+        || old.enabled != definition.enabled
+        || old.prompt != definition.prompt
+        || old.execution != definition.execution
+        || matches!(change, Change::Rebind);
     let updated = app.mysql.with_transaction(async |tx| {
         lock_device_owner(tx, current.user_id).await?;
         let Some(row) = lock_arrangement(tx, current.user_id, current.id).await? else { return Ok(false) };
@@ -390,10 +398,12 @@ pub(super) async fn update(
         };
         tx.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec',CAST(? AS JSON)),updated_at=UTC_TIMESTAMP(6) WHERE id=?",
             (Json(json!(definition)), current.id)).await?;
-        tx.execute("UPDATE wework_automation_schedules SET version=version+1,device_record_id=?,next_run_at=?, \
+        tx.execute("UPDATE wework_automation_schedules SET version=version+1,execution_version=execution_version+?,device_record_id=?,next_run_at=?, \
             last_run_at=IF(?,NULL,last_run_at) WHERE automation_id=?",
-            (record_id, next, rescheduled, current.id)).await?;
-        supersede_pending(tx, current.id).await?;
+            (i32::from(execution_changed), record_id, next, rescheduled, current.id)).await?;
+        if execution_changed {
+            supersede_pending(tx, current.id).await?;
+        }
         Ok(true)
     }).await.map_err(storage_error)?;
     if !updated {
@@ -518,7 +528,7 @@ pub(super) async fn insert_run(
         "INSERT INTO wework_automation_runs (automation_id,user_id,device_record_id,device_id, \
          definition_version,request_key,trigger_type,scheduled_for,status,reason,created_at,updated_at,check_after) \
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,IF(?='pending',?,NULL)) ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)",
-        (arrangement.id,arrangement.user_id,arrangement.device_record_id,device_id,arrangement.version,
+        (arrangement.id,arrangement.user_id,arrangement.device_record_id,device_id,arrangement.execution_version,
             run.key,run.trigger,run.scheduled_for,status,reason,run.time,run.time,status,run.time),
     ).await?;
     Ok(result.last_insert_id as i64)
@@ -593,13 +603,23 @@ pub(super) async fn scheduled(
         return Ok(());
     };
     let once = matches!(definition.schedule, Schedule::OneTime { .. });
-    let next = definition.schedule.next(now, &definition.timezone, true);
-    let (status, reason) = match (ready, at + chrono::Duration::minutes(1) < now, &next, once) {
-        (_, _, Err(_), _) => ("needs_attention", Some("schedule_unavailable")),
-        (_, true, _, true) => ("needs_attention", Some("missed_one_time")),
-        (false, _, _, true) => ("needs_attention", Some("device_unavailable")),
-        (false, _, _, false) => ("skipped", Some("device_unavailable")),
-        (_, true, _, false) => ("skipped", Some("missed_occurrence")),
+    let next = definition
+        .schedule
+        .next(now, &definition.timezone, true)
+        .unwrap_or_else(|reason| {
+            tracing::warn!(
+                automation_id = row.id,
+                reason,
+                "next cloud automation occurrence unavailable"
+            );
+            // Keep the cursor for calendar recovery. The occurrence key makes retries idempotent.
+            Some(at)
+        });
+    let (status, reason) = match (ready, at + chrono::Duration::minutes(1) < now, once) {
+        (_, true, true) => ("needs_attention", Some("missed_one_time")),
+        (false, _, true) => ("needs_attention", Some("device_unavailable")),
+        (false, _, false) => ("skipped", Some("device_unavailable")),
+        (_, true, false) => ("skipped", Some("missed_occurrence")),
         _ => ("pending", None),
     };
     let key = format!("scheduled:{}", at.and_utc().timestamp_micros());
@@ -612,7 +632,7 @@ pub(super) async fn scheduled(
             trigger:"scheduled",key:&key,scheduled_for:at,time:now,status,reason,
         }).await?;
         tx.execute("UPDATE wework_automation_schedules SET next_run_at=?,last_run_at=? WHERE automation_id=?",
-            (next.unwrap_or(Some(at)), now, row.id)).await?;
+            (next, now, row.id)).await?;
         Ok(())
     }).await.map_err(storage_error)
 }

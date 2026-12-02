@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use brz_mysql::{FromMysqlRow, MysqlTransaction};
-use chrono::Utc;
+use chrono::{NaiveDateTime, Utc};
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 
@@ -28,6 +28,7 @@ pub(crate) const SCAN: &str = "wework_cloud_automations";
 const EXECUTE_METHOD: &str = "runtime.automations.execute_cloud";
 const RECEIPT_METHOD: &str = "runtime.tasks.commands.get";
 const RPC_TIMEOUT: Duration = Duration::from_secs(8);
+const CHECK_BATCH_SIZE: usize = 32;
 
 pub(crate) fn register(registry: &mut BackgroundJobRegistry, app: Arc<AppState>) -> Result<()> {
     registry.register(SCAN, move |context, _| {
@@ -42,6 +43,12 @@ pub(crate) fn register(registry: &mut BackgroundJobRegistry, app: Arc<AppState>)
 #[derive(FromMysqlRow)]
 struct Check {
     id: i64,
+}
+
+#[derive(FromMysqlRow)]
+struct DueCheck {
+    id: i64,
+    check_after: NaiveDateTime,
 }
 
 async fn scan(app: &AppState, context: &JobContext) -> Result<Value> {
@@ -74,7 +81,10 @@ async fn scan_inner(app: &AppState, context: &JobContext) -> Result<Value> {
             {
                 continue;
             }
-            Some(device) => online(app, row.user_id, &device).await,
+            Some(device) => match online(app, row.user_id, &device).await {
+                Ok(ready) => ready,
+                Err(_) => continue,
+            },
             None => false,
         };
         if store::scheduled(app, &row, ready, now).await.is_err() {
@@ -85,30 +95,61 @@ async fn scan_inner(app: &AppState, context: &JobContext) -> Result<Value> {
         }
     }
 
-    let checks: Vec<Check> = app.mysql.fetch_all(
-        "SELECT id FROM wework_automation_runs WHERE check_after<=? ORDER BY check_after,id LIMIT 32", (now,),
-    ).await?;
-    stream::iter(checks).for_each_concurrent(8, |check| async move {
-        if !context.cancellation.is_cancelled() && let Err(error) = check_run(app, check.id).await {
-            tracing::warn!(run_id=check.id, error=%error, "cloud automation dispatch check failed");
-        }
-    }).await;
+    drain_checks(app, context, now).await?;
     Ok(json!({"status":"ok"}))
 }
 
-pub(super) async fn online(app: &AppState, owner: i64, device: &DeviceKindRow) -> bool {
+async fn drain_checks(app: &AppState, context: &JobContext, cutoff: NaiveDateTime) -> Result<()> {
+    let mut cursor_time = NaiveDateTime::new(
+        chrono::NaiveDate::from_ymd_opt(1000, 1, 1).unwrap(),
+        chrono::NaiveTime::MIN,
+    );
+    let mut cursor_id = 0_i64;
+    while !context.cancellation.is_cancelled() {
+        let checks: Vec<DueCheck> = app
+            .mysql
+            .fetch_all(
+                "SELECT id,check_after FROM wework_automation_runs WHERE check_after<=? AND \
+             (check_after>? OR (check_after=? AND id>?)) ORDER BY check_after,id LIMIT ?",
+                (
+                    cutoff,
+                    cursor_time,
+                    cursor_time,
+                    cursor_id,
+                    CHECK_BATCH_SIZE as i64,
+                ),
+            )
+            .await?;
+        let Some(last) = checks.last() else { break };
+        (cursor_time, cursor_id) = (last.check_after, last.id);
+        let full = checks.len() == CHECK_BATCH_SIZE;
+        stream::iter(checks).for_each_concurrent(8, |check| async move {
+            if !context.cancellation.is_cancelled() && let Err(error) = check_run(app, check.id).await {
+                tracing::warn!(run_id=check.id, error=%error, "cloud automation dispatch check failed");
+            }
+        }).await;
+        if !full {
+            break;
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn online(
+    app: &AppState,
+    owner: i64,
+    device: &DeviceKindRow,
+) -> Result<bool, FastApiError> {
     let Some(route) = identity_from_device(device) else {
-        return false;
+        return Ok(false);
     };
-    crate::device_online_state::read_online_state::<Value>(
+    let state = crate::device_online_state::read_online_state::<Value>(
         app.redis.as_ref(),
         owner,
         &route.runtime_device_id,
     )
-    .await
-    .ok()
-    .flatten()
-    .is_some_and(|state| state["socket_id"].as_str().is_some_and(|id| !id.is_empty()))
+    .await?;
+    Ok(state.is_some_and(|state| state["socket_id"].as_str().is_some_and(|id| !id.is_empty())))
 }
 
 fn command_id(run: &Run) -> String {
@@ -181,10 +222,11 @@ async fn check_run(app: &AppState, id: i64) -> Result<()> {
         .await;
     };
     if run.status == "pending" {
-        if !online(app, run.user_id, &device).await {
-            return offline_pending(app, &run).await;
-        }
-        return start(app, &run, &device).await;
+        return match online(app, run.user_id, &device).await {
+            Ok(true) => start(app, &run, &device).await,
+            Ok(false) => offline_pending(app, &run).await,
+            Err(_) => recheck(app, &run).await,
+        };
     }
     if matches!(run.status.as_str(), "dispatching" | "running") {
         if run.runtime_instance_id.as_deref() != route.runtime_instance_id.as_deref() {
@@ -218,7 +260,9 @@ async fn check_run(app: &AppState, id: i64) -> Result<()> {
                 )
                 .await;
             }
-            _ if run.status == "dispatching" && online(app, run.user_id, &device).await => {
+            _ if run.status == "dispatching"
+                && matches!(online(app, run.user_id, &device).await, Ok(true)) =>
+            {
                 return start(app, &run, &device).await;
             }
             _ => return recheck(app, &run).await,
@@ -231,7 +275,7 @@ async fn offline_pending(app: &AppState, run: &Run) -> Result<()> {
     let Some(arrangement) = store::by_id(app, run.automation_id, run.user_id).await? else {
         return status(app, run, "cancelled", Some("arrangement_deleted"), false).await;
     };
-    if arrangement.version != run.definition_version {
+    if arrangement.execution_version != run.definition_version {
         return status(app, run, "cancelled", Some("configuration_changed"), false).await;
     }
     let definition = arrangement
@@ -249,7 +293,7 @@ async fn start(app: &AppState, run: &Run, device: &DeviceKindRow) -> Result<()> 
     let Some(arrangement) = store::by_id(app, run.automation_id, run.user_id).await? else {
         return status(app, run, "cancelled", Some("arrangement_deleted"), false).await;
     };
-    if arrangement.version != run.definition_version {
+    if arrangement.execution_version != run.definition_version {
         return status(app, run, "cancelled", Some("configuration_changed"), false).await;
     }
     let definition = arrangement
@@ -395,7 +439,7 @@ pub(super) async fn admit(
             "SELECT r.id FROM wework_automation_runs r JOIN wework_automation_schedules s ON s.automation_id=r.automation_id \
              JOIN kinds k ON k.id=r.automation_id AND k.is_active AND k.kind='WeworkAutomation' AND k.namespace='default' \
              WHERE r.id=? AND r.user_id=? AND r.admission_token=? AND r.status='dispatching' \
-             AND s.version=r.definition_version AND s.device_record_id=r.device_record_id",
+             AND s.execution_version=r.definition_version AND s.device_record_id=r.device_record_id",
             (id, owner, token),
         ).await?;
         Ok(allowed.is_some())

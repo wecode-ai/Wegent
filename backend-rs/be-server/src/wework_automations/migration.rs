@@ -146,7 +146,7 @@ fn validate_legacy(legacy: &mut Legacy, device: &DeviceKindRow) -> Result<(), Fa
             "The device returned an invalid arrangement identity",
         ));
     }
-    legacy.definition.validate(Utc::now().naive_utc())
+    legacy.definition.validate()
 }
 
 async fn import_one(
@@ -218,17 +218,19 @@ async fn import_run(
     Ok(())
 }
 
-pub(crate) async fn begin_device_deletion(
+async fn begin_device_deletion(
     app: &AppState,
     owner: i64,
     sandbox: &str,
+    backup_verified: bool,
 ) -> Result<(), FastApiError> {
     app.mysql.with_transaction(async |tx| {
         lock_device_owner(tx, owner).await?;
-        tx.execute("INSERT INTO wework_automation_device_deletions (user_id,sandbox_id,state,created_at,check_after) \
-            VALUES (?,?,'deleting',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)+INTERVAL 2 MINUTE) \
-            ON DUPLICATE KEY UPDATE check_after=IF(state='deleting',VALUES(check_after),NULL)",
-            (owner,sandbox)).await?;
+        tx.execute("INSERT INTO wework_automation_device_deletions (user_id,sandbox_id,state,backup_verified,created_at,check_after) \
+            VALUES (?,?,'deleting',?,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)+INTERVAL 2 MINUTE) \
+            ON DUPLICATE KEY UPDATE backup_verified=backup_verified OR VALUES(backup_verified), \
+              check_after=IF(state='deleting',VALUES(check_after),NULL)",
+            (owner,sandbox,backup_verified)).await?;
         Ok(())
     }).await.map_err(store::storage_error)
 }
@@ -325,28 +327,49 @@ pub(crate) async fn prepare_admin_deletion(
     app: &AppState,
     owner: i64,
     record_id: i64,
+    sandbox: &str,
     allow_unverified: bool,
 ) -> Result<(), FastApiError> {
     let device = store::bound_device(app, owner, record_id)
         .await
         .map_err(store::storage_error)?
         .ok_or_else(|| store::conflict("The execution device is unavailable"))?;
-    ensure_deletion_snapshot(app, owner, &device, allow_unverified).await
+    if store::sandbox(&device) != Some(sandbox) {
+        return Err(store::conflict("The execution device changed"));
+    }
+    prepare_device_deletion(app, owner, &device, sandbox, allow_unverified).await
 }
 
-pub(super) async fn ensure_deletion_snapshot(
+pub(super) async fn prepare_device_deletion(
     app: &AppState,
     owner: i64,
     device: &DeviceKindRow,
+    sandbox: &str,
     allow_unverified: bool,
 ) -> Result<(), FastApiError> {
-    if !allow_unverified
-        && store::deletion_state(app, owner, device)
+    if !allow_unverified {
+        let backup_verified: Option<(bool,)> = app.mysql.fetch_optional(
+            "SELECT backup_verified FROM wework_automation_device_deletions WHERE user_id=? AND sandbox_id=?",
+            (owner, sandbox),
+        )
             .await
-            .map_err(store::storage_error)?
-            .is_none()
-    {
-        migrate(app, owner, device).await.map_err(|error| {
+            .map_err(store::storage_error)?;
+        if !matches!(backup_verified, Some((true,))) {
+            snapshot_for_deletion(app, owner, device).await?;
+        }
+    }
+    begin_device_deletion(app, owner, sandbox, !allow_unverified).await
+}
+
+async fn snapshot_for_deletion(
+    app: &AppState,
+    owner: i64,
+    device: &DeviceKindRow,
+) -> Result<(), FastApiError> {
+    migrate(app, owner, device)
+        .await
+        .map(|_| ())
+        .map_err(|error| {
             tracing::warn!(
                 device_record_id = device.id,
                 status = error.status().as_u16(),
@@ -356,9 +379,7 @@ pub(super) async fn ensure_deletion_snapshot(
                 brz_http_server::StatusCode::CONFLICT,
                 json!({"detail":{"code":"cloud_automation_backup_unverified"}}),
             )
-        })?;
-    }
-    Ok(())
+        })
 }
 
 pub(crate) async fn abort_device_deletion(

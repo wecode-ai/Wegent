@@ -1756,8 +1756,11 @@ export function createHybridWorkbenchServices(
     },
     async getAutomation(automationId) {
       if (savedAutomations.has(automationId)) {
+        const cached = savedAutomations.get(automationId)
         const response = await serverAutomations.get(automationId)
-        savedAutomations.set(automationId, response.automation)
+        if (savedAutomations.get(automationId) === cached) {
+          savedAutomations.set(automationId, response.automation)
+        }
         return response
       }
       const deviceId = await automationDeviceId(automationId)

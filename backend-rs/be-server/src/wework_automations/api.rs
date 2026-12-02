@@ -77,7 +77,12 @@ async fn view(app: &AppState, row: &Arrangement) -> Result<Value, FastApiError> 
         {
             Some("deleted") => (false, true),
             Some("deleting") => (false, false),
-            _ => (dispatch::online(app, row.user_id, &device).await, false),
+            _ => (
+                dispatch::online(app, row.user_id, &device)
+                    .await
+                    .unwrap_or(false),
+                false,
+            ),
         },
         None => (false, true),
     };
@@ -147,7 +152,7 @@ async fn rebind(
     if row.version != body.version {
         return Err(store::conflict("Arrangement changed"));
     }
-    body.definition.validate(chrono::Utc::now().naive_utc())?;
+    body.definition.validate()?;
     dispatch::validate_binding(app, owner, &body.definition).await?;
     let updated = store::update(app, &row, body.version, body.definition, Change::Rebind).await?;
     Ok(json!({"automation":view(app,&updated).await?}))
@@ -278,8 +283,7 @@ async fn prepare_deletion(
     let device = migration::device(app, owner, device_id).await?;
     let sandbox = store::sandbox(&device)
         .ok_or_else(|| invalid("Cloud device sandbox identity is unavailable"))?;
-    migration::ensure_deletion_snapshot(app, owner, &device, body.allow_unverified).await?;
-    migration::begin_device_deletion(app, owner, sandbox).await?;
+    migration::prepare_device_deletion(app, owner, &device, sandbox, body.allow_unverified).await?;
     Ok(json!({"prepared":true}))
 }
 

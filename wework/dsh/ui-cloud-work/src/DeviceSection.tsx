@@ -415,6 +415,7 @@ function DeviceCard({
     arrangements: number
     activeRuns: number
   } | null>(null)
+  const deletionImpactRequest = useRef(0)
   const [impactFailed, setImpactFailed] = useState(false)
   const [backupUnverified, setBackupUnverified] = useState(false)
   const [deleteFailed, setDeleteFailed] = useState(false)
@@ -563,12 +564,22 @@ function DeviceCard({
     }
   }
 
+  const closeDeleteDialog = () => {
+    deletionImpactRequest.current++
+    setConfirmDelete(false)
+  }
+
   const loadDeletionImpact = () => {
+    const request = ++deletionImpactRequest.current
     setImpactFailed(false)
     void createSettingsDeviceApi(cloudConnection)
       .getCloudDeviceAutomationImpact(device.device_id)
-      .then(setDeletionImpact)
-      .catch(() => setImpactFailed(true))
+      .then(impact => {
+        if (request === deletionImpactRequest.current) setDeletionImpact(impact)
+      })
+      .catch(() => {
+        if (request === deletionImpactRequest.current) setImpactFailed(true)
+      })
   }
 
   const requestDeleteDevice = () => {
@@ -589,7 +600,7 @@ function DeviceCard({
       } else {
         await deviceApi.deleteDevice(device.device_id)
       }
-      setConfirmDelete(false)
+      closeDeleteDialog()
       onChanged()
     } catch (error) {
       const detail = error instanceof ApiError ? error.detail : null
@@ -902,7 +913,7 @@ function DeviceCard({
           retryImpact={loadDeletionImpact}
           backupUnverified={backupUnverified}
           failed={deleteFailed}
-          onCancel={() => setConfirmDelete(false)}
+          onCancel={closeDeleteDialog}
           onConfirm={handleDeleteDevice}
         />
       )}

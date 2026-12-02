@@ -10,9 +10,7 @@ mod model;
 mod store;
 
 pub(crate) use dispatch::{SCAN, register};
-pub(crate) use migration::{
-    abort_device_deletion, begin_device_deletion, finish_device_deletion, prepare_admin_deletion,
-};
+pub(crate) use migration::{abort_device_deletion, finish_device_deletion, prepare_admin_deletion};
 
 fn random_id() -> anyhow::Result<String> {
     let mut bytes = [0u8; 16];

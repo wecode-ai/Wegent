@@ -471,7 +471,7 @@
     {
       "table": "wework_automation_schedules",
       "statements": [
-        "CREATE TABLE wework_automation_schedules (\n\tautomation_id BIGINT NOT NULL, \n\tuser_id BIGINT NOT NULL, \n\tdevice_record_id BIGINT NOT NULL, \n\tversion BIGINT NOT NULL DEFAULT 1, \n\tnext_run_at DATETIME(6), \n\tlast_run_at DATETIME(6), \n\timported_device_id BIGINT, \n\timported_automation_id VARCHAR(128) COLLATE utf8mb4_bin, \n\tPRIMARY KEY (automation_id)\n)ENGINE=InnoDB CHARSET=utf8mb4",
+        "CREATE TABLE wework_automation_schedules (\n\tautomation_id BIGINT NOT NULL, \n\tuser_id BIGINT NOT NULL, \n\tdevice_record_id BIGINT NOT NULL, \n\tversion BIGINT NOT NULL DEFAULT 1, \n\texecution_version BIGINT NOT NULL DEFAULT 1, \n\tnext_run_at DATETIME(6), \n\tlast_run_at DATETIME(6), \n\timported_device_id BIGINT, \n\timported_automation_id VARCHAR(128) COLLATE utf8mb4_bin, \n\tPRIMARY KEY (automation_id)\n)ENGINE=InnoDB CHARSET=utf8mb4",
         "CREATE INDEX ix_wework_automation_device ON wework_automation_schedules (device_record_id, user_id)",
         "CREATE INDEX ix_wework_automation_due ON wework_automation_schedules (next_run_at, automation_id)",
         "CREATE INDEX ix_wework_automation_user ON wework_automation_schedules (user_id, automation_id)",
@@ -482,6 +482,7 @@
       "table": "wework_automation_runs",
       "statements": [
         "CREATE TABLE wework_automation_runs (\n\tid BIGINT NOT NULL AUTO_INCREMENT, \n\tautomation_id BIGINT NOT NULL, \n\tuser_id BIGINT NOT NULL, \n\tdevice_record_id BIGINT NOT NULL, \n\tdevice_id VARCHAR(255) NOT NULL, \n\tdefinition_version BIGINT NOT NULL, \n\trequest_key VARCHAR(191) COLLATE utf8mb4_bin NOT NULL, \n\ttrigger_type VARCHAR(16) NOT NULL, \n\tscheduled_for DATETIME(6) NOT NULL, \n\ttask_id VARCHAR(255), \n\truntime_instance_id VARCHAR(255), \n\tadmission_token CHAR(36) CHARACTER SET ascii COLLATE ascii_bin, \n\tstatus VARCHAR(24) NOT NULL, \n\treason VARCHAR(255), \n\tcreated_at DATETIME(6) NOT NULL, \n\tupdated_at DATETIME(6) NOT NULL, \n\tcheck_after DATETIME(6), \n\tPRIMARY KEY (id)\n)ENGINE=InnoDB CHARSET=utf8mb4",
+        "CREATE INDEX ix_wework_automation_active_run ON wework_automation_runs (automation_id, status)",
         "CREATE INDEX ix_wework_automation_check ON wework_automation_runs (check_after, id)",
         "CREATE INDEX ix_wework_automation_device_runs ON wework_automation_runs (device_record_id, status)",
         "CREATE INDEX ix_wework_automation_history ON wework_automation_runs (automation_id, id)",
@@ -491,7 +492,7 @@
     {
       "table": "wework_automation_device_deletions",
       "statements": [
-        "CREATE TABLE wework_automation_device_deletions (\n\tuser_id BIGINT NOT NULL, \n\tsandbox_id VARCHAR(191) COLLATE utf8mb4_bin NOT NULL, \n\tstate VARCHAR(16) NOT NULL, \n\tcreated_at DATETIME(6) NOT NULL, \n\tcheck_after DATETIME(6), \n\tPRIMARY KEY (user_id, sandbox_id)\n)ENGINE=InnoDB CHARSET=utf8mb4",
+        "CREATE TABLE wework_automation_device_deletions (\n\tuser_id BIGINT NOT NULL, \n\tsandbox_id VARCHAR(191) COLLATE utf8mb4_bin NOT NULL, \n\tstate VARCHAR(16) NOT NULL, \n\tbackup_verified BOOL NOT NULL DEFAULT 0, \n\tcreated_at DATETIME(6) NOT NULL, \n\tcheck_after DATETIME(6), \n\tPRIMARY KEY (user_id, sandbox_id)\n)ENGINE=InnoDB CHARSET=utf8mb4",
         "CREATE INDEX ix_wework_automation_delete_check ON wework_automation_device_deletions (check_after)"
       ]
     }

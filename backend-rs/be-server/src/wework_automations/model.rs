@@ -24,7 +24,7 @@ pub(super) struct Definition {
     pub execution: Execution,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Schedule {
     Cron {
@@ -42,7 +42,7 @@ pub(super) enum Schedule {
     },
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum IntervalUnit {
     Minutes,
@@ -58,7 +58,7 @@ pub(super) enum NotificationPolicy {
     Never,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Execution {
     Independent {
@@ -71,7 +71,7 @@ pub(super) enum Execution {
     },
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Target {
     pub device_id: String,
@@ -91,7 +91,7 @@ pub(super) struct Target {
     pub initial_goal: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Model {
     name: String,
@@ -108,7 +108,7 @@ pub(super) struct Model {
     speed: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ModelType {
     Runtime,
@@ -160,7 +160,7 @@ impl Model {
 }
 
 impl Definition {
-    pub fn validate(&self, now: NaiveDateTime) -> Result<(), FastApiError> {
+    pub fn validate(&self) -> Result<(), FastApiError> {
         let target = self.execution.target();
         if self.name.trim().is_empty()
             || self.name.chars().count() > 200
@@ -182,14 +182,24 @@ impl Definition {
         {
             return Err(invalid("Invalid cloud automation definition"));
         }
-        self.schedule
-            .next(now, &self.timezone, false)
-            .map(|_| ())
-            .map_err(invalid)
+        self.schedule.validate(&self.timezone).map_err(invalid)
     }
 }
 
 impl Schedule {
+    fn validate(&self, timezone: &str) -> Result<(), &'static str> {
+        match self {
+            Self::Cron { expression, .. } => cron_trigger(expression, timezone)
+                .validate()
+                .map_err(|_| "Invalid cron expression"),
+            Self::Interval { value: 0, .. } => Err("Interval must be positive"),
+            Self::OneTime { execute_at } if !(1000..=9999).contains(&execute_at.year()) => {
+                Err("The next occurrence exceeds the database date range")
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub fn next(
         &self,
         now: NaiveDateTime,
@@ -231,11 +241,7 @@ impl Schedule {
             } => {
                 let zone: Tz = timezone.parse().map_err(|_| "Invalid timezone")?;
                 let shanghai: Tz = chrono_tz::Asia::Shanghai;
-                let trigger = brz_schedule::Trigger::Cron {
-                    expression: expression.clone(),
-                    timezone: zone.name().to_owned(),
-                    day_match: brz_schedule::DayMatch::And,
-                };
+                let trigger = cron_trigger(expression, zone.name());
                 let mut cursor = now;
                 for _ in 0..370 {
                     let next = trigger
@@ -266,6 +272,14 @@ impl Schedule {
                 Err("No upcoming workday occurrence")
             }
         }
+    }
+}
+
+fn cron_trigger(expression: &str, timezone: &str) -> brz_schedule::Trigger {
+    brz_schedule::Trigger::Cron {
+        expression: expression.to_owned(),
+        timezone: timezone.to_owned(),
+        day_match: brz_schedule::DayMatch::And,
     }
 }
 

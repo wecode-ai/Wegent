@@ -44,9 +44,14 @@ pub(crate) async fn delete_cloud_device(
     })?;
     let sandbox = sandbox_id(spec)?;
     let redis = state.redis.as_ref().ok_or_else(status_unavailable)?;
-    crate::wework_automations::prepare_admin_deletion(state, user_id, record_id, allow_unverified)
-        .await?;
-    crate::wework_automations::begin_device_deletion(state, user_id, sandbox).await?;
+    crate::wework_automations::prepare_admin_deletion(
+        state,
+        user_id,
+        record_id,
+        sandbox,
+        allow_unverified,
+    )
+    .await?;
     if let Err(error) = provider.destroy(record_id, sandbox).await {
         if matches!(error.status().as_u16(), 400 | 401 | 403 | 422) {
             crate::wework_automations::abort_device_deletion(state, user_id, sandbox).await?;

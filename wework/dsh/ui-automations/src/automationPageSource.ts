@@ -74,8 +74,9 @@ export function createAutomationPageSource(owner: Owner) {
           code: 'automation_api_unavailable',
         })
       const response = await owner.api.listAutomations()
-      if (observers.size && state.cloudReadFailed !== Boolean(response.cloudReadFailed)) {
-        patch({ cloudReadFailed: Boolean(response.cloudReadFailed) })
+      const cloudReadFailed = owner.userId === undefined && Boolean(response.cloudReadFailed)
+      if (observers.size && state.cloudReadFailed !== cloudReadFailed) {
+        patch({ cloudReadFailed })
       }
       return response.items.filter(item => {
         const calendar = Boolean(item.taskRequest?.standInCalendar)

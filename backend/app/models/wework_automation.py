@@ -4,7 +4,7 @@
 
 """Migration metadata for the Rust-owned Wework automation tables."""
 
-from sqlalchemy import BigInteger, Column, DateTime, Index, String, Table, text
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, Index, String, Table, text
 from sqlalchemy.dialects import mysql
 
 from app.db.base import Base
@@ -19,6 +19,7 @@ wework_automation_schedules = Table(
     Column("user_id", BigInteger, nullable=False),
     Column("device_record_id", BigInteger, nullable=False),
     Column("version", BigInteger, nullable=False, server_default=text("1")),
+    Column("execution_version", BigInteger, nullable=False, server_default=text("1")),
     Column("next_run_at", _DATETIME),
     Column("last_run_at", _DATETIME),
     Column("imported_device_id", BigInteger),
@@ -69,6 +70,7 @@ wework_automation_runs = Table(
     Column("updated_at", _DATETIME, nullable=False),
     Column("check_after", _DATETIME),
     Index("uq_wework_automation_run", "automation_id", "request_key", unique=True),
+    Index("ix_wework_automation_active_run", "automation_id", "status"),
     Index("ix_wework_automation_history", "automation_id", "id"),
     Index("ix_wework_automation_check", "check_after", "id"),
     Index("ix_wework_automation_device_runs", "device_record_id", "status"),
@@ -85,6 +87,7 @@ wework_automation_device_deletions = Table(
         primary_key=True,
     ),
     Column("state", String(16), nullable=False),
+    Column("backup_verified", Boolean, nullable=False, server_default=text("0")),
     Column("created_at", _DATETIME, nullable=False),
     Column("check_after", _DATETIME),
     Index("ix_wework_automation_delete_check", "check_after"),
