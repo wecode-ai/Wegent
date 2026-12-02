@@ -4,7 +4,7 @@ import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { createSse, streamingTextEvents } from '../modules/response-protocol.mjs'
 import {
   findRuntimeWorkTask,
-  waitForCompletedRuntimeTaskThread,
+  waitForCompletedOwnerTaskThread,
 } from '../modules/runtime-task-evidence.mjs'
 
 const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
@@ -23,11 +23,10 @@ function taskAddress(task) {
   }
 }
 
-async function waitForTask(control, taskId, timeoutMs) {
+async function waitForTask(readTask, taskId, timeoutMs) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    const runtimeWork = JSON.parse(await control.command('getLocalRuntimeWork', 'body'))
-    const task = findRuntimeWorkTask(runtimeWork, taskId)
+    const task = await readTask(taskId)
     if (task?.threadId?.trim()) return task
     await new Promise(resolve => setTimeout(resolve, 100))
   }
@@ -60,7 +59,12 @@ async function latestTurnId(rpc, task) {
   return turnId
 }
 
-export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelResponseTimeoutMs }) {
+export function createDesktopScenario({
+  workspacePath,
+  uiTimeoutMs,
+  modelResponseTimeoutMs,
+  cloudProject,
+}) {
   return {
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
@@ -74,11 +78,25 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
       return true
     },
     async verify(control) {
-      const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
-      await createSingleRootLocalProject(control, workspacePath, '归档分叉清理验证')
+      const rpc =
+        cloudProject?.rpc ??
+        ((method, params) => requestExecutor(control, method, params, uiTimeoutMs))
+      const readTask =
+        cloudProject?.readTask ??
+        (async taskId =>
+          findRuntimeWorkTask(
+            JSON.parse(await control.command('getLocalRuntimeWork', 'body')),
+            taskId
+          ))
+      if (cloudProject) await cloudProject.open()
+      else await createSingleRootLocalProject(control, workspacePath, '归档分叉清理验证')
       await control.command('waitFor', INPUT)
       await selectE2EModel(control)
       await control.command('fill', INPUT, { value: 'Reply ARCHIVED_FORK_CLEANUP_READY.' })
+      await control.command('waitFor', `${ACTIVE} [data-testid="send-message-button"]`, {
+        enabled: true,
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('press', INPUT, { key: 'Enter' })
       await control.command('waitFor', `${ACTIVE} [data-testid="message-assistant"]`, {
         text: ANSWER,
@@ -87,12 +105,10 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
 
       const debug = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
       const selected = debug.workbench.currentRuntimeTask
-      const threadId = await waitForCompletedRuntimeTaskThread(
-        control,
-        selected.taskId,
-        uiTimeoutMs
-      )
-      const rootTask = await waitForTask(control, selected.taskId, uiTimeoutMs)
+      if (cloudProject) assert.equal(selected.deviceId, cloudProject.deviceId)
+      const threadId = await waitForCompletedOwnerTaskThread(readTask, selected.taskId, uiTimeoutMs)
+      const rootTask = await waitForTask(readTask, selected.taskId, uiTimeoutMs)
+      assert.equal(rootTask.workspacePath, workspacePath)
       const chain = [
         {
           deviceId: selected.deviceId,
@@ -114,12 +130,13 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
         })
         assert.equal(fork.accepted, true, JSON.stringify(fork))
         assert.equal(fork.setupError ?? null, null, JSON.stringify(fork))
-        const targetTask = await waitForTask(control, fork.target.taskId, uiTimeoutMs)
+        const targetTask = await waitForTask(readTask, fork.target.taskId, uiTimeoutMs)
         assert.equal(
           targetTask.parent?.taskId,
           source.taskId,
           'Each real Codex fork must reference the previous thread'
         )
+        assert.equal(targetTask.workspacePath, rootTask.workspacePath)
         chain.push({
           deviceId: selected.deviceId,
           taskId: targetTask.taskId,

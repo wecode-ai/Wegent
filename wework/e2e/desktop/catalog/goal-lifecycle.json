@@ -15,6 +15,10 @@
     },
     "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
   },
+  "paths": [
+    "wework/e2e/desktop/scenarios/goal-resume-route.scenario.mjs",
+    "wework/e2e/desktop/scenarios/goal-stopped-state.scenario.mjs"
+  ],
   "order": 175000,
   "ci": {
     "core": {

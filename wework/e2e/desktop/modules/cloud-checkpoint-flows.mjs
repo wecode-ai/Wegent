@@ -1,3 +1,6 @@
+import { createDesktopScenario as createArchivedForkCleanup } from '../scenarios/archived-fork-cleanup.scenario.mjs'
+import { createDesktopScenario as createArchivedWorktreeCleanup } from '../scenarios/archived-worktree-cleanup.scenario.mjs'
+import { createGoalResumeRouteStory } from '../scenarios/goal-resume-route.scenario.mjs'
 import { createDesktopScenario as createMcpResumeRecovery } from '../scenarios/mcp-resume-recovery.scenario.mjs'
 import { createDesktopScenario as createMcpApps } from '../scenarios/mcp-apps.scenario.mjs'
 import { createLoadedCompactionProfileVerification } from '../scenarios/loaded-compaction-profile.mjs'
@@ -90,6 +93,7 @@ import {
   runChecked,
   selectE2EModel,
   writeFile,
+  withTimeout,
 } from './shared.mjs'
 
 import { verifyBackgroundCompletionRestore } from './task-state-flows.mjs'
@@ -186,6 +190,20 @@ export async function createCloudProjectFixture(
   )
   const projectUiId = projectRowTestId.slice('project-row-'.length)
   const projectRowSelector = `[data-testid="project-row-${projectUiId}"]`
+  await openCloudProjectConversation(control, projectRowSelector, modelId, modelLabel)
+  return {
+    composerSelector: ACTIVE_COMPOSER_SELECTOR,
+    projectUiId,
+    projectRowSelector,
+  }
+}
+
+export async function openCloudProjectConversation(
+  control,
+  projectRowSelector,
+  modelId = DEFAULT_MODEL_ID,
+  modelLabel = DEFAULT_MODEL_LABEL
+) {
   await control.command(
     'clickWhenEnabled',
     `${projectRowSelector} [data-testid="project-new-conversation-button"]`,
@@ -196,11 +214,6 @@ export async function createCloudProjectFixture(
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
   await selectE2EModel(control, modelId, modelLabel)
-  return {
-    composerSelector: ACTIVE_COMPOSER_SELECTOR,
-    projectUiId,
-    projectRowSelector,
-  }
 }
 
 export async function openRuntimeProjectEditor(control, projectId) {
@@ -896,6 +909,31 @@ async function verifyCloudCheckpoint({
         setPhase,
         workspacePath,
       })
+      if (checkpoint === 'cloud-worktree-archive-restore') {
+        await withCloudRuntimeRequest(cloudEnvironment, async request => {
+          const rpc = (method, params) => request(method, params, CLOUD_DEVICE_ID)
+          const options = {
+            workspacePath,
+            uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+            modelResponseTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+            cloudProject: {
+              deviceId: CLOUD_DEVICE_ID,
+              rpc,
+              readTask: async taskId => (await rpc('runtime.tasks.get', { taskId })).task,
+              open: () => control.command('clickWhenEnabled', newChatSelector),
+            },
+          }
+          for (const [phase, createScenario] of [
+            ['cloud-archived-fork-cleanup', createArchivedForkCleanup],
+            ['cloud-archived-worktree-cleanup', createArchivedWorktreeCleanup],
+          ]) {
+            setPhase(phase)
+            await control.command('navigate', 'body', { value: '/' })
+            const scenario = createScenario(options)
+            await withScenario(scenario, () => scenario.verify(control))
+          }
+        })
+      }
       return
     case 'model-routing':
       setPhase('cloud-model-routing')
@@ -945,7 +983,7 @@ async function verifyCloudCheckpoint({
         setPhase,
       })
       return
-    case 'goal-lifecycle':
+    case 'goal-lifecycle': {
       setPhase('cloud-goal-busy-handoff')
       await verifyBusyTurnGoalHandoff({
         newChatSelector,
@@ -971,7 +1009,33 @@ async function verifyCloudCheckpoint({
         executorProcessId: cloudEnvironment.remoteExecutor.pid,
         restartDesktopApp,
       })
+      setPhase('cloud-stopped-goal-resume-route')
+      const story = createGoalResumeRouteStory()
+      await withScenario(story, () =>
+        story.verify(control, {
+          async openProject() {
+            await control.command('clickWhenEnabled', newChatSelector)
+            await selectE2EModel(control)
+          },
+          async restart() {
+            await cloudEnvironment.restartCloudExecutor()
+            const readyCount = control.readyCount
+            await control.command('reloadMainWindow', 'body')
+            await withTimeout(
+              control.awaitReadyAfter(readyCount),
+              WORKBENCH_READY_TIMEOUT_MS,
+              'Wework did not reconnect after reloading the stopped cloud Goal'
+            )
+          },
+          rpc: (method, params) =>
+            withCloudRuntimeRequest(cloudEnvironment, request =>
+              request(method, params, CLOUD_DEVICE_ID)
+            ),
+          verifyTask: verifyTaskOwner,
+        })
+      )
       return
+    }
     case 'supervisor-lifecycle':
       setPhase('cloud-supervisor-lifecycle')
       await verifyTaskSupervisorLifecycle({
