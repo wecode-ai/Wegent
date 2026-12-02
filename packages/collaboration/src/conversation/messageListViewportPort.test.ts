@@ -161,6 +161,7 @@ it('retains live geometry on resize but persists only heights measured for the c
   )
   const onLayoutChange = vi.fn()
   let complete: (() => void) | undefined
+  let beforeYield: (() => void) | undefined
   const input = {
     scope,
     virtual: true,
@@ -175,8 +176,9 @@ it('retains live geometry on resize but persists only heights measured for the c
     totalSize: 400,
     scrollElementRef,
     measureRow: vi.fn(),
-    measureRows: (_rows: HTMLElement[], onComplete?: () => void) => {
+    measureRows: (_rows: HTMLElement[], onComplete?: () => void, onBeforeYield?: () => void) => {
       complete = onComplete
+      beforeYield = onBeforeYield
     },
     onLayoutChange,
   }
@@ -206,8 +208,16 @@ it('retains live geometry on resize but persists only heights measured for the c
     port.update({ ...resized, rows: snapshot, totalSize: 450 })
     expect(onLayoutChange).not.toHaveBeenCalled()
 
-    complete?.()
+    beforeYield?.()
     expect(onLayoutChange).toHaveBeenCalledExactlyOnceWith('resize')
+    port.update({ ...resized, rows: snapshot.slice(), totalSize: 450 })
+    expect(onLayoutChange).toHaveBeenCalledOnce()
+    expect(getConversationVirtualMeasurements(conversationKey, narrow)).toBeUndefined()
+
+    complete?.()
+    expect(onLayoutChange.mock.calls).toEqual([['resize'], ['resize']])
+    beforeYield?.()
+    expect(onLayoutChange).toHaveBeenCalledTimes(2)
 
     // Changing typography still invalidates the active geometry. The snapshot
     // from the narrower layout includes only its verified real measurement.

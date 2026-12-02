@@ -80,10 +80,14 @@ impl RuntimeWorkRpcHandler {
                     "other_tools":["wework_space","wework_notifications"]
                 }))
             }),
-            "list_devices" => {
-                boxed_rpc(move || async move { self.control_list_devices(context).await })
+            "list_devices" => boxed_rpc(move || async move {
+                self.control_list_devices_filtered(context, &args).await
+            }),
+            "list_projects" | "search_projects" => {
+                boxed_rpc(
+                    move || async move { self.control_list_device_projects(context, &args).await },
+                )
             }
-            "list_projects" => boxed_rpc(move || async move { self.control_list_projects(&args) }),
             "resolve_model" => {
                 boxed_rpc(move || async move { self.control_resolve_model(context, &args).await })
             }

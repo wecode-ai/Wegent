@@ -1,11 +1,8 @@
 // @vitest-environment node
 import { runInNewContext } from 'node:vm'
 import { expect, test } from 'vitest'
-import {
-  formatRendererThreadTiming,
-  installTurnUpdateProbe,
-  peakTenSecondCpu,
-} from './profile-renderer.mjs'
+import { formatRendererThreadTiming, installTurnUpdateProbe } from './profile-renderer.mjs'
+import { concurrentPercent, parseCpuCounters, peakTenSecondCpu } from './profile-renderer-cpu.mjs'
 import {
   formatRendererMetricWindow,
   readRendererCatalogActivity,
@@ -215,6 +212,39 @@ test('reads E2E counters without scanning retained marks or importing renderer h
     failed: 0,
     pending: 0,
   })
+})
+
+test('separates executor CPU from multiple renderers regardless of ps row order', () => {
+  const rows = [
+    '30 1:00.25 0:50.00 0:10.25',
+    '20 0:02.00 0:01.50 0:00.50',
+    '10 0:01.50 0:01.00 0:00.50',
+  ]
+  expect(parseCpuCounters(rows.join('\n'), [10, 20], 30)).toEqual({
+    seconds: 3.5,
+    userSeconds: 2.5,
+    systemSeconds: 1,
+    executorSeconds: 60.25,
+  })
+  expect(() => parseCpuCounters(rows.slice(1).join('\n'), [10, 20], 30)).toThrow(
+    'Missing CPU sample for PID(s): 30'
+  )
+})
+
+test('measures executor concurrency against the same windows as the renderer', () => {
+  const foreground = [
+    { time: 0, seconds: 0, executorSeconds: 2 },
+    { time: 10000, seconds: 1, executorSeconds: 2 },
+    { time: 20000, seconds: 2, executorSeconds: 4 },
+  ]
+  const samples = { foreground, pending: foreground.slice(0, 2) }
+  expect(concurrentPercent(samples, 'executorSeconds')).toEqual({
+    foregroundConversation: 10,
+    foregroundPeakTenSecondCpu: 20,
+    pendingIssues: 0,
+    pendingPeakTenSecondCpu: 0,
+  })
+  expect(concurrentPercent(samples).foregroundPeakTenSecondCpu).toBe(10)
 })
 
 test('uses full ten-second windows to measure the concurrent CPU peak', () => {

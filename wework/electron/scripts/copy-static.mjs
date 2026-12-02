@@ -14,6 +14,7 @@ for (const language of ['en', 'zh-CN']) {
       ([key]) =>
         key.startsWith('core_dsh_plugins_') ||
         key.startsWith('feedback_submit_native_') ||
+        key.startsWith('component_cache_') ||
         key === 'feedback_submit' ||
         key === 'cancel'
     )

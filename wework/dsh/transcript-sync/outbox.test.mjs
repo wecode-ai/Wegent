@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
+import { checkSqliteBudget } from '../test-support/sqlite-budget.mjs'
 import { SqliteSyncOutbox } from './outbox.js'
 
 test('stores only durable turn locators across a month of intensive offline use', async t => {
@@ -300,4 +301,34 @@ test('upgrades an existing locator outbox without copying transcript bodies', as
 
   assert.equal(outbox.first().executorTurnId, 'executor-turn-1')
   outbox.close()
+})
+
+test('bounds SQLite requests when appending and forking a sparse offline queue', t => {
+  for (const size of [2, 64]) {
+    const outbox = new SqliteSyncOutbox(':memory:')
+    try {
+      const turn = index => ({
+        transcriptId: 'original',
+        sessionId: 'session',
+        taskId: 'task',
+        sequence: index * 3,
+        turnId: String(index),
+      })
+      outbox.enqueue(turn(0))
+      for (let i = 1; i < size; i++) outbox.enqueue(turn(i))
+      checkSqliteBudget(t, 'append', { reads: 3, writes: 1 }, () => outbox.enqueue(turn(size)))
+      checkSqliteBudget(t, 'fork', { reads: 0, writes: 2 }, () => outbox.fork(turn(1), 'fork', 8))
+      const [prefix, ...suffix] = outbox.list()
+      assert.equal(prefix.transcriptId, 'original')
+      assert.equal(suffix.length, size)
+      for (const [index, item] of suffix.entries()) {
+        assert.equal(item.turnId, String(index + 1))
+        assert.equal(item.transcriptId, 'fork')
+        assert.equal(item.baseSequence, index)
+        assert.equal(item.cloudSequence, index + 1)
+      }
+    } finally {
+      outbox.close()
+    }
+  }
 })

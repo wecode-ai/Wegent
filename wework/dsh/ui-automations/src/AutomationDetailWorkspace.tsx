@@ -770,13 +770,15 @@ function FrequencySettings({
         </SettingsRow>
       ) : null}
       {draft.scheduleType === 'cron' && scheduleFromAutomationDraft(draft).type === 'cron' ? (
-        <WorkdayOnlyField
-          checked={draft.workdayOnly}
-          onChange={value => onChange('workdayOnly', value)}
-          label={t('todo.automation_workday_only')}
-          description={t('todo.automation_workday_only_hint')}
-          testId="automation-workday-only"
-        />
+        <div className="px-4 py-1">
+          <WorkdayOnlyField
+            checked={draft.workdayOnly}
+            onChange={value => onChange('workdayOnly', value)}
+            label={t('todo.automation_workday_only')}
+            description={t('todo.automation_workday_only_hint')}
+            testId="automation-workday-only"
+          />
+        </div>
       ) : null}
       {showAdvanced && draft.scheduleType !== 'one_time' ? (
         <SettingsRow

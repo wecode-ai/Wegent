@@ -24,11 +24,7 @@ impl LocalTaskStore {
         let rows = statement.query_map([project_id], projections::map_loop_item_fields)?;
         let mut items = collect_items(rows)?;
         drop(statement);
-        crate::task_runtime::runner_history::enrich_project_tasks(
-            &connection,
-            project_id,
-            &mut items,
-        )?;
+        crate::task_runtime::runner_history::enrich_tasks(&connection, items.iter_mut())?;
         let executions = latest_executions_for_project(&connection, project_id)?;
         Ok(items
             .into_iter()
