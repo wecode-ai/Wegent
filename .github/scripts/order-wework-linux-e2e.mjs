@@ -4,6 +4,7 @@ import { coreRunnerSlots } from './core-runner-slots.mjs'
 
 import {
   DESKTOP_CHECKPOINTS,
+  CHECKPOINT_RESOURCE_BUDGETS,
   expandDesktopCheckpoints,
 } from '../../wework/e2e/desktop/checkpoints.mjs'
 import {
@@ -49,8 +50,13 @@ export function balanceLinuxCoreMatrix(
     checkpoints(entry)[0] === 'human-interactions-hidden'
   const pinnedCheckpoint = (entry) => {
     if (scope === 'cloud') {
-      // Keep the longest Cloud checkpoint off runners starting other stacks.
-      return checkpoints(entry).find(checkpoint => checkpoint === 'plugin-write-coordination')
+      // Cloud conversation-state spent 11m12s on a four-worker runner, with
+      // CPU busy >=90% in 21 of 45 samples (run 46628780071, Cloud shard 2).
+      // Use the existing expanded capacity to give this serial flow its own runner.
+      return checkpoints(entry).find(checkpoint =>
+        checkpoint === 'plugin-write-coordination' ||
+        (runnerScale > 1 && checkpoint === 'conversation-state'),
+      )
     }
     if (scope !== 'core') return undefined
     if (entry === history) return LINUX_CORE_HISTORY_CHECKPOINT
@@ -96,6 +102,8 @@ export function balanceLinuxCoreMatrix(
     scope === 'core'
       ? linuxCoreCheckpointResources(checkpoint)
       : cloudColdStartPeers.has(checkpoint) ? ['cloud-core-plugins-extraction'] : []
+  const databaseWork = (checkpoint) =>
+    CHECKPOINT_RESOURCE_BUDGETS.get(checkpoint)?.mysqlStatements?.expected ?? 0
   for (const checkpoint of ordered) {
     const exclusive = exclusiveFor(checkpoint)
     const duration = seconds[checkpoint] ?? 180
@@ -110,14 +118,29 @@ export function balanceLinuxCoreMatrix(
     // Concurrent long desktop sessions compete for the same CPU. Spread them
     // before filling each runner with shorter checkpoints.
     const longPeers = (assignment) =>
-      duration >= 400
-        ? assignment.checkpoints.filter((peer) => (seconds[peer] ?? 0) >= 400).length
+      !exclusive && duration >= 280
+        ? assignment.checkpoints.filter(
+            (peer) => !exclusiveFor(peer) && (seconds[peer] ?? 0) >= 280,
+          ).length
+        : 0
+    // Score the worker receiving this checkpoint. The longest existing worker
+    // must not prevent other workers on the same runner from starting work.
+    // The load already includes each runner's exclusive prefix.
+    const projectedFinish = (assignment) =>
+      load(assignment) + duration +
+      longPeers(assignment) * duration * 0.25
+    // During the first wave, equally loaded workers should spread real database
+    // workloads instead of starting several database stacks on the same runner.
+    const databaseLoad = (assignment) =>
+      databaseWork(checkpoint) > 0
+        ? assignment.checkpoints.reduce((sum, peer) => sum + databaseWork(peer), 0)
         : 0
     assignments.sort(
       (a, b) =>
         conflicts(a) - conflicts(b) ||
-        longPeers(a) - longPeers(b) ||
+        projectedFinish(a) - projectedFinish(b) ||
         load(a) - load(b) ||
+        databaseLoad(a) - databaseLoad(b) ||
         a.workers.reduce((sum, value) => sum + value, 0) -
           b.workers.reduce((sum, value) => sum + value, 0) ||
         a.entry.id.localeCompare(b.entry.id),
@@ -141,6 +164,25 @@ export function balanceLinuxCoreMatrix(
     throw new Error('Linux Core checkpoint coverage changed')
   }
   return { ...matrix, include }
+}
+
+export function balanceLinuxMatrices(core, cloud) {
+  const baseline = {
+    core: balanceLinuxCoreMatrix(core, measurements.scopes.core, 1.5, 'core'),
+    cloud: balanceLinuxCoreMatrix(cloud, measurements.scopes.cloud, 1.5, 'cloud'),
+  }
+  // Reallocate two of the full-suite Core slots to Cloud after the Assistant
+  // checkpoints moved there. Narrow selections keep their existing capacity.
+  if (baseline.core.include.length !== 15 || baseline.cloud.include.length !== 12)
+    return baseline
+
+  const balanced = {
+    core: balanceLinuxCoreMatrix(core, measurements.scopes.core, 1.3, 'core'),
+    cloud: balanceLinuxCoreMatrix(cloud, measurements.scopes.cloud, 1.75, 'cloud'),
+  }
+  return balanced.core.include.length === 13 && balanced.cloud.include.length === 14
+    ? balanced
+    : baseline
 }
 
 export function orderLinuxCheckpoints(
@@ -176,7 +218,17 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  if (['--balance-core', '--balance-cloud'].includes(process.argv[2])) {
+  if (process.argv[2] === '--balance-linux') {
+    if (!process.env.CORE_MATRIX || !process.env.CLOUD_MATRIX)
+      throw new Error('CORE_MATRIX and CLOUD_MATRIX are required')
+    const matrices = balanceLinuxMatrices(
+      JSON.parse(process.env.CORE_MATRIX),
+      JSON.parse(process.env.CLOUD_MATRIX),
+    )
+    for (const [scope, matrix] of Object.entries(matrices)) {
+      console.log(`${scope}=${JSON.stringify(matrix)}`)
+    }
+  } else if (['--balance-core', '--balance-cloud'].includes(process.argv[2])) {
     const scope = process.argv[2] === '--balance-cloud' ? 'cloud' : 'core'
     if (!process.env.CORE_MATRIX) throw new Error('CORE_MATRIX is required')
     console.log(
