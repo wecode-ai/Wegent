@@ -42,7 +42,9 @@ on:
       - "executor/**"
       - "executor_manager/uv.lock"
       - "frontend/**"
+      - "knowledge_doc_converter/uv.lock"
       - "knowledge_engine/uv.lock"
+      - "knowledge_runtime/uv.lock"
       - ".github/runtime-images/**"
       - ".github/scripts/ci-prebuilt-images.*"
       - ".github/scripts/resolve-ci-image.*"
@@ -234,6 +236,8 @@ jobs:
               (cd shared && uv sync --dev)
               (cd backend && uv sync --dev)
               (cd executor_manager && uv sync --dev)
+              uv sync --project knowledge_runtime --frozen
+              uv sync --project knowledge_doc_converter --frozen
               ;;
             3.12)
               (cd knowledge_engine && uv sync --dev)
