@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
 use std::{
     cmp::Reverse,
     collections::{btree_map::Entry, BTreeMap, BTreeSet, HashMap},
@@ -47,6 +48,7 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "standInResultReceipt",
     "standInRoleConsumedResults",
     "standInIssueWakeups",
+    PENDING_ISSUE_START,
     "startupFailure",
     "standInPublicTurn",
     "standInIssueReplies",

@@ -7,6 +7,7 @@ use super::context_compaction::context_compaction_outcome;
 use super::context_compaction::wait_for_context_compaction;
 use super::turns::TurnAdmission;
 use super::*;
+use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
 
 #[path = "startup_recovery.rs"]
 mod startup_recovery;
@@ -885,6 +886,18 @@ impl RuntimeWorkRpcHandler {
                 .filter(|value| value.is_object()),
         ) {
             runtime_handle.insert("origin".to_owned(), origin.clone());
+        }
+        if super::super::conversation_sessions::is_identity_conversation(&link)
+            && link.runtime_handle["origin"]["type"] == "issue_dispatch"
+            && side_source.is_none()
+        {
+            if let Some(id) = request
+                .extra
+                .get("runtime_command_id")
+                .and_then(Value::as_str)
+            {
+                link.runtime_handle[PENDING_ISSUE_START] = json!(id);
+            }
         }
         if let Some(message) = initial_user_message {
             set_runtime_handle_messages(&mut link.runtime_handle, vec![message]);

@@ -209,7 +209,7 @@ use native_activity::{CodexNativeActivity, CodexNativeRequest};
 pub(crate) use native_turn::completed_native_codex_turn;
 pub use wegent_execution_contracts::notification::{CodexNotification, CodexNotificationSender};
 pub type CodexThreadStartedCallback =
-    Box<dyn FnOnce(String, Option<String>, Option<String>) + Send + 'static>;
+    Box<dyn FnOnce(String, Option<String>, Option<String>) -> Result<(), String> + Send + 'static>;
 pub type CodexActiveTurnCallback = Box<dyn Fn(String, String) + Send + 'static>;
 pub type CodexActiveTurnFinishedCallback = Box<dyn Fn() + Send + 'static>;
 pub type CodexInputAdmission = Box<dyn Fn() -> Result<(), String> + Send + Sync + 'static>;
@@ -2922,7 +2922,7 @@ async fn drive_codex_turn(
                 codex_request_model(request),
                 launch_config.inference_model_provider.as_deref(),
             );
-            callback(thread_id.clone(), resolved_model.0, resolved_model.1);
+            callback(thread_id.clone(), resolved_model.0, resolved_model.1)?;
         }
         notify_thread_started(notifications.as_ref(), &thread_id);
         if thread_plan.fork_requested && request.ephemeral {

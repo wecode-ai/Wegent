@@ -2152,8 +2152,16 @@ impl RuntimeWorkRpcHandler {
                             );
                             *route_hook_request.lock().expect("hook request lock") =
                                 Arc::clone(&resolved);
-                            route_handler
-                                .record_local_task_thread(&route_local_task_id, &thread_id);
+                            if !route_handler
+                                .record_local_task_thread(&route_local_task_id, &thread_id)
+                                && route_request.extra.get("origin").is_some_and(
+                                    super::super::conversation_sessions::is_stand_in_issue_origin,
+                                )
+                            {
+                                return Err(
+                                    "Could not bind the Issue task to its native thread".into()
+                                );
+                            }
                             route_handler
                                 .record_active_goal_thread(&route_local_task_id, &thread_id);
                             route_handler.register_codex_thread_workspace_root(
@@ -2161,6 +2169,7 @@ impl RuntimeWorkRpcHandler {
                                 &resolved,
                                 is_new_thread,
                             );
+                            Ok(())
                         });
                     let active_turn_handler = handler.clone();
                     let active_turn_local_task_id = turn_local_task_id.clone();

@@ -1890,31 +1890,41 @@ describe('TemporaryChatPanel', () => {
     expect(screen.getByTestId('mock-composer')).not.toHaveAttribute('data-trial-plugin')
   })
 
-  it('lets an idle transcript settle a stale running execution without an active turn', async () => {
-    mocks.lifecycleSnapshot = {
-      derived: {
-        isRunning: true,
-        isTurnActive: false,
-      },
+  it.each([false, true])(
+    'preserves a turn only if it started during the read (%s)',
+    async startedDuringRead => {
+      mocks.lifecycleSnapshot = {
+        derived: {
+          isRunning: true,
+          isTurnActive: !startedDuringRead,
+        },
+      }
+      mocks.loadRuntimeTranscriptForPane.mockImplementationOnce(async () => {
+        if (startedDuringRead)
+          mocks.lifecycleSnapshot = {
+            derived: { isRunning: true, isTurnActive: true },
+          }
+        return { running: false, messages: [], turns: [] }
+      })
+
+      render(
+        <TemporaryChatPanel
+          currentProject={null}
+          source={address}
+          instanceId="settled-task"
+          initialAddress={address}
+          sendEphemeral={false}
+        />
+      )
+
+      await waitFor(() => expect(mocks.syncTranscript).toHaveBeenCalledTimes(1))
+      expect(mocks.syncTranscript).toHaveBeenCalledWith(
+        address,
+        expect.objectContaining({ running: false }),
+        { preserveActiveTurn: startedDuringRead }
+      )
     }
-
-    render(
-      <TemporaryChatPanel
-        currentProject={null}
-        source={address}
-        instanceId="settled-task"
-        initialAddress={address}
-        sendEphemeral={false}
-      />
-    )
-
-    await waitFor(() => expect(mocks.syncTranscript).toHaveBeenCalledTimes(1))
-    expect(mocks.syncTranscript).toHaveBeenCalledWith(
-      address,
-      expect.objectContaining({ running: false }),
-      { preserveActiveTurn: false }
-    )
-  })
+  )
 
   it('uses the same optimistic user message when creating a formal task', async () => {
     mocks.createTask.mockImplementation(async (_message, options) => {
