@@ -387,6 +387,7 @@ async function verifyNativeLogoutAfterLeaseTimeout({
   const before = await connectionFor('mail')
   assert.equal(before?.status, 'connected')
   assert.ok((await readNativeGrantCount(cloud, before.id)) > 0)
+  let revisionBeforeFinalRetry
 
   await withLogoutConfirmation(control, resultDir, async (confirm, page) => {
     const offset = (await readFile(executorLog, 'utf8')).length
@@ -416,6 +417,7 @@ async function verifyNativeLogoutAfterLeaseTimeout({
             finalGate: true,
           }
         )
+        revisionBeforeFinalRetry = (await connectionFor('mail'))?.revision
         assert.ok(third.release(), 'The final Native retry was not forwarded')
       }
       await Promise.all([recover(), confirm(() => writes.pause())])
@@ -454,7 +456,11 @@ async function verifyNativeLogoutAfterLeaseTimeout({
   const after = await connectionFor('mail')
   assert.equal(after?.status, 'disconnected')
   assert.equal(after.id, before.id)
-  assert.equal(after.revision, before.revision + 1, 'Only one logout can commit')
+  assert.equal(
+    after.revision,
+    before.revision + 1,
+    `Only one logout can commit (revision ${before.revision}, before final retry ${revisionBeforeFinalRetry}, after logout ${after.revision})`
+  )
   assert.equal(await readNativeGrantCount(cloud, before.id), 0)
   await control.command('click', '[data-testid="plugin-connector-source-cancel"]')
 }
