@@ -23,7 +23,6 @@ interface CursorPoint {
 export function createBrowserAgentCursorPort() {
   let currentPoint: CursorPoint | null = null
   let animationFrame: number | null = null
-  let arrivalTimer: number | null = null
   let acknowledgedSequence = 0
   let visible = false
   let currentLabel: string | null = null
@@ -31,9 +30,7 @@ export function createBrowserAgentCursorPort() {
   const activeRipples = new Set<() => void>()
   function stop() {
     if (animationFrame !== null) window.cancelAnimationFrame(animationFrame)
-    if (arrivalTimer !== null) window.clearTimeout(arrivalTimer)
     animationFrame = null
-    arrivalTimer = null
   }
   function clearRipples() {
     for (const removeRipple of Array.from(activeRipples)) {
@@ -67,6 +64,7 @@ export function createBrowserAgentCursorPort() {
         })
       }
       diagnostic('bind', { visible: cursor?.visible, hasOwnership: ownership !== null })
+      let arrivalPending = false
       if (currentLabel !== label) {
         currentLabel = label
         acknowledgedSequence = 0
@@ -78,7 +76,7 @@ export function createBrowserAgentCursorPort() {
         if (lease !== binding) return
         diagnostic('unbind', {
           animationPending: animationFrame !== null,
-          arrivalPending: arrivalTimer !== null,
+          arrivalPending,
         })
         lease = null
         stop()
@@ -91,17 +89,19 @@ export function createBrowserAgentCursorPort() {
         clearRipples()
         return cleanup
       }
-      const scheduleArrival = (delayMs: number) => {
+      const scheduleArrival = () => {
         if (cursor.moveSequence <= acknowledgedSequence) {
           diagnostic('already-acknowledged', { acknowledgedSequence })
           return
         }
         const scheduledAt = performance.now()
-        diagnostic('arrival-scheduled', { delayMs })
-        arrivalTimer = window.setTimeout(() => {
-          arrivalTimer = null
-          diagnostic('arrival-fired', { elapsedMs: performance.now() - scheduledAt })
+        arrivalPending = true
+        diagnostic('arrival-scheduled')
+        // Finish the current DOM commit without competing for another timer turn.
+        queueMicrotask(() => {
+          arrivalPending = false
           if (!isCurrent()) return
+          diagnostic('arrival-fired', { elapsedMs: performance.now() - scheduledAt })
           acknowledgedSequence = cursor.moveSequence
           void notifyEmbeddedBrowserAgentCursorArrived(label, cursor.moveSequence)
             .then(() => diagnostic('acknowledged', { elapsedMs: performance.now() - scheduledAt }))
@@ -109,7 +109,7 @@ export function createBrowserAgentCursorPort() {
               diagnostic('acknowledgement-failed')
               console.error('Failed to acknowledge embedded browser agent cursor:', error)
             })
-        }, delayMs)
+        })
       }
       const point: CursorPoint = {
         x: Math.max(0, cursor.x * scale),
@@ -154,11 +154,15 @@ export function createBrowserAgentCursorPort() {
       element.dataset.visible = 'true'
       element.style.opacity = '1'
 
-      if (!shouldMove || !previous) {
+      const finishMovement = () => {
+        animationFrame = null
         currentPoint = point
         renderCursor(element, motionElement, point, 0, 1)
-        scheduleArrival(0)
+        scheduleArrival()
         triggerArrivalFeedback()
+      }
+      if (!shouldMove || !previous) {
+        finishMovement()
         return cleanup
       }
 
@@ -166,7 +170,13 @@ export function createBrowserAgentCursorPort() {
       const control = curved ? curveControlPoint(previous, point, element.parentElement) : null
       const responseSeconds = curved ? Math.min(0.28, 0.21 + distance / 6_000) : 0.19
       const maxDurationMs = responseSeconds * CURSOR_SPRING_MAX_DURATION_MULTIPLIER
-      const startedAt = performance.now()
+      // IPC delivery and renderer commits can consume the entire motion budget.
+      const eventAgeMs = Math.max(0, Date.now() - cursor.createdAtUnixMs)
+      if (eventAgeMs >= maxDurationMs) {
+        finishMovement()
+        return cleanup
+      }
+      const startedAt = performance.now() - eventAgeMs
       const animate = (now: number) => {
         if (!isCurrent()) return
         const elapsedMs = Math.max(0, now - startedAt)
@@ -188,11 +198,7 @@ export function createBrowserAgentCursorPort() {
         currentPoint = nextPoint
         renderCursor(element, motionElement, nextPoint, rotation, 1 - motionAmount * 0.12)
         if (progress >= CURSOR_ARRIVAL_PROGRESS_THRESHOLD || elapsedMs >= maxDurationMs) {
-          animationFrame = null
-          currentPoint = point
-          renderCursor(element, motionElement, point, 0, 1)
-          scheduleArrival(0)
-          triggerArrivalFeedback()
+          finishMovement()
           return
         }
         animationFrame = window.requestAnimationFrame(animate)
