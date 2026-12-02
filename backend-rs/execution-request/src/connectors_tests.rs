@@ -110,6 +110,7 @@ fn chat_authorization_does_not_borrow_grants_from_another_publication() {
     let named_apps = [
         publication("review_docs", "Shared Docs", false),
         publication("docs", "Docs", false),
+        publication("docs.archive", "Archived Workspace", false),
     ];
     for (prompt, catalog, expected) in [
         (
@@ -161,6 +162,13 @@ fn chat_authorization_does_not_borrow_grants_from_another_publication() {
             Some("review_docs"),
         ),
         ("Read from external-docs", named_apps.as_slice(), None),
+        ("Read from Docs.other", named_apps.as_slice(), None),
+        ("Read from external.Docs", named_apps.as_slice(), None),
+        (
+            "Read from Docs.archive",
+            named_apps.as_slice(),
+            Some("docs.archive"),
+        ),
     ] {
         let mut request = request("Chat");
         request.prompt = json!(prompt);

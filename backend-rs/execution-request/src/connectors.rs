@@ -450,14 +450,17 @@ fn directly_requested_connector<'a>(apps: &'a [App], message: &str) -> Option<&'
 
 fn standalone_display_name(message: &str, start: usize, name: &str) -> bool {
     let is_word = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-');
-    let bytes = message.as_bytes();
     let Some(first) = name.bytes().next() else {
         return false;
     };
-    let before = start.checked_sub(1).and_then(|offset| bytes.get(offset));
-    let after = bytes.get(start + name.len());
-    !(is_word(first) && before.copied().is_some_and(is_word)
-        || name.bytes().last().is_some_and(is_word) && after.copied().is_some_and(is_word))
+    let (before, rest) = message.as_bytes().split_at(start);
+    let after = &rest[name.len()..];
+    let continues_before = before.last().copied().is_some_and(is_word)
+        || matches!(before, [.., previous, b'.'] if is_word(*previous));
+    let continues_after = after.first().copied().is_some_and(is_word)
+        || matches!(after, [b'.', next, ..] if is_word(*next));
+    !(is_word(first) && continues_before
+        || name.bytes().last().is_some_and(is_word) && continues_after)
 }
 
 fn standalone_slug(
