@@ -472,13 +472,13 @@ impl RuntimeWorkRpcHandler {
                     Some(&goal),
                 );
                 if string_field(&goal, "status").as_deref() == Some("active") {
-                    self.journal_active_goal_turn(
+                    self.ensure_active_goal_turn(
                         &link.local_task_id,
                         self.active_codex_turn(&link.local_task_id).as_ref(),
                     );
                     // A successful activation must survive shutdown even when
                     // no local send still owns the native continuation.
-                    self.persist_current_turn_state().await?;
+                    self.persist_goal(&link.local_task_id).await?;
                     // Route preparation loaded the session before activation; native Goal owns continuation.
                 }
                 let mut response = task_action_success(&link);

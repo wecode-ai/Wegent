@@ -221,20 +221,23 @@ impl RuntimeWorkRpcHandler {
                 ))
             })
             .collect();
-        for link in self.local_task_links(true) {
-            let next = waits.get(&link.local_task_id);
-            if link.runtime_handle.get("quotaWait") == next.map(|(_, wait)| wait)
-                && (next.is_none()
-                    || crate::runtime_work::lifecycle::native_execution_state(&link).is_some_and(
-                        |state| {
-                            state.phase
-                                == crate::runtime_work::lifecycle::NativeExecutionPhase::Queued
-                        },
-                    ))
-            {
-                continue;
-            }
-            self.store.update_task(&link.local_task_id, |link| {
+        let changed_ids = self.store.list_filtered_task_values(
+            true,
+            |link| {
+                let next = waits.get(&link.local_task_id);
+                link.runtime_handle.get("quotaWait") != next.map(|(_, wait)| wait)
+                    || (next.is_some()
+                        && !crate::runtime_work::lifecycle::native_execution_state(link)
+                            .is_some_and(|state| {
+                                state.phase
+                                    == crate::runtime_work::lifecycle::NativeExecutionPhase::Queued
+                            }))
+            },
+            |link| link.local_task_id.clone(),
+        );
+        for task_id in changed_ids {
+            let next = waits.get(&task_id);
+            self.store.update_task_without_snapshot(&task_id, |link| {
                 if let Some((position, next)) = next {
                     // Publish the durable wait and its lifecycle in one store update.
                     if crate::runtime_work::lifecycle::native_execution_state(link)
@@ -248,7 +251,7 @@ impl RuntimeWorkRpcHandler {
                     handle.remove("quotaWait");
                 }
             });
-            emit_runtime_work_changed(&self.event_tx, &self.device_id, &link.local_task_id);
+            emit_runtime_work_changed(&self.event_tx, &self.device_id, &task_id);
         }
     }
 
