@@ -358,7 +358,12 @@ fn optional_reads_can_return_null_without_accepting_invalid_runtime_responses() 
             accepts_null_result(method, params),
         )
     };
-    for (method, params) in [(proposal, &no_params), (mcp, &discover)] {
+    for (method, params) in [
+        (proposal, &no_params),
+        (mcp, &discover),
+        (mcp, &no_params),
+        (mcp, &json!({"method":null})),
+    ] {
         assert_eq!(project(Value::Null, method, params).unwrap(), Value::Null);
         assert_eq!(
             project(json!([]), method, params).unwrap_err().code,
@@ -368,6 +373,7 @@ fn optional_reads_can_return_null_without_accepting_invalid_runtime_responses() 
     for (method, params) in [
         ("runtime.tasks.get", &no_params),
         (mcp, &json!({"method":"initialize"})),
+        (mcp, &json!({"method":"tools/call"})),
     ] {
         assert_eq!(
             project(Value::Null, method, params).unwrap_err().code,

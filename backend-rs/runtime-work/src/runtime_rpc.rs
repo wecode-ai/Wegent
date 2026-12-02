@@ -384,7 +384,8 @@ fn accepts_null_result(method: &str, payload: &Value) -> bool {
     // Optional reads return null when there is no suggestion or no MCP App
     // associated with the source invocation.
     method == "runtime.stand_in.proposal.get"
-        || (method == mcp_app_ownership::METHOD && payload["method"] == "discover")
+        || (method == mcp_app_ownership::METHOD
+            && (payload["method"].is_null() || payload["method"] == "discover"))
 }
 
 fn project_runtime_result(
