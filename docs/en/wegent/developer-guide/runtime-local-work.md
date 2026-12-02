@@ -41,6 +41,8 @@ The executor exclusively owns automatic writes for the default **My Tasks** asso
 
 The executor is also the only source that projects Issue lifecycle status. After the background association commits, the executor reads the LocalTask's current state and reuses the shared runtime-status projection for queued, running, terminal, and archived states. Because a task may finish while its binding is being created, the association worker must not reuse the state captured at task creation, and the frontend must not write compensating in-progress or review states. Ephemeral tasks do not create My Tasks Issues.
 
+The executor looks up bindings by device ID and runtime task ID. When SQLite records a newer status observation, it returns the IDs of the Issues that need a status check. The binding updates and Issue transitions commit in the same transaction.
+
 ## List Refresh
 
 Wework requests the task list on startup, explicit refresh, or device-state changes. It no longer refreshes the list through a fixed polling interval.
