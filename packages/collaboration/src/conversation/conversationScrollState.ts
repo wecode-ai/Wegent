@@ -364,6 +364,13 @@ export function createConversationScrollState(
     if (state.mode === 'read') publishScrollButton(getDistanceFromBottom(viewport))
     traceHistoryLayout('layout')
   }
+  const queueContentLayoutChange = () => {
+    if (layoutFrame) return
+    layoutFrame = requestSafeAnimationFrame(() => {
+      layoutFrame = null
+      handleContentLayoutChange()
+    })
+  }
   const handleVirtualLayoutChange = (reason?: ConversationLayoutChangeReason) => {
     if (!owned()) return
     if (autoScrollSuspended) return
@@ -387,11 +394,7 @@ export function createConversationScrollState(
       handleContentLayoutChange(reason)
       return
     }
-    if (layoutFrame) return
-    layoutFrame = requestSafeAnimationFrame(() => {
-      layoutFrame = null
-      handleContentLayoutChange()
-    })
+    queueContentLayoutChange()
   }
   let layoutObserver: ResizeObserver | null = null
   let observedViewport: HTMLDivElement | null = null
@@ -626,6 +629,9 @@ export function createConversationScrollState(
       changeMode('follow')
     }
     if (changed || loaded || sent || resumed) handleContentLayoutChange()
+    // Stream commits can precede row measurement. Batch their bottom reads while
+    // allowing the virtualizer to restore a newly materialized tail immediately.
+    else if (streaming && state.mode === 'follow') queueContentLayoutChange()
     else handleVirtualLayoutChange()
   }
   let pointerStepObserved = true

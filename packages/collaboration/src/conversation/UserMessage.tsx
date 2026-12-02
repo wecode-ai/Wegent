@@ -181,6 +181,7 @@ export function UserMessage({
     message.runtimeGuidance !== true &&
     (collapseText.length > USER_MESSAGE_COLLAPSE_CHARACTERS ||
       collapseText.split('\n').length > USER_MESSAGE_COLLAPSE_LINES)
+  const isCollapsed = shouldCollapse && !isExpanded && !forceExpanded
   const showSourceBadge = isIMSource(message.source)
   const showGoalRequestBadge = message.runtimeGoalRequest === true
   const codeCommentCount = message.codeComments?.length ?? 0
@@ -317,7 +318,7 @@ export function UserMessage({
         ) : displayContent ? (
           <div
             className={[
-              'overflow-hidden rounded-2xl bg-muted text-base leading-5 text-text-primary',
+              'relative overflow-hidden rounded-2xl bg-muted text-base leading-5 text-text-primary',
               hasImagePreviews ? 'max-w-[80%]' : 'max-w-full',
             ].join(' ')}
           >
@@ -326,10 +327,8 @@ export function UserMessage({
               data-search-region-id={message.runtimeItemId ?? message.id}
               data-message-selectable-text
               className={[
-                'relative overflow-hidden break-words bg-muted px-4 py-1.5',
-                shouldCollapse && !isExpanded && !forceExpanded
-                  ? 'max-h-44'
-                  : '',
+                'overflow-hidden break-words px-4 py-1.5',
+                isCollapsed ? 'max-h-44 pb-8' : '',
               ].join(' ')}
             >
               {replyQuestions && replyQuestions.length > 0 ? (
@@ -392,32 +391,40 @@ export function UserMessage({
                   </CodeCommentPreview>
                 </div>
               )}
-              {shouldCollapse && !isExpanded && !forceExpanded && (
-                <span className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-muted to-transparent" />
-              )}
             </div>
             {shouldCollapse && !forceExpanded && (
-              <ControlButton
-                variant="outline"
-                size="sm"
-                type="button"
-                data-testid="toggle-user-message-button"
-                aria-expanded={isExpanded}
-                onClick={() => {
-                  onBeforeToggle?.()
-                  setIsExpanded((value) => !value)
-                }}
-                className="flex h-9 w-full items-center justify-center gap-1 border-t border-border/60 text-xs font-medium text-text-secondary transition-colors hover:bg-surface"
+              <div
+                className={
+                  isCollapsed
+                    ? 'pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-center bg-gradient-to-t from-muted from-45% via-muted/70 via-65% to-transparent pb-1.5 pt-8'
+                    : 'flex justify-center pb-1.5 pt-0.5'
+                }
               >
-                {isExpanded ? (
-                  <ChevronUp className="h-3.5 w-3.5" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5" />
-                )}
-                {t(
-                  isExpanded ? 'user_message.collapse' : 'user_message.expand',
-                )}
-              </ControlButton>
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid="toggle-user-message-button"
+                  aria-expanded={isExpanded}
+                  onClick={() => {
+                    onBeforeToggle?.()
+                    setIsExpanded((value) => !value)
+                  }}
+                  className="pointer-events-auto inline-flex h-6 items-center justify-center gap-1 whitespace-nowrap rounded-full px-3 text-xs font-medium text-text-secondary transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary"
+                >
+                  {isExpanded ? (
+                    <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>
+                    {t(
+                      isExpanded
+                        ? 'user_message.collapse'
+                        : 'user_message.expand',
+                    )}
+                  </span>
+                </ControlButton>
+              </div>
             )}
           </div>
         ) : null}

@@ -129,6 +129,7 @@ export function createStandInCloudPeerClient({
         observeDevice,
         sendChat,
         localPrimaryThreadId,
+        reopenTeam,
       }
     ) {
       const primaryTaskId = `stand-in-chat-${userId}-primary`
@@ -348,6 +349,8 @@ export function createStandInCloudPeerClient({
           text: PEER_CLOUD_COMPLETE,
           timeoutMs: uiTimeoutMs,
         })
+
+        await reopenTeam()
 
         // 2. Stop confirmation race: opening stop confirm on client 1 while client 2 switches @primary to localDevice
         // must refuse stopping the newly selected device.

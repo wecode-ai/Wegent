@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import {
-  isPrimaryStandInConversation,
+  isPersonalStandInConversation,
   isStandInConversationInstance,
   isStandInConversationTaskId,
   isStandInMemoryReviewTask,
@@ -28,7 +28,7 @@ describe('memory review task visibility', () => {
   })
 })
 
-describe('primary stand-in conversation visibility', () => {
+describe('personal stand-in conversation visibility', () => {
   const primary = {
     taskId: 'stand-in-chat-7-primary',
     runtimeHandle: {
@@ -37,11 +37,20 @@ describe('primary stand-in conversation visibility', () => {
   }
 
   test('identifies the canonical primary conversation from its saved identity', () => {
-    expect(isPrimaryStandInConversation(primary)).toBe(true)
+    expect(isPersonalStandInConversation(primary)).toBe(true)
     expect(
-      isPrimaryStandInConversation({
+      isPersonalStandInConversation({
         taskId: 'stand-in-chat-0-primary',
         runtimeHandle: { origin: { type: 'stand_in_identity', userId: 0 } },
+      })
+    ).toBe(true)
+  })
+
+  test('identifies a direct conversation with a named assistant', () => {
+    expect(
+      isPersonalStandInConversation({
+        taskId: 'stand-in-chat-7-role-review',
+        runtimeHandle: { origin: { type: 'stand_in_identity', userId: 7, standInId: 'review' } },
       })
     ).toBe(true)
   })
@@ -53,15 +62,15 @@ describe('primary stand-in conversation visibility', () => {
         origin: { type: 'stand_in_identity', userId: 7, conversationScope: 'collaboration' },
       },
     }
-    expect(isPrimaryStandInConversation(home)).toBe(true)
-    expect(isPrimaryStandInConversation({ ...home, runtimeHandle: primary.runtimeHandle })).toBe(
+    expect(isPersonalStandInConversation(home)).toBe(true)
+    expect(isPersonalStandInConversation({ ...home, runtimeHandle: primary.runtimeHandle })).toBe(
       false
     )
-    expect(isPrimaryStandInConversation({ ...primary, runtimeHandle: home.runtimeHandle })).toBe(
+    expect(isPersonalStandInConversation({ ...primary, runtimeHandle: home.runtimeHandle })).toBe(
       false
     )
     expect(
-      isPrimaryStandInConversation({
+      isPersonalStandInConversation({
         ...home,
         runtimeHandle: { origin: { ...home.runtimeHandle.origin, userId: 8 } },
       })
@@ -81,7 +90,7 @@ describe('primary stand-in conversation visibility', () => {
     { ...primary, runtimeHandle: { origin: { type: 'stand_in_identity', userId: 8 } } },
     { ...primary, runtimeHandle: { origin: { type: 'stand_in_identity', userId: '7' } } },
   ])('keeps unrelated and incomplete task identities visible: %j', task => {
-    expect(isPrimaryStandInConversation(task)).toBe(false)
+    expect(isPersonalStandInConversation(task)).toBe(false)
   })
 
   test('recognizes rotated stand-in sessions and keeps historical restored sessions visible', () => {
@@ -106,9 +115,9 @@ describe('primary stand-in conversation visibility', () => {
       )
     ).toBe(false)
     expect(isStandInConversationInstance(rotated, 'stand-in-chat-7-primary')).toBe(true)
-    expect(isPrimaryStandInConversation(rotated)).toBe(true)
+    expect(isPersonalStandInConversation(rotated)).toBe(true)
     expect(
-      isPrimaryStandInConversation({
+      isPersonalStandInConversation({
         ...primary,
         runtimeHandle: { ...primary.runtimeHandle, standInIdentityHistorical: true },
       })

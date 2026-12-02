@@ -1,19 +1,6 @@
 import assert from 'node:assert/strict'
 
-async function readSnapshot(control) {
-  return JSON.parse(await control.command('getProcessExplorerWindowSnapshot', 'body'))
-}
-
-async function waitForSnapshot(control, predicate, message, timeoutMs) {
-  const deadline = Date.now() + timeoutMs
-  let latest = null
-  while (Date.now() < deadline) {
-    latest = await readSnapshot(control)
-    if (predicate(latest)) return latest
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  assert.fail(`${message}: ${JSON.stringify(latest)}`)
-}
+import { readSnapshot, waitForSnapshot } from '../modules/process-explorer-observation.mjs'
 
 function fixtureRow(snapshot, pid) {
   return snapshot.rows.find(row => row.pid === pid) ?? null
@@ -40,6 +27,21 @@ export async function createDesktopScenario({ uiTimeoutMs }) {
     // Hiding and showing the explorer window must change its real visibility.
     appEnvironment: { WEWORK_E2E_BACKGROUND_WINDOW: '0' },
     async verify(control) {
+      const root = '[data-testid="wework-dsh-root"]'
+      await control.command(
+        'waitFor',
+        root + '[data-wework-dsh-slots*="process-explorer.window"]',
+        {
+          timeoutMs: uiTimeoutMs,
+        }
+      )
+      const slots = JSON.parse(
+        await control.command('getAttribute', root, { value: 'data-wework-dsh-slots' })
+      )
+      assert.ok(
+        slots['wework.route']?.includes('process-explorer.window'),
+        'The standalone process explorer route is missing from the active DSH profile'
+      )
       await control.command('openProcessExplorer', 'body')
       try {
         await waitForSnapshot(

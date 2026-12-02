@@ -66,7 +66,7 @@ import {
   marketplacePluginLockLabel,
   resolveMarketplacePluginLock,
 } from '../plugins/marketplacePluginLock'
-import { QuickPhrasesEditor } from '../settings/QuickPhrasesEditor'
+import { QuickPhrasesEditor } from '@/components/settings/QuickPhrasesEditor'
 import { DeviceFolderPicker } from './DeviceFolderPicker'
 import { ProjectPluginSettingsPanel } from './ProjectPluginSettingsPanel'
 

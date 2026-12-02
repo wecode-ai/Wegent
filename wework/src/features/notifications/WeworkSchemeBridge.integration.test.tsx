@@ -34,7 +34,8 @@ function render(
   >[0]['openPlatformTask'],
   readStandInTask?: Parameters<
     ReturnType<typeof createWeworkSchemeService>['observe']
-  >[0]['readStandInTask']
+  >[0]['readStandInTask'],
+  experimentEnabled = false
 ) {
   const read = createRef<TabReadPort>()
   const view = renderView(<ReadPortContext.Provider value={read}>{ui}</ReadPortContext.Provider>)
@@ -58,7 +59,7 @@ function render(
         },
       },
       connection,
-      experiment: { enabled: false, loaded: true },
+      experiment: { enabled: experimentEnabled, loaded: true },
       t: i18n.getFixedT(null, 'common'),
     })
   }
@@ -211,6 +212,45 @@ test('repeated comment notifications update real tab routing without duplicating
   expect(second).not.toBe(first)
   expect(screen.getByTestId('tab-count')).toHaveTextContent('1')
   expect(screen.getByTestId('active-tab')).toHaveTextContent('boards')
+})
+
+test('removing the collaboration route returns issue links to the board with a retained experiment tab', () => {
+  const slots = window.__WEWORK_DSH_UI__!
+  const getEntries = slots.getEntries.bind(slots)
+  const entries = vi.spyOn(slots, 'getEntries')
+  try {
+    render(
+      <CloudConnectionContext.Provider
+        value={{ isConnected: true, token: 'test-token' } as CloudConnectionContextValue}
+      >
+        <Harness
+          tabs={[
+            { id: 'boards', kind: 'board', title: 'Boards', contentRoute: '/todo', fixed: true },
+            {
+              id: 'experience',
+              kind: 'auxiliary',
+              title: 'Experience',
+              contentRoute: '/collaboration-exp',
+              fixed: true,
+            },
+          ]}
+        />
+      </CloudConnectionContext.Provider>,
+      undefined,
+      undefined,
+      true
+    )
+    act(() => openWeworkScheme('wework://boards/12/issues/first'))
+    expect(screen.getByTestId('active-tab')).toHaveTextContent('experience')
+    entries.mockImplementation(slot =>
+      getEntries(slot).filter(entry => entry.id !== 'collaboration-experience.root')
+    )
+    act(() => openWeworkScheme('wework://boards/12/issues/second'))
+    expect(screen.getByTestId('active-tab')).toHaveTextContent('boards')
+    expect(new URLSearchParams(window.location.search).get('itemId')).toBe('second')
+  } finally {
+    entries.mockRestore()
+  }
 })
 
 test('repeated first-turn notifications reuse the existing task surface with real tab routing', () => {

@@ -248,7 +248,8 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
     let runtime_work = Arc::new(wegent_runtime_work::RuntimeWorkState {
         devices: Arc::clone(&devices),
         issue_http: app.attachment_http.clone(),
-        jwt_key: app.auth.jwt_key.clone(),
+        auth: app.auth.clone(),
+        proxy: Arc::new(crate::runtime_work::AccountProxy),
     });
     let subscriptions = Arc::new(wegent_subscriptions::SubscriptionState {
         mysql: app.mysql.clone(),

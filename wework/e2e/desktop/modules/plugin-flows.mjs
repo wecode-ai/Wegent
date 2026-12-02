@@ -708,6 +708,9 @@ async function installOfficialPluginFixture({
   await control.command('waitFor', '[data-testid="install-plugin-dialog-confirm"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
+  await control.command('waitFor', '[data-testid="plugin-install-unofficial-warning"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   // Reproduce a background local-only reconciliation after the shared catalog
   // item was selected. Installation must keep the selected item's identity.
   const scopedCatalogIds = JSON.parse(

@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import secrets
 import time
 import uuid
@@ -18,6 +19,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import httpx
 from fastapi import HTTPException, status
 from jose import JWTError, jwt
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -66,11 +68,36 @@ class _RejectedRefresh(ValueError):
     """The provider explicitly rejected the stored refresh grant."""
 
 
-def _refresh_is_rejected(payload: object) -> bool:
-    return (
-        isinstance(payload, dict)
-        and isinstance(payload.get("error"), str)
-        and payload.get("error") in REJECTED_REFRESH_ERRORS
+def _refresh_rejection_code(payload: object) -> str | None:
+    code = payload.get("error") if isinstance(payload, dict) else None
+    return code if isinstance(code, str) and code in REJECTED_REFRESH_ERRORS else None
+
+
+def _report_refresh_response_failure(
+    slug: str, response: httpx.Response, code: str | None
+) -> None:
+    upstream_request_id = next(
+        (
+            value
+            for name in ("x-acs-request-id", "x-request-id")
+            if (value := response.headers.get(name))
+            and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value)
+        ),
+        None,
+    )
+    logger.warning(
+        "%s "
+        "connector=%s upstream_http_status=%d oauth_error_code=%s "
+        "upstream_request_id=%s trigger=automatic",
+        (
+            "connector token endpoint rejected the refresh token"
+            if code is not None
+            else "connector token endpoint did not return a usable grant"
+        ),
+        slug,
+        response.status_code,
+        code,
+        upstream_request_id,
     )
 
 
@@ -585,13 +612,20 @@ class ConnectorOAuthService:
                     data=data,
                 )
                 response.raise_for_status()
-                payload = response.json()
-            if _refresh_is_rejected(payload):
+                try:
+                    payload = response.json()
+                except ValueError:
+                    _report_refresh_response_failure(connection.slug, response, None)
+                    raise
+            if code := _refresh_rejection_code(payload):
+                _report_refresh_response_failure(connection.slug, response, code)
                 raise _RejectedRefresh("Connector rejected the refresh grant")
             if not isinstance(payload, dict):
+                _report_refresh_response_failure(connection.slug, response, None)
                 raise ValueError("Connector returned an invalid token payload")
             access_token = str(payload.get("access_token") or "")
             if not access_token or payload.get("error"):
+                _report_refresh_response_failure(connection.slug, response, None)
                 raise ValueError("Connector token refresh failed")
             scope_value = str(payload.get("scope") or "")
             scopes = (
@@ -626,19 +660,18 @@ class ConnectorOAuthService:
         except httpx.HTTPStatusError as error:
             # Rate limiting and other transient answers must not invalidate a
             # refresh token the user could reuse once the upstream recovers.
-            try:
-                rejected = (
-                    error.response.status_code < 500
-                    and error.response.status_code != 429
-                    and _refresh_is_rejected(error.response.json())
-                )
-            except ValueError:
-                rejected = False
+            code = None
+            if error.response.status_code < 500 and error.response.status_code != 429:
+                try:
+                    code = _refresh_rejection_code(error.response.json())
+                except ValueError:
+                    pass
+            _report_refresh_response_failure(connection.slug, error.response, code)
             return ConnectorOAuthService._record_refresh_failure(
                 db,
                 connection,
                 grant=grant,
-                clear_refresh_token=rejected,
+                clear_refresh_token=code is not None,
             )
         except _RejectedRefresh:
             return ConnectorOAuthService._record_refresh_failure(
@@ -649,8 +682,14 @@ class ConnectorOAuthService:
             return ConnectorOAuthService._record_refresh_failure(
                 db, connection, grant=grant, clear_refresh_token=False
             )
-        except httpx.HTTPError:
+        except httpx.HTTPError as error:
             # Transport failures are transient; keep the refresh token for a retry.
+            logger.warning(
+                "connector token endpoint request failed "
+                "connector=%s failure=%s trigger=automatic",
+                connection.slug,
+                type(error).__name__,
+            )
             return ConnectorOAuthService._record_refresh_failure(
                 db, connection, grant=grant, clear_refresh_token=False
             )
@@ -669,12 +708,26 @@ class ConnectorOAuthService:
         use the credentials another request just committed; the refresh that
         actually failed returns ``None`` and lets the caller ask for consent.
         """
-        recorded = connector_connection_service.reject_refresh_if_current(
-            db,
-            connection=connection,
-            expected_refresh_token_encrypted=grant,
-            clear_refresh_token=clear_refresh_token,
-        )
+        try:
+            recorded = connector_connection_service.reject_refresh_if_current(
+                db,
+                connection=connection,
+                expected_refresh_token_encrypted=grant,
+                clear_refresh_token=clear_refresh_token,
+            )
+        except SQLAlchemyError:
+            if clear_refresh_token:
+                logger.error(
+                    "could not clear rejected connector refresh token connector=%s",
+                    connection.slug,
+                )
+            raise
+        if clear_refresh_token:
+            logger.info(
+                "rejected connector refresh token cleanup completed connector=%s cleared=%s",
+                connection.slug,
+                recorded is not None,
+            )
         if recorded is not None:
             return None
         return connector_connection_service.get(

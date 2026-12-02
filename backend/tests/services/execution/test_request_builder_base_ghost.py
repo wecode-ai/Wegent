@@ -194,12 +194,15 @@ def test_plugin_merge_key_allows_custom_config_to_override_base():
     custom_ghost.spec.plugins = [
         {"id": "company-mail@official", "config": {"mode": "custom"}}
     ]
+    base_ghost.spec.exclusive_resources = ["base-mcp"]
+    custom_ghost.spec.exclusive_resources = ["base-mcp", "custom-skill"]
 
     merged = merge_ghost_capabilities([(base, base_ghost), (custom, custom_ghost)])
 
     assert merged.plugins == [
         {"id": "company-mail@official", "config": {"mode": "custom"}}
     ]
+    assert merged.exclusive_resources == ["base-mcp", "custom-skill"]
 
 
 def test_base_and_custom_mcp_merge_with_custom_precedence(mocker, test_db):
