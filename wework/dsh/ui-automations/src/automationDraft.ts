@@ -1,4 +1,5 @@
 import { normalizeRuntimeWorkspacePath, runtimeProjectWorkKey } from '@/lib/runtime-project'
+import { parseRuntimeRemoteProjectStateId } from '@/lib/runtime-project-identity'
 import { getDeviceTimezone } from '@/lib/timezone'
 import { selectedModelExecutionFields } from '@/features/workbench/runtimeModelSelection'
 import type { RuntimeTaskWorkspaceBinding } from '@/lib/runtime-task-workspace-binding'
@@ -122,8 +123,14 @@ export function findAutomationProjectOption(
   const workspacePath = normalizeRuntimeWorkspacePath(target.workspacePath ?? '')
   return options.find(option => {
     if (target.projectId != null && target.projectId !== option.target.projectId) return false
-    if (target.runtimeProjectKey && target.runtimeProjectKey !== option.target.runtimeProjectKey)
-      return false
+    const expectedKey = target.runtimeProjectKey
+    const optionKey = option.target.runtimeProjectKey
+    if (expectedKey && expectedKey !== optionKey) {
+      if (!optionKey) return false
+      const remote = parseRuntimeRemoteProjectStateId(optionKey)
+      if (!remote || remote.hostId !== option.target.deviceId || remote.projectKey !== expectedKey)
+        return false
+    }
     if (target.deviceWorkspaceId != null)
       return target.deviceWorkspaceId === option.target.deviceWorkspaceId
     return !workspacePath || workspacePath === normalizeRuntimeWorkspacePath(option.workspacePath)
