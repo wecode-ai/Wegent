@@ -81,6 +81,7 @@ fn cleanup_handles_pruned_and_reused_registrations() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("source");
     super::tests::initialize_repository(&source);
+    super::tests::run_git(&source, &["config", "worktree.useRelativePaths", "true"]);
     let manager = WorktreeManager::new(root.path().join("runtime-work/worktrees.json"));
     manager
         .update_settings(WorktreeSettingsPatch {
@@ -103,8 +104,8 @@ fn cleanup_handles_pruned_and_reused_registrations() {
                 &["worktree", "add", "--detach", live.to_str().unwrap()],
             );
             assert_eq!(
-                fs::read(live.join(".git")).unwrap(),
-                fs::read(path.join(".git")).unwrap()
+                git_output(&live, &["rev-parse", "--absolute-git-dir"], None).unwrap(),
+                git_output(path, &["rev-parse", "--absolute-git-dir"], None).unwrap()
             );
             fs::write(live.join("unsaved"), "keep").unwrap();
         }

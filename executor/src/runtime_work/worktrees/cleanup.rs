@@ -49,8 +49,7 @@ fn is_orphaned_worktree_residue(record: &ManagedWorktree, path: &Path) -> bool {
     let Some(common_dir) = record
         .git_common_dir
         .as_deref()
-        .map(Path::new)
-        .filter(|p| p.is_dir())
+        .and_then(|dir| fs::canonicalize(dir).ok())
     else {
         return false;
     };
@@ -64,11 +63,15 @@ fn is_orphaned_worktree_residue(record: &ManagedWorktree, path: &Path) -> bool {
         return false;
     };
     let registration = path.join(target);
-    let registrations = common_dir.join("worktrees");
+    // Pruning the last registration can remove worktrees/ itself. Resolve the
+    // common directory, which still exists for both relative and absolute links.
+    let Some(parent) = registration.parent() else {
+        return false;
+    };
+    let owner = parent.parent().and_then(|dir| fs::canonicalize(dir).ok());
     if registration.file_name().is_none()
-        || !registration.parent().is_some_and(|parent| {
-            canonical_or_normalized(parent) == canonical_or_normalized(&registrations)
-        })
+        || !parent.ends_with("worktrees")
+        || owner.as_ref() != Some(&common_dir)
     {
         return false;
     }
