@@ -2,6 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 import subprocess
 from unittest.mock import MagicMock, patch
 
@@ -32,6 +33,39 @@ class TestDockerUtils:
         task = {}
         url = build_callback_url(task)
         assert url == "http://env.callback.url"
+
+    @pytest.mark.parametrize(
+        ("docker_env", "expected"),
+        [
+            ({}, "http://localhost:8001/executor-manager/callback"),
+            (
+                {"CALLBACK_HOST": "http://192.168.1.100:8001"},
+                "http://192.168.1.100:8001/executor-manager/callback",
+            ),
+            (
+                {
+                    "CALLBACK_HOST": "http://192.168.1.100:8001",
+                    "CALLBACK_URL": "http://docker-manager/executor-manager/callback",
+                },
+                "http://docker-manager/executor-manager/callback",
+            ),
+        ],
+    )
+    def test_credentialed_callback_uses_docker_address(self, docker_env, expected):
+        task = {
+            "metadata": {
+                "task_id": 42,
+                "callback_url": "http://custom.callback.url",
+                "executor_callback_token": "test-credential",
+            }
+        }
+        manager_url = "http://localhost:8001/executor-manager/callback"
+        with patch.dict(
+            "os.environ",
+            {"EXECUTOR_MANAGER_CALLBACK_URL": manager_url, **docker_env},
+            clear=True,
+        ):
+            assert build_callback_url(task) == expected
 
     @patch.dict(
         "os.environ",
@@ -66,14 +100,19 @@ class TestDockerUtils:
     @patch("subprocess.run")
     def test_check_container_ownership_true(self, mock_run):
         """Test checking container ownership when owned"""
-        mock_run.return_value = MagicMock(stdout="test-container\n", returncode=0)
+        mock_run.return_value = MagicMock(
+            stdout=f"test-container|{'a' * 64}\n", returncode=0
+        )
         result = check_container_ownership("test-container")
         assert result is True
 
+    @pytest.mark.parametrize(
+        "stdout", ["", f"test-container-copy|{'a' * 64}\n", "test-container|partial\n"]
+    )
     @patch("subprocess.run")
-    def test_check_container_ownership_false(self, mock_run):
-        """Test checking container ownership when not owned"""
-        mock_run.return_value = MagicMock(stdout="", returncode=0)
+    def test_check_container_ownership_false(self, mock_run, stdout):
+        """Ownership requires an exact container name."""
+        mock_run.return_value = MagicMock(stdout=stdout, returncode=0)
         result = check_container_ownership("test-container")
         assert result is False
 
@@ -92,16 +131,49 @@ class TestDockerUtils:
         mock_run.return_value = MagicMock(returncode=0)
         result = delete_container("test-container")
         assert result["status"] == "success"
+        assert [call.args[0] for call in mock_run.call_args_list] == [
+            ["docker", "stop", "--", "test-container"],
+            ["docker", "rm", "--", "test-container"],
+        ]
+
+    @pytest.mark.parametrize(
+        ("inspect_error", "status"),
+        [
+            ("Error: No such object: test-container", "not_found"),
+            ("API unavailable", "failed"),
+        ],
+    )
+    @patch("subprocess.run")
+    def test_delete_container_error(self, mock_run, inspect_error, status):
+        """A delete failure is conclusive only when Docker confirms absence."""
+        mock_run.side_effect = [
+            MagicMock(returncode=1),
+            subprocess.CalledProcessError(1, "docker", stderr="error"),
+            MagicMock(returncode=1, stderr=inspect_error),
+        ]
+        result = delete_container("test-container")
+        assert result["status"] == status
+        if status == "failed":
+            assert "error" in result["error_msg"]
 
     @patch("subprocess.run")
-    def test_delete_container_error(self, mock_run):
-        """Test deleting container with error"""
-        mock_run.side_effect = subprocess.CalledProcessError(
-            1, "docker", stderr="error"
-        )
-        result = delete_container("test-container")
-        assert result["status"] == "failed"
-        assert "error" in result["error_msg"]
+    def test_delete_retry_confirms_absence_by_full_container_id(self, mock_run):
+        container_id = "a" * 64
+        mock_run.side_effect = [
+            MagicMock(returncode=1),
+            subprocess.CalledProcessError(1, "docker", stderr="container missing"),
+            MagicMock(stdout="", returncode=0),
+        ]
+
+        assert delete_container(container_id)["status"] == "not_found"
+        assert mock_run.call_args.args[0] == [
+            "docker",
+            "ps",
+            "-aq",
+            "--no-trunc",
+            "--filter",
+            f"id={container_id}",
+        ]
 
     @patch("subprocess.run")
     def test_get_container_ports_success(self, mock_run):
@@ -109,7 +181,7 @@ class TestDockerUtils:
         # First call: check_container_ownership
         # Second call: get ports
         mock_run.side_effect = [
-            MagicMock(stdout="test-container\n", returncode=0),  # ownership check
+            MagicMock(stdout=f"test-container|{'a' * 64}\n", returncode=0),
             MagicMock(stdout="0.0.0.0:8080->8080/tcp\n", returncode=0),  # get ports
         ]
         result = get_container_ports("test-container")
@@ -185,6 +257,30 @@ class TestDockerUtils:
         assert len(result["task_ids"]) == 0
         assert len(result["containers"]) == 0
 
+    @pytest.mark.parametrize("container_id", ["a" * 64, ""])
+    @patch("subprocess.run")
+    def test_cleanup_inventory_requires_full_container_id(self, mock_run, container_id):
+        requested_id = "a" * 64
+        mock_run.return_value = MagicMock(
+            stdout=f"123|456|789|sandbox|container1|{container_id}\n", returncode=0
+        )
+
+        result = get_running_task_details(
+            label_selector="task_id=123",
+            include_stopped=True,
+            container_id=requested_id,
+        )
+
+        assert "--no-trunc" in mock_run.call_args.args[0]
+        assert f"id={requested_id}" in mock_run.call_args.args[0]
+        assert mock_run.call_args.args[0][-1].endswith("|{{.ID}}")
+        if container_id:
+            assert result["status"] == "success"
+            assert result["containers"][0]["container_id"] == container_id
+            assert result["containers"][0]["task_type"] == "sandbox"
+        else:
+            assert result["status"] == "failed"
+
     @patch("subprocess.run")
     def test_get_running_task_details_error(self, mock_run):
         """Test getting running task details with error"""
@@ -217,3 +313,112 @@ class TestDockerUtils:
         assert result["status"] == "success"
         assert "123" not in result["task_ids"]  # Task 123 is completed
         assert "124" in result["task_ids"]  # Task 124 is still running
+
+
+@pytest.mark.asyncio
+async def test_running_docker_callback_renewal_recovers_only_owned_runtime(mocker):
+    from executor_manager.executors.docker import utils
+
+    token = "a" * 64
+    container_id = "b" * 64
+    repository = mocker.patch(
+        "executor_manager.services.sandbox.repository.get_sandbox_repository"
+    ).return_value
+    repository.renew_docker_callback_bindings = mocker.AsyncMock()
+    listing = mocker.Mock(returncode=0)
+    listing.communicate = mocker.AsyncMock(
+        return_value=(
+            b"active-id sandbox-id old-sandbox-id validation-id "
+            b"exited-id foreign-id legacy-id",
+            None,
+        )
+    )
+    inspection = mocker.Mock(returncode=1)
+    inspection.communicate = mocker.AsyncMock(
+        return_value=(
+            "\n".join(
+                [
+                    f'true {container_id} /active executor_manager 42 ["EXECUTOR_CALLBACK_TOKEN={token}", "EXECUTOR_CALLBACK_SCOPE=task", "HEARTBEAT_TYPE=sandbox"]',
+                    f'true {container_id} /sandbox executor_manager 42 ["EXECUTOR_CALLBACK_TOKEN={token}", "EXECUTOR_CALLBACK_SCOPE=sandbox"]',
+                    f'true {container_id} /old-sandbox executor_manager 46 ["EXECUTOR_CALLBACK_TOKEN={token}", "HEARTBEAT_TYPE=sandbox"]',
+                    f'true {container_id} /validation executor_manager -47 ["EXECUTOR_CALLBACK_TOKEN={token}", "EXECUTOR_CALLBACK_SCOPE=task"]',
+                    f'false {container_id} /exited executor_manager 43 ["EXECUTOR_CALLBACK_TOKEN={token}"]',
+                    f'true {container_id} /foreign other-owner 44 ["EXECUTOR_CALLBACK_TOKEN={token}"]',
+                    f'true {container_id} /legacy executor_manager 45 ["OTHER=true"]',
+                ]
+            ).encode(),
+            None,
+        )
+    )
+    docker = mocker.patch.object(
+        utils.asyncio, "create_subprocess_exec", side_effect=[listing, inspection]
+    )
+
+    await utils.renew_running_docker_callback_bindings()
+
+    assert "label=owner=executor_manager" in docker.call_args_list[0].args
+    repository.renew_docker_callback_bindings.assert_awaited_once_with(
+        [
+            (42, "active", token, container_id, False),
+            (42, "sandbox", token, container_id, True),
+            (46, "old-sandbox", token, container_id, True),
+            (-47, "validation", token, container_id, False),
+        ]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stalled_phase", ["inventory", "inspection", "redis"])
+async def test_short_lease_renewal_cancels_a_stalled_pass(mocker, stalled_phase):
+    from executor_manager.executors.docker import utils
+
+    async def stall(*_args):
+        await asyncio.Event().wait()
+
+    async def stall_until_killed():
+        if not stalled.kill.called:
+            await stall()
+        return b"", None
+
+    token = "a" * 64
+    container_id = "b" * 64
+    listing = mocker.Mock(returncode=0)
+    listing.communicate = mocker.AsyncMock(return_value=(b"runtime", None))
+    inspection = mocker.Mock(returncode=0)
+    inspection.communicate = mocker.AsyncMock(
+        return_value=(
+            f'true {container_id} /runtime executor_manager 42 ["EXECUTOR_CALLBACK_TOKEN={token}"]'.encode(),
+            None,
+        )
+    )
+    repository = mocker.patch(
+        "executor_manager.services.sandbox.repository.get_sandbox_repository"
+    ).return_value
+    repository.renew_docker_callback_bindings = mocker.AsyncMock()
+    if stalled_phase != "redis":
+        stalled = mocker.Mock()
+        stalled.communicate = mocker.AsyncMock(side_effect=stall_until_killed)
+        commands = [stalled, listing, inspection]
+        if stalled_phase == "inspection":
+            commands.insert(0, listing)
+    else:
+        repository.renew_docker_callback_bindings.side_effect = stall
+        commands = [listing, inspection, listing, inspection]
+    mocker.patch.object(utils.asyncio, "create_subprocess_exec", side_effect=commands)
+    config = mocker.patch.object(utils, "get_config").return_value
+    config.executor.executor_binding_ttl = 1
+
+    await asyncio.wait_for(utils.renew_running_docker_callback_bindings(), 1)
+
+    if stalled_phase != "redis":
+        stalled.kill.assert_called_once()
+        assert stalled.communicate.await_count == 2
+    else:
+        assert repository.renew_docker_callback_bindings.await_count == 1
+        repository.renew_docker_callback_bindings.side_effect = None
+
+    await asyncio.wait_for(utils.renew_running_docker_callback_bindings(), 1)
+
+    repository.renew_docker_callback_bindings.assert_awaited_with(
+        [(42, "runtime", token, container_id, False)]
+    )

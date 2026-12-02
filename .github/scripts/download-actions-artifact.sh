@@ -26,6 +26,7 @@ cleanup() {
 trap cleanup EXIT
 
 request() {
+  local output="$1" url="$2"
   curl \
     --fail \
     --silent \
@@ -39,12 +40,21 @@ request() {
     --header "Accept: application/vnd.github+json" \
     --header "Cache-Control: no-cache" \
     --header "X-GitHub-Api-Version: 2022-11-28" \
-    "$@"
+    --output "$output" \
+    "$url"
+}
+
+request_json() {
+  local response="$temp_dir/response.json"
+  # curl can truncate a regular output file before retrying an interrupted transfer.
+  # A retried response written to stdout can concatenate partial and complete JSON.
+  request "$response" "$1" || return
+  cat "$response"
 }
 
 producer_state_for() {
   local jobs_json
-  jobs_json="$(request "$api_url/repos/$repository/actions/runs/$1/jobs?per_page=100")"
+  jobs_json="$(request_json "$api_url/repos/$repository/actions/runs/$1/jobs?per_page=100")" || return
   node -e '
 const fs = require("node:fs")
 const payload = JSON.parse(fs.readFileSync(0, "utf8"))
@@ -65,7 +75,7 @@ else {
 }
 
 if [[ -z "$source_workflow" && -n "$source_job" ]]; then
-  run_json="$(request "$api_url/repos/$repository/actions/runs/$run_id")"
+  run_json="$(request_json "$api_url/repos/$repository/actions/runs/$run_id")"
   node -e '
 const fs = require("node:fs")
 const run = JSON.parse(fs.readFileSync(0, "utf8"))
@@ -85,7 +95,7 @@ while [[ -z "$artifact_id" ]]; do
   producer_state="untracked"
   producer_ready=true
   if [[ -n "$source_workflow" ]]; then
-    runs_json="$(request \
+    runs_json="$(request_json \
       "$api_url/repos/$repository/actions/workflows/$source_workflow/runs?head_sha=$source_head_sha&event=$source_event&per_page=100")"
     source_run="$(node -e '
 const fs = require("node:fs")
@@ -125,7 +135,7 @@ for (const run of runs) console.log(run.id, run.status)
     esac
   fi
   if [[ -n "$run_id" && "$producer_ready" == "true" ]]; then
-    artifacts_json="$(request \
+    artifacts_json="$(request_json \
       "$api_url/repos/$repository/actions/runs/$run_id/artifacts?per_page=100")"
     artifact_id="$(
       python3 -c '
@@ -168,8 +178,7 @@ done
 printf '[actions-artifact] name=%s run=%s id=%s phase=discovery-wait seconds=%s polls=%s\n' \
   "$artifact_name" "$run_id" "$artifact_id" "$((SECONDS - discovery_started))" "$polls" >&2
 transfer_started=$SECONDS
-request \
-  --output "$archive" \
+request "$archive" \
   "$api_url/repos/$repository/actions/artifacts/$artifact_id/zip"
 
 mkdir -p "$destination"

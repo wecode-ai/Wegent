@@ -60,11 +60,13 @@ ruby -ryaml -e '
   restore = steps.fetch("Restore content-addressed Backend Rust E2E binary").fetch("run")
   restored_paths = restore.scan(/"\$container_id:(\/app\/[^"]+)"/).flatten
   raise "Backend Rust cache hits must restore the published payload" unless restored_paths.sort == copies.map(&:last).sort
-  upload = steps.fetch("Upload Backend Rust E2E runtime").fetch("with").fetch("path")
+  upload = steps.fetch("Upload Backend Rust E2E runtime").fetch("with").fetch("path").lines.map(&:strip)
+  attachments = steps.fetch("Upload Backend Rust attachment E2E binaries").fetch("with").fetch("path").lines.map(&:strip)
   expected.each do |name, _|
     raise "Backend Rust image omits #{name}" unless publish.fetch("run").include?(".ci-artifacts/backend-rs-image/#{name}")
-    raise "Backend Rust artifact omits #{name}" unless upload.lines.map(&:strip).include?(".ci-artifacts/#{name}")
   end
+  raise "Backend runtime artifact must contain only the server and its manifest" unless upload.sort == %w[.ci-artifacts/wegent-backend-rs .ci-artifacts/backend-rs-runtime-manifest.json].sort
+  raise "Backend attachment artifact must include both examples and their manifest" unless attachments.sort == %w[.ci-artifacts/backend-rs-attachments/attachment-s3-e2e .ci-artifacts/backend-rs-attachments/attachment-hosting-e2e .ci-artifacts/backend-rs-attachments/backend-rs-runtime-manifest.json].sort
   publish = publish.fetch("if")
   [consumer_workflow, warmup].each do |config|
     consumer_digests = config.fetch("jobs").values.flat_map { |job| job.fetch("steps", []) }
