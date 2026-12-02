@@ -113,7 +113,8 @@ export function buildMessagesFromSubtasks({
     if (msg.subtaskId) {
       existingSubtaskIds.add(msg.subtaskId)
     }
-    if (msg.type === 'user') {
+    // Older pages are outside the recovery snapshot and cannot satisfy it.
+    if (msg.type === 'user' && (!msg.subtaskId || validSubtaskIds.has(msg.subtaskId))) {
       existingUserMessageCount++
     }
   }
@@ -171,6 +172,7 @@ export function buildMessagesFromSubtasks({
         content: bestContent,
         timestamp: existingAiMessage?.timestamp || new Date(subtask.created_at).getTime(),
         subtaskId: subtask.id,
+        inherited: subtask.inherited ?? existingAiMessage?.inherited,
         messageId: subtask.message_id,
         attachments: subtask.attachments,
         contexts: subtask.contexts ?? existingAiMessage?.contexts,
@@ -205,6 +207,7 @@ export function buildMessagesFromSubtasks({
             ? backendContent
             : existingSnapshotMessage.content,
         messageId: subtask.message_id,
+        inherited: subtask.inherited ?? existingSnapshotMessage.inherited,
         subtaskStatus: subtask.status,
         result: subtaskResult,
         error: hasFrontendError ? existingMessage?.error : subtask.error_message || undefined,
@@ -256,6 +259,7 @@ export function buildMessagesFromSubtasks({
       content,
       timestamp: new Date(subtask.created_at).getTime(),
       subtaskId: subtask.id,
+      inherited: subtask.inherited,
       messageId: subtask.message_id,
       attachments: subtask.attachments,
       contexts: subtask.contexts,

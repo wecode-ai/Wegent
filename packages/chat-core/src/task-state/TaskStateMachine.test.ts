@@ -20,6 +20,40 @@ function createRuntimeActions(overrides: Partial<TaskStateMachineDeps> = {}): Ta
 }
 
 describe('TaskStateMachine', () => {
+  it('retains older messages through reconnect and ignores retired history cursors', async () => {
+    const subtask = (id: number) => ({
+      id,
+      message_id: id,
+      role: id % 2 ? 'USER' : 'ASSISTANT',
+      status: 'COMPLETED',
+      created_at: '2026-01-01T00:00:00',
+    })
+    const recent = Array.from({ length: 100 }, (_, index) => subtask(index + 3))
+    const joinTask = vi
+      .fn()
+      .mockResolvedValueOnce({ subtasks: recent })
+      .mockResolvedValue({ subtasks: [...recent.slice(1), subtask(103)] })
+    const machine = new TaskStateMachine(42, createRuntimeActions({ joinTask }))
+    await machine.recover({ force: true })
+    const before = machine.getState().historyBefore!
+    expect(before.message_id).toBe(3)
+
+    machine.prependHistory(
+      before,
+      [{ ...subtask(1), inherited: true }, subtask(2), subtask(3)],
+      false
+    )
+    machine.prependHistory(before, [subtask(105)], false)
+    await machine.recover({ force: true, reason: 'websocket-reconnect' })
+
+    const snapshot = machine.getState()
+    expect(Array.from(snapshot.messages.values(), message => message.subtaskId)).toEqual(
+      Array.from({ length: 103 }, (_, index) => index + 1)
+    )
+    expect(snapshot.historyBefore).toBeNull()
+    expect(snapshot.messages.get('user-backend-1')?.inherited).toBe(true)
+  })
+
   it('applies card progress updates after the text stream is done', () => {
     const machine = new TaskStateMachine(42, createRuntimeActions())
     machine.handleChatStart(7, 'Chat', 1)

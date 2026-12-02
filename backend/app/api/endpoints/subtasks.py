@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -21,11 +21,13 @@ from app.schemas.subtask import (
     SubtaskInDB,
     SubtaskListResponse,
     SubtaskUpdate,
+    TaskHistoryPageResponse,
 )
 from app.schemas.turn_file_changes import (
     TurnFileChangesDiffResponse,
     TurnFileChangesRevertResponse,
 )
+from app.services.adapters.task_kinds import task_kinds_service
 from app.services.adapters.task_kinds.task_detail_helpers import (
     filter_conversation_contexts_on_subtasks,
 )
@@ -33,11 +35,12 @@ from app.services.chat.storage import session_manager
 from app.services.subtask import subtask_service
 from app.services.turn_file_changes import turn_file_changes_service
 from app.stores.tasks import subtask_store, task_access_store
+from app.stores.tasks.history_window import HistoryCursor
 
 router = APIRouter()
 
 
-@router.get("", response_model=SubtaskListResponse)
+@router.get("", response_model=SubtaskListResponse | TaskHistoryPageResponse)
 def list_subtasks(
     task_id: int = Query(..., description="Task ID"),
     page: int = Query(1, ge=1, description="Page number"),
@@ -48,17 +51,36 @@ def list_subtasks(
     before_message_id: Optional[int] = Query(
         None, description="Return messages before this message_id (for loading older)"
     ),
+    before_created_at: Optional[datetime] = Query(None),
+    before_subtask_id: Optional[int] = Query(None, gt=0),
     db: Session = Depends(get_db),
     current_user: User = Depends(security.get_current_user),
 ):
     """Get subtasks for a specific task (paginated)
 
     By default (from_latest=True), returns the latest N messages.
-    Use before_message_id to load older messages when scrolling up.
+    Supply all three cursor fields for the task's fork-aware history page.
     """
-    import logging
-
-    logger = logging.getLogger(__name__)
+    if before_created_at is not None or before_subtask_id is not None:
+        if (
+            before_message_id is None
+            or before_created_at is None
+            or before_subtask_id is None
+        ):
+            raise HTTPException(status_code=422, detail="Incomplete history cursor")
+        if before_created_at.tzinfo is not None:
+            before_created_at = before_created_at.astimezone(timezone.utc).replace(
+                tzinfo=None
+            )
+        return task_kinds_service.get_task_history_page(
+            db,
+            task_id=task_id,
+            user_id=current_user.id,
+            limit=limit,
+            cursor=HistoryCursor(
+                before_message_id, before_created_at, before_subtask_id
+            ),
+        )
 
     skip = (page - 1) * limit
     items = subtask_service.get_by_task(

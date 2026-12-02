@@ -241,6 +241,15 @@ def convert_subtasks_to_dict(
     return subtasks_dict
 
 
+def serialize_task_history(
+    db: Session, items: list[ForkHistoryItem], *, viewer_id: int
+) -> list[dict[str, Any]]:
+    bot_ids = {bot_id for item in items for bot_id in (item.subtask.bot_ids or [])}
+    subtasks = convert_subtasks_to_dict(items, get_bots_for_subtasks(db, bot_ids))
+    filter_conversation_contexts_for_viewer(db, subtasks=subtasks, user_id=viewer_id)
+    return subtasks
+
+
 def _serialize_context_brief(ctx: Any) -> Dict[str, Any]:
     """Serialize a subtask context through the shared display-field schema."""
     if hasattr(ctx, "model_dump"):

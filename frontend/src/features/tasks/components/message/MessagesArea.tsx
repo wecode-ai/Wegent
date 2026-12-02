@@ -921,6 +921,7 @@ function MessagesArea({
         console.error('No user message found before AI message')
         return
       }
+      if (userMessage.inherited) return
 
       // 3. Get the subtask ID of the user message for API call
       const userSubtaskId = userMessage.subtaskId
@@ -1466,14 +1467,14 @@ function MessagesArea({
                   isGroupChat={isGroupChat}
                   isPendingConfirmation={isPendingConfirmation}
                   isEditing={msg.subtaskId ? editingMessageId === String(msg.subtaskId) : false}
-                  onEdit={handleEditMessage}
+                  onEdit={msg.inherited ? undefined : handleEditMessage}
                   onEditSave={handleEditSave}
                   onEditCancel={handleEditCancel}
                   mentionTasks={mentionTasks}
                   currentTaskId={currentTaskId}
                   enableTaskMentions={enableTaskMentions}
                   isLastAiMessage={isLastAiMessage}
-                  onRegenerate={!isGroupChat ? handleRegenerate : undefined}
+                  onRegenerate={!isGroupChat && !msg.inherited ? handleRegenerate : undefined}
                   isRegenerating={isRegenerating}
                   onUseAsReference={onUseAsReference}
                   onReEdit={onReEdit}

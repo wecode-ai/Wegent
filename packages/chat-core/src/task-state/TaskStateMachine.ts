@@ -12,6 +12,7 @@ import type {
   ChatErrorInfo,
   TaskDetail,
   TaskDetailSubtask,
+  TaskHistoryCursor,
   TaskStatus as ApiTaskStatus,
 } from '../api-types'
 import type { MessageBlock } from '../message-blocks'
@@ -25,6 +26,7 @@ import {
   reduceSendAcceptedEvent,
 } from './TaskStateMachine.chatEvents'
 import { applyTaskLifecycleStatusToState } from './TaskStateMachine.lifecycle'
+import { buildMessagesFromSubtasks } from './TaskStateMachine.messageBuilder'
 import { generateMessageId } from './TaskStateMachine.messageUtils'
 import { applyPendingChunksToState } from './TaskStateMachine.pendingChunks'
 import { buildRecoverJoinOptions, logRecoverJoinAck } from './TaskStateMachine.recovery'
@@ -56,6 +58,15 @@ import {
   isWaitingForUserTaskStatus,
 } from './taskStatusClassifier'
 
+function historyCursorFor(subtask?: TaskDetailSubtask): TaskHistoryCursor | null {
+  if (!subtask || subtask.message_id === undefined || !subtask.created_at) return null
+  return {
+    id: subtask.id,
+    message_id: subtask.message_id,
+    created_at: subtask.created_at,
+  }
+}
+
 const RUNTIME_CONSISTENCY_GRACE_MS = 3000
 
 /**
@@ -75,6 +86,7 @@ export class TaskStateMachine {
   private recoveryDebounceMs: number = 1000
   private deps: TaskStateMachineDeps
   private syncOptions: SyncOptions = {}
+  private historyBefore?: TaskHistoryCursor | null
   private closed: boolean = false
   private recoveryVersion: number = 0
   private runtimeStabilityProbe: RuntimeStabilityProbe
@@ -165,6 +177,7 @@ export class TaskStateMachine {
       taskId: this.state.taskId,
       phase: this.state.status,
       messages: new Map(this.state.messages),
+      historyBefore: this.historyBefore,
       error: this.state.error,
       isStopping: this.state.isStopping,
       runtime: { ...this.state.runtime },
@@ -439,6 +452,29 @@ export class TaskStateMachine {
     const newMessages = new Map(this.state.messages)
     newMessages.set(messageId, { ...existingMessage, ...updates })
     this.state = { ...this.state, messages: newMessages }
+    this.notifyListeners()
+  }
+
+  prependHistory(
+    before: TaskHistoryCursor,
+    subtasks: TaskDetailSubtask[],
+    hasMore: boolean,
+    onBeforeMerge?: () => void
+  ): void {
+    if (this.closed || this.historyBefore !== before) return
+
+    const seen = new Set(Array.from(this.state.messages.values(), message => message.subtaskId))
+    const older = buildMessagesFromSubtasks({
+      currentMessages: new Map(),
+      subtasks: subtasks.filter(subtask => !seen.has(subtask.id)),
+      syncOptions: this.syncOptions,
+    })
+    onBeforeMerge?.()
+    this.historyBefore = hasMore ? historyCursorFor(subtasks[0]) : null
+    this.state = {
+      ...this.state,
+      messages: new Map([...older, ...this.state.messages]),
+    }
     this.notifyListeners()
   }
 
@@ -819,6 +855,7 @@ export class TaskStateMachine {
         break
 
       case 'LEAVE': {
+        this.historyBefore = undefined
         const runtime: TaskRuntimeState = {
           taskId: this.state.taskId,
           phase: 'unknown',
@@ -933,7 +970,8 @@ export class TaskStateMachine {
       await this.syncRecoveredMessages(
         subtasks,
         event.syncUpdatedAt ?? this.state.runtime.lastStatusUpdatedAt,
-        response.streaming
+        response.streaming,
+        joinOptions.afterMessageId === undefined
       )
     } catch (error) {
       if (this.closed || recoveryVersion !== this.recoveryVersion) {
@@ -950,7 +988,8 @@ export class TaskStateMachine {
   private async syncRecoveredMessages(
     subtasks?: TaskDetailSubtask[],
     syncUpdatedAt?: string,
-    streamRecovery?: StreamingRecoveryPayload
+    streamRecovery?: StreamingRecoveryPayload,
+    fullSnapshot = false
   ): Promise<void> {
     try {
       const result = syncMessagesFromJoinPayload({
@@ -961,6 +1000,10 @@ export class TaskStateMachine {
         streamRecovery,
       })
       this.state = result.state
+      if (fullSnapshot && subtasks && this.historyBefore === undefined) {
+        // The initial task detail snapshot contains at most 100 persisted messages.
+        this.historyBefore = subtasks.length >= 100 ? historyCursorFor(subtasks[0]) : null
+      }
       this.applySyncCompletion(result.completion)
       this.applyPendingChunks()
     } catch (error) {

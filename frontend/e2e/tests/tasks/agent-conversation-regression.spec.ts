@@ -44,6 +44,7 @@ import {
   inspectExecutorSessionProof,
   prepareIsolatedDatabaseState,
   removeExecutorSessionProof,
+  runIsolatedDatabasePython,
 } from '../../utils/isolated-database-state'
 
 const API_BASE_URL = process.env.E2E_API_URL || 'http://localhost:8000'
@@ -223,6 +224,34 @@ test.describe('Agent conversation regression', () => {
     const secondRequest = await waitForCapturedModelRequest(request, followUpPrompt)
     expect(extractText(secondRequest.body)).toContain(contextToken)
     expect(extractText(secondRequest.body)).toContain(firstPrompt)
+  })
+
+  test('loads older messages through the beginning of a long conversation', async ({
+    page,
+    request,
+  }) => {
+    const title = `${TEST_PREFIX}-history`
+    const taskId = await seedMentionTask(request, { title, prompt: 'Start the conversation' })
+    await waitForBackendTerminal(request, taskId)
+    await runIsolatedDatabasePython('tests/e2e/seed_task_history.py', {
+      task_id: taskId,
+      team_id: chatShellTeam.id,
+      title,
+    })
+
+    await openTaskPage(page, `/chat?taskId=${taskId}`, chatShellTeam.id, 'chat')
+    const messages = page.getByTestId('messages-container').locator('[data-message-type]')
+    const loadOlder = page.getByTestId('load-older-task-messages')
+    await expect(messages, 'Initial history window').toHaveCount(100, { timeout: 15_000 })
+    await expect(page.getByText(`${title} message 000`, { exact: true })).toHaveCount(0)
+
+    await loadOlder.click()
+    await expect(messages, 'First older page').toHaveCount(150, { timeout: 10_000 })
+    await loadOlder.click()
+    await expect(messages, 'Complete message history').toHaveCount(154, { timeout: 10_000 })
+    await expect(messages.first()).toContainText('Start the conversation')
+    await expect(messages.last()).toContainText(`${title} message 151`)
+    await expect(loadOlder, 'No earlier history remains').toHaveCount(0)
   })
 
   test('Chat Shell persists a malformed model response as failed', async ({ page, request }) => {

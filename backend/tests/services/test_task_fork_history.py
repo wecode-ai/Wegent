@@ -2,6 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 from datetime import datetime
 
 import pytest
@@ -218,6 +219,60 @@ def test_bounded_history_keeps_messages_before_requested_message(test_db):
     )
 
     assert [item.subtask.message_id for item in items] == [2, 3]
+
+
+def test_task_history_page_crosses_fork_and_equal_message_ids(
+    test_client, test_db, test_user, test_token, test_admin_token
+):
+    user_id = test_user.id
+    root = _task(1, user_id)
+    fork = _task(
+        2, user_id, fork={"sourceTaskId": 1, "afterMessageId": 2, "rootTaskId": 1}
+    )
+    rows = [
+        _subtask(1, 1, user_id, 1, SubtaskRole.USER),
+        _subtask(2, 1, user_id, 2, SubtaskRole.ASSISTANT),
+        _subtask(3, 1, user_id, 3, SubtaskRole.USER),
+        _subtask(4, 2, user_id, 3, SubtaskRole.USER),
+        _subtask(5, 2, user_id, 3, SubtaskRole.ASSISTANT),
+    ]
+    original_prompt = '[{"type":"text","text":"Preserve this JSON"}]'
+    rows[0].prompt = json.dumps(
+        [
+            {"type": "text", "text": original_prompt},
+            {"type": "text", "text": "<system-reminder>Metadata</system-reminder>"},
+        ]
+    )
+    test_db.add_all([root, fork, *rows])
+    test_db.flush()
+
+    def get_page(before: Subtask, token: str):
+        return test_client.get(
+            "/api/subtasks",
+            headers={"Authorization": f"Bearer {token}"},
+            params={
+                "task_id": fork.id,
+                "limit": 2,
+                "before_message_id": before.message_id,
+                "before_created_at": before.created_at.isoformat(),
+                "before_subtask_id": before.id,
+            },
+        )
+
+    first = get_page(rows[-1], test_token)
+    assert first.status_code == 200, first.text
+    assert [(row["id"], row["inherited"]) for row in first.json()["items"]] == [
+        (2, True),
+        (4, False),
+    ]
+    assert first.json()["has_more"] is True
+
+    last = get_page(rows[1], test_token)
+    assert last.status_code == 200, last.text
+    assert [row["id"] for row in last.json()["items"]] == [1]
+    assert last.json()["items"][0]["prompt"] == original_prompt
+    assert last.json()["has_more"] is False
+    assert get_page(rows[-1], test_admin_token).status_code == 404
 
 
 def test_resolve_for_fork_with_zero_limit_preserves_inherited_history(test_db):
