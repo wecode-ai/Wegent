@@ -303,40 +303,65 @@ def test_catalog_level_filter_precedes_counts_and_pagination(
     )
     _add_member(test_db, group_namespace, owner, GroupRole.Owner, owner.id)
     _add_member(test_db, organization_namespace, owner, GroupRole.Owner, owner.id)
-    for namespace, name in (
-        ("default", "level-personal"),
-        (group_namespace.name, "level-group-kb"),
-        (organization_namespace.name, "level-company-kb"),
-    ):
-        KnowledgeService.create_knowledge_base(
-            test_db, owner.id, KnowledgeBaseCreate(name=name, namespace=namespace)
-        )
+    personal_id = KnowledgeService.create_knowledge_base(
+        test_db,
+        owner.id,
+        KnowledgeBaseCreate(name="level-personal", namespace="default"),
+    )
+    KnowledgeService.create_knowledge_base(
+        test_db,
+        owner.id,
+        KnowledgeBaseCreate(name="level-group-kb", namespace=group_namespace.name),
+    )
+    organization_namespace_id = KnowledgeService.create_knowledge_base(
+        test_db,
+        owner.id,
+        KnowledgeBaseCreate(
+            name="level-company-kb", namespace=organization_namespace.name
+        ),
+    )
 
+    # Derive expectations from the registered classifier so the test checks the
+    # filter contract rather than one deployment's level names.
+    rows = (
+        test_db.query(Kind.id, Kind.namespace)
+        .filter(Kind.kind == "KnowledgeBase")
+        .tuples()
+        .all()
+    )
+    levels = catalog_providers.classify_catalog_levels(test_db, rows)
+    expected_counts: dict[str, int] = {}
+    for knowledge_base_id, _ in rows:
+        level = levels[knowledge_base_id][0]
+        expected_counts[level] = expected_counts.get(level, 0) + 1
+    assert len(expected_counts) == 3
+    company_level, company_organization = levels[organization_namespace_id]
     company_only = get_knowledge_catalog_response(
-        test_db, owner.id, KnowledgeCatalogFilters(level="organization", limit=1)
+        test_db, owner.id, KnowledgeCatalogFilters(level=company_level, limit=1)
     )
     assert company_only.total == 1
     assert [item.name for item in company_only.items] == ["level-company-kb"]
     assert company_only.items[0].namespace_level == "organization"
-    assert company_only.items[0].knowledge_level == "organization"
-    assert company_only.items[0].organization_name is None
-    assert company_only.level_counts == {"personal": 1, "group": 1, "organization": 1}
+    assert company_only.items[0].knowledge_level == company_level
+    assert company_only.items[0].organization_name == company_organization
+    assert company_only.level_counts == expected_counts
 
+    personal_level = levels[personal_id][0]
     personal_only = get_knowledge_catalog_response(
         test_db,
         owner.id,
-        KnowledgeCatalogFilters(keyword="level-", level="personal"),
+        KnowledgeCatalogFilters(keyword="level-", level=personal_level),
     )
     assert personal_only.total == 1
-    assert personal_only.level_counts == {"personal": 1, "group": 1, "organization": 1}
+    assert personal_only.level_counts == expected_counts
 
     unknown_level = get_knowledge_catalog_response(
-        test_db, owner.id, KnowledgeCatalogFilters(level="company")
+        test_db, owner.id, KnowledgeCatalogFilters(level="not-a-registered-level")
     )
     assert unknown_level.items == []
     assert unknown_level.total == 0
     assert unknown_level.has_more is False
-    assert unknown_level.level_counts == {"personal": 1, "group": 1, "organization": 1}
+    assert unknown_level.level_counts == expected_counts
 
 
 @pytest.mark.unit
