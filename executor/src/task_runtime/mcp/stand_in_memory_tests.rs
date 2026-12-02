@@ -681,7 +681,7 @@ fn propose_profile_schema_allows_nullable_workspace_and_branch() {
         assert_eq!(model_options["type"], json!(["object", "null"]));
         assert_eq!(
             model_options["properties"]["reasoning"]["type"],
-            json!(["string", "null"])
+            json!("string")
         );
     }
 }

@@ -83,15 +83,14 @@ impl RuntimeWorkRpcHandler {
             .projects()
             .iter()
             .filter(|project| {
-                (!local_only
+                query.as_ref().is_none_or(|query| {
+                    project.key.to_lowercase().contains(query)
+                        || project.name.to_lowercase().contains(query)
+                        || project.workspace_path.to_lowercase().contains(query)
+                }) && (!local_only
                     || crate::runtime_work::handler::stand_in_workspace::is_stand_in_local_project(
                         project,
                     ))
-                    && query.as_ref().is_none_or(|query| {
-                        project.key.to_lowercase().contains(query)
-                            || project.name.to_lowercase().contains(query)
-                            || project.workspace_path.to_lowercase().contains(query)
-                    })
             })
             .map(|project| {
                 json!({

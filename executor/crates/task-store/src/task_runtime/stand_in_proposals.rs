@@ -562,6 +562,7 @@ mod tests {
             "executionMode": "git_worktree",
             "branch": null
         });
+        draft["roles"][1]["modelOptions"] = json!({"reasoning": null});
         let rejected = store
             .propose_stand_in_settings(7, "mac", None, "Switch worktree", draft.clone())
             .unwrap();
@@ -590,6 +591,7 @@ mod tests {
             applied["roles"][1]["workspace"],
             json!({"projectKey": "local-worktree-repo", "executionMode": "git_worktree", "branch": null})
         );
+        assert_eq!(applied["roles"][1]["modelOptions"], json!({}));
 
         let invalid_cases = [
             (json!("/raw/path"), "expected an object"),

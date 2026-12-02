@@ -130,12 +130,11 @@ export function StandInProposalCard({
     primaryWorkspaceChanged,
     proposal.settings,
   ])
-  const deviceProjects = useStandInDeviceProjects(
-    runtimeWorkApi,
-    workspaceProjectLookups,
-    runtimeWork,
-    proposal.id
-  )
+  const {
+    projects: deviceProjects,
+    error: deviceProjectsError,
+    retry: retryDeviceProjects,
+  } = useStandInDeviceProjects(runtimeWorkApi, workspaceProjectLookups, runtimeWork, proposal.id)
   const deviceNamesById = useMemo(() => {
     if (!devices?.length) return undefined
     const names: Record<string, string> = {}
@@ -236,6 +235,24 @@ export function StandInProposalCard({
               >
                 {t('standIn.workspace.workspace_new_tasks_only')}
               </p>
+            )}
+            {deviceProjectsError && (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-2 py-2 text-xs text-error"
+                data-testid="stand-in-proposal-workspace-error"
+              >
+                <span>{deviceProjectsError}</span>
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid="stand-in-proposal-workspace-retry"
+                  onClick={retryDeviceProjects}
+                  className="shrink-0 rounded px-2 py-1 text-xs font-medium text-text-primary hover:bg-muted"
+                >
+                  {t('standIn.reload')}
+                </ControlButton>
+              </div>
             )}
           </div>
         )}

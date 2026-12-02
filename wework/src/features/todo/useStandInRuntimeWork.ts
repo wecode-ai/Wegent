@@ -98,13 +98,117 @@ export function indexStandInDeviceProjects(
 
 export type StandInDeviceProjectLookup = readonly [deviceId: string, projectKeys: readonly string[]]
 
+interface StandInDeviceProjectsSnapshot {
+  byDevice: ReadonlyMap<string, ReadonlyMap<string, StandInDeviceProjectInfo>>
+  errors: ReadonlyMap<string, string>
+  fetchedForInitial: RuntimeWorkListResponse | null | undefined
+}
+
+const IDLE_DEVICE_PROJECTS_SNAPSHOT: StandInDeviceProjectsSnapshot = {
+  byDevice: new Map(),
+  errors: new Map(),
+  fetchedForInitial: undefined,
+}
+
+function createStandInDeviceProjectsStore(
+  api: RuntimeWorkApi,
+  deviceIds: readonly string[],
+  fetchedForInitial: RuntimeWorkListResponse | null | undefined
+) {
+  let snapshot: StandInDeviceProjectsSnapshot = {
+    byDevice: new Map(),
+    errors: new Map(),
+    fetchedForInitial,
+  }
+  let started = false
+  let active = false
+  const deviceGenerations = new Map<string, number>()
+  const pending = new Set<string>()
+  const byDevice = new Map<string, ReadonlyMap<string, StandInDeviceProjectInfo>>()
+  const errors = new Map<string, string>()
+  const listeners = new Set<() => void>()
+
+  const publish = () => {
+    snapshot = {
+      byDevice: new Map(byDevice),
+      errors: new Map(errors),
+      fetchedForInitial,
+    }
+    listeners.forEach(listener => listener())
+  }
+
+  const fetchDevices = (ids: readonly string[]) => {
+    if (ids.length === 0) return
+    let changed = false
+    for (const id of ids) {
+      if (errors.delete(id)) changed = true
+      pending.add(id)
+    }
+    if (changed) publish()
+    for (const id of ids) {
+      const generation = (deviceGenerations.get(id) ?? 0) + 1
+      deviceGenerations.set(id, generation)
+      void api.listRuntimeWork({ deviceId: id }).then(
+        data => {
+          if (!active || deviceGenerations.get(id) !== generation) return
+          pending.delete(id)
+          errors.delete(id)
+          byDevice.set(id, indexStandInDeviceProjects(data, id))
+          publish()
+        },
+        cause => {
+          if (!active || deviceGenerations.get(id) !== generation) return
+          pending.delete(id)
+          errors.set(id, getStandInErrorMessage(cause, 'load_environment_failed'))
+          reportStandInError('load_environment', cause, id)
+          publish()
+        }
+      )
+    }
+  }
+
+  return {
+    getSnapshot: () => snapshot,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      active = true
+      if (!started) {
+        started = true
+        fetchDevices(deviceIds)
+      }
+      return () => {
+        listeners.delete(listener)
+        if (listeners.size === 0) {
+          active = false
+          for (const id of pending) {
+            deviceGenerations.set(id, (deviceGenerations.get(id) ?? 0) + 1)
+          }
+          if (pending.size > 0) {
+            started = false
+            pending.clear()
+          }
+        }
+      }
+    },
+    retryFailed() {
+      if (!active) return
+      const retryIds = [...errors.keys()]
+      if (retryIds.length > 0) fetchDevices(retryIds)
+    },
+  }
+}
+
 /** Resolve local project names per target execution device without cross-device collisions. */
 export function useStandInDeviceProjects(
   api: RuntimeWorkApi | undefined,
   lookups: readonly StandInDeviceProjectLookup[],
   initialRuntimeWork?: RuntimeWorkListResponse | null,
   requestScopeKey?: string
-): ReadonlyMap<string, ReadonlyMap<string, StandInDeviceProjectInfo>> {
+): {
+  projects: ReadonlyMap<string, ReadonlyMap<string, StandInDeviceProjectInfo>>
+  error: string | null
+  retry(): void
+} {
   const lookupKey = lookups.map(([id, keys]) => `${id}\x1f${keys.join('\x1e')}`).join('\0')
   const parsedLookups = useMemo(
     () =>
@@ -136,39 +240,25 @@ export function useStandInDeviceProjects(
     if (missingEntries.length === 0) return ''
     return `${requestScopeKey ?? ''}\x1d${missingEntries.join('\0')}`
   }, [parsedLookups, initialByDevice, requestScopeKey])
-  const resource = useMemo(() => {
+  const store = useMemo(() => {
     if (!api || !missingRequestKey) return null
-    const fetchedForInitial = initialRuntimeWork
-    return createAsyncResource(missingRequestKey, async () => {
-      const payload = missingRequestKey.slice(missingRequestKey.indexOf('\x1d') + 1)
-      const ids = payload.split('\0').map(entry => entry.split('\x1f')[0])
-      const settled = await Promise.allSettled(
-        ids.map(async id => [id, await api.listRuntimeWork({ deviceId: id })] as const)
-      )
-      const byDevice = new Map<string, Map<string, StandInDeviceProjectInfo>>()
-      for (const entry of settled) {
-        if (entry.status === 'fulfilled') {
-          const [id, data] = entry.value
-          byDevice.set(id, indexStandInDeviceProjects(data, id))
-        }
-      }
-      return { byDevice, fetchedForInitial }
-    })
+    const payload = missingRequestKey.slice(missingRequestKey.indexOf('\x1d') + 1)
+    const ids = payload.split('\0').map(entry => entry.split('\x1f')[0])
+    return createStandInDeviceProjectsStore(api, ids, initialRuntimeWork)
     // Intentionally capture the initialRuntimeWork reference active when this request starts
-    // without re-creating the resource on unrelated initialRuntimeWork updates.
+    // without re-creating the store on unrelated initialRuntimeWork updates.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, missingRequestKey])
   const snapshot = useSyncExternalStore(
-    resource ? resource.subscribe : subscribeIdleResource,
-    resource?.getSnapshot ?? getIdleResourceSnapshot,
-    getIdleResourceSnapshot
+    store ? store.subscribe : subscribeIdleResource,
+    store ? store.getSnapshot : () => IDLE_DEVICE_PROJECTS_SNAPSHOT,
+    () => IDLE_DEVICE_PROJECTS_SNAPSHOT
   )
-  return useMemo(() => {
-    const fetchedData = snapshot.data
-    if (!fetchedData || fetchedData.byDevice.size === 0) return initialByDevice
-    const fetchedIsNewer = fetchedData.fetchedForInitial === initialRuntimeWork
+  const projects = useMemo(() => {
+    if (snapshot.byDevice.size === 0) return initialByDevice
+    const fetchedIsNewer = snapshot.fetchedForInitial === initialRuntimeWork
     const merged = new Map<string, ReadonlyMap<string, StandInDeviceProjectInfo>>(initialByDevice)
-    for (const [id, fetched] of fetchedData.byDevice) {
+    for (const [id, fetched] of snapshot.byDevice) {
       const existing = merged.get(id)
       if (!existing) {
         merged.set(id, fetched)
@@ -181,7 +271,15 @@ export function useStandInDeviceProjects(
       merged.set(id, combined)
     }
     return merged
-  }, [initialByDevice, initialRuntimeWork, snapshot.data])
+  }, [initialByDevice, initialRuntimeWork, snapshot])
+  const error = useMemo(() => {
+    for (const message of snapshot.errors.values()) return message
+    return null
+  }, [snapshot.errors])
+  const retry = useCallback(() => {
+    store?.retryFailed()
+  }, [store])
+  return { projects, error, retry }
 }
 
 /** Keep environment reads and recovery independent of editable personal settings. */

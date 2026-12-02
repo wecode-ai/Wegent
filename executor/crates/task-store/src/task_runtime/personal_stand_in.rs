@@ -70,7 +70,14 @@ pub(super) fn normalize_stand_in_identity(
         .and_then(Value::as_object_mut)
     {
         if let Some(effort) = options.remove("reasoningEffort") {
-            options.entry("reasoning").or_insert(effort);
+            if !effort.is_null() {
+                options.entry("reasoning").or_insert(effort);
+            }
+            changed = true;
+        }
+        let before_len = options.len();
+        options.retain(|_, value| !value.is_null());
+        if options.len() != before_len {
             changed = true;
         }
     }

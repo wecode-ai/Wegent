@@ -40,6 +40,7 @@ async function prepareWorktreeFixtureRepo(repoDir) {
   await runGit(repoDir, ['init', '-b', 'main'])
   await runGit(repoDir, ['config', 'user.email', 'e2e@wegent.local'])
   await runGit(repoDir, ['config', 'user.name', 'Wegent E2E'])
+  await runGit(repoDir, ['config', 'commit.gpgSign', 'false'])
   await writeFile(join(repoDir, 'README.md'), 'main baseline\n', 'utf8')
   await runGit(repoDir, ['add', 'README.md'])
   await runGit(repoDir, ['commit', '-m', 'main baseline'])
@@ -433,7 +434,10 @@ export function createStandInProposalRegression({
       assert.notEqual(delegatedTask.workspacePath, repoDir)
       assert.equal(await runGit(delegatedTask.workspacePath, ['rev-parse', 'HEAD']), developSha)
       assert.equal(
-        await readFile(join(delegatedTask.workspacePath, 'develop-marker.txt'), 'utf8'),
+        (await readFile(join(delegatedTask.workspacePath, 'develop-marker.txt'), 'utf8')).replace(
+          /\r\n/g,
+          '\n'
+        ),
         'DEVELOP_WORKTREE_OK\n'
       )
       await rename(repoDir, `${repoDir}-unavailable`)

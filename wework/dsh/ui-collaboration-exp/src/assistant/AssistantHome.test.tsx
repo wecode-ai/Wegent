@@ -1860,4 +1860,150 @@ describe('AssistantHome', () => {
       )
     })
   })
+
+  it('publishes settled device projects independently and retries failed device lookups in place', async () => {
+    setupWorkbench()
+    const roleA = {
+      ...settings.roles[0],
+      id: 'role-a',
+      name: 'Role A',
+      executionDeviceId: 'device-a',
+      workspace: null,
+    }
+    const roleB = {
+      ...settings.roles[0],
+      id: 'role-b',
+      name: 'Role B',
+      executionDeviceId: 'device-b',
+      workspace: null,
+    }
+    const baseSettings = {
+      ...settings,
+      executionDeviceId: 'device-1',
+      roles: [roleA, roleB],
+    }
+    let rejectDeviceB!: (reason: Error) => void
+    let deviceBAttempts = 0
+    const listRuntimeWork = vi.fn(async ({ deviceId }: { deviceId: string }) => {
+      if (deviceId === 'device-a') {
+        return {
+          projects: [
+            {
+              project: {
+                key: 'proj-a',
+                name: 'Fast Device Repo',
+                workspacePath: '/a/repo',
+                roots: ['/a/repo'],
+              },
+              deviceWorkspaces: [
+                {
+                  id: 'ws-a',
+                  deviceId: 'device-a',
+                  workspacePath: '/a/repo',
+                  available: true,
+                  workspaceKind: 'project',
+                  workspaceSource: 'local',
+                  tasks: [],
+                },
+              ],
+            },
+          ],
+          chats: [],
+          totalTasks: 0,
+        }
+      }
+      deviceBAttempts += 1
+      if (deviceBAttempts === 1) {
+        return await new Promise<RuntimeWorkListResponse>((_resolve, reject) => {
+          rejectDeviceB = reject
+        })
+      }
+      return {
+        projects: [
+          {
+            project: {
+              key: 'proj-b',
+              name: 'Recovered Device Repo',
+              workspacePath: '/b/repo',
+              roots: ['/b/repo'],
+            },
+            deviceWorkspaces: [
+              {
+                id: 'ws-b',
+                deviceId: 'device-b',
+                workspacePath: '/b/repo',
+                available: true,
+                workspaceKind: 'project',
+                workspaceSource: 'local',
+                tasks: [],
+              },
+            ],
+          },
+        ],
+        chats: [],
+        totalTasks: 0,
+      }
+    })
+    ;(mocks.workbench.services as Record<string, unknown>).runtimeWorkApi = { listRuntimeWork }
+    mocks.source.settings = baseSettings
+    mocks.source.proposals = [
+      {
+        id: 'progressive-and-retry',
+        summary: 'Update workspaces across two remote devices',
+        status: 'pending',
+        settings: {
+          ...baseSettings,
+          roles: [
+            {
+              ...roleA,
+              workspace: { projectKey: 'proj-a', executionMode: 'current_workspace' },
+            },
+            {
+              ...roleB,
+              workspace: { projectKey: 'proj-b', executionMode: 'current_workspace' },
+            },
+          ],
+        },
+      },
+    ]
+    render(<AssistantHome active />)
+    fireEvent.click(
+      screen.getByTestId('collaboration-exp-assistant-proposal-progressive-and-retry')
+    )
+
+    // Device A settles and renders immediately while device B is still pending.
+    await waitFor(() => {
+      const diffs = screen.getAllByTestId('stand-in-proposal-workspace')
+      expect(diffs[0]).toHaveTextContent(
+        'standIn.inherit_environment → Fast Device Repo · standIn.current_workspace'
+      )
+      expect(diffs[1]).toHaveTextContent(
+        'standIn.inherit_environment → proj-b · standIn.current_workspace'
+      )
+    })
+
+    // Device B fails: error + retry button appear while device A stays resolved.
+    rejectDeviceB(new Error('offline'))
+    await waitFor(() =>
+      expect(screen.getByTestId('stand-in-proposal-workspace-error')).toBeInTheDocument()
+    )
+    expect(screen.getAllByTestId('stand-in-proposal-workspace')[0]).toHaveTextContent(
+      'Fast Device Repo'
+    )
+
+    // Retry only re-queries failed device B and resolves its label in place.
+    fireEvent.click(screen.getByTestId('stand-in-proposal-workspace-retry'))
+    await waitFor(() => {
+      expect(screen.getAllByTestId('stand-in-proposal-workspace')[1]).toHaveTextContent(
+        'standIn.inherit_environment → Recovered Device Repo · standIn.current_workspace'
+      )
+    })
+    expect(screen.queryByTestId('stand-in-proposal-workspace-error')).not.toBeInTheDocument()
+    expect(listRuntimeWork.mock.calls.filter(([arg]) => arg.deviceId === 'device-a')).toHaveLength(
+      1
+    )
+    expect(listRuntimeWork.mock.calls.filter(([arg]) => arg.deviceId === 'device-b')).toHaveLength(
+      2
+    )
+  })
 })
