@@ -28,7 +28,7 @@ Segment navigation_link_opened by entry and destination to study return paths. N
 
 ## Check copy event coverage
 
-Compare successful copies by platform, build version and output kind. Older desktop builds can omit the kind and can attribute copies from shared Markdown surfaces to chat. Compare assistant adoption only across builds with the new definition. Repeated copies are legitimate actions. Distinct IDs measure reach, while raw event counts alone cannot identify duplicate delivery.
+Compare successful copies by platform, build version and output kind. Older desktop builds can omit the kind and can attribute copies from shared Markdown surfaces to chat. These kinds cover task-backed main chats, ordinary temporary chats with a task address, and task execution details. Temporary chats without a task address and assistant-only views are excluded. The coverage query retains missing kinds. To measure desktop assistant copy adoption, compare supported builds and restrict the numerator to copies with output_kind equal to assistant_message, code_block or table. Repeated copies are legitimate actions. Distinct IDs measure reach, while raw event counts alone cannot identify duplicate delivery.
 
 For mobile, cohort opted-in, sampled installation IDs by their first observed mobile_app_installed on a supported build. Once each installation has 24 hours of follow-up, measure the fraction with a subsequent successful assistant output copy within 24 hours. Mobile covers full replies and code blocks. Report mobile and desktop separately.
 

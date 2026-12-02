@@ -21,8 +21,8 @@ import { runnerEnvironmentError } from './execution-environment/runnerEnvironmen
 import { BrowserTaskDrafts } from './issue-detail/BrowserTaskDrafts'
 import { saveProjectBoardViews } from './project-board/saveProjectBoardViews'
 import { RuntimeConfigurationProvider } from './runtime-profile/RuntimeConfigurationProvider'
-import { useMemo, type ReactNode } from 'react'
-import { useDetailViewObservation } from './issue-detail/useDetailViewObservation'
+import { useMemo } from 'react'
+import { InvitedIssuePanel } from './issue-detail/InvitedIssuePanel'
 
 import { collaborationMessages, createCollaborationTranslator } from './i18n'
 import { collaborationTestIds } from './testIds'
@@ -51,19 +51,6 @@ import { canEditCollaborationIssue } from './permissions'
 import { renderCollaborationAppCreateDialogs } from './collaborationAppCreateDialogs'
 import { ProjectIssueTable, useIssueAssignmentsByIssueId } from './platform'
 import { renderCollaborationAppSettings } from './collaborationAppSettings'
-
-function InvitedIssuePanel({ children, onViewed }: { children: ReactNode; onViewed?: () => void }) {
-  const panelRef = useDetailViewObservation(onViewed)
-  return (
-    <section
-      ref={panelRef}
-      className="collaboration-app collaboration-app-project issue-drawer-workspace"
-      data-testid={collaborationTestIds.root}
-    >
-      {children}
-    </section>
-  )
-}
 
 export function CollaborationApp({
   participationUserId,
@@ -396,11 +383,11 @@ export function CollaborationApp({
     return (
       <InvitedIssuePanel
         key={selectedIssue.id}
-        onViewed={
-          selectedIssue.can_view_detail === true && selectedIssue.id === host.location.issueId
-            ? host.onInvitedIssueViewed
-            : undefined
-        }
+        issue={selectedIssue}
+        requestedIssueId={host.location.issueId}
+        onViewed={host.onInvitedIssueViewed}
+        className="collaboration-app collaboration-app-project issue-drawer-workspace"
+        data-testid={collaborationTestIds.root}
       >
         <IssueDescriptionLoadContext.Provider value={descriptionLoad}>
           <IssueDetail
