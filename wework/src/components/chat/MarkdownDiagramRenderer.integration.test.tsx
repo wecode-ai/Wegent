@@ -1,11 +1,18 @@
 import engineeringRenderers from '@file-viewer/preset-engineering'
 import textRenderers from '@file-viewer/preset-lite'
 import FileViewer from '@file-viewer/react'
-import { act, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterAll, beforeAll, expect, test, vi } from 'vitest'
 import mermaid from 'mermaid'
 import { MarkdownDiagramPreview } from '@wegent/collaboration/markdown/MarkdownDiagramPreview'
 import { browserMarkdownServices, MarkdownServicesProvider } from '@wegent/collaboration/markdown'
+import { AssistantMarkdown } from './AssistantMarkdown'
+import { DesktopToolServices } from './DesktopToolServices'
+import { WorkspaceFileReaderContext } from './WorkspaceFileReaderContext'
+import { AttachmentPreviewContext } from './AttachmentPreviewContext'
+import * as runtimeEnvironment from '@/lib/runtime-environment'
+import * as electronFiles from '@/lib/electron-local-file'
+import { ImageEditContext } from './image-preview/ImageEditContext'
 
 const originalGetBBox = SVGElement.prototype.getBBox
 const originalAppendChild = Node.prototype.appendChild
@@ -452,5 +459,107 @@ test('recovers from compilation and image loading failures while preserving the 
   } finally {
     view.unmount()
     renderMermaid.mockRestore()
+  }
+})
+
+test('keeps Markdown image ownership through nested desktop services and opens the native viewer', async () => {
+  const runtime = vi.spyOn(runtimeEnvironment, 'isElectronRuntime').mockReturnValue(true)
+  const localRead = vi
+    .spyOn(electronFiles, 'readElectronLocalFile')
+    .mockRejectedValue(new Error('The viewer must not read a remote image locally'))
+  vi.stubGlobal(
+    'URL',
+    class extends URL {
+      static createObjectURL = vi.fn(() => 'blob:markdown-owner-preview')
+      static revokeObjectURL = vi.fn()
+    }
+  )
+  const read = vi.fn(async () => ({
+    path: '/remote/markdown-preview-fixture/cat.png',
+    name: 'cat.png',
+    contentBase64: btoa('pixels'),
+    offset: 0,
+    eof: true,
+    size: 6,
+    modifiedAt: null,
+  }))
+  const openPanel = vi.fn()
+  const target = { deviceId: 'remote-markdown-owner', workspacePath: '/remote' }
+  const content =
+    '![Generated image](<file:///remote/markdown-preview-fixture/cat.png> "A &quot;cat&quot;&#10;on a mat")'
+  const view = render(
+    <WorkspaceFileReaderContext.Provider value={read}>
+      <AttachmentPreviewContext.Provider value={openPanel}>
+        <ImageEditContext.Provider value={{ submit: vi.fn().mockResolvedValue(true) }}>
+          <DesktopToolServices imageTarget={target}>
+            <AssistantMarkdown content={content} />
+          </DesktopToolServices>
+        </ImageEditContext.Provider>
+      </AttachmentPreviewContext.Provider>
+    </WorkspaceFileReaderContext.Provider>
+  )
+  try {
+    const button = await screen.findByTestId('assistant-markdown-image-open')
+    expect(button).toHaveAttribute('aria-label', 'A "cat"\non a mat')
+    expect(read).toHaveBeenCalledWith(
+      'remote-markdown-owner',
+      '/remote/markdown-preview-fixture/cat.png',
+      0,
+      '/remote/markdown-preview-fixture'
+    )
+    expect(localRead).not.toHaveBeenCalled()
+    fireEvent.click(button)
+    expect(await screen.findByTestId('attachment-image-lightbox')).toBeInTheDocument()
+    expect(screen.getByTestId('attachment-image-lightbox-image')).toHaveAttribute(
+      'data-context-image-filename',
+      'cat.png'
+    )
+    expect(screen.getByTestId('attachment-image-download')).toBeEnabled()
+    expect(screen.getByTestId('attachment-image-tool-background')).toBeEnabled()
+    fireEvent.click(screen.getByTestId('attachment-image-open-in-panel'))
+    expect(openPanel).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filename: 'cat.png',
+        contentType: 'image/png',
+      })
+    )
+    const blob = await openPanel.mock.calls[0][0].loadFile()
+    expect(blob.size).toBe(6)
+    read.mockRejectedValueOnce(new Error('Device access denied'))
+    view.rerender(
+      <WorkspaceFileReaderContext.Provider value={read}>
+        <DesktopToolServices imageTarget={target}>
+          <AssistantMarkdown
+            content={'![Unreachable](</remote/markdown-preview-fixture/denied.png>)'}
+          />
+        </DesktopToolServices>
+      </WorkspaceFileReaderContext.Provider>
+    )
+    expect(await screen.findByTestId('assistant-markdown-image-error')).toBeInTheDocument()
+    expect(localRead).not.toHaveBeenCalled()
+    const remoteReads = read.mock.calls.length
+    const resolveImageUrl = vi.fn().mockResolvedValue('blob:resource-owner-image')
+    view.rerender(
+      <WorkspaceFileReaderContext.Provider value={read}>
+        <DesktopToolServices imageTarget={target}>
+          <MarkdownServicesProvider value={{ ...browserMarkdownServices, resolveImageUrl }}>
+            <AssistantMarkdown content={'![Owned](<file:///remote/owned.png>)'} />
+          </MarkdownServicesProvider>
+        </DesktopToolServices>
+      </WorkspaceFileReaderContext.Provider>
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId('assistant-markdown-image')).toHaveAttribute(
+        'src',
+        'blob:resource-owner-image'
+      )
+    )
+    expect(read).toHaveBeenCalledTimes(remoteReads)
+    expect(localRead).not.toHaveBeenCalled()
+  } finally {
+    view.unmount()
+    runtime.mockRestore()
+    localRead.mockRestore()
+    vi.unstubAllGlobals()
   }
 })

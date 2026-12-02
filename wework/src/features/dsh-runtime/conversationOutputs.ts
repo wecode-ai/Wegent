@@ -1,6 +1,7 @@
 import {
   classifyMarkdownLink,
   extractMarkdownLinks,
+  localMarkdownImagePath,
 } from '@/components/chat/assistantMarkdownLinks'
 import { basename, getAssistantReferences } from '@/components/chat/codexReferences'
 import type {
@@ -10,7 +11,16 @@ import type {
   ConversationSummaryResource,
 } from './conversationHostServices'
 import type { WorkbenchMessage } from '@/types/workbench'
-import { extractAssistantFileCitations } from '@wegent/collaboration/markdown'
+import {
+  extractAssistantFileCitations,
+  extractMarkdownImages,
+} from '@wegent/collaboration/markdown'
+import { mimeTypeForFileName } from '@wegent/chat-core/workspace-file-types'
+import { getGeneratedImages } from '@wegent/chat-core/generated-images'
+import {
+  isAbsoluteWorkspacePath,
+  normalizeAbsoluteWorkspacePath,
+} from '@wegent/chat-core/workspace-file-contract'
 
 const EMPTY_OUTPUTS: ConversationOutputsSnapshot = { outputs: [], sources: [] }
 
@@ -111,6 +121,30 @@ export function buildConversationOutputs(
       }
     }
 
+    for (const image of extractMarkdownImages(message.content)) {
+      const localPath = localMarkdownImagePath(image.url)
+      if (!localPath || !mimeTypeForFileName(localPath).startsWith('image/')) continue
+      let path: string
+      try {
+        path = normalizeAbsoluteWorkspacePath(localPath, 'Image output path must be absolute')
+      } catch {
+        continue
+      }
+      if (
+        (sourcePaths.has(localPath) || sourcePaths.has(path)) &&
+        !outputPaths.has(localPath) &&
+        !outputPaths.has(path)
+      )
+        continue
+      const resource = { kind: 'file', path } as const
+      addLatest(outputs, resourceKey(resource), {
+        id: `image:${path}`,
+        kind: 'image',
+        resource,
+        title: image.title?.trim() || image.alt.trim() || basename(path),
+      })
+    }
+
     for (const citation of message.memoryCitations ?? []) {
       for (const entry of citation.entries ?? []) {
         if (!entry.path?.trim()) continue
@@ -135,30 +169,25 @@ export function buildConversationOutputs(
 function generatedImage(
   block: NonNullable<WorkbenchMessage['blocks']>[number]
 ): ConversationOutput | null {
-  const payload = block.type === 'tool' ? block.renderPayload : undefined
-  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return null
-  const source = Reflect.get(payload, 'source')
-  const revisedPrompt = Reflect.get(payload, 'revisedPrompt')
-  const title =
-    typeof revisedPrompt === 'string' && revisedPrompt.trim() ? revisedPrompt : 'Generated image'
-
-  if (typeof source === 'object' && source !== null && !Array.isArray(source)) {
-    const path = Reflect.get(source, 'path')
-    if (
-      Reflect.get(source, 'type') === 'workspace_file' &&
-      typeof path === 'string' &&
-      path.trim()
-    ) {
-      return {
-        id: `image:${block.id}`,
-        kind: 'image',
-        resource: { kind: 'file', path },
-        title,
-      }
+  const image = getGeneratedImages([block], 'Generated image')[0]
+  const source = image?.workspaceFile
+  if (!source) return null
+  try {
+    const path = normalizeAbsoluteWorkspacePath(
+      isAbsoluteWorkspacePath(source.path)
+        ? source.path
+        : `${source.workspace_path}/${source.path}`,
+      'Image output path must be absolute'
+    )
+    return {
+      id: `image:${block.id}`,
+      kind: 'image',
+      resource: { kind: 'file', path },
+      title: image.alt,
     }
+  } catch {
+    return null
   }
-
-  return null
 }
 
 function webSearchUrl(input: Record<string, unknown> | undefined): string | null {

@@ -2,6 +2,7 @@ import { mkdir, open, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { pathToFileURL } from 'node:url'
 import { ImageError, loadConfig, resolveProvider, serviceUrl } from './config.mjs'
 import { buildRequest, normalizeResponse } from './providers.mjs'
 
@@ -191,6 +192,30 @@ async function saveImage(bytes, directory, signal) {
   return { path: filename, mime_type: imageType(bytes)[0], bytes: bytes.length }
 }
 
+function imagePresentation(image, result, requestedPrompt) {
+  const revised = result.revisedPrompt
+  const hasRevisedPrompt = typeof revised === 'string' && revised.trim().length > 0
+  const prompt = hasRevisedPrompt ? revised : requestedPrompt
+  const titleEntities = {
+    '&': '&amp;',
+    '"': '&quot;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '\\': '&#92;',
+    '\r': '&#13;',
+    '\n': '&#10;',
+    '\t': '&#9;',
+  }
+  const title = prompt.replace(/[&"<>\\\r\n\t]/g, character => titleEntities[character])
+  const destination = pathToFileURL(image.path).href
+  return {
+    ...image,
+    prompt,
+    prompt_source: hasRevisedPrompt ? 'provider_revised' : 'request',
+    markdown: `![Generated image](<${destination}> "${title}")`,
+  }
+}
+
 export async function runImage(operation, args, cancellation) {
   const images = []
   let generationState = 'not_started'
@@ -284,7 +309,8 @@ export async function runImage(operation, args, cancellation) {
     let firstFailure
     for (const [index, item] of results.entries()) {
       try {
-        images.push(await saveImage(await imageBytes(item, provider, signal), directory, signal))
+        const image = await saveImage(await imageBytes(item, provider, signal), directory, signal)
+        images.push(imagePresentation(image, item, args.prompt))
       } catch (error) {
         if (signal.aborted) throw error
         failed += 1

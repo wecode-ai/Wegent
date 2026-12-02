@@ -85,12 +85,17 @@ node scripts/settings.mjs start
         "settings": "{{options}}"
       }
     },
-    "response": { "items": "result.images", "b64": "bytes", "url": "download" }
+    "response": {
+      "items": "result.images",
+      "b64": "bytes",
+      "url": "download",
+      "revised_prompt": "metadata.revised_prompt"
+    }
   }
 }
 ```
 
-`{{...}}` 仅替换整个值，保持 JSON 类型，不执行代码。上下文包括 `model`、`prompt`、`operation`、`images`（data URL 数组）、`image`（首张）、`mask`、`options` 和各默认/调用参数；支持对象字段点路径，缺失值会省略。响应 `items` 指向图片数组，`b64` / `url` 是每条结果内的字段路径；同时存在时优先保存 base64。`auth: "none"` 可用于明确无需认证的网关。API 请求禁止跨地址重定向；服务地址使用 HTTPS，本机回环调试允许 HTTP。图片下载支持签名 URL，不携带 API 认证头，不跟随重定向；HTTP 下载仅允许已配置服务的同源回环地址，供应商返回的 HTTP URL 不能访问其他本机服务。
+`{{...}}` 仅替换整个值，保持 JSON 类型，不执行代码。上下文包括 `model`、`prompt`、`operation`、`images`（data URL 数组）、`image`（首张）、`mask`、`options` 和各默认/调用参数；支持对象字段点路径，缺失值会省略。响应 `items` 指向图片数组，`b64` / `url` 是每条结果内的字段路径；同时存在时优先保存 base64。可选 `response.revised_prompt` 指向每条结果内供应商返回的实际提示词；未配置映射时读取该条结果的 `revised_prompt` 或 `revisedPrompt`。缺失或空白时使用本次请求的提示词。`auth: "none"` 可用于明确无需认证的网关。API 请求禁止跨地址重定向；服务地址使用 HTTPS，本机回环调试允许 HTTP。图片下载支持签名 URL，不携带 API 认证头，不跟随重定向；HTTP 下载仅允许已配置服务的同源回环地址，供应商返回的 HTTP URL 不能访问其他本机服务。
 
 新增协议时，在 `mcp/providers.mjs` 实现请求构建和响应归一化，并在 `mcp/config.mjs` 注册适配器。共用的传输、取消、输出保存和 MCP 工具保持不变。公司适配应保留在私有配置或私有适配器中，不把公司认证、地址和员工身份写入通用版。
 
@@ -118,7 +123,9 @@ JSON
 
 ## 结果与验证边界
 
-工具仅返回文本元数据及本地图片路径；Skill 在最终正文中引用每张图片一次，不依赖宿主新增画廊。原图不覆盖，输出文件使用新随机名称。支持 PNG/JPEG/WebP/GIF 的格式标识检查（不是完整解码器），每张最多 50 MiB。暂不接收 SVG 结果或流式输出。
+每张已保存图片返回 `path`、`mime_type`、`bytes`、`prompt`、`prompt_source` 和 `markdown`。供应商返回非空修订提示词时，`prompt_source` 为 `provider_revised`；否则 `prompt` 保留本次请求文本，来源为 `request`，不声称经过修订。部分成功结果中的已保存图片也包含这些字段。
+
+`markdown` 是标准图片语法 `![Generated image](<file:///absolute/path> "提示词")`，使用本地文件的绝对 URI 和实际 `prompt` 作为 title；路径中的特殊字符按文件 URL 编码，title 中的引号、反斜杠和换行使用 HTML 实体保留。Skill 在最终正文原样输出每张图片的 `markdown` 一次，不再附加另一份图片。此展示使用标准 Markdown，不依赖宿主专用生图协议。原图不覆盖，输出文件使用新随机名称。支持 PNG/JPEG/WebP/GIF 的格式标识检查（不是完整解码器），每张最多 50 MiB。暂不接收 SVG 结果或流式输出。
 
 超时、取消、网络断开不会自动重发付费生成请求。已保存的部分结果会保留；状态不明时提示用户决定是否重试。配置检查不调用付费接口，仅验证本地配置与凭据存在，不能证明模型权限或余额。
 

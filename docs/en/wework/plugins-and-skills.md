@@ -65,6 +65,8 @@ Save errors identify the field and reason, expand its section, and focus the inv
 
 Configuration and credentials stay on the device and should not be entered in chat. Settings changes do not require reinstalling the plugin. For edits, provide local originals; results are saved as new files and each image is displayed once in the reply. Maintainers supply private company endpoints and authentication through private configuration; the public bundled package contains public-service examples only.
 
+After generation, click a local image in the reply to open the same [image preview](./tasks.md#image-preview) used by native generation, with zoom, download and side-panel actions. Editing tools follow the current task permissions. Hover over or keyboard-focus the image to see its prompt: a provider-revised prompt when returned, otherwise the submitted prompt. The task summary at the top right also lists the image under **Outputs**, with one entry per path. Older replies without prompt metadata retain their description; prompts are not invented. Missing files and unavailable execution devices show a read error.
+
 ## Conversation picker and app authorization
 
 The marketplace, plugin manager, and conversation picker share the installed inventory for the current account and device. The picker retains all installed, enabled plugins; scroll or search when the visible list has a fixed height. Plugins awaiting authorization remain selectable. Disabled plugins stay in the management list but are excluded from new conversation pickers.

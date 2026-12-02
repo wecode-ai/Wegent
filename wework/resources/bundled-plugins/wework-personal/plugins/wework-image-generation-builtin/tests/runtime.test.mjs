@@ -336,13 +336,20 @@ async function fixture(t, { adapter = 'openai-images', provider = {} } = {}) {
   }
 }
 
-async function saved(result, expected, directory) {
+async function saved(result, expected, directory, prompt = PROMPT, source = 'request') {
   assert.equal(result.generation_state, 'completed')
   assert.equal(result.images.length, 1)
   const filename = result.images[0].path
   assert.ok(path.isAbsolute(filename))
   assert.equal(path.dirname(filename), directory)
   assert.deepEqual(await readFile(filename), expected)
+  assert.equal(result.images[0].prompt, prompt)
+  assert.equal(result.images[0].prompt_source, source)
+  const markdown = /^!\[Generated image\]\(<([^>\r\n]+)> "([^"\r\n]*)"\)$/.exec(
+    result.images[0].markdown
+  )
+  assert.ok(markdown, 'Saved images include one complete standard Markdown image')
+  assert.equal(fileURLToPath(markdown[1]), filename)
   assert.equal(JSON.stringify(result).includes(FIXTURE_KEY), false)
   return filename
 }
@@ -357,24 +364,42 @@ test(
       new Set(listed.tools.map(tool => tool.name)),
       new Set(['generate_image', 'edit_image', 'image_generation_config'])
     )
+    const output = path.join(
+      f.root,
+      process.platform === 'win32'
+        ? 'rendered images %20 #'
+        : 'rendered images %20 <#> \\ "line\nnext'
+    )
+    const revisedPrompt = 'An "orange" cat & <sunlight>\\window\nsecond line\r\nlast\tframe'
+    f.respond(() => [
+      200,
+      { data: [{ ...imageResponse(RED).data[0], revised_prompt: revisedPrompt }] },
+    ])
     const generated = await f.client.call(
       'generate_image',
-      f.args({ options: { size: '1024x1024', n: 1 } })
+      f.args({ output_directory: output, options: { size: '1024x1024', n: 1 } })
     )
     assert.equal(generated.status, 'completed')
-    const first = await saved(generated, RED, f.output)
+    const first = await saved(generated, RED, output, revisedPrompt, 'provider_revised')
+    assert.ok(
+      generated.images[0].markdown.endsWith(
+        ' "An &quot;orange&quot; cat &amp; &lt;sunlight&gt;&#92;window&#10;second line&#13;&#10;last&#9;frame")'
+      )
+    )
     f.respond(() => [200, imageResponse(BLUE)])
     const edited = await f.client.call(
       'edit_image',
       f.args({
         provider: 'test',
+        output_directory: output,
         images: f.originals,
         mask: f.mask,
         options: { size: '1024x1024', input_fidelity: 'high' },
       })
     )
     assert.equal(edited.status, 'completed')
-    const second = await saved(edited, BLUE, f.output)
+    const second = await saved(edited, BLUE, output)
+    assert.ok(edited.images[0].markdown.endsWith(` "${PROMPT}")`))
     assert.notEqual(first, second)
     assert.deepEqual(await readFile(first), RED)
     assert.deepEqual(await Promise.all(f.originals.map(filename => readFile(filename))), [
@@ -528,15 +553,19 @@ test(
   { timeout: 15000 },
   async t => {
     const f = await fixture(t, { adapter: 'seedream' })
+    f.respond(() => [200, { data: [{ ...imageResponse(RED).data[0], revised_prompt: '  ' }] }])
     const generated = await f.client.call(
       'generate_image',
       f.args({ options: { n: 2, size: '2048x2048' } })
     )
     assert.equal(generated.status, 'completed')
+    await saved(generated, RED, f.output)
+    const revisedPrompt = 'A cat with the reference colors'
+    f.respond(() => [200, { data: [{ ...imageResponse(RED).data[0], revisedPrompt }] }])
     for (const images of [f.originals.slice(0, 1), f.originals]) {
       const result = await f.client.call('edit_image', f.args({ images }))
       assert.equal(result.status, 'completed')
-      await saved(result, RED, f.output)
+      await saved(result, RED, f.output, revisedPrompt, 'provider_revised')
     }
     assert.equal(f.requests.length, 3)
     assert.ok(f.requests.every(request => request.path === '/v1/images/generations'))
@@ -575,17 +604,30 @@ test(
           config: '{{options}}',
         },
       },
-      response: { items: 'result.images', b64: 'bytes', url: 'download' },
+      response: {
+        items: 'result.images',
+        b64: 'bytes',
+        url: 'download',
+        revised_prompt: 'metadata.actual_prompt',
+      },
     }
     const f = await fixture(t, { adapter: 'json', provider: { mapping } })
-    f.respond(() => [200, { result: { images: [{ bytes: BLUE.toString('base64') }] } }])
+    const revisedPrompt = 'A blue cat composed from the requested references'
+    f.respond(() => [
+      200,
+      {
+        result: {
+          images: [{ bytes: BLUE.toString('base64'), metadata: { actual_prompt: revisedPrompt } }],
+        },
+      },
+    ])
     for (const [tool, args] of [
       ['generate_image', { options: { n: 1 } }],
       ['edit_image', { images: f.originals, mask: f.mask, options: { size: '1024x1024' } }],
     ]) {
       const result = await f.client.call(tool, f.args(args))
       assert.equal(result.status, 'completed')
-      await saved(result, BLUE, f.output)
+      await saved(result, BLUE, f.output, revisedPrompt, 'provider_revised')
     }
     assert.equal(f.requests.length, 2)
     assert.ok(f.requests.every(request => request.path === '/v1/render'))
@@ -628,7 +670,10 @@ test(
             200,
             {
               data: [
-                { url: `${f.baseUrl}/cat.png?signature=fixture` },
+                {
+                  url: `${f.baseUrl}/cat.png?signature=fixture`,
+                  revised_prompt: 'A signed-URL cat',
+                },
                 { b64_json: Buffer.from('not an image').toString('base64') },
               ],
             },
@@ -637,7 +682,7 @@ test(
     const result = await f.client.call('generate_image', f.args({ options: { n: 2 } }))
     assert.equal(result.status, 'partial')
     assert.ok(result.error)
-    await saved(result, RED, f.output)
+    await saved(result, RED, f.output, 'A signed-URL cat', 'provider_revised')
     assert.equal(f.requests.filter(request => request.method === 'POST').length, 1)
     const downloads = f.requests.filter(request => request.method === 'GET')
     assert.equal(downloads.length, 1)

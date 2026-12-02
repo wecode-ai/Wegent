@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.mjs'
 import { waitForRuntimePaneReadyToSend } from '../modules/streaming-text-fixture.mjs'
 import { assertMarkdownPreviewAndSource } from '../modules/markdown-file-preview.mjs'
+import { createBuiltinPluginImageChecks } from '../modules/builtin-plugin-image.mjs'
 import {
   assistantMessage,
   codexRequestKind,
@@ -27,7 +28,18 @@ const NAME = process.platform === 'win32' ? 'local report.md' : String.raw`\\loc
 const PANE = '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
 const CARD = `${PANE} [data-testid="codex-reference-card"]`
 
-export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchReadyTimeoutMs }) {
+export function createDesktopScenario({
+  workspacePath,
+  codexHome,
+  uiTimeoutMs,
+  workbenchReadyTimeoutMs,
+}) {
+  const pluginImage = createBuiltinPluginImageChecks({
+    workspacePath,
+    codexHome,
+    uiTimeoutMs,
+    workbenchReadyTimeoutMs,
+  })
   let active = false
   let requested = false
   let artifact
@@ -52,6 +64,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       )
         return false
       const body = await readRequestBody(req)
+      if (await pluginImage.handleModelRequest(body, res)) return true
       if (!JSON.stringify(body).includes(PROMPT)) return false
       const id = `local-artifact-${Date.now()}`
       let events
@@ -107,7 +120,12 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
     },
 
     diagnostics() {
-      return { active, requested, declaration: declarationDiagnostics }
+      return {
+        active,
+        requested,
+        declaration: declarationDiagnostics,
+        pluginImage: pluginImage.diagnostics(),
+      }
     },
 
     async verify(control) {
@@ -138,6 +156,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       await control.command('reloadMainWindow', 'body')
       await control.awaitReadyAfter(readyCount)
       await verifyPreview(control)
+      await pluginImage.verify(control)
     },
   }
 }

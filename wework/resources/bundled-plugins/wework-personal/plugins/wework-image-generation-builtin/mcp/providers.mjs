@@ -165,9 +165,17 @@ export function normalizeResponse(provider, payload) {
   return items.map(item => {
     const b64 = contextValue(item, mapping?.b64 === undefined ? 'b64_json' : mapping.b64)
     const url = contextValue(item, mapping?.url === undefined ? 'url' : mapping.url)
+    const revisedPrompt =
+      mapping?.revised_prompt !== undefined
+        ? contextValue(item, mapping.revised_prompt)
+        : [contextValue(item, 'revised_prompt'), contextValue(item, 'revisedPrompt')].find(
+            value => typeof value === 'string' && value.trim()
+          )
     const image = {}
     if (typeof b64 === 'string' && b64.trim()) image.b64 = b64
     if (typeof url === 'string' && url.trim()) image.url = url
+    if (typeof revisedPrompt === 'string' && revisedPrompt.trim())
+      image.revisedPrompt = revisedPrompt
     if (record(item) && Object.hasOwn(item, 'error')) image.error = item.error
     if (!image.b64 && !image.url && !image.error) {
       image.error = 'Image response entry contains no image data or URL'

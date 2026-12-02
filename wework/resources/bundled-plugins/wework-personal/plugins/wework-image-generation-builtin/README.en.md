@@ -61,12 +61,17 @@ This is a synthetic public configuration example, without a company endpoint or 
       "path": "/render",
       "body": { "engine": "{{model}}", "text": "{{prompt}}", "references": "{{images}}" }
     },
-    "response": { "items": "result.images", "b64": "bytes", "url": "download" }
+    "response": {
+      "items": "result.images",
+      "b64": "bytes",
+      "url": "download",
+      "revised_prompt": "metadata.revised_prompt"
+    }
   }
 }
 ```
 
-References replace an entire string value and preserve its JSON type. They never evaluate code. Context includes `model`, `prompt`, `operation`, `images` as data URLs, `image` as the first reference, `mask`, `options`, and individual option fields. Dot paths use owned object properties. Missing optional values are omitted. Response field paths address each item; successful items remain available when another item contains an error.
+References replace an entire string value and preserve its JSON type. They never evaluate code. Context includes `model`, `prompt`, `operation`, `images` as data URLs, `image` as the first reference, `mask`, `options`, and individual option fields. Dot paths use owned object properties. Missing optional values are omitted. Response field paths address each item; successful items remain available when another item contains an error. Optional `response.revised_prompt` maps a provider-reported prompt within each item. Without an explicit mapping, the adapter reads the item's `revised_prompt` or `revisedPrompt`. Missing or blank values use the request prompt.
 
 `header_env` maps header names to local environment variable names. `auth: "none"` supports a deliberately unauthenticated service or authentication supplied through configured headers. Keep private endpoints and authentication in local configuration or a private distribution. Service URLs require HTTPS, with HTTP permitted for loopback development. API requests and image downloads do not follow redirects. Signed download URLs are supported, and downloads never receive provider authentication headers. HTTP downloads must share the configured provider's loopback origin, so provider-returned HTTP URLs cannot access other local services.
 
@@ -76,7 +81,9 @@ Settings can save a binding without task identity and never persist the resolved
 
 ## Files, cancellation, and verification
 
-Results contain text metadata and saved absolute image paths. The Skill displays each saved image once in the final Markdown response. Output uses `output_directory`, the configured top-level directory, or `~/Pictures/WeWork`; names are random and files are created exclusively with mode 0600.
+Each saved image contains `path`, `mime_type`, `bytes`, `prompt`, `prompt_source`, and `markdown`. A nonblank provider-reported revised prompt has source `provider_revised`; otherwise the prompt sent in this call has source `request`, without claiming it was revised. Saved images in partial results retain the same metadata.
+
+The `markdown` field is a standard `![Generated image](<file:///absolute/path> "prompt")` image with an absolute local file URI and its actual `prompt` as the title. Special path characters use file URL encoding; quotes, backslashes and line breaks in the title are preserved as HTML entities. The Skill copies each saved image's `markdown` verbatim into its final response once. This uses standard Markdown and requires no host-specific image protocol. Output uses `output_directory`, the configured top-level directory, or `~/Pictures/WeWork`; names are random and files are created exclusively with mode 0600.
 
 The plugin checks PNG, JPEG, WebP, and GIF format signatures, with a 50 MiB limit per image. This is not a complete image decoder. Streaming output and SVG results are unsupported; explicit SVG output requests to built-in adapters fail before a paid request. Each provider can set `timeout_seconds` (default 180).
 

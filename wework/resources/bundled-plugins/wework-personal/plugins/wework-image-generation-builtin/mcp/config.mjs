@@ -166,7 +166,7 @@ function validateAdapter(provider) {
   if (
     mapping.response !== undefined &&
     (!record(mapping.response) ||
-      ['items', 'b64', 'url'].some(
+      ['items', 'b64', 'url', 'revised_prompt'].some(
         key =>
           mapping.response[key] !== undefined &&
           (typeof mapping.response[key] !== 'string' ||

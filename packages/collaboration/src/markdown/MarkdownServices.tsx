@@ -19,6 +19,12 @@ export interface MarkdownServices {
   readLocalFile?: (path: string) => Promise<Blob>
   readMarkdownImage?: (src: string, alt?: string) => Promise<Blob>
   openMarkdownImage?: (src: string, alt?: string) => void | Promise<void>
+  renderMarkdownImage?: (image: {
+    src: string
+    alt?: string
+    title?: string
+    sourceLine?: number
+  }) => ReactNode
   resolveImageUrl?: (src: string) => Promise<string>
   renderVisualization?: (part: { file: string; mode?: 'wide'; title?: string }) => ReactNode
   windowMarkdown?: boolean
