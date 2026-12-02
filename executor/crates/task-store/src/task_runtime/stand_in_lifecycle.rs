@@ -37,6 +37,12 @@ pub(super) fn preserve_lifecycle_on_save(
 ) -> Result<(), TaskRuntimeError> {
     if previous["lifecycle"]["status"].is_null() {
         value.as_object_mut().unwrap().remove("lifecycle");
+        if let Some(primary) = value.get_mut("primary").and_then(Value::as_object_mut) {
+            primary.remove("configuredEnabled");
+        }
+        for role in value["roles"].as_array_mut().unwrap() {
+            role.as_object_mut().unwrap().remove("configuredEnabled");
+        }
         return Ok(());
     }
     validate_inactive_portable_import(previous, value)?;
@@ -47,9 +53,10 @@ pub(super) fn preserve_lifecycle_on_save(
     if let Some(primary) = value["primary"].as_object_mut() {
         // Disabled flags in an inactive profile describe intake, so a settings
         // round trip must keep the enablement captured when stopping.
-        if primary.get("enabled") == Some(&Value::Bool(true)) {
-            lifecycle["primaryEnabled"] = json!(true);
-        }
+        lifecycle["primaryEnabled"] = json!(configured_enablement(
+            primary,
+            lifecycle["primaryEnabled"] == true,
+        ));
         primary.insert("enabled".into(), json!(false));
     }
     let enabled = lifecycle["enabledRoles"]
@@ -60,7 +67,8 @@ pub(super) fn preserve_lifecycle_on_save(
         .collect::<HashSet<_>>();
     let mut resume_roles = Vec::new();
     for role in value["roles"].as_array_mut().unwrap() {
-        if role["enabled"] == true || role["id"].as_str().is_some_and(|id| enabled.contains(id)) {
+        let previously_enabled = role["id"].as_str().is_some_and(|id| enabled.contains(id));
+        if configured_enablement(role.as_object_mut().unwrap(), previously_enabled) {
             resume_roles.push(role["id"].clone());
         }
         role["enabled"] = json!(false);
@@ -68,6 +76,18 @@ pub(super) fn preserve_lifecycle_on_save(
     lifecycle["enabledRoles"] = json!(resume_roles);
     value["lifecycle"] = lifecycle;
     Ok(())
+}
+
+fn configured_enablement(
+    identity: &mut serde_json::Map<String, Value>,
+    previously_enabled: bool,
+) -> bool {
+    identity
+        .remove("configuredEnabled")
+        .and_then(|value| value.as_bool())
+        .unwrap_or_else(|| {
+            previously_enabled || identity.get("enabled") == Some(&Value::Bool(true))
+        })
 }
 
 fn validate_inactive_portable_import(
@@ -105,6 +125,7 @@ fn validate_inactive_portable_import(
         .filter(|(id, _)| !before.contains_key(*id))
         .all(|(_, role)| {
             role["enabled"] == false
+                && role["configuredEnabled"] != true
                 && role["migrationSource"]
                     .as_str()
                     .is_some_and(|source| !source.is_empty())
@@ -337,10 +358,67 @@ impl LocalTaskStore {
         expected_version: Option<i64>,
         instance_device: Option<&str>,
     ) -> Result<Value, TaskRuntimeError> {
+        self.transition_stand_in(
+            user,
+            device,
+            operation,
+            expected_version,
+            instance_device,
+            None,
+        )
+    }
+
+    pub fn stand_in_resume_configuration(mut settings: Value) -> Value {
+        settings["primary"]["enabled"] = settings["lifecycle"]["primaryEnabled"].clone();
+        let enabled: HashSet<_> = settings["lifecycle"]["enabledRoles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        for role in settings["roles"].as_array_mut().into_iter().flatten() {
+            role["enabled"] = json!(role["id"].as_str().is_some_and(|id| enabled.contains(id)));
+        }
+        settings.as_object_mut().unwrap().remove("lifecycle");
+        settings
+    }
+
+    pub fn resume_personal_stand_in(
+        &self,
+        user: i64,
+        device: &str,
+        expected_version: Option<i64>,
+        instance_device: Option<&str>,
+        prepared: Value,
+    ) -> Result<Value, TaskRuntimeError> {
+        self.transition_stand_in(
+            user,
+            device,
+            "start",
+            expected_version,
+            instance_device,
+            Some(prepared),
+        )
+    }
+
+    fn transition_stand_in(
+        &self,
+        user: i64,
+        device: &str,
+        operation: &str,
+        expected_version: Option<i64>,
+        instance_device: Option<&str>,
+        prepared: Option<Value>,
+    ) -> Result<Value, TaskRuntimeError> {
         let mut guard = self.connection()?;
         let transaction = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (previous, needs_persistence) = personal_snapshot(&transaction, user, device)?;
-        if expected_version.is_some_and(|version| previous["version"] != version) {
+        if expected_version.is_some_and(|version| previous["version"] != version)
+            || prepared
+                .as_ref()
+                .is_some_and(|profile| profile["version"] != previous["version"])
+        {
             return Err(TaskRuntimeError::VersionConflict);
         }
         if operation == "start" && expected_version.is_some() {
@@ -398,16 +476,8 @@ impl LocalTaskStore {
                     ));
                 }
                 if settings["lifecycle"]["status"] == "stopped" {
-                    settings["primary"]["enabled"] =
-                        settings["lifecycle"]["primaryEnabled"].clone();
-                    let enabled = settings["lifecycle"]["enabledRoles"]
-                        .as_array()
-                        .cloned()
-                        .unwrap_or_default();
-                    for role in settings["roles"].as_array_mut().into_iter().flatten() {
-                        role["enabled"] = json!(enabled.contains(&role["id"]));
-                    }
-                    settings.as_object_mut().unwrap().remove("lifecycle");
+                    settings =
+                        prepared.unwrap_or_else(|| Self::stand_in_resume_configuration(settings));
                 }
             }
             _ => {
@@ -1013,12 +1083,21 @@ mod tests {
             .unwrap();
         assert_eq!(stopped["roles"][0]["name"], "Feed assistant");
         stopped["roles"][0]["prompt"] = json!("Review incoming Feed requests");
+        stopped["roles"][0]["connections"] = json!([{
+            "providerId": crate::task_runtime::personal_stand_in::EMAIL_PROVIDER,
+            "profile": "account", "kind": "inbox", "id": "INBOX", "name": "Mailbox",
+            "policy": {"automatic": true, "askBeforeAct": true}
+        }]);
         let saved = store.save_personal_stand_in(7, "mac", stopped).unwrap();
         assert_eq!(saved["lifecycle"]["status"], "stopped");
         assert_eq!(saved["roles"][0]["enabled"], false);
+        let mut prepared = LocalTaskStore::stand_in_resume_configuration(saved);
+        let boundary = json!({"partition":"mailbox","sequence":42});
+        prepared["roles"][0]["connections"][0]["boundary"] = boundary.clone();
         let resumed = store
-            .transition_personal_stand_in(7, "mac", "start")
+            .resume_personal_stand_in(7, "mac", None, None, prepared)
             .unwrap();
+        assert_eq!(resumed["roles"][0]["connections"][0]["boundary"], boundary);
         assert_eq!(resumed["roles"][0]["enabled"], true);
         assert_eq!(
             resumed["roles"][0]["prompt"],
@@ -1028,5 +1107,18 @@ mod tests {
             resumed["roles"][0]["collaboration"]["projects"][0]["id"],
             "feed"
         );
+        let mut stopping = store
+            .transition_personal_stand_in(7, "mac", "stop")
+            .unwrap();
+        stopping["roles"][0]["configuredEnabled"] = json!(false);
+        let saved = store.save_personal_stand_in(7, "mac", stopping).unwrap();
+        assert!(saved["roles"][0].get("configuredEnabled").is_none());
+        store
+            .transition_personal_stand_in(7, "mac", "stopped")
+            .unwrap();
+        let resumed = store
+            .transition_personal_stand_in(7, "mac", "start")
+            .unwrap();
+        assert_eq!(resumed["roles"][0]["enabled"], false);
     }
 }

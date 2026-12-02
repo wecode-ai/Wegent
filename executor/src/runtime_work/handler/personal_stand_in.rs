@@ -704,12 +704,6 @@ impl RuntimeWorkRpcHandler {
         if has_primary {
             identities.push(settings["primary"].clone());
         }
-        let resume_roles: std::collections::HashSet<_> = previous["lifecycle"]["enabledRoles"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
         let count = identities.len();
         for (index, identity) in identities.iter_mut().enumerate() {
             if !self.stand_in_role_runs_here(identity) {
@@ -721,16 +715,8 @@ impl RuntimeWorkRpcHandler {
                 identity["id"].clone()
             };
             let before = previous_identities.iter().find(|row| row["id"] == id);
-            // Prepare the saved connection for its next activation even though
-            // the stored profile disables intake while stopping or stopped.
-            let resumes_enabled = if id == "@primary" {
-                previous["lifecycle"]["primaryEnabled"] == true
-            } else {
-                id.as_str().is_some_and(|id| resume_roles.contains(id))
-            };
-            let enabled = identity["enabled"] == true || resumes_enabled;
-            let preserve =
-                before.is_some_and(|row| resumes_enabled || row["enabled"] == identity["enabled"]);
+            let enabled = identity["enabled"] == true && previous["lifecycle"]["status"].is_null();
+            let preserve = before.is_some_and(|row| row["enabled"] == identity["enabled"]);
             for source in identity
                 .get_mut("connections")
                 .and_then(Value::as_array_mut)

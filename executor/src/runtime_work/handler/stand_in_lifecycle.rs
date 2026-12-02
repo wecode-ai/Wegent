@@ -108,6 +108,35 @@ impl RuntimeWorkRpcHandler {
         let processing = self.task_send_gate(&format!("stand-in-processing:{user}"));
         let _processing = processing.lock().await;
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        if operation == "start" {
+            let mut previous = store
+                .read_personal_stand_in(user, &self.device_id)
+                .map_err(settings_error)?;
+            if expected_version.is_some_and(|version| previous["version"] != version) {
+                return Err(settings_error(
+                    crate::task_runtime::TaskRuntimeError::VersionConflict,
+                ));
+            }
+            if previous["lifecycle"]["status"] == "stopped" {
+                let mut prepared = LocalTaskStore::stand_in_resume_configuration(previous.clone());
+                previous.as_object_mut().unwrap().remove("lifecycle");
+                self.prepare_connection_boundaries(&mut prepared, &previous)
+                    .await?;
+                let _guard = self
+                    .stand_in_lifecycle_gate
+                    .lock()
+                    .expect("stand-in lifecycle gate poisoned");
+                return store
+                    .resume_personal_stand_in(
+                        user,
+                        &self.device_id,
+                        expected_version,
+                        self.stand_in_binding_instance(),
+                        prepared,
+                    )
+                    .map_err(settings_error);
+            }
+        }
         let tasks = {
             let _guard = self
                 .stand_in_lifecycle_gate
