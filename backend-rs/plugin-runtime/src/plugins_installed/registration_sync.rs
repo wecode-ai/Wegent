@@ -252,12 +252,9 @@ async fn persist_registration_result(
                 .with_isolation_level(brz_mysql::MysqlIsolationLevel::ReadCommitted),
             async |transaction| {
                 let mut session = &mut *transaction;
-                // Capture each parent before reading dependent device state.
+                // Wait for this installation before the ACK locks shared account state.
+                // Both the revision and receipt roll back if the write loses its lease.
                 let revisions = lease.read_plugin_revisions(&mut *session).await?;
-                lease.verify_owned().await?;
-                // Advance per-plugin revisions before taking the shared account
-                // PluginSyncState row lock so a blocked plugin row cannot stall
-                // unrelated plugin writes.
                 lease
                     .commit_plugin_revisions(&mut *session, revisions)
                     .await?;
@@ -268,7 +265,8 @@ async fn persist_registration_result(
                     Some(&lease),
                     lease.installation_ids(),
                 )
-                .await
+                .await?;
+                lease.verify_owned().await
             },
         ),
     )

@@ -137,8 +137,30 @@ export interface PreparedRuntimeTaskIntent {
 
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
 import type { WorkbenchServices } from './workbenchServices'
-import { track } from '@/telemetry/client'
+import { trackBusinessEvent } from '@/telemetry/businessEvents'
+import { isTelemetryEnabled } from '@/telemetry/client'
+import type {
+  ConversationLaunchFailureStage,
+  ConversationLaunchProperties,
+} from '@/telemetry/events'
 import { telemetryExecutionTarget } from '@/telemetry/executionTarget'
+
+function launchMode(
+  initialGoal: RuntimeTaskCreateRequest['initialGoal'],
+  modelOptions: ModelOptions | undefined
+): ConversationLaunchProperties['mode'] {
+  if (initialGoal) return 'goal'
+  return (modelOptions?.collaborationMode ?? modelOptions?.collaboration_mode) === 'plan'
+    ? 'plan'
+    : 'default'
+}
+
+function trackLaunchFailure(
+  launch: ConversationLaunchProperties,
+  failureStage: ConversationLaunchFailureStage
+): void {
+  trackBusinessEvent('conversation_launch_failed', { ...launch, failure_stage: failureStage })
+}
 
 interface RuntimeAttachmentTransport {
   attachmentIds: number[]
@@ -1064,8 +1086,8 @@ export function useWorkbenchRuntimeMessaging({
     async (
       displayMessage: string,
       intent: PreparedRuntimeTaskIntent,
-      activeDeviceId?: string,
-      options?: Pick<
+      activeDeviceId: string | undefined,
+      options: Pick<
         SendCurrentInputOptions,
         | 'clientUserMessageId'
         | 'optimisticUserMessage'
@@ -1093,6 +1115,7 @@ export function useWorkbenchRuntimeMessaging({
         sideSource?: RuntimeTaskAddress | null
         executionModel?: CreateTemporaryRuntimeTaskOptions['executionModel']
         preserveAttachments?: boolean
+        hasSelectedAttachments?: boolean
         launchStartedAt?: number
         taskCreateRequest?: RuntimeTaskCreateRequest | null
         project?: ProjectWithTasks | null
@@ -1146,6 +1169,71 @@ export function useWorkbenchRuntimeMessaging({
               modelType: intent.modelType,
               modelOptions: intent.modelOptions,
             })
+      const modelOptions = {
+        ...executionModel.modelOptions,
+        ...(options.collaborationMode && { collaborationMode: options.collaborationMode }),
+      }
+      const hasTransportAttachments = Boolean(
+        intent.attachmentIds?.length || intent.attachments?.length
+      )
+      const mainSurface = options.openInMainPane !== false
+      const submission: ConversationLaunchProperties = {
+        launch_id: crypto.randomUUID(),
+        execution_target: telemetryExecutionTarget(
+          options.sideSource?.deviceId ?? activeDeviceId ?? '',
+          state.devices
+        ),
+        mode: launchMode(options.initialGoal, modelOptions),
+        surface: mainSurface ? 'main' : 'non_main',
+        has_attachments: options.hasSelectedAttachments ?? hasTransportAttachments,
+      }
+      trackBusinessEvent('conversation_submit_requested', submission)
+      const reportPreflightFailure = (stage: ConversationLaunchFailureStage) =>
+        trackLaunchFailure(submission, stage)
+
+      if (!options.ephemeral && activeDeviceId) {
+        const device = findWorkbenchDevice(state.devices, activeDeviceId)
+        const request = options.taskCreateRequest
+        const hasPreparedTarget = request?.deviceId?.trim() && request.workspacePath?.trim()
+        if (!isWorkbenchDeviceOnline(device) && (mainSurface || device || !hasPreparedTarget)) {
+          reportPreflightFailure('device_unavailable')
+          const name =
+            getWorkbenchDeviceUnavailableDisplayName(device) || i18n.t('workbench.current_device')
+          const status = device ? (DEVICE_STATUS_LABELS[device.status] ?? device.status) : '不可用'
+          reportSendBlocked(
+            mainSurface ? `${name} ${status}，恢复在线后可继续对话` : `${name} 当前不可用`,
+            mainSurface ? { activeDeviceId, deviceStatus: device?.status ?? null } : undefined,
+            options
+          )
+          return false
+        }
+        if (device && isDeviceBelowWeWorkVersion(device)) {
+          reportPreflightFailure('device_incompatible')
+          const message = `${getWorkbenchDeviceDisplayName(device, activeDeviceId)} 版本低于 ${WEWORK_MIN_EXECUTOR_VERSION}`
+          reportSendBlocked(
+            mainSurface ? `${message}，升级后可继续对话` : message,
+            mainSurface
+              ? { activeDeviceId, executorVersion: device.executor_version ?? null }
+              : undefined,
+            options
+          )
+          return false
+        }
+      } else if (
+        mainSurface &&
+        !state.currentProject &&
+        !state.devices.some(
+          device => isWorkbenchDeviceOnline(device) && isWeWorkCompatibleDevice(device)
+        )
+      ) {
+        reportPreflightFailure('device_unavailable')
+        reportSendBlocked(
+          `暂无满足 ${WEWORK_MIN_EXECUTOR_VERSION} 的在线设备，请连接或升级设备`,
+          { deviceCount: state.devices.length },
+          options
+        )
+        return false
+      }
       const runtime = options?.runtime ?? inferRuntimeName(selectedModel)
       const friendlyTitle =
         runtime === 'codex'
@@ -1160,7 +1248,8 @@ export function useWorkbenchRuntimeMessaging({
           : null
       const taskSeed = createRuntimeTaskId(runtime)
       const taskId = createRuntimeTaskIdFromSeed(taskSeed)
-      const clientUserMessageId = options?.optimisticUserMessage?.id ?? options?.clientUserMessageId
+      const clientUserMessageId =
+        options?.optimisticUserMessage?.id ?? options?.clientUserMessageId ?? crypto.randomUUID()
       logRuntimeTaskLaunchTiming('prepared-send-entered', launchStartedAt, {
         taskId,
         clientUserMessageId: clientUserMessageId ?? null,
@@ -1213,6 +1302,7 @@ export function useWorkbenchRuntimeMessaging({
         }
       } else if (projectId) {
         if (!selectedProjectWorkspace) {
+          reportPreflightFailure('workspace')
           reportSendBlocked('请选择任务运行位置', undefined, options)
           return false
         }
@@ -1226,6 +1316,7 @@ export function useWorkbenchRuntimeMessaging({
               : options.deviceWorkspaceId,
         })
         if (!workspaceBinding) {
+          reportPreflightFailure('workspace')
           reportSendBlocked('无法解析任务运行项目', undefined, options)
           return false
         }
@@ -1235,6 +1326,7 @@ export function useWorkbenchRuntimeMessaging({
         }
       } else {
         if (!activeDeviceId) {
+          reportPreflightFailure('device_unavailable')
           reportSendBlocked('请选择设备后再发送', undefined, options)
           return false
         }
@@ -1254,6 +1346,7 @@ export function useWorkbenchRuntimeMessaging({
         const worktreeDevice = findWorkbenchDevice(state.devices, worktreeDeviceId)
         const runtimeWorkApi = services.runtimeWorkApi
         if (!runtimeWorkApi || !worktreeProject) {
+          reportPreflightFailure('workspace')
           reportSendBlocked(
             i18n.t('workbench.worktree_unavailable_preflight_failed'),
             { worktreeDeviceId, reason: 'runtime_api_unavailable' },
@@ -1269,6 +1362,7 @@ export function useWorkbenchRuntimeMessaging({
             ref: workspaceExecution?.workspace?.branch ?? projectWorktreeBranch,
           })
           if (!availability.available) {
+            reportPreflightFailure('workspace')
             reportSendBlocked(
               i18n.t(`workbench.worktree_unavailable_${availability.reason}`),
               {
@@ -1294,6 +1388,7 @@ export function useWorkbenchRuntimeMessaging({
           modelId: executionModel.modelId,
         })
         if (!prepared) {
+          reportPreflightFailure('model_cancelled')
           reportError(i18n.t('workbench.cloud_model_catalog_sync_cancelled'), options)
           return false
         }
@@ -1304,6 +1399,7 @@ export function useWorkbenchRuntimeMessaging({
             modelId: supervisorModelId,
           })
           if (!supervisorPrepared) {
+            reportPreflightFailure('model_cancelled')
             reportError(i18n.t('workbench.cloud_model_catalog_sync_cancelled'), options)
             return false
           }
@@ -1315,6 +1411,7 @@ export function useWorkbenchRuntimeMessaging({
           supervisorModelId: supervisorModelId ?? null,
         })
       } catch (error) {
+        reportPreflightFailure('model')
         logRuntimeTaskCreateStage('workbench-model-prepare-failed', {
           taskId,
           deviceId: optimisticDeviceId,
@@ -1352,17 +1449,12 @@ export function useWorkbenchRuntimeMessaging({
           : {}),
         ...(options?.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
         message: runtimeCreateMessage(intent),
-        ...(clientUserMessageId ? { clientUserMessageId } : {}),
+        clientUserMessageId,
         title:
           options?.taskCreateRequest?.title ?? buildRuntimeTaskTitle(displayMessage, intent.title),
         modelId: executionModel.modelId,
         modelType: executionModel.modelType ?? null,
-        modelOptions: {
-          ...(executionModel.modelOptions ?? {}),
-          ...(options && 'collaborationMode' in options && options.collaborationMode
-            ? { collaborationMode: options.collaborationMode }
-            : {}),
-        },
+        modelOptions,
         modelSelection:
           selectedModel && executionModel.modelId
             ? {
@@ -1441,6 +1533,7 @@ export function useWorkbenchRuntimeMessaging({
       try {
         rollbackPreparedRuntimeTask = await options?.prepareRuntimeTask?.(optimisticAddress)
       } catch (error) {
+        reportPreflightFailure('binding')
         const message = error instanceof Error ? error.message : '任务绑定失败'
         reportError(message, options)
         return false
@@ -1470,17 +1563,17 @@ export function useWorkbenchRuntimeMessaging({
       // Start the primary request before optimistic navigation mounts task readers.
       // Presentation work must never leave a visible pending task without a runtime request.
       const launch = {
-        launch_id: crypto.randomUUID(),
+        ...submission,
         execution_target: telemetryExecutionTarget(optimisticAddress.deviceId, state.devices),
-        mode: createRequest.initialGoal
-          ? 'goal'
-          : (createRequest.modelOptions?.collaborationMode ??
-                createRequest.modelOptions?.collaboration_mode) === 'plan'
-            ? 'plan'
-            : 'default',
-        surface: options?.openInMainPane === false ? 'non_main' : 'main',
-        has_attachments: Boolean(intent.attachmentIds?.length || intent.attachments?.length),
+        has_attachments: hasTransportAttachments,
       } as const
+      const firstTurnTelemetry = isTelemetryEnabled()
+        ? lifecycleStore.beginFirstTurnTelemetry(
+            optimisticAddress,
+            clientUserMessageId,
+            launch.launch_id
+          )
+        : undefined
       let launchStage: 'attachments' | 'dispatch' = 'attachments'
       const createResponsePromise = (async () => {
         const prepared = await prepareRuntimeAttachmentsForDevice(
@@ -1512,24 +1605,30 @@ export function useWorkbenchRuntimeMessaging({
         launchStage = 'dispatch'
         return executorClient.runtime.createRuntimeTask(createRequest)
       })()
-      track('conversation_launch_requested', launch)
+      trackBusinessEvent('conversation_launch_requested', launch)
       void createResponsePromise
         .then(
           response => {
             if (response.accepted) {
-              track('conversation_created', {
+              trackBusinessEvent('conversation_created', {
                 ...launch,
                 execution_target: telemetryExecutionTarget(
                   response.deviceId || optimisticAddress.deviceId,
                   state.devices
                 ),
               })
+              firstTurnTelemetry?.({
+                deviceId: response.deviceId || optimisticAddress.deviceId,
+                taskId: response.taskId || optimisticAddress.taskId,
+              })
             } else {
-              track('conversation_launch_failed', { ...launch, failure_stage: 'rejected' })
+              firstTurnTelemetry?.()
+              trackLaunchFailure(launch, 'rejected')
             }
           },
           () => {
-            track('conversation_launch_failed', { ...launch, failure_stage: launchStage })
+            firstTurnTelemetry?.()
+            trackLaunchFailure(launch, launchStage)
           }
         )
         .catch(() => undefined)
@@ -1805,16 +1904,6 @@ export function useWorkbenchRuntimeMessaging({
       const message =
         trimmedMessage || (hasCodeComments ? i18n.t('workbench.code_comment_fallback') : '')
       const payloadMessage = appendCodeCommentContexts(message, effectiveCodeCommentContexts)
-      const runtimeSelectedModel =
-        modelSelection.getSelectedModel?.() ??
-        modelSelection.selectedModel ??
-        resolveAutomaticModel(modelSelection.models)
-      const runtimeSelectedModelOptions =
-        modelSelection.getSelectedModelOptions?.() ?? modelSelection.selectedModelOptions
-      const runtimeModelFields = selectedModelExecutionFields(
-        runtimeSelectedModel,
-        runtimeSelectedModelOptions
-      )
 
       if (state.currentRuntimeTask && !options?.forceNewTask) {
         if (hasCodeComments) {
@@ -1828,6 +1917,12 @@ export function useWorkbenchRuntimeMessaging({
         const currentAttachments = selectedAttachments
         const attachmentIds = remoteAttachmentIds(currentAttachments)
         const attachments = localRuntimeAttachments(currentAttachments)
+        const runtimeModelFields = selectedModelExecutionFields(
+          modelSelection.getSelectedModel?.() ??
+            modelSelection.selectedModel ??
+            resolveAutomaticModel(modelSelection.models),
+          modelSelection.getSelectedModelOptions?.() ?? modelSelection.selectedModelOptions
+        )
         const sent = await sendRuntimePaneMessage(
           {
             address: state.currentRuntimeTask,
@@ -1855,59 +1950,13 @@ export function useWorkbenchRuntimeMessaging({
         options?.forceNewTask || !isOptionsLocked,
         options?.additionalSkills
       )
-      if (prepared.activeDeviceId) {
-        const activeDevice = findWorkbenchDevice(state.devices, prepared.activeDeviceId)
-        if (!isWorkbenchDeviceOnline(activeDevice)) {
-          const deviceName =
-            getWorkbenchDeviceUnavailableDisplayName(activeDevice) ||
-            i18n.t('workbench.current_device')
-          const status = activeDevice
-            ? (DEVICE_STATUS_LABELS[activeDevice.status] ?? activeDevice.status)
-            : '不可用'
-          reportSendBlocked(
-            `${deviceName} ${status}，恢复在线后可继续对话`,
-            {
-              activeDeviceId: prepared.activeDeviceId,
-              deviceStatus: activeDevice?.status ?? null,
-            },
-            options
-          )
-          return false
-        }
-        if (activeDevice && isDeviceBelowWeWorkVersion(activeDevice)) {
-          const deviceName = getWorkbenchDeviceDisplayName(activeDevice, prepared.activeDeviceId)
-          reportSendBlocked(
-            `${deviceName} 版本低于 ${WEWORK_MIN_EXECUTOR_VERSION}，升级后可继续对话`,
-            {
-              activeDeviceId: prepared.activeDeviceId,
-              executorVersion: activeDevice.executor_version ?? null,
-            },
-            options
-          )
-          return false
-        }
-      } else if (!state.currentProject) {
-        const hasOnlineCompatibleDevice = state.devices.some(
-          device => isWorkbenchDeviceOnline(device) && isWeWorkCompatibleDevice(device)
-        )
-        if (!hasOnlineCompatibleDevice) {
-          reportSendBlocked(
-            `暂无满足 ${WEWORK_MIN_EXECUTOR_VERSION} 的在线设备，请连接或升级设备`,
-            {
-              deviceCount: state.devices.length,
-            },
-            options
-          )
-          return false
-        }
-      }
-
       const sent = await sendPreparedRuntimeMessage(
         message,
         prepared.intent,
         prepared.activeDeviceId,
         {
           launchStartedAt,
+          hasSelectedAttachments: hasAttachments,
           initialGoal: options?.initialGoal,
           initialSupervisor: options?.initialSupervisor,
           onError: options?.onError,
@@ -1946,9 +1995,7 @@ export function useWorkbenchRuntimeMessaging({
       reportSendBlocked,
       sendPreparedRuntimeMessage,
       sendRuntimePaneMessage,
-      state.currentProject,
       state.currentRuntimeTask,
-      state.devices,
     ]
   )
 
@@ -1964,7 +2011,6 @@ export function useWorkbenchRuntimeMessaging({
       }
       const prepared = buildSendPayload(message, options?.attachments, options?.project)
       const executionModel = options?.executionModel
-
       return sendPreparedRuntimeMessage(message, prepared.intent, prepared.activeDeviceId, {
         optimisticUserMessage: options?.optimisticUserMessage,
         onError: options?.onError,
@@ -2024,31 +2070,6 @@ export function useWorkbenchRuntimeMessaging({
         taskRequest?.deviceId ?? options.deviceId,
         taskRequest ? (taskRequest.deviceWorkspaceId ?? null) : options.deviceWorkspaceId
       )
-      if (prepared.activeDeviceId) {
-        const activeDevice = findWorkbenchDevice(state.devices, prepared.activeDeviceId)
-        const hasPreparedExecutionTarget = Boolean(
-          taskRequest?.deviceId?.trim() && taskRequest.workspacePath?.trim()
-        )
-        if (
-          !isWorkbenchDeviceOnline(activeDevice) &&
-          (activeDevice || !hasPreparedExecutionTarget)
-        ) {
-          const deviceName =
-            getWorkbenchDeviceUnavailableDisplayName(activeDevice) ||
-            i18n.t('workbench.current_device')
-          reportSendBlocked(`${deviceName} 当前不可用`, undefined, options)
-          return false
-        }
-        if (activeDevice && isDeviceBelowWeWorkVersion(activeDevice)) {
-          reportSendBlocked(
-            `${getWorkbenchDeviceDisplayName(activeDevice, prepared.activeDeviceId)} 版本低于 ${WEWORK_MIN_EXECUTOR_VERSION}`,
-            undefined,
-            options
-          )
-          return false
-        }
-      }
-
       const executionModel = taskRequest?.modelId
         ? {
             modelId: taskRequest.modelId,
@@ -2062,6 +2083,7 @@ export function useWorkbenchRuntimeMessaging({
               modelOptions: taskRequest.modelSelection.options,
             }
           : options.executionModel
+      const initialGoal = taskRequest?.initialGoal ?? options.initialGoal
       const workspaceSourceTask = taskRequest?.workspaceSourceTask ?? options.workspaceSource
       const workspaceExecution = workspaceSourceTask
         ? undefined
@@ -2099,10 +2121,11 @@ export function useWorkbenchRuntimeMessaging({
           ? taskRequest.modelSelection
           : options.modelSelection
       return sendPreparedRuntimeMessage(message, intent, prepared.activeDeviceId, {
+        hasSelectedAttachments: selectedAttachments.length > 0,
         ...(taskRequest?.runtime || options.runtime
           ? { runtime: taskRequest?.runtime ?? options.runtime }
           : {}),
-        initialGoal: taskRequest?.initialGoal ?? options.initialGoal,
+        initialGoal,
         initialSupervisor: taskRequest?.initialSupervisor ?? options.initialSupervisor,
         optimisticUserMessage: options.optimisticUserMessage,
         collaborationMode: options.collaborationMode,
@@ -2130,7 +2153,6 @@ export function useWorkbenchRuntimeMessaging({
       buildSendPayload,
       reportSendBlocked,
       sendPreparedRuntimeMessage,
-      state.devices,
     ]
   )
 
