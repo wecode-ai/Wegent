@@ -40,6 +40,7 @@ const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECTOR_REFRESH_MIN_DELAY_MS: i64 = 1_000;
 const CONNECTOR_REFRESH_MIN_LEAD_MS: u64 = 1_000;
 const CONNECTOR_REFRESH_MAX_LEAD_MS: u64 = 60_000;
+const E2E_CONNECTOR_RENEWAL_INTERVAL_ENV: &str = "WEWORK_E2E_CONNECTOR_RENEWAL_INTERVAL_MS";
 
 /// Guard that cancels the background cloud connector sync loop when dropped.
 pub(super) struct RunningConnectorSync {
@@ -123,6 +124,18 @@ pub(super) fn connector_refresh_delay(
         .saturating_sub(now_ms)
         .max(CONNECTOR_REFRESH_MIN_DELAY_MS);
     Duration::from_millis(delay_ms as u64)
+}
+
+/// Bounded E2E override to observe proactive token renewal without waiting 14 minutes.
+fn effective_connector_refresh_delay(default: Duration) -> Duration {
+    let Some(milliseconds) = std::env::var(E2E_CONNECTOR_RENEWAL_INTERVAL_ENV)
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+    else {
+        return default;
+    };
+    let max_ms = u64::try_from(default.as_millis()).unwrap_or(u64::MAX);
+    Duration::from_millis(milliseconds.clamp(1_000, max_ms.max(1_000)))
 }
 
 /// Fault-isolated retry backoff (`30s -> 60s -> 300s`).
@@ -346,7 +359,11 @@ async fn run_sync_attempt(
                 )
             })?;
 
-        let renewal_delay = connector_refresh_delay(now_ms(), expires_at_ms, expires_in_seconds);
+        let renewal_delay = effective_connector_refresh_delay(connector_refresh_delay(
+            now_ms(),
+            expires_at_ms,
+            expires_in_seconds,
+        ));
         configured_renewal_at = Some(Instant::now() + renewal_delay);
 
         let installed = fetch_installed_apps(&client, &api_base_url, auth_token).await?;
