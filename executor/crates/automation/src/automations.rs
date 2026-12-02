@@ -579,6 +579,7 @@ impl AutomationStore {
         &self,
         resumable_run_ids: &HashSet<&str>,
         resumable_goal_task_ids: &HashSet<&str>,
+        isolated_tasks: &HashSet<String>,
     ) -> Result<usize, String> {
         let mut state = self.lock_state()?;
         let restored = std::mem::take(&mut state.restored_active_run_ids);
@@ -587,7 +588,13 @@ impl AutomationStore {
                 .runs
                 .iter()
                 .filter(|run| {
-                    if !restored.contains(&run.id) || resumable_run_ids.contains(run.id.as_str()) {
+                    if !restored.contains(&run.id)
+                        || resumable_run_ids.contains(run.id.as_str())
+                        || run
+                            .task_id
+                            .as_ref()
+                            .is_some_and(|id| isolated_tasks.contains(id))
+                    {
                         return false;
                     }
                     // Independent runs own a task. A Goal follow-up may replace the turn

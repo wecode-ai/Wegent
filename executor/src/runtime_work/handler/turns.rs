@@ -9,6 +9,13 @@ use wegent_protocol::chat_errors::error_info;
 
 const WORKTREE_PREPARATION_STOP_WAIT_ATTEMPTS: usize = 600;
 const WORKTREE_PREPARATION_STOP_WAIT_MS: u64 = 50;
+
+#[derive(Clone, Eq, Hash, PartialEq)]
+pub(super) enum QueueRecord {
+    Goal(String),
+    Command(String),
+}
+
 fn personal_runtime_scope(request: &ExecutionRequest, runtime_handle: &Value) -> bool {
     let is_empty_origin = |origin: &Value| {
         origin.is_null() || origin.as_object().is_some_and(|object| object.is_empty())
@@ -898,13 +905,7 @@ impl RuntimeWorkRpcHandler {
         local_task_id: &str,
         active_turn: Option<&ActiveCodexTurn>,
     ) {
-        if !self.ensure_active_goal_turn(local_task_id, active_turn)
-            && !self
-                .failed_goal_writes
-                .lock()
-                .expect("failed Goal writes poisoned")
-                .contains(local_task_id)
-        {
+        if !self.ensure_active_goal_turn(local_task_id, active_turn) {
             return;
         }
         let handler = self.clone();
@@ -1075,28 +1076,62 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn persist_goal(&self, task: &str) -> Result<(), AppIpcError> {
         let _operation = self.turn_queue_operation.lock().await;
+        let result = self.write_goal_locked(task).await;
+        if result.is_err() {
+            self.retry_queue_record(task, QueueRecord::Goal(task.to_owned()));
+        }
+        result
+    }
+
+    async fn write_goal_locked(&self, task: &str) -> Result<(), AppIpcError> {
         let turn = self
             .active_goal_turns
             .lock()
             .expect("active Goal map poisoned")
             .get(task)
             .cloned();
-        let result = self
-            .commit_queue_changes(turn_queue_store::Changes {
-                goals: vec![(task.to_owned(), turn)],
-                ..Default::default()
-            })
-            .await;
-        let mut failed = self
-            .failed_goal_writes
-            .lock()
-            .expect("failed Goal writes poisoned");
-        if result.is_err() {
-            failed.insert(task.to_owned());
-        } else {
-            failed.remove(task);
+        self.commit_queue_changes(turn_queue_store::Changes {
+            goals: vec![(task.to_owned(), turn)],
+            ..Default::default()
+        })
+        .await
+    }
+
+    // The engine has already applied this change. Retry only its current record,
+    // including a Goal deletion, under the same lock as normal queue writes.
+    pub(super) fn retry_queue_record(&self, task: &str, record: QueueRecord) {
+        if self.queue_restore_failed || self.queue_isolation.tasks.contains(task) {
+            return;
         }
-        result
+        if !self
+            .retrying_queue_records
+            .lock()
+            .expect("queue retries poisoned")
+            .insert(record.clone())
+        {
+            return;
+        }
+        let handler = self.clone();
+        tokio::spawn(async move {
+            let mut delay = Duration::from_secs(1);
+            loop {
+                sleep(delay).await;
+                let _operation = handler.turn_queue_operation.lock().await;
+                let result = match &record {
+                    QueueRecord::Goal(task) => handler.write_goal_locked(task).await,
+                    QueueRecord::Command(key) => handler.write_commands_locked(&[key]).await,
+                };
+                if result.is_ok() {
+                    handler
+                        .retrying_queue_records
+                        .lock()
+                        .expect("queue retries poisoned")
+                        .remove(&record);
+                    return;
+                }
+                delay = (delay * 2).min(Duration::from_secs(60));
+            }
+        });
     }
 
     pub(super) async fn write_commands_locked(&self, keys: &[&str]) -> Result<(), AppIpcError> {

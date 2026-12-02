@@ -602,7 +602,7 @@ pub struct RuntimeWorkRpcHandler {
     turn_queue_path: Arc<PathBuf>,
     history_maintenance_wakeup: Arc<tokio::sync::Notify>,
     quota_wake: Arc<tokio::sync::Notify>,
-    failed_goal_writes: Arc<Mutex<HashSet<String>>>,
+    retrying_queue_records: Arc<Mutex<HashSet<turns::QueueRecord>>>,
     queue_restore_failed: bool,
     queue_isolation: Arc<turn_queue_store::Isolation>,
     queue_reconciled: Arc<AtomicBool>,
@@ -977,7 +977,12 @@ impl RuntimeWorkRpcHandler {
         });
         quota_recovery::restore_dispatches(&mut persisted_turns);
         for command in persisted_turns.commands.values_mut() {
+            // The platform engine keeps suspended interactions in process memory.
+            // After restart an awaiting receipt cannot prove that its turn is live.
+            let lost_platform_interaction = command.turn.platform_command.is_some()
+                && command.state == command_journal::CommandState::AwaitingUser;
             if command.is_owner_abandoned()
+                || lost_platform_interaction
                 || matches!(
                     command.state,
                     command_journal::CommandState::Dispatching
@@ -988,12 +993,15 @@ impl RuntimeWorkRpcHandler {
             }
         }
         // The shared task index also records Goal changes made by a rolled-back executor.
-        // An isolated queue can therefore retain a recovery request after its Goal was paused.
+        // Clearing recovery ownership also updates this index before the queue deletion.
+        // A restart during a failed delete must not resurrect the old recovery request.
         let goal_is_inactive = |task: &str| {
             store.read_loaded_task(task, |link| {
-                link.goal_status
-                    .as_deref()
-                    .is_some_and(|status| status != "active")
+                link.goal_execution_status.is_none()
+                    || link
+                        .goal_status
+                        .as_deref()
+                        .is_some_and(|status| status != "active")
             }) == Some(true)
         };
         persisted_turns.queued_turns.retain(|turn| {
@@ -1101,11 +1109,12 @@ impl RuntimeWorkRpcHandler {
         }
         let automation_store =
             AutomationStore::new(super::store::runtime_work_dir().join("automations.json"));
-        if turn_queue_read && persisted_turns.isolation.tasks.is_empty() {
+        if turn_queue_read {
             automation_rpc::reconcile_interrupted_runs(
                 &automation_store,
                 &queued_turns,
                 &active_goal_turns,
+                &persisted_turns.isolation.tasks,
             );
         }
         let handler = Self {
@@ -1139,7 +1148,7 @@ impl RuntimeWorkRpcHandler {
             turn_queue_path: Arc::new(turn_queue_path),
             history_maintenance_wakeup: Arc::default(),
             quota_wake: Arc::new(tokio::sync::Notify::new()),
-            failed_goal_writes: Arc::default(),
+            retrying_queue_records: Arc::default(),
             queue_restore_failed: !turn_queue_read,
             queue_isolation: Arc::new(persisted_turns.isolation),
             queue_reconciled: Arc::default(),

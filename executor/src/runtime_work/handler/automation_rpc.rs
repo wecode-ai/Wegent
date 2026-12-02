@@ -13,6 +13,7 @@ pub(super) fn reconcile_interrupted_runs(
     store: &AutomationStore,
     queued_turns: &VecDeque<SpawnTurnRequest>,
     active_goal_turns: &HashMap<String, SpawnTurnRequest>,
+    isolated_tasks: &HashSet<String>,
 ) {
     let resumable_run_ids = queued_turns
         .iter()
@@ -20,7 +21,11 @@ pub(super) fn reconcile_interrupted_runs(
         .filter_map(|turn| turn.request.extra.get("automation_info")?["runId"].as_str())
         .collect::<HashSet<_>>();
     let resumable_goal_task_ids = active_goal_turns.keys().map(String::as_str).collect();
-    match store.reconcile_interrupted_runs(&resumable_run_ids, &resumable_goal_task_ids) {
+    match store.reconcile_interrupted_runs(
+        &resumable_run_ids,
+        &resumable_goal_task_ids,
+        isolated_tasks,
+    ) {
         Ok(0) => {}
         Ok(count) => log_executor_event(
             "interrupted automation runs reconciled",
@@ -433,7 +438,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("automations.json");
         let queue_path = directory.path().join("turn-queue.json");
-        let (interrupted, queued, goal, continued, coordinated) = {
+        let (interrupted, queued, goal, continued, coordinated, isolated) = {
             let store = AutomationStore::new(path.clone());
             let start = |id, task_id, mode, task_request: Value| {
                 let automation = serde_json::from_value(json!({
@@ -482,6 +487,12 @@ mod tests {
                         "standInCalendar": {},
                     }),
                 ),
+                start(
+                    "isolated",
+                    "damaged-task".into(),
+                    "continue_thread",
+                    json!({}),
+                ),
             )
         };
         let restore_turn = |run: &crate::runtime_work::automations::AutomationRun| {
@@ -511,6 +522,7 @@ mod tests {
             &store,
             &recovered.queued_turns,
             &recovered.active_goal_turns,
+            &HashSet::from(["damaged-task".to_owned()]),
         );
         let reconciled = store.get_run(&interrupted.id).unwrap();
         assert_eq!(reconciled.status, AutomationRunStatus::NeedsAttention);
@@ -519,7 +531,7 @@ mod tests {
             store.get_run(&continued.id).unwrap().status,
             AutomationRunStatus::NeedsAttention
         );
-        for run in [queued, goal, coordinated] {
+        for run in [queued, goal, coordinated, isolated] {
             assert_eq!(
                 store.get_run(&run.id).unwrap().status,
                 AutomationRunStatus::Running
@@ -547,6 +559,7 @@ mod tests {
             &second,
             &recovered.queued_turns,
             &recovered.active_goal_turns,
+            &HashSet::from(["damaged-task".to_owned()]),
         );
         assert_eq!(
             second.get_run(&next.id).unwrap().status,

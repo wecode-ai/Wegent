@@ -692,7 +692,7 @@ export async function createDesktopScenario(options) {
         timeoutMs: workbenchReadyTimeoutMs,
       })
       const beforeRequests = modelRequests
-      await goalContinuity.verifyResumed('upgrade')
+      await goalContinuity.verifyResumed('upgrade', preparedTarget.resources)
       if (checkpoint === 'app-rollback')
         await assertPackagedTeamProtocol(preparedTarget.resources, pair.to.teamAssignmentProtocol)
       if (team) await team.upgrade()

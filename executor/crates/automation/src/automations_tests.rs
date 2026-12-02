@@ -472,7 +472,11 @@ fn scheduler_retries_interrupted_run_recovery_when_storage_recovers() {
     let scheduled_for = automation.next_run_at.unwrap();
 
     assert!(store
-        .reconcile_interrupted_runs(&Default::default(), &Default::default())
+        .reconcile_interrupted_runs(
+            &Default::default(),
+            &Default::default(),
+            &Default::default()
+        )
         .is_err());
     assert!(store.due(scheduled_for).is_err());
     assert_eq!(store.list_runs(Some(&automation.id)).len(), 1);

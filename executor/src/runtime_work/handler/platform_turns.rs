@@ -597,6 +597,7 @@ impl RuntimeWorkRpcHandler {
                     });
                 if cancelled {
                     if let Err(error) = self.write_commands_locked(&[&key]).await {
+                        self.retry_queue_record(&session, turns::QueueRecord::Command(key));
                         log_executor_event(
                             "suspended cancellation persistence failed",
                             &[("code", error.code)],

@@ -112,20 +112,28 @@ export function createUpgradeGoalContinuity(pair, control, timeoutMs, executorHo
       armedAt = requests
       console.log('[upgrade-e2e] Active source Goal is running with persisted nonzero accounting')
     },
-    async verifyResumed(stage) {
+    async verifyResumed(stage, targetResources) {
       if (!enabled) return
       // Observe inference before issuing any task/Goal read that could load a session.
-      if (stage === 'upgrade' && sourceKey && existsSync(database)) {
-        const db = new DatabaseSync(database, { readOnly: true })
-        try {
-          assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2)
-          assert.equal(
-            db.prepare('SELECT count(*) AS n FROM records').get().n,
-            0,
-            'First use of the isolated queue must start empty'
-          )
-        } finally {
-          db.close()
+      let isolatedUpgrade = false
+      if (stage === 'upgrade' && sourceKey) {
+        const target = JSON.parse(await readFile(join(targetResources, 'components.json'), 'utf8'))
+        assert.ok(target.turnQueueVersion === undefined || target.turnQueueVersion === 2)
+        isolatedUpgrade = target.turnQueueVersion === 2 || existsSync(database)
+      }
+      if (isolatedUpgrade) {
+        if (existsSync(database)) {
+          const db = new DatabaseSync(database, { readOnly: true })
+          try {
+            assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2)
+            assert.equal(
+              db.prepare('SELECT count(*) AS n FROM records').get().n,
+              0,
+              'First use of the isolated queue must start empty'
+            )
+          } finally {
+            db.close()
+          }
         }
         assert.equal(requests, armedAt, 'Target executed the legacy Goal')
         const bytes = await readFile(legacyQueue)
