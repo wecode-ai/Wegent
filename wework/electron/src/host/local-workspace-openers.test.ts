@@ -1,21 +1,37 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { createHash } from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import {
   listLocalWorkspaceOpeners,
   openFileInWorkspaceApp,
-  saveCustomWorkspaceOpener,
+  openLocalWorkspace,
 } from './local-workspace-openers.js'
 
-const { accessMock, execFileMock } = vi.hoisted(() => ({
-  accessMock: vi.fn(),
-  execFileMock: vi.fn(),
-}))
+const { accessMock, execFileMock, spawnMock } = vi.hoisted(() => {
+  const execFileMock = vi.fn()
+  Object.defineProperty(execFileMock, Symbol.for('nodejs.util.promisify.custom'), {
+    value: (...args: unknown[]) =>
+      new Promise<{ stdout: string; stderr: string }>((resolvePromise, rejectPromise) => {
+        execFileMock(...args, (error: unknown, stdout?: string, stderr?: string) => {
+          if (error) rejectPromise(error)
+          else resolvePromise({ stdout: stdout ?? '', stderr: stderr ?? '' })
+        })
+      }),
+  })
+  return {
+    accessMock: vi.fn(),
+    execFileMock,
+    spawnMock: vi.fn(),
+  }
+})
 
 vi.mock('node:child_process', async importOriginal => ({
   ...(await importOriginal<typeof import('node:child_process')>()),
   execFile: execFileMock,
+  spawn: spawnMock,
 }))
 
 vi.mock('node:fs/promises', async importOriginal => ({
@@ -24,7 +40,7 @@ vi.mock('node:fs/promises', async importOriginal => ({
 }))
 
 describe('local workspace openers', () => {
-  test.each(['vscode', 'cursor', 'terminal', 'file-manager'])(
+  test.each(['vscode', 'cursor', 'terminal', 'rex', 'file-manager'])(
     'opens a file through the selected %s target',
     async opener => {
       const directory = await mkdtemp(join(tmpdir(), 'wework-file-opener-'))
@@ -33,14 +49,12 @@ describe('local workspace openers', () => {
       try {
         await writeFile(path, 'test')
         await openFileInWorkspaceApp(opener, path, services)
+        const terminal = opener === 'terminal' || opener === 'rex'
         if (opener === 'file-manager') {
           expect(services.reveal).toHaveBeenCalledExactlyOnceWith(path)
           expect(services.open).not.toHaveBeenCalled()
         } else {
-          expect(services.open).toHaveBeenCalledExactlyOnceWith(
-            opener,
-            opener === 'terminal' ? directory : path
-          )
+          expect(services.open).toHaveBeenCalledExactlyOnceWith(opener, terminal ? directory : path)
           expect(services.reveal).not.toHaveBeenCalled()
         }
         vi.clearAllMocks()
@@ -59,6 +73,13 @@ describe('local workspace openers', () => {
   )
   beforeEach(() => {
     accessMock.mockRejectedValue(new Error('Path is not installed'))
+    spawnMock.mockReset()
+    spawnMock.mockImplementation(() => {
+      const child = new EventEmitter() as EventEmitter & { unref: () => void }
+      child.unref = vi.fn()
+      queueMicrotask(() => child.emit('spawn'))
+      return child
+    })
     execFileMock.mockImplementation((...args: unknown[]) => {
       const callback = args.at(-1)
       if (typeof callback === 'function') {
@@ -79,6 +100,35 @@ describe('local workspace openers', () => {
       ])
     )
   })
+
+  test.runIf(process.platform === 'darwin')(
+    'loads native application icons with fallback-friendly metadata',
+    async () => {
+      accessMock.mockImplementation(async path => {
+        if (path === '/Applications/VSCodium.app') return
+        throw new Error('Path is not installed')
+      })
+      const loadIcon = vi.fn().mockResolvedValue('data:image/png;base64,AA==')
+
+      const openers = await listLocalWorkspaceOpeners(undefined, loadIcon)
+
+      expect(openers).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: 'vscodium',
+            available: true,
+            iconDataUrl: 'data:image/png;base64,AA==',
+          }),
+          expect.objectContaining({
+            id: 'file-manager',
+            iconDataUrl: 'data:image/png;base64,AA==',
+          }),
+        ])
+      )
+      expect(loadIcon).toHaveBeenCalledWith('/Applications/VSCodium.app')
+      expect(loadIcon).toHaveBeenCalledWith('/System/Library/CoreServices/Finder.app')
+    }
+  )
 
   test.runIf(process.platform === 'darwin')('detects the macOS system Terminal', async () => {
     accessMock.mockImplementation(async (path: string) => {
@@ -106,13 +156,232 @@ describe('local workspace openers', () => {
     )
   })
 
-  test('persists a custom executable atomically', async () => {
-    const dataDirectory = await mkdtemp(join(tmpdir(), 'wework-openers-'))
+  test.runIf(process.platform === 'darwin')(
+    'detects Zed, Neovide, Emacs and MacVim presets',
+    async () => {
+      const applicationPaths = new Set([
+        '/Applications/VSCodium.app',
+        '/Applications/Zed.app',
+        '/Applications/Neovide.app',
+        '/Applications/Emacs.app',
+        '/Applications/MacVim.app',
+        '/Applications/PyCharm.app',
+        '/Applications/WebStorm.app',
+        '/Applications/BBEdit.app',
+        '/Applications/Nova.app',
+        '/Applications/Rex.app',
+      ])
+      accessMock.mockImplementation(async path => {
+        if (applicationPaths.has(path)) return
+        throw new Error('Path is not installed')
+      })
 
-    await saveCustomWorkspaceOpener(dataDirectory, 'C:\\Tools\\Helix\\hx.exe')
+      const openers = await listLocalWorkspaceOpeners()
 
-    await expect(
-      readFile(join(dataDirectory, 'local-workspace-openers.json'), 'utf8')
-    ).resolves.toContain('C:\\\\Tools\\\\Helix\\\\hx.exe')
+      expect(openers).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: 'vscodium', label: 'VSCodium', available: true }),
+          expect.objectContaining({ id: 'zed', label: 'Zed', available: true }),
+          expect.objectContaining({ id: 'neovide', label: 'Neovide', available: true }),
+          expect.objectContaining({ id: 'emacs', label: 'Emacs', available: true }),
+          expect.objectContaining({ id: 'macvim', label: 'MacVim', available: true }),
+          expect.objectContaining({ id: 'pycharm', label: 'PyCharm', available: true }),
+          expect.objectContaining({ id: 'webstorm', label: 'WebStorm', available: true }),
+          expect.objectContaining({ id: 'bbedit', label: 'BBEdit', available: true }),
+          expect.objectContaining({ id: 'nova', label: 'Nova', available: true }),
+          expect.objectContaining({
+            id: 'rex',
+            label: 'Rex',
+            category: 'terminal',
+            available: true,
+          }),
+        ])
+      )
+    }
+  )
+
+  test.runIf(process.platform === 'darwin')('opens a Rex workspace through its CLI', async () => {
+    const rexApp = '/Applications/Rex.app'
+    const rexCli = join(
+      homedir(),
+      'Library',
+      'Application Support',
+      'com.superlogical.rex',
+      'RexServer',
+      'Versions',
+      'Current',
+      'Rex Server.app',
+      'Contents',
+      'MacOS',
+      'rex'
+    )
+    accessMock.mockImplementation(async path => {
+      if (path === rexApp || path === rexCli) return
+      throw new Error('Path is not installed')
+    })
+    let sessions: Array<{ session_id: string; label: string }> = []
+    execFileMock.mockImplementation((...args: unknown[]) => {
+      const file = String(args[0])
+      const commandArgs = Array.isArray(args[1]) ? args[1].map(String) : []
+      const callback = args.at(-1)
+      if (typeof callback !== 'function') return undefined
+      if (file === '/usr/bin/mdfind') {
+        callback(new Error('Spotlight result is unavailable'), '', '')
+        return undefined
+      }
+      if (file === rexCli && commandArgs[0] === 'ls') {
+        callback(null, JSON.stringify({ sessions }), '')
+        return undefined
+      }
+      if (file === rexCli && commandArgs[0] === 'new') {
+        sessions = [{ session_id: 'session:test', label: commandArgs[1] }]
+        callback(
+          null,
+          JSON.stringify({
+            session_id: 'session:test',
+            initial_windows: [{ window_id: 'window:test', block_ids: ['block:test'] }],
+          }),
+          ''
+        )
+        return undefined
+      }
+      if (file === rexCli && commandArgs[0] === 'client' && commandArgs[1] === 'ls') {
+        callback(
+          null,
+          JSON.stringify({
+            clients: [{ client_id: 'client:app', info: { kind: 'app', platform: 'macos' } }],
+          }),
+          ''
+        )
+        return undefined
+      }
+      if (file === rexCli && commandArgs[0] === '-C' && commandArgs[2] === 'do') {
+        callback(null, '', '')
+        return undefined
+      }
+      callback(new Error('Not found'), '', '')
+      return undefined
+    })
+
+    await openLocalWorkspace('rex', '/workspace/rex')
+
+    const newCallsAfterCreate = execFileMock.mock.calls.filter(
+      call => String(call[0]) === rexCli && Array.isArray(call[1]) && call[1][0] === 'new'
+    )
+    expect(newCallsAfterCreate).toHaveLength(1)
+    const createdArgs = newCallsAfterCreate[0][1] as string[]
+    const pathHash = createHash('sha256').update('/workspace/rex').digest('hex').slice(0, 6)
+    expect(createdArgs[1]).toBe(`[Wework]rex (${pathHash})`)
+
+    expect(spawnMock).toHaveBeenCalledWith('/usr/bin/open', ['-a', rexApp], {
+      detached: true,
+      stdio: 'ignore',
+    })
+    expect(execFileMock).toHaveBeenCalledWith(
+      rexCli,
+      ['new', createdArgs[1], '--cwd', '/workspace/rex', '--json'],
+      expect.objectContaining({ timeout: 10_000 }),
+      expect.any(Function)
+    )
+    expect(execFileMock).toHaveBeenCalledWith(
+      rexCli,
+      ['client', 'ls', '--json'],
+      expect.objectContaining({ timeout: 3_000 }),
+      expect.any(Function)
+    )
+    expect(execFileMock).toHaveBeenCalledWith(
+      rexCli,
+      [
+        '-C',
+        'client:app',
+        'do',
+        'session.select',
+        'session_id=session:test',
+        'window_id=window:test',
+      ],
+      expect.objectContaining({ timeout: 8_000 }),
+      expect.any(Function)
+    )
+
+    await openLocalWorkspace('rex', '/workspace/rex')
+
+    const newCallsAfterReuse = execFileMock.mock.calls.filter(
+      call => String(call[0]) === rexCli && Array.isArray(call[1]) && call[1][0] === 'new'
+    )
+    expect(newCallsAfterReuse).toHaveLength(1)
+    expect(execFileMock).toHaveBeenCalledWith(
+      rexCli,
+      ['-C', 'client:app', 'do', 'session.select', 'session_id=session:test'],
+      expect.objectContaining({ timeout: 8_000 }),
+      expect.any(Function)
+    )
+  })
+
+  test('detects the cross-platform Windows editor presets', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    try {
+      const executableSuffixes = [
+        '/Programs/VSCodium/VSCodium.exe',
+        '/Programs/Zed/zed.exe',
+        '/Programs/Neovide/neovide.exe',
+        '/Emacs/bin/runemacs.exe',
+        '/Programs/PyCharm/pycharm64.exe',
+        '/Programs/WebStorm/webstorm64.exe',
+        '/Programs/GoLand/goland64.exe',
+        '/Programs/CLion/clion64.exe',
+        '/Programs/Rider/rider64.exe',
+        '/Programs/PhpStorm/phpstorm64.exe',
+        '/EditPlus/editplus.exe',
+        '/2022/Community/Common7/IDE/devenv.exe',
+      ]
+      accessMock.mockImplementation(async candidate => {
+        const normalized = String(candidate).replaceAll('\\', '/')
+        if (executableSuffixes.some(suffix => normalized.endsWith(suffix))) return
+        throw new Error('Path is not installed')
+      })
+      execFileMock.mockImplementation((...args: unknown[]) => {
+        const file = String(args[0])
+        const command = Array.isArray(args[1]) ? String(args[1][0]) : ''
+        const callback = args.at(-1)
+        if (file === 'where.exe' && command === 'devenv' && typeof callback === 'function') {
+          callback(
+            null,
+            'C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\Common7\\IDE\\devenv.exe\n',
+            ''
+          )
+          return undefined
+        }
+        if (typeof callback === 'function') callback(new Error('Not found'), '', '')
+        return undefined
+      })
+
+      const openers = await listLocalWorkspaceOpeners()
+
+      expect(openers).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: 'vscodium', label: 'VSCodium', available: true }),
+          expect.objectContaining({ id: 'zed', label: 'Zed', available: true }),
+          expect.objectContaining({ id: 'neovide', label: 'Neovide', available: true }),
+          expect.objectContaining({ id: 'emacs', label: 'Emacs', available: true }),
+          expect.objectContaining({ id: 'pycharm', label: 'PyCharm', available: true }),
+          expect.objectContaining({ id: 'webstorm', label: 'WebStorm', available: true }),
+          expect.objectContaining({ id: 'goland', label: 'GoLand', available: true }),
+          expect.objectContaining({ id: 'clion', label: 'CLion', available: true }),
+          expect.objectContaining({ id: 'rider', label: 'Rider', available: true }),
+          expect.objectContaining({ id: 'phpstorm', label: 'PhpStorm', available: true }),
+          expect.objectContaining({
+            id: 'visual-studio',
+            label: 'Visual Studio 2022',
+            available: true,
+          }),
+          expect.objectContaining({ id: 'editplus', label: 'EditPlus', available: true }),
+        ])
+      )
+      expect(openers.some(opener => opener.id === 'macvim')).toBe(false)
+      expect(openers.some(opener => opener.id === 'notepad-plus-plus')).toBe(false)
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform)
+    }
   })
 })

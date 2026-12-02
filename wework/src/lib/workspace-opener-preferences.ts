@@ -1,11 +1,23 @@
 import { useSyncExternalStore } from 'react'
-import { LOCAL_WORKSPACE_OPENERS, type LocalWorkspaceOpenerId } from './local-workspace-openers'
+import type { LocalWorkspaceOpenerId } from './local-workspace-openers'
 
 const storageKey = 'wework.workspace-opener-preferences'
 const changedEvent = 'wework:workspace-opener-preferences-changed'
+let cachedDisplayRaw: string | null | undefined
+let cachedDisplayPreferences: WorkspaceOpenerDisplayPreferences = {
+  displayOrder: [],
+  hidden: [],
+}
 interface OpenerPreferences {
   global?: LocalWorkspaceOpenerId
   perPath?: Record<string, LocalWorkspaceOpenerId>
+  displayOrder?: string[]
+  hidden?: string[]
+}
+
+export interface WorkspaceOpenerDisplayPreferences {
+  displayOrder: string[]
+  hidden: string[]
 }
 
 function readPreferences(): OpenerPreferences {
@@ -19,19 +31,67 @@ function readPreferences(): OpenerPreferences {
 export function getPreferredWorkspaceOpener(path?: string): LocalWorkspaceOpenerId | null {
   const preferences = readPreferences()
   const opener = preferences.perPath?.[path?.trim() ?? ''] ?? preferences.global
-  return LOCAL_WORKSPACE_OPENERS.some(candidate => candidate.id === opener) ? opener! : null
+  return typeof opener === 'string' && opener.trim() ? opener : null
 }
 
 export function setPreferredWorkspaceOpener(path: string, opener: LocalWorkspaceOpenerId): void {
   const preferences = readPreferences()
-  localStorage.setItem(
-    storageKey,
-    JSON.stringify({
-      global: opener,
-      perPath: { ...preferences.perPath, [path.trim()]: opener },
-    })
-  )
-  window.dispatchEvent(new Event(changedEvent))
+  writePreferences({
+    ...preferences,
+    global: opener,
+    perPath: { ...preferences.perPath, [path.trim()]: opener },
+  })
+}
+
+export function getWorkspaceOpenerDisplayPreferences(): WorkspaceOpenerDisplayPreferences {
+  const raw = localStorage.getItem(storageKey)
+  if (raw === cachedDisplayRaw) return cachedDisplayPreferences
+  const preferences = readPreferences()
+  cachedDisplayRaw = raw
+  cachedDisplayPreferences = {
+    displayOrder: stringArray(preferences.displayOrder),
+    hidden: stringArray(preferences.hidden),
+  }
+  return cachedDisplayPreferences
+}
+
+export function setWorkspaceOpenerDisplayPreferences(
+  preferences: WorkspaceOpenerDisplayPreferences
+): void {
+  writePreferences({
+    ...readPreferences(),
+    displayOrder: stringArray(preferences.displayOrder),
+    hidden: stringArray(preferences.hidden),
+  })
+}
+
+export function resetWorkspaceOpenerDisplayPreferences(): void {
+  const current = readPreferences()
+  delete current.displayOrder
+  delete current.hidden
+  writePreferences(current)
+}
+
+export function orderWorkspaceOpeners<T extends { id: string }>(
+  openers: readonly T[],
+  preferences: WorkspaceOpenerDisplayPreferences
+): T[] {
+  const available = new Map(openers.map(opener => [opener.id, opener]))
+  const ordered = preferences.displayOrder.flatMap(id => {
+    const opener = available.get(id)
+    if (!opener) return []
+    available.delete(id)
+    return [opener]
+  })
+  return [...ordered, ...available.values()]
+}
+
+export function visibleWorkspaceOpeners<T extends { id: string }>(
+  openers: readonly T[],
+  preferences: WorkspaceOpenerDisplayPreferences
+): T[] {
+  const hidden = new Set(preferences.hidden)
+  return orderWorkspaceOpeners(openers, preferences).filter(opener => !hidden.has(opener.id))
 }
 
 export function resolveWorkspaceOpener(
@@ -56,4 +116,23 @@ export function usePreferredWorkspaceOpener(path?: string): LocalWorkspaceOpener
     () => getPreferredWorkspaceOpener(path),
     () => null
   )
+}
+
+export function useWorkspaceOpenerDisplayPreferences(): WorkspaceOpenerDisplayPreferences {
+  return useSyncExternalStore(subscribe, getWorkspaceOpenerDisplayPreferences, () => ({
+    displayOrder: [],
+    hidden: [],
+  }))
+}
+
+function writePreferences(preferences: OpenerPreferences): void {
+  localStorage.setItem(storageKey, JSON.stringify(preferences))
+  cachedDisplayRaw = undefined
+  window.dispatchEvent(new Event(changedEvent))
+}
+
+function stringArray(value: unknown): string[] {
+  return Array.isArray(value)
+    ? [...new Set(value.filter((item): item is string => typeof item === 'string'))]
+    : []
 }

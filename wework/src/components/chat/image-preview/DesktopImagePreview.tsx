@@ -20,11 +20,16 @@ import type { Attachment } from '@/types/api'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { fileManagerRevealLabel } from '@/lib/file-manager'
-import { LOCAL_WORKSPACE_OPENERS } from '@/lib/local-workspace-openers'
 import { openLocalFile, revealLocalFile } from '@/lib/local-terminal'
+import { localWorkspaceOpenerLabel } from '@/lib/local-workspace-openers'
 import { useLocalWorkspaceOpeners } from '@/hooks/useLocalWorkspaceOpeners'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
+import {
+  useWorkspaceOpenerDisplayPreferences,
+  visibleWorkspaceOpeners,
+} from '@/lib/workspace-opener-preferences'
+import { workspaceOpenerErrorMessage } from '@/lib/workspace-opener-errors'
 import { AttachmentPreviewContext } from '../AttachmentPreviewContext'
 import { ImageNavigationButtons } from './ImageNavigationButtons'
 import { ImageEditContext, useScopedImageEditor } from './ImageEditContext'
@@ -106,7 +111,15 @@ function ImagePreviewDialog({
   const imageElement = useRef<HTMLImageElement>(null)
   const [menuContainer, setMenuContainer] = useState<HTMLDivElement | null>(null)
   const [openWith, setOpenWith] = useState(false)
-  const { data: openers } = useLocalWorkspaceOpeners(Boolean(localPath && openWith))
+  const openerSnapshot = useLocalWorkspaceOpeners(Boolean(localPath && openWith))
+  const openers = openerSnapshot.data
+  const openerDisplayPreferences = useWorkspaceOpenerDisplayPreferences()
+  const visibleOpeners = openers
+    ? visibleWorkspaceOpeners(
+        openers.filter(opener => opener.category === 'general' && opener.available),
+        openerDisplayPreferences
+      )
+    : []
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const request = useRef<AbortController | null>(null)
@@ -227,6 +240,14 @@ function ImagePreviewDialog({
     void action().catch(() => setError(t('image_preview.action_failed')))
   }
 
+  function runOpenerAction(openerLabel: string, action: () => Promise<unknown>) {
+    setError(null)
+    void action().catch(cause => {
+      setError(workspaceOpenerErrorMessage(cause, openerLabel, t))
+      void openerSnapshot.refresh()
+    })
+  }
+
   const surface = (
     <div
       role={inline ? 'region' : undefined}
@@ -326,21 +347,20 @@ function ImagePreviewDialog({
                 portalContainer={inline ? null : menuContainer}
                 onOpenChange={setOpenWith}
                 items={[
-                  ...LOCAL_WORKSPACE_OPENERS.filter(
-                    opener =>
-                      opener.category === 'general' &&
-                      openers?.some(item => item.id === opener.id && item.available)
-                  ).map(opener => ({
-                    testId: `attachment-image-open-with-${opener.id}`,
-                    label: opener.label,
-                    onSelect: () =>
-                      runAction(() =>
-                        invokeDesktopHost('workspace.openFile', {
-                          path: localPath,
-                          opener: opener.id,
-                        })
-                      ),
-                  })),
+                  ...visibleOpeners.map(opener => {
+                    const label = localWorkspaceOpenerLabel(opener, t)
+                    return {
+                      testId: `attachment-image-open-with-${opener.id}`,
+                      label,
+                      onSelect: () =>
+                        runOpenerAction(label, () =>
+                          invokeDesktopHost('workspace.openFile', {
+                            path: localPath,
+                            opener: opener.id,
+                          })
+                        ),
+                    }
+                  }),
                   {
                     testId: 'attachment-image-reveal',
                     label: fileManagerRevealLabel(t),

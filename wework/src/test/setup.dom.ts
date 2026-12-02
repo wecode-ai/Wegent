@@ -225,6 +225,14 @@ const testSettings = [
     '执行环境',
     'coding',
   ],
+  [
+    'workspace-openers',
+    '/settings/coding/openers',
+    'app-window',
+    'settings_nav_workspace_openers',
+    '打开方式',
+    'coding',
+  ],
   ['harnesses', '/settings/harnesses', 'code-2', 'settings_nav_harnesses', '编码工具', 'coding'],
   ['hooks', '/settings/hooks', 'webhook', 'settings_nav_hooks', 'Hooks', 'coding'],
   [

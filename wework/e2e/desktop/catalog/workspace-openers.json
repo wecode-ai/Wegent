@@ -1,0 +1,12 @@
+{
+  "order": 199100,
+  "scenario": "./scenarios/workspace-openers.scenario.mjs",
+  "scenarioOnly": true,
+  "ci": {
+    "core": {
+      "order": 149500,
+      "shard": 5,
+      "position": 5500
+    }
+  }
+}

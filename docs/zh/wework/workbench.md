@@ -243,6 +243,8 @@ Wework 弹窗在没有运行任务时使用固定高度的紧凑输入面板。�
 
 ## 文件与终端
 
+<a id="文件树路径菜单与-ide"></a>
+
 ### 文件树、路径菜单与 IDE
 
 1. 打开右侧 **文件** 标签，在文件树工具栏搜索路径或名称；刷新重新读取目录，加载失败时使用重试。
@@ -258,6 +260,20 @@ Wework 弹窗在没有运行任务时使用固定高度的紧凑输入面板。�
 | 打开位置                      | 在本机文件管理器定位文件或目录                                          |
 
 标题栏的 **打开工作区位置** 与旁边的 IDE 下拉菜单用于打开当前工作目录并选择可用 IDE；可记住所选打开方式。它与底部面板 + 中面向设备的 IDE 入口不同，选择前确认任务目录及设备。
+
+### 选择打开方式与应用顺序
+
+<!-- ui-source: src/components/settings/WorkspaceOpenersSettingsPage.tsx -->
+
+从 **打开位置 → 管理打开方式** 或 **设置 → 编码 → 打开方式** 管理当前电脑已检测到的应用。列表只会包含本机实际找到的应用。显示在菜单中的应用可以通过上下箭头调整顺序，隐藏项单独放在“已从菜单中隐藏”区域，不参与显示区的排序。隐藏不会卸载应用，重新显示时沿用原来的相对位置；**恢复默认** 清除显示、隐藏和排序设置。
+
+打开打开位置菜单、进入设置页或应用重新获得焦点时，Wework 会刷新本机工具检测；设置页也提供 **重新检测**。如果某个工具在列表中但已被移动或卸载，启动失败后界面会刷新列表并给出提示，宿主会记录工具 ID、操作类型、目标路径和底层错误，便于从开发者工具和 Wework 日志排查。
+
+macOS 预置包含 VS Code、VSCodium、Cursor、Zed、Neovide、Emacs、MacVim、Sublime Text、Windsurf、IntelliJ IDEA、PyCharm、WebStorm、GoLand、CLion、Rider、PhpStorm、Android Studio、BBEdit、Nova、Rex、Xcode、Terminal、iTerm2、Ghostty、Warp 和 Finder。
+
+Windows 预置包含 VS Code、VSCodium、Cursor、Zed、Neovide、Emacs、Sublime Text、Windsurf、IntelliJ IDEA、PyCharm、WebStorm、GoLand、CLion、Rider、PhpStorm、Android Studio、Visual Studio 2022、EditPlus、Windows Terminal、CMD、PowerShell 和资源管理器。MacVim 仅适用于 macOS。Linux 桌面版当前不提供本机外部打开工具入口。
+
+Rex 会话使用 `[Wework]<项目名> (<路径短哈希>)` 命名，短哈希取规范化工作路径 SHA-256 的前 6 位，用于区分同名项目，每个工作路径复用各自的会话。首次打开工作区时，Wework 通过 `rex new <名称> --cwd <目录>` 创建会话，再次打开同一工作区时会复用已有会话，不再重复创建。随后使用官方 `session.select` 客户端动作切换到该会话和窗口。Rex 需要在“设置 → 通用”中开启**远程控制**，否则 Wework 会保留已创建的会话并提示如何开启。其它预置工具使用各应用稳定的打开路径方式。纯终端 TUI 工具（如 `nvim`、`hx`、`vim`）需要终端宿主，当前不作为打开方式提供。
 
 右侧工作区用于浏览项目文件、预览内容和审核变更。多目录项目会在文件标签中显示文件夹选择器；切换文件夹只改变文件树和预览根目录，不会改变任务、终端或对话使用的执行目录。
 

@@ -238,7 +238,6 @@ export const HOST_CAPABILITIES = [
   'workspace.fileGitHubUrl',
   'workspace.copyFileContents',
   'workspace.saveFileAs',
-  'workspace.pickOpener',
   'workspace.takePendingOpenRequests',
   'navigation.pendingSchemes',
   'navigation.acknowledgeScheme',

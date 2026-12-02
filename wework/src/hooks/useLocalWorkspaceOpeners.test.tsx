@@ -24,7 +24,12 @@ function Probe({ active, id }: { active: boolean; id: string }) {
   )
 }
 const editors: LocalWorkspaceOpenerAvailability[] = [
-  { id: 'vscode', available: true, label: 'VS Code', category: 'general' },
+  {
+    id: 'vscode',
+    available: true,
+    label: 'VS Code',
+    category: 'general',
+  },
 ]
 
 test('shares a pending native catalog between active views and publishes explicit refreshes to both', async () => {
@@ -76,5 +81,17 @@ test('isolates native catalog failures and recovers on an explicit refresh', asy
   await waitFor(() => expect(screen.getByTestId('catalog')).toHaveTextContent('VS Code'))
   expect(screen.getByTestId('catalog')).toHaveAttribute('data-status', 'ready')
   expect(load).toHaveBeenCalledTimes(2)
+  unmount()
+})
+
+test('passively refreshes the catalog when the application regains focus', async () => {
+  const load = vi.mocked(listLocalWorkspaceOpeners).mockReset().mockResolvedValue(editors)
+  const { unmount } = render(<Probe id="focus-catalog" active />)
+  await waitFor(() => expect(screen.getByTestId('focus-catalog')).toHaveTextContent('VS Code'))
+  const beforeFocus = load.mock.calls.length
+
+  act(() => window.dispatchEvent(new Event('focus')))
+
+  await waitFor(() => expect(load).toHaveBeenCalledTimes(beforeFocus + 1))
   unmount()
 })

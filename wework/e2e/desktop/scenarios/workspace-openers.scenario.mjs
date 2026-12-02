@@ -1,0 +1,164 @@
+import assert from 'node:assert/strict'
+
+import { invokeLocalHost } from '../modules/runtime-request.mjs'
+import { DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
+
+const SETTINGS_PATH = '/settings/coding/openers'
+
+async function openOpenersSettings(control) {
+  await control.command('navigate', 'body', { value: SETTINGS_PATH })
+  await waitForOpenersSettings(control)
+}
+
+async function openOpenersSettingsFromNavigation(control) {
+  await control.command('navigate', 'body', { value: '/settings' })
+  await control.command('waitFor', '[data-testid="settings-nav-workspace-openers"]')
+  await control.command('click', '[data-testid="settings-nav-workspace-openers"]')
+  await waitForOpenersSettings(control)
+}
+
+async function waitForOpenersSettings(control) {
+  await control.command('waitFor', '[data-testid="workspace-openers-settings-page"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('waitFor', '[data-testid^="workspace-opener-row-"]')
+}
+
+async function orderOf(control, id) {
+  return Number(
+    await control.command('getAttribute', `[data-testid="workspace-opener-row-${id}"]`, {
+      value: 'data-order',
+    })
+  )
+}
+
+async function visibilityOf(control, id) {
+  return control.command('getAttribute', `[data-testid="workspace-opener-row-${id}"]`, {
+    value: 'data-visible',
+  })
+}
+
+async function countInSection(control, section, id) {
+  return Number(
+    await control.command(
+      'getElementCount',
+      `[data-testid="workspace-openers-${section}-section"] [data-testid="workspace-opener-row-${id}"]`
+    )
+  )
+}
+
+export function createDesktopScenario(options) {
+  let restartDesktopApp
+  return {
+    setRestartDesktopApp(value) {
+      restartDesktopApp = value
+    },
+    async verify(control) {
+      assert.equal(
+        typeof restartDesktopApp,
+        'function',
+        'The real Electron restart hook is missing'
+      )
+      const catalog = await invokeLocalHost(control, 'workspace.listOpeners')
+      if (process.platform === 'darwin') {
+        assert.ok(
+          catalog.some(opener => opener.id === 'neovide'),
+          'The macOS Neovide preset was not registered'
+        )
+        assert.ok(
+          catalog.some(opener => opener.id === 'rex'),
+          'The macOS Rex preset was not registered'
+        )
+        for (const id of ['zed', 'emacs', 'macvim']) {
+          assert.equal(
+            catalog.find(opener => opener.id === id)?.available,
+            true,
+            `The macOS ${id} preset was not detected`
+          )
+        }
+      }
+      if (process.platform === 'win32') {
+        for (const id of ['zed', 'neovide', 'emacs', 'visual-studio', 'editplus']) {
+          assert.ok(
+            catalog.some(opener => opener.id === id),
+            `The Windows ${id} preset was not registered`
+          )
+        }
+        assert.ok(
+          !catalog.some(opener => opener.id === 'notepad-plus-plus'),
+          'The removed Windows Notepad++ preset is still registered'
+        )
+      }
+
+      await openOpenersSettingsFromNavigation(control)
+      const targetId = 'file-manager'
+      if (process.platform === 'darwin') {
+        assert.equal(
+          await control.command('getText', `[data-testid="workspace-opener-label-${targetId}"]`),
+          'Finder',
+          'The macOS file manager should use its user-facing Finder name'
+        )
+      }
+      const initialOrder = await orderOf(control, targetId)
+      assert.ok(initialOrder > 0, 'The file manager should not initially be first')
+      await control.command('click', `[data-testid="workspace-opener-move-up-${targetId}"]`)
+      await control.command(
+        'waitFor',
+        `[data-testid="workspace-opener-row-${targetId}"][data-order="${initialOrder - 1}"]`
+      )
+
+      await control.command('click', `[data-testid="workspace-opener-visible-${targetId}"]`)
+      await control.command(
+        'waitFor',
+        `[data-testid="workspace-opener-row-${targetId}"][data-visible="false"]`
+      )
+      await control.command(
+        'waitFor',
+        `[data-testid="workspace-openers-hidden-section"] [data-testid="workspace-opener-row-${targetId}"]`
+      )
+      assert.equal(
+        Number(
+          await control.command(
+            'getElementCount',
+            `[data-testid="workspace-opener-move-up-${targetId}"]`
+          )
+        ),
+        0,
+        'Hidden apps should not expose ordering controls'
+      )
+      await control.command('click', '[data-testid="workspace-openers-refresh"]')
+      await control.command(
+        'waitFor',
+        `[data-testid="workspace-opener-row-${targetId}"][data-visible="false"]`
+      )
+      assert.equal(await countInSection(control, 'hidden', targetId), 1)
+
+      await restartDesktopApp()
+      await openOpenersSettings(control)
+      assert.equal(await visibilityOf(control, targetId), 'false')
+      assert.equal(await countInSection(control, 'visible', targetId), 0)
+      assert.equal(await countInSection(control, 'hidden', targetId), 1)
+
+      await control.command('click', `[data-testid="workspace-opener-visible-${targetId}"]`)
+      await control.command(
+        'waitFor',
+        `[data-testid="workspace-openers-visible-section"] [data-testid="workspace-opener-row-${targetId}"][data-visible="true"]`
+      )
+      assert.equal(await orderOf(control, targetId), initialOrder - 1)
+
+      await control.command('click', `[data-testid="workspace-opener-visible-${targetId}"]`)
+      await control.command(
+        'waitFor',
+        `[data-testid="workspace-openers-hidden-section"] [data-testid="workspace-opener-row-${targetId}"]`
+      )
+
+      await control.command('click', '[data-testid="workspace-openers-reset"]')
+      await control.command(
+        'waitFor',
+        `[data-testid="workspace-openers-visible-section"] [data-testid="workspace-opener-row-${targetId}"][data-visible="true"]`
+      )
+      assert.equal(await countInSection(control, 'hidden', targetId), 0)
+      await options.captureScreenshot(control, 'workspace-openers-managed.png', 'body')
+    },
+  }
+}

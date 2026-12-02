@@ -15,30 +15,31 @@ import {
   OPEN_TERMINAL_COMMAND,
   TOGGLE_SIDE_PANEL_COMMAND,
 } from '@/lib/keybindings'
-import {
-  isLocalTerminalAvailable,
-  openLocalWorkspace,
-  pickLocalWorkspaceOpenerExe,
-} from '@/lib/local-terminal'
+import { isLocalTerminalAvailable, openLocalWorkspace } from '@/lib/local-terminal'
 import {
   DEFAULT_LOCAL_WORKSPACE_OPENER_ID,
   LOCAL_WORKSPACE_OPENERS,
+  localWorkspaceOpenerLabel,
   type LocalWorkspaceOpenerId,
 } from '@/lib/local-workspace-openers'
 import { configuredWorkspacePath } from '@/lib/project-workspace'
+import { navigateTo } from '@/lib/navigation'
 import { cn } from '@/lib/utils'
 import { findWorkbenchDevice, getProjectDeviceId } from '@/lib/workbench-device'
+import { workspaceOpenerErrorMessage } from '@/lib/workspace-opener-errors'
 import {
   resolveWorkspaceOpener,
   setPreferredWorkspaceOpener,
+  useWorkspaceOpenerDisplayPreferences,
   usePreferredWorkspaceOpener,
+  visibleWorkspaceOpeners,
 } from '@/lib/workspace-opener-preferences'
 import type { DeviceInfo, ProjectWithTasks } from '@/types/api'
 import type { WorkspaceTarget } from '@/types/workspace-files'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { AlertCircle, Loader2, Maximize2, Minimize2, PanelBottom, PanelRight } from 'lucide-react'
-import { memo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { DESKTOP_TOP_BAR_BUTTON_CLASS } from '../DesktopTopBar'
 import { LocalWorkspaceOpenerIcon, LocalWorkspaceOpenerPicker } from './LocalWorkspaceOpenerMenu'
 
@@ -81,6 +82,7 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
     workspaceTarget?.path ?? (currentProject ? configuredWorkspacePath(currentProject) : undefined)
   const normalizedWorkspacePath = localWorkspacePath?.trim()
   const preferredOpener = usePreferredWorkspaceOpener(normalizedWorkspacePath)
+  const openerDisplayPreferences = useWorkspaceOpenerDisplayPreferences()
   const projectUsesLocalWorkspace = Boolean(
     currentProject &&
     (currentProject.config?.execution?.targetType === 'local' ||
@@ -95,11 +97,20 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
   )
 
   const openers = useLocalWorkspaceOpeners(localWorkspaceEnabled)
-  const catalog = openers.status === 'error' ? [] : openers.data
+  const catalog = useMemo(
+    () =>
+      visibleWorkspaceOpeners(
+        openers.status === 'error' ? [] : (openers.data ?? []),
+        openerDisplayPreferences
+      ),
+    [openers.status, openers.data, openerDisplayPreferences]
+  )
   const openerAvailability = catalog
     ? Object.fromEntries(catalog.map(item => [item.id, item.available]))
     : null
-  const openerLabels = Object.fromEntries((catalog ?? []).map(item => [item.id, item.label]))
+  const openerLabels = Object.fromEntries(
+    (catalog ?? []).map(item => [item.id, localWorkspaceOpenerLabel(item, t)])
+  )
   const refreshLocalWorkspaceOpeners = openers.refresh
 
   const availableOpenerIds = openerAvailability
@@ -110,17 +121,15 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
   const defaultOpener = openerAvailability
     ? resolveWorkspaceOpener(availableOpenerIds, preferredOpener)
     : DEFAULT_LOCAL_WORKSPACE_OPENER_ID
+  const defaultFallbackOpener = LOCAL_WORKSPACE_OPENERS.find(
+    opener => opener.id === (defaultOpener ?? 'vscode')
+  )
+  const defaultOpenerIconDataUrl = catalog?.find(
+    opener => opener.id === (defaultOpener ?? 'vscode')
+  )?.iconDataUrl
   const defaultOpenerLabel =
     (defaultOpener != null ? openerLabels[defaultOpener] : undefined) ??
-    LOCAL_WORKSPACE_OPENERS.find(opener => opener.id === (defaultOpener ?? 'vscode'))?.label ??
-    'VS Code'
-
-  const handleChooseOther = async () => {
-    const picked = await pickLocalWorkspaceOpenerExe()
-    if (picked) {
-      await refreshLocalWorkspaceOpeners()
-    }
-  }
+    (defaultFallbackOpener ? localWorkspaceOpenerLabel(defaultFallbackOpener, t) : 'VS Code')
 
   const ideTitle = localWorkspaceEnabled
     ? t('workbench.open_project_ide_with', {
@@ -184,9 +193,16 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
       })
       setPreferredWorkspaceOpener(localWorkspacePath, opener)
     } catch (error) {
-      // Unavailable openers are grayed out before launch, so this only logs
-      // unexpected launch failures instead of showing a modal.
       console.error('Failed to open local workspace:', error)
+      const catalogOpener = catalog.find(item => item.id === opener)
+      const fallbackOpener = LOCAL_WORKSPACE_OPENERS.find(item => item.id === opener)
+      const label = catalogOpener
+        ? localWorkspaceOpenerLabel(catalogOpener, t)
+        : fallbackOpener
+          ? localWorkspaceOpenerLabel(fallbackOpener, t)
+          : opener
+      setIdeError(workspaceOpenerErrorMessage(error, label, t))
+      void refreshLocalWorkspaceOpeners()
     } finally {
       setIdeLoading(false)
     }
@@ -220,7 +236,11 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
             {ideLoading ? (
               <Loader2 className="animate-spin" />
             ) : (
-              <LocalWorkspaceOpenerIcon opener={defaultOpener ?? 'vscode'} className="h-4 w-4" />
+              <LocalWorkspaceOpenerIcon
+                opener={defaultOpener ?? 'vscode'}
+                iconDataUrl={defaultOpenerIconDataUrl}
+                className="h-4 w-4"
+              />
             )}
             <span data-testid="open-workspace-location-label" className="whitespace-nowrap">
               {t('workbench.open_workspace_location')}
@@ -242,12 +262,8 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
                 'flex h-8 w-7 shrink-0 items-center justify-center border-0 bg-transparent p-0 text-text-secondary transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary active:bg-text-primary/[0.10] focus-visible:outline-none disabled:cursor-wait [&_svg]:h-4 [&_svg]:w-4 [&_svg]:stroke-[2]',
                 ideLoading && 'cursor-wait opacity-70'
               )}
-              availability={
-                (openerAvailability ?? {}) as Record<LocalWorkspaceOpenerId, boolean | undefined>
-              }
-              preferredOpener={preferredOpener}
-              labels={openerLabels}
-              onChooseOther={handleChooseOther}
+              catalog={catalog ?? []}
+              onManage={() => navigateTo('/settings/coding/openers')}
               onOpen={refreshLocalWorkspaceOpeners}
               onSelect={handleOpenLocalWorkspace}
             />
@@ -278,7 +294,11 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
             {ideLoading ? (
               <Loader2 className="animate-spin" />
             ) : (
-              <LocalWorkspaceOpenerIcon opener="vscode" className="h-[18px] w-[18px]" />
+              <LocalWorkspaceOpenerIcon
+                opener="vscode"
+                iconDataUrl={catalog?.find(opener => opener.id === 'vscode')?.iconDataUrl}
+                className="h-[18px] w-[18px]"
+              />
             )}
           </ControlButton>
         </Tooltip>

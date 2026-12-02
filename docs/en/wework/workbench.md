@@ -243,6 +243,8 @@ When no task is running, the Wework Popout Window uses a compact composer with a
 
 ## Files and terminals
 
+<a id="file-tree-path-menu-and-ide"></a>
+
 ### File tree, path menu and IDE
 
 1. Open **Files** in the right workspace. Search names/paths in the tree toolbar, refresh the directory or retry a failed load.
@@ -258,6 +260,20 @@ When no task is running, the Wework Popout Window uses a compact composer with a
 | Reveal location                | Locate the local file or directory in the system file manager                                         |
 
 The titlebar's **Open workspace location** and neighboring IDE dropdown open the working directory and select an available IDE, with a remembered preference. This differs from the device-oriented IDE entry under bottom-panel +; verify device and directory first.
+
+### Choose apps and order
+
+<!-- ui-source: src/components/settings/WorkspaceOpenersSettingsPage.tsx -->
+
+Use **Open location → Manage open-with apps** or **Settings → Coding → Open with** to manage apps detected on the current computer. The list includes only applications found locally. Use the arrows to order apps shown in the menu. Hidden apps appear in a separate **Hidden from menu** section and do not take part in reordering. Hiding does not uninstall the application, and showing it again reuses its previous relative position. **Reset** clears visibility and order preferences.
+
+Wework refreshes local tool detection when the opening menu is shown, when this settings page opens, and when the application regains focus. The settings page also provides **Refresh**. If a listed application was moved or uninstalled, a failed launch refreshes the list and shows a recovery message. The host log records the opener ID, operation, target path and underlying error for investigation in Wework logs and developer tools.
+
+macOS presets include VS Code, VSCodium, Cursor, Zed, Neovide, Emacs, MacVim, Sublime Text, Windsurf, IntelliJ IDEA, PyCharm, WebStorm, GoLand, CLion, Rider, PhpStorm, Android Studio, BBEdit, Nova, Rex, Xcode, Terminal, iTerm2, Ghostty, Warp and Finder.
+
+Windows presets include VS Code, VSCodium, Cursor, Zed, Neovide, Emacs, Sublime Text, Windsurf, IntelliJ IDEA, PyCharm, WebStorm, GoLand, CLion, Rider, PhpStorm, Android Studio, Visual Studio 2022, EditPlus, Windows Terminal, CMD, PowerShell and File Explorer. MacVim is macOS-only. The Linux desktop app does not currently expose local external opening tools.
+
+Rex names sessions as `[Wework]<project> (<short-path-hash>)`. The short hash is the first six characters of the SHA-256 digest of the normalized workspace path. It distinguishes projects with the same name, and each workspace path keeps its own session. The first open creates the session with `rex new <name> --cwd <directory>`. Later opens of the same workspace reuse that session instead of creating another one. Wework then uses the official `session.select` client action to switch to the session and window. Enable **Remote Control** in Rex **Settings → General**. Without it, Wework retains the created session and explains how to enable switching. Other presets use each application's stable path-opening behavior. Terminal-only TUI tools such as `nvim`, `hx` and `vim` require a terminal host and are not offered as open-with apps here.
 
 The right workspace displays project files, previews, and change reviews. Multi-root projects show a folder selector in the Files tab. Switching folders changes only the file-tree and preview root; it does not change the execution directory used by the task, terminal, or conversation.
 

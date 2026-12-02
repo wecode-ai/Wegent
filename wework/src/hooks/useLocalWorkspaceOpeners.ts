@@ -1,12 +1,19 @@
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
+import { useWindowEvent } from '@wegent/collaboration/dom-events'
 import { useSyncExternalStore } from 'react'
 import { listLocalWorkspaceOpeners } from '@/lib/local-terminal'
 
 const resource = createAsyncResource('local-workspace-openers', () => listLocalWorkspaceOpeners(), {
   refreshOnSubscribe: true,
 })
+let lastFocusRefreshAt = 0
 
 export function useLocalWorkspaceOpeners(enabled: boolean) {
+  useWindowEvent('focus', () => {
+    if (!enabled || Date.now() - lastFocusRefreshAt < 30_000) return
+    lastFocusRefreshAt = Date.now()
+    void resource.reload()
+  })
   const snapshot = useSyncExternalStore(
     enabled ? resource.subscribe : subscribeIdleResource,
     resource.getSnapshot,

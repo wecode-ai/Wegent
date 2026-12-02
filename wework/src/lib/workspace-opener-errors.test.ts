@@ -1,0 +1,32 @@
+import { describe, expect, test } from 'vitest'
+import { workspaceOpenerErrorMessage } from './workspace-opener-errors'
+
+const translate = (key: string) => key
+
+describe('workspace opener error messages', () => {
+  test('reports a stale local installation without exposing the raw host error', () => {
+    expect(
+      workspaceOpenerErrorMessage(
+        new Error('Workspace opener zed is not installed'),
+        'Zed',
+        translate
+      )
+    ).toBe('workbench.workspace_opener_unavailable')
+  })
+
+  test('uses a general launch failure for other host errors', () => {
+    expect(workspaceOpenerErrorMessage(new Error('spawn EACCES'), 'Neovide', translate)).toBe(
+      'workbench.workspace_opener_launch_failed'
+    )
+  })
+
+  test('explains how to recover when Rex cannot activate its new session', () => {
+    expect(
+      workspaceOpenerErrorMessage(
+        new Error('Rex session activation failed: Rex.app is not accepting actions'),
+        'Rex',
+        translate
+      )
+    ).toBe('workbench.workspace_opener_rex_activation_failed')
+  })
+})
