@@ -37,6 +37,13 @@ export function resolveRuntimePaneLifecycleAddress(
   return currentRuntimeTask ?? retainedTranscriptTask ?? null
 }
 
+export function isCreatingRuntimeTask(lifecycle: RuntimeTaskLifecycleSnapshot | null): boolean {
+  return (
+    lifecycle?.turn.phase === 'submitting' &&
+    (!lifecycle.task || lifecycle.task.status === 'creating')
+  )
+}
+
 export function deriveRuntimePaneStatus({
   messages,
   currentRuntimeTask,
@@ -78,7 +85,7 @@ export function deriveRuntimePaneStatus({
       status: lifecycle?.task?.status?.trim().toLowerCase() || null,
     },
     isSubmitting,
-    isCreatingTask: isSubmitting && (!lifecycle?.task || lifecycle.task.status === 'creating'),
+    isCreatingTask: isCreatingRuntimeTask(lifecycle),
     isAwaitingAssistant,
     isAssistantStreaming,
     isResponseActive,

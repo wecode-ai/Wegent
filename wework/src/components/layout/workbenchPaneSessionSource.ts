@@ -1,4 +1,5 @@
 import { isRuntimeChatStreamDebugEnabled } from '@/stream/runtimeStreamDiagnostics'
+import { isCreatingRuntimeTask } from '@/features/workbench/runtimePaneStatus'
 import { createWorkbenchDeviceReconnect } from '@/features/workbench/workbenchDeviceReconnect'
 import {
   subscribeWorkbenchWindowActivity,
@@ -26,11 +27,7 @@ import {
   type PaneSessionState,
   type PaneSessionStateActions,
 } from './workbenchPaneSessionState'
-import {
-  createPaneSessionFrame,
-  type PaneSessionExternal,
-  type PaneSessionFrame,
-} from './workbenchPaneSessionFrame'
+import { createPaneSessionFrame, type PaneSessionExternal } from './workbenchPaneSessionFrame'
 import { createPaneSessionView } from './workbenchPaneSessionView'
 import {
   deferHiddenConversationText,
@@ -566,18 +563,14 @@ export function createWorkbenchPaneSessionSource(
       publishing = false
     }
   }
-  function reconcileGoal(current: PaneSessionFrame) {
+  function reconcileGoal(runtimeTarget: ReturnType<typeof target>, creating: boolean) {
     if (!isActive()) return
-    const nextScope = [
-      current.runtimeTaskLoadTarget?.key,
-      current.getRuntimeGoal,
-      current.paneStatus.isCreatingTask,
-    ]
+    const nextScope = [runtimeTarget?.key, external.workbench.getRuntimeGoal, creating]
     if (!differs(goalReadScope, nextScope)) return
     goalReadScope = nextScope
     goalReaderController.abort()
     goalReaderController = new AbortController()
-    if (current.runtimeTaskLoadTarget) hydrateRuntimePaneGoal(bind(), goalReaderController.signal)
+    if (runtimeTarget) hydrateRuntimePaneGoal(bind(), goalReaderController.signal)
   }
   function reconcile() {
     if (!isActive() || reconciling) return
@@ -604,7 +597,7 @@ export function createWorkbenchPaneSessionSource(
         unsubscribeLifecycle = address
           ? lifecycleStore.subscribeTask(address, () => {
               if (!isActive()) return
-              reconcileGoal(frame())
+              reconcileGoal(target(), isCreatingRuntimeTask(lifecycleStore.getTask(address)))
               // Publish lifecycle and transcript changes from the same turn together.
               if (external.presentationActive && presentationActivity() === 'foreground')
                 publishConversation()
@@ -648,7 +641,7 @@ export function createWorkbenchPaneSessionSource(
             )
           : undefined
       }
-      reconcileGoal(current)
+      reconcileGoal(current.runtimeTaskLoadTarget, current.paneStatus.isCreatingTask)
       const nextReadScope = [current.runtimeTaskLoadTarget?.key, state.transcriptReloadVersion]
       const readScopeChanged = differs(readScope, nextReadScope)
       if (readScopeChanged) {
