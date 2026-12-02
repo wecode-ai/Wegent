@@ -145,7 +145,9 @@ export function createDesktopScenario({ workspacePath }) {
         const waiting = await waitForValue(
           () => task(taskId),
           value =>
-            value?.status === 'queued' && value.running === false && value.runtimeHandle?.quotaWait,
+            value?.status === 'queued' &&
+            value.running === false &&
+            Boolean(value.runtimeHandle?.quotaWait),
           'The subscription error did not enter durable quota waiting',
           RECOVERY_TIMEOUT_MS
         )

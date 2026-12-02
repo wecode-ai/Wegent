@@ -442,6 +442,11 @@ export function createDesktopScenario({
     requiresCloudEnvironment: true,
     cloudModelCatalogOverrides: [
       { slug: MODEL, fields: { experimental_supported_tools: ['request_user_input_async'] } },
+      // The cloud Responses route uses the 5.6 Sol compatibility profile in Codex.
+      {
+        slug: 'wework-gpt-5.6-sol',
+        fields: { experimental_supported_tools: ['request_user_input_async'] },
+      },
       {
         slug: 'wework-gpt-6.1-sol',
         fields: { experimental_supported_tools: ['request_user_input_async'] },

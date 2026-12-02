@@ -219,7 +219,7 @@ async function readTask(request, address) {
 function readQueuedTask(request, address) {
   return waitForValue(
     () => readTask(request, address),
-    task => task?.status === 'queued' && !task.running && task.runtimeHandle?.quotaWait,
+    task => task?.status === 'queued' && !task.running && Boolean(task.runtimeHandle?.quotaWait),
     `Cloud task ${address.taskId} did not enter its durable quota wait`,
     TIMEOUT
   )
