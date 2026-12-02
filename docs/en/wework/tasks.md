@@ -77,6 +77,8 @@ Messages retain transcript order. An empty checkbox means excluded, a minus mean
 
 In a desktop task, select **Share as issue** above the composer. It opens the same creation view as the collaboration sidebar. Edit the title at the top. On the left, choose participants, assign the issue and optionally link a project. You are the default assignee. On the right, choose what to share and enter a **Description**. Sign in to your team's Wework service if prompted.
 
+Tasks in the same local project preselect the last project you chose for sharing, even if you canceled. Choose the independent issue option to clear that preference.
+
 - Leave participants and the project blank and select **Create Issue** to keep the issue private. Select colleagues and choose **Create and share** to notify them.
 - Choose a project to place the issue on its board under the project's default issue visibility.
 - **Content to share** lists conversation excerpts from oldest to newest. Choose **Select all** on the right side of the header to select all displayed messages, or select messages individually. An existing highlighted excerpt stays selected as text. When history is collapsed, the header shows how many selected messages are outside the preview. Choose **Add attachment** or **+** at the left of the attachment row to upload local files. Select attachments in a single row, scroll with the arrows at either end, and open a preview from the top right of a card. Select up to 100 attachments.

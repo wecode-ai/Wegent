@@ -114,23 +114,24 @@ export function IndependentIssueEditor({
   const [shareFiles, setShareFiles] = useState<File[]>([])
   const [conversationFileIds, setConversationFileIds] = useState<string[]>([])
   const canSelectProject = allowProjectSelection ?? !issue
-  const [draftOwner, setDraftOwner] = useState(() => ({
+  const createDraftOwner = () => ({
     api,
     userId,
     issueId: issue?.id,
-    model: createIndependentIssueDraft(issue, userId, shareDraft?.title),
-  }))
+    model: createIndependentIssueDraft(
+      issue,
+      userId,
+      shareDraft?.title,
+      shareDraft?.projectPreference?.read()
+    ),
+  })
+  const [draftOwner, setDraftOwner] = useState(createDraftOwner)
   if (
     draftOwner.api !== api ||
     draftOwner.userId !== userId ||
     (!shareDraft && !allowProjectSelection && draftOwner.issueId !== issue?.id)
   )
-    setDraftOwner({
-      api,
-      userId,
-      issueId: issue?.id,
-      model: createIndependentIssueDraft(issue, userId, shareDraft?.title),
-    })
+    setDraftOwner(createDraftOwner())
   const model = draftOwner.model
   const subscribe = useCallback(
     (listener: () => void) =>
@@ -144,11 +145,12 @@ export function IndependentIssueEditor({
       ),
     [model, onDirtyChange, selectedExcerpts.length, shareFiles.length, conversationFileIds.length]
   )
-  const { draft, people, projectId, projectStatus } = useSyncExternalStore(
-    subscribe,
-    model.getSnapshot,
-    model.getSnapshot
-  )
+  const {
+    draft,
+    people,
+    projectId: selectedProjectId,
+    projectStatus: selectedStatus,
+  } = useSyncExternalStore(subscribe, model.getSnapshot, model.getSnapshot)
   const { setDraft, setPeople, setProjectId, setProjectStatus } = model
   const owner = issue?.creator_id ?? userId
   const loadProjects = useCallback(() => api.projects(), [api])
@@ -164,8 +166,16 @@ export function IndependentIssueEditor({
       project.access_role !== 'Viewer' &&
       (!shareDraft || project.project_store === 'backend')
   )
-  const project = projects.find(row => String(row.id) === projectId)
+  const project = projects.find(row => String(row.id) === selectedProjectId)
   const statuses = project?.board_config?.statuses ?? []
+  const projectId = project ? selectedProjectId : ''
+  const projectStatus = selectedStatus || statuses[0]?.id || ''
+  const resolvingProject = Boolean(selectedProjectId) && loadingProjects && !projectPage
+  const canSave =
+    !busy &&
+    !resolvingProject &&
+    Boolean(draft.title.trim()) &&
+    (!projectId || !statuses.length || Boolean(projectStatus))
   const set = <K extends keyof IndependentIssueInput>(key: K, value: IndependentIssueInput[K]) =>
     setDraft(previous => ({ ...previous, [key]: value }))
   const changePeople = (next: IssueParticipant[]) => {
@@ -245,8 +255,8 @@ export function IndependentIssueEditor({
               value={projectId}
               onChange={value => {
                 setProjectId(value)
-                const target = projects.find(row => String(row.id) === value)
-                setProjectStatus(target?.board_config?.statuses[0]?.id ?? '')
+                setProjectStatus('')
+                shareDraft?.projectPreference?.save(value)
               }}
             />
           </div>
@@ -438,7 +448,7 @@ export function IndependentIssueEditor({
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       onSubmit={event => {
         event.preventDefault()
-        if (busy || !draft.title.trim()) return
+        if (!canSave) return
         const excerpts = availableExcerpts
           .filter(excerpt => selectedExcerpts.includes(excerpt.id))
           .map(excerpt => {
@@ -618,11 +628,7 @@ export function IndependentIssueEditor({
           <ControlButton
             variant="unstyled"
             type="submit"
-            disabled={
-              busy ||
-              !draft.title.trim() ||
-              (Boolean(projectId) && statuses.length > 0 && !projectStatus)
-            }
+            disabled={!canSave}
             data-testid="independent-issue-save"
             className="min-h-11 rounded-md bg-text-primary px-4 text-sm text-background disabled:opacity-50 md:min-h-8"
           >
