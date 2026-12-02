@@ -996,7 +996,7 @@ export function createDesktopScenario({
       const groups = await request(`/api/v1/cloud-projects/${project.id}/collaboration-groups`)
       const group = groups.items.find(row => row.name === GROUP)
       assert.ok(group)
-      const local = JSON.parse(await control.command('getLocalExecutorStatus', 'body'))
+      const local = await cloudEnvironment.waitForConnectedAppDevice()
       const coordinatorBinding = () =>
         request(`/api/v1/cloud-projects/${project.id}/coordinator-bindings/${group.id}`)
       await control.command('clickWhenEnabled', '[data-testid="project-coordination-enable"]', {
@@ -1004,7 +1004,8 @@ export function createDesktopScenario({
       })
       await control.command('waitFor', '[data-testid="project-coordination-check"]')
       const beforeTakeover = (await coordinatorBinding()).binding
-      assert.equal(beforeTakeover.deviceId, local.deviceId)
+      assert.ok(local.execution_target_id)
+      assert.equal(beforeTakeover.deviceId, local.execution_target_id)
       await control.command('clickWhenEnabled', dialog + ' [data-testid="stand-in-device"]')
       await control.command(
         'clickWhenEnabled',

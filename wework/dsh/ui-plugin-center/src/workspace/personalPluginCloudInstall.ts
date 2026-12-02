@@ -31,6 +31,8 @@ type LocalPluginSource = InstalledPlugin | LocalPluginInstallSource
 type AccountApi = ReturnType<typeof createDefaultPluginApi>
 type PersonalPluginSyncListing = Pick<PluginMarketplaceItem, 'id' | 'name'>
 
+class PersonalPluginInstallError extends Error {}
+
 interface BackgroundInstall {
   cancelled: boolean
   isCurrent(): boolean
@@ -81,7 +83,8 @@ export async function readOwnedPersonalPluginRelease(
   const matches = items.filter(
     item => item.visibility === 'personal' && item.accessRole === 'owner' && item.name === slug
   )
-  if (matches.length > 1) throw new Error('Personal plugin cloud identity is ambiguous')
+  if (matches.length > 1)
+    throw new PersonalPluginInstallError('Personal plugin cloud identity is ambiguous')
   return matches[0]
 }
 
@@ -98,7 +101,7 @@ async function readPackageVersion(file: File): Promise<string> {
     typeof manifest.version !== 'string' ||
     !manifest.version.trim()
   ) {
-    throw new Error('Personal plugin package version is unavailable')
+    throw new PersonalPluginInstallError('Personal plugin package version is unavailable')
   }
   return manifest.version.trim()
 }
@@ -135,7 +138,7 @@ async function publishFirstRelease(
     completed.submission.status !== 'approved' ||
     completed.plugin?.latestReleaseId !== completed.submission.releaseId
   ) {
-    throw new Error('First private plugin release was not approved')
+    throw new PersonalPluginInstallError('First private plugin release was not approved')
   }
   return completed.plugin
 }
@@ -175,10 +178,12 @@ async function personalReleasePlan(
   let listing = await readOwnedPersonalPluginRelease(api, slug)
   requireCurrent()
   if (selectedListing && (!listing || Number(listing.id) !== Number(selectedListing.id)))
-    throw new Error('Selected personal plugin cloud identity was not confirmed')
+    throw new PersonalPluginInstallError(
+      'Selected personal plugin cloud identity was not confirmed'
+    )
   const linkedId = linkedCloudPluginId(plugin)
   if (linkedId !== null && listing && linkedId !== Number(listing.id))
-    throw new Error('Personal plugin is linked to a different cloud source')
+    throw new PersonalPluginInstallError('Personal plugin is linked to a different cloud source')
   if (!listing && linkedId !== null) return { restoreDeleted: true, pluginId: linkedId }
   let firstRelease = false
   if (!listing?.latestReleaseId) {
@@ -206,9 +211,9 @@ async function personalReleasePlan(
   const pluginId = Number(listing.id)
   const releaseId = listing.latestReleaseId
   if (!Number.isSafeInteger(pluginId) || pluginId <= 0 || !releaseId)
-    throw new Error('Personal plugin cloud release identity is unavailable')
+    throw new PersonalPluginInstallError('Personal plugin cloud release identity is unavailable')
   if (selectedListing && pluginId !== Number(selectedListing.id))
-    throw new Error('Selected personal plugin cloud identity changed')
+    throw new PersonalPluginInstallError('Selected personal plugin cloud identity changed')
   return {
     restoreDeleted: false,
     pluginId,
@@ -236,7 +241,7 @@ async function syncPersonalInstall(
   const plugin = 'spec' in source ? source : await findImportedInstall(local, source)
   if (!plugin) {
     requireCurrent()
-    throw new Error('Installed personal plugin source is unavailable')
+    throw new PersonalPluginInstallError('Installed personal plugin source is unavailable')
   }
   requireCurrent()
   if (selectedListing) {
@@ -247,7 +252,9 @@ async function syncPersonalInstall(
       selectedId <= 0 ||
       (linkedId !== null ? linkedId !== selectedId : sourceSlug !== selectedListing.name)
     )
-      throw new Error('Local personal plugin does not match the selected cloud source')
+      throw new PersonalPluginInstallError(
+        'Local personal plugin does not match the selected cloud source'
+      )
   }
   const plan = await personalReleasePlan(
     api,
@@ -263,7 +270,7 @@ async function syncPersonalInstall(
     const restored = response.plugin
     requireCurrent()
     if (restored.spec.pluginId !== plan.pluginId || !restored.spec.releaseId)
-      throw new Error('Restored private plugin identity was not confirmed')
+      throw new PersonalPluginInstallError('Restored private plugin identity was not confirmed')
     await local.linkPersonalPluginRelease(plugin, plan.pluginId, restored.spec.releaseId, {
       isCurrent: () => !job.cancelled && job.isCurrent(),
       accountInstall: 'updateRelease',
@@ -365,9 +372,13 @@ export function capturePersonalPluginCloudInstall(
 
   return (source: LocalPluginSource, selectedListing?: PersonalPluginSyncListing) => {
     return run(source, selectedListing).catch(error => {
-      console.warn('[Wework] Background personal plugin install failed', {
-        error: error instanceof ApiError ? error.errorCode || error.status : 'local-or-transport',
-      })
+      const reason =
+        error instanceof ApiError
+          ? error.errorCode || error.status
+          : error instanceof PersonalPluginInstallError
+            ? error.message
+            : 'local-or-transport'
+      console.warn(`[Wework] Background personal plugin install failed: ${reason}`)
       return false
     })
   }
