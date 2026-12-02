@@ -39,6 +39,10 @@ pub(super) fn restore_dispatches(state: &mut turns::RuntimeTurnQueueState) {
         // Dispatch is not proof that the next native turn started. Recheck the
         // exact failed turn before issuing an empty-input continuation.
         command.state = command_journal::CommandState::Queued;
+        log_executor_event(
+            "quota recovery dispatch restored",
+            &[("task_id", command.turn.local_task_id.clone())],
+        );
         if !state.queued_turns.iter().any(|turn| {
             turn.local_task_id == command.turn.local_task_id
                 && turn.request.subtask_id == command.turn.request.subtask_id
@@ -320,6 +324,7 @@ impl RuntimeWorkRpcHandler {
         execution: Option<u64>,
     ) -> Result<(), AppIpcError> {
         let task = turn.local_task_id.clone();
+        let next_check_at = wait(&turn).map(|quota| quota.next_check_at);
         let previous = {
             let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
             let previous = scheduler.clone();
@@ -351,6 +356,15 @@ impl RuntimeWorkRpcHandler {
         }
         if let Some(execution) = execution {
             self.finish_local_task_execution(&task, execution);
+        }
+        if let Some(next_check_at) = next_check_at {
+            log_executor_event(
+                "quota recovery wait persisted",
+                &[
+                    ("task_id", task.clone()),
+                    ("next_check_at", next_check_at.to_string()),
+                ],
+            );
         }
         emit_runtime_work_changed(&self.event_tx, &self.device_id, &task);
         Ok(())

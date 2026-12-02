@@ -385,6 +385,26 @@ impl RuntimeWorkRpcHandler {
             })
             .collect();
         self.commit_queue_changes(changes).await?;
+        for turn in starting {
+            if turn.request.extra.contains_key(quota_recovery::MARKER) {
+                let durable_dispatch = turn
+                    .request
+                    .extra
+                    .get("runtime_command_id")
+                    .and_then(Value::as_str)
+                    .and_then(|id| commands.get(&command_journal::key(&turn.local_task_id, id)))
+                    .is_some_and(|command| {
+                        command.state == command_journal::CommandState::Dispatching
+                    });
+                log_executor_event(
+                    "quota recovery dispatch committed",
+                    &[
+                        ("task_id", turn.local_task_id.clone()),
+                        ("durable_dispatch", durable_dispatch.to_string()),
+                    ],
+                );
+            }
+        }
         self.queue_reconciled.store(true, Ordering::Release);
         self.command_journal
             .lock()
