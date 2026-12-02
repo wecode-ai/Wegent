@@ -461,36 +461,7 @@ impl RuntimeWorkRpcHandler {
         }))
     }
 
-    pub(super) async fn create_task(&self, mut payload: Value) -> Result<Value, AppIpcError> {
-        // Owner-backed V2 workbench requests carry the initial message identity
-        // needed to resume their native turn through the command journal.
-        if payload.get("commandId").is_none()
-            && payload
-                .get("schemaVersion")
-                .or_else(|| payload.get("schema_version"))
-                .and_then(Value::as_u64)
-                == Some(2)
-            && payload["runtime"] == "codex"
-            && (payload["origin"].is_null() || payload["origin"]["type"] == "project_chat")
-            && payload["ephemeral"] != true
-            && payload["initialGoal"].is_null()
-            && payload["initialSupervisor"].is_null()
-            && runtime_task_id(&payload).is_some()
-            && payload
-                .get("executionRequest")
-                .or_else(|| payload.get("execution_request"))
-                .is_some_and(|request| {
-                    request["automation_info"].is_null()
-                        && request["user_id"].as_i64().is_some_and(|user| user > 0)
-                })
-        {
-            if let Some(message_id) = payload["clientUserMessageId"]
-                .as_str()
-                .filter(|id| !id.is_empty() && id.len() <= 256 && id.trim() == *id)
-            {
-                payload["commandId"] = json!(message_id);
-            }
-        }
+    pub(super) async fn create_task(&self, payload: Value) -> Result<Value, AppIpcError> {
         self.create_task_with_initial_permissions(payload, TaskStartInput::Other, None, None)
             .await
     }

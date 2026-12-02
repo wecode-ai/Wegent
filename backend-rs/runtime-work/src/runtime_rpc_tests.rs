@@ -43,6 +43,44 @@ fn personal_runtime_credentials_are_only_issued_for_remote_personal_turns() {
 }
 
 #[test]
+fn personal_create_uses_the_authorized_owner_and_initial_message_for_recovery() {
+    let mut payload = json!({
+        "schemaVersion": 2,
+        "taskId": "personal-task",
+        "runtime": "codex",
+        "clientUserMessageId": "initial-message",
+        "executionRequest": {"user_id": 0},
+    });
+    bind_personal_create_command(&mut payload, 23);
+    let envelope = runtime_request_envelope(RUNTIME_TASK_CREATE_METHOD, payload, 23, "runner")
+        .expect("an authorized personal create");
+    assert_eq!(envelope["payload"]["commandId"], "initial-message");
+    assert_eq!(envelope["payload"]["executionRequest"]["user_id"], 23);
+}
+
+#[test]
+fn personal_create_preserves_legacy_automated_and_explicit_commands() {
+    let ordinary = json!({
+        "schemaVersion": 2,
+        "taskId": "personal-task",
+        "runtime": "codex",
+        "clientUserMessageId": "initial-message",
+        "executionRequest": {"user_id": 0},
+    });
+    let mut legacy = ordinary.clone();
+    legacy.as_object_mut().unwrap().remove("schemaVersion");
+    let mut automated = ordinary.clone();
+    automated["executionRequest"]["automation_info"] = json!({"runId": "automation-run"});
+    let mut explicit = ordinary;
+    explicit["commandId"] = json!("explicit-command");
+    for mut payload in [legacy, automated, explicit] {
+        let expected = payload.clone();
+        bind_personal_create_command(&mut payload, 23);
+        assert_eq!(payload, expected);
+    }
+}
+
+#[test]
 fn submitted_interface_is_bound_to_the_authenticated_runtime_command() {
     let config = json!({"wework_model_kind":"model-interface","model_id":"local-model:test","model_provider":"test"});
     let payload = json!({"executionRequest":{"user_id":23,"model_config":config},

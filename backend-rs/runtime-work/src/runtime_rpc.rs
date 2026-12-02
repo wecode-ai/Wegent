@@ -319,6 +319,10 @@ pub async fn call(
     } else {
         None
     };
+    let mut payload = payload;
+    if personal_runtime_token.is_some() && method == RUNTIME_TASK_CREATE_METHOD {
+        bind_personal_create_command(&mut payload, user_id);
+    }
     let accepts_null_result = accepts_null_result(method, &payload);
     let mut request = runtime_request_envelope(method, payload, user_id, &route.runtime_device_id)
         .map_err(|message| CallFailure::Rpc(rpc_error("bad_request", message)))?;
@@ -466,6 +470,42 @@ fn can_issue_personal_runtime_token(
         ]
         .iter()
         .all(|key| payload[*key].is_null())
+}
+
+fn bind_personal_create_command(payload: &mut Value, user_id: i64) {
+    if payload.get("commandId").is_some()
+        || payload["schemaVersion"] != 2
+        || payload["runtime"] != "codex"
+        || payload["ephemeral"] == true
+        || !payload["initialGoal"].is_null()
+        || !payload["initialSupervisor"].is_null()
+        || !payload["taskId"].as_str().is_some_and(|id| !id.is_empty())
+    {
+        return;
+    }
+    let Some(command_id) = payload["clientUserMessageId"]
+        .as_str()
+        .filter(|id| !id.is_empty() && id.len() <= 256 && id.trim() == *id)
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    let request_key = if payload.get("executionRequest").is_some() {
+        "executionRequest"
+    } else {
+        "execution_request"
+    };
+    let Some(request) = payload[request_key].as_object_mut() else {
+        return;
+    };
+    if request
+        .get("automation_info")
+        .is_some_and(|value| !value.is_null())
+    {
+        return;
+    }
+    request.insert("user_id".into(), json!(user_id));
+    payload["commandId"] = json!(command_id);
 }
 
 fn runtime_request_envelope(
