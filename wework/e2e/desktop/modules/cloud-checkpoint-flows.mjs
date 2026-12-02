@@ -1,3 +1,4 @@
+import { createGuidanceStory } from '../scenarios/native-guidance.scenario.mjs'
 import { createDesktopScenario as createArchivedForkCleanup } from '../scenarios/archived-fork-cleanup.scenario.mjs'
 import { createDesktopScenario as createArchivedWorktreeCleanup } from '../scenarios/archived-worktree-cleanup.scenario.mjs'
 import { createGoalResumeRouteStory } from '../scenarios/goal-resume-route.scenario.mjs'
@@ -1036,6 +1037,23 @@ async function verifyCloudCheckpoint({
           verifyTask: verifyTaskOwner,
         })
       )
+      setPhase('cloud-native-continuation-guidance')
+      const guidance = createGuidanceStory({
+        uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        cloud: {
+          codexHome: cloudEnvironment.remoteCodexHome,
+          async openProject() {
+            await control.command('clickWhenEnabled', newChatSelector)
+            await selectE2EModel(control)
+          },
+          rpc: (method, params) =>
+            withCloudRuntimeRequest(cloudEnvironment, request =>
+              request(method, params, CLOUD_DEVICE_ID)
+            ),
+          readTask: verifySubmittedTask,
+        },
+      })
+      await withScenario(guidance, () => guidance.verify(control))
       return
     }
     case 'supervisor-lifecycle':

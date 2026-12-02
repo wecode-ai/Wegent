@@ -17,7 +17,8 @@
   },
   "paths": [
     "wework/e2e/desktop/scenarios/goal-resume-route.scenario.mjs",
-    "wework/e2e/desktop/scenarios/goal-stopped-state.scenario.mjs"
+    "wework/e2e/desktop/scenarios/goal-stopped-state.scenario.mjs",
+    "wework/e2e/desktop/scenarios/native-guidance.scenario.mjs"
   ],
   "order": 175000,
   "ci": {
