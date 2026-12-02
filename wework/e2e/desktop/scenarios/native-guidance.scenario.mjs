@@ -183,9 +183,12 @@ export function createGuidanceStory(options, existing) {
           snapshot => snapshot.pane?.status?.isBusy === false,
           'The guided native turn did not settle'
         )
-        const rejected = await rpc('runtime.tasks.guidance', { address, message: 'too late' })
-        assert.equal(rejected.accepted, false)
-        assert.equal(rejected.code, 'no_active_turn')
+        if (options.cloud) await options.cloud.verifyLateGuidance(address)
+        else {
+          const rejected = await rpc('runtime.tasks.guidance', { address, message: 'too late' })
+          assert.equal(rejected.accepted, false)
+          assert.equal(rejected.code, 'no_active_turn')
+        }
       } finally {
         await rm(connectorSkill, { recursive: true, force: true })
         if (address) await rpc('runtime.tasks.goal.clear', { address })

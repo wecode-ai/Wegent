@@ -135,6 +135,18 @@ const CLOUD_CHECKPOINTS = [
   'connector-oauth',
 ]
 
+async function verifyCloudLateGuidance(cloudEnvironment, address) {
+  await withCloudRuntimeRequest(cloudEnvironment, async (_request, requestAck) => {
+    const ack = await requestAck(
+      'runtime.tasks.guidance',
+      { address, message: 'too late' },
+      address.deviceId
+    )
+    assert.equal(ack.ok, false)
+    assert.equal(ack.error?.code, 'no_active_turn')
+  })
+}
+
 export async function createCloudProjectFixture(
   control,
   workspacePath,
@@ -1042,6 +1054,7 @@ async function verifyCloudCheckpoint({
         uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
         cloud: {
           codexHome: cloudEnvironment.remoteCodexHome,
+          verifyLateGuidance: address => verifyCloudLateGuidance(cloudEnvironment, address),
           async openProject() {
             await control.command('clickWhenEnabled', newChatSelector)
             await selectE2EModel(control)
@@ -1200,15 +1213,7 @@ async function verifyCloudCheckpoint({
           snapshot.pane?.status?.isBusy === false,
         'The guided cloud task did not settle before the late guidance request'
       )
-      await withCloudRuntimeRequest(cloudEnvironment, async request => {
-        const rejected = await request(
-          'runtime.tasks.guidance',
-          { taskId: address.taskId, message: 'too late' },
-          address.deviceId
-        )
-        assert.equal(rejected.accepted, false)
-        assert.equal(rejected.code, 'no_active_turn')
-      })
+      await verifyCloudLateGuidance(cloudEnvironment, address)
       setPhase('cloud-compaction-recovery')
       await control.command('clickWhenEnabled', newChatSelector)
       await selectE2EModel(control)
