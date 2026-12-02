@@ -60,14 +60,6 @@ export function createDesktopScenario({
   const convertedWaitingContext = new Set()
   let inspectedCloudImage = false
   let inspectedCloudContext = false
-  const cloudRequest = (path, options = {}) =>
-    fetchJson(`${cloudEnvironment.backendUrl}${path}`, {
-      ...options,
-      headers: {
-        Authorization: `Bearer ${cloudEnvironment.authToken}`,
-        'Content-Type': 'application/json',
-      },
-    })
   const cloudWorkspacePath = join(workspacePath, 'cloud-responses-compatibility')
   const artifactName = 'responses-tool-compatibility.txt'
   const artifact = join(workspacePath, artifactName)
@@ -98,8 +90,18 @@ export function createDesktopScenario({
   }
   return {
     requiresCloudEnvironment: true,
-    async prepareCloud(cloud) {
+    setCloudEnvironment(cloud) {
       cloudEnvironment = cloud
+    },
+    async prepareCloud({ backendUrl, authToken }) {
+      const cloudRequest = (path, options = {}) =>
+        fetchJson(`${backendUrl}${path}`, {
+          ...options,
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+            'Content-Type': 'application/json',
+          },
+        })
       await cloudRequest('/api/admin/setup-complete', { method: 'POST' })
       const catalog = await cloudRequest('/api/admin/public-models?limit=1000')
       const upstream = catalog.items.find(model => model.name === CLOUD_PUBLIC_MODEL_NAME)
