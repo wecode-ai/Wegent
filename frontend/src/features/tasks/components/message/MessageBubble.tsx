@@ -1383,7 +1383,7 @@ const MessageBubble = memo(
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="mt-2"
+                    className="mt-2 min-h-11 min-w-11 md:min-h-0 md:min-w-0"
                     data-testid="continue-connector-request"
                     disabled={isContinuingConnectorRequest}
                     onClick={async () => {
