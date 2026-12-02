@@ -793,7 +793,7 @@ async function verifySmartAppAssetInheritance(
   await control.command(
     'clickWhenEnabled',
     `[data-testid="smart-app-created-publish-${INSTALLATION_ID}"]`,
-    { timeoutMs: uiTimeoutMs }
+    { text: '发布新版本', timeoutMs: uiTimeoutMs }
   )
   await control.command('waitFor', '[data-testid="smart-app-publish-dialog"]', {
     timeoutMs: uiTimeoutMs,
