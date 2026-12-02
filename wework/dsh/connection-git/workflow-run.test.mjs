@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { createConnectionRuntime } from '../plugin-runtime/connection-runtime.js'
+import { bindGitProvider } from './runtime-bridge.js'
 import { createProvider } from './provider.js'
 
 const SHA = 'a'.repeat(40)
@@ -76,6 +78,7 @@ function fixture() {
     run,
     pr,
     calls,
+    ctx,
     provider,
     discover,
     collect,
@@ -231,4 +234,65 @@ test('transient and authentication errors preserve the committed checkpoint with
     await assert.rejects(f.collect(source, baseline.checkpoint), error => error.code === code)
     assert.equal(JSON.stringify(baseline.checkpoint), saved)
   }
+})
+
+test('a collection timeout links the completed workflow read and stalled PR read to native timings', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const log = t.mock.method(console, 'info', () => {})
+  const f = fixture()
+  f.run.pull_requests = [{ number: f.pr.number, base: { repo: { id: 42 } }, head: { sha: SHA } }]
+  const source = { ...(await f.discover()), providerId: '@wegent/dsh-connection-git/github' }
+  const runtime = createConnectionRuntime({ dependencies: { inventory: async () => [] } })
+  t.after(() => runtime.dispose())
+  const readingPr = Promise.withResolvers()
+  const requests = []
+  const github = bindGitProvider(
+    source.providerId,
+    f.provider,
+    async (_method, params, options) => {
+      requests.push(options.requestId)
+      if (params.operation === 'change_request_status') {
+        readingPr.resolve()
+        return new Promise((_, reject) => {
+          options.signal.addEventListener('abort', () => reject(options.signal.reason), {
+            once: true,
+          })
+        })
+      }
+      return f.ctx.git.read(params)
+    }
+  )
+  t.after(
+    await runtime.registry.register({ effect() {} }, new URL('./package.json', import.meta.url), {
+      github,
+      gitlab: createProvider('gitlab'),
+    })
+  )
+  const observationId = 'a'.repeat(64)
+  const timedOut = assert.rejects(
+    runtime.collect(source.providerId, { observationId, source, checkpoint: {} }),
+    {
+      code: 'request_timeout',
+    }
+  )
+  await readingPr.promise
+  t.mock.timers.tick(15000)
+  await timedOut
+  const stages = log.mock.calls
+    .filter(call => call.arguments[0] === '[wework-connection-git] observation read')
+    .map(call => JSON.parse(call.arguments[1]))
+  assert.deepEqual(
+    stages.map(stage => [stage.phase, stage.outcome]),
+    [
+      ['repository', 'ok'],
+      ['workflow_run', 'ok'],
+      ['change_request_status', 'request_timeout'],
+    ]
+  )
+  assert.deepEqual(
+    stages.map(stage => stage.request_id),
+    requests
+  )
+  assert.equal(new Set(requests).size, 3)
+  assert.ok(stages.every(stage => stage.observation_id === observationId && stage.elapsed_ms >= 0))
 })

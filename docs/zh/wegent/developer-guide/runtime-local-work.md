@@ -41,6 +41,8 @@ Codex 任务通过 `codex app-server --stdio` 的 JSON-RPC 协议发现和控制
 
 Issue 生命周期状态同样只由 executor 投影。后台关联完成后，executor 重新读取 LocalTask 此刻的实际状态，再复用统一的运行状态投影，把 `queued`、`running`、终态和 `archived` 分别映射到看板状态。绑定期间任务可能已经完成，因此不能缓存任务创建时的状态，也不能由前端补写“进行中”或“待确认”。临时 `ephemeral` 任务不创建“我的任务”Issue。
 
+executor 按设备 ID 和运行任务 ID 查找绑定。记录新的状态观测时间时，SQLite 同时返回需要核对状态的 Issue ID。绑定更新和 Issue 状态变更在同一事务中提交。
+
 ## 列表刷新
 
 任务列表由 Wework 在启动、显式刷新或设备状态变化时请求，不再由固定 interval 轮询触发。

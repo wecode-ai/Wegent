@@ -102,6 +102,19 @@ export interface ComponentPaths {
   contentSha256: Record<ManagedComponentId, string>
 }
 
+export interface ComponentCacheUsage {
+  directories: number
+  bytes: number
+  /** A stage or activation was in flight, so nothing was measured or removed. */
+  deferred?: boolean
+}
+
+interface SupersededBlob {
+  id: ManagedComponentId
+  archiveSha256: string
+  path: string
+}
+
 interface ResolvedComponent {
   id: ManagedComponentId
   path: string
@@ -844,6 +857,18 @@ export class ComponentUpdateManager {
    */
   private async pruneSupersededBlobs(state: ComponentState): Promise<void> {
     if (this.activeStage || state.activationInProgress) return
+    for (const target of await this.supersededBlobs(state)) {
+      await rm(target.path, { recursive: true, force: true })
+      this.log({
+        event: 'component-blob-pruned',
+        id: target.id,
+        archiveSha256: target.archiveSha256,
+      })
+    }
+  }
+
+  private async supersededBlobs(state: ComponentState): Promise<SupersededBlob[]> {
+    const targets: SupersededBlob[] = []
     for (const [id, keep] of retainedBlobs(state)) {
       const directory = join(this.root, 'blobs', id)
       let entries
@@ -855,10 +880,62 @@ export class ComponentUpdateManager {
       }
       for (const entry of entries) {
         if (!entry.isDirectory() || !isSha256(entry.name) || keep.has(entry.name)) continue
-        await rm(join(directory, entry.name), { recursive: true, force: true })
-        this.log({ event: 'component-blob-pruned', id, archiveSha256: entry.name })
+        targets.push({ id, archiveSha256: entry.name, path: join(directory, entry.name) })
       }
     }
+    return targets
+  }
+
+  /**
+   * The targets a settled launch may reclaim, or `null` when a stage or an
+   * activation is in flight and nothing can be measured yet. `null` is distinct
+   * from an empty list so callers can report "not now" instead of "nothing here".
+   */
+  private async settledSupersededBlobs(): Promise<SupersededBlob[] | null> {
+    const state = await this.readState()
+    if (this.activeStage || state.activationInProgress) return null
+    return this.supersededBlobs(state)
+  }
+
+  /** What a sweep would reclaim right now, without removing anything. */
+  async componentCacheUsage(): Promise<ComponentCacheUsage> {
+    const targets = await this.settledSupersededBlobs()
+    if (!targets) return { directories: 0, bytes: 0, deferred: true }
+    let bytes = 0
+    for (const target of targets) bytes += await directoryBytes(target.path)
+    return { directories: targets.length, bytes }
+  }
+
+  /** Reclaim superseded component blobs. Safe to call from a settled launch. */
+  async pruneCache(): Promise<ComponentCacheUsage> {
+    const targets = await this.settledSupersededBlobs()
+    if (!targets) return { directories: 0, bytes: 0, deferred: true }
+    let bytes = 0
+    let directories = 0
+    let interrupted = false
+    for (const target of targets) {
+      // Selection happened once, so re-check the two things that could have
+      // changed since: a stage may have started, and a stage that reused this
+      // directory may have committed it to `pending`. Stop rather than guess.
+      if (this.activeStage) {
+        interrupted = true
+        break
+      }
+      if (retainedBlobs(await this.readState()).get(target.id)?.has(target.archiveSha256)) continue
+      const size = await directoryBytes(target.path)
+      await rm(target.path, { recursive: true, force: true })
+      this.log({
+        event: 'component-blob-pruned',
+        id: target.id,
+        archiveSha256: target.archiveSha256,
+      })
+      bytes += size
+      directories += 1
+    }
+    // Totals always cover what was actually removed. `deferred` marks a sweep
+    // that stopped early, so a caller can report it as unfinished instead of
+    // reading a small total as a completed cleanup.
+    return interrupted ? { directories, bytes, deferred: true } : { directories, bytes }
   }
 }
 
@@ -1022,6 +1099,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isText(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
+}
+
+async function directoryBytes(path: string): Promise<number> {
+  let total = 0
+  for (const entry of await readdir(path, { withFileTypes: true })) {
+    const child = join(path, entry.name)
+    if (entry.isDirectory()) total += await directoryBytes(child)
+    else if (entry.isFile()) total += (await stat(child)).size
+  }
+  return total
 }
 
 function retainedBlobs(state: ComponentState): Map<ManagedComponentId, Set<string>> {

@@ -40,21 +40,19 @@ export function projectRuntimeConversationTurns(
 ): WorkbenchMessage[] {
   // A child can keep streaming after guidance splits its parent's display
   // message, or after the root starts another turn. Resolve ownership first.
-  const blocks = turns.flatMap((turn) => processingBlocks(turn.items));
-  const nonSubagentParentIds = new Set(
-    blocks
-      .filter((block) => block.type !== "subagent")
-      .map((block) => block.id),
-  );
-  const blocksById = new Map(
-    nestWorkbenchProcessingBlocks(blocks)
-      .filter((block) => block.type === "subagent")
-      .map((block) => [block.id, block]),
-  );
+  const hierarchy = turns.some((turn) =>
+    turn.items.some(
+      (item) =>
+        item.type === "block" &&
+        (item.block.type === "subagent" || item.block.parentToolUseId),
+    ),
+  )
+    ? resolveBlockHierarchy(turns)
+    : undefined;
   return turns.flatMap((turn) => {
     const cached = textTurnProjections.get(turn);
     if (cached) return cached;
-    const messages = projectTurn(turn, blocksById, nonSubagentParentIds);
+    const messages = projectTurn(turn, hierarchy);
     // Tool blocks can share ownership across turns; only text turns are local.
     if (
       turn.items.every(
@@ -67,6 +65,21 @@ export function projectRuntimeConversationTurns(
     }
     return messages;
   });
+}
+
+function resolveBlockHierarchy(turns: RuntimeConversationTurn[]) {
+  const blocks = turns.flatMap((turn) => processingBlocks(turn.items));
+  const nonSubagentParentIds = new Set(
+    blocks
+      .filter((block) => block.type !== "subagent")
+      .map((block) => block.id),
+  );
+  const blocksById = new Map(
+    nestWorkbenchProcessingBlocks(blocks)
+      .filter((block) => block.type === "subagent")
+      .map((block) => [block.id, block]),
+  );
+  return { blocksById, nonSubagentParentIds };
 }
 
 function projectUserItem(
@@ -95,8 +108,7 @@ function projectUserItem(
 
 function projectTurn(
   turn: RuntimeConversationTurn,
-  blocksById: ReadonlyMap<string, ProcessingBlock>,
-  nonSubagentParentIds: ReadonlySet<string>,
+  hierarchy: ReturnType<typeof resolveBlockHierarchy> | undefined,
 ): WorkbenchMessage[] {
   // A send cancelled before native turn/start has no backend history to keep.
   // Do not project its optimistic prompt after a later turn has taken the tail.
@@ -194,17 +206,17 @@ function projectTurn(
       }
       continue;
     }
-    if (item.type === "block") {
+    if (item.type === "block" && hierarchy) {
       // An unloaded parent does not turn a child into root output. The flat
       // canonical items retain it until its parent is available.
       if (
         item.block.parentToolUseId &&
-        !nonSubagentParentIds.has(item.block.parentToolUseId)
+        !hierarchy.nonSubagentParentIds.has(item.block.parentToolUseId)
       )
         continue;
       assistantItems.push({
         ...item,
-        block: blocksById.get(item.block.id) ?? item.block,
+        block: hierarchy.blocksById.get(item.block.id) ?? item.block,
       });
     } else {
       assistantItems.push(item);

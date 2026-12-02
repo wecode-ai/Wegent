@@ -96,7 +96,9 @@ jobs:
                 packages/chat-core/*|packages/collaboration/src/conversation/*|\
                 packages/collaboration/src/markdown/*|packages/collaboration/src/controls/*|\
                 packages/collaboration/src/composer/*|\
-                executor/src/runtime_work/*|executor/src/agents/codex/*)
+                executor/src/runtime_work/*|executor/src/agents/codex/*|\
+                executor/src/local/app_ipc*|executor/src/local/event_stream.rs|\
+                executor/crates/execution-stream/*|executor/crates/task-store/*)
                   echo 'renderer_profile=true' >> "$GITHUB_OUTPUT"
                   break
                   ;;
@@ -1458,7 +1460,7 @@ jobs:
           publish: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
           include-backend: ${{ env.MACOS_COMPLETE_BUILD }}
 
-      - name: Enforce renderer performance budgets
+      - name: Enforce renderer and executor performance budgets
         id: renderer-profile
         if: needs.changes.outputs.wework_desktop_renderer_profile == 'true'
         timeout-minutes: 8

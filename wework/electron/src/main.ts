@@ -2034,6 +2034,7 @@ function installApplicationMenu(): void {
     openDevTools: window => openWindowDevTools(window),
     openLogDirectory: openApplicationLogDirectory,
     openProcessExplorer: openProcessExplorerWindow,
+    cleanupComponentCache: cleanupComponentCacheFromMenu,
     showMain: reactivateMainWindow,
     quit: () => requestApplicationShutdown(() => app.quit()),
     openExternal: url => shell.openExternal(url),
@@ -2044,6 +2045,122 @@ function installApplicationMenu(): void {
   // follows the in-app language instead of the system locale.
   applicationMenu.setLanguage(app.getLocale())
   syncApplicationMenuCapabilities()
+}
+
+/**
+ * Offers to reclaim the managed-component blobs that the committed component
+ * state no longer references. Every failure surfaces as a native dialog, so the
+ * entry never becomes a click that silently does nothing; the menu stays
+ * available and the user can retry.
+ */
+async function cleanupComponentCacheFromMenu(): Promise<void> {
+  const window = applicationMenuWindow()
+  if (!window || window.isDestroyed()) return
+  // The locale bundle is read here rather than outside the boundary: a broken
+  // install must still be able to say that the cleanup failed.
+  let copy: Record<string, string> = {}
+  try {
+    copy = await readNativeDialogCopy(nativeDialogLanguage)
+    await offerComponentCacheCleanup(window, copy)
+  } catch (error) {
+    console.error('[component-cache] cleanup failed', error)
+    const fallback = fallbackDialogCopy(nativeDialogLanguage)
+    await dialog.showMessageBox(window, {
+      type: 'error',
+      message: copy.component_cache_failed ?? fallback.failed,
+      buttons: [copy.component_cache_dismiss ?? fallback.dismiss],
+      defaultId: 0,
+      cancelId: 0,
+    })
+  }
+}
+
+async function offerComponentCacheCleanup(
+  window: BrowserWindow,
+  copy: Record<string, string>
+): Promise<void> {
+  const controller = componentUpdates
+  if (!controller) throw new Error('The desktop components are not prepared yet')
+  const usage = await controller.componentCacheUsage()
+  if (usage.deferred) {
+    await dialog.showMessageBox(window, {
+      type: 'info',
+      message: copy.component_cache_busy,
+      buttons: [copy.component_cache_dismiss],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    return
+  }
+  if (usage.directories === 0) {
+    await dialog.showMessageBox(window, {
+      type: 'info',
+      message: copy.component_cache_empty,
+      buttons: [copy.component_cache_dismiss],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    return
+  }
+  const { response } = await dialog.showMessageBox(window, {
+    type: 'question',
+    message: copy.component_cache_title,
+    detail: nativeDialogTemplate(copy.component_cache_description, {
+      count: String(usage.directories),
+      size: formatComponentCacheSize(usage.bytes),
+    }),
+    buttons: [copy.component_cache_dismiss, copy.component_cache_confirm],
+    defaultId: 1,
+    cancelId: 0,
+  })
+  if (response !== 1) return
+  const reclaimed = await controller.pruneCache()
+  // A stage can start while the confirmation is open, which leaves the sweep
+  // unfinished. Report that rather than a completed cleanup of zero bytes.
+  if (reclaimed.deferred) {
+    await dialog.showMessageBox(window, {
+      type: 'info',
+      message: reclaimed.directories
+        ? nativeDialogTemplate(copy.component_cache_partial, {
+            size: formatComponentCacheSize(reclaimed.bytes),
+          })
+        : copy.component_cache_busy,
+      buttons: [copy.component_cache_dismiss],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    return
+  }
+  await dialog.showMessageBox(window, {
+    type: 'info',
+    message: nativeDialogTemplate(copy.component_cache_done, {
+      size: formatComponentCacheSize(reclaimed.bytes),
+    }),
+    buttons: [copy.component_cache_dismiss],
+    defaultId: 0,
+    cancelId: 0,
+  })
+}
+
+/** Used only when the locale bundle cannot be read, so the dialog still speaks. */
+function fallbackDialogCopy(language: string | undefined): { failed: string; dismiss: string } {
+  return (language ?? app.getLocale()).toLowerCase().startsWith('en')
+    ? { failed: 'The component cache could not be cleaned up.', dismiss: 'Close' }
+    : { failed: '组件缓存清理失败。', dismiss: '关闭' }
+}
+
+function nativeDialogTemplate(template: string, values: Record<string, string>): string {
+  return Object.entries(values).reduce(
+    (text, [key, value]) => text.replaceAll(`{{${key}}}`, value),
+    template
+  )
+}
+
+function formatComponentCacheSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
 function openWindowDevTools(window: BrowserWindow): void {
