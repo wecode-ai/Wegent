@@ -601,6 +601,7 @@ pub struct RuntimeWorkRpcHandler {
     quota_wake: Arc<tokio::sync::Notify>,
     failed_goal_writes: Arc<Mutex<HashSet<String>>>,
     queue_restore_failed: bool,
+    queue_isolation: Arc<turn_queue_store::Isolation>,
     queue_reconciled: Arc<AtomicBool>,
     quota_waker_started: Arc<AtomicBool>,
     preparing_turns: Arc<Mutex<HashMap<String, PreparingTurn>>>,
@@ -1097,7 +1098,7 @@ impl RuntimeWorkRpcHandler {
         }
         let automation_store =
             AutomationStore::new(super::store::runtime_work_dir().join("automations.json"));
-        if turn_queue_read {
+        if turn_queue_read && persisted_turns.isolation.tasks.is_empty() {
             automation_rpc::reconcile_interrupted_runs(
                 &automation_store,
                 &queued_turns,
@@ -1137,6 +1138,7 @@ impl RuntimeWorkRpcHandler {
             quota_wake: Arc::new(tokio::sync::Notify::new()),
             failed_goal_writes: Arc::default(),
             queue_restore_failed: !turn_queue_read,
+            queue_isolation: Arc::new(persisted_turns.isolation),
             queue_reconciled: Arc::default(),
             quota_waker_started: Arc::new(AtomicBool::new(false)),
             preparing_turns: Arc::new(Mutex::new(HashMap::new())),

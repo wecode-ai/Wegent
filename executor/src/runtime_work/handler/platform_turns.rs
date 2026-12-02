@@ -583,29 +583,27 @@ impl RuntimeWorkRpcHandler {
         let Some((key, binding)) = binding else {
             if let Some((attempt, deliver)) = suspended() {
                 let key = command_journal::key(&session, &attempt);
-                let previous = {
-                    let mut journal = self
-                        .command_journal
-                        .lock()
-                        .expect("command journal poisoned");
-                    journal.get_mut(&key).and_then(|command| {
+                let cancelled = self
+                    .command_journal
+                    .lock()
+                    .expect("command journal poisoned")
+                    .get_mut(&key)
+                    .is_some_and(|command| {
                         if command.state != command_journal::CommandState::AwaitingUser {
-                            return None;
+                            return false;
                         }
-                        let previous = command.clone();
                         command.state = command_journal::CommandState::Cancelled;
-                        Some(previous)
-                    })
-                };
-                if let Some(previous) = previous {
-                    if let Err(error) = self.persist_changed_command_locked(previous).await {
+                        true
+                    });
+                if cancelled {
+                    if let Err(error) = self.write_commands_locked(&[&key]).await {
                         log_executor_event(
                             "suspended cancellation persistence failed",
                             &[("code", error.code)],
                         );
-                        return false;
                     }
                 }
+                // The engine already consumed the interaction; this future owns its terminal event.
                 drop(operation);
                 return deliver.await;
             }

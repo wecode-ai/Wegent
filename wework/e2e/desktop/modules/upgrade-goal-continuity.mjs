@@ -159,6 +159,8 @@ export function createUpgradeGoalContinuity(pair, control, timeoutMs, executorHo
       )
       const paused = await rpc('runtime.tasks.goal.set', { address, status: 'paused' })
       assert.equal(paused.goal.status, 'paused')
+      if (stage === 'upgrade' && preservedDigest)
+        assert.equal(requests, armedAt, 'Legacy inference started before the target paused the Goal')
       holding = false
       for (const [response, id] of held) finish(response, id)
       held.clear()

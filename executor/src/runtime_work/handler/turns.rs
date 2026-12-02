@@ -105,6 +105,7 @@ fn initial_turn_presentation(request: &ExecutionRequest) -> Option<(String, Opti
 
 #[derive(Default)]
 pub(super) struct RuntimeTurnQueueState {
+    pub(super) isolation: turn_queue_store::Isolation,
     pub(super) queued_turns: VecDeque<SpawnTurnRequest>,
     pub(super) active_goal_turns: HashMap<String, SpawnTurnRequest>,
     pub(super) commands: command_journal::CommandJournal,
@@ -259,6 +260,11 @@ impl RuntimeWorkRpcHandler {
         previous: Option<&RuntimeTurnScheduler>,
         starting: &[SpawnTurnRequest],
     ) -> Result<(), AppIpcError> {
+        for turn in starting {
+            self.queue_isolation
+                .check(&turn.local_task_id)
+                .map_err(|error| AppIpcError::new("runtime_queue_failed", error.to_string()))?;
+        }
         let admissions = previous.map(|previous| {
             (
                 previous
@@ -1112,14 +1118,18 @@ impl RuntimeWorkRpcHandler {
 
     async fn commit_queue_changes(
         &self,
-        changes: turn_queue_store::Changes,
+        mut changes: turn_queue_store::Changes,
     ) -> Result<(), AppIpcError> {
         if self.queue_restore_failed {
             return Err(AppIpcError::new(
                 "runtime_queue_failed",
-                "Cannot update unreadable runtime queue",
+                format!(
+                    "Cannot update unreadable runtime queue. {}",
+                    turn_queue_store::REPAIR
+                ),
             ));
         }
+        changes.isolation = self.queue_isolation.clone();
         let path = self.turn_queue_path.clone();
         tokio::task::spawn_blocking(move || {
             turn_queue_store::write(&path, changes).map_err(|error| error.to_string())
@@ -3695,6 +3705,50 @@ mod tests {
         let reopened = read_runtime_turn_state(&path).unwrap();
         assert_eq!(reopened.queued_turns[0].local_task_id, "waiting");
         assert!(reopened.active_goal_turns.contains_key("active"));
+    }
+
+    #[test]
+    fn damaged_payload_isolates_its_task_and_survives_reconciliation() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(turn_queue_store::FILE_NAME);
+        let turns = VecDeque::from([scheduled_turn("broken"), scheduled_turn("healthy")]);
+        let goals = HashMap::from([("broken".into(), scheduled_turn("broken"))]);
+        write_runtime_turn_state(&path, &turns, &goals, &Default::default()).unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute("UPDATE records SET data=x'01' WHERE kind=2", [])
+            .unwrap();
+        let restored = read_runtime_turn_state(&path).unwrap();
+        assert_eq!(restored.queued_turns.len(), 1);
+        assert_eq!(restored.queued_turns[0].local_task_id, "healthy");
+        assert!(restored.active_goal_turns.is_empty());
+        let isolation = Arc::new(restored.isolation);
+        assert!(turn_queue_store::write(
+            &path,
+            turn_queue_store::Changes {
+                isolation: isolation.clone(),
+                goals: vec![("broken".into(), None)],
+                ..Default::default()
+            }
+        )
+        .is_err());
+        turn_queue_store::write(
+            &path,
+            turn_queue_store::Changes {
+                isolation,
+                replace: true,
+                goals: vec![("new".into(), Some(scheduled_turn("new")))],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let reopened = read_runtime_turn_state(&path).unwrap();
+        assert!(reopened.active_goal_turns.contains_key("new"));
+        assert!(reopened.isolation.tasks.contains("broken"));
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM records", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            3
+        );
     }
 
     #[test]
