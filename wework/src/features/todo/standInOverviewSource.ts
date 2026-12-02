@@ -178,7 +178,18 @@ export function createStandInOverviewSource(initial: {
         const proposal = await next.api!.proposal(next.userId, next.deviceId!, next.roleId)
         if (generation === revision && listeners.size)
           publish({
-            proposal: proposal && !settled.has(proposal.id) ? proposal : null,
+            proposal:
+              proposal && !settled.has(proposal.id)
+                ? {
+                    ...proposal,
+                    createdAt:
+                      proposal.createdAt ??
+                      (snapshot.proposal?.id === proposal.id
+                        ? snapshot.proposal.createdAt
+                        : undefined) ??
+                      new Date().toISOString(),
+                  }
+                : null,
             proposalError: null,
           })
       } catch (cause) {

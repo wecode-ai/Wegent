@@ -6238,7 +6238,6 @@
       "ghost_private_preferences": "Private preferences",
       "ghost_private_preferences_placeholder": "For example, reply in English, start with the takeaway, then list action items.",
       "ghost_private_preferences_help": "Once saved, the assistant uses these preferences only in private chats with you.",
-      "ghost_empty_prompt": "None set",
       "ghost_show_evidence": "View work examples and independent evaluation",
       "ghost_applies_to": "These instructions apply to this assistant’s future work, including connected sources.",
       "ghost_actual": "Actual assistant response",
@@ -6330,8 +6329,7 @@
           "unchanged": "No improvement proposed"
         }
       },
-      "ghost_current": "Current instructions",
-      "ghost_restore_to": "Instructions after undo",
+      "ghost_restore_to": "Changes on undo",
       "ghost_undo": "Confirm undo",
       "proposal_title": "Confirm these changes",
       "proposal_accepted": "Settings applied",
@@ -6474,7 +6472,6 @@
       "workspace_new_tasks_only": "Applies to new tasks; existing tasks and conversations keep their current workspace.",
       "before_change": "Before",
       "after_change": "After",
-      "instructions_cleared": "Clear instructions",
       "connection_added": "Add connection",
       "connection_updated": "Update connection",
       "connection_removed": "Remove connection",

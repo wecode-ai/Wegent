@@ -16,8 +16,13 @@ pub(super) fn manual_proposal_on(
     role: Option<&str>,
 ) -> Result<Value, TaskRuntimeError> {
     let mut proposal = get_item_from(connection, &proposal_key(user, role), "stand_in_proposal")?
-        .map(|row| row.metadata)
-        .filter(|value| value["status"] == "pending")
+        .filter(|row| row.metadata["status"] == "pending")
+        .map(|row| {
+            let mut proposal = row.metadata;
+            // The same slot is overwritten for each new proposal.
+            proposal["createdAt"] = json!(row.updated_at);
+            proposal
+        })
         .unwrap_or(Value::Null);
     if proposal.is_object() {
         super::personal_stand_in::migrate_personal_settings(&mut proposal["settings"])?;
@@ -145,8 +150,9 @@ impl LocalTaskStore {
         connection.execute_batch(
             "ROLLBACK TO validate_stand_in_proposal; RELEASE validate_stand_in_proposal",
         )?;
-        let proposal = json!({"id":Uuid::new_v4().to_string(),"userId":user,"roleId":role,"summary":summary,"settings":settings,"status":"pending","continuation":continuation});
-        connection.execute("INSERT INTO loop_items (id,resource_type,metadata,created_at,updated_at) VALUES (?1,'stand_in_proposal',?2,?3,?3) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,updated_at=excluded.updated_at", params![proposal_key(user,role),proposal.to_string(),now()])?;
+        let created_at = now();
+        let proposal = json!({"createdAt":created_at,"id":Uuid::new_v4().to_string(),"userId":user,"roleId":role,"summary":summary,"settings":settings,"status":"pending","continuation":continuation});
+        connection.execute("INSERT INTO loop_items (id,resource_type,metadata,created_at,updated_at) VALUES (?1,'stand_in_proposal',?2,?3,?3) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,updated_at=excluded.updated_at", params![proposal_key(user,role),proposal.to_string(),created_at])?;
         connection.commit()?;
         Ok(proposal)
     }

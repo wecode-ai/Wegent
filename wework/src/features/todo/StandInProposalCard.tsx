@@ -170,12 +170,12 @@ export function StandInProposalCard({
       aria-label={title}
       data-testid={result ? 'stand-in-proposal-result' : 'stand-in-proposal'}
       role={result ? 'status' : undefined}
-      className="mb-3 flex max-h-[45vh] shrink-0 flex-col overflow-hidden rounded-lg border border-border"
+      className="mb-3 flex shrink-0 flex-col overflow-hidden rounded-lg border border-border"
     >
       <header className="shrink-0 border-b border-border px-4 py-3">
         <h2 className="font-medium">{title}</h2>
       </header>
-      <div className="min-h-0 overflow-y-auto px-4" data-testid="stand-in-proposal-details">
+      <div className="px-4" data-testid="stand-in-proposal-details">
         <p className="break-words border-b border-border py-3 text-sm leading-relaxed text-text-secondary">
           {proposal.summary}
         </p>

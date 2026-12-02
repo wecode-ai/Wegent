@@ -260,7 +260,7 @@ impl RuntimeWorkRpcHandler {
                     "collectObservation",
                     source["providerId"].as_str(),
                     {
-                        let mut input = json!({"source":source,"checkpoint":observation["checkpoint"],"force":force});
+                        let mut input = json!({"observationId":id,"source":source,"checkpoint":observation["checkpoint"],"force":force});
                         if let Some(since) = review_feedback_since { input["includeReviewFeedback"] = json!(true); input["reviewFeedbackSince"] = json!(since); }
                         input
                     },

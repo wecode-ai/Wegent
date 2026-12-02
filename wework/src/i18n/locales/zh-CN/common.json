@@ -6227,7 +6227,6 @@
       "ghost_private_preferences": "私人偏好",
       "ghost_private_preferences_placeholder": "例如，用中文回复，先给结论，再列待办。",
       "ghost_private_preferences_help": "保存后，助理只在与你私聊时参考这些偏好。",
-      "ghost_empty_prompt": "未设置",
       "ghost_show_evidence": "查看工作案例和独立评测",
       "ghost_applies_to": "这项职责用于此助理今后的工作，包括已连接的来源。",
       "ghost_actual": "助理当时的答复",
@@ -6311,8 +6310,7 @@
           "unchanged": "本轮未提出改进建议"
         }
       },
-      "ghost_current": "当前职责",
-      "ghost_restore_to": "撤回后恢复为",
+      "ghost_restore_to": "撤回将产生以下改动",
       "ghost_undo": "确认撤回本次调整",
       "proposal_title": "确认这次调整",
       "proposal_accepted": "配置已应用",
@@ -6455,7 +6453,6 @@
       "workspace_new_tasks_only": "新任务使用新配置，已有任务和会话保留原工作区。",
       "before_change": "修改前",
       "after_change": "修改后",
-      "instructions_cleared": "清空说明",
       "connection_added": "新增连接",
       "connection_updated": "更新连接",
       "connection_removed": "移除连接",
