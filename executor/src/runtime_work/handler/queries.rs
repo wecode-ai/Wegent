@@ -922,7 +922,7 @@ impl RuntimeWorkRpcHandler {
         )
         .await;
         let CodexTranscriptPage {
-            thread,
+            mut thread,
             before_cursor: page_before_cursor,
             after_cursor: page_after_cursor,
         } = match transcript_page {
@@ -1015,6 +1015,19 @@ impl RuntimeWorkRpcHandler {
                 return Err(error.0);
             }
         };
+        for turn in thread["turns"].as_array_mut().into_iter().flatten() {
+            let children = super::super::transcript::unsettled_children_of_interrupted_turn(turn);
+            for id in children {
+                if let Ok(snapshot) = self
+                    .read_codex_recent_turns_with_client(&codex_client, &id)
+                    .await
+                {
+                    if let Some(status) = snapshot.inactive_subagent_status() {
+                        turn["childTerminalStatuses"][id] = json!(status);
+                    }
+                }
+            }
+        }
         let handler = self.clone();
         let input = super::queries_projection::TranscriptProjectionInput {
             payload,

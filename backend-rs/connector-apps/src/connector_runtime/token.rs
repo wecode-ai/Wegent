@@ -8,12 +8,12 @@
 //! (the router is mounted under the `/connector-runtime` prefix in
 //! `app/api/api.py`, so the full route is `/api/connector-runtime/token`).
 //!
-//! The route depends on `get_current_user`, so it accepts an ordinary user
-//! session (`app.core.security.get_current_user`) rather than a connector
-//! token. On success it mints a 15-minute `wegent-connector-runtime` access
-//! token scoped to `connectors:invoke` with `create_access_token`
-//! (`app/core/security.py`), signing the same claim set and field order the
-//! connector-token verifier consumes.
+//! The route accepts an ordinary user session or a personal device API key
+//! (`RuntimeAccount`) rather than a connector token. On success it mints a
+//! 15-minute `wegent-connector-runtime` access token scoped to
+//! `connectors:invoke` with `create_access_token` (`app/core/security.py`),
+//! signing the same claim set and field order the connector-token verifier
+//! consumes.
 //!
 //! Re-opened 2026-10-12 (round 6): after merging canonical d563d745f (which
 //! applied the download-token response_jwt rule), the
@@ -31,7 +31,7 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::Serialize;
 
 use crate::ConnectorState;
-use crate::auth::SessionUser;
+use crate::auth::RuntimeAccount;
 use crate::config::AuthConfig;
 use crate::http_compat::FastApiError;
 
@@ -42,11 +42,11 @@ use super::models::ConnectorTokenResponse;
 const CONNECTOR_TOKEN_MINUTES: i64 = 15;
 
 /// POST /api/connector-runtime/token: mint a connector-scoped access token for
-/// the authenticated user.
+/// the authenticated user or personal device API key owner.
 #[brz_http_server::post("/api/connector-runtime/token")]
 async fn issue_connector_token(
     #[inject(state)] state: &Arc<ConnectorState>,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
 ) -> Result<ConnectorTokenResponse, FastApiError> {
     let access_token = create_connector_token(&state.auth, &user.user_name, user.id)?;
     Ok(ConnectorTokenResponse {
@@ -188,5 +188,149 @@ mod tests {
     #[test]
     fn expires_in_matches_the_source_constant() {
         assert_eq!(CONNECTOR_TOKEN_MINUTES * 60, 900);
+    }
+
+    struct RejectModelKeys;
+
+    impl wegent_identity::runtime_model_auth::PersonalModelKeyReader for RejectModelKeys {
+        fn owner_id<'a>(
+            &'a self,
+            _token: &'a str,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<i32, wegent_identity::auth::AuthFailure>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async { Err(wegent_identity::auth::AuthFailure::InvalidCredentials) })
+        }
+    }
+
+    #[tokio::test]
+    async fn runtime_account_accepts_personal_device_key_and_rejects_invalid_key() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Row, Value as SqlValue};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let accept_key = Arc::new(AtomicBool::new(true));
+        let accept_in_db = Arc::clone(&accept_key);
+        let fixture = MysqlRows::start_results(move |sql| {
+            if sql.contains("FROM api_keys") {
+                let row: Row = vec![
+                    ("user_id", SqlValue::I32(3128)),
+                    ("key_type", SqlValue::Text("personal".into())),
+                    ("expires_at", SqlValue::Null),
+                ];
+                let rows = if accept_in_db.load(Ordering::Acquire) {
+                    vec![row.clone()]
+                } else {
+                    Vec::new()
+                };
+                return (row, rows);
+            }
+            if sql.contains("FROM users") {
+                let row: Row = vec![
+                    ("users_id", SqlValue::I32(3128)),
+                    ("users_user_name", SqlValue::Text("shengbin".into())),
+                    ("users_password_hash", SqlValue::Text(String::new())),
+                    ("users_email", SqlValue::Null),
+                    ("users_git_info", SqlValue::Text("{}".into())),
+                    ("users_is_active", SqlValue::I8(1)),
+                    ("users_role", SqlValue::Text("user".into())),
+                    ("users_auth_source", SqlValue::Text("oidc".into())),
+                    ("users_preferences", SqlValue::Text("{}".into())),
+                    ("users_created_at", SqlValue::DateTime),
+                    ("users_updated_at", SqlValue::DateTime),
+                ];
+                return (row.clone(), vec![row]);
+            }
+            panic!("unexpected query in token auth test: {sql}");
+        })
+        .await;
+
+        let auth = config();
+        let state = Arc::new(ConnectorState {
+            tasks_table: "tasks",
+            mysql: fixture.mysql.clone(),
+            auth: auth.clone(),
+        });
+        let auth_services = Arc::new(wegent_identity::AuthServices {
+            jwt_secret_keys: vec![Arc::from(auth.jwt_key.as_str())],
+            jwt_algorithm: auth.algorithm.clone(),
+            auth,
+            mysql: fixture.mysql.clone(),
+            internal_chat: crate::config::InternalChatConfig {
+                internal_service_token: None,
+                max_extracted_text_length: 0,
+                attachment_inject_max_chars: 0,
+            },
+            user_reader: Arc::new(wegent_identity::user_reader::PublicUserReader::new(
+                fixture.mysql.clone(),
+            )),
+            runtime_model_keys: Arc::new(RejectModelKeys),
+        });
+        let router = crate::routes(state).unwrap();
+        let server = brz_http_server::Server::bind_with_authenticator(
+            "127.0.0.1:0".parse().unwrap(),
+            router,
+            crate::auth::AppAuthenticator::new(auth_services),
+        )
+        .await
+        .unwrap();
+        let address = server.local_addr().unwrap();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let server_task = tokio::spawn(async move {
+            let _ = server
+                .serve_until(async {
+                    let _ = stop_rx.await;
+                })
+                .await;
+        });
+
+        let client = brz_http::Client::builder().build().unwrap();
+        let url = format!("http://{address}/api/connector-runtime/token");
+
+        let ok_response = client
+            .post(&url)
+            .unwrap()
+            .bearer_auth("wg-valid-device-key")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_response.status().as_u16(), 200);
+        let body: serde_json::Value = ok_response.json().await.unwrap();
+        assert_eq!(body["token_type"], "bearer");
+        assert_eq!(body["expires_in"], 900);
+        let token = body["access_token"].as_str().unwrap();
+        let mut validation = jsonwebtoken::Validation::new(Algorithm::HS256);
+        validation.validate_aud = false;
+        validation.required_spec_claims.clear();
+        let claims = jsonwebtoken::decode::<serde_json::Value>(
+            token,
+            &DecodingKey::from_secret(b"test-key"),
+            &validation,
+        )
+        .unwrap()
+        .claims;
+        assert_eq!(claims["sub"], "shengbin");
+        assert_eq!(claims["user_id"], 3128);
+        assert_eq!(claims["aud"], CONNECTOR_AUDIENCE);
+        assert_eq!(claims["scope"], CONNECTOR_SCOPE);
+        assert_eq!(claims["token_type"], CONNECTOR_TOKEN_TYPE);
+
+        accept_key.store(false, Ordering::Release);
+        let invalid_response = client
+            .post(&url)
+            .unwrap()
+            .bearer_auth("wg-invalid-device-key")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(invalid_response.status().as_u16(), 401);
+        let error_body: serde_json::Value = invalid_response.json().await.unwrap();
+        assert_eq!(error_body["detail"], "Invalid or expired API key");
+
+        let _ = stop_tx.send(());
+        let _ = server_task.await;
     }
 }

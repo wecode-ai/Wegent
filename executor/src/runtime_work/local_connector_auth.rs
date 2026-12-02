@@ -32,6 +32,7 @@ mod resolution;
 use resolution::resolve_request;
 mod connection_tools;
 mod diagnostics;
+mod dingtalk_account_auth;
 pub(crate) use connection_tools::{
     connection_auth_target, run_connection_tool, run_declared_plugin_tool,
 };

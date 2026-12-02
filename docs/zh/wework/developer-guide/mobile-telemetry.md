@@ -68,6 +68,7 @@ sequenceDiagram
 | `mobile_frame_health`                                  | `jank_rate`、`max_stall_ms`、掉帧与长卡顿计数 | 卡顿率与流畅度                                   |
 | `mobile_startup_completed`                             | `duration_ms`                                 | JS 启动到首次界面挂载耗时                        |
 | `mobile_screen_viewed`                                 | `screen`                                      | 页面使用分布                                     |
+| `mobile_ai_output_copied` | `output_kind` (assistant_message, code_block) | 主会话中已完成助手回复的整条消息或代码块成功写入剪贴板 |
 | `mobile_task_started`、`mobile_task_completed`         | 执行目标、耗时、结果、重试间隔                | 任务漏斗、成功率与延迟                           |
 
 每 30 秒写入一次前台心跳。应用被系统终止时没有结束事件，下次启动用最后一次心跳恢复近似使用时长。卡顿指标按 60 Hz 目标节律统计 `requestAnimationFrame` 回调间隔，连续 100 毫秒以上没有回调记为卡顿，500 毫秒以上单独计数。该口径覆盖 JS 与原生调度停顿，但不能单独拆分 GPU 渲染或原生 UI 线程内部耗时。

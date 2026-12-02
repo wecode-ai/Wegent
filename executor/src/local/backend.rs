@@ -47,6 +47,7 @@ mod config;
 mod connection;
 mod connection_controller;
 mod connection_service;
+mod connector_sync;
 mod extension;
 mod handlers;
 mod runtime_events;
@@ -192,6 +193,7 @@ pub struct LocalBackendRunner<
     /// Latest backend-assigned record route id for this Runtime registration.
     device_route_id: Arc<Mutex<Option<String>>>,
     external_plugin_auth_broker: bool,
+    connector_sync_trigger: Arc<Notify>,
 }
 
 impl<T, R> Drop for LocalBackendRunner<T, R>
@@ -386,6 +388,7 @@ where
             runtime_pull_pending: Arc::new(AtomicBool::new(false)),
             device_route_id: Arc::new(Mutex::new(None)),
             external_plugin_auth_broker: false,
+            connector_sync_trigger: Arc::new(Notify::new()),
         }
     }
 

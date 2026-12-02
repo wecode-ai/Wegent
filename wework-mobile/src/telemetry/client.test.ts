@@ -123,6 +123,24 @@ describe('mobile PostHog event boundary', () => {
     expect(event!.properties).not.toHaveProperty('file_path')
   })
 
+  it('allows only the copy kind through the assistant output boundary', () => {
+    for (const output_kind of ['assistant_message', 'code_block']) {
+      const event = sanitizeMobileCapture({
+        event: 'mobile_ai_output_copied',
+        properties: { output_kind, code: 'private snippet', language: 'example' },
+      })
+      expect(event?.properties).toMatchObject({ output_kind })
+      expect(event?.properties).not.toHaveProperty('code')
+      expect(event?.properties).not.toHaveProperty('language')
+    }
+    expect(
+      sanitizeMobileCapture({
+        event: 'mobile_ai_output_copied',
+        properties: { output_kind: 'private snippet' },
+      })
+    ).toBeNull()
+  })
+
   it('drops a retry event with an invalid previous result', () => {
     expect(
       sanitizeMobileCapture({

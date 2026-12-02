@@ -246,6 +246,12 @@ def validate_ack(payload: dict[str, Any], response: dict[str, Any]) -> str | Non
     metadata = payload["plugin_sync"]
     if type(response.get("success")) is not bool:
         return "Device returned invalid plugin acknowledgement success"
+    if response["success"] is False and response.keys().isdisjoint(
+        {"plugin_sync", "scope", "plugins"}
+    ):
+        error = response.get("error")
+        if isinstance(error, str) and error.strip():
+            return error
     acknowledgement = response.get("plugin_sync")
     if (
         not isinstance(acknowledgement, dict)
