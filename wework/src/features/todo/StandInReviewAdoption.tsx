@@ -1,5 +1,5 @@
-import { diffLines } from 'diff'
-import { useMemo, useState } from 'react'
+import { StandInPromptDiff } from './StandInPromptDiff'
+import { useState } from 'react'
 import { Textarea } from '@wegent/collaboration/controls/Textarea'
 import { Check } from 'lucide-react'
 import { Button } from '@wegent/collaboration/markdown/Button'
@@ -33,10 +33,6 @@ export function StandInReviewAdoption({
   const [error, setError] = useState<string | null>(null)
   const [edited, setEdited] = useState(candidate)
   const [confirmed, setConfirmed] = useState(false)
-  const changes = useMemo(
-    () => diffLines(baseline, edited).filter(part => part.added || part.removed),
-    [baseline, edited]
-  )
   const next = edited
   const applied =
     confirmed ||
@@ -85,26 +81,7 @@ export function StandInReviewAdoption({
                 />
               </label>
             ) : (
-              <div
-                className="overflow-hidden rounded-lg border border-border text-sm"
-                data-testid="stand-in-review-diff"
-              >
-                {changes.map((part, index) => (
-                  <div key={index} className={part.added ? 'bg-success/10' : 'bg-destructive/10'}>
-                    {part.value
-                      .replace(/\n$/, '')
-                      .split('\n')
-                      .map((line, i) => (
-                        <div key={i} className="flex gap-2 px-2 py-0.5">
-                          <span className={part.added ? 'text-success' : 'text-destructive'}>
-                            {part.added ? '+' : '−'}
-                          </span>
-                          <span className="min-w-0 whitespace-pre-wrap break-words">{line}</span>
-                        </div>
-                      ))}
-                  </div>
-                ))}
-              </div>
+              <StandInPromptDiff before={baseline} after={edited} testId="stand-in-review-diff" />
             )}
             <Button
               size="sm"

@@ -152,6 +152,7 @@ export function ScrollableMessageArea({
             ? onLoadSearchContext && (() => loadSearchContext('before'))
             : props.onLoadMoreBefore
         }
+        timelineItem={visibleSearchPage ? undefined : props.timelineItem}
         contentFooter={
           visibleSearchPage ? (
             visibleSearchPage.hasMoreAfter ? (
