@@ -29,15 +29,33 @@ export function createModelUsageReader(codexHome, marker, timeoutMs) {
   let before
 
   return async () => {
-    const { total: result, usageUpdates } = await waitForValue(
+    const {
+      total: result,
+      usageUpdates,
+      developerContextChanged,
+    } = await waitForValue(
       async () => {
         try {
           rollout ??= await findConversationRollout(sessions, marker)
           if (!rollout) return null
           const text = await readFile(rollout, 'utf8')
-          const events = text.slice(0, text.lastIndexOf('\n')).split('\n').filter(Boolean)
-          const totals = events
+          const events = text
+            .slice(0, text.lastIndexOf('\n'))
+            .split('\n')
+            .filter(Boolean)
             .map(line => JSON.parse(line))
+          const turnStart = events.findLastIndex(
+            event => event.type === 'event_msg' && event.payload?.type === 'task_started'
+          )
+          const developerContextChanged = events
+            .slice(turnStart + 1)
+            .some(
+              event =>
+                event.type === 'response_item' &&
+                event.payload?.type === 'message' &&
+                event.payload.role === 'developer'
+            )
+          const totals = events
             .filter(event => event.type === 'event_msg' && event.payload?.type === 'token_count')
             .map(event => event.payload.info?.total_token_usage)
             .filter(Boolean)
@@ -48,7 +66,9 @@ export function createModelUsageReader(codexHome, marker, timeoutMs) {
             lastTotal = usage.total_tokens
             usageUpdates++
           }
-          return usageUpdates ? { total: totals.at(-1), usageUpdates } : null
+          return usageUpdates
+            ? { total: totals.at(-1), usageUpdates, developerContextChanged }
+            : null
         } catch (error) {
           if (error.code !== 'ENOENT') throw error
           return null
@@ -76,6 +96,6 @@ export function createModelUsageReader(codexHome, marker, timeoutMs) {
       'Token totals disagree'
     )
     before = result
-    return { ...usage, usageUpdates }
+    return { ...usage, usageUpdates, developerContextChanged }
   }
 }

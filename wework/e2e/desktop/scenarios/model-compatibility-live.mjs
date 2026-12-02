@@ -112,10 +112,10 @@ export function createLiveModelCompatibility({
           prefix + code,
           TEXT_TURN_BUDGET
         )
-        // Codex can attach deferred runtime instructions on the first continuation.
-        // Compare two short follow-ups after that context has been attached.
+        // Deferred runtime instructions can arrive on either continuation.
+        // The absolute budget applies even when the comparison inputs differ.
         const inputCeiling = followupTokens + Math.max(2_000, Math.ceil(followupTokens * 0.25))
-        if (row.usage.input_tokens > inputCeiling) {
+        if (!row.usage.developerContextChanged && row.usage.input_tokens > inputCeiling) {
           row.failure ??= `Repeated follow-up used ${row.usage.input_tokens} input tokens (budget ${inputCeiling})`
         }
       })
