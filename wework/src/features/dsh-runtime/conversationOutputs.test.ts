@@ -17,7 +17,7 @@ describe('conversation image output projection', () => {
         createdAt: '',
         status: 'done',
         role: 'assistant',
-        content: `![Image](<${uri}> "Actual image prompt")`,
+        content: `![Image](<${uri}> "Actual image prompt")\n\n![Original](<${uri.replace('/outputs/generated-images/image.png', '/original.png')}> "Actual image prompt")`,
         blocks: [
           {
             id: 'native-image',
@@ -27,6 +27,7 @@ describe('conversation image output projection', () => {
             createdAt: 1,
             renderPayload: {
               kind: 'image_generation',
+              savedPath: `${workspacePath}/original.png`,
               source: {
                 type: 'workspace_file',
                 deviceId: 'executor-device',
@@ -40,7 +41,7 @@ describe('conversation image output projection', () => {
     ])
     expect(result.outputs).toEqual([
       {
-        id: `image:${path}`,
+        id: 'image:native-image',
         kind: 'image',
         resource: { kind: 'file', path },
         title: 'Actual image prompt',

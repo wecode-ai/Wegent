@@ -1,4 +1,8 @@
-import { getGeneratedImages, type GeneratedImageArtifact } from '@wegent/chat-core/generated-images'
+import {
+  getGeneratedImagePathAliases,
+  getGeneratedImages,
+  type GeneratedImageArtifact,
+} from '@wegent/chat-core/generated-images'
 import {
   isAbsoluteWorkspacePath,
   normalizeAbsoluteWorkspacePath,
@@ -56,8 +60,14 @@ export function projectAssistantImageGallery({
   const identities = new Set<string>()
   for (const image of getGeneratedImages(blocks, fallbackAlt)) {
     const identity = imageIdentity(image) ?? `native:${image.id}`
-    if (identities.has(identity)) continue
+    const known = identities.has(identity)
     identities.add(identity)
+    for (const alias of getGeneratedImagePathAliases(image)) {
+      identities.add(
+        JSON.stringify(['workspace', image.workspaceFile!.device_id, pathIdentity(alias)])
+      )
+    }
+    if (known) continue
     images.push(image)
   }
   const contentBySource = new Map<string, string>()
