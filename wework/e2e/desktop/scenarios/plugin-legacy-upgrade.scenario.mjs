@@ -1,3 +1,7 @@
+import {
+  createCloudProjectFixture,
+  openCloudProjectConversation,
+} from '../modules/cloud-checkpoint-flows.mjs'
 import { openCloudPluginProject, verifyCloudPluginTask } from '../modules/cloud-plugin-command.mjs'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
@@ -74,6 +78,7 @@ export async function createDesktopScenario({
   let pluginTools
   let updatePackages
   let current
+  let remoteProject
   const evidence = []
   const publishedReleases = new Map()
   const userHomeFor = release => join(homePath, `legacy-${release.version}`)
@@ -347,7 +352,14 @@ export async function createDesktopScenario({
           fixture,
           version,
           workspacePath,
-          workbenchReadyTimeoutMs
+          workbenchReadyTimeoutMs,
+          async () => {
+            if (remoteProject) {
+              await openCloudProjectConversation(control, remoteProject.projectRowSelector)
+            } else {
+              remoteProject = await createCloudProjectFixture(control, workspacePath)
+            }
+          }
         )
       : (await waitRuntime(fixture, version)).runtime.codex_link
     await verifyDeliveredFiles(fixture, pluginPath)

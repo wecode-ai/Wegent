@@ -36,7 +36,7 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn normalize_stand_in_agent(
         &self,
-        mut agent: Value,
+        agent: Value,
     ) -> Result<Value, AppIpcError> {
         if !matches!(agent["runtime"].as_str(), Some("codex" | "claude_code")) {
             return Err(AppIpcError::new(
@@ -44,6 +44,13 @@ impl RuntimeWorkRpcHandler {
                 "Choose a Codex or Claude Code agent",
             ));
         }
+        self.normalize_stand_in_agent_policy(agent).await
+    }
+
+    pub(super) async fn normalize_stand_in_agent_policy(
+        &self,
+        mut agent: Value,
+    ) -> Result<Value, AppIpcError> {
         if !agent["execution_policy"].is_object() || !agent["model_policy"].is_object() {
             return Err(AppIpcError::new(
                 "agent_configuration_required",

@@ -155,7 +155,20 @@ export function createDesktopScenario({
       }
     )
     assert.ok(subagents.done)
-    await control.command('clickWhenEnabled', '[data-testid="subagent-activity-chip"]')
+    const assistant = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`
+    const anchorId = 'anthropic-subagent-parent-reply'
+    await control.command('markElementWithText', assistant, {
+      text: SUBAGENT_DONE,
+      value: anchorId,
+      visible: true,
+    })
+    const parent = `${assistant}[data-e2e-anchor-id="${anchorId}"]`
+    const timeline = `${parent} [data-testid="final-processing-toggle"]`
+    await control.command('waitFor', timeline, { timeoutMs: uiTimeoutMs })
+    if ((await control.command('getAttribute', timeline, { value: 'aria-expanded' })) === 'false') {
+      await control.command('clickWhenEnabled', timeline)
+    }
+    await control.command('clickWhenEnabled', `${parent} [data-testid="subagent-activity-chip"]`)
     const childPanel = '[data-testid="subagent-conversation-scroll"]'
     await control.command('waitFor', childPanel, {
       text: SUBAGENT_RESULT,
@@ -164,7 +177,7 @@ export function createDesktopScenario({
     assert.ok(!(await control.command('getText', childPanel)).includes(SUBAGENT_DONE))
     const parentReply = await control.command(
       'getText',
-      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="assistant-message-content"]`
+      `${parent} [data-testid="assistant-message-content"]`
     )
     assert.ok(!parentReply.includes(SUBAGENT_RESULT))
     await control.command('click', '[data-testid="subagent-conversation-back"]')

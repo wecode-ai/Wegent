@@ -10,7 +10,8 @@ export async function openCloudPluginProject(
   fixture,
   version,
   workspacePath,
-  timeoutMs
+  timeoutMs,
+  openProject
 ) {
   const home = dirname(cloud.remoteCodexHome)
   await pluginApi(
@@ -26,7 +27,7 @@ export async function openCloudPluginProject(
     timeoutMs
   )
   const { createCloudProjectFixture } = await import('./cloud-checkpoint-flows.mjs')
-  await createCloudProjectFixture(control, workspacePath)
+  await (openProject ?? createCloudProjectFixture)(control, workspacePath)
   return resolve(home, 'capabilities', record.runtime.codex_link)
 }
 

@@ -66,6 +66,7 @@ export async function queueCloudQuotaGoals({
     const address = await readCloudProjectTask(control, cloud, workspacePath)
     const initial = await readQueuedTask(request, address)
     const { goal } = await request('runtime.tasks.goal.get', { address })
+    assert.ok(goal.threadId, 'The queued Goal must have a native thread')
     assert.equal(goal.objective, marker)
     assert.ok(['blocked', 'usageLimited'].includes(goal.status))
     assert.equal(plan.count, 1)
@@ -83,9 +84,10 @@ export async function queueCloudQuotaGoals({
 
   return {
     async verifyDurableWait() {
-      const [{ address, initial, plan }] = goals
-      const restored = await readQueuedTask(request, address)
-      assert.equal(restored.threadId, initial.threadId)
+      const [{ address, goal, plan }] = goals
+      await readQueuedTask(request, address)
+      const { goal: restored } = await request('runtime.tasks.goal.get', { address })
+      assert.equal(restored.threadId, goal.threadId)
       assert.equal(plan.count, 1)
     },
     async verifyAfterReset() {
@@ -96,7 +98,7 @@ export async function queueCloudQuotaGoals({
         'The cloud Goal did not resume and complete after quota reset',
         TIMEOUT
       )
-      assert.equal(completed.threadId, initial.threadId)
+      assert.equal(completed.threadId, goal.threadId)
       assert.ok(plan.calls[1].at >= initial.resumeAt)
       for (const call of plan.calls) assert.equal(call.body.model, modelId)
       const { goal: finalGoal } = await request('runtime.tasks.goal.get', { address })

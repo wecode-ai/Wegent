@@ -22,6 +22,16 @@ pub(super) fn validate_project_coordinator_target(
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) async fn normalize_project_coordinator_agent(
+        &self,
+        agent: Value,
+    ) -> Result<Value, AppIpcError> {
+        if agent["runtime"] == "wegent" && agent["wegentTeamId"].as_u64().is_some_and(|id| id > 0) {
+            return self.normalize_stand_in_agent_policy(agent).await;
+        }
+        self.normalize_stand_in_agent(agent).await
+    }
+
     pub(super) async fn project_coordinator_context(
         &self,
         user: i64,
@@ -174,7 +184,7 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         let mut agent = self
-            .normalize_stand_in_agent(context["agent"].clone())
+            .normalize_project_coordinator_agent(context["agent"].clone())
             .await?;
         let config = self
             .conversation_model(
@@ -186,8 +196,15 @@ impl RuntimeWorkRpcHandler {
         let mut input = json!({"taskId":task_id,"title":context["project"]["name"],"message":message,"origin":origin,"cloudProjectId":payload["projectId"],"attachments":payload["options"]["attachments"],"clientUserMessageId":payload["options"]["clientUserMessageId"],"queueIfBusy":true});
         if let Some(team) = agent["wegentTeamId"].as_u64() {
             // The backend resolves the Team. The private message stays on this device.
+            // The draft runtime is required by materialize. The saved Team's
+            // lead Bot determines the actual runtime for Team-backed profiles.
+            let runtime = if agent["runtime"] == "wegent" {
+                "codex"
+            } else {
+                agent["runtime"].as_str().unwrap_or_default()
+            };
             let intent = json!({"schemaVersion":3,"wegentTeamId":team,"cloudProjectId":payload["projectId"],
-                "deviceId":self.device_id,"taskId":task_id,"message":"Project coordination","runtime":agent["runtime"],"origin":origin,
+                "deviceId":self.device_id,"taskId":task_id,"message":"Project coordination","runtime":runtime,"origin":origin,
                 "newSession":self.local_task_link(task_id).is_none(),"standaloneChatWorkspace":true});
             let compiled = self
                 .runtime_http(
@@ -205,6 +222,18 @@ impl RuntimeWorkRpcHandler {
                 ));
             }
             let request = &compiled["payload"]["executionRequest"];
+            if !matches!(
+                request["bot"][0]["shell_type"].as_str(),
+                Some("Codex" | "ClaudeCode")
+            ) || !matches!(
+                compiled["payload"]["runtime"].as_str(),
+                Some("codex" | "claude_code")
+            ) {
+                return Err(AppIpcError::new(
+                    "unsupported_runtime",
+                    "Choose a Codex or Claude Code agent",
+                ));
+            }
             agent["runtime"] = compiled["payload"]["runtime"].clone();
             agent["bot"] = request["bot"].clone();
             agent["collaboration_model"] = request["collaboration_model"].clone();
@@ -318,7 +347,7 @@ impl RuntimeWorkRpcHandler {
             )
             .await
             .map_err(|e| e.message)?;
-        self.normalize_stand_in_agent(context["agent"].clone())
+        self.normalize_project_coordinator_agent(context["agent"].clone())
             .await
             .map_err(|e| e.message)?;
         if context["project"]["version"] != origin["projectVersion"]

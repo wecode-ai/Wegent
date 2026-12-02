@@ -265,9 +265,14 @@ async function verifyAuthorCloudInstall({ cloud, control, request, recipient, ro
       await writeFile(source.registryPath, JSON.stringify(registry))
       const originalFiles = source.files
       const originalReleaseId = source.link.cloudReleaseId
-      await control.command('clickWhenEnabled', testId('plugin-detail-back-button'))
-      await control.command('waitFor', testId('plugin-detail-actions-bar'), { visible: false })
-      await refreshPluginInventory(control)
+      // Reopen the catalog from its entry point. Full device reconciliation
+      // requires the missing account scope that the explicit action repairs.
+      await control.command('navigate', 'body', { value: '/' })
+      await control.command('waitFor', testId('plugins-search-input'), { visible: false })
+      await control.command('clickWhenEnabled', testId('plugins-button'))
+      await control.command('waitFor', testId('plugins-search-input'))
+      await control.command('click', testId('plugins-distribution-tab-personal'))
+      await control.command('fill', testId('plugins-search-input'), { value: name })
       await startChat(name)
       await control.command('clickWhenEnabled', 'button[data-testid^="plugin-detail-actions-"]')
       await control.command(

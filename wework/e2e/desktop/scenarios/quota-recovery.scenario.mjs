@@ -2,7 +2,11 @@ import assert from 'node:assert/strict'
 import { createCloudConfigModelService } from '../modules/cloud-config-model-service.mjs'
 import { queueCloudQuotaGoals } from '../modules/cloud-quota-goal-recovery.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
-import { createSingleRootLocalProject, DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
+import {
+  createSingleRootLocalProject,
+  DEFAULT_STEP_TIMEOUT_MS,
+  fetchJson,
+} from '../modules/shared.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 
 const MODEL = 'gpt-6.1-sol'
@@ -60,6 +64,9 @@ export function createDesktopScenario({ workspacePath }) {
       restartDesktopApp = restart
     },
     async verify(control) {
+      const owner = await fetchJson(cloud.backendUrl + '/api/users/me', {
+        headers: { Authorization: 'Bearer ' + cloud.authToken },
+      })
       await createSingleRootLocalProject(control, workspacePath, 'quota-recovery')
       const rpc = (method, params) =>
         requestExecutor(control, method, params, DEFAULT_STEP_TIMEOUT_MS)
@@ -100,7 +107,7 @@ export function createDesktopScenario({ workspacePath }) {
         const executionRequest = {
           task_id: taskId,
           subtask_id: `${taskId}-initial`,
-          user_id: 9001,
+          user_id: owner.id,
           prompt: marker,
           new_session: true,
           project_workspace_path: workspacePath,
