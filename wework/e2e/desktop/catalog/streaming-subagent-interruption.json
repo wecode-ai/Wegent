@@ -1,0 +1,13 @@
+{
+  "resourceBudget": "local",
+  "order": 192110,
+  "scenario": "./scenarios/streaming-subagent-interruption.scenario.mjs",
+  "scenarioOnly": true,
+  "ci": {
+    "core": {
+      "order": 139110,
+      "shard": 1,
+      "position": 12110
+    }
+  }
+}
