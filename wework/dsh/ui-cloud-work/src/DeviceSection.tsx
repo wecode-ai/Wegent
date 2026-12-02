@@ -141,11 +141,13 @@ function deviceDisplayName(device: DeviceInfo): string {
 
 function ConfirmDeleteDeviceDialog({
   device,
+  error,
   loading,
   onCancel,
   onConfirm,
 }: {
   device: DeviceInfo
+  error: string | null
   loading: boolean
   onCancel: () => void
   onConfirm: () => void
@@ -182,6 +184,11 @@ function ConfirmDeleteDeviceDialog({
             <p className="mt-1.5 text-xs leading-5 text-text-secondary">{description}</p>
           </div>
         </div>
+        {error && (
+          <p role="alert" className="mt-4 text-sm text-destructive wework:text-red-500">
+            {error}
+          </p>
+        )}
         <div className="mt-5 flex justify-end gap-2">
           <ControlButton
             variant="unstyled"
@@ -366,6 +373,7 @@ function DeviceCard({
   const [saving, setSaving] = useState(false)
   const [renameError, setRenameError] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [connectionInfoOpen, setConnectionInfoOpen] = useState(false)
   const [terminalSession, setTerminalSession] = useState<DeviceSessionResponse | null>(null)
@@ -513,9 +521,10 @@ function DeviceCard({
 
   const handleDeleteDevice = async () => {
     setDeleting(true)
+    setDeleteError(null)
     try {
       const deviceApi = createSettingsDeviceApi(cloudConnection)
-      if (isCloudDevice(device)) {
+      if (isCloudDevice(device) && device.cloud_config) {
         await deviceApi.deleteCloudDevice(device.device_id)
       } else {
         await deviceApi.deleteDevice(device.device_id)
@@ -523,10 +532,16 @@ function DeviceCard({
       setConfirmDelete(false)
       onChanged()
     } catch (e) {
-      console.error('Failed to delete cloud device:', e)
+      console.error('Failed to delete device:', e)
+      setDeleteError(t('workbench.connection_delete_failed'))
     } finally {
       setDeleting(false)
     }
+  }
+
+  const openDeleteDialog = () => {
+    setDeleteError(null)
+    setConfirmDelete(true)
   }
 
   const openConnectionInfo = () => {
@@ -702,7 +717,7 @@ function DeviceCard({
                     label: t('workbench.connection_delete_action'),
                     icon: Trash2,
                     danger: true,
-                    onSelect: () => setConfirmDelete(true),
+                    onSelect: openDeleteDialog,
                   },
                 ]}
               />
@@ -712,7 +727,7 @@ function DeviceCard({
                 testId={`connection-delete-button-${device.device_id}`}
                 icon={Trash2}
                 label="删除设备"
-                onClick={() => setConfirmDelete(true)}
+                onClick={openDeleteDialog}
                 disabled={deleting}
               />
             )}
@@ -816,8 +831,12 @@ function DeviceCard({
       {confirmDelete && (
         <ConfirmDeleteDeviceDialog
           device={device}
+          error={deleteError}
           loading={deleting}
-          onCancel={() => setConfirmDelete(false)}
+          onCancel={() => {
+            setDeleteError(null)
+            setConfirmDelete(false)
+          }}
           onConfirm={handleDeleteDevice}
         />
       )}
