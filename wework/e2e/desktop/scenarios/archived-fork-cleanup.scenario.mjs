@@ -1,3 +1,4 @@
+import { selectExecutionMode } from '../modules/cloud-worktree-flows.mjs'
 import assert from 'node:assert/strict'
 import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
@@ -88,8 +89,12 @@ export function createDesktopScenario({
             JSON.parse(await control.command('getLocalRuntimeWork', 'body')),
             taskId
           ))
-      if (cloudProject) await cloudProject.open()
-      else await createSingleRootLocalProject(control, workspacePath, '归档分叉清理验证')
+      if (cloudProject) {
+        await cloudProject.open()
+        await selectExecutionMode(control, 'current_workspace')
+      } else {
+        await createSingleRootLocalProject(control, workspacePath, '归档分叉清理验证')
+      }
       await control.command('waitFor', INPUT)
       await selectE2EModel(control)
       await control.command('fill', INPUT, { value: 'Reply ARCHIVED_FORK_CLEANUP_READY.' })

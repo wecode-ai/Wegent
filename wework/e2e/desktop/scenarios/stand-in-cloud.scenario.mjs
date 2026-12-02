@@ -522,6 +522,7 @@ export function createDesktopScenario({
         })
         await control.command('waitFor', detailTitle, { visible: true, timeoutMs: uiTimeoutMs })
         assert.equal(await control.command('getValue', detailTitle), cloudIssue.title)
+        await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]')
         await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
         await chooseStandInExecutionDevice(control, CLOUD_DEVICE_ID, uiTimeoutMs, () =>
           assertStandInAccountDevice(user.id, CLOUD_DEVICE_ID, uiTimeoutMs, cloudEnvironment)

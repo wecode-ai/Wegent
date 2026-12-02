@@ -1144,9 +1144,10 @@ async function verifyCloudCheckpoint({
           newChatSelector,
           verifyTaskOwner,
           send: (deviceId, params) =>
-            withCloudRuntimeRequest(cloudEnvironment, request =>
-              request('runtime.tasks.send', params, deviceId)
-            ),
+            withCloudRuntimeRequest(cloudEnvironment, async (_request, requestAck) => {
+              const ack = await requestAck('runtime.tasks.send', params, deviceId)
+              return { success: ack.ok, code: ack.error?.code }
+            }),
         },
       })
       control.setDesktopScenario(inbox)
