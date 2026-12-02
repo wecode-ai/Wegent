@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { join } from 'node:path'
 
 import { invokeLocalHost } from '../modules/runtime-request.mjs'
 import { DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
@@ -22,6 +23,55 @@ async function waitForOpenersSettings(control) {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   await control.command('waitFor', '[data-testid^="workspace-opener-row-"]')
+}
+
+async function createLocalProject(control, workspacePath, timeoutMs) {
+  await control.command('waitFor', '[data-testid="project-work-button"]', { timeoutMs })
+  await control.command('click', '[data-testid="project-work-button"]')
+  await control.command('click', '[data-testid="add-local-project-option"]')
+  await control.command('waitFor', '[data-testid="device-folder-path-input"]', { timeoutMs })
+  await control.command('fill', '[data-testid="device-folder-path-input"]', {
+    value: workspacePath,
+  })
+  await control.command('press', '[data-testid="device-folder-path-input"]', { key: 'Enter' })
+  await control.command('clickWhenEnabled', '[data-testid="confirm-device-folder-picker-button"]', {
+    timeoutMs,
+  })
+  await control.command('waitFor', '[data-testid="local-project-create-dialog"]', { timeoutMs })
+  await control.command('fill', '[data-testid="local-project-create-name-input"]', {
+    value: 'workspace-openers-e2e',
+  })
+  await control.command('clickWhenEnabled', '[data-testid="confirm-local-project-create-button"]', {
+    timeoutMs,
+  })
+  await control.command('waitFor', '[data-testid="project-work-button"]', {
+    text: 'workspace-openers-e2e',
+    timeoutMs,
+  })
+}
+
+async function readOpenerMenu(control, timeoutMs) {
+  await control.command('clickWhenEnabled', '[data-testid="open-local-workspace-picker-button"]', {
+    timeoutMs,
+  })
+  await control.command('waitFor', '[data-testid="open-local-workspace-picker-menu"]', {
+    timeoutMs,
+  })
+  const testIds = JSON.parse(
+    await control.command('getTestIdOrder', '[data-testid="open-local-workspace-picker-menu"]')
+  )
+  return testIds
+    .filter(testId => testId.startsWith('open-local-workspace-option-'))
+    .map(testId => testId.slice('open-local-workspace-option-'.length))
+}
+
+async function closeOpenerMenu(control) {
+  await control.command('press', '[data-testid="open-local-workspace-picker-menu"]', {
+    key: 'Escape',
+  })
+  await control.command('waitFor', '[data-testid="open-local-workspace-picker-menu"]', {
+    visible: false,
+  })
 }
 
 async function orderOf(control, id) {
@@ -101,6 +151,48 @@ export function createDesktopScenario(options) {
           'The removed Windows Notepad++ preset is still registered'
         )
       }
+
+      const workspacePath = options.workspacePath
+      assert.ok(workspacePath, 'The workspace-openers checkpoint requires a workspace path')
+      await createLocalProject(control, workspacePath, options.uiTimeoutMs)
+      await control.command('waitFor', '[data-testid="local-workspace-titlebar-control"]', {
+        timeoutMs: options.uiTimeoutMs,
+      })
+      const availableOpeners = catalog.filter(opener => opener.available).map(opener => opener.id)
+      assert.deepEqual(
+        await readOpenerMenu(control, options.uiTimeoutMs),
+        availableOpeners,
+        'The workspace opener menu must follow the detected availability order'
+      )
+      assert.ok(
+        availableOpeners.includes('file-manager'),
+        'The file manager must be available in the opener menu'
+      )
+      await control.command('click', '[data-testid="open-local-workspace-option-file-manager"]')
+      await control.command('waitFor', '[data-testid="open-local-workspace-picker-menu"]', {
+        visible: false,
+        timeoutMs: options.uiTimeoutMs,
+      })
+      assert.equal(
+        Number(
+          await control.command('getElementCount', '[data-testid="workspace-opener-load-error"]')
+        ),
+        0,
+        'Opening an existing workspace target must not report an opener error'
+      )
+      await invokeLocalHost(control, 'workspace.openFile', {
+        opener: 'file-manager',
+        path: join(workspacePath, 'README.md'),
+      })
+      await assert.rejects(
+        () =>
+          invokeLocalHost(control, 'workspace.openFile', {
+            opener: 'file-manager',
+            path: join(workspacePath, 'workspace-openers-missing.txt'),
+          }),
+        /Workspace target not found/,
+        'Opening a deleted target must report the missing target'
+      )
 
       const canReorderOpeners = catalog.filter(opener => opener.available).length > 1
 

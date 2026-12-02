@@ -61,6 +61,16 @@ describe('workspace opener error messages', () => {
     expect(workspaceOpenerShortcutErrorMessage('raw host error', translate)).toBe('raw host error')
   })
 
+  test('explains when Rex cannot identify the target app client', () => {
+    expect(
+      workspaceOpenerErrorMessage(
+        new Error('Rex app client is ambiguous: multiple Rex app clients are connected'),
+        'Rex',
+        translate
+      )
+    ).toBe('workbench.workspace_opener_rex_client_ambiguous')
+  })
+
   test('explains how to recover when Rex cannot activate its new session', () => {
     expect(
       workspaceOpenerErrorMessage(

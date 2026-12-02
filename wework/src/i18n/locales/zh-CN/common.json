@@ -1930,6 +1930,7 @@
     "workspace_opener_target_missing": "文件或文件夹已不存在。请刷新工作区后重试。",
     "workspace_opener_rex_server_unavailable": "无法连接 Rex 应用所在的服务器。请先打开 Rex 后重试。",
     "workspace_opener_rex_cli_missing": "未找到 Rex 命令行工具，已打开 Rex 但无法进入对应工作区会话。请重新安装或修复 Rex 后再试。",
+    "workspace_opener_rex_client_ambiguous": "Rex 连接了多个客户端，Wework 无法确认要切换到哪一个。请关闭其它设备上的 Rex 客户端后重试。",
     "workspace_opener_rex_activation_failed": "Rex 已创建工作区会话，但无法切换到该会话。请在 Rex 的“设置 → 通用”中开启远程控制，关闭已打开的 Rex 面板或输入框后重试。",
     "choose_project_ide": "选择应用",
     "project_ide_start_failed_title": "无法打开项目 IDE",

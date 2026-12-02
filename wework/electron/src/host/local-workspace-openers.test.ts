@@ -1,7 +1,6 @@
-import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import {
@@ -220,89 +219,23 @@ describe('local workspace openers', () => {
     }
   )
 
-  test.runIf(process.platform === 'darwin')('opens a Rex workspace through its CLI', async () => {
-    const rexApp = '/Applications/Rex.app'
-    const rexServerEndpoint = 'unix:///tmp/wework-rex.sock'
-    const rexCli = join(
-      homedir(),
-      'Library',
-      'Application Support',
-      'com.superlogical.rex',
-      'RexServer',
-      'Versions',
-      'Current',
-      'Rex Server.app',
-      'Contents',
-      'MacOS',
-      'rex'
-    )
-    const previousRexServer = process.env.REX_SERVER
-    process.env.REX_SERVER = 'remote.example:9999'
-    try {
-      accessMock.mockImplementation(async path => {
-        if (path === rexApp || path === rexCli) return
+  test.runIf(process.platform === 'darwin')(
+    'waits for the macOS launcher to accept an open request',
+    async () => {
+      const applicationPath = '/Applications/Zed.app'
+      accessMock.mockImplementation(async candidate => {
+        if (candidate === applicationPath) return
         throw new Error('Path is not installed')
       })
-      let sessions: Array<{ session_id: string; label: string }> = []
       execFileMock.mockImplementation((...args: unknown[]) => {
         const file = String(args[0])
-        const commandArgs = Array.isArray(args[1]) ? args[1].map(String) : []
-        const rexArgs = commandArgs[0] === '-S' ? commandArgs.slice(2) : commandArgs
         const callback = args.at(-1)
         if (typeof callback !== 'function') return undefined
         if (file === '/usr/bin/mdfind') {
           callback(new Error('Spotlight result is unavailable'), '', '')
           return undefined
         }
-        if (file === rexCli && commandArgs[0] === 'whoami') {
-          callback(null, JSON.stringify({ endpoint: rexServerEndpoint }), '')
-          return undefined
-        }
-        if (file === rexCli && rexArgs[0] === 'ls') {
-          callback(null, JSON.stringify({ sessions }), '')
-          return undefined
-        }
-        if (file === rexCli && rexArgs[0] === 'new') {
-          sessions = [{ session_id: 'session:test', label: rexArgs[1] }]
-          callback(
-            null,
-            JSON.stringify({
-              session_id: 'session:test',
-              initial_windows: [{ window_id: 'window:test', block_ids: ['block:test'] }],
-            }),
-            ''
-          )
-          return undefined
-        }
-        if (file === rexCli && rexArgs[0] === 'client' && rexArgs[1] === 'ls') {
-          callback(
-            null,
-            JSON.stringify({
-              clients: [
-                {
-                  client_id: 'client:remote',
-                  connection_state: 'connected',
-                  info: { kind: 'app', platform: 'macos' },
-                  principal: { kind: 'peer', transport: 'tcp', display: 'other-mac' },
-                },
-                {
-                  client_id: 'client:lost',
-                  connection_state: 'lost',
-                  info: { kind: 'app', platform: 'macos' },
-                },
-                {
-                  client_id: 'client:app',
-                  connection_state: 'connected',
-                  info: { kind: 'app', platform: 'macos' },
-                  principal: { kind: 'peer', transport: 'unix', display: 'local' },
-                },
-              ],
-            }),
-            ''
-          )
-          return undefined
-        }
-        if (file === rexCli && rexArgs[0] === '-C' && rexArgs[2] === 'do') {
+        if (file === '/usr/bin/open') {
           callback(null, '', '')
           return undefined
         }
@@ -310,149 +243,23 @@ describe('local workspace openers', () => {
         return undefined
       })
 
-      await openLocalWorkspace('rex', '/workspace/rex/.')
+      await openLocalWorkspace('zed', '/workspace/demo')
 
-      const newCallsAfterCreate = execFileMock.mock.calls.filter(
-        call =>
-          String(call[0]) === rexCli &&
-          Array.isArray(call[1]) &&
-          call[1][0] === '-S' &&
-          call[1][2] === 'new'
-      )
-      expect(newCallsAfterCreate).toHaveLength(1)
-      const createdArgs = (newCallsAfterCreate[0][1] as string[]).slice(2)
-      const pathHash = createHash('sha256').update('/workspace/rex').digest('hex').slice(0, 6)
-      expect(createdArgs[1]).toBe(`[Wework]rex (${pathHash})`)
-
-      expect(spawnMock).toHaveBeenCalledWith('/usr/bin/open', ['-a', rexApp], {
-        detached: true,
-        stdio: 'ignore',
-      })
       expect(execFileMock).toHaveBeenCalledWith(
-        rexCli,
-        ['-S', rexServerEndpoint, 'new', createdArgs[1], '--cwd', '/workspace/rex', '--json'],
+        '/usr/bin/open',
+        ['-a', applicationPath, '/workspace/demo'],
         expect.objectContaining({ timeout: 10_000 }),
         expect.any(Function)
       )
-      expect(execFileMock).toHaveBeenCalledWith(
-        rexCli,
-        ['-S', rexServerEndpoint, 'client', 'ls', '--json'],
-        expect.objectContaining({ timeout: 3_000 }),
-        expect.any(Function)
-      )
-      expect(execFileMock).toHaveBeenCalledWith(
-        rexCli,
-        [
-          '-S',
-          rexServerEndpoint,
-          '-C',
-          'client:app',
-          'do',
-          'session.select',
-          'session_id=session:test',
-          'window_id=window:test',
-        ],
-        expect.objectContaining({ timeout: 8_000 }),
-        expect.any(Function)
-      )
-
-      await openLocalWorkspace('rex', '/workspace/rex')
-
-      const newCallsAfterReuse = execFileMock.mock.calls.filter(
-        call =>
-          String(call[0]) === rexCli &&
-          Array.isArray(call[1]) &&
-          call[1][0] === '-S' &&
-          call[1][2] === 'new'
-      )
-      expect(newCallsAfterReuse).toHaveLength(1)
-      expect(execFileMock).toHaveBeenCalledWith(
-        rexCli,
-        [
-          '-S',
-          rexServerEndpoint,
-          '-C',
-          'client:app',
-          'do',
-          'session.select',
-          'session_id=session:test',
-        ],
-        expect.objectContaining({ timeout: 8_000 }),
-        expect.any(Function)
-      )
-
-      const rexCalls = execFileMock.mock.calls.filter(call => String(call[0]) === rexCli)
-      for (const call of rexCalls) {
-        const options = call[2] as { env: NodeJS.ProcessEnv }
-        expect(options.env).not.toHaveProperty('REX_SERVER')
-      }
-      const sessionCalls = rexCalls.filter(call => {
-        const args = Array.isArray(call[1]) ? (call[1] as string[]) : []
-        return args[0] !== 'whoami'
-      })
-      expect(sessionCalls.length).toBeGreaterThan(0)
-      for (const call of sessionCalls) {
-        const args = call[1] as string[]
-        expect(args[0]).toBe('-S')
-        expect(args[1]).toBe(rexServerEndpoint)
-      }
-    } finally {
-      if (previousRexServer === undefined) delete process.env.REX_SERVER
-      else process.env.REX_SERVER = previousRexServer
-    }
-  })
-
-  test.runIf(process.platform === 'darwin')(
-    'fails actionably when the Rex server cannot be resolved',
-    async () => {
-      const rexApp = '/Applications/Rex.app'
-      const rexCli = join(
-        homedir(),
-        'Library',
-        'Application Support',
-        'com.superlogical.rex',
-        'RexServer',
-        'Versions',
-        'Current',
-        'Rex Server.app',
-        'Contents',
-        'MacOS',
-        'rex'
-      )
-      accessMock.mockImplementation(async path => {
-        if (path === rexApp || path === rexCli) return
-        throw new Error('Path is not installed')
-      })
-      execFileMock.mockImplementation((...args: unknown[]) => {
-        const file = String(args[0])
-        const commandArgs = Array.isArray(args[1]) ? args[1].map(String) : []
-        const callback = args.at(-1)
-        if (typeof callback !== 'function') return undefined
-        if (file === '/usr/bin/mdfind') {
-          callback(new Error('Spotlight result is unavailable'), '', '')
-          return undefined
-        }
-        if (file === rexCli && commandArgs[0] === 'whoami') {
-          callback(new Error('Rex server unavailable'), '', '')
-          return undefined
-        }
-        callback(new Error('Not found'), '', '')
-        return undefined
-      })
-
-      await expect(openLocalWorkspace('rex', '/workspace/rex')).rejects.toThrow(
-        'Rex server is not available: Rex server unavailable'
-      )
-      expect(spawnMock).not.toHaveBeenCalled()
     }
   )
 
   test.runIf(process.platform === 'darwin')(
-    'opens Rex but reports when the CLI is unavailable',
+    'reports when the macOS launcher rejects an open request',
     async () => {
-      const rexApp = '/Applications/Rex.app'
-      accessMock.mockImplementation(async path => {
-        if (path === rexApp) return
+      const applicationPath = '/Applications/Zed.app'
+      accessMock.mockImplementation(async candidate => {
+        if (candidate === applicationPath) return
         throw new Error('Path is not installed')
       })
       execFileMock.mockImplementation((...args: unknown[]) => {
@@ -463,75 +270,63 @@ describe('local workspace openers', () => {
           callback(new Error('Spotlight result is unavailable'), '', '')
           return undefined
         }
+        if (file === '/usr/bin/open') {
+          callback(new Error('LaunchServices rejected the application'), '', '')
+          return undefined
+        }
         callback(new Error('Not found'), '', '')
         return undefined
       })
 
-      await expect(openLocalWorkspace('rex', '/workspace/rex')).rejects.toThrow(
-        'Rex CLI was not found'
+      await expect(openLocalWorkspace('zed', '/workspace/demo')).rejects.toThrow(
+        'LaunchServices rejected the application'
       )
-      expect(spawnMock).toHaveBeenCalledWith('/usr/bin/open', ['-a', rexApp, '/workspace/rex'], {
+    }
+  )
+
+  test('does not let an older refresh overwrite a newer shortcut scan', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    const pendingScans: Array<(error: unknown, stdout?: string) => void> = []
+    execFileMock.mockImplementation((...args: unknown[]) => {
+      const file = String(args[0])
+      const callback = args.at(-1)
+      if (typeof callback !== 'function') return undefined
+      if (file === 'powershell.exe') {
+        pendingScans.push((error, stdout) => callback(error, stdout, ''))
+      } else {
+        callback(new Error('Not found'), '', '')
+      }
+      return undefined
+    })
+    accessMock.mockImplementation(async candidate => {
+      if (candidate === 'C:\\New\\zed.exe') return
+      throw new Error('Path is not installed')
+    })
+    try {
+      const fresh = await importFreshOpeners()
+      const refreshedList = fresh.listLocalWorkspaceOpeners(undefined, undefined, {
+        refreshWindowsShortcuts: true,
+      })
+      await vi.waitFor(() => expect(pendingScans).toHaveLength(1))
+      const newerList = fresh.listLocalWorkspaceOpeners()
+      await vi.waitFor(() => expect(pendingScans).toHaveLength(2))
+
+      pendingScans[1](null, 'zed.exe\tC:\\New\\zed.exe\n')
+      await newerList
+      pendingScans[0](null, 'zed.exe\tC:\\Old\\zed.exe\n')
+      await refreshedList
+
+      spawnMock.mockClear()
+      await fresh.openLocalWorkspace('zed', 'C:\\Workspace')
+      expect(spawnMock).toHaveBeenCalledWith('C:\\New\\zed.exe', ['C:\\Workspace'], {
         detached: true,
         stdio: 'ignore',
       })
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform)
     }
-  )
-
-  test.runIf(process.platform === 'darwin')(
-    'rejects an invalid Rex session listing instead of creating a session',
-    async () => {
-      const rexApp = '/Applications/Rex.app'
-      const rexCli = join(
-        homedir(),
-        'Library',
-        'Application Support',
-        'com.superlogical.rex',
-        'RexServer',
-        'Versions',
-        'Current',
-        'Rex Server.app',
-        'Contents',
-        'MacOS',
-        'rex'
-      )
-      accessMock.mockImplementation(async path => {
-        if (path === rexApp || path === rexCli) return
-        throw new Error('Path is not installed')
-      })
-      const newCalls: string[][] = []
-      execFileMock.mockImplementation((...args: unknown[]) => {
-        const file = String(args[0])
-        const commandArgs = Array.isArray(args[1]) ? args[1].map(String) : []
-        const rexArgs = commandArgs[0] === '-S' ? commandArgs.slice(2) : commandArgs
-        const callback = args.at(-1)
-        if (typeof callback !== 'function') return undefined
-        if (file === '/usr/bin/mdfind') {
-          callback(new Error('Spotlight result is unavailable'), '', '')
-          return undefined
-        }
-        if (file === rexCli && commandArgs[0] === 'whoami') {
-          callback(null, JSON.stringify({ endpoint: 'unix:///tmp/wework-rex.sock' }), '')
-          return undefined
-        }
-        if (file === rexCli && rexArgs[0] === 'ls') {
-          callback(null, JSON.stringify({}), '')
-          return undefined
-        }
-        if (file === rexCli && rexArgs[0] === 'new') {
-          newCalls.push(rexArgs)
-          callback(null, JSON.stringify({ session_id: 'session:test' }), '')
-          return undefined
-        }
-        callback(new Error('Not found'), '', '')
-        return undefined
-      })
-
-      await expect(openLocalWorkspace('rex', '/workspace/rex')).rejects.toThrow(
-        'Rex session listing did not include sessions'
-      )
-      expect(newCalls).toHaveLength(0)
-    }
-  )
+  })
 
   test('detects the cross-platform Windows editor presets', async () => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')

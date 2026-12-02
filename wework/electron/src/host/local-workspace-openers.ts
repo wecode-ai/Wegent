@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, extname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { launchMacRexWorkspace } from './rex-workspace-openers.js'
+import { createLazyWindowsShortcutDiscovery } from './windows-shortcut-discovery.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -459,13 +460,6 @@ const WINDOWS_OPENERS: WindowsWorkspaceOpener[] = [
 
 const WORKSPACE_OPENER_STORE = 'local-workspace-openers.json'
 
-let windowsShortcutTargets: Promise<Map<string, string>> | null = null
-let windowsShortcutRefresh: Promise<Map<string, string>> | null = null
-let windowsShortcutError: unknown
-let windowsShortcutScanSequence = 0
-let windowsShortcutSuccessScanSequence = 0
-let windowsShortcutErrorScanSequence = 0
-
 export async function listLocalWorkspaceOpeners(
   dataDirectory?: string,
   loadIcon?: LocalWorkspaceOpenerIconLoader,
@@ -551,12 +545,12 @@ export async function openLocalWorkspace(
     }
     if (openerId === 'rex') {
       await launchMacRexWorkspace(applicationPath, workspacePath, {
-        launchDetached,
+        launchApplication: launchMacApplication,
         pathExists,
       })
       return
     }
-    await launchDetached('/usr/bin/open', ['-a', applicationPath, workspacePath])
+    await launchMacApplication(applicationPath, workspacePath)
     return
   }
 
@@ -793,6 +787,17 @@ async function launchWindowsOpener(
   await launchDetached(command, [workspacePath])
 }
 
+async function launchMacApplication(
+  applicationPath: string,
+  workspacePath?: string
+): Promise<void> {
+  await execFileAsync(
+    '/usr/bin/open',
+    workspacePath ? ['-a', applicationPath, workspacePath] : ['-a', applicationPath],
+    { timeout: 10_000 }
+  )
+}
+
 export async function launchDetached(command: string, args: string[]): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const child = spawn(command, args, {
@@ -841,139 +846,6 @@ function expandWindowsDirectory(template: string): string {
   return Object.entries(variables).reduce(
     (path, [token, value]) => (value ? path.replace(token, value) : path),
     template
-  )
-}
-
-async function getWindowsShortcutTargets(
-  refreshWindowsShortcuts = false
-): Promise<Map<string, string>> {
-  if (refreshWindowsShortcuts) return refreshWindowsShortcutTargets()
-  windowsShortcutTargets ??= loadWindowsShortcutTargets()
-  return windowsShortcutTargets
-}
-
-type WindowsShortcutDiscovery = {
-  targets: Map<string, string>
-  error?: unknown
-}
-
-function createLazyWindowsShortcutDiscovery(refresh: boolean) {
-  let pending: Promise<WindowsShortcutDiscovery> | null = null
-  return {
-    start: (): Promise<WindowsShortcutDiscovery> => {
-      pending ??= resolveWindowsShortcutDiscovery(refresh)
-      return pending
-    },
-    peek: (): Promise<WindowsShortcutDiscovery> | null => pending,
-  }
-}
-
-async function resolveWindowsShortcutDiscovery(
-  refresh: boolean
-): Promise<WindowsShortcutDiscovery> {
-  try {
-    const targets = await getWindowsShortcutTargets(refresh)
-    return {
-      targets,
-      ...(windowsShortcutError ? { error: windowsShortcutError } : {}),
-    }
-  } catch (error) {
-    const previous = windowsShortcutTargets ? await windowsShortcutTargets.catch(() => null) : null
-    return { targets: previous ?? new Map(), error: windowsShortcutError ?? error }
-  }
-}
-
-function loadWindowsShortcutTargets(): Promise<Map<string, string>> {
-  const scanSequence = ++windowsShortcutScanSequence
-  const request = scanWindowsShortcutTargets().then(
-    targets => {
-      recordWindowsShortcutScanSuccess(scanSequence)
-      if (windowsShortcutTargets === request) windowsShortcutTargets = Promise.resolve(targets)
-      return targets
-    },
-    error => {
-      recordWindowsShortcutScanFailure(scanSequence, error)
-      throw error
-    }
-  )
-  windowsShortcutTargets = request
-  return request
-}
-
-function recordWindowsShortcutScanSuccess(scanSequence: number): void {
-  if (scanSequence < windowsShortcutSuccessScanSequence) return
-  windowsShortcutSuccessScanSequence = scanSequence
-  if (scanSequence > windowsShortcutErrorScanSequence) windowsShortcutError = undefined
-}
-
-function recordWindowsShortcutScanFailure(scanSequence: number, error: unknown): void {
-  if (scanSequence < windowsShortcutSuccessScanSequence) return
-  if (scanSequence < windowsShortcutErrorScanSequence) return
-  windowsShortcutError = error
-  windowsShortcutErrorScanSequence = scanSequence
-}
-
-function refreshWindowsShortcutTargets(): Promise<Map<string, string>> {
-  if (windowsShortcutRefresh) return windowsShortcutRefresh
-  const scanSequence = ++windowsShortcutScanSequence
-  const request = scanWindowsShortcutTargets()
-    .then(
-      targets => {
-        windowsShortcutTargets = Promise.resolve(targets)
-        recordWindowsShortcutScanSuccess(scanSequence)
-        return targets
-      },
-      error => {
-        recordWindowsShortcutScanFailure(scanSequence, error)
-        throw error
-      }
-    )
-    .finally(() => {
-      if (windowsShortcutRefresh === request) windowsShortcutRefresh = null
-    })
-  windowsShortcutRefresh = request
-  return request
-}
-
-async function scanWindowsShortcutTargets(): Promise<Map<string, string>> {
-  const script = `
-$ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$shell = New-Object -ComObject WScript.Shell
-$seen = @{}
-$folders = @(
-  [Environment]::GetFolderPath('Desktop'),
-  [Environment]::GetFolderPath('CommonDesktopDirectory'),
-  [Environment]::GetFolderPath('Programs'),
-  [Environment]::GetFolderPath('CommonPrograms')
-)
-foreach ($dir in $folders) {
-  if (-not $dir -or -not (Test-Path -LiteralPath $dir)) { continue }
-  Get-ChildItem -LiteralPath $dir -Filter *.lnk -File -Recurse -ErrorAction Stop | ForEach-Object {
-    try {
-      $shortcut = $shell.CreateShortcut($_.FullName)
-      $target = $shortcut.TargetPath
-      if ($target -and (Test-Path -LiteralPath $target) -and -not $seen.ContainsKey($target.ToLower())) {
-        $seen[$target.ToLower()] = $true
-        Write-Output ([System.IO.Path]::GetFileName($target) + "\`t" + $target)
-      }
-    } catch {}
-  }
-}
-`
-  const { stdout } = await execFileAsync(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', script],
-    { timeout: 15_000 }
-  )
-  return new Map(
-    stdout.split(/\r?\n/).flatMap(line => {
-      const separator = line.indexOf('\t')
-      if (separator < 1) return []
-      const name = line.slice(0, separator).trim().toLowerCase()
-      const path = line.slice(separator + 1).trim()
-      return name && path ? [[name, path] as const] : []
-    })
   )
 }
 

@@ -13,7 +13,7 @@ interface RexWorkspaceSession {
 }
 
 interface RexWorkspaceLauncherDependencies {
-  launchDetached: (command: string, args: string[]) => Promise<void>
+  launchApplication: (applicationPath: string, workspacePath?: string) => Promise<void>
   pathExists: (path: string) => Promise<boolean>
 }
 
@@ -24,12 +24,12 @@ export async function launchMacRexWorkspace(
 ): Promise<void> {
   const rexCli = await resolveRexCli(dependencies)
   if (!rexCli) {
-    await dependencies.launchDetached('/usr/bin/open', ['-a', applicationPath, workspacePath])
+    await dependencies.launchApplication(applicationPath, workspacePath)
     throw new Error('Rex CLI was not found; workspace session activation is unavailable')
   }
 
   const server = await resolveRexServer(rexCli)
-  await dependencies.launchDetached('/usr/bin/open', ['-a', applicationPath])
+  await dependencies.launchApplication(applicationPath)
   const resolvedWorkspacePath = resolve(workspacePath)
   const label = rexWorkspaceSessionLabel(resolvedWorkspacePath)
   const session = await resolveRexWorkspaceSession(rexCli, server, resolvedWorkspacePath, label)
@@ -151,6 +151,7 @@ async function waitForRexAppClient(rexCli: string, server: string): Promise<stri
   const deadline = Date.now() + 5_000
   let discoveryError: unknown
   let listedClients = false
+  let ambiguity: string | undefined
   while (Date.now() < deadline) {
     try {
       const { stdout } = await rexExec(rexCli, server, ['client', 'ls', '--json'], 3_000)
@@ -177,11 +178,20 @@ async function waitForRexAppClient(rexCli: string, server: string): Promise<stri
           typeof client.client_id === 'string'
       )
       const localAppClient = appClients.find(isLocalRexClient)
-      const appClient =
-        localAppClient ??
-        (appClients.some(client => client && typeof client === 'object' && 'principal' in client)
-          ? undefined
-          : appClients[0])
+      const clientsWithPrincipal = appClients.filter(
+        client => client && typeof client === 'object' && 'principal' in client
+      )
+      let appClient = localAppClient
+      ambiguity = undefined
+      if (!appClient) {
+        if (clientsWithPrincipal.length > 0) {
+          ambiguity = 'no Rex app client matches this Mac'
+        } else if (appClients.length > 1) {
+          ambiguity = 'multiple Rex app clients are connected without device identity'
+        } else {
+          appClient = appClients[0]
+        }
+      }
       if (appClient && typeof appClient === 'object' && 'client_id' in appClient) {
         return String(appClient.client_id)
       }
@@ -190,6 +200,9 @@ async function waitForRexAppClient(rexCli: string, server: string): Promise<stri
       // The app may still be starting while the selected server accepts clients.
     }
     await new Promise(resolve => setTimeout(resolve, 200))
+  }
+  if (ambiguity) {
+    throw new Error(`Rex app client is ambiguous: ${ambiguity}`)
   }
   if (discoveryError && !listedClients) {
     const detail = discoveryError instanceof Error ? discoveryError.message : String(discoveryError)
