@@ -10,6 +10,7 @@ import { requestJson } from '../modules/collaboration-cloud-story-checks.mjs'
 import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
+import { waitForTranscriptState } from '../modules/transcript-restoration.mjs'
 import {
   assistantMessage,
   createSse,
@@ -25,6 +26,11 @@ const PROMPT = 'WEWORK_E2E_SPACE_DISCOVERY: find the project spaces and inspect 
 const PRIVATE_DESCRIPTION = 'SPACE_DISCOVERY_DESCRIPTION_FETCHED_ON_DEMAND'
 const COMMENT = 'SPACE_DISCOVERY_COMMENT_PERSISTED'
 const COMPLETE = 'SPACE_DISCOVERY_COMPLETE'
+const FOLLOWUP =
+  'WEWORK_E2E_SPACE_FOLLOWUP: re-read the same Issue and use its current description.'
+const EDITED_DESCRIPTION = 'SPACE_DISCOVERY_DESCRIPTION_AFTER_EDIT'
+const FOLLOWUP_COMPLETE = 'SPACE_FOLLOWUP_COMPLETE'
+const ASSISTANTS = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`
 
 // A standalone personal session: only model responses are synthetic.
 function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
@@ -33,6 +39,9 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
   let steps
   let stepIndex = 0
   let firstRequest = true
+  let followup = false
+  let firstFollowupRequest = true
+  let completedFollowups = 0
   const assertUnbound = value => assert.equal(value.bound, false)
   const args = () => ({ space_id: project.id, item_id: issue.id })
 
@@ -42,9 +51,14 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
         return false
       const body = await readRequestBody(request)
       if (handleEmptyReplyPrediction(body, response)) return true
-      assert.ok(JSON.stringify(body).includes(PROMPT))
-      if (firstRequest) {
-        assert.equal(JSON.stringify(body).includes(PRIVATE_DESCRIPTION), false)
+      const input = JSON.stringify(body)
+      if (!followup) {
+        assert.ok(input.includes(PROMPT))
+        if (firstRequest) assert.equal(input.includes(PRIVATE_DESCRIPTION), false)
+      } else if (firstFollowupRequest) {
+        assert.ok(input.includes(FOLLOWUP))
+        assert.equal(input.includes(EDITED_DESCRIPTION), false)
+        firstFollowupRequest = false
       }
       const callId = () => `space-discovery-${stepIndex}`
       if (requestContainsToolOutput(body, callId())) {
@@ -53,6 +67,7 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
         steps[stepIndex].verify(JSON.parse(result))
         stepIndex++
       }
+      const responseId = followup ? 'space-followup' : 'space-discovery'
       const step = steps[stepIndex]
       let events
       if (step) {
@@ -67,15 +82,19 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
           assert.equal(selection.mode, 'search', 'Project-space tools must be deferred')
           firstRequest = false
         }
-        events = [...selection.events, responseCompleted('space-discovery')]
+        events = [...selection.events, responseCompleted(responseId)]
       } else {
-        events = [assistantMessage(COMPLETE), responseCompleted('space-discovery')]
+        if (followup) completedFollowups++
+        events = [
+          assistantMessage(followup ? FOLLOWUP_COMPLETE : COMPLETE),
+          responseCompleted(responseId),
+        ]
       }
       response.writeHead(200, { 'content-type': 'text/event-stream' })
-      response.end(createSse([responseCreated('space-discovery'), ...events]))
+      response.end(createSse([responseCreated(responseId), ...events]))
       return true
     },
-    async verify(control, { prepareIssue, openProject, readComments }) {
+    async verify(control, { prepareIssue, openProject, readComments, cloudFollowup }) {
       const target = await prepareIssue()
       project = target.project
       issue = target.issue
@@ -107,25 +126,55 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
         },
         { name: 'get_current_context', args: () => ({}), verify: assertUnbound },
       ]
-      await openProject()
-      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: PROMPT })
-      await control.command(
-        'waitFor',
-        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`,
-        { enabled: true, timeoutMs: uiTimeoutMs }
-      )
-      await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
-      await control.command(
-        'waitFor',
-        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
-        {
-          text: COMPLETE,
+      async function sendAndWait(prompt, completion) {
+        await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: prompt })
+        await control.command(
+          'waitFor',
+          `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`,
+          { enabled: true, timeoutMs: uiTimeoutMs }
+        )
+        await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+        await control.command('waitFor', ASSISTANTS, {
+          text: completion,
           timeoutMs: modelResponseTimeoutMs,
-        }
-      )
+        })
+      }
+      await openProject()
+      await sendAndWait(PROMPT, COMPLETE)
       assert.equal(stepIndex, steps.length)
       const comments = await readComments(project, issue)
       assert.equal(comments.filter(comment => comment === COMMENT).length, 1)
+      if (cloudFollowup) {
+        await waitForTranscriptState(
+          control,
+          snapshot => snapshot.pane?.status?.isBusy === false,
+          'The original cloud task did not become idle before the source edit',
+          uiTimeoutMs
+        )
+        const original = await cloudFollowup.readTask()
+        await cloudFollowup.editIssue(issue, EDITED_DESCRIPTION)
+        steps.push({
+          name: 'get_board_item',
+          args,
+          verify: value => {
+            assert.equal(value.id, issue.id)
+            assert.equal(value.description, EDITED_DESCRIPTION)
+          },
+        })
+        followup = true
+        await sendAndWait(FOLLOWUP, FOLLOWUP_COMPLETE)
+        await waitForTranscriptState(
+          control,
+          snapshot => snapshot.pane?.status?.isBusy === false,
+          'The follow-up did not settle on its original cloud task',
+          uiTimeoutMs
+        )
+        assert.deepEqual(await cloudFollowup.readTask(), original)
+        assert.equal(stepIndex, steps.length)
+        assert.equal(completedFollowups, 1, 'The cloud follow-up must complete exactly once')
+        const transcript = await control.command('getText', ASSISTANTS)
+        assert.equal(transcript.split(FOLLOWUP_COMPLETE).length - 1, 1)
+      }
       // The checkpoint runner discards its isolated Executor home and workspace.
     },
   }
@@ -167,13 +216,13 @@ export function createDesktopScenario(options) {
         },
       })
       story = createDiscoveryStory(options)
-      const backend = (path, body) =>
+      const backend = (path, body, method = 'POST') =>
         requestJson(
           cloud.backendUrl,
           cloud.authToken,
           path,
           body && {
-            method: 'POST',
+            method,
             body: JSON.stringify(body),
           }
         )
@@ -194,6 +243,15 @@ export function createDesktopScenario(options) {
           return { project: { id: String(project.id) }, issue: { id: String(issue.id) } }
         },
         openProject: () => createCloudProjectFixture(control, workspacePath),
+        cloudFollowup: {
+          readTask: () => readCloudProjectTask(control, cloud, workspacePath),
+          async editIssue(issue, description) {
+            const path = '/api/v1/loop-items/' + issue.id
+            const current = await backend(path)
+            const updated = await backend(path, { description, version: current.version }, 'PATCH')
+            assert.equal(updated.description, description)
+          },
+        },
         async readComments(project, issue) {
           const comments = await backend(
             `/api/v1/cloud-projects/${project.id}/loop-items/${issue.id}/activity-comments`
@@ -201,7 +259,6 @@ export function createDesktopScenario(options) {
           return comments.map(comment => comment.body)
         },
       })
-      await readCloudProjectTask(control, cloud, workspacePath)
     },
   }
 }
