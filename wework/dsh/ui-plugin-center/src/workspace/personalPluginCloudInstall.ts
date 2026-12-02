@@ -143,9 +143,27 @@ async function publishFirstRelease(
   return completed.plugin
 }
 
-async function findImportedInstall(local: LocalCodexPluginApi, source: LocalPluginInstallSource) {
-  const { items } = await local.listInstalledPlugins({ refresh: true, requireComplete: true })
-  return items.find(plugin => {
+async function findImportedInstall(
+  local: LocalCodexPluginApi,
+  source: LocalPluginInstallSource,
+  selectedListing?: PersonalPluginSyncListing
+) {
+  const { items, sourceReads } = await local.listInstalledPlugins({
+    refresh: true,
+    requireComplete: true,
+  })
+  // An unscoped legacy link is absent from the current-account projection. The
+  // executor's author-source receipt still identifies what the store installed.
+  const hasAuthorReceipt =
+    selectedListing &&
+    sourceReads?.store?.items?.some(
+      store =>
+        store.spec.sourcePayload?.materialization === 'author_source' &&
+        linkedCloudPluginId(store) === Number(selectedListing.id) &&
+        store.spec.source.pluginKey === source.pluginName
+    )
+  const candidates = hasAuthorReceipt ? (sourceReads?.personal?.items ?? []) : items
+  return candidates.find(plugin => {
     const path = plugin.spec.sourcePayload?.marketplacePath
     return (
       plugin.spec.source.pluginKey === source.pluginName &&
@@ -238,7 +256,8 @@ async function syncPersonalInstall(
   }
   requireCurrent()
   const sourceSlug = createdPluginSlugFromKey(pluginKey)
-  const plugin = 'spec' in source ? source : await findImportedInstall(local, source)
+  const plugin =
+    'spec' in source ? source : await findImportedInstall(local, source, selectedListing)
   if (!plugin) {
     requireCurrent()
     throw new PersonalPluginInstallError('Installed personal plugin source is unavailable')
