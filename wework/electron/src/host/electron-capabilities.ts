@@ -1543,7 +1543,19 @@ export function createElectronCapabilityRouter(
   router.register('workspace.open', async params => {
     const opener = stringParam(params, 'opener')
     const path = stringParam(params, 'path')
-    const metadata = await stat(path)
+    let metadata
+    try {
+      metadata = await stat(path)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new HostCapabilityError(
+          'workspace_path_not_found',
+          `Workspace target not found: ${path}`,
+          { path }
+        )
+      }
+      throw error
+    }
     if (!metadata.isDirectory()) {
       throw new HostCapabilityError(
         'workspace_path_not_directory',

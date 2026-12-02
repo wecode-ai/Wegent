@@ -25,7 +25,7 @@ export async function launchMacRexWorkspace(
   const rexCli = await resolveRexCli(dependencies)
   if (!rexCli) {
     await dependencies.launchDetached('/usr/bin/open', ['-a', applicationPath, workspacePath])
-    return
+    throw new Error('Rex CLI was not found; workspace session activation is unavailable')
   }
 
   const server = await resolveRexServer(rexCli)
@@ -153,26 +153,27 @@ async function waitForRexAppClient(rexCli: string, server: string): Promise<stri
     try {
       const { stdout } = await rexExec(rexCli, server, ['client', 'ls', '--json'], 3_000)
       const parsed: unknown = JSON.parse(stdout)
-      listedClients = true
       const clients =
         parsed && typeof parsed === 'object' && 'clients' in parsed ? parsed.clients : undefined
-      const appClient = Array.isArray(clients)
-        ? clients.find(
-            client =>
-              client &&
-              typeof client === 'object' &&
-              (!('connection_state' in client) || client.connection_state !== 'lost') &&
-              'info' in client &&
-              client.info &&
-              typeof client.info === 'object' &&
-              'kind' in client.info &&
-              client.info.kind === 'app' &&
-              'platform' in client.info &&
-              client.info.platform === 'macos' &&
-              'client_id' in client &&
-              typeof client.client_id === 'string'
-          )
-        : undefined
+      if (!Array.isArray(clients)) {
+        throw new Error('Rex client listing did not include clients')
+      }
+      listedClients = true
+      const appClient = clients.find(
+        client =>
+          client &&
+          typeof client === 'object' &&
+          (!('connection_state' in client) || client.connection_state !== 'lost') &&
+          'info' in client &&
+          client.info &&
+          typeof client.info === 'object' &&
+          'kind' in client.info &&
+          client.info.kind === 'app' &&
+          'platform' in client.info &&
+          client.info.platform === 'macos' &&
+          'client_id' in client &&
+          typeof client.client_id === 'string'
+      )
       if (appClient && typeof appClient === 'object' && 'client_id' in appClient) {
         return String(appClient.client_id)
       }

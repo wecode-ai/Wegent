@@ -186,11 +186,11 @@ export function WorkspaceFileToolbar({
         ? hostedSnapshot
         : undefined))
     : undefined
-  const actionError =
-    operationError ??
-    (readFailure && readFailure !== dismissedReadFailure ? String(readFailure.error) : null) ??
-    visibleShortcutError ??
-    null
+  const readFailureMessage =
+    readFailure && readFailure !== dismissedReadFailure ? String(readFailure.error) : null
+  const actionError = operationError ?? readFailureMessage ?? visibleShortcutError ?? null
+  const displayedShortcutError =
+    operationError || readFailureMessage ? undefined : visibleShortcutError
   const normalizedPath = normalizeWorkspaceSeparators(path)
   const separator = normalizedPath.lastIndexOf('/')
   const name = normalizedPath.slice(separator + 1) || path
@@ -240,7 +240,7 @@ export function WorkspaceFileToolbar({
     (openers ?? []).map(opener => {
       const label = localWorkspaceOpenerLabel(opener, t)
       return {
-        testId: `workspace-file-open-file-option-${label}`,
+        testId: `workspace-file-open-file-option-${opener.label ?? opener.id}`,
         label: (
           <>
             <LocalWorkspaceOpenerIcon
@@ -462,9 +462,12 @@ export function WorkspaceFileToolbar({
             onClick={() => {
               setActionError(null)
               setDismissedReadFailure(readFailure)
-              setDismissedShortcutError(
-                shortcutError ? { data: openerSnapshot.data, error: shortcutError } : undefined
-              )
+              if (displayedShortcutError) {
+                setDismissedShortcutError({
+                  data: openerSnapshot.data,
+                  error: displayedShortcutError,
+                })
+              }
             }}
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-muted"
           >

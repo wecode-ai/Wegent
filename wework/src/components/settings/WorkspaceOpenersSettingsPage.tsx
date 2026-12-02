@@ -11,8 +11,9 @@ import {
 } from '@/lib/workspace-opener-preferences'
 import { SettingsGroup, SettingsRow } from '@wegent/collaboration/controls/SettingsLayout'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import { ArrowDown, ArrowUp, Loader2, RefreshCw, RotateCcw } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { LocalWorkspaceOpenerIcon } from '../layout/workspace-panels/LocalWorkspaceOpenerMenu'
 import { SettingsPage, SettingsPageHeader, SettingsSwitch } from './settings-ui'
 
@@ -20,6 +21,23 @@ export function WorkspaceOpenersSettingsPage() {
   const { t } = useTranslation('common')
   const snapshot = useLocalWorkspaceOpeners(true)
   const [refreshCompletedCount, setRefreshCompletedCount] = useState(0)
+  const [pendingSave, setPendingSave] = useState<
+    | { kind: 'preferences'; preferences: WorkspaceOpenerDisplayPreferences }
+    | { kind: 'reset' }
+    | null
+  >(null)
+  const sectionsRef = useRef<HTMLDivElement>(null)
+  const [focusOpenerRequest, setFocusOpenerRequest] = useState<{
+    id: string
+    nonce: number
+  }>()
+  useFocusRequest(sectionsRef, focusOpenerRequest, {
+    enabled: focusOpenerRequest !== undefined,
+    selector: focusOpenerRequest
+      ? `[data-testid="workspace-opener-visible-${focusOpenerRequest.id}"]`
+      : undefined,
+    preventScroll: true,
+  })
   const displayPreferences = useWorkspaceOpenerDisplayPreferences()
   const available = (snapshot.data ?? []).filter(opener => opener.available)
   const ordered = orderWorkspaceOpeners(available, displayPreferences)
@@ -34,7 +52,19 @@ export function WorkspaceOpenersSettingsPage() {
     displayPreferences.hidden.length > 0 || displayPreferences.displayOrder.length > 0
 
   const saveDisplayPreferences = (next: WorkspaceOpenerDisplayPreferences) => {
-    setWorkspaceOpenerDisplayPreferences(next)
+    if (setWorkspaceOpenerDisplayPreferences(next)) setPendingSave(null)
+    else setPendingSave({ kind: 'preferences', preferences: next })
+  }
+
+  const resetDisplayPreferences = () => {
+    if (resetWorkspaceOpenerDisplayPreferences()) setPendingSave(null)
+    else setPendingSave({ kind: 'reset' })
+  }
+
+  const retryPendingSave = () => {
+    if (!pendingSave) return
+    if (pendingSave.kind === 'reset') resetDisplayPreferences()
+    else saveDisplayPreferences(pendingSave.preferences)
   }
 
   const refreshOpeners = async () => {
@@ -53,6 +83,7 @@ export function WorkspaceOpenersSettingsPage() {
       ),
       hidden: [...nextHidden],
     })
+    setFocusOpenerRequest(current => ({ id, nonce: (current?.nonce ?? 0) + 1 }))
   }
 
   const move = (id: string, direction: -1 | 1) => {
@@ -94,6 +125,7 @@ export function WorkspaceOpenersSettingsPage() {
             size="sm"
             type="button"
             data-testid="workspace-openers-load-error-retry"
+            disabled={refreshPending}
             onClick={() => void refreshOpeners()}
           >
             {t('workbench.retry')}
@@ -198,7 +230,7 @@ export function WorkspaceOpenersSettingsPage() {
                 size="sm"
                 type="button"
                 data-testid="workspace-openers-reset"
-                onClick={resetWorkspaceOpenerDisplayPreferences}
+                onClick={resetDisplayPreferences}
               >
                 <RotateCcw className="h-4 w-4" />
                 {t('workbench.workspace_openers_reset')}
@@ -224,6 +256,33 @@ export function WorkspaceOpenersSettingsPage() {
         }
       />
 
+      {pendingSave && (
+        <SettingsGroup data-testid="workspace-openers-save-error">
+          <SettingsRow
+            label={
+              <span className="text-destructive">
+                {t('workbench.workspace_openers_save_failed')}
+              </span>
+            }
+            description={
+              <span className="text-xs text-text-secondary">
+                {t('workbench.workspace_openers_save_failed_hint')}
+              </span>
+            }
+          >
+            <ControlButton
+              variant="secondary"
+              size="sm"
+              type="button"
+              data-testid="workspace-openers-save-error-retry"
+              onClick={retryPendingSave}
+            >
+              {t('workbench.retry')}
+            </ControlButton>
+          </SettingsRow>
+        </SettingsGroup>
+      )}
+
       {loadError && !hasLoadedCatalog ? (
         loadError
       ) : initialLoading ? (
@@ -242,7 +301,7 @@ export function WorkspaceOpenersSettingsPage() {
           </div>
         </div>
       ) : (
-        <div className="space-y-6">
+        <div ref={sectionsRef} className="space-y-6">
           {loadError}
           <section data-testid="workspace-openers-visible-section">
             <h2 className="mb-2 text-sm font-semibold text-text-primary">

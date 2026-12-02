@@ -10,6 +10,7 @@ import {
   ImageIcon,
   Loader2,
   PanelRightOpen,
+  RefreshCw,
   X,
 } from 'lucide-react'
 import type { AttachmentImageLightboxProps } from '@wegent/collaboration'
@@ -114,6 +115,10 @@ function ImagePreviewDialog({
   const openerSnapshot = useLocalWorkspaceOpeners(Boolean(localPath && openWith))
   const openers = openerSnapshot.data
   const openerDisplayPreferences = useWorkspaceOpenerDisplayPreferences()
+  const openerError =
+    openerSnapshot.status === 'error'
+      ? String(openerSnapshot.error)
+      : openers?.find(opener => opener.shortcutError)?.shortcutError
   const visibleOpeners = openers
     ? visibleWorkspaceOpeners(
         openers.filter(opener => opener.category === 'general' && opener.available),
@@ -347,6 +352,17 @@ function ImagePreviewDialog({
                 portalContainer={inline ? null : menuContainer}
                 onOpenChange={setOpenWith}
                 items={[
+                  ...(openerError
+                    ? [
+                        {
+                          testId: 'attachment-image-open-with-retry',
+                          label: t('workbench.workspace_openers_refresh'),
+                          description: openerError,
+                          icon: RefreshCw,
+                          onSelect: () => openerSnapshot.refresh(),
+                        },
+                      ]
+                    : []),
                   ...visibleOpeners.map(opener => {
                     const label = localWorkspaceOpenerLabel(opener, t)
                     return {

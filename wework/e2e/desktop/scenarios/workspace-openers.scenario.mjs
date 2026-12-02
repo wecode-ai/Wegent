@@ -170,7 +170,7 @@ export function createDesktopScenario(options) {
         'waitFor',
         `[data-testid="workspace-openers-refresh"][data-refresh-completed="${
           refreshCompletedCount + 1
-        }"]`
+        }"]:not([disabled])`
       )
       assert.equal(
         Number(

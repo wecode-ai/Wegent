@@ -72,12 +72,12 @@ describe('workspace opener display preferences', () => {
     })
 
     try {
-      expect(() =>
+      expect(
         setWorkspaceOpenerDisplayPreferences({
           displayOrder: ['zed'],
           hidden: ['vscode'],
         })
-      ).not.toThrow()
+      ).toBe(false)
       expect(listener).not.toHaveBeenCalled()
     } finally {
       window.removeEventListener('wework:workspace-opener-preferences-changed', listener)

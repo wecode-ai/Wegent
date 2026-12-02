@@ -461,6 +461,7 @@ const WORKSPACE_OPENER_STORE = 'local-workspace-openers.json'
 
 let windowsShortcutTargets: Promise<Map<string, string>> | null = null
 let windowsShortcutRefresh: Promise<Map<string, string>> | null = null
+let windowsShortcutError: unknown
 
 export async function listLocalWorkspaceOpeners(
   dataDirectory?: string,
@@ -875,18 +876,31 @@ async function resolveWindowsShortcutDiscovery(
   refresh: boolean
 ): Promise<WindowsShortcutDiscovery> {
   try {
-    return { targets: await getWindowsShortcutTargets(refresh) }
+    const targets = await getWindowsShortcutTargets(refresh)
+    return {
+      targets,
+      ...(windowsShortcutError ? { error: windowsShortcutError } : {}),
+    }
   } catch (error) {
     const previous = windowsShortcutTargets ? await windowsShortcutTargets.catch(() => null) : null
-    return { targets: previous ?? new Map(), error }
+    return { targets: previous ?? new Map(), error: windowsShortcutError ?? error }
   }
 }
 
 function loadWindowsShortcutTargets(): Promise<Map<string, string>> {
-  const request = scanWindowsShortcutTargets().then(targets => {
-    if (windowsShortcutTargets === request) windowsShortcutTargets = Promise.resolve(targets)
-    return targets
-  })
+  const request = scanWindowsShortcutTargets().then(
+    targets => {
+      if (windowsShortcutTargets === request) {
+        windowsShortcutTargets = Promise.resolve(targets)
+        windowsShortcutError = undefined
+      }
+      return targets
+    },
+    error => {
+      if (windowsShortcutTargets === request) windowsShortcutError = error
+      throw error
+    }
+  )
   windowsShortcutTargets = request
   return request
 }
@@ -894,10 +908,17 @@ function loadWindowsShortcutTargets(): Promise<Map<string, string>> {
 function refreshWindowsShortcutTargets(): Promise<Map<string, string>> {
   if (windowsShortcutRefresh) return windowsShortcutRefresh
   const request = scanWindowsShortcutTargets()
-    .then(targets => {
-      windowsShortcutTargets = Promise.resolve(targets)
-      return targets
-    })
+    .then(
+      targets => {
+        windowsShortcutTargets = Promise.resolve(targets)
+        windowsShortcutError = undefined
+        return targets
+      },
+      error => {
+        windowsShortcutError = error
+        throw error
+      }
+    )
     .finally(() => {
       if (windowsShortcutRefresh === request) windowsShortcutRefresh = null
     })

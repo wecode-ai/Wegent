@@ -62,19 +62,19 @@ export function getWorkspaceOpenerDisplayPreferences(): WorkspaceOpenerDisplayPr
 
 export function setWorkspaceOpenerDisplayPreferences(
   preferences: WorkspaceOpenerDisplayPreferences
-): void {
-  writePreferences({
+): boolean {
+  return writePreferences({
     ...readPreferences(),
     displayOrder: stringArray(preferences.displayOrder),
     hidden: stringArray(preferences.hidden),
   })
 }
 
-export function resetWorkspaceOpenerDisplayPreferences(): void {
+export function resetWorkspaceOpenerDisplayPreferences(): boolean {
   const current = readPreferences()
   delete current.displayOrder
   delete current.hidden
-  writePreferences(current)
+  return writePreferences(current)
 }
 
 export function orderWorkspaceOpeners<T extends { id: string }>(
@@ -143,15 +143,16 @@ export function useWorkspaceOpenerDisplayPreferences(): WorkspaceOpenerDisplayPr
   }))
 }
 
-function writePreferences(preferences: OpenerPreferences): void {
+function writePreferences(preferences: OpenerPreferences): boolean {
   try {
     localStorage.setItem(storageKey, JSON.stringify(preferences))
   } catch (error) {
     console.warn('Failed to save workspace opener preferences', error)
-    return
+    return false
   }
   cachedDisplayRaw = undefined
   window.dispatchEvent(new Event(changedEvent))
+  return true
 }
 
 function stringArray(value: unknown): string[] {

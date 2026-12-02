@@ -440,6 +440,36 @@ describe('local workspace openers', () => {
     }
   )
 
+  test.runIf(process.platform === 'darwin')(
+    'opens Rex but reports when the CLI is unavailable',
+    async () => {
+      const rexApp = '/Applications/Rex.app'
+      accessMock.mockImplementation(async path => {
+        if (path === rexApp) return
+        throw new Error('Path is not installed')
+      })
+      execFileMock.mockImplementation((...args: unknown[]) => {
+        const file = String(args[0])
+        const callback = args.at(-1)
+        if (typeof callback !== 'function') return undefined
+        if (file === '/usr/bin/mdfind') {
+          callback(new Error('Spotlight result is unavailable'), '', '')
+          return undefined
+        }
+        callback(new Error('Not found'), '', '')
+        return undefined
+      })
+
+      await expect(openLocalWorkspace('rex', '/workspace/rex')).rejects.toThrow(
+        'Rex CLI was not found'
+      )
+      expect(spawnMock).toHaveBeenCalledWith('/usr/bin/open', ['-a', rexApp, '/workspace/rex'], {
+        detached: true,
+        stdio: 'ignore',
+      })
+    }
+  )
+
   test('detects the cross-platform Windows editor presets', async () => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
@@ -635,7 +665,7 @@ describe('local workspace openers', () => {
       const cached = await listLocalWorkspaceOpeners()
       expect(shortcutScans).toBe(2)
       expect(cached.find(opener => opener.id === 'zed')).toEqual(
-        expect.objectContaining({ available: true })
+        expect.objectContaining({ available: true, shortcutError: 'Shortcut scan failed' })
       )
     } finally {
       if (platform) Object.defineProperty(process, 'platform', platform)
