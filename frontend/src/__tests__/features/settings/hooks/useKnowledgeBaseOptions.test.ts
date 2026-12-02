@@ -107,6 +107,7 @@ test('blocks save until the bindings are revalidated after reopening', async () 
     offset: 0,
     has_more: false,
     space_counts: {},
+    organization_count: 0,
   }
   const readyPage: KnowledgeCatalogPage = {
     ...emptyPage,
@@ -139,7 +140,7 @@ test('blocks save until the bindings are revalidated after reopening', async () 
         })
     )
   const { result, rerender } = renderHook(
-    ({ open }) => useKnowledgeBindingValidation([126], open ? 1 : undefined, 'team', false),
+    ({ open }) => useKnowledgeBindingValidation([126], 1, 'team', false, open),
     { initialProps: { open: true } }
   )
   await waitFor(() => expect(result.current.blocksSave).toBe(false))
@@ -148,5 +149,29 @@ test('blocks save until the bindings are revalidated after reopening', async () 
   expect(result.current).toMatchObject({ status: 'pending', blocksSave: true })
   await act(async () => complete(emptyPage))
   expect(result.current).toMatchObject({ status: 'ready', blocksSave: true })
+  expect(result.current.invalidIds.has(126)).toBe(true)
+})
+
+test('keeps save blocked while retained bindings wait for the current user', async () => {
+  jest.mocked(getKnowledgeCatalogPage).mockClear()
+  jest.mocked(getKnowledgeCatalogPage).mockResolvedValue({
+    items: [],
+    total: 0,
+    returned_count: 0,
+    limit: 50,
+    offset: 0,
+    has_more: false,
+    space_counts: {},
+    organization_count: 0,
+  })
+  const { result, rerender } = renderHook(
+    ({ userId }) => useKnowledgeBindingValidation([126], userId, 'team', false),
+    { initialProps: { userId: undefined as number | undefined } }
+  )
+  expect(result.current).toMatchObject({ status: 'pending', blocksSave: true })
+  expect(getKnowledgeCatalogPage).not.toHaveBeenCalled()
+
+  rerender({ userId: 1 })
+  await waitFor(() => expect(result.current).toMatchObject({ status: 'ready', blocksSave: true }))
   expect(result.current.invalidIds.has(126)).toBe(true)
 })

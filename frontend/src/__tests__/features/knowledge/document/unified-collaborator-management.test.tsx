@@ -191,6 +191,7 @@ beforeEach(() => {
       offset: 0,
       has_more: false,
       space_counts: spaceCounts,
+      organization_count: items.filter(item => item.namespace_level === 'organization').length,
     }
   })
   jest.mocked(getKnowledgeBase).mockResolvedValue(baseKb)

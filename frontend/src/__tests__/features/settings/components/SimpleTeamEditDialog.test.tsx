@@ -291,6 +291,38 @@ jest.mock('@/features/settings/components/knowledge/KnowledgeBaseMultiSelector',
   ),
 }))
 
+// Saving waits for binding validation, so the editor needs a loaded user and a catalog.
+jest.mock('@/features/common/UserContext', () => ({
+  useUser: () => ({ user: { id: 7, role: 'user', username: 'agent-editor' }, isLoading: false }),
+}))
+jest.mock('@/apis/knowledge', () => ({
+  ...jest.requireActual('@/apis/knowledge'),
+  getKnowledgeCatalogPage: jest.fn(async () => ({
+    items: [
+      {
+        id: 10,
+        name: 'Product Docs',
+        description: null,
+        user_id: 7,
+        namespace: 'default',
+        document_count: 1,
+        kb_type: 'notebook',
+        created_at: '2026-04-02T00:00:00Z',
+        updated_at: '2026-04-02T00:00:00Z',
+        namespace_level: 'personal',
+        namespace_display_name: null,
+      },
+    ],
+    total: 1,
+    returned_count: 1,
+    limit: 50,
+    offset: 0,
+    has_more: false,
+    space_counts: { default: 1 },
+    organization_count: 0,
+  })),
+}))
+
 jest.mock('@/features/settings/components/McpConfigSection', () => {
   function MockMcpConfigSection() {
     return <div data-testid="mcp-config-section" />
@@ -1085,6 +1117,8 @@ describe('Simple TeamEditDialog', () => {
     fireEvent.change(screen.getByTestId('simple-prompt-textarea'), {
       target: { value: 'Answer with context.' },
     })
+    // The added binding is revalidated before Save is allowed.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => {

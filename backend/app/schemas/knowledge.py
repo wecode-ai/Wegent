@@ -1169,6 +1169,7 @@ class KnowledgeCatalogResponse(BaseModel):
     has_more: bool
     items: list[KnowledgeCatalogItem]
     space_counts: dict[str, int]
+    organization_count: int
 
 
 # ============== Knowledge Document Schemas ==============
