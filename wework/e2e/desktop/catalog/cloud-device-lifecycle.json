@@ -23,5 +23,10 @@
       "shard": 3,
       "position": 7000
     }
-  }
+  },
+  "paths": [
+    "wework/dsh/ui-cloud-work/src/DeviceSection*",
+    "wework/e2e/desktop/modules/cloud-device-lifecycle-flow.mjs",
+    "wework/e2e/desktop/modules/cloud-environment.mjs"
+  ]
 }

@@ -3698,6 +3698,7 @@
     "connection_info_action": "Connection info",
     "connection_restart_action": "Restart device",
     "connection_delete_action": "Delete device",
+    "connection_delete_failed": "Failed to delete the device. Try again.",
     "connection_restart_multiple_title": "Restart cloud devices?",
     "connection_restart_multiple_description": "{{device}} will temporarily go offline. Running tasks and connections may be interrupted.",
     "connection_restart_version_details": "Current version v{{current}}. Latest advertised version v{{latest}}.",

@@ -160,7 +160,7 @@ it('retains live geometry on resize but persists only heights measured for the c
     port.chunkLayout(scope, element, materialized)
   )
   const onLayoutChange = vi.fn()
-  let complete: (() => void) | undefined
+  let progress: ((phase: 'yield' | 'complete') => void) | undefined
   const input = {
     scope,
     virtual: true,
@@ -175,8 +175,8 @@ it('retains live geometry on resize but persists only heights measured for the c
     totalSize: 400,
     scrollElementRef,
     measureRow: vi.fn(),
-    measureRows: (_rows: HTMLElement[], onComplete?: () => void) => {
-      complete = onComplete
+    measureRows: (_rows: HTMLElement[], onProgress?: typeof progress) => {
+      progress = onProgress
     },
     onLayoutChange,
   }
@@ -206,7 +206,13 @@ it('retains live geometry on resize but persists only heights measured for the c
     port.update({ ...resized, rows: snapshot, totalSize: 450 })
     expect(onLayoutChange).not.toHaveBeenCalled()
 
-    complete?.()
+    progress?.('yield')
+    expect(onLayoutChange).toHaveBeenCalledExactlyOnceWith('resize')
+    onLayoutChange.mockClear()
+    port.update({ ...resized, rows: [...snapshot], totalSize: 450 })
+    expect(onLayoutChange).not.toHaveBeenCalled()
+
+    progress?.('complete')
     expect(onLayoutChange).toHaveBeenCalledExactlyOnceWith('resize')
 
     // Changing typography still invalidates the active geometry. The snapshot

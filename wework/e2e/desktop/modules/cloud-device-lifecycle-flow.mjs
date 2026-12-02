@@ -14,6 +14,7 @@ import {
   fetchJson,
   join,
   mkdir,
+  readFile,
   writeFile,
 } from './shared.mjs'
 import { CLOUD_DEVICE_LIFECYCLE_THRESHOLD, MANAGED_CLOUD_SANDBOX_ID } from './cloud-environment.mjs'
@@ -27,6 +28,8 @@ const UPGRADE_REMINDER = '[data-testid="cloud-device-upgrade-reminder"]'
 const TERMINAL_PANEL = '[data-testid="settings-device-terminal-panel"]'
 const CONFIRM_RESTART = '[data-testid="confirm-restart-device-button"]'
 const CANCEL_RESTART = '[data-testid="cancel-restart-device-button"]'
+const DELETE_DEVICE_DIALOG = '[data-testid="confirm-delete-device-dialog"]'
+const CONFIRM_DELETE_DEVICE = '[data-testid="confirm-delete-device-button"]'
 const WAITING_ONLINE = /处于离线状态|is restarting and offline/i
 const RECOVERED = /重新在线|back online/i
 
@@ -287,6 +290,259 @@ async function waitForCondition(predicate, timeoutMs, message) {
   throw new Error(message)
 }
 
+const unmanagedCloudDeviceKey =
+  "user_id = %s AND kind = 'Device' AND namespace = 'default' AND name = %s"
+
+async function seedUnmanagedCloudDevice(cloud, fixture, label) {
+  const { deviceId, ownerId } = fixture
+  const record = {
+    apiVersion: 'agent.wecode.io/v1',
+    kind: 'Device',
+    metadata: { name: deviceId, namespace: 'default' },
+    spec: {
+      deviceId,
+      deviceType: 'cloud',
+      displayName: `Unmanaged cloud E2E ${label}`,
+      isDefault: false,
+      bindShell: 'claudecode',
+    },
+  }
+  const inserted = await cloud.executeDatabase(
+    `INSERT INTO kinds (user_id, kind, namespace, name, json, is_active, created_at, updated_at)
+     VALUES (%s, 'Device', 'default', %s, %s, 1, NOW(), NOW())`,
+    [ownerId, deviceId, JSON.stringify(record)]
+  )
+  assert.equal(inserted.affected, 1, `Unmanaged cloud fixture was not inserted: ${deviceId}`)
+  fixture.inserted = true
+}
+
+async function setUnmanagedCloudDeviceActive(cloud, fixture, isActive) {
+  const { affected } = await cloud.executeDatabase(
+    `UPDATE kinds SET is_active = %s WHERE ${unmanagedCloudDeviceKey}`,
+    [isActive ? 1 : 0, fixture.ownerId, fixture.deviceId]
+  )
+  assert.equal(affected, 1, `Unmanaged cloud fixture did not change state: ${fixture.deviceId}`)
+}
+
+async function assertUnmanagedCloudDeviceInactive(cloud, fixture) {
+  const [stored] = await cloud.queryDatabase(
+    `SELECT is_active FROM kinds WHERE ${unmanagedCloudDeviceKey}`,
+    [fixture.ownerId, fixture.deviceId]
+  )
+  assert.equal(
+    Number(stored?.is_active),
+    0,
+    `Unmanaged cloud fixture remained active after deletion: ${fixture.deviceId}`
+  )
+}
+
+async function deleteUnmanagedCloudDeviceFixture(cloud, fixture) {
+  const deleted = await cloud.executeDatabase(
+    `DELETE FROM kinds WHERE ${unmanagedCloudDeviceKey}`,
+    [fixture.ownerId, fixture.deviceId]
+  )
+  // A failed insert may have rolled back or committed before its response was lost.
+  if (!fixture.inserted && deleted.affected === 0) return
+  assert.equal(
+    deleted.affected,
+    1,
+    `Unmanaged cloud fixture was not removed from the database: ${fixture.deviceId}`
+  )
+}
+
+async function openUnmanagedCloudDeleteDialog(control, fixture) {
+  const moreButton = `[data-testid="connection-more-button-${fixture.deviceId}"]`
+  await control.command('scrollIntoView', moreButton, { visible: true })
+  await control.command('click', moreButton)
+  await control.command('click', `[data-testid="connection-delete-menu-item-${fixture.deviceId}"]`)
+  await control.command('waitFor', DELETE_DEVICE_DIALOG, {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+}
+
+async function backendLogOffset(cloud) {
+  return (await readFile(cloud.backendLogPath, 'utf8').catch(() => '')).length
+}
+
+async function waitForDeviceDeleteResponse(cloud, fixture, status, fromOffset, message) {
+  const recordPath = `/api/devices/${fixture.deviceId}`
+  const cloudPath = `/api/cloud-devices/${fixture.deviceId}`
+  return waitForCondition(
+    async () => {
+      const log = (await readFile(cloud.backendLogPath, 'utf8').catch(() => '')).slice(fromOffset)
+      const lines = log.split(/\r?\n/)
+      assert.ok(
+        !lines.some(line => line.includes(`DELETE ${cloudPath} `)),
+        `Unmanaged deletion used the managed cloud API: ${cloudPath}`
+      )
+      return lines.find(
+        line => line.includes(`response: DELETE ${recordPath} `) && line.includes(` ${status} `)
+      )
+    },
+    DEFAULT_STEP_TIMEOUT_MS,
+    message
+  )
+}
+
+async function reloadConnectionsPage(control) {
+  const readyCount = control.readyCount
+  await control.command('reloadMainWindow', 'body')
+  await control.awaitReadyAfter(readyCount)
+  await control.command('navigate', 'body', { value: '/settings/connections' })
+  await control.command('waitFor', '[data-testid="connections-device-settings-page"]', {
+    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  })
+  const loadedDevice = `[data-testid="connection-device-${CLOUD_DEVICE_ID}"]`
+  await waitForCondition(
+    async () => Number(await control.command('getElementCount', loadedDevice)) > 0,
+    DEFAULT_STEP_TIMEOUT_MS,
+    'The refreshed connections page did not load the remaining device inventory'
+  )
+}
+
+async function verifyUnmanagedCloudDeviceDeletion(control, cloud) {
+  const fixtures = []
+  let verificationError
+  try {
+    const owner = await fetchJson(`${cloud.backendUrl}/api/users/me`, {
+      headers: { Authorization: `Bearer ${cloud.authToken}` },
+    })
+    for (const label of ['delete', 'retry']) {
+      const fixture = {
+        deviceId: `wework-e2e-unmanaged-${label}-${process.pid}-${Date.now()}`,
+        ownerId: owner.id,
+        inserted: false,
+      }
+      fixtures.push(fixture)
+      await seedUnmanagedCloudDevice(cloud, fixture, label)
+    }
+    await control.command('navigate', 'body', { value: '/settings/connections' })
+    for (const fixture of fixtures) {
+      const card = `[data-testid="connection-device-${fixture.deviceId}"]`
+      await waitForCondition(
+        async () => Number(await control.command('getElementCount', card)) > 0,
+        DEFAULT_STEP_TIMEOUT_MS,
+        `Unmanaged cloud fixture did not appear in settings: ${fixture.deviceId}`
+      )
+    }
+    await control.command(
+      'scrollIntoView',
+      `[data-testid="connection-device-${fixtures[0].deviceId}"]`,
+      {
+        visible: true,
+      }
+    )
+    await captureVerificationScreenshot(control, 'cloud-device-unmanaged-before-delete.png')
+
+    const deleted = fixtures[0]
+    const deletedCard = `[data-testid="connection-device-${deleted.deviceId}"]`
+    await openUnmanagedCloudDeleteDialog(control, deleted)
+    const deleteOffset = await backendLogOffset(cloud)
+    await control.command('clickWhenEnabled', CONFIRM_DELETE_DEVICE)
+    await control.command('waitFor', deletedCard, {
+      visible: false,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    await waitForDeviceDeleteResponse(
+      cloud,
+      deleted,
+      200,
+      deleteOffset,
+      'Deleting an unmanaged cloud registration did not reach the record API'
+    )
+    await assertUnmanagedCloudDeviceInactive(cloud, deleted)
+    await captureVerificationScreenshot(control, 'cloud-device-unmanaged-deleted.png')
+
+    const retried = fixtures[1]
+    const retriedCard = `[data-testid="connection-device-${retried.deviceId}"]`
+    await openUnmanagedCloudDeleteDialog(control, retried)
+    await setUnmanagedCloudDeviceActive(cloud, retried, false)
+    const failedOffset = await backendLogOffset(cloud)
+    await control.command('clickWhenEnabled', CONFIRM_DELETE_DEVICE)
+    await waitForCondition(
+      async () => {
+        const text = await control.command('getText', DELETE_DEVICE_DIALOG).catch(() => '')
+        return /删除设备失败|Failed to delete the device/i.test(text)
+      },
+      DEFAULT_STEP_TIMEOUT_MS,
+      'A real deletion failure did not remain visible in the confirmation dialog'
+    )
+    await waitForDeviceDeleteResponse(
+      cloud,
+      retried,
+      404,
+      failedOffset,
+      'The real deletion failure did not return the expected 404'
+    )
+    await assertUnmanagedCloudDeviceInactive(cloud, retried)
+    await captureVerificationScreenshot(control, 'cloud-device-unmanaged-delete-failed.png')
+    await control.command('waitFor', DELETE_DEVICE_DIALOG, {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    await control.command('waitFor', CONFIRM_DELETE_DEVICE, {
+      enabled: true,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+
+    await setUnmanagedCloudDeviceActive(cloud, retried, true)
+    const retryOffset = await backendLogOffset(cloud)
+    await control.command('clickWhenEnabled', CONFIRM_DELETE_DEVICE)
+    await control.command('waitFor', retriedCard, {
+      visible: false,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    await waitForDeviceDeleteResponse(
+      cloud,
+      retried,
+      200,
+      retryOffset,
+      'Retrying deletion from the open dialog did not succeed'
+    )
+    await assertUnmanagedCloudDeviceInactive(cloud, retried)
+    await reloadConnectionsPage(control)
+    const activeDevices = await cloud.devices()
+    for (const fixture of fixtures) {
+      const card = `[data-testid="connection-device-${fixture.deviceId}"]`
+      await control.command('waitFor', card, {
+        visible: false,
+        stableMs: 250,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+      assert.equal(
+        Number(await control.command('getElementCount', card)),
+        0,
+        `Deleted cloud registration remained in the refreshed settings DOM: ${fixture.deviceId}`
+      )
+      assert.ok(
+        !activeDevices.some(device => device.device_id === fixture.deviceId),
+        `Deleted cloud registration remained in the device inventory: ${fixture.deviceId}`
+      )
+    }
+    await captureVerificationScreenshot(control, 'cloud-device-unmanaged-delete-retried.png')
+    console.log(
+      '[cloud-device-lifecycle] Unmanaged cloud deletion persisted across refresh and recovered after retry'
+    )
+    await control.command('navigate', 'body', { value: '/cloud-work' })
+  } catch (error) {
+    verificationError = error
+    throw error
+  } finally {
+    const cleanup = await Promise.allSettled(
+      fixtures.map(fixture => deleteUnmanagedCloudDeviceFixture(cloud, fixture))
+    )
+    const cleanupFailure = cleanup.find(result => result.status === 'rejected')
+    if (cleanupFailure?.status === 'rejected') {
+      if (verificationError) {
+        throw new AggregateError(
+          [verificationError, cleanupFailure.reason],
+          'Unmanaged cloud deletion verification and fixture cleanup both failed'
+        )
+      }
+      throw cleanupFailure.reason
+    }
+  }
+}
+
 function jsonPost(authToken, body) {
   return {
     method: 'POST',
@@ -426,8 +682,17 @@ async function verifyUnconfiguredRestart(control, cloud, controls) {
 }
 
 async function openRestartDialog(control) {
-  await control.command('click', `[data-testid="connection-more-button-${CLOUD_DEVICE_ID}"]`)
-  await control.command('click', `[data-testid="connection-restart-menu-item-${CLOUD_DEVICE_ID}"]`)
+  const moreButton = `[data-testid="connection-more-button-${CLOUD_DEVICE_ID}"]`
+  await control.command('waitFor', moreButton, {
+    enabled: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('scrollIntoView', moreButton, { visible: true })
+  await control.command('click', moreButton)
+  await control.command(
+    'clickWhenEnabled',
+    `[data-testid="connection-restart-menu-item-${CLOUD_DEVICE_ID}"]`
+  )
 }
 
 export async function verifyCloudDeviceRestartFocus(control, cloud) {
@@ -483,6 +748,8 @@ export async function verifyCloudDeviceLifecycleFlow(control, cloud, createProje
   await control.command('waitFor', versionBadge, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
   await captureVerificationScreenshot(control, 'cloud-device-01-online.png')
   assert.match(await control.command('getText', versionBadge), /有新版本|update available/i)
+
+  await verifyUnmanagedCloudDeviceDeletion(control, cloud)
 
   await verifyCloudDeviceRestartFocus(control, cloud)
   await openRestartDialog(control)
