@@ -7,6 +7,7 @@ import { createWeworkDeliverySharedWorkspaceApi } from '@/features/collaboration
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
 import { saveBlobToDownloads } from '@/lib/blobDownload'
+import { copyTextToClipboard } from '@/lib/clipboard'
 import { trackBusinessEvent } from '@/telemetry/businessEvents'
 import type { ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
 import type { WorkspaceAttachmentPreviewSource } from '@/types/workspace-files'
@@ -526,6 +527,7 @@ export function TodoEditor(props: TodoEditorProps) {
         issueId={attachmentIssueId}
         projectId={attachmentProjectId}
         onOpenAttachment={openIssueAttachment}
+        copyText={copyTextToClipboard}
       >
         {editor}
         {previewAttachment ? (
