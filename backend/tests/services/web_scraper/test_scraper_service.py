@@ -134,7 +134,9 @@ async def test_refresh_checks_crawl4ai_final_http_response(
     )
 
     async def arun(**kwargs):
-        await hooks["on_page_context_created"](page)
+        await hooks["on_page_context_created"](
+            page, context=SimpleNamespace(), config=SimpleNamespace()
+        )
         listeners["response"](
             SimpleNamespace(
                 status=final_status,
@@ -229,7 +231,9 @@ async def test_refresh_only_rejects_iframe_failures_that_can_enter_crawl4ai_html
             fail_frame()
 
     async def arun(**kwargs):
-        await hooks["on_page_context_created"](page)
+        await hooks["on_page_context_created"](
+            page, context=SimpleNamespace(), config=SimpleNamespace()
+        )
         await hooks["before_retrieve_html"](page)
         await hooks["before_return_html"](page)
         return SimpleNamespace(
