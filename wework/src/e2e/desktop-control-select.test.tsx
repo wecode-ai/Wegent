@@ -300,6 +300,7 @@ test('selects a cloud device by ID from the lazy grouped project picker', async 
     await act(async () => completeDeviceLoad())
     expect(await selection).toBe('云设备 · Wework E2E Cloud Device · 127.0.0.1')
     expect(await desktopControlSelectionValue(trigger)).toBe(cloudDeviceId)
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
   } finally {
     await act(async () => root.unmount())
     container.remove()

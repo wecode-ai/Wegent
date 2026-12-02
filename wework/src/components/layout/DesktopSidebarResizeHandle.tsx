@@ -1,11 +1,11 @@
-import type { KeyboardEvent, PointerEventHandler } from 'react'
+import { memo, type KeyboardEvent, type PointerEventHandler } from 'react'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import { MIN_SIDEBAR_WIDTH, resizeDesktopSidebar, useSidebarMaxWidth } from './useResizableSidebar'
 
 const KEYBOARD_RESIZE_STEP = 16
 
-export function DesktopSidebarResizeHandle({
+export const DesktopSidebarResizeHandle = memo(function DesktopSidebarResizeHandle({
   width,
   sidebarId,
   testId,
@@ -54,4 +54,4 @@ export function DesktopSidebarResizeHandle({
       )}
     />
   )
-}
+})

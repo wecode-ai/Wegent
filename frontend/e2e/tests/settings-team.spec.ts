@@ -46,6 +46,16 @@ test.describe('Settings - Team Management', () => {
 
     await expect(sidebar).not.toHaveCSS('border-top-left-radius', '0px')
     await expect(resize).toHaveCount(0)
+    const ordinarySidebar = page.locator('.web-workbench-sidebar')
+    const ordinaryHandle = page.locator('.web-workbench-resize')
+    const ordinaryBounds = await ordinarySidebar.boundingBox()
+    const ordinaryHandleBounds = await ordinaryHandle.boundingBox()
+    if (!ordinaryBounds || !ordinaryHandleBounds) throw new Error('Web sidebar has no bounds')
+    await page.mouse.move(ordinaryHandleBounds.x + 2, ordinaryHandleBounds.y + 20)
+    await page.mouse.down()
+    await page.mouse.move(ordinaryBounds.x + 320, ordinaryHandleBounds.y + 20)
+    await page.mouse.up()
+    await expect(ordinarySidebar).toHaveCSS('width', '320px')
 
     await page.goto(`${AGENT_RESOURCES_URL}&wework_embed=1`)
     await expectAgentResourcePage(page)

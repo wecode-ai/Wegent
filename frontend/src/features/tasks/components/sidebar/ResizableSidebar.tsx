@@ -207,13 +207,10 @@ export default function ResizableSidebar({
     <div
       className={`web-workbench-sidebar hidden lg:flex relative ${isInitialized && !isResizing ? 'transition-all duration-200' : ''} ${flush ? '' : 'pl-3'} z-20`}
       style={{ width: `${sidebarWidth}px`, overflow: 'visible' }}
+      ref={sidebarRef}
     >
       {/* Keep children mounted so global shortcuts remain available when collapsed. */}
-      <div
-        id={sidebarId}
-        ref={sidebarRef}
-        className={isCollapsed ? 'hidden' : 'flex flex-col w-full h-full'}
-      >
+      <div id={sidebarId} className={isCollapsed ? 'hidden' : 'flex flex-col w-full h-full'}>
         {children}
       </div>
 

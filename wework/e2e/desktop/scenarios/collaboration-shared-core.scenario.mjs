@@ -52,6 +52,7 @@ import {
 } from '../modules/shared.mjs'
 import {
   openDirectProjectCreation,
+  reloadMainWindow,
   configureFirstProjectExecutionEnvironment,
   selectCollaborationDomain,
   selectCollaborationProjectView,
@@ -156,6 +157,13 @@ async function verifySharedDesktopLayout(control) {
   await control.command('waitFor', frame, { visible: true, timeoutMs: 3000 })
   assert.equal(await style(frame, 'border-top-left-radius'), '16px')
   assert.equal(await style(frame, 'box-shadow'), boardShadow)
+  const maximum = Number(
+    await control.command('getAttribute', taskHandle, { value: 'aria-valuemax' })
+  )
+  await control.command('nativePress', taskHandle, { key: 'Home' })
+  await waitForWidth(taskSidebar, 240)
+  await control.command('nativePress', taskHandle, { key: 'End' })
+  await waitForWidth(taskSidebar, maximum)
   await resize(taskSidebar, taskHandle, 420)
   await control.command('nativePress', taskHandle, { key: 'ArrowLeft' })
   await waitForWidth(taskSidebar, 404)
@@ -183,6 +191,13 @@ async function verifySharedDesktopLayout(control) {
       value: JSON.stringify({ width: 800, height: initial.viewportHeight }),
     })
     await waitForWidth(boardSidebar, 272)
+    await control.command('nativePress', boardHandle, { key: 'ArrowRight' })
+    assert.equal(
+      await control.command('getLocalStorageItem', 'body', {
+        value: 'wework.desktop.sidebar.width',
+      }),
+      '420'
+    )
     await verifyBoardAlignment()
     assert.ok((await metrics(frame)).width >= 527, 'The narrow workbench must retain content space')
     await control.command('setMainWindowSize', 'body', {
@@ -200,6 +215,11 @@ async function verifySharedDesktopLayout(control) {
     })
   }
   await control.command('waitFor', boardHandle, { visible: true, timeoutMs: 3000 })
+  await waitForWidth(boardSidebar, 420)
+  await reloadMainWindow(control, 'The sidebar width must survive reopening the workbench')
+  await control.command('clickWhenEnabled', boardTab)
+  await control.command('waitFor', boardHandle, { visible: true })
+  await selectCollaborationDomain(control, ACTIVE_WORKBENCH_SELECTOR, 'cloud')
   await waitForWidth(boardSidebar, 420)
   await resize(boardSidebar, boardHandle, initialWidth)
 }

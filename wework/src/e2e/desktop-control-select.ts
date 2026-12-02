@@ -218,6 +218,20 @@ export async function selectDesktopControlChoice(
   })
   if (!result.ok) throw new Error(result.error?.message ?? 'Unable to select option')
   await waitForSelection(element, target.ref, option.value, timeoutMs)
+  // The SDK value action leaves a lazily opened Select popup open.
+  if (
+    target.component === 'select' &&
+    target.actions.includes('setOpen') &&
+    element.isConnected &&
+    element.getAttribute('aria-expanded') === 'true'
+  ) {
+    const closed = await selectionAgent.act({
+      steps: [{ ref: target.ref, action: 'setOpen', args: [false] }],
+    })
+    if (element.isConnected && element.getAttribute('aria-expanded') === 'true') {
+      throw new Error(closed.error?.message ?? 'Unable to close selection target')
+    }
+  }
   return option.label.trim()
 }
 

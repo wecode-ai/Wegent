@@ -7,6 +7,7 @@ import {
   desktopSidebarMaxWidth,
 } from '@wegent/collaboration/workbench-layout'
 import { usePanelResizeDrag } from './usePanelResizeDrag'
+import { useStableEvent } from '@/features/workbench/useStableEvent'
 
 export { DESKTOP_SIDEBAR_MIN_WIDTH as MIN_SIDEBAR_WIDTH } from '@wegent/collaboration/workbench-layout'
 const SIDEBAR_WIDTH_STORAGE_KEY = 'wework.desktop.sidebar.width'
@@ -113,7 +114,7 @@ export function useResizableSidebar({
   const [resizing, setResizing] = useState(false)
   const { startResize, stopResize } = usePanelResizeDrag()
 
-  const handleResizeStart = (event: PointerEvent<HTMLElement>) => {
+  const handleResizeStart = useStableEvent((event: PointerEvent<HTMLElement>) => {
     if (event.button !== 0) return
     stopResize()
     setResizing(true)
@@ -133,7 +134,7 @@ export function useResizableSidebar({
         resizeDesktopSidebar(x)
       },
     })
-  }
+  })
 
   return {
     sidebarWidth,
