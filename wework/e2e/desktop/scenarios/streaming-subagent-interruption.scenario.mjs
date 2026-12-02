@@ -1,6 +1,7 @@
 import { createDesktopScenario as createStreamingScenario } from './streaming-text.scenario.mjs'
 import {
   COMPOSER_SELECTOR,
+  SUBAGENT_CHILD_PARTIAL,
   SUBAGENT_CHILD_TOOL_MARKER,
   SUBAGENT_PROMPT,
 } from '../modules/streaming-text-fixture.mjs'
@@ -17,7 +18,7 @@ export function createDesktopScenario(options) {
       await control.command('click', chip)
       const panel = '[data-testid="subagent-conversation-scroll"]'
       await control.command('waitFor', panel, {
-        text: SUBAGENT_CHILD_TOOL_MARKER,
+        text: SUBAGENT_CHILD_PARTIAL,
         timeoutMs: uiTimeoutMs,
       })
       await restartDesktopApp({ forceStop: true })
