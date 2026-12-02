@@ -39,13 +39,19 @@ impl RuntimeWorkRpcHandler {
         if !settings["lifecycle"]["status"].is_null() {
             return Ok(());
         }
-        let configs: Vec<_> = stand_in_identities(&settings)
+        let mut configs: Vec<_> = stand_in_identities(&settings)
             .iter()
             .filter_map(|role| personal_issue_role(role, user))
             .filter(|config| self.stand_in_role_runs_here(config))
             .collect();
         if configs.is_empty() {
             return Ok(());
+        }
+        if let Some(account) = self.cloud_assistant_account().await? {
+            configs.retain(|config| self.cloud_account_authorizes_role(&account, config));
+            if configs.is_empty() {
+                return Ok(());
+            }
         }
         let gate = self.task_send_gate(&format!("stand-in-independent-issue:{issue_id}"));
         let _guard = gate.lock().await;

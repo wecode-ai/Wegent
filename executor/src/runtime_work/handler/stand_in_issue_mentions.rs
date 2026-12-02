@@ -16,19 +16,39 @@ impl RuntimeWorkRpcHandler {
         let settings = store
             .all_personal_stand_ins(&self.device_id)
             .map_err(settings_error)?;
+        let eligible_role = |role: &Value| {
+            role["enabled"] == true
+                && role["collaboration"]["enabled"] == true
+                && self.stand_in_role_runs_here(role)
+                && super::personal_stand_in::role_has_automatic_collaboration(role)
+        };
         if !settings.iter().any(|settings| {
-            crate::task_runtime::personal_stand_in::stand_in_identities(settings)
-                .iter()
-                .any(|role| role["enabled"] == true && role["collaboration"]["enabled"] == true)
+            settings["lifecycle"]["status"].is_null()
+                && crate::task_runtime::personal_stand_in::stand_in_identities(settings)
+                    .iter()
+                    .any(&eligible_role)
         }) {
             return Ok(());
         }
         let user = Self::connected_runtime_user(&connection).await?;
-        if !settings
+        let candidates: Vec<Value> = settings
             .iter()
-            .any(|settings| settings["userId"] == user && settings["lifecycle"]["status"].is_null())
-        {
+            .filter(|settings| {
+                settings["userId"] == user && settings["lifecycle"]["status"].is_null()
+            })
+            .flat_map(crate::task_runtime::personal_stand_in::stand_in_identities)
+            .filter(|role| eligible_role(role))
+            .collect();
+        if candidates.is_empty() {
             return Ok(());
+        }
+        if let Some(account) = self.cloud_assistant_account().await? {
+            if !candidates
+                .iter()
+                .any(|role| self.cloud_account_authorizes_role(&account, role))
+            {
+                return Ok(());
+            }
         }
         let source = json!({"providerId":"wework/issue-events","profile":user.to_string(),"kind":"issue_inbox","id":connection.backend_url});
         let cursor = store

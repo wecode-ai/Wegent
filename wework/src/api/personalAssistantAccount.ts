@@ -114,6 +114,7 @@ export function createPersonalAssistantAccountApi(client: HttpClient) {
         })
       )
       if (!assistant) throw new Error('Personal assistant initialization returned no definition')
+      publishPersonalAssistantAccount(assistant)
       return assistant
     },
     async updateDefinitions(
@@ -129,6 +130,7 @@ export function createPersonalAssistantAccountApi(client: HttpClient) {
         })
       )
       if (!assistant) throw new Error('Personal assistant definition was not returned')
+      publishPersonalAssistantAccount(assistant)
       return assistant
     },
     async updateStopIntent(
@@ -149,7 +151,22 @@ export function createPersonalAssistantAccountApi(client: HttpClient) {
         },
       })
       if (!assistant) throw new Error('Personal assistant stop state was not returned')
+      publishPersonalAssistantAccount(assistant)
       return assistant
     },
   }
+}
+
+type AccountListener = (account: PersonalAssistantAccount) => void
+const accountListeners = new Set<AccountListener>()
+
+export function subscribePersonalAssistantAccount(listener: AccountListener) {
+  accountListeners.add(listener)
+  return () => {
+    accountListeners.delete(listener)
+  }
+}
+
+export function publishPersonalAssistantAccount(account: PersonalAssistantAccount) {
+  for (const listener of accountListeners) listener(account)
 }
