@@ -49,6 +49,7 @@ export function createDesktopScenario(options) {
   let proxy
   let active = false
   let finishModel
+  let questionResponseCount = 0
 
   return {
     ...existing,
@@ -80,15 +81,17 @@ export function createDesktopScenario(options) {
         return false
       const body = await readRequestBody(request)
       if (handleEmptyReplyPrediction(body, response)) return true
+      const questionResponseId = `cloud-question-${++questionResponseCount}`
       const questionEvents =
-        questionFiles.respond(body) ?? (await consecutiveQuestions.respond(body))
+        questionFiles.respond(body) ??
+        (await consecutiveQuestions.respond(body, questionResponseId))
       if (questionEvents) {
         response.writeHead(200, { 'content-type': 'text/event-stream' })
         response.end(
           createSse([
-            responseCreated('cloud-question'),
+            responseCreated(questionResponseId),
             ...questionEvents,
-            responseCompleted('cloud-question'),
+            responseCompleted(questionResponseId),
           ])
         )
         return true

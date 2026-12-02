@@ -11,6 +11,7 @@ import {
   requestContainsToolOutput,
   selectedToolCall,
   selectTool,
+  streamingTextEvents,
 } from './response-protocol.mjs'
 import { ACTIVE_WORKBENCH_SELECTOR, fetchJson } from './shared.mjs'
 import { waitForWorkbenchDebugState } from './workspace-flows.mjs'
@@ -30,7 +31,7 @@ export function createCloudConsecutiveQuestions({ modelResponseTimeoutMs, uiTime
   const secondQuestions = Promise.withResolvers()
   let accepted = 0
   return {
-    async respond(body) {
+    async respond(body, responseId) {
       if (!modelRequestTexts(body, 'user').includes(PROMPT)) return
       if (!requestContainsToolOutput(body, FIRST_CALL)) {
         return selectedToolCall(
@@ -58,7 +59,21 @@ export function createCloudConsecutiveQuestions({ modelResponseTimeoutMs, uiTime
         'All answers must reach the cloud model request in display order'
       )
       accepted += 1
-      return [assistantMessage(COMPLETE)]
+      // The answer starts a new native turn. Emit the message start and text
+      // delta before the completed item so the renderer observes that turn.
+      const stream = streamingTextEvents(responseId, COMPLETE, 'final_answer')
+      return [
+        ...stream.start.slice(1),
+        {
+          type: 'response.output_text.delta',
+          item_id: stream.itemId,
+          output_index: 0,
+          content_index: 0,
+          delta: COMPLETE,
+          offset: 0,
+        },
+        ...stream.finish.slice(0, -1),
+      ]
     },
     async verify(cloud, control) {
       const workspacePath = join(cloud.runtimeWorkspaceRoot, 'consecutive-questions')
