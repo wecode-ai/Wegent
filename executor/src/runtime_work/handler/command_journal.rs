@@ -788,7 +788,16 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
-        self.finish_scheduled_turn_locked(task, operation).await;
+        // Native completion may already have admitted the next queued turn.
+        // Its reservation is committed before it acquires a local execution or native generation.
+        let admitted = self.store.read_task(task, |link| {
+            use crate::runtime_work::lifecycle::{native_execution_state, NativeExecutionPhase};
+            native_execution_state(link)
+                .is_some_and(|state| state.phase == NativeExecutionPhase::Starting)
+        }) == Some(true);
+        if !admitted {
+            self.finish_scheduled_turn_locked(task, operation).await;
+        }
     }
 }
 
