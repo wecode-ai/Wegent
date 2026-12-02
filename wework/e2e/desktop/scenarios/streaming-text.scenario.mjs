@@ -86,6 +86,7 @@ export function createDesktopScenario({
   codexSqliteHome,
   workspacePath,
   beforeSubagentOutput,
+  verifyInterruptedSubagent,
   subagentTextRelease,
 }) {
   const completion = createStreamingCompletionChecks({ resultDir, uiTimeoutMs })
@@ -193,6 +194,7 @@ export function createDesktopScenario({
 
   return {
     cleanup() {
+      releaseSubagentCompletion()
       backgroundWindowRefresh.cleanup()
       completion.cleanup()
       oversizedEvent.cleanup()
@@ -586,6 +588,12 @@ export function createDesktopScenario({
       )
       if (process.env.WEWORK_E2E_SUBAGENT_ONLY === 'true') {
         await verifySubagentStreamingPanel(control)
+        active = false
+        return
+      }
+
+      if (verifyInterruptedSubagent) {
+        await verifyInterruptedSubagent(control)
         active = false
         return
       }
