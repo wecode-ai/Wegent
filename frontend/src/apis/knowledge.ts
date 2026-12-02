@@ -65,8 +65,11 @@ export interface KnowledgeCatalogRow extends Pick<
   kb_type: NonNullable<KnowledgeBase['kb_type']>
   namespace_level: KnowledgeCatalogSpace
   namespace_display_name: string | null
-  /** Deployment-specific presentation level, supplied by the catalog provider. */
-  knowledge_level?: string | null
+  /**
+   * Deployment-specific presentation level supplied by the catalog provider.
+   * Narrows to the KnowledgeBase level type when a deployment declares one.
+   */
+  knowledge_level?: KnowledgeBase extends { knowledge_level?: infer Level } ? Level : string | null
   organization_name?: string | null
 }
 
