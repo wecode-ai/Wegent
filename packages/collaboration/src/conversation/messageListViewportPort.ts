@@ -7,6 +7,7 @@ import {
   type VirtualMeasurementLayout,
 } from './conversationViewportCache'
 import type { ConversationVirtualizer } from './useConversationVirtualizer'
+import type { MeasureMessageRows } from './useMessageRowMeasurements'
 import type { ConversationLayoutChangeReason } from './scrollableMessageTypes'
 import {
   getConversationDiagnosticContext,
@@ -29,7 +30,7 @@ interface ViewportInput {
   searchMessageId?: string
   scrollElementRef?: RefObject<HTMLDivElement | null>
   measureRow(row: HTMLElement): void
-  measureRows(rows: HTMLElement[], onComplete?: () => void): void
+  measureRows: MeasureMessageRows
   onLayoutChange?(reason?: ConversationLayoutChangeReason): void
 }
 interface MeasurementSnapshot {
@@ -283,10 +284,12 @@ export function createMessageListViewportPort() {
             node.querySelectorAll<HTMLElement>('[data-message-row][data-index]')
           )
           if (resize !== null) {
-            next.measureRows(rows, () => {
+            next.measureRows(rows, phase => {
               if (pendingResize !== resize || !input?.ready || !attached()) return
-              pendingResize = null
-              capture()
+              if (phase === 'complete') {
+                pendingResize = null
+                capture()
+              }
               input.onLayoutChange?.('resize')
             })
           } else {
