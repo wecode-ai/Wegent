@@ -462,9 +462,14 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn create_task(&self, mut payload: Value) -> Result<Value, AppIpcError> {
-        // The ordinary workbench starts with a client message ID. Keep that
-        // identity in the command journal so the native turn can survive restart.
+        // Owner-backed V2 workbench requests carry the initial message identity
+        // needed to resume their native turn through the command journal.
         if payload.get("commandId").is_none()
+            && payload
+                .get("schemaVersion")
+                .or_else(|| payload.get("schema_version"))
+                .and_then(Value::as_u64)
+                == Some(2)
             && payload["runtime"] == "codex"
             && (payload["origin"].is_null() || payload["origin"]["type"] == "project_chat")
             && payload["ephemeral"] != true
@@ -476,7 +481,7 @@ impl RuntimeWorkRpcHandler {
                 .or_else(|| payload.get("execution_request"))
                 .is_some_and(|request| {
                     request["automation_info"].is_null()
-                        && request["user_id"].as_i64().is_some_and(|user| user >= 0)
+                        && request["user_id"].as_i64().is_some_and(|user| user > 0)
                 })
         {
             if let Some(message_id) = payload["clientUserMessageId"]
