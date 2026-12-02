@@ -374,7 +374,7 @@ async function writeCodexConfig(
   await rename(temporaryConfigPath, configPath)
 }
 
-function toolDetailsMcpConfigToml() {
+function toolDetailsMcpConfigToml(nodeApprovalMode = 'approve') {
   const command = JSON.stringify(process.execPath)
   const server = JSON.stringify(toolDetailsMcpServerPath)
   return [
@@ -382,7 +382,7 @@ function toolDetailsMcpConfigToml() {
     `command = ${command}`,
     `args = [${server}, "node_repl"]`,
     'env = { ELECTRON_RUN_AS_NODE = "1" }',
-    'default_tools_approval_mode = "approve"',
+    `default_tools_approval_mode = "${nodeApprovalMode}"`,
     '',
     '[mcp_servers."github__issues"]',
     `command = ${command}`,

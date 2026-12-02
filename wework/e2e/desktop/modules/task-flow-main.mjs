@@ -1345,7 +1345,11 @@ async function main() {
         modelCatalogOverrides: desktopScenario?.cloudModelCatalogOverrides ?? [],
         remoteExecutorType: desktopScenario?.remoteExecutorType,
         scenarioConfigToml: [
-          shouldConfigureToolDetailsMcp() ? toolDetailsMcpConfigToml() : '',
+          SELECTED_DESKTOP_SEGMENT === 'resilience'
+            ? toolDetailsMcpConfigToml('prompt')
+            : shouldConfigureToolDetailsMcp()
+              ? toolDetailsMcpConfigToml()
+              : '',
           ['model-routing', 'resilience'].includes(SELECTED_DESKTOP_SEGMENT)
             ? '[features.multi_agent_v2]\nenabled = true\n'
             : '',

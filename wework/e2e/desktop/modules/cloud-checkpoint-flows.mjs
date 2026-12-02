@@ -13,6 +13,7 @@ import { createLoadedCompactionProfileVerification } from '../scenarios/loaded-c
 import { createInterruptedCompactionScenario } from '../scenarios/interrupted-context-compaction.mjs'
 import { createDesktopScenario as createOverloadRecovery } from '../scenarios/model-overload-recovery.scenario.mjs'
 import { createDesktopScenario as createSubagentCommandApproval } from '../scenarios/subagent-command-approval.scenario.mjs'
+import { createDesktopScenario as createSubagentMcpApproval } from '../scenarios/subagent-mcp-approval.scenario.mjs'
 import { createDesktopScenario as createInboxCommandApproval } from '../scenarios/inbox-command-approval.scenario.mjs'
 import { createRateLimitStory } from '../scenarios/executor-retry-status.scenario.mjs'
 import { createDesktopScenario as createSseScenario } from '../scenarios/model-sse-parsing.scenario.mjs'
@@ -1234,6 +1235,13 @@ async function verifyCloudCheckpoint({
         readCloudTask: verifySubmittedTask,
       })
       await withScenario(childApproval, () => childApproval.verify(control))
+      setPhase('cloud-subagent-mcp-approval')
+      const childMcpApproval = createSubagentMcpApproval({
+        uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        openCloudConversation: () => control.command('clickWhenEnabled', newChatSelector),
+        readCloudTask: verifySubmittedTask,
+      })
+      await withScenario(childMcpApproval, () => childMcpApproval.verify(control))
       setPhase('cloud-subagent-interruption')
       const readCloudTask = async () => {
         const address = await verifySubmittedTask()
