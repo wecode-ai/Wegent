@@ -3,11 +3,17 @@
 import { execFile } from 'node:child_process'
 import { cp, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { expect, test } from 'vitest'
 
 const execute = promisify(execFile)
+const outputByteLength = (output: unknown) =>
+  typeof output === 'string'
+    ? Buffer.byteLength(output)
+    : Buffer.isBuffer(output)
+      ? output.byteLength
+      : undefined
 
 test('prebuilt desktop wire client runs without workspace dependencies', async ({
   onTestFailed,
@@ -16,11 +22,27 @@ test('prebuilt desktop wire client runs without workspace dependencies', async (
   let stage = 'create temporary checkout'
   let cleaningUp = false
   const pendingPreparation = new Set<string>()
+  const preparationResults: {
+    name: string
+    status: 'fulfilled' | 'rejected'
+    elapsedMs: number
+    code?: string | number
+    signal?: string
+    stdoutBytes?: number
+    stderrBytes?: number
+  }[] = []
+  const copyProgress = {
+    visitedEntries: 0,
+    lastRelativePath: '',
+    lastElapsedMs: 0,
+  }
   onTestFailed(() => {
     console.error('Desktop wire client test failed', {
       stage,
       cleaningUp,
       pendingPreparation: [...pendingPreparation],
+      preparationResults,
+      copyProgress,
       elapsedMs: Math.round(performance.now() - startedAt),
     })
   })
@@ -28,11 +50,14 @@ test('prebuilt desktop wire client runs without workspace dependencies', async (
   const directory = await mkdtemp(join(tmpdir(), 'wework-e2e-client-'))
   try {
     const bundleDir = join(directory, 'e2e-client')
+    const desktopRuntime = join(weworkDir, 'e2e/desktop')
     stage = 'prepare isolated runtime'
+    const preparationStartedAt = performance.now()
     // Preparation writes independent destinations; settle every write before cleanup.
     const preparation = [
       {
         name: 'bundle desktop clients',
+        startedAt: performance.now(),
         operation: execute(process.execPath, [
           join(weworkDir, 'scripts/build-desktop-e2e-client.mjs'),
           bundleDir,
@@ -40,8 +65,15 @@ test('prebuilt desktop wire client runs without workspace dependencies', async (
       },
       {
         name: 'copy desktop runtime',
-        operation: cp(join(weworkDir, 'e2e/desktop'), join(directory, 'wework/e2e/desktop'), {
+        startedAt: performance.now(),
+        operation: cp(desktopRuntime, join(directory, 'wework/e2e/desktop'), {
           recursive: true,
+          filter: source => {
+            copyProgress.visitedEntries += 1
+            copyProgress.lastRelativePath = relative(desktopRuntime, source) || '.'
+            copyProgress.lastElapsedMs = Math.round(performance.now() - startedAt)
+            return true
+          },
         }),
       },
       ...[
@@ -56,17 +88,56 @@ test('prebuilt desktop wire client runs without workspace dependencies', async (
         'packages/chat-core/test-fixtures/conversation-search-contract.json',
       ].map(runtimePath => ({
         name: `copy ${runtimePath}`,
+        startedAt: performance.now(),
         operation: cp(resolve(weworkDir, '..', runtimePath), join(directory, runtimePath)),
       })),
     ]
     for (const { name } of preparation) pendingPreparation.add(name)
     const prepared = await Promise.allSettled(
-      preparation.map(({ name, operation }) =>
-        operation.finally(() => pendingPreparation.delete(name))
+      preparation.map(({ name, operation, startedAt: operationStartedAt }) =>
+        operation
+          .then(
+            result => {
+              preparationResults.push({
+                name,
+                status: 'fulfilled',
+                elapsedMs: Math.round(performance.now() - operationStartedAt),
+                stdoutBytes: result ? outputByteLength(result.stdout) : undefined,
+                stderrBytes: result ? outputByteLength(result.stderr) : undefined,
+              })
+            },
+            (reason: unknown) => {
+              const failure = (reason && typeof reason === 'object' ? reason : {}) as {
+                code?: unknown
+                signal?: unknown
+                stdout?: unknown
+                stderr?: unknown
+              }
+              preparationResults.push({
+                name,
+                status: 'rejected',
+                elapsedMs: Math.round(performance.now() - operationStartedAt),
+                code:
+                  typeof failure.code === 'number' ||
+                  (typeof failure.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(failure.code))
+                    ? failure.code
+                    : undefined,
+                signal:
+                  typeof failure.signal === 'string' && /^SIG[A-Z0-9]{1,16}$/.test(failure.signal)
+                    ? failure.signal
+                    : undefined,
+                stdoutBytes: outputByteLength(failure.stdout),
+                stderrBytes: outputByteLength(failure.stderr),
+              })
+              throw reason
+            }
+          )
+          .finally(() => pendingPreparation.delete(name))
       )
     )
     const failed = prepared.find(result => result.status === 'rejected')
     if (failed?.status === 'rejected') throw failed.reason
+    const preparedAt = performance.now()
     stage = 'run isolated WebSocket handshake'
     const { stdout } = await execute(
       process.execPath,
@@ -119,6 +190,12 @@ test('prebuilt desktop wire client runs without workspace dependencies', async (
       }
     )
     expect(stdout).toContain('isolated-client-passed')
+    console.log('Desktop wire client test passed', {
+      preparationMs: Math.round(preparedAt - preparationStartedAt),
+      handshakeMs: Math.round(performance.now() - preparedAt),
+      visitedEntries: copyProgress.visitedEntries,
+      elapsedMs: Math.round(performance.now() - startedAt),
+    })
   } finally {
     cleaningUp = true
     await rm(directory, { recursive: true, force: true })
