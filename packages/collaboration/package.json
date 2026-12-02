@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./weworkLinks": "./src/weworkLinks.ts",
     "./platform-task-continuation": "./src/platform-task-continuation.ts",
     "./tailwind-preset": "./tailwind-preset.js",
     ".": {
