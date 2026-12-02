@@ -139,6 +139,11 @@ export function createCloudQuestionAttachments({ modelResponseTimeoutMs }) {
       )
       await ensurePlanMode(control)
       await control.command('fill', composerSelector, { value: PROMPT })
+      await control.command(
+        'waitFor',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`,
+        { enabled: true, timeoutMs: modelResponseTimeoutMs }
+      )
       await control.command('press', composerSelector, { key: 'Enter' })
       const interactionId = await verifySocketAnswer(control, modelResponseTimeoutMs)
       const address = await readCloudProjectTask(control, cloud, workspacePath)
