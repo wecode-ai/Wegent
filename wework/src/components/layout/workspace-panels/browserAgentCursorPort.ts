@@ -23,7 +23,6 @@ interface CursorPoint {
 export function createBrowserAgentCursorPort() {
   let currentPoint: CursorPoint | null = null
   let animationFrame: number | null = null
-  let arrivalTimer: number | null = null
   let acknowledgedSequence = 0
   let visible = false
   let currentLabel: string | null = null
@@ -31,9 +30,7 @@ export function createBrowserAgentCursorPort() {
   const activeRipples = new Set<() => void>()
   function stop() {
     if (animationFrame !== null) window.cancelAnimationFrame(animationFrame)
-    if (arrivalTimer !== null) window.clearTimeout(arrivalTimer)
     animationFrame = null
-    arrivalTimer = null
   }
   function clearRipples() {
     for (const removeRipple of Array.from(activeRipples)) {
@@ -78,7 +75,6 @@ export function createBrowserAgentCursorPort() {
         if (lease !== binding) return
         diagnostic('unbind', {
           animationPending: animationFrame !== null,
-          arrivalPending: arrivalTimer !== null,
         })
         lease = null
         stop()
@@ -90,26 +86,6 @@ export function createBrowserAgentCursorPort() {
         element.style.opacity = '0'
         clearRipples()
         return cleanup
-      }
-      const scheduleArrival = (delayMs: number) => {
-        if (cursor.moveSequence <= acknowledgedSequence) {
-          diagnostic('already-acknowledged', { acknowledgedSequence })
-          return
-        }
-        const scheduledAt = performance.now()
-        diagnostic('arrival-scheduled', { delayMs })
-        arrivalTimer = window.setTimeout(() => {
-          arrivalTimer = null
-          diagnostic('arrival-fired', { elapsedMs: performance.now() - scheduledAt })
-          if (!isCurrent()) return
-          acknowledgedSequence = cursor.moveSequence
-          void notifyEmbeddedBrowserAgentCursorArrived(label, cursor.moveSequence)
-            .then(() => diagnostic('acknowledged', { elapsedMs: performance.now() - scheduledAt }))
-            .catch(error => {
-              diagnostic('acknowledgement-failed')
-              console.error('Failed to acknowledge embedded browser agent cursor:', error)
-            })
-        }, delayMs)
       }
       const point: CursorPoint = {
         x: Math.max(0, cursor.x * scale),
@@ -154,19 +130,30 @@ export function createBrowserAgentCursorPort() {
       element.dataset.visible = 'true'
       element.style.opacity = '1'
 
-      if (!shouldMove || !previous) {
+      const arrive = () => {
         currentPoint = point
         renderCursor(element, motionElement, point, 0, 1)
-        scheduleArrival(0)
+        if (!isNewMove) return
+        acknowledgedSequence = cursor.moveSequence
+        void notifyEmbeddedBrowserAgentCursorArrived(label, cursor.moveSequence)
+          .then(() => diagnostic('acknowledged'))
+          .catch(error =>
+            console.error('Failed to acknowledge embedded browser agent cursor:', error)
+          )
         triggerArrivalFeedback()
+      }
+      const curved = distance > CURSOR_CURVE_THRESHOLD
+      const responseSeconds = curved ? Math.min(0.28, 0.21 + distance / 6_000) : 0.19
+      const maxDurationMs = responseSeconds * CURSOR_SPRING_MAX_DURATION_MULTIPLIER
+      // IPC delivery and rendering share the host move's animation interval.
+      const eventAgeMs = Math.max(0, Date.now() - cursor.createdAtUnixMs)
+      if (!shouldMove || !previous || eventAgeMs >= maxDurationMs) {
+        arrive()
         return cleanup
       }
 
-      const curved = distance > CURSOR_CURVE_THRESHOLD
       const control = curved ? curveControlPoint(previous, point, element.parentElement) : null
-      const responseSeconds = curved ? Math.min(0.28, 0.21 + distance / 6_000) : 0.19
-      const maxDurationMs = responseSeconds * CURSOR_SPRING_MAX_DURATION_MULTIPLIER
-      const startedAt = performance.now()
+      const startedAt = performance.now() - eventAgeMs
       const animate = (now: number) => {
         if (!isCurrent()) return
         const elapsedMs = Math.max(0, now - startedAt)
@@ -189,10 +176,7 @@ export function createBrowserAgentCursorPort() {
         renderCursor(element, motionElement, nextPoint, rotation, 1 - motionAmount * 0.12)
         if (progress >= CURSOR_ARRIVAL_PROGRESS_THRESHOLD || elapsedMs >= maxDurationMs) {
           animationFrame = null
-          currentPoint = point
-          renderCursor(element, motionElement, point, 0, 1)
-          scheduleArrival(0)
-          triggerArrivalFeedback()
+          arrive()
           return
         }
         animationFrame = window.requestAnimationFrame(animate)
