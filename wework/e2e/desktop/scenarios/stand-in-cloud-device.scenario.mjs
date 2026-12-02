@@ -216,6 +216,11 @@ export function createDesktopScenario({
     const missingDevice = 'stand-in-unregistered-source'
     await setPrimaryDevice(missingDevice)
     await reloadMainWindow(control)
+    // The reload receipt only confirms the control bridge. Device recovery starts
+    // after the account workspace mounts in the new renderer.
+    await control.command('waitFor', testId('personal-stand-in-workspace'), {
+      timeoutMs: workbenchReadyTimeoutMs,
+    })
     const migration = testId('stand-in-migration')
     await control.command('waitFor', migration, { timeoutMs: uiTimeoutMs })
     assert.equal(await control.command('getElementCount', testId('stand-in-conversation')), '0')

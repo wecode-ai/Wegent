@@ -33,11 +33,17 @@ export function isRuntimeTaskQueued(task: RuntimeTaskSummary): boolean {
   return task.status?.trim().toLowerCase() === 'queued'
 }
 
+const sortTimes = new WeakMap<RuntimeTaskSummary, { value: string | number; time: number }>()
+
 function getRuntimeTaskSortTime(task: RuntimeTaskSummary) {
   const value = task.recencyAt ?? task.updatedAt ?? task.createdAt ?? task.completedAt
   if (value == null) return 0
+  const cached = sortTimes.get(task)
+  if (cached?.value === value) return cached.time
   const timestamp = new Date(value).getTime()
-  return Number.isNaN(timestamp) ? 0 : timestamp
+  const time = Number.isNaN(timestamp) ? 0 : timestamp
+  sortTimes.set(task, { value, time })
+  return time
 }
 
 function compareRuntimeTasks(
@@ -79,6 +85,8 @@ function sortQueuedTasksWithinRecencyOrder<T>(
     queue.push(item)
     queues.set(key, queue)
   }
+
+  if (!queues.size) return sorted
 
   for (const queue of queues.values()) {
     queue.sort(
