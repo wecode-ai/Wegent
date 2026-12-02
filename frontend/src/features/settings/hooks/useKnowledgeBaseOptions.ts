@@ -153,13 +153,16 @@ export function useKnowledgeBindingValidation(
   ids: number[],
   userId: number | undefined,
   bindingGroup: string | undefined,
-  organizationOnly: boolean
+  organizationOnly: boolean,
+  enabled = true
 ): KnowledgeBindingValidation {
   const idKey = [...new Set(ids)].sort((a, b) => a - b).join(',')
   const scope = JSON.stringify([userId, bindingGroup, organizationOnly])
-  const enabled = userId !== undefined && Boolean(idKey)
+  const requested = enabled && Boolean(idKey)
+  // Retained bindings stay unvalidated while the current user is still loading.
+  const userPending = requested && userId === undefined
   const [attempt, setAttempt] = useState(0)
-  const key = enabled ? JSON.stringify([scope, idKey, attempt]) : null
+  const key = requested && !userPending ? JSON.stringify([scope, idKey, attempt]) : null
   const [activeKey, setActiveKey] = useState(key)
   const [validation, setValidation] = useState<{
     scope: string
@@ -215,9 +218,15 @@ export function useKnowledgeBindingValidation(
     return () => controller.abort()
   }, [bindingGroup, idKey, key, organizationOnly, scope])
 
-  const status = !enabled ? 'ready' : validation?.key === key ? validation.status : 'pending'
+  const status = !requested
+    ? 'ready'
+    : userPending
+      ? 'pending'
+      : validation?.key === key
+        ? validation.status
+        : 'pending'
   const invalidIds =
-    enabled && validation?.scope === scope ? validation.invalidIds : NO_INVALID_KNOWLEDGE_BASES
+    requested && validation?.scope === scope ? validation.invalidIds : NO_INVALID_KNOWLEDGE_BASES
   return {
     status,
     invalidIds,

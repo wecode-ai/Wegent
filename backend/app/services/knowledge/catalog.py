@@ -60,6 +60,7 @@ class KnowledgeCatalogPage:
     items: list[Kind]
     total: int
     space_counts: dict[str, int]
+    organization_count: int = 0
 
 
 def _apply_catalog_filters(db: Session, query, filters: KnowledgeCatalogFilters):
@@ -164,7 +165,14 @@ def list_knowledge_catalog(
         .limit(filters.limit)
         .all()
     )
-    return KnowledgeCatalogPage(items, total, space_counts)
+    # Company counts must survive a failed grouped navigation request, so derive
+    # them from the authorized catalog instead of the grouped snapshot.
+    organization_count = sum(
+        count
+        for namespace, count in space_counts.items()
+        if namespace in context.organization_names
+    )
+    return KnowledgeCatalogPage(items, total, space_counts, organization_count)
 
 
 def get_document_counts(db: Session, knowledge_base_ids: list[int]) -> dict[int, int]:
@@ -219,4 +227,5 @@ def get_knowledge_catalog_response(
         offset=filters.offset,
         limit=filters.limit,
         space_counts=page.space_counts,
+        organization_count=page.organization_count,
     )

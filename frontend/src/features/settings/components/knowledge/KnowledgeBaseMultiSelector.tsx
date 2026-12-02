@@ -342,9 +342,10 @@ export function KnowledgeBaseMultiSelector({
   const bindingGroup = allowedGroupNamespaces?.[0]
   const localValidation = useKnowledgeBindingValidation(
     value.map(item => item.id),
-    disabled || bindingValidation ? undefined : user?.id,
+    user?.id,
     bindingGroup,
-    organizationOnly
+    organizationOnly,
+    !disabled && !bindingValidation
   )
   const { invalidIds } = bindingValidation ?? localValidation
   const hasInvalidBindings = value.some(item => invalidIds.has(item.id))
