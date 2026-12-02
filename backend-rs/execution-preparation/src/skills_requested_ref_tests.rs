@@ -348,8 +348,9 @@ fn force_preload_binding_refs_route_into_the_requested_stage() {
         json!({"name": "a", "skill_id": 1, "force_preload": true}),
         json!({"name": "b", "skill_id": 2}),
         json!({"name": "c", "skill_id": 3, "force_preload": true}),
+        json!({"name": "explicit", "skill_id": 4, "force_preload": true}),
     ];
-    let mut requested = vec![json!("explicit")];
+    let mut requested = vec![json!({"name": "explicit", "skill_id": 42})];
     let mut available = vec![json!({"name": "subscription-manager", "is_public": true})];
 
     route_binding_refs(bindings, &mut requested, &mut available);
@@ -366,6 +367,7 @@ fn force_preload_binding_refs_route_into_the_requested_stage() {
             .collect::<Vec<_>>()
     };
     assert_eq!(names(&requested), vec!["explicit", "a", "c"]);
+    assert_eq!(requested[0]["skill_id"], 42);
     assert_eq!(names(&available), vec!["subscription-manager", "b"]);
 }
 
