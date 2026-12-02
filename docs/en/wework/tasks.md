@@ -38,6 +38,10 @@ Goals may be active, paused, blocked, budget/usage-limited or complete. Exhauste
 
 After restarting the app, start a stopped Goal in its original conversation. Wework restores the conversation’s execution configuration before continuing the original Goal, preserving its objective, budget and recorded usage.
 
+### Task recovery after quitting Wework
+
+When Wework reopens on the same device, it queues interrupted local Codex work, including ordinary tasks and active Goals. Ordinary tasks continue from the saved execution history in the original conversation, with one copy of the user message. Completed and cancelled tasks stay settled. Work whose native start cannot be confirmed remains available for review.
+
 ### Model overload and quota recovery
 
 Local Codex tasks automatically retry an overloaded model after 10 seconds, 30 seconds, 2 minutes and 5 minutes. The countdown appears in the conversation. Recovery continues the original conversation and model with completed tool history preserved.

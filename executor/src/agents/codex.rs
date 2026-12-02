@@ -222,6 +222,7 @@ pub struct CodexAppServerTurnOptions {
     pub event_goal: Option<EventGoalAdmission>,
     pub recover_usage_limits: bool,
     pub quota_resume: Option<CodexQuotaRecovery>,
+    pub interrupted_turn: Option<String>,
     pub direct_thread_id: Option<String>,
     pub fork_thread_id: Option<String>,
     pub fork_thread_path: Option<String>,
@@ -469,6 +470,10 @@ impl CodexAppServerClient {
             binary: self.binary.clone(),
             home: Some(home),
         })
+    }
+
+    pub(crate) async fn executor_shutdown_requested(&self) -> bool {
+        self.state.lock().await.executor_shutdown_requested
     }
 
     pub(crate) fn has_dedicated_home(&self) -> bool {
@@ -2685,6 +2690,7 @@ async fn drive_codex_turn(
         gateway_credentials,
         recover_usage_limits,
         quota_resume,
+        interrupted_turn,
         direct_thread_id,
         fork_thread_id,
         fork_thread_path,
@@ -3005,6 +3011,20 @@ async fn drive_codex_turn(
         let expected_client_user_message_id = request_client_user_message_id(request);
         let mcp_tool_approval = codex_mcp_tool_approval(request);
 
+        if let Some(previous_turn) = interrupted_turn.as_deref() {
+            let settled = startup::wait_for_shared_startup(
+                client,
+                &thread_id,
+                &mut startup_deadline,
+                startup_timeout_seconds,
+                &mut cancellation,
+                turn_recovery::verify_interrupted_turn(client, &thread_id, previous_turn),
+            ).await?;
+            if let Some(settled) = settled {
+                return Ok(settled);
+            }
+        }
+        let continuation = quota_resume.is_some() || interrupted_turn.is_some();
         let mut turn_fields = codex_turn_fields(request, &thread_id);
         let active_turn_id = if awaits_initial_goal_turn || awaits_event_goal_turn || resume_goal_only || restored_quota_goal {
             log_executor_event("codex shared goal turn awaiting", &turn_fields);
@@ -3024,7 +3044,7 @@ async fn drive_codex_turn(
                 turn_request_context.request(
                     client,
                     "turn/start",
-                    if quota_resume.is_some() {
+                    if continuation {
                         turn_recovery::continuation_params(turn_start_params(
                             &thread_id, request, &launch_config, Vec::new(),
                         ))
@@ -3036,7 +3056,7 @@ async fn drive_codex_turn(
             )
             .await?;
             let native_turn = turn_start_response_id(&turn_start_response);
-            if let Some(id) = native_turn.as_deref().filter(|_| quota_resume.is_none()) {
+            if let Some(id) = native_turn.as_deref().filter(|_| !continuation) {
                 crate::task_runtime::mcp::bind_stand_in_turn_context(request, id);
             }
             native_turn
@@ -3426,7 +3446,7 @@ async fn read_shared_turn_notifications(
         };
         let executor_shutdown_requested =
             matches!(received, Err(broadcast::error::RecvError::Closed))
-                && client.state.lock().await.executor_shutdown_requested;
+                && client.executor_shutdown_requested().await;
         let notification = shared_notification_result(
             received,
             last_outcome.clone(),
@@ -3455,7 +3475,7 @@ async fn read_shared_turn_notifications(
         if message.get("method").and_then(Value::as_str) == Some("codex/app-server/exited") {
             return stopped_shared_turn_outcome(
                 last_outcome,
-                client.state.lock().await.executor_shutdown_requested,
+                client.executor_shutdown_requested().await,
                 state.goal_is_active(),
                 message
                     .get("params")
