@@ -1,0 +1,188 @@
+import assert from 'node:assert/strict'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { startEmptyCommandHttpMcp } from '../modules/empty-command-http-mcp.mjs'
+import { createModelUsageReader } from '../modules/model-compatibility-usage.mjs'
+import { ACTIVE_COMPOSER_SELECTOR, IMAGE_ARTIFACT_BASE64 } from '../modules/shared.mjs'
+import { waitForTranscriptState } from '../modules/transcript-restoration.mjs'
+import { waitForValue } from '../modules/wait.mjs'
+
+const SKILL = 'compatibility-probe'
+const COMPACTION = '[data-testid="context-compaction-indicator"]'
+
+// These bounds include the runtime instructions and tool catalog. The larger tool
+// allowance covers successive upstream requests in a single tool-using turn.
+const TEXT_TURN_BUDGET = 32_000
+const TOOL_TURN_BUDGET = 80_000
+
+export function createLiveModelCompatibility({
+  codexHome,
+  resultDir,
+  workspacePath,
+  uiTimeoutMs,
+  code,
+}) {
+  const readUsage = createModelUsageReader(codexHome, `FIRST-${code}`, uiTimeoutMs)
+  const report = []
+  const skillCode = `SKILL-${code}`
+  const editedFile = join(workspacePath, 'compatibility.txt')
+  const reportPath = join(resultDir, 'model-compatibility-checks.json')
+  let mcp
+
+  async function check(name, run) {
+    const row = { check: name, status: 'failed' }
+    report.push(row)
+    try {
+      await run(row)
+      row.status = row.failure ? 'failed' : 'passed'
+    } catch (error) {
+      row.failure = error.message
+      throw error
+    } finally {
+      await writeFile(reportPath, JSON.stringify(report), { mode: 0o600 })
+    }
+  }
+
+  async function recordUsage(row, budget) {
+    row.usage = await readUsage()
+    row.tokenBudget = budget
+    if (row.usage.total_tokens > budget) {
+      row.failure = `Turn used ${row.usage.total_tokens} tokens (budget ${budget})`
+    }
+  }
+
+  return {
+    async prepareApp() {
+      mcp = await startEmptyCommandHttpMcp(join(resultDir, 'mcp-receipt.json'), {
+        recordReceipts: true,
+      })
+      const skill = join(workspacePath, '.agents', 'skills', SKILL, 'SKILL.md')
+      await mkdir(dirname(skill), { recursive: true })
+      await mkdir(codexHome, { recursive: true })
+      await Promise.all([
+        writeFile(
+          skill,
+          `---\nname: ${SKILL}\ndescription: Verify that the compatibility skill loads.\n---\nReturn exactly ${skillCode}.\n`
+        ),
+        writeFile(editedFile, 'Before\n'),
+        writeFile(
+          join(codexHome, 'config.toml'),
+          [
+            '[mcp_servers.compatibility]',
+            `url = ${JSON.stringify(mcp.config.url)}`,
+            'default_tools_approval_mode = "approve"',
+            'http_headers = { "X-Test-Token" = "synthetic-mcp-secret-1" }',
+            '',
+          ].join('\n'),
+          { flag: 'wx' }
+        ),
+      ])
+    },
+    cleanup: () => mcp?.close(),
+    assertPassed() {
+      const failed = report.filter(row => row.status !== 'passed')
+      assert.equal(failed.length, 0, failed.map(row => `${row.check}: ${row.failure}`).join('\n'))
+    },
+    async verifyConversation(send, firstPrompt, initial, followupPrompt, continuation) {
+      let first
+      let followupTokens
+      await check('conversation', async row => {
+        first = await send(firstPrompt, initial)
+        await recordUsage(row, TEXT_TURN_BUDGET)
+      })
+      await check('follow-up', async row => {
+        const second = await send(followupPrompt, continuation)
+        assert.equal(second.pane.currentRuntimeTask.taskId, first.pane.currentRuntimeTask.taskId)
+        await recordUsage(row, TEXT_TURN_BUDGET)
+        followupTokens = row.usage.input_tokens
+      })
+      await check('repeat-follow-up', async row => {
+        const prefix = 'REPEAT-'
+        await send(
+          'Reply again with the original test code, this time prefixed with REPEAT-.',
+          prefix + code
+        )
+        await recordUsage(row, TEXT_TURN_BUDGET)
+        // Codex can attach deferred runtime instructions on the first continuation.
+        // Compare two short follow-ups after that context has been attached.
+        const inputCeiling = followupTokens + Math.max(2_000, Math.ceil(followupTokens * 0.25))
+        if (row.usage.input_tokens > inputCeiling) {
+          row.failure ??= `Repeated follow-up used ${row.usage.input_tokens} input tokens (budget ${inputCeiling})`
+        }
+      })
+    },
+    async verifyProtocols(control, send, timeoutMs) {
+      const turn = (name, prompt, expected, budget = TEXT_TURN_BUDGET, verify) =>
+        check(name, async row => {
+          await send(prompt, expected)
+          await recordUsage(row, budget)
+          await verify?.()
+        })
+
+      await turn(
+        'mcp',
+        'Call the compatibility MCP tool probe_environment and repeat its full MCP_RECEIPT line.',
+        'MCP_RECEIPT:',
+        TOOL_TURN_BUDGET,
+        async () => {
+          assert.equal(mcp.receipts.length, 1, 'The MCP tool must be called exactly once')
+          await control.command('waitFor', '[data-testid="message-assistant"]', {
+            text: `MCP_RECEIPT:${mcp.receipts[0].receipt}`,
+            timeoutMs: uiTimeoutMs,
+          })
+        }
+      )
+      await turn('skill', `Use $${SKILL} and follow its instructions.`, skillCode, TOOL_TURN_BUDGET)
+      const editCode = `EDIT-${code}`
+      await turn(
+        'edit-file',
+        `Replace the entire content of compatibility.txt with ${editCode} and a trailing newline. Use the file editing tool. Reply with ${editCode} after editing.`,
+        editCode,
+        TOOL_TURN_BUDGET,
+        async () => {
+          assert.equal(await readFile(editedFile, 'utf8'), `${editCode}\n`)
+        }
+      )
+      await check('compaction', async row => {
+        await control.command('clickWhenEnabled', '[data-testid="context-usage-button"]')
+        await control.command('clickWhenEnabled', '[data-testid="confirm-compact-context-button"]')
+        await waitForValue(
+          async () => control.command('getText', COMPACTION),
+          text => /上下文已自动压缩|Context compacted/.test(text),
+          'The runtime did not finish context compaction',
+          timeoutMs
+        )
+        await waitForTranscriptState(
+          control,
+          snapshot => !snapshot.pane?.status?.isBusy,
+          'Compaction did not settle',
+          timeoutMs
+        )
+        await recordUsage(row, TOOL_TURN_BUDGET)
+      })
+      await turn(
+        'after-compaction',
+        'Recall the original test code from the start of this conversation. Return it prefixed with RESTORED-.',
+        `RESTORED-${code}`
+      )
+      await check('image', async row => {
+        await send(
+          'What is the dominant color of the attached image? Reply as COLOR: followed by the lowercase English color name.',
+          'COLOR:',
+          () =>
+            control.command('pasteFile', ACTIVE_COMPOSER_SELECTOR, {
+              filename: 'color.png',
+              mimeType: 'image/png',
+              value: IMAGE_ARTIFACT_BASE64,
+            })
+        )
+        await recordUsage(row, TEXT_TURN_BUDGET)
+        assert.match(
+          await control.command('getText', '[data-testid="message-assistant"]', { visible: true }),
+          /\bCOLOR:\s*red\b/i,
+          'The model did not identify the color in the attached image'
+        )
+      })
+    },
+  }
+}

@@ -16,6 +16,7 @@ import {
 import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
 import { waitForTranscriptState } from '../modules/transcript-restoration.mjs'
+import { createLiveModelCompatibility } from './model-compatibility-live.mjs'
 
 const PROJECT = 'Model compatibility'
 const ASSISTANT = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`
@@ -48,6 +49,8 @@ async function waitForReply(control, text, timeoutMs, realModel) {
 
 export function createDesktopScenario({
   workspacePath,
+  codexHome,
+  resultDir,
   uiTimeoutMs,
   modelResponseTimeoutMs,
   realModel,
@@ -57,7 +60,12 @@ export function createDesktopScenario({
   const followupPrompt = 'Reply with the test code from my previous message, prefixed with CHECK-.'
   const initial = `FIRST-${code}`
   const continuation = `CHECK-${code}`
+  const live = realModel
+    ? createLiveModelCompatibility({ workspacePath, codexHome, resultDir, uiTimeoutMs, code })
+    : null
   return {
+    prepareApp: live?.prepareApp,
+    cleanup: live?.cleanup,
     appEnvironment: realModel
       ? {
           WEWORK_E2E_CLOUD_BACKEND_URL: '',
@@ -107,23 +115,11 @@ export function createDesktopScenario({
         'clickWhenEnabled',
         `${row} [data-testid="project-new-conversation-button"]`
       )
-      if (realModel) {
-        await control.command('clickWhenEnabled', '[data-testid="model-selector-button"]')
-        const advanced = '[data-testid="model-advanced-toggle"]'
-        if (Number(await control.command('getElementCount', advanced, { visible: true }))) {
-          await control.command('clickWhenEnabled', advanced)
-        }
-        await control.command(
-          'waitFor',
-          `[data-testid=${JSON.stringify('model-option-' + realModel)}]`,
-          {
-            timeoutMs: 120_000,
-          }
-        )
-        await selectE2EModel(control, realModel, [])
-      } else await selectE2EModel(control)
-      const send = async (prompt, expected) => {
+      if (realModel) await selectE2EModel(control, realModel, [])
+      else await selectE2EModel(control)
+      const send = async (prompt, expected, attach) => {
         await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: prompt })
+        await attach?.()
         await control.command('clickWhenEnabled', ACTIVE_SEND_BUTTON_SELECTOR)
         return waitForReply(
           control,
@@ -132,6 +128,13 @@ export function createDesktopScenario({
           realModel
         )
       }
+      if (live) {
+        await live.verifyConversation(send, firstPrompt, initial, followupPrompt, continuation)
+        await live.verifyProtocols(control, send, 120_000)
+        live.assertPassed()
+        assert.equal(control.modelRequests.length, 0, 'The test unexpectedly used a model fixture')
+        return
+      }
       const first = await send(firstPrompt, initial)
       const second = await send(followupPrompt, continuation)
       assert.equal(second.pane.currentRuntimeTask.taskId, first.pane.currentRuntimeTask.taskId)
@@ -139,9 +142,6 @@ export function createDesktopScenario({
         Number(await control.command('getElementCount', ASSISTANT, { visible: true })),
         2
       )
-      if (realModel) {
-        assert.equal(control.modelRequests.length, 0, 'The test unexpectedly used a model fixture')
-      }
     },
   }
 }

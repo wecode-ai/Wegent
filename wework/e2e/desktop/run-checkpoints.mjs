@@ -517,9 +517,26 @@ if (previousResults.compacted > 0) {
   console.log(`[desktop-e2e] compacted ${previousResults.compacted} previous result directories`)
 }
 
+function collectModelReportRows(report) {
+  const failures = []
+  const rows = report.map(({ failure, ...row }) => {
+    if (failure) {
+      const label = row.check ? row.model + ' / ' + row.check : row.model
+      failures.push(label + ': ' + failure.split('\n')[0])
+    }
+    return row
+  })
+  return { rows, failures }
+}
+
+function cacheHitPercent(inputTokens, cachedInputTokens) {
+  return inputTokens > 0 ? Number(((100 * cachedInputTokens) / inputTokens).toFixed(2)) : null
+}
+
 if (realModels.length) {
   const resultRoot = await mkdtemp(join(tmpdir(), 'wework-model-compatibility-'))
   const report = new Map()
+  const checkReport = []
   try {
     const environment = {
       ...process.env,
@@ -555,10 +572,42 @@ if (realModels.length) {
     for (const model of new Set(realModels)) {
       const env = checkpointScenarioEnv({ ...shared, WEWORK_E2E_REAL_MODEL: model }, checkpoint)
       const result = await runTaskFlow(desktopCheckpointArgs(checkpoint), env, model)
+      let inputTokens = 0
+      let cachedInputTokens = 0
+      let measuredTurns = 0
+      let totalTokens = 0
+      if (result.resultDir) {
+        const checks = await readFile(
+          join(result.resultDir, 'model-compatibility-checks.json'),
+          'utf8'
+        ).then(JSON.parse, error => {
+          if (error.code !== 'ENOENT') throw error
+          return []
+        })
+        for (const { usage, ...check } of checks) {
+          if (usage) {
+            inputTokens += usage.input_tokens
+            cachedInputTokens += usage.cached_input_tokens
+            measuredTurns++
+            totalTokens += usage.total_tokens
+          }
+          checkReport.push({
+            model,
+            ...check,
+            ...usage,
+            cacheHitPercent: cacheHitPercent(usage?.input_tokens, usage?.cached_input_tokens),
+          })
+        }
+      }
       report.set(model, {
         model,
         status: result.code === 0 ? 'passed' : 'failed',
         seconds: Math.round(result.durationMs / 1000),
+        measuredTurns,
+        inputTokens,
+        cachedInputTokens,
+        totalTokens,
+        cacheHitPercent: cacheHitPercent(inputTokens, cachedInputTokens),
         ...(result.code === 0 ? {} : { failure: await readFailureSummary(result) }),
       })
       if (realModelInterrupted || result.signal) break
@@ -572,7 +621,10 @@ if (realModels.length) {
     for (const model of realModels) {
       if (!report.has(model)) report.set(model, { model, status: 'cancelled' })
     }
-    console.table([...report.values()])
+    const { rows, failures } = collectModelReportRows([...checkReport, ...report.values()])
+    if (checkReport.length) console.table(rows.slice(0, checkReport.length))
+    console.table(rows.slice(checkReport.length))
+    if (failures.length) console.error(failures.join('\n'))
     if ([...report.values()].some(entry => entry.status !== 'passed')) process.exitCode = 1
     await rm(resultRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
