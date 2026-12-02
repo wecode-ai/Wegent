@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 
 export type GuidanceStatus = 'pending' | 'queued' | 'sending' | 'failed' | 'applied' | 'expired'
 
@@ -9,6 +9,7 @@ export interface GuidanceQueueItem {
   status: GuidanceStatus
   createdAt: number
   error?: string
+  requiresManualSend?: boolean
 }
 
 export interface EnqueueGuidanceInput {
@@ -19,15 +20,9 @@ export interface EnqueueGuidanceInput {
 
 interface UseGuidanceQueueOptions {
   taskId?: number | null
-  isGuidanceAllowed?: boolean
-  expirationMessage?: string
 }
 
-export function useGuidanceQueue({
-  taskId,
-  isGuidanceAllowed,
-  expirationMessage,
-}: UseGuidanceQueueOptions) {
+export function useGuidanceQueue({ taskId }: UseGuidanceQueueOptions) {
   const [guidanceQueue, setGuidanceQueue] = useState<GuidanceQueueItem[]>([])
 
   const enqueueGuidance = useCallback((input: EnqueueGuidanceInput) => {
@@ -59,7 +54,9 @@ export function useGuidanceQueue({
 
   const markGuidanceQueued = useCallback(
     (guidanceId: string) => {
-      updateGuidance(guidanceId, item => ({ ...item, status: 'queued', error: undefined }))
+      updateGuidance(guidanceId, item =>
+        item.status === 'sending' ? { ...item, status: 'queued', error: undefined } : item
+      )
     },
     [updateGuidance]
   )
@@ -76,8 +73,13 @@ export function useGuidanceQueue({
   }, [])
 
   const markGuidanceExpired = useCallback(
-    (guidanceId: string, error?: string) => {
-      updateGuidance(guidanceId, item => ({ ...item, status: 'expired', error }))
+    (guidanceId: string, error?: string, requiresManualSend?: boolean) => {
+      updateGuidance(guidanceId, item => ({
+        ...item,
+        status: 'expired',
+        error,
+        requiresManualSend: item.requiresManualSend || requiresManualSend,
+      }))
     },
     [updateGuidance]
   )
@@ -106,18 +108,6 @@ export function useGuidanceQueue({
     () => activeGuidanceQueue.filter(item => item.status === 'expired'),
     [activeGuidanceQueue]
   )
-
-  useEffect(() => {
-    if (!taskId || isGuidanceAllowed !== false) return
-
-    setGuidanceQueue(current =>
-      current.map(item => {
-        if (item.taskId !== taskId) return item
-        if (item.status !== 'queued' && item.status !== 'sending') return item
-        return { ...item, status: 'expired', error: expirationMessage }
-      })
-    )
-  }, [expirationMessage, isGuidanceAllowed, taskId])
 
   return {
     guidanceQueue,

@@ -102,12 +102,21 @@ class GuidanceQueue:
         return GuidanceQueueItem.from_dict(json.loads(raw))
 
     async def expire(self, *, task_id: int, subtask_id: int) -> list[str]:
-        """Delete pending guidance and return expired guidance IDs."""
+        """Close admission, drain pending guidance, and report its IDs."""
         key = self.key(task_id, subtask_id)
         client = await self._cache._get_client()
         try:
-            raw_items = await client.lrange(key, 0, -1)
-            await client.delete(key)
+            raw_items = await client.eval(
+                "redis.call('HSET', KEYS[2], 'closed', '1') "
+                "redis.call('EXPIRE', KEYS[2], ARGV[1]) "
+                "local items = redis.call('LRANGE', KEYS[1], 0, -1) "
+                "redis.call('DEL', KEYS[1]) "
+                "return items",
+                2,
+                key,
+                f"{{{key}}}:state",
+                self.ttl_seconds,
+            )
         finally:
             await client.aclose()
 
@@ -120,6 +129,48 @@ class GuidanceQueue:
             if guidance_id:
                 expired_ids.append(str(guidance_id))
         return expired_ids
+
+    async def expire_and_notify(
+        self, *, task_id: int, subtask_id: int, cancelled: bool = False
+    ) -> None:
+        """Notify the task room when an embedded turn expires pending guidance."""
+        expired_ids = await self.expire(task_id=task_id, subtask_id=subtask_id)
+        if not expired_ids:
+            return
+        from app.services.chat.webpage_ws_chat_emitter import (
+            get_webpage_ws_emitter,
+            safe_emit_in_main_loop,
+        )
+
+        emitter = get_webpage_ws_emitter()
+        if emitter is not None:
+            await safe_emit_in_main_loop(
+                emitter.emit_guidance_expired,
+                task_id,
+                subtask_id,
+                expired_ids,
+                cancelled=cancelled,
+            )
+
+    async def close_if_empty(self, *, task_id: int, subtask_id: int) -> bool:
+        """Close admission when the package-mode execution has no more guidance."""
+        key = self.key(task_id, subtask_id)
+        client = await self._cache._get_client()
+        try:
+            return bool(
+                await client.eval(
+                    "if redis.call('LLEN', KEYS[1]) > 0 then return 0 end "
+                    "redis.call('HSET', KEYS[2], 'closed', '1') "
+                    "redis.call('EXPIRE', KEYS[2], ARGV[1]) "
+                    "return 1",
+                    2,
+                    key,
+                    f"{{{key}}}:state",
+                    self.ttl_seconds,
+                )
+            )
+        finally:
+            await client.aclose()
 
 
 guidance_queue = GuidanceQueue()

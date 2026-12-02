@@ -54,6 +54,8 @@ import {
 export interface SendMessageOptions {
   interactiveFormAnswer?: InteractiveFormAnswerPayload
   artifactContext?: ArtifactNodeContext
+  /** Resubmit the original guidance text independently of the current draft. */
+  guidanceFollowUp?: boolean
   /** URL actions finalize their query parameters after dispatch. */
   urlAutoSend?: { onFailure: () => void }
   /** Previous tasks referenced as background context for this message. */
@@ -477,10 +479,9 @@ export function useChatStreamHandlers({
       > | null,
       sendOptions?: SendMessageOptions
     ): PreparedChatSend => {
-      const isArtifactQuestion = Boolean(sendOptions?.artifactContext)
-      const snapshotAttachments = isArtifactQuestion ? [] : [...attachments]
-      const baseContexts = isArtifactQuestion ? [] : [...selectedContextsRef.current]
-      const snapshotContexts = [...baseContexts]
+      const useComposerDraft = !sendOptions?.artifactContext && !sendOptions?.guidanceFollowUp
+      const snapshotAttachments = useComposerDraft ? [...attachments] : []
+      const snapshotContexts = useComposerDraft ? [...selectedContextsRef.current] : []
       sendOptions?.conversationRefs?.forEach(ref => {
         const exists = snapshotContexts.some(
           ctx => ctx.type === 'conversation' && ctx.task_id === ref.task_id
@@ -496,11 +497,11 @@ export function useChatStreamHandlers({
         }
       })
       const snapshotAdditionalSkills =
-        !isArtifactQuestion && additionalSkills ? [...additionalSkills] : undefined
+        useComposerDraft && additionalSkills ? [...additionalSkills] : undefined
       const modelId = selectedModel?.name === DEFAULT_MODEL_NAME ? undefined : selectedModel?.name
 
       let finalMessage = message
-      if (!isArtifactQuestion && Object.keys(externalApiParams).length > 0) {
+      if (useComposerDraft && Object.keys(externalApiParams).length > 0) {
         const paramsJson = JSON.stringify(externalApiParams)
         finalMessage = `[EXTERNAL_API_PARAMS]${paramsJson}[/EXTERNAL_API_PARAMS]\n${message}`
       }
@@ -536,7 +537,7 @@ export function useChatStreamHandlers({
           })
         })
 
-      if (taskType === 'knowledge' && knowledgeBaseId && !sendOptions?.artifactContext) {
+      if (taskType === 'knowledge' && knowledgeBaseId && useComposerDraft) {
         const workspaceKnowledgeContext = {
           type: 'knowledge_base' as const,
           data: {
@@ -593,7 +594,7 @@ export function useChatStreamHandlers({
 
       if (
         taskType === 'knowledge' &&
-        !sendOptions?.artifactContext &&
+        useComposerDraft &&
         selectedDocumentIds &&
         selectedDocumentIds.length > 0 &&
         knowledgeBaseId
@@ -906,8 +907,6 @@ export function useChatStreamHandlers({
     removeExpiredGuidance,
   } = useGuidanceQueue({
     taskId: activeTaskId,
-    isGuidanceAllowed: canSendGuidance,
-    expirationMessage: t('chat:guidance.expired'),
   })
 
   useGuidanceSocketHandlers({
@@ -1090,13 +1089,14 @@ export function useChatStreamHandlers({
       }
       const message =
         overrideMessage !== undefined ? overrideMessage.trim() : taskInputMessage.trim()
-      const hasAttachments = attachments.length > 0
+      const useComposerDraft = !sendOptions?.artifactContext && !sendOptions?.guidanceFollowUp
+      const hasAttachments = useComposerDraft && attachments.length > 0
       if (!message && !hasAttachments && !shouldHideChatInput) {
         sendOptions?.urlAutoSend?.onFailure()
         return
       }
 
-      if (!sendOptions?.artifactContext && !isAttachmentReadyToSend) {
+      if (useComposerDraft && !isAttachmentReadyToSend) {
         toast({
           variant: 'destructive',
           title: '请等待文件上传完成',
@@ -1166,7 +1166,7 @@ export function useChatStreamHandlers({
             snapshot: { ...prepared, options },
           })
         }
-        if (!sendOptions?.artifactContext) {
+        if (useComposerDraft) {
           setTaskInputMessage('')
           resetAttachment()
           resetContexts?.()
@@ -1175,7 +1175,7 @@ export function useChatStreamHandlers({
         return
       }
 
-      if (!sendOptions?.artifactContext) {
+      if (useComposerDraft) {
         setTaskInputMessage('')
         resetAttachment()
         resetContexts?.()
@@ -1226,11 +1226,16 @@ export function useChatStreamHandlers({
 
   useEffect(() => {
     for (const guidance of expiredGuidance) {
-      if (autoForwardedExpiredGuidanceRef.current.has(guidance.guidanceId)) continue
+      if (
+        guidance.requiresManualSend ||
+        autoForwardedExpiredGuidanceRef.current.has(guidance.guidanceId)
+      ) {
+        continue
+      }
 
       autoForwardedExpiredGuidanceRef.current.add(guidance.guidanceId)
       removeExpiredGuidance(guidance.guidanceId)
-      void handleSendMessage(guidance.content)
+      void handleSendMessage(guidance.content, { guidanceFollowUp: true })
     }
   }, [expiredGuidance, handleSendMessage, removeExpiredGuidance])
 
@@ -1248,7 +1253,10 @@ export function useChatStreamHandlers({
         return
       }
 
-      const guidanceId = `guidance-${activeTaskId}-${Date.now()}`
+      const nonce =
+        globalThis.crypto?.randomUUID?.() ??
+        `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+      const guidanceId = `guidance-${activeTaskId}-${nonce}`
       enqueueGuidance({
         taskId: activeTaskId,
         guidanceId,
@@ -1267,6 +1275,10 @@ export function useChatStreamHandlers({
           client_guidance_id: guidanceId,
         })
 
+        if (response.code === 'no_active_turn') {
+          markGuidanceExpired(guidanceId, t('chat:guidance.expired'))
+          return
+        }
         if (response.error || response.success === false) {
           markGuidanceFailed(guidanceId, response.error || t('chat:guidance.send_failed'))
           return
@@ -1291,6 +1303,7 @@ export function useChatStreamHandlers({
       setTaskInputMessage,
       sendChatGuidance,
       markGuidanceFailed,
+      markGuidanceExpired,
       t,
       toast,
     ]
@@ -1313,7 +1326,7 @@ export function useChatStreamHandlers({
       if (!guidance) return
 
       removeExpiredGuidance(id)
-      await handleSendMessage(guidance.content)
+      await handleSendMessage(guidance.content, { guidanceFollowUp: true })
     },
     [expiredGuidance, handleSendMessage, removeExpiredGuidance]
   )

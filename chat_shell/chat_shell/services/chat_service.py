@@ -413,6 +413,7 @@ class ChatService(ChatInterface):
                 enable_deep_thinking=request.enable_deep_thinking,
                 skills=request.skills,
                 pre_model_hook=chained_pre_model_hook,
+                should_continue=guidance_consumer.should_continue,
             )
 
             # Build messages for the agent

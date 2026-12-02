@@ -74,6 +74,20 @@ pub(crate) async fn retry(
         Err(RetryFailure::Internal) => return Err(internal_error()),
     };
     observation.accept();
+    if let Some(redis) = state.redis.as_ref() {
+        let queue = crate::chat_guidance::queue_key(payload.task_id, payload.subtask_id);
+        let key = crate::chat_guidance::state_key(&queue);
+        let reopened: Result<i64, _> = brz_redis::Redis::eval(
+            redis,
+            "return redis.call('HDEL', KEYS[1], 'closed')",
+            [key.as_str()],
+            [] as [&str; 0],
+        )
+        .await;
+        if let Err(error) = reopened {
+            tracing::warn!(%error, "could not reopen guidance admission for retry");
+        }
+    }
     match super::chat_trigger::trigger_existing(state, &prepared.turn, user_id).await {
         Ok(()) => Ok(Reply::payload(json!({
             "success": true,

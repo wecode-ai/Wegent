@@ -89,7 +89,7 @@
     "applied": "Guidance applied",
     "cancel": "Cancel guidance",
     "send_as_message": "Send as message",
-    "status_queued": "Guidance queued",
+    "status_queued": "Guidance received, waiting to apply",
     "status_sending": "Sending guidance",
     "status_failed": "Guidance failed",
     "status_expired": "Guidance expired",

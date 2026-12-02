@@ -1,4 +1,6 @@
 import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -9,6 +11,7 @@ class FakeRedis:
     def __init__(self) -> None:
         self.lists: dict[str, list[bytes]] = {}
         self.expirations: dict[str, int] = {}
+        self.closed_queues: set[str] = set()
         self.closed = False
 
     async def rpush(self, key: str, value: bytes) -> int:
@@ -21,16 +24,11 @@ class FakeRedis:
             return None
         return values.pop(0)
 
-    async def lrange(self, key: str, start: int, end: int):
-        values = self.lists.get(key, [])
-        if end == -1:
-            return values[start:]
-        return values[start : end + 1]
-
-    async def delete(self, key: str) -> int:
-        existed = key in self.lists
-        self.lists.pop(key, None)
-        return int(existed)
+    async def eval(self, _script, numkeys, key, state, ttl):
+        assert numkeys == 2
+        self.closed_queues.add(state)
+        self.expirations[state] = ttl
+        return self.lists.pop(key, [])
 
     async def expire(self, key: str, seconds: int) -> bool:
         self.expirations[key] = seconds
@@ -82,7 +80,9 @@ async def test_guidance_queue_consumes_fifo(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_guidance_queue_expire_returns_ids(monkeypatch) -> None:
+async def test_embedded_guidance_queue_closes_and_notifies_the_task_room(
+    monkeypatch,
+) -> None:
     redis = FakeRedis()
     queue = GuidanceQueue(ttl_seconds=60)
 
@@ -106,7 +106,15 @@ async def test_guidance_queue_expire_returns_ids(monkeypatch) -> None:
         json.dumps({"guidance_id": "g2"}).encode(),
     ]
 
-    expired_ids = await queue.expire(task_id=1, subtask_id=2)
+    emit = AsyncMock()
+    monkeypatch.setattr(
+        "app.services.chat.webpage_ws_chat_emitter.get_webpage_ws_emitter",
+        lambda: SimpleNamespace(emit_guidance_expired=emit),
+    )
 
-    assert expired_ids == ["g1", "g2"]
+    await queue.expire_and_notify(task_id=1, subtask_id=2, cancelled=True)
+    await queue.expire_and_notify(task_id=1, subtask_id=2)
+
+    emit.assert_awaited_once_with(1, 2, ["g1", "g2"], cancelled=True)
     assert key not in redis.lists
+    assert f"{{{key}}}:state" in redis.closed_queues
