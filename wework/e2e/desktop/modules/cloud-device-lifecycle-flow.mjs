@@ -290,8 +290,11 @@ async function waitForCondition(predicate, timeoutMs, message) {
   throw new Error(message)
 }
 
-async function seedUnmanagedCloudDevice(cloud, ownerId, label) {
-  const deviceId = `wework-e2e-unmanaged-${label}-${process.pid}-${Date.now()}`
+const unmanagedCloudDeviceKey =
+  "user_id = %s AND kind = 'Device' AND namespace = 'default' AND name = %s"
+
+async function seedUnmanagedCloudDevice(cloud, fixture, label) {
+  const { deviceId, ownerId } = fixture
   const record = {
     apiVersion: 'agent.wecode.io/v1',
     kind: 'Device',
@@ -310,26 +313,22 @@ async function seedUnmanagedCloudDevice(cloud, ownerId, label) {
     [ownerId, deviceId, JSON.stringify(record)]
   )
   assert.equal(inserted.affected, 1, `Unmanaged cloud fixture was not inserted: ${deviceId}`)
-  const [stored] = await cloud.queryDatabase(
-    `SELECT id FROM kinds
-     WHERE user_id = %s AND kind = 'Device' AND namespace = 'default' AND name = %s`,
-    [ownerId, deviceId]
-  )
-  assert.ok(stored?.id, `Unmanaged cloud fixture has no record ID: ${deviceId}`)
-  return { deviceId, ownerId, recordId: Number(stored.id) }
+  fixture.inserted = true
 }
 
 async function setUnmanagedCloudDeviceActive(cloud, fixture, isActive) {
-  await cloud.executeDatabase('UPDATE kinds SET is_active = %s WHERE id = %s', [
-    isActive ? 1 : 0,
-    fixture.recordId,
-  ])
+  const { affected } = await cloud.executeDatabase(
+    `UPDATE kinds SET is_active = %s WHERE ${unmanagedCloudDeviceKey}`,
+    [isActive ? 1 : 0, fixture.ownerId, fixture.deviceId]
+  )
+  assert.equal(affected, 1, `Unmanaged cloud fixture did not change state: ${fixture.deviceId}`)
 }
 
 async function assertUnmanagedCloudDeviceInactive(cloud, fixture) {
-  const [stored] = await cloud.queryDatabase('SELECT is_active FROM kinds WHERE id = %s', [
-    fixture.recordId,
-  ])
+  const [stored] = await cloud.queryDatabase(
+    `SELECT is_active FROM kinds WHERE ${unmanagedCloudDeviceKey}`,
+    [fixture.ownerId, fixture.deviceId]
+  )
   assert.equal(
     Number(stored?.is_active),
     0,
@@ -339,11 +338,11 @@ async function assertUnmanagedCloudDeviceInactive(cloud, fixture) {
 
 async function deleteUnmanagedCloudDeviceFixture(cloud, fixture) {
   const deleted = await cloud.executeDatabase(
-    `DELETE FROM kinds
-     WHERE id = %s AND user_id = %s AND kind = 'Device'
-       AND namespace = 'default' AND name = %s`,
-    [fixture.recordId, fixture.ownerId, fixture.deviceId]
+    `DELETE FROM kinds WHERE ${unmanagedCloudDeviceKey}`,
+    [fixture.ownerId, fixture.deviceId]
   )
+  // A failed insert may have rolled back or committed before its response was lost.
+  if (!fixture.inserted && deleted.affected === 0) return
   assert.equal(
     deleted.affected,
     1,
@@ -408,8 +407,15 @@ async function verifyUnmanagedCloudDeviceDeletion(control, cloud) {
     const owner = await fetchJson(`${cloud.backendUrl}/api/users/me`, {
       headers: { Authorization: `Bearer ${cloud.authToken}` },
     })
-    fixtures.push(await seedUnmanagedCloudDevice(cloud, owner.id, 'delete'))
-    fixtures.push(await seedUnmanagedCloudDevice(cloud, owner.id, 'retry'))
+    for (const label of ['delete', 'retry']) {
+      const fixture = {
+        deviceId: `wework-e2e-unmanaged-${label}-${process.pid}-${Date.now()}`,
+        ownerId: owner.id,
+        inserted: false,
+      }
+      fixtures.push(fixture)
+      await seedUnmanagedCloudDevice(cloud, fixture, label)
+    }
     await control.command('navigate', 'body', { value: '/settings/connections' })
     for (const fixture of fixtures) {
       const card = `[data-testid="connection-device-${fixture.deviceId}"]`
