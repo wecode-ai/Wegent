@@ -6,7 +6,7 @@ use crate::agents::normalize_reasoning_effort_alias;
 use crate::runtime_work::response::local_task_json;
 use crate::task_runtime::personal_stand_in::IssueIntakeTrigger;
 
-fn scheduler_interval(variable: &str, default: Duration) -> Duration {
+pub(super) fn scheduler_interval(variable: &str, default: Duration) -> Duration {
     std::env::var(variable)
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
@@ -391,6 +391,12 @@ impl RuntimeWorkRpcHandler {
             "WEWORK_E2E_STAND_IN_POLL_INTERVAL_MS",
             Duration::from_secs(5),
         );
+        let issue_poll_interval = scheduler_interval(
+            "WEWORK_E2E_STAND_IN_POLL_INTERVAL_MS",
+            Duration::from_millis(
+                super::control::connection_events::CONNECTION_POLL_INTERVAL_MS as u64,
+            ),
+        );
         let maintenance_interval = scheduler_interval(
             "WEWORK_E2E_HISTORY_MAINTENANCE_INTERVAL_MS",
             Duration::from_secs(60),
@@ -498,7 +504,7 @@ impl RuntimeWorkRpcHandler {
         });
         let handler = self.clone();
         runtime.spawn(async move {
-            let mut interval = tokio::time::interval(poll_interval);
+            let mut interval = tokio::time::interval(issue_poll_interval);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;

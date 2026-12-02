@@ -47,4 +47,21 @@ describe('project receive range tags', () => {
     expect(standInProjectTags(readded, first)).toEqual([])
     expect(standInProjectTags(readded, second)).toEqual(['second'])
   })
+
+  it('restores legacy settings when optional comment modes and the independent trigger return to their defaults', () => {
+    const configured = updateProjectSource(
+      legacySource,
+      { projectCommentMode: 'all', independentTrigger: 'mention' },
+      legacySource
+    )
+    expect(configured.projectCommentMode).toBe('all')
+    expect(configured.independentTrigger).toBe('mention')
+    expect(
+      updateProjectSource(
+        configured,
+        { projectCommentMode: 'off', independentTrigger: 'assignment' },
+        legacySource
+      )
+    ).toBe(legacySource)
+  })
 })

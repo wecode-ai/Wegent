@@ -346,10 +346,56 @@ impl IssueIntakeTrigger {
     }
 
     pub fn matches(self, role: &Value, scope: &str) -> bool {
-        role["collaboration"]
-            .get(scope)
-            .is_none_or(|mode| mode == "both" || mode == self.key())
+        let mode = role["collaboration"].get(scope);
+        mode.map_or(
+            scope != "independentTrigger" || self.key() == "assignment",
+            |mode| mode == "both" || mode == self.key(),
+        )
     }
+}
+
+const ISSUE_COMMENT_MODE_FIELDS: [&str; 3] = [
+    "projectCommentMode",
+    "participatingCommentMode",
+    "independentCommentMode",
+];
+
+fn issue_comment_scope_active(role: &Value, field: &str) -> bool {
+    let scope = &role["collaboration"];
+    role["enabled"] == true
+        && scope["enabled"] == true
+        && match field {
+            "projectCommentMode" => {
+                scope["allProjects"] == true
+                    || scope["projects"]
+                        .as_array()
+                        .is_some_and(|rows| !rows.is_empty())
+            }
+            "participatingCommentMode" => scope["includeParticipatingIssues"] == true,
+            "independentCommentMode" => scope["includeIndependentIssues"] == true,
+            _ => false,
+        }
+}
+
+fn issue_comment_mode_enabled(role: &Value, field: &str, mode: &str) -> bool {
+    issue_comment_scope_active(role, field)
+        && match role["collaboration"][field].as_str() {
+            Some("all") => matches!(mode, "following" | "all"),
+            Some("following") => mode == "following",
+            _ => false,
+        }
+}
+
+/// A passive comment trigger also requires its concrete project/Issue grant and boundary.
+pub fn issue_comment_mode_enabled_after<'a>(
+    role: &'a Value,
+    field: &str,
+    mode: &str,
+) -> Option<&'a str> {
+    if !issue_comment_mode_enabled(role, field, mode) {
+        return None;
+    }
+    role["issueCommentBoundaries"][field][mode].as_str()
 }
 
 pub fn collaboration_scope_tags<'a>(role: &'a Value, scope: &str) -> &'a Value {
@@ -378,6 +424,9 @@ pub fn project_role(role: &Value, user: i64, project: &str, store: &str) -> Valu
             "triggerCommentId",
             "triggerMessage",
             "issueScopeTags",
+            "feedbackScope",
+            "feedbackReason",
+            "issueFeedbackId",
         ] {
             fields.remove(key);
         }
@@ -532,13 +581,22 @@ fn valid_collaboration(source: &Value) -> bool {
         && source
             .get("includeParticipatingIssues")
             .is_none_or(Value::is_boolean)
-        && ["projectTrigger", "participatingTrigger"]
-            .iter()
-            .all(|key| {
-                source.get(key).is_none_or(|value| {
-                    matches!(value.as_str(), Some("both" | "assignment" | "mention"))
-                })
+        && [
+            "projectTrigger",
+            "participatingTrigger",
+            "independentTrigger",
+        ]
+        .iter()
+        .all(|key| {
+            source.get(key).is_none_or(|value| {
+                matches!(value.as_str(), Some("both" | "assignment" | "mention"))
             })
+        })
+        && ISSUE_COMMENT_MODE_FIELDS.iter().all(|key| {
+            source
+                .get(*key)
+                .is_none_or(|value| matches!(value.as_str(), Some("off" | "following" | "all")))
+        })
         && validate_projects(&source["projects"])
         && validate_projects(&source["excludedProjects"])
         && valid_tags(&source["tags"])
@@ -1153,7 +1211,11 @@ pub(super) fn stamp_project_enabled(identity: &mut Value, previous: &Value) {
         && identity["collaboration"]["enabled"] == previous["collaboration"]["enabled"];
     let enabled_at = json!(now());
     let mut trigger_boundaries = serde_json::Map::new();
-    for scope in ["projectTrigger", "participatingTrigger"] {
+    for scope in [
+        "projectTrigger",
+        "participatingTrigger",
+        "independentTrigger",
+    ] {
         for trigger in [IssueIntakeTrigger::Assignment, IssueIntakeTrigger::Mention] {
             if !trigger.matches(identity, scope) {
                 continue;
@@ -1178,6 +1240,7 @@ pub(super) fn stamp_project_enabled(identity: &mut Value, previous: &Value) {
     } else {
         identity["issueTriggerBoundaries"] = Value::Object(trigger_boundaries);
     }
+    stamp_issue_comment_boundaries(identity, previous, &enabled_at);
     if identity["enabled"] == true && role_receives_participating_issues(identity) {
         identity["participatingIssuesEnabledAfter"] = if preserve
             && role_receives_participating_issues(previous)
@@ -1252,6 +1315,29 @@ pub(super) fn stamp_project_enabled(identity: &mut Value, previous: &Value) {
         enabled_at
     };
     identity["projectBoundaries"] = json!(boundaries);
+}
+
+fn stamp_issue_comment_boundaries(identity: &mut Value, previous: &Value, enabled_at: &Value) {
+    let mut boundaries = serde_json::Map::new();
+    for field in ISSUE_COMMENT_MODE_FIELDS {
+        for mode in ["following", "all"] {
+            if issue_comment_mode_enabled(identity, field, mode) {
+                let boundary = issue_comment_mode_enabled_after(previous, field, mode)
+                    .map(|time| json!(time))
+                    .unwrap_or_else(|| enabled_at.clone());
+                boundaries
+                    .entry(field.to_owned())
+                    .or_insert_with(|| json!({}))[mode] = boundary;
+            }
+        }
+    }
+    if boundaries.is_empty() {
+        if let Some(fields) = identity.as_object_mut() {
+            fields.remove("issueCommentBoundaries");
+        }
+    } else {
+        identity["issueCommentBoundaries"] = Value::Object(boundaries);
+    }
 }
 
 #[cfg(test)]

@@ -98,6 +98,7 @@ pub(super) async fn discovery(
             project_id: "",
             grant: context.grant.as_ref(),
             collaboration_dispatcher: None,
+            comment_origin: None,
         };
         match call_backend_tool(&backend, "list_spaces", &json!({})).await {
             Ok(Value::Array(values)) => {
@@ -194,7 +195,7 @@ pub(super) async fn describe(
         .map_err(|error| error.to_string())?
         == crate::task_runtime::TaskProviderKind::Local;
     Ok(
-        json!({"space":space,"board_config":runtime.stand_in_store().project_board_config(space["space_id"].as_str().ok_or("Missing project")?).map_err(|error|error.to_string())?,"status_categories":null,"capabilities":{"read":true,"history":internal,"conditional_write":internal,"idempotent_write":internal,"structured_mentions":false,"archive_filter":false},"limits":{"read_batch":100,"write_batch":50,"items_page":200,"comments_page":500}}),
+        json!({"space":space,"board_config":runtime.stand_in_store().project_board_config(space["space_id"].as_str().ok_or("Missing project")?).map_err(|error|error.to_string())?,"status_categories":null,"capabilities":{"read":true,"history":internal,"conditional_write":internal,"idempotent_write":internal,"structured_mentions":internal,"archive_filter":false},"limits":{"read_batch":100,"write_batch":50,"items_page":200,"comments_page":500}}),
     )
 }
 
@@ -422,6 +423,7 @@ async fn list(
             project_id: space["space_id"].as_str().ok_or("Missing project")?,
             grant: context.grant.as_ref(),
             collaboration_dispatcher: None,
+            comment_origin: None,
         };
         call_backend_tool(
             &backend,

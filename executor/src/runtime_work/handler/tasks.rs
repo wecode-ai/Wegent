@@ -1561,6 +1561,8 @@ impl RuntimeWorkRpcHandler {
             });
         let steer_stand_in = ordinary_input
             && !activity
+            && payload["executionRequest"]["dingtalkInquiryFeedback"].is_null()
+            && payload["executionRequest"]["issueFeedbackId"].is_null()
             && existing_link.as_ref().is_some_and(|link| {
                 match link.runtime_handle["origin"]["type"].as_str() {
                     Some("stand_in_identity") => {

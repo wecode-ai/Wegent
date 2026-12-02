@@ -27,7 +27,7 @@ pub(crate) async fn reply_send_status(profile: &str, task_id: &str) -> Result<Va
         "json",
     ]
     .map(str::to_owned);
-    super::local_connector_auth::run_declared_plugin_tool("dingtalk", "dws", &args).await
+    run_inquiry_cli(&args).await
 }
 
 pub(crate) fn status_matches_reply(status: &Value, thread: &str, native_id: &str) -> bool {
@@ -35,6 +35,103 @@ pub(crate) fn status_matches_reply(status: &Value, thread: &str, native_id: &str
         && status["result"]["sendStatus"] == "SUCCESS"
         && status["result"]["openConversationId"] == thread
         && status["result"]["openMessageId"] == native_id
+}
+
+pub(crate) async fn send_inquiry(
+    source: &Value,
+    recipient: &str,
+    text: &str,
+    uuid: &str,
+) -> Result<Value, AppIpcError> {
+    let args = inquiry_arguments(source, recipient, text, uuid)?;
+    run_inquiry_cli(&args).await
+}
+
+async fn run_inquiry_cli(args: &[String]) -> Result<Value, AppIpcError> {
+    #[cfg(test)]
+    if let Some(fixture) = inquiry_cli_fixture::get(args) {
+        return fixture(args.to_vec()).await;
+    }
+    super::local_connector_auth::run_declared_plugin_tool("dingtalk", "dws", args).await
+}
+
+#[cfg(test)]
+pub(crate) mod inquiry_cli_fixture {
+    use super::*;
+    use futures_util::future::BoxFuture;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    type Transport =
+        Arc<dyn Fn(Vec<String>) -> BoxFuture<'static, Result<Value, AppIpcError>> + Send + Sync>;
+    fn fixtures() -> &'static Mutex<std::collections::HashMap<String, Transport>> {
+        static FIXTURES: OnceLock<Mutex<std::collections::HashMap<String, Transport>>> =
+            OnceLock::new();
+        FIXTURES.get_or_init(Default::default)
+    }
+    pub(crate) struct Guard(String);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            fixtures().lock().unwrap().remove(&self.0);
+        }
+    }
+    pub(crate) fn install(profile: &str, transport: Transport) -> Guard {
+        assert!(fixtures()
+            .lock()
+            .unwrap()
+            .insert(profile.into(), transport)
+            .is_none());
+        Guard(profile.into())
+    }
+    pub(super) fn get(args: &[String]) -> Option<Transport> {
+        let profile = args.windows(2).find(|pair| pair[0] == "--profile")?[1].as_str();
+        fixtures().lock().unwrap().get(profile).cloned()
+    }
+}
+
+fn inquiry_arguments(
+    source: &Value,
+    recipient: &str,
+    text: &str,
+    uuid: &str,
+) -> Result<Vec<String>, AppIpcError> {
+    validate_reply_text(text)?;
+    let (flag, target) = match source["kind"].as_str() {
+        Some("direct") if source["id"] == recipient => ("--open-dingtalk-id", recipient),
+        Some("group") => ("--group", required(source, "id")?),
+        _ => {
+            return Err(invalid(
+                "An inquiry requires an exact direct or group target",
+            ))
+        }
+    };
+    let mut args = [
+        "chat",
+        "message",
+        "send",
+        flag,
+        target,
+        "--text",
+        text,
+        "--ai-tag=true",
+        "--uuid",
+        uuid,
+        "--profile",
+        required(source, "profile")?,
+        "--format",
+        "json",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    if source["kind"] == "group" {
+        let ids = mention_ids(source, &json!([recipient]))?;
+        if !text.contains(&format!("<@{recipient}>")) {
+            return Err(invalid(
+                "Include the verified recipient's DingTalk mention in the question",
+            ));
+        }
+        args.extend(["--at-open-dingtalk-ids".into(), ids.join(",")]);
+    }
+    Ok(args)
 }
 
 fn reply_arguments(
@@ -186,6 +283,23 @@ mod tests {
 
     fn flag<'a>(args: &'a [String], key: &str) -> &'a str {
         &args[args.iter().position(|value| value == key).unwrap() + 1]
+    }
+
+    #[test]
+    fn dingtalk_inquiry_send_uses_verified_native_recipient_and_stable_uuid() {
+        let source = json!({"kind":"direct","id":"alice","profile":"org:user"});
+        let direct = inquiry_arguments(&source, "alice", "Please investigate", "stable").unwrap();
+        assert_eq!(&direct[..3], &["chat", "message", "send"]);
+        assert_eq!(flag(&direct, "--open-dingtalk-id"), "alice");
+        assert_eq!(flag(&direct, "--uuid"), "stable");
+        assert!(direct.contains(&"--ai-tag=true".into()));
+        assert!(inquiry_arguments(&source, "bob", "Please investigate", "stable").is_err());
+        let group = json!({"kind":"group","id":"team","profile":"org:user"});
+        assert!(inquiry_arguments(&group, "alice", "Please investigate", "stable").is_err());
+        let group =
+            inquiry_arguments(&group, "alice", "<@alice> Please investigate", "stable").unwrap();
+        assert_eq!(flag(&group, "--group"), "team");
+        assert_eq!(flag(&group, "--at-open-dingtalk-ids"), "alice");
     }
 
     #[test]

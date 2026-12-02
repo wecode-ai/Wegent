@@ -174,6 +174,8 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
     id('stand-in-project-open-scope-includeIndependentIssues')
   )
   await control.command('waitFor', id('stand-in-path-scope'), { text: '独立事项' })
+  await choose(control, 'stand-in-project-independentTrigger', 'both')
+  await choose(control, 'stand-in-project-independentCommentMode', 'following')
   await control.command('clickWhenEnabled', id('stand-in-source-tags-toggle'))
   await control.command('fill', id('stand-in-connection-tags-input'), { value: 'independent-qa' })
   await control.command('press', id('stand-in-connection-tags-input'), { key: 'Enter' })
@@ -185,6 +187,8 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
   const selectedProject = id(`stand-in-connect-project-${project.id}`)
   await control.command('clickWhenEnabled', selectedProject)
   await control.command('waitFor', `${selectedProject}[aria-checked="true"]`)
+  await choose(control, 'stand-in-project-projectTrigger', 'mention')
+  await choose(control, 'stand-in-project-projectCommentMode', 'all')
   const tagToggle = id('stand-in-source-tags-toggle')
   if ((await control.command('getAttribute', tagToggle, { value: 'aria-expanded' })) === 'false') {
     await control.command('clickWhenEnabled', tagToggle)
@@ -216,6 +220,7 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
   await control.command('clickWhenEnabled', id('stand-in-project-add-scope'))
   await control.command('clickWhenEnabled', id('stand-in-participating-issues'))
   await choose(control, 'stand-in-project-participatingTrigger', 'assignment')
+  await choose(control, 'stand-in-project-participatingCommentMode', 'following')
   await saveScope(control, projectList)
   await captureScreenshot(control, 'connection-projects-custom-issue-triggers.png', panel)
   await control.command('clickWhenEnabled', id('stand-in-connections-back'))
@@ -223,6 +228,11 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
   await enterSource(control, 'dingtalk')
   await control.command('waitFor', dingtalk('connections'))
   const beforeGroup = (await load()).primary
+  assert.equal(beforeGroup.collaboration.independentTrigger, 'both')
+  assert.equal(beforeGroup.collaboration.independentCommentMode, 'following')
+  assert.equal(beforeGroup.collaboration.projectTrigger, 'mention')
+  assert.equal(beforeGroup.collaboration.projectCommentMode, 'all')
+  assert.equal(beforeGroup.collaboration.participatingCommentMode, 'following')
   await control.command('clickWhenEnabled', dingtalk('add-scope'))
   await captureScreenshot(control, 'connection-dingtalk-choose-scope.png', panel)
   await control.command('clickWhenEnabled', dingtalk('kind-group'))
@@ -289,6 +299,10 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
   await openConnections(control)
   await enterSource(control, 'projects')
   await control.command('clickWhenEnabled', id('stand-in-project-open-scope-projects'))
+  await control.command('waitFor', id('stand-in-project-projectCommentMode'), {
+    text: '范围内全部事项',
+  })
+  await control.command('waitFor', id('stand-in-project-projectTrigger'), { text: '仅评论 @ 我' })
   await control.command('waitFor', id('stand-in-connection-tags-tag-project-qa'))
   await choose(control, 'stand-in-project-tag-scope', `local:${secondProject.id}`)
   await control.command('waitFor', id('stand-in-connection-tags-tag-second-project-qa'))

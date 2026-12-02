@@ -139,6 +139,12 @@ export interface StandInProcessingStatus {
   taskId?: string
   pendingCount: number
   running: boolean
+  feedbackAttention?: {
+    dingTalkAmbiguousCount: number
+    dingTalkDeletedCount: number
+    issueDeletedByRole: Record<string, number>
+    issueRetentionGapsByRole?: Record<string, number>
+  }
   nextCheckAt?: string
   lastCheckAt?: string
   error?: { code: string; message: string; taskId?: string; commandId?: string } | null

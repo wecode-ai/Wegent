@@ -5,6 +5,7 @@ import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from threading import Barrier
 from typing import Any
 
@@ -181,6 +182,153 @@ def test_my_work_legacy_and_explicit_ordering_page_on_mysql(mysql_url: str) -> N
                     item.id for item in reversed(items)
                 ]
                 assert final_cursor is None
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize("legacy_dates", [False, True])
+def test_issue_comment_journal_uses_database_clock_in_utc_session(
+    mysql_url: str, monkeypatch: pytest.MonkeyPatch, legacy_dates: bool
+) -> None:
+    from hashlib import sha256
+
+    from app.models.delivery import StandInCommentEvent, StandInCommentStream
+    from app.schemas.issue_activity_comment import AutomationPublicationSource
+    from app.services.loop_items.service import loop_item_service
+    from app.services.project_chat.issue_comments import add_issue_comment
+    from tests.services.test_loop_item_assignment import _make_project
+
+    monkeypatch.setattr("app.core.async_utils.schedule_async_task", lambda *args: None)
+    monkeypatch.setattr(
+        "app.services.project_chat.issue_comments.push_project_chat_message",
+        lambda *args: None,
+    )
+    engine = sa.create_engine(
+        mysql_url,
+        connect_args={"init_command": "SET time_zone = '+00:00'"},
+    )
+    try:
+        Base.metadata.create_all(engine)
+        if legacy_dates:
+            with engine.begin() as connection:
+                connection.exec_driver_sql(
+                    "ALTER TABLE loop_items MODIFY due_at DATETIME(6) NOT NULL, "
+                    "MODIFY deleted_at DATETIME(6) NOT NULL"
+                )
+        with Session(engine, expire_on_commit=False) as db:
+            owner = User(user_name="journal-owner", password_hash="unused")
+            db.add(owner)
+            db.commit()
+            project = _make_project(db, owner)
+            item = loop_item_service.create(
+                db, project.id, owner.id, LoopItemCreate(title="Comment journal")
+            )
+            device = Kind(
+                kind="Device",
+                name="comment-journal-device",
+                namespace="default",
+                user_id=owner.id,
+                is_active=True,
+                json={"spec": {"deviceType": "local"}},
+            )
+            db.add(device)
+            db.commit()
+            assert (
+                db.execute(sa.text("SELECT @@session.time_zone")).scalar_one()
+                == "+00:00"
+            )
+            before_comment = db.execute(sa.text("SELECT UTC_TIMESTAMP(6)")).scalar_one()
+            db.commit()
+            request = dict(
+                user_id=owner.id,
+                user_name=owner.user_name,
+                project_id=str(project.id),
+                item_id=item.id,
+                body="Ready for review",
+                client_message_id="journal-comment",
+            )
+            stream_ids = {
+                sha256(f"stand-in-comment-stream:issue:{item.id}".encode()).hexdigest(),
+                sha256(
+                    f"stand-in-comment-stream:project:{project.id}".encode()
+                ).hexdigest(),
+            }
+            journal_queries = []
+
+            def count_journal_sql(
+                conn, cursor, statement, parameters, context, executemany
+            ):
+                if "loop_items" in statement and any(
+                    stream_id in str(parameters) for stream_id in stream_ids
+                ):
+                    journal_queries.append(statement)
+
+            sa.event.listen(engine, "before_cursor_execute", count_journal_sql)
+            try:
+                result = add_issue_comment(db, **request)
+                assert len(journal_queries) == 3
+                journal_queries.clear()
+                automated = add_issue_comment(
+                    db,
+                    **{**request, "client_message_id": "journal-automated"},
+                    automation_source=AutomationPublicationSource(
+                        device_id=device.name, task_id="comment-journal-task"
+                    ),
+                )
+                assert len(journal_queries) == 3
+            finally:
+                sa.event.remove(engine, "before_cursor_execute", count_journal_sql)
+            assert add_issue_comment(db, **request)["id"] == result["id"]
+            events = (
+                db.query(StandInCommentEvent)
+                .filter(
+                    StandInCommentEvent.metadata_json["commentId"].as_string()
+                    == result["id"]
+                )
+                .all()
+            )
+            assert len(events) == 2
+            following = (
+                db.query(StandInCommentEvent)
+                .filter(
+                    StandInCommentEvent.metadata_json["commentId"].as_string()
+                    == automated["id"]
+                )
+                .all()
+            )
+            assert len(following) == 2
+            cursors = {event.parent_id: event.sort_order for event in events}
+            assert all(event.metadata_json["automationDepth"] == 0 for event in events)
+            assert all(
+                event.sort_order == cursors[event.parent_id] + 1
+                and event.metadata_json["automationDepth"] == 1
+                for event in following
+            )
+            streams = (
+                db.query(StandInCommentStream)
+                .filter(StandInCommentStream.id.in_(stream_ids))
+                .all()
+            )
+            assert len(streams) == 2
+            assert all(
+                stream.next_item_number == cursors[stream.id] + 2 for stream in streams
+            )
+            expected_unset = datetime(1970, 1, 1, 0, 0, 1) if legacy_dates else None
+            assert all(
+                row.due_at == expected_unset and row.deleted_at == expected_unset
+                for row in streams + events + following
+            )
+            # Both the Issue and project journals encode the configured UTC+8
+            # datetime convention even when the writer's MySQL session is UTC.
+            after_comment = db.execute(sa.text("SELECT UTC_TIMESTAMP(6)")).scalar_one()
+            tolerance = timedelta(seconds=1)
+            for event in events + following:
+                created_utc = event.created_at - timedelta(hours=8)
+                assert (
+                    before_comment - tolerance
+                    <= created_utc
+                    <= after_comment + tolerance
+                )
     finally:
         engine.dispose()
 

@@ -360,3 +360,44 @@ async fn cloud_batches_through_api_gateway_recover_lost_responses_by_key() {
     assert_eq!(writes.load(Ordering::SeqCst), 1);
     server.abort();
 }
+
+#[tokio::test]
+async fn cloud_comment_batch_automation_provenance_is_only_on_native_write_transport() {
+    use axum::{http::HeaderMap, routing::post, Json, Router};
+    let backend = Router::new().route("/mcp/wework-space/sse", post(|headers: HeaderMap, Json(request): Json<Value>| async move {
+        assert_eq!(request["params"]["name"],"batch_add_board_item_comments");
+        let args = &request["params"]["arguments"];
+        assert!(args["items"][0].get("automation_source").is_none());
+        if args["preview"] == true {
+            assert!(headers.get("x-wework-automation-device").is_none());
+            assert!(headers.get("x-wework-automation-task").is_none());
+        } else {
+            assert_eq!(headers["x-wework-automation-device"],"verified-device");
+            assert_eq!(headers["x-wework-automation-task"],"logical-task");
+        }
+        Json(json!({"jsonrpc":"2.0","id":request["id"], "result":{"content":[{"type":"text","text":"{}"}],"isError":false}}))
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let gateway = Router::new().nest("/api", backend);
+    let server = tokio::spawn(async move { axum::serve(listener, gateway).await.unwrap() });
+    let mut context = SpaceMcpRequestContext::new(None, Some(url), Some("test-token".into()));
+    context.local_comment_origin =
+        Some(json!({"device_id":"verified-device","task_id":"logical-task"}));
+    let mut request = json!({"operation_key":"comments","items":[{"request_id":"one","target":{"space":{"project_store":"backend","space_id":"42"},"item_id":"CLOUD-1"},"body":"Feedback"}]});
+    let schema = tools()
+        .into_iter()
+        .find(|tool| tool["name"] == "batch_add_board_item_comments")
+        .unwrap();
+    let mut forged = request.clone();
+    forged["items"][0]["automation_source"] = json!({"device_id":"forged","task_id":"forged"});
+    assert!(validate(&schema["inputSchema"], &forged).is_err());
+    cloud(&context, "batch_add_board_item_comments", request.clone())
+        .await
+        .unwrap();
+    request["preview"] = json!(true);
+    cloud(&context, "batch_add_board_item_comments", request)
+        .await
+        .unwrap();
+    server.abort();
+}

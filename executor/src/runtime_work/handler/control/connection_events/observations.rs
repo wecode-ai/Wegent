@@ -107,9 +107,7 @@ impl RuntimeWorkRpcHandler {
                     source,
                     &existing,
                     |value| {
-                        chrono::DateTime::parse_from_rfc3339(value.as_str()?)
-                            .ok()
-                            .map(|time| time.timestamp_millis())
+                        wegent_local_task_store::store::connection_message_millis(value.as_str()?)
                     },
                 ),
                 checkpoint.clone(),
@@ -157,8 +155,20 @@ impl RuntimeWorkRpcHandler {
                             && row["cloud_subscription"].is_null()
                             && row["cloud_registration"].is_null()
                     });
+                let inquiries = state["inquiries"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|rows| rows.values())
+                    .filter(|row| {
+                        inquiries::is_collecting(row)
+                            && row["expires_at"].as_i64().unwrap_or_default() > now
+                            && row["user_id"]
+                                .as_i64()
+                                .is_some_and(|user| self.verify_local_stand_in_owner(user).is_ok())
+                    });
                 Ok(sidebar
                     .chain(conversations)
+                    .chain(inquiries)
                     .filter_map(|row| row["observation_id"].as_str().map(str::to_owned))
                     .filter(|id| {
                         state["observations"][id]["next_poll_at"]
@@ -325,9 +335,11 @@ impl RuntimeWorkRpcHandler {
                 event_store::Scope::Source(id),
                 |state| {
                     let mut wakeup = false;
+                    inquiries::update_collection_health(state, id, &observation["error_code"]);
                     if collected {
                         // Capture every consumer before compacting shared history in this commit.
                         wakeup = capture_consumers(state, id, &observation);
+                        wakeup |= inquiries::capture_inquiries(state, id, &observation);
                         let retained = observation["events"].as_array_mut().unwrap();
                         if retained.len() > 1000 {
                             retained.drain(..retained.len() - 1000);

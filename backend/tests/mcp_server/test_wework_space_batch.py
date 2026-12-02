@@ -14,6 +14,8 @@ from app.mcp_server.auth import MCPAuthInfo
 from app.mcp_server.tools import wework_space
 from app.mcp_server.tools.wework_space_batch import dispatch
 from app.models.delivery import LoopItem, LoopItemCollaborator, LoopNode
+from app.models.kind import Kind
+from app.models.project_chat_message import ProjectChatMessage
 from app.models.user import User
 from app.services.board_tools.protocol import TOOLS, validate
 from tests.mcp_server.test_wework_space import _project, _SessionContext, _token
@@ -488,6 +490,65 @@ def test_repeated_targets_are_ordered_and_stop_after_conflict(
     ]
     test_db.refresh(item)
     assert item.title == "First"
+
+
+def test_batch_automation_source_is_transport_only_and_bound_to_receipt(
+    board, test_db, test_user
+):
+    project, token, space = board
+    issue = add_items(test_db, project, test_user, 1)[0]
+    device = Kind(
+        kind="Device",
+        name="batch-automation-device",
+        namespace="default",
+        user_id=test_user.id,
+        is_active=True,
+        json={"spec": {"deviceType": "local"}},
+    )
+    test_db.add(device)
+    test_db.commit()
+    request = {
+        "operation_key": "automation-comment",
+        "items": [
+            {
+                "request_id": "write",
+                "target": {"space": space, "item_id": issue.id},
+                "body": "Feedback",
+            }
+        ],
+    }
+    source = {"device_id": device.name, "task_id": "unbound-task"}
+    result = dispatch(
+        "batch_add_board_item_comments", token, request, automation_source=source
+    )
+    assert result["counts"]["succeeded"] == 1
+    comment = result["results"][0]["result"]
+    assert comment["generation_source"] == "ai"
+    assert comment["publication_source"] == "ai"
+    assert "automation_publication" not in comment
+    stored = test_db.query(ProjectChatMessage).filter_by(message_id=comment["id"]).one()
+    assert (
+        stored.metadata_json["automation_publication"]["owner_user_id"] == test_user.id
+    )
+    assert (
+        dispatch(
+            "batch_add_board_item_comments", token, request, automation_source=source
+        )
+        == result
+    )
+    with pytest.raises(HTTPException) as conflict:
+        dispatch(
+            "batch_add_board_item_comments",
+            token,
+            request,
+            automation_source={**source, "task_id": "different-task"},
+        )
+    assert conflict.value.status_code == 409
+    # The public model argument contract continues to reject injected identity claims.
+    forged = copy.deepcopy(request)
+    forged["items"][0]["automation_source"] = source
+    with pytest.raises(HTTPException):
+        validate("batch_add_board_item_comments", forged)
 
 
 def test_batch_comment_deduplicates_and_reads_history_from_oldest(

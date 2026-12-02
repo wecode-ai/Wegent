@@ -1,7 +1,7 @@
 //! Independent assignments use the existing Issue inbox and stand-in task lifecycle.
 use super::{stand_in::settings_error, *};
 use crate::task_runtime::personal_stand_in::{
-    collaboration_scope_tags, project_role, stand_in_identities,
+    collaboration_scope_tags, project_role, stand_in_identities, IssueIntakeTrigger,
 };
 
 pub(super) const INDEPENDENT: &str = "independent";
@@ -9,15 +9,18 @@ pub(super) const INDEPENDENT: &str = "independent";
 pub(super) fn personal_issue_role(role: &Value, user: i64) -> Option<Value> {
     (role["enabled"] == true
         && role["collaboration"]["enabled"] == true
-        && role["collaboration"]["includeIndependentIssues"] == true)
-        .then(|| {
-            let mut config = project_role(role, user, "", INDEPENDENT);
-            config["projectId"] = Value::Null;
-            config["tags"] = collaboration_scope_tags(role, "independent").clone();
-            config["enabledAfter"] = role["independentIssuesEnabledAfter"].clone();
-            config
-        })
-        .filter(|config| config["handlingPolicy"]["automatic"] != false)
+        && role["collaboration"]["includeIndependentIssues"] == true
+        && IssueIntakeTrigger::Assignment.matches(role, "independentTrigger"))
+    .then(|| {
+        let mut config = project_role(role, user, "", INDEPENDENT);
+        config["projectId"] = Value::Null;
+        config["tags"] = collaboration_scope_tags(role, "independent").clone();
+        let base = role["independentIssuesEnabledAfter"].as_str();
+        let added = role["issueTriggerBoundaries"]["independentTrigger"]["assignment"].as_str();
+        config["enabledAfter"] = json!(base.into_iter().chain(added).max());
+        config
+    })
+    .filter(|config| config["handlingPolicy"]["automatic"] != false)
 }
 
 impl RuntimeWorkRpcHandler {

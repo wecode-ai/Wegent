@@ -6,9 +6,12 @@ mod cloud;
 mod conditions;
 mod goal_reconciliation;
 mod guidance;
+mod inquiries;
+pub(in crate::runtime_work::handler) use inquiries::InquiryIntake;
 mod observations;
 mod observers;
 mod poll_schedule;
+pub(in crate::runtime_work::handler) use poll_schedule::INTERVAL_MS as CONNECTION_POLL_INTERVAL_MS;
 mod refresh;
 mod resource_delivery;
 mod session;
@@ -653,6 +656,8 @@ impl RuntimeWorkRpcHandler {
         maintenance: bool,
         collect: bool,
     ) -> Result<(), AppIpcError> {
+        // Durable inquiry relations keep collecting while the previous response is evaluated.
+        self.poll_dingtalk_inquiries(maintenance).await?;
         let records = event_store::read(
             &self.event_subscription_path(),
             event_store::Scope::Active,
@@ -998,7 +1003,9 @@ impl RuntimeWorkRpcHandler {
                 )
                 .await?;
             if result["accepted"] != true {
-                return Err(invalid("Cannot suspend Goal continuation; wait preparation will be retried by the host"));
+                return Err(invalid(
+                    "Cannot suspend Goal continuation; wait preparation will be retried by the host",
+                ));
             }
         }
         record["status"] = json!("armed");
@@ -1045,6 +1052,12 @@ impl RuntimeWorkRpcHandler {
         status: Option<&str>,
         goal: Option<&Value>,
     ) {
+        if let Some(goal) = goal.filter(|goal| goal["status"] == "complete") {
+            if let Err(error) = self.close_completed_goal_inquiries(task, goal) {
+                log_executor_event("Goal inquiry closure failed", &[("code", error.code)]);
+                self.schedule_connection_goal_reconciliation(task);
+            }
+        }
         let identity = goal.map(goal_identity);
         if status == Some("blocked") && identity.is_none() {
             return;

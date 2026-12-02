@@ -32,6 +32,11 @@ impl RuntimeWorkRpcHandler {
             .or_else(|| request.extra.get("clientUserMessageId"))
             .and_then(Value::as_str)
             .map(str::to_owned);
+        let inquiry = request.extra.get("dingtalkInquiryFeedback").cloned();
+        let issue_feedback = request
+            .extra
+            .contains_key("issueFeedbackId")
+            .then(|| request.clone());
         Some(Box::new(move || {
             let _guard = handler
                 .stand_in_lifecycle_gate
@@ -41,6 +46,28 @@ impl RuntimeWorkRpcHandler {
                 .store
                 .get_task_summary(&task)
                 .ok_or("Automatic input conversation is unavailable")?;
+            if let Some(marker) = &inquiry {
+                handler
+                    .validate_dingtalk_feedback_admission(&link, marker, operation.as_deref())
+                    .map_err(|error| {
+                        if error.code == "subscription_cancelled" {
+                            CODEX_APP_SERVER_TURN_CANCELLED.to_owned()
+                        } else {
+                            error.message
+                        }
+                    })?;
+            }
+            if let Some(request) = &issue_feedback {
+                handler
+                    .validate_issue_feedback_binding(request)
+                    .map_err(|error| {
+                        if error.code == "subscription_cancelled" {
+                            CODEX_APP_SERVER_TURN_CANCELLED.to_owned()
+                        } else {
+                            error.message
+                        }
+                    })?;
+            }
             if source_input {
                 handler
                     .validate_event_input_session(&task, operation.as_deref(), &link)
@@ -139,6 +166,36 @@ impl RuntimeWorkRpcHandler {
             })?;
         if self.backend_connection_snapshot()?.is_some() {
             self.verify_runtime_user(&json!({"userId":user})).await?;
+        }
+        if turn.request.extra.get("issueFeedbackId").is_some()
+            || turn.request.extra.get("dingtalkInquiryFeedback").is_some()
+        {
+            let link = self.local_task_link(&turn.local_task_id).ok_or_else(|| {
+                AppIpcError::new("not_found", "Feedback conversation is unavailable")
+            })?;
+            if link.runtime_handle["executionRequest"]["user_id"] != user
+                && link.runtime_handle["origin"]["userId"] != user
+            {
+                return Err(AppIpcError::new(
+                    "permission_denied",
+                    "Feedback belongs to another user",
+                ));
+            }
+            if let Some(marker) = turn.request.extra.get("dingtalkInquiryFeedback") {
+                let operation = turn
+                    .request
+                    .extra
+                    .get("client_user_message_id")
+                    .or_else(|| turn.request.extra.get("clientUserMessageId"))
+                    .and_then(Value::as_str);
+                self.validate_dingtalk_feedback_current(&link, marker, operation)
+                    .await?;
+            }
+            if turn.request.extra.get("issueFeedbackId").is_some() {
+                self.validate_issue_feedback_admission(&turn.request)
+                    .await?;
+            }
+            return Ok(());
         }
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;

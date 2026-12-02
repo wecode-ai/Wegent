@@ -16,6 +16,7 @@ import {
   createSse,
   handleModelMaintenanceRequest,
   isReplyPredictionRequest,
+  modelMessageText,
   readRequestBody,
   responseCompleted,
   responseCreated,
@@ -29,6 +30,11 @@ const RESULT = '检查已完成，结果已核实。'
 const FOLLOWUP = '补充解释已完成，仍在同一个助理会话中。'
 const REOPENED = '已重新开始处理此 Issue。'
 const SUPPLEMENT = '补充信息已收到，会话历史保持连续。'
+const ORDINARY_COMMENT = `${MARKER} 普通反馈，无引用也无提及。`
+const SECOND_ORDINARY_COMMENT = `${MARKER} 补充普通反馈，无引用也无提及。`
+const ORDINARY_RESULT = '普通 Issue 评论已接收。'
+const INDEPENDENT_COMMENT = `${MARKER} 独立事项普通反馈。`
+const INDEPENDENT_RESULT = '已收到独立事项普通反馈。'
 const RAW_CHILD = 'ISSUE_ROOM_PRIVATE_CHILD_TRACE'
 const ROLE = 'issue-room-reviewer'
 const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
@@ -42,6 +48,9 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
   let delivered = false
   let childReleased = false
   let supplementHandled = false
+  let ordinaryReceived = 0
+  let ordinaryInput = ''
+  let independentReceived = 0
   let waitCount = 0
   let waitCallId
   let childName
@@ -52,10 +61,10 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
     response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
     response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
   }
-  async function request(path, body) {
+  async function request(path, body, token = cloud.authToken) {
     const response = await fetch(`${cloud.backendUrl}/api${path}`, {
       method: body === undefined ? 'GET' : 'POST',
-      headers: { Authorization: `Bearer ${cloud.authToken}`, 'content-type': 'application/json' },
+      headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(uiTimeoutMs),
     })
@@ -117,7 +126,21 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
       }
       const input = JSON.stringify(body.input)
       if (!input.includes(MARKER)) return false
-      if (input.includes('删除会话后请继续处理')) {
+      const latestUser = (Array.isArray(body.input) ? body.input : [])
+        .filter(item => item.role === 'user')
+        .at(-1)
+      const userInput = modelMessageText(latestUser)
+      if (userInput.includes(INDEPENDENT_COMMENT)) {
+        independentReceived++
+        reply(response, [assistantMessage(INDEPENDENT_RESULT)])
+      } else if (
+        userInput.includes(ORDINARY_COMMENT) ||
+        userInput.includes(SECOND_ORDINARY_COMMENT)
+      ) {
+        ordinaryReceived++
+        ordinaryInput = userInput
+        reply(response, [assistantMessage(ORDINARY_RESULT)])
+      } else if (input.includes('删除会话后请继续处理')) {
         reply(response, [assistantMessage(REOPENED)])
       } else if (input.includes('automatic role flags')) {
         reply(response, [assistantMessage('已完成本次指派。')])
@@ -462,6 +485,140 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
         'A follow-up must retain native history'
       )
       assert.equal((await request(`/v1/loop-items/${issue.id}/tasks`)).length, 1)
+
+      // Switch on ordinary comment intake through the real persisted role configuration.
+      // Publish immediately after enabling to exercise activation and consumer catch-up.
+      const participant = await request('/admin/users', {
+        user_name: `issue-feedback-participant-${process.pid}`,
+        password: 'issue-feedback-e2e-only',
+        role: 'user',
+        auth_source: 'password',
+      })
+      const participantSession = await request('/auth/login', {
+        user_name: participant.user_name,
+        password: 'issue-feedback-e2e-only',
+      })
+      assert.ok(participantSession.access_token)
+      const independent = await request('/v1/personal-issues', {
+        issue: {
+          title: `${MARKER} 独立事项反馈`,
+          participants: [participant.id],
+        },
+      })
+      assert.equal(independent.assignee_id, null)
+      const beforeComments = await rpc('runtime.stand_in.personal.get', { userId: user.id })
+      const mode = await rpc('runtime.stand_in.personal.save', {
+        userId: user.id,
+        settings: {
+          ...beforeComments,
+          roles: beforeComments.roles.map(role =>
+            role.id === ROLE
+              ? {
+                  ...role,
+                  collaboration: {
+                    ...role.collaboration,
+                    projectCommentMode: 'all',
+                    includeIndependentIssues: true,
+                    independentTrigger: 'mention',
+                    independentCommentMode: 'all',
+                    tagFilters: { ...role.collaboration.tagFilters, independent: [] },
+                    policy: { ...role.collaboration.policy, immediate: false },
+                  },
+                }
+              : role
+          ),
+        },
+      })
+      assert.equal(
+        mode.roles.find(role => role.id === ROLE).collaboration.projectCommentMode,
+        'all'
+      )
+      assert.equal(mode.roles.find(role => role.id === ROLE).collaboration.policy.immediate, false)
+      assert.equal(
+        mode.roles.find(role => role.id === ROLE).collaboration.independentTrigger,
+        'mention'
+      )
+      assert.equal(
+        mode.roles.find(role => role.id === ROLE).collaboration.independentCommentMode,
+        'all'
+      )
+      const independentPath = `/v1/personal-issues/${independent.id}/comments`
+      const independentComment = await request(
+        independentPath,
+        { body: INDEPENDENT_COMMENT },
+        participantSession.access_token
+      )
+      assert.equal(independentComment.author_id, participant.id)
+      const ordinaryComments = await Promise.all(
+        [ORDINARY_COMMENT, SECOND_ORDINARY_COMMENT].map(body =>
+          request(`/v1/cloud-projects/${project.id}/loop-items/${issue.id}/activity-comments`, {
+            body,
+          })
+        )
+      )
+      for (const ordinary of ordinaryComments) {
+        assert.equal(ordinary.mentions?.length ?? 0, 0)
+        assert.ok(
+          !ordinary.reply_to_comment_id,
+          'Ordinary intake must not rely on a reply or mention'
+        )
+      }
+      await until(
+        () => comments(issue),
+        rows => rows.some(row => row.body === ORDINARY_RESULT),
+        'The subscribed ordinary comment did not reach the assistant'
+      )
+      const followed = await until(
+        () => rpc('runtime.tasks.get', { taskId }),
+        value => value.task?.status === 'done' && value.task.running !== true,
+        'The ordinary comment did not finish in the existing conversation'
+      )
+      assert.equal(followed.task.threadId, first.task.threadId)
+      assert.equal(ordinaryReceived, 1)
+      assert.ok(ordinaryInput.includes(ORDINARY_COMMENT))
+      assert.ok(
+        ordinaryInput.includes(SECOND_ORDINARY_COMMENT),
+        'The same turn must contain both ordinary comments'
+      )
+      assert.equal((await request(`/v1/loop-items/${issue.id}/tasks`)).length, 1)
+      const independentTaskFor = async () => {
+        const result = await rpc('runtime.tasks.list', { preferCached: true })
+        return result.workspaces
+          .flatMap(workspace => workspace.tasks)
+          .find(task => task.runtimeHandle?.origin?.loopItemId === independent.id)
+      }
+      const independentTask = await until(
+        independentTaskFor,
+        task => {
+          assert.notEqual(task?.status, 'failed', 'Independent comment must reach native execution')
+          return independentReceived === 1 && task?.status === 'done' && task.running !== true
+        },
+        'The invited participant ordinary comment must complete a private native conversation'
+      )
+      assert.ok(independentTask.threadId)
+      const independentOrigin = independentTask.runtimeHandle.origin
+      assert.equal(independentOrigin.standInId, ROLE)
+      assert.equal(independentOrigin.projectStore, 'independent')
+      assert.equal(independentOrigin.feedbackScope, 'independent_all')
+      assert.equal(independentOrigin.trigger, 'comment')
+      assert.equal(independentOrigin.triggerCommentId, independentComment.id)
+      assert.equal(independentOrigin.publicConversation, false)
+      assert.equal(independentOrigin.assignmentId, null)
+      assert.equal(independentOrigin.cloudProjectId, null)
+      assert.deepEqual(
+        (await request(independentPath)).map(comment => comment.id),
+        [independentComment.id]
+      )
+      const currentComments = await rpc('runtime.stand_in.personal.get', { userId: user.id })
+      await rpc('runtime.stand_in.personal.save', {
+        userId: user.id,
+        settings: {
+          ...currentComments,
+          roles: currentComments.roles.map(role =>
+            role.id === ROLE ? beforeComments.roles.find(row => row.id === ROLE) : role
+          ),
+        },
+      })
       assert.equal((await rpc('runtime.tasks.archive', { taskId })).accepted, true)
       const deleted = await rpc('runtime.archived_conversations.delete', { taskId })
       assert.equal(deleted.deleted, true)
@@ -592,6 +749,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
         waited,
         delivered,
         childReleased,
+        independentReceived,
         waitOutputs,
         messageVisibility,
       }

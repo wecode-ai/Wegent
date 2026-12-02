@@ -14,6 +14,10 @@ pub(super) enum Scope<'a> {
     Waiting(&'a str),
     TaskProjection(&'a str),
     TaskEvents(&'a str),
+    InquiryTask(&'a str),
+    InquiryUser(&'a str),
+    InquiryIntake(&'a str),
+    InquirySource(&'a str),
     Source(&'a str),
     SourceConsumers(&'a str),
     Activation(&'a str, &'a str),
@@ -129,6 +133,7 @@ fn save(
     let consuming = match section {
         "operations" => !matches!(record["status"].as_str(), Some("cancelled" | "delivered")),
         "observers" => record["status"] != "stopped",
+        "inquiries" => inquiries::is_collecting(record),
         _ => false,
     };
     let waiting = !record["waiting_goal"].is_null()
@@ -145,6 +150,7 @@ fn save(
                 || record["cloud_refresh_pending"] == true
         }
         "observers" => record["status"] != "stopped",
+        "inquiries" => inquiries::is_active(record),
         _ => false,
     };
     let metadata = if section == "observations" {
@@ -163,7 +169,12 @@ fn save(
     };
     let cloud = record["cloud_subscription"]["id"]
         .as_str()
-        .or_else(|| record["cloud_registration"]["subscription_id"].as_str());
+        .or_else(|| record["cloud_registration"]["subscription_id"].as_str())
+        .or_else(|| {
+            (section == "inquiries")
+                .then(|| record["owner_key"].as_str())
+                .flatten()
+        });
     transaction.execute("INSERT INTO records(section,id,value,task,source,status,expires,cloud,active,metadata,waiting,consuming,consumers,stop_pending,stop_attempt)
         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,0,?13,?14) ON CONFLICT(section,id) DO UPDATE SET
         value=excluded.value,task=excluded.task,source=excluded.source,status=excluded.status,expires=excluded.expires,cloud=excluded.cloud,active=excluded.active,metadata=excluded.metadata,waiting=excluded.waiting,consuming=excluded.consuming,stop_pending=excluded.stop_pending,stop_attempt=excluded.stop_attempt",
@@ -172,7 +183,8 @@ fn save(
 }
 
 fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError> {
-    let mut state = json!({"version":1,"operations":{},"observations":{},"observers":{}});
+    let mut state =
+        json!({"version":1,"operations":{},"observations":{},"observers":{},"inquiries":{}});
     let now = now_ms();
     let (sql, args): (&str, Vec<&dyn rusqlite::ToSql>) = match &scope {
         Scope::Row(section, id) => ("SELECT section,id,value FROM records WHERE section=?1 AND id=?2", vec![section,id]),
@@ -181,11 +193,15 @@ fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError>
         Scope::TaskProjection(task) => ("SELECT section,id,metadata FROM records WHERE section='operations' AND task=?1 AND status IN ('preparing','armed','pending','resuming_goal','needs_attention','error','delivered')", vec![task]),
         Scope::Waiting(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 AND waiting=1", vec![task]),
         Scope::TaskEvents(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 UNION ALL SELECT section,id,value FROM records WHERE section='observations' AND id IN (SELECT source FROM records WHERE section='operations' AND task=?1)", vec![task]),
-        Scope::Source(id) => ("SELECT section,id,value FROM records WHERE section='observations' AND id=?1 UNION ALL SELECT section,id,value FROM records WHERE section='operations' AND source=?1 AND status='armed'", vec![id]),
+        Scope::InquiryTask(task) => ("SELECT section,id,value FROM records WHERE section='inquiries' AND task=?1", vec![task]),
+        Scope::InquiryUser(user) => ("SELECT section,id,value FROM records WHERE section='inquiries' AND cloud=?1", vec![user]),
+        Scope::InquiryIntake(user) => ("SELECT section,id,value FROM records WHERE section='inquiries' AND cloud=?1 AND expires>?2 AND (active=1 OR status IN ('closed','revoked'))",vec![user,&now]),
+        Scope::InquirySource(source) => ("SELECT section,id,value FROM records WHERE section='inquiries' AND source=?1 AND active=1",vec![source]),
+        Scope::Source(id) => ("SELECT section,id,value FROM records WHERE section='observations' AND id=?1 UNION ALL SELECT section,id,value FROM records WHERE section='operations' AND source=?1 AND status='armed' UNION ALL SELECT section,id,value FROM records WHERE section='inquiries' AND source=?1 AND consuming=1", vec![id]),
         Scope::SourceConsumers(id) => ("SELECT section,id,value FROM records WHERE section='operations' AND source=?1 AND status='armed'", vec![id]),
         Scope::Activation(source, id) => ("SELECT section,id,value FROM records WHERE section='observations' AND id=?1 UNION ALL SELECT section,id,value FROM records WHERE section='operations' AND source=?1 AND status='armed' UNION ALL SELECT section,id,value FROM records WHERE section='operations' AND id=?2 AND status IS NOT 'armed'", vec![source,id]),
         Scope::Cloud(id) => ("SELECT section,id,value FROM records WHERE section='operations' AND cloud=?1", vec![id]),
-        Scope::Active => ("SELECT section,id,value FROM records WHERE section='operations' AND active=1 UNION ALL SELECT section,id,value FROM records WHERE section='observers' AND active=1 UNION ALL SELECT section,id,metadata FROM records WHERE section='observations' AND id IN (SELECT source FROM records WHERE section IN ('operations','observers') AND active=1)", vec![]),
+        Scope::Active => ("SELECT section,id,value FROM records WHERE section='operations' AND active=1 UNION ALL SELECT section,id,value FROM records WHERE section='observers' AND active=1 UNION ALL SELECT section,id,value FROM records WHERE section='inquiries' AND active=1 UNION ALL SELECT section,id,metadata FROM records WHERE section='observations' AND id IN (SELECT source FROM records WHERE section IN ('operations','observers','inquiries') AND active=1)", vec![]),
         Scope::Observers => ("SELECT section,id,value FROM records WHERE section='observers' AND active=1 AND expires<=?1 ORDER BY expires LIMIT 100", vec![&now]),
         Scope::PendingStops => ("SELECT section,id,value FROM records WHERE section='observers' AND stop_pending=1 ORDER BY stop_attempt LIMIT 1", vec![]),
         #[cfg(test)]
@@ -225,7 +241,7 @@ fn edit<T>(
     let mut state = load(transaction, scope)?;
     let original = state.clone();
     let result = update(&mut state)?;
-    for section in ["operations", "observations", "observers"] {
+    for section in ["operations", "observations", "observers", "inquiries"] {
         let rows = state[section]
             .as_object()
             .ok_or_else(|| storage("Invalid connection event section"))?;

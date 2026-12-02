@@ -121,6 +121,7 @@ export function createProvider() {
       if (!['group', 'direct'].includes(input.kind)) throw invalid('Invalid conversation kind')
       validateCollection(input)
       if (input.delegated === true) throw invalid('DingTalk delegation has been removed')
+      if (input.inquiryScope === true) await verifyInquiryAccount(ctx, input)
       await ownIdentity(ctx, input, identities)
       return input
     },
@@ -177,6 +178,8 @@ export function createProvider() {
     async collect(ctx, { source, checkpoint }) {
       if (source.delegated === true) throw invalid('DingTalk delegation has been removed')
       validateCollection(source)
+      const inquiryAccount =
+        source.inquiryScope === true ? await verifyInquiryAccount(ctx, source) : undefined
       const selfId = await ownIdentity(ctx, source, identities)
       const start = checkpoint?.after ?? required(source, 'enabledAfter')
       const now = Date.now()
@@ -194,7 +197,13 @@ export function createProvider() {
         events,
         hasMore,
         nextCursor: next,
-      } = await readMessagePage(ctx, source, { start, end: until, limit: 100, cursor }, selfId)
+      } = await readMessagePage(
+        ctx,
+        inquiryAccount ? { ...source, organizationId: inquiryAccount.organizationId } : source,
+        { start, end: until, limit: 100, cursor },
+        selfId
+      )
+      if (inquiryAccount) await verifyAccountToken(ctx, inquiryAccount, readTool)
       const catchingUp = boundedGroup && Date.parse(until) < now
       const nextCheckpoint = hasMore
         ? { after: start, until, cursor: next }
@@ -208,6 +217,17 @@ export function createProvider() {
       }
     },
   }
+}
+
+async function verifyInquiryAccount(ctx, source) {
+  const identity = await verifiedProfile(ctx, required(source, 'profile'), readTool)
+  if (identity.accountId !== required(source, 'accountId'))
+    throw Object.assign(new Error('The inquiry DingTalk account changed'), {
+      code: 'dingtalk_account_changed',
+    })
+  if (source.scope === 'all' || source.id === '*')
+    throw invalid('An inquiry requires one exact chat')
+  return identity
 }
 
 function messageSentAt(message) {
@@ -471,6 +491,21 @@ async function readMessagePage(ctx, source, window, ownId) {
       args[allMessages ? 'conversationIds' : 'group'] = required(source, 'id')
     else args.senderIds = required(source, 'id')
   }
+  if (source.inquiryScope === true) {
+    if (source.kind === 'direct') {
+      const conversation = await exactConversation(
+        ctx,
+        source,
+        window.end,
+        readTool,
+        validateNativePage
+      )
+      if (!conversation) throw invalid('The inquiry conversation is not visible yet')
+      args.conversationIds = conversation
+    } else {
+      args.senderIds = required(source, 'inquiryRecipientId')
+    }
+  }
   const tool = source.kind === 'group' && !allMessages ? 'listMentions' : 'searchMessages'
   return readCollectedMessagePage(
     ctx,
@@ -485,6 +520,7 @@ async function readMessagePage(ctx, source, window, ownId) {
 async function readCollectedMessagePage(ctx, source, window, ownId, { tool, args }, options) {
   if (source.kind !== 'group') {
     const response = await readTool(ctx, tool, args)
+    if (source.inquiryScope === true) validateInquiryMessagePage(response, args.conversationIds)
     return messagePage(source, response, ownId, window.cursor, options)
   }
 
@@ -501,6 +537,7 @@ async function readCollectedMessagePage(ctx, source, window, ownId, { tool, args
   let page
   try {
     const response = await readTool(ctx, tool, args)
+    if (source.inquiryScope === true) validateInquiryMessagePage(response, args.conversationIds)
     const conversations = response.result?.conversationMessagesList
     returned = Array.isArray(conversations)
       ? conversations.map(conversation => ({
@@ -609,6 +646,7 @@ export function normalizeMessages(source, response, ownId, selfConversationId, o
         continue
       }
       const sender = required(message, 'senderOpenDingTalkId')
+      if (source.inquiryScope === true && !direct && sender !== source.inquiryRecipientId) continue
       const isOwn = sender === ownId
       const manualSelfMessage =
         message.sendType === 'user' &&
@@ -653,6 +691,17 @@ export function normalizeMessages(source, response, ownId, selfConversationId, o
     }
   }
   return events
+}
+
+function validateInquiryMessagePage(response, conversationId) {
+  const scoped = verifyScopedMessagePage(response, conversationId)
+  if (
+    (!scoped && response.success !== true) ||
+    response.result?.conversationMessagesList?.some(
+      row => row.openConversationId !== conversationId
+    )
+  )
+    throw invalid('DingTalk inquiry read did not verify its exact conversation')
 }
 
 function verifyScopedMessagePage(response, conversationId) {

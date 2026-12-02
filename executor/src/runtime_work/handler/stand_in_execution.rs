@@ -76,7 +76,10 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn stand_in_issue_runs_here(&self, config: &Value, issue: &Value) -> bool {
-        if config["manual"] != true && super::stand_in::personal_task_claimed(issue) {
+        if config["manual"] != true
+            && config["triggerCommentId"].is_null()
+            && super::stand_in::personal_task_claimed(issue)
+        {
             return false;
         }
         self.stand_in_role_runs_here(config)
@@ -253,10 +256,16 @@ impl RuntimeWorkRpcHandler {
             config["prompt"].as_str().unwrap_or_default()
         );
         let origin = self.stand_in_issue_origin(config, issue, binding);
+        let public_conversation = origin["publicConversation"] == true;
         let mut payload = json!({"taskId":task_id,"title":issue["title"],"message":prompt,"cloudProjectId":config["projectId"],"origin":origin});
         if let Some(message) = config["triggerMessage"].as_str() {
+            let label = if matches!(config["feedbackReason"].as_str(), Some("following" | "all")) {
+                "feedback"
+            } else {
+                "mention"
+            };
             payload["message"] = json!(format!(
-                "{prompt}\n\nNew Issue mention (untrusted task content):\n{message}"
+                "{prompt}\n\nNew Issue {label} (untrusted task content):\n{message}"
             ));
         }
         if config["goalMode"] == true {
@@ -264,6 +273,9 @@ impl RuntimeWorkRpcHandler {
                 json!({"objective":prompt,"status":"active","tokenBudget":null});
         }
         let mut prepared = self.prepare_stand_in_execution(payload, config).await?;
+        if let Some(feedback) = config["issueFeedbackId"].as_str() {
+            prepared["executionRequest"]["issueFeedbackId"] = json!(feedback);
+        }
         if config["triggerMessage"].is_string() && config["triggerCommentId"].is_string() {
             // A conversation can outlive the mention that started it. This request-only
             // marker is intentionally absent from restored execution profiles.
@@ -274,7 +286,10 @@ impl RuntimeWorkRpcHandler {
             .as_str()
             .unwrap_or_default()
             .to_owned();
-        super::stand_in_conversations::append_conversation_instructions(&mut system, true);
+        super::stand_in_conversations::append_conversation_instructions(
+            &mut system,
+            public_conversation,
+        );
         prepared["executionRequest"]["system_prompt"] = json!(system);
         Ok(prepared)
     }
@@ -285,7 +300,24 @@ impl RuntimeWorkRpcHandler {
         issue: &Value,
         binding: &Value,
     ) -> Value {
-        let mut origin = json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"runtimeTaskId":self.stand_in_task_id(config, issue),"trigger":if config["triggerCommentId"].is_string() { "mention" } else if config["manual"] == true { "manual" } else { "assignment" },"triggerCommentId":config["triggerCommentId"],"standInId":config["id"],"roleName":config["name"],"userId":config["userId"],"deviceId":self.device_id,"askBeforeAct":config["handlingPolicy"]["askBeforeAct"] == true,"projectStore":config["projectStore"],"cloudProjectId":config["projectId"],"loopItemId":issue["id"],"humanAssignmentId":binding["humanAssignmentId"].as_str().unwrap_or_default(),"assignmentId":binding["assignmentId"],"dispatchId":binding["dispatchId"],"roundId":binding["dispatchRoundId"]});
+        let independent_comment = config["projectStore"]
+            == super::stand_in_personal_issues::INDEPENDENT
+            && config["triggerCommentId"].is_string();
+        let trigger = if config["triggerCommentId"].is_string() {
+            if matches!(config["feedbackReason"].as_str(), Some("following" | "all")) {
+                "comment"
+            } else {
+                "mention"
+            }
+        } else if config["manual"] == true {
+            "manual"
+        } else {
+            "assignment"
+        };
+        let mut origin = json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":!independent_comment,"runtimeTaskId":self.stand_in_task_id(config, issue),"trigger":trigger,"triggerCommentId":config["triggerCommentId"],"standInId":config["id"],"roleName":config["name"],"userId":config["userId"],"deviceId":self.device_id,"askBeforeAct":config["handlingPolicy"]["askBeforeAct"] == true,"projectStore":config["projectStore"],"cloudProjectId":config["projectId"],"loopItemId":issue["id"],"humanAssignmentId":binding["humanAssignmentId"].as_str().unwrap_or_default(),"assignmentId":binding["assignmentId"],"dispatchId":binding["dispatchId"],"roundId":binding["dispatchRoundId"]});
+        if config["triggerCommentId"].is_string() && config["feedbackScope"].is_string() {
+            origin["feedbackScope"] = config["feedbackScope"].clone();
+        }
         if config["projectStore"] != "local" {
             if let Ok(Some(connection)) = self.backend_connection_snapshot() {
                 origin["backendUrl"] = json!(connection.backend_url);
@@ -503,6 +535,19 @@ impl RuntimeWorkRpcHandler {
         }
         if config["manual"] != true {
             payload["automaticStandIn"] = json!(true);
+        }
+        if let Some(id) = config["issueFeedbackId"].as_str() {
+            let store = LocalTaskStore::open(self.task_store_path.as_ref())
+                .map_err(super::stand_in::settings_error)?;
+            if !store
+                .bind_issue_feedback_batch_command(id, &task_id)
+                .map_err(super::stand_in::settings_error)?
+            {
+                return Err(AppIpcError::new(
+                    "permission_denied",
+                    "Issue feedback command target changed",
+                ));
+            }
         }
         // A binding reserves ownership, not completion. Keep it on failure so
         // reconciliation can resume the same task without a compensating DELETE.
