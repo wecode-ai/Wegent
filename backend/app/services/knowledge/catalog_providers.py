@@ -16,12 +16,6 @@ from typing import Any
 from sqlalchemy.orm import Query, Session
 
 from app.schemas.knowledge import ResourceScope
-from app.services.knowledge.knowledge_visibility_query import (
-    apply_direct_access_filter,
-    build_direct_access_query_context,
-    build_knowledge_base_visibility_query,
-    filter_knowledge_bases_for_agent_group,
-)
 from app.services.knowledge.namespace_utils import (
     classify_namespace_level,
     load_active_namespace_map,
@@ -54,6 +48,14 @@ def resolve_direct_access(
     scope: ResourceScope,
     group_name: str | None,
 ) -> CatalogAccess:
+    # Imported lazily so deployments that replace this default can import the
+    # hooks without the direct-access helpers.
+    from app.services.knowledge.knowledge_visibility_query import (
+        apply_direct_access_filter,
+        build_direct_access_query_context,
+        build_knowledge_base_visibility_query,
+    )
+
     context = build_direct_access_query_context(db, user_id)
     query = build_knowledge_base_visibility_query(
         db,
@@ -73,6 +75,10 @@ def resolve_direct_access(
 def filter_direct_access_binding_group(
     db: Session, query: Query, access: CatalogAccess, group_name: str
 ) -> Query:
+    from app.services.knowledge.knowledge_visibility_query import (
+        filter_knowledge_bases_for_agent_group,
+    )
+
     return filter_knowledge_bases_for_agent_group(db, query, access.context, group_name)
 
 
