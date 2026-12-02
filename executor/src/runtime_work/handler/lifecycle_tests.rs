@@ -530,7 +530,7 @@ async fn saved_backend_fallback_resumes_on_the_next_local_send() {
         .lock()
         .unwrap()
         .active_task_ids
-        .insert("task-1".into(), RuntimeTaskKind::Personal);
+        .insert("task-1".into(), RuntimeTaskKind::Personal.into());
     handler.route_codex_notification(notification("turn/started", "turn-1"));
     handler.route_codex_notification(notification("turn/completed", "turn-1"));
     let saved = runtime_event_request_from_link(&handler.local_task_link("task-1").unwrap());
@@ -579,7 +579,7 @@ async fn backend_fallback_admits_an_existing_task_without_a_native_thread() {
         .lock()
         .unwrap()
         .active_task_ids
-        .insert("task-1".into(), RuntimeTaskKind::Personal);
+        .insert("task-1".into(), RuntimeTaskKind::Personal.into());
 
     let result = handler
         .send_message(json!({
@@ -654,7 +654,7 @@ async fn assert_completed_send_session_routing(backend_fallback: bool) {
         let mut scheduler = handler.turn_scheduler.lock().unwrap();
         scheduler
             .active_task_ids
-            .insert("task-1".into(), RuntimeTaskKind::Personal);
+            .insert("task-1".into(), RuntimeTaskKind::Personal.into());
     }
     handler.route_codex_notification(notification("turn/started", "turn-1"));
     let payload = json!({
@@ -716,7 +716,7 @@ async fn continuation_admission_observes_a_turn_that_settled_during_preparation(
         .lock()
         .unwrap()
         .active_task_ids
-        .insert("task-1".into(), RuntimeTaskKind::Personal);
+        .insert("task-1".into(), RuntimeTaskKind::Personal.into());
     let execution = start_test_execution(&handler, "task-1");
     assert!(handler.is_busy_local_task("task-1"));
 

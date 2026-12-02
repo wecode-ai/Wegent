@@ -109,7 +109,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn list_codex_models(&self, payload: Value) -> Result<Value, AppIpcError> {
-        let _restart_guard = codex_app_server_restart_gate().lock().await;
+        let _restart_guard = codex_app_server_restart_gate().write().await;
         self.read_codex_models(payload, None)
             .await
             .map(|(catalog, _)| catalog)
@@ -267,7 +267,7 @@ impl RuntimeWorkRpcHandler {
         if !retired_default || crate::agents::configured_inference_model_provider() != "openai" {
             return Ok(false);
         }
-        let _restart_guard = codex_app_server_restart_gate().lock().await;
+        let _restart_guard = codex_app_server_restart_gate().write().await;
         let account_type = super::codex_accounts::current_codex_account_type()
             .map_err(|error| AppIpcError::new("codex_models_unavailable", error))?;
         if account_type.as_deref() != Some("chatgpt") {

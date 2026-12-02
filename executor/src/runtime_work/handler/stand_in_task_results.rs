@@ -1042,7 +1042,7 @@ mod tests {
             let (_root, mut handler, path) = completion_fixture();
             let error = AppIpcError::new("model_unavailable", "Cannot start the configured model");
             if native_start {
-                handler.fail_local_task_execution_start("child", &error);
+                handler.fail_local_task_execution_start("child", &error, None);
             } else {
                 handler.retain_failed_runtime_task("child", &error);
             }

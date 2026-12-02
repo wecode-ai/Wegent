@@ -645,8 +645,38 @@ impl RuntimeWorkRpcHandler {
         generation: u64,
         id: Option<&str>,
         outcome: Option<CommandState>,
+        reservation_owner: Option<ReservationOwner>,
     ) {
         let operation = self.turn_queue_operation.clone().lock_owned().await;
+        self.finish_command_execution_locked(
+            task,
+            generation,
+            id,
+            outcome,
+            reservation_owner,
+            operation,
+        )
+        .await;
+    }
+
+    pub(super) async fn finish_command_execution_locked(
+        &self,
+        task: &str,
+        generation: u64,
+        id: Option<&str>,
+        outcome: Option<CommandState>,
+        reservation_owner: Option<ReservationOwner>,
+        operation: tokio::sync::OwnedMutexGuard<()>,
+    ) {
+        log_executor_event(
+            "runtime command cleanup",
+            &[
+                ("task_id", task.to_owned()),
+                ("command_id", id.unwrap_or_default().to_owned()),
+                ("generation", generation.to_string()),
+                ("owner", format!("{reservation_owner:?}")),
+            ],
+        );
         {
             if self
                 .active_local_executions
@@ -665,6 +695,9 @@ impl RuntimeWorkRpcHandler {
                         .lock()
                         .expect("command journal poisoned");
                     match commands.get_mut(&id) {
+                        Some(command) if command.turn.reservation_owner() != reservation_owner => {
+                            None
+                        }
                         Some(command)
                             if command
                                 .native
@@ -709,7 +742,8 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
-        self.finish_scheduled_turn_locked(task, operation).await;
+        self.finish_owned_scheduled_turn_locked(task, reservation_owner, operation)
+            .await;
     }
 }
 
@@ -897,10 +931,12 @@ impl RuntimeWorkRpcHandler {
                     .lock()
                     .expect("command journal poisoned");
                 if let Some(command) = commands.get_mut(&key(&turn.local_task_id, &id)) {
-                    if command.native.is_some() {
-                        return;
+                    if command.turn.reservation_owner() == turn.reservation_owner() {
+                        if command.native.is_some() {
+                            return;
+                        }
+                        command.finish(None, state);
                     }
-                    command.finish(None, state);
                 }
             }
             let queued = self
@@ -920,8 +956,12 @@ impl RuntimeWorkRpcHandler {
                 );
             }
         }
-        self.finish_scheduled_turn_locked(&turn.local_task_id, operation)
-            .await;
+        self.finish_owned_scheduled_turn_locked(
+            &turn.local_task_id,
+            turn.reservation_owner(),
+            operation,
+        )
+        .await;
     }
 }
 

@@ -9,7 +9,7 @@ async fn native_continuation_retains_capacity_after_local_control_finishes() {
             .lock()
             .unwrap()
             .active_task_ids
-            .insert("task-1".into(), RuntimeTaskKind::Personal);
+            .insert("task-1".into(), RuntimeTaskKind::Personal.into());
         let execution = start_test_execution(&handler, "task-1");
         handler.route_codex_notification(notification("turn/started", "turn-1"));
         if !clear_during_turn {
@@ -80,7 +80,7 @@ async fn terminal_native_capacity_release_survives_pending_question_metadata() {
         .lock()
         .unwrap()
         .active_task_ids
-        .insert("task-1".into(), RuntimeTaskKind::Personal);
+        .insert("task-1".into(), RuntimeTaskKind::Personal.into());
     let operation = handler.turn_queue_operation.lock().await;
     handler.route_codex_notification(notification("turn/started", "turn-1"));
     handler.route_codex_notification(notification("turn/completed", "turn-1"));
@@ -127,30 +127,24 @@ async fn committed_admission_retains_capacity_before_local_worker_starts() {
         .lock()
         .unwrap()
         .active_task_ids
-        .insert("task-1".into(), RuntimeTaskKind::Personal);
+        .insert("task-1".into(), RuntimeTaskKind::Personal.into());
+    let execution = start_test_execution(&handler, "task-1");
+    let owner = handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .reservation_owner("task-1");
     let operation = handler.turn_queue_operation.lock().await;
     handler.route_codex_notification(notification("turn/started", "old-turn"));
+    assert!(handler.finish_local_task_execution("task-1", execution));
     handler.route_codex_notification(notification("turn/completed", "old-turn"));
     tokio::task::yield_now().await;
     request.subtask_id = "new-request".into();
+    let mut next = SpawnTurnRequest::new("task-1".into(), "codex".into(), request);
+    next.resume_thread_id = Some("thread-1".into());
+    let next = handler.turn_scheduler.lock().unwrap().enqueue_forced(next);
     handler
-        .persist_turn_queue(
-            VecDeque::new(),
-            None,
-            &[SpawnTurnRequest {
-                platform_command: None,
-                task_kind: None,
-                local_task_id: "task-1".into(),
-                runtime: "codex".into(),
-                request,
-                send_payload: None,
-                direct_thread_id: None,
-                fork_thread_id: None,
-                fork_thread_path: None,
-                resume_thread_id: Some("thread-1".into()),
-                initial_thread_goal: None,
-            }],
-        )
+        .persist_turn_queue(VecDeque::new(), None, std::slice::from_ref(&next))
         .await
         .unwrap();
     let admitted = handler
@@ -186,6 +180,24 @@ async fn committed_admission_retains_capacity_before_local_worker_starts() {
         "Old native cleanup must not free the newly admitted worker's reservation"
     );
     drop(operation);
+    handler
+        .finish_command_execution("task-1", execution, None, None, None)
+        .await;
+    assert_eq!(handler.get_runtime_capacity().await.unwrap()["active"], 1);
+    handler
+        .finish_command_execution(
+            "task-1",
+            execution,
+            None,
+            Some(command_journal::CommandState::Settled),
+            owner,
+        )
+        .await;
+    assert_eq!(
+        handler.get_runtime_capacity().await.unwrap()["active"],
+        1,
+        "Old command cleanup must not free the newly admitted worker's reservation"
+    );
     fs::remove_dir_all(root).unwrap();
 }
 

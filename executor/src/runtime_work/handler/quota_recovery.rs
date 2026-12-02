@@ -330,14 +330,21 @@ impl RuntimeWorkRpcHandler {
 
     async fn park_quota_turn_locked(
         &self,
-        turn: SpawnTurnRequest,
+        mut turn: SpawnTurnRequest,
         execution: Option<u64>,
     ) -> Result<(), AppIpcError> {
         let task = turn.local_task_id.clone();
         let previous = {
             let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
+            if scheduler.reservation_owner(&task) != turn.reservation_owner() {
+                return Err(AppIpcError::new(
+                    "stale_reservation",
+                    "Quota reservation was superseded",
+                ));
+            }
             let previous = scheduler.clone();
-            scheduler.active_task_ids.remove(&task);
+            scheduler.release_session(&task);
+            turn.clear_reservation_owner();
             scheduler.queued_turns.push_back(turn);
             previous
         };
@@ -500,7 +507,8 @@ impl RuntimeWorkRpcHandler {
             self.finish_quota_command(&turn).await;
             return;
         }
-        self.finish_scheduled_turn_locked(&task, operation).await;
+        self.finish_owned_scheduled_turn_locked(&task, turn.reservation_owner(), operation)
+            .await;
     }
 
     async fn check_quota_turn(
@@ -590,10 +598,13 @@ impl RuntimeWorkRpcHandler {
                             })
                 });
         if owns_start {
-            self.retain_failed_runtime_task(
-                &turn.local_task_id,
-                &AppIpcError::new("quota_recovery_cancelled", message),
-            );
+            let _ =
+                self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
+                    self.retain_failed_runtime_task(
+                        &turn.local_task_id,
+                        &AppIpcError::new("quota_recovery_cancelled", message),
+                    );
+                });
         }
         self.finish_quota_command(turn).await;
     }
@@ -607,12 +618,21 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn finish_quota_command(&self, turn: &SpawnTurnRequest) {
-        let prepared = self
-            .preparing_turns
+        let operation = self.turn_queue_operation.clone().lock_owned().await;
+        let owner = turn.reservation_owner();
+        let owns_reservation = self
+            .turn_scheduler
             .lock()
-            .expect("preparation map poisoned")
-            .remove(&turn.local_task_id)
-            .is_some();
+            .expect("turn scheduler poisoned")
+            .reservation_owner(&turn.local_task_id)
+            == owner;
+        let prepared = owns_reservation
+            && self
+                .preparing_turns
+                .lock()
+                .expect("preparation map poisoned")
+                .remove(&turn.local_task_id)
+                .is_some();
         if prepared && !self.is_active_local_task(&turn.local_task_id) {
             self.store.update_task(&turn.local_task_id, |link| {
                 if link.status != "archived"
@@ -640,6 +660,7 @@ impl RuntimeWorkRpcHandler {
                     .lock()
                     .expect("command journal poisoned")
                     .get(&command_journal::key(&turn.local_task_id, id))
+                    .filter(|command| command.turn.reservation_owner() == owner)
                     .and_then(|command| {
                         command
                             .native
@@ -648,11 +669,13 @@ impl RuntimeWorkRpcHandler {
                     })
             })
             .unwrap_or(0);
-        self.finish_command_execution(
+        self.finish_command_execution_locked(
             &turn.local_task_id,
             generation,
             id,
             Some(command_journal::CommandState::Cancelled),
+            owner,
+            operation,
         )
         .await;
     }

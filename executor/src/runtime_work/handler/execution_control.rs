@@ -139,6 +139,7 @@ impl RuntimeWorkRpcHandler {
             session,
             journal_session,
             command: command_id,
+            reservation_owner,
             platform: platform_task,
             run: prepare,
         } = shell;
@@ -152,6 +153,7 @@ impl RuntimeWorkRpcHandler {
             journal_session,
             generation,
             command_id,
+            reservation_owner,
         ));
         let run = prepare(generation, cancel_rx, guard.clone());
         tokio::spawn(async move {
@@ -478,11 +480,20 @@ impl RuntimeWorkRpcHandler {
         true
     }
 
-    pub(super) fn fail_local_task_execution_start(&self, local_task_id: &str, error: &AppIpcError) {
-        self.store.update_task(local_task_id, |link| {
-            apply_local_task_failure(link, error);
-        });
-        self.record_stand_in_completion_outbox(local_task_id, "failed");
+    pub(super) fn fail_local_task_execution_start(
+        &self,
+        local_task_id: &str,
+        error: &AppIpcError,
+        owner: Option<ReservationOwner>,
+    ) {
+        if self
+            .with_reservation_owner(local_task_id, owner, || {
+                self.retain_failed_runtime_task(local_task_id, error);
+            })
+            .is_none()
+        {
+            return;
+        }
         log_executor_event(
             "runtime work turn start failed",
             &[
@@ -493,7 +504,9 @@ impl RuntimeWorkRpcHandler {
         let handler = self.clone();
         let local_task_id = local_task_id.to_owned();
         tokio::spawn(async move {
-            handler.finish_scheduled_turn(&local_task_id).await;
+            handler
+                .finish_owned_scheduled_turn(&local_task_id, owner)
+                .await;
         });
     }
 

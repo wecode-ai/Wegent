@@ -236,11 +236,72 @@ async fn assert_marketplace_mutation_serialized(
     );
 }
 
+#[test]
+fn slow_plugin_catalog_does_not_block_detail_but_fences_writes() {
+    let _lock = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut handler = RuntimeWorkRpcHandler::new("parallel-plugin-detail", "unused");
+            let native = root.path().join("native");
+            install_native_history(&mut handler, &native, vec![], None);
+            let expected = json!({"plugin":{"name":"fixture"}});
+            fs::write(native.join("plugin_read.json"), expected.to_string()).unwrap();
+            fs::write(native.join("plugin_list.defer"), "").unwrap();
+            fs::write(native.join("config_value_write.json"), "{}").unwrap();
+            handler.codex_app_server.ensure_started().await.unwrap();
+            let mut catalog = Box::pin(handler.handle_codex_app_server_rpc(
+                json!({"method":"plugin/list","params":{"forceRefetch":true}}),
+            ));
+            assert!(futures_util::poll!(catalog.as_mut()).is_pending());
+            let detail = tokio::select! {
+                _ = catalog.as_mut() => panic!("The deferred catalog unexpectedly completed"),
+                detail = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    handler.handle_codex_app_server_rpc(json!({"method":"plugin/read","params":{}})),
+                ) => detail,
+            };
+            let mut write = Box::pin(handler.handle_codex_app_server_rpc(json!({
+                "method":"config/value/write",
+                "params":{"keyPath":"model","value":"gpt-test","mergeStrategy":"replace"},
+            })));
+            let write_waited = tokio::time::timeout(Duration::from_millis(100), write.as_mut())
+                .await
+                .is_err();
+            drop(catalog);
+            let written = tokio::time::timeout(Duration::from_secs(2), write.as_mut()).await;
+            handler
+                .codex_app_server
+                .request("test/stop", json!({}))
+                .await
+                .unwrap();
+
+            assert!(write_waited, "Configuration writes bypassed an active catalog read");
+            assert_eq!(written.unwrap().unwrap(), json!({}));
+            assert_eq!(
+                detail.expect("Local plugin detail queued behind an unrelated remote catalog read").unwrap(),
+                expected
+            );
+        });
+}
+
 #[tokio::test]
 async fn codex_plugin_discovery_waits_for_app_server_restart() {
     let (handler, root) = isolated_runtime_work_handler("plugin-restart-serialization");
-    let restart_guard = codex_app_server_restart_gate().lock().await;
-    for method in ["plugin/installed", "plugin/list", "app/list"] {
+    let restart_guard = codex_app_server_restart_gate().write().await;
+    for method in [
+        "plugin/installed",
+        "plugin/list",
+        "plugin/read",
+        "plugin/skill/read",
+        "config/read",
+        "skills/list",
+        "app/list",
+    ] {
         let discovery = handler.handle_codex_app_server_rpc(json!({
             "method": method,
             "params": {},
