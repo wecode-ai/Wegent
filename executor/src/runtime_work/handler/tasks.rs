@@ -3985,7 +3985,10 @@ fn stand_in_waiting_for_user() -> Value {
 fn stand_in_guidance_during_interaction(link: &RuntimeTaskLink, owner_input: bool) -> bool {
     // A result turn acts for its originating delegation. Queue a new owner
     // message with its own command identity so it can start independent work.
-    !(owner_input && link.runtime_handle["executionRequest"]["standInRoleResultRoot"].is_string())
+    let request = &link.runtime_handle["executionRequest"];
+    let result_turn = request["standInRoleResultRoot"].is_string()
+        || super::stand_in_task_results::is_stand_in_result_command(&request["runtime_command_id"]);
+    !(owner_input && result_turn)
         && matches!(
             link.interaction_status.as_deref(),
             None | Some(INTERACTION_WAITING_FOR_USER_INPUT)
@@ -4002,6 +4005,18 @@ mod tests {
         apply_local_task_failure, context_compaction_outcome, normalize_friendly_title,
         prune_reverted_turn_handle,
     };
+
+    #[test]
+    fn ordinary_delegation_result_queues_owner_input_for_its_own_turn() {
+        let mut link =
+            RuntimeTaskLink::new_pending("primary".into(), "/work".into(), "Primary".into());
+        link.runtime_handle =
+            json!({"executionRequest": {"runtime_command_id": "stand-in-result:abc"}});
+        assert!(!super::stand_in_guidance_during_interaction(&link, true));
+        assert!(super::stand_in_guidance_during_interaction(&link, false));
+        link.runtime_handle["executionRequest"]["runtime_command_id"] = json!("owner-message");
+        assert!(super::stand_in_guidance_during_interaction(&link, true));
+    }
 
     #[test]
     fn pruning_a_reverted_turn_removes_its_runtime_handle_bindings() {
