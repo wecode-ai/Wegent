@@ -166,7 +166,7 @@ For installation, individual Skills and authorization, see [Plugins and Skills](
 
 Configure a bundled image service or another plugin's defaults under **Left sidebar → Plugins → plugin details → Plugin configuration → Default configuration**. Available for installed plugins declaring this entry; see [Plugin configuration and image generation](./plugins-and-skills.md#plugin-configuration).
 
-View plugin-generated images through **task reply → image** to open the unified viewer, or **top-right task summary → Outputs → image entry** to open the file. See [Image preview](./tasks.md#image-preview) for prompts and preview actions.
+View plugin-generated images through **task reply → image gallery → image** to open the unified viewer, or **top-right task summary → Outputs → image entry** to open the file. See [Image preview](./tasks.md#image-preview) for prompts and preview actions.
 
 While browsing **Plugins** or **Applications** in the desktop app, select [**My assistants**](./personal-stand-in.md) in the left sidebar to open the assistant page.
 

@@ -15,7 +15,7 @@ import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import type { AttachmentImageServices } from '../issue-detail/AttachmentImageView'
 import { AssistantMarkdown, type AssistantMarkdownProps } from '../markdown/AssistantMarkdown'
 import { Button as ControlButton } from '../markdown/Button'
-import { MarkdownOutputActionContext } from '../markdown/MarkdownServices'
+import { MarkdownOutputActionContext, useMarkdownServices } from '../markdown/MarkdownServices'
 import type { MarkdownFileOpenOptions as WorkspaceFileOpenOptions } from '../markdown/MarkdownServices'
 import { AssistantErrorCard } from './AssistantErrorCard'
 import type { AssistantPlanOpenRequest } from './AssistantPlanCard'
@@ -23,7 +23,8 @@ import { AssistantThinkingIndicator } from './AssistantThinkingIndicator'
 import { CodexMemoryCitations, CodexReferenceList } from './CodexTurnArtifacts'
 import { useConversationTranslation } from './ConversationTranslation'
 import { FileChangesCard } from './FileChangesCard'
-import { GeneratedImageGallery, getGeneratedImages } from './GeneratedImageGallery'
+import { GeneratedImageGallery } from './GeneratedImageGallery'
+import { projectAssistantImageGallery } from './assistantImageGallery'
 import { MessageHoverActions } from './MessageHoverActions'
 import { ProcessingDurationLabel } from './ProcessingDurationLabel'
 import { useToolInteractionServices } from './ToolInteractionServices'
@@ -153,6 +154,7 @@ function AssistantMessageContent({
 }: AssistantMessageProps & { renderProjection: ReturnType<typeof getAssistantRenderProjection> }) {
   const { t } = useConversationTranslation()
   const interactions = useToolInteractionServices()
+  const markdownServices = useMarkdownServices()
   const isCancelled = isCancelledAssistantMessage(message)
   const stoppedElapsedDuration =
     showProcessingStatus && isCancelled && message.stoppedNotice !== false
@@ -258,12 +260,33 @@ function AssistantMessageContent({
     ? []
     : getWebSearchSourceItems(getWebSearchToolBlocks(displayBlocks))
   const memoryCitations = message.memoryCitations ?? []
-  const generatedImages = useMemo(
+  const resolveImageArtifact =
+    markdownServices.readMarkdownImage || markdownServices.resolveImageUrl
+      ? undefined
+      : markdownServices.resolveImageArtifact
+  const { images: generatedImages, contentBySource } = useMemo(
     () =>
-      displayBlocks.length
-        ? getGeneratedImages(displayBlocks, t('tool_activity.image_generation_alt'))
-        : [],
-    [displayBlocks, t]
+      projectAssistantImageGallery({
+        blocks: displayBlocks,
+        contents: hasProcessingAfterContent
+          ? orderedRuntimeSegments.flatMap(segment =>
+              segment.kind === 'content' ? [segment.content] : []
+            )
+          : hasVisibleContent
+            ? [visibleContent]
+            : [],
+        fallbackAlt: t('tool_activity.image_generation_alt'),
+        resolveImageArtifact,
+      }),
+    [
+      displayBlocks,
+      hasProcessingAfterContent,
+      orderedRuntimeSegments,
+      hasVisibleContent,
+      visibleContent,
+      resolveImageArtifact,
+      t,
+    ]
   )
   const [areHoverActionsVisible, setAreHoverActionsVisible] = useState(false)
 
@@ -316,7 +339,7 @@ function AssistantMessageContent({
   const renderMessageContent = (content: string) => (
     <MarkdownOutputActionContext.Provider value={interactions.onOutputAction}>
       <AssistantMarkdown
-        content={content}
+        content={contentBySource.get(content) ?? content}
         isStreaming={isStreaming}
         onOpenFile={onOpenWorkspaceFile}
         renderVisualization={renderMessageVisualization}

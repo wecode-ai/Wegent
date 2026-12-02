@@ -1,4 +1,5 @@
 import { createContext, useContext, type ReactNode } from 'react'
+import type { GeneratedImageArtifact } from '@wegent/chat-core/generated-images'
 
 export type MarkdownOutputKind = 'code_block' | 'table'
 export const MarkdownOutputActionContext = createContext<
@@ -29,6 +30,11 @@ export interface MarkdownServices {
     title?: string
     sourceLine?: number
   }) => ReactNode
+  resolveImageArtifact?: (image: {
+    src: string
+    alt?: string
+    title?: string
+  }) => GeneratedImageArtifact | null | undefined
   resolveImageUrl?: (src: string) => Promise<string>
   renderVisualization?: (part: { file: string; mode?: 'wide'; title?: string }) => ReactNode
   windowMarkdown?: boolean

@@ -6,6 +6,8 @@ import { afterAll, beforeAll, expect, test, vi } from 'vitest'
 import mermaid from 'mermaid'
 import { MarkdownDiagramPreview } from '@wegent/collaboration/markdown/MarkdownDiagramPreview'
 import { browserMarkdownServices, MarkdownServicesProvider } from '@wegent/collaboration/markdown'
+import { AssistantMessage } from '@wegent/collaboration/conversation'
+import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import { AssistantMarkdown } from './AssistantMarkdown'
 import { DesktopToolServices } from './DesktopToolServices'
 import { WorkspaceFileReaderContext } from './WorkspaceFileReaderContext'
@@ -13,10 +15,17 @@ import { AttachmentPreviewContext } from './AttachmentPreviewContext'
 import * as runtimeEnvironment from '@/lib/runtime-environment'
 import * as electronFiles from '@/lib/electron-local-file'
 import { ImageEditContext } from './image-preview/ImageEditContext'
+import { useAttachmentImageServices } from './useAttachmentImageServices'
+import { resolveDesktopMarkdownImageArtifact } from './desktopMarkdownImageArtifact'
 
 const originalGetBBox = SVGElement.prototype.getBBox
 const originalAppendChild = Node.prototype.appendChild
 const measuredDocuments = new Set<Document>()
+
+function MarkdownImageReply({ message }: { message: WorkbenchMessage }) {
+  const images = useAttachmentImageServices()
+  return <AssistantMessage message={message} imageServices={images} devices={[]} />
+}
 
 function stubGetBBox(view: (Window & typeof globalThis) | null) {
   if (!view?.SVGElement) return
@@ -485,6 +494,7 @@ test('keeps Markdown image ownership through nested desktop services and opens t
   }))
   const openPanel = vi.fn()
   const target = { deviceId: 'remote-markdown-owner', workspacePath: '/remote' }
+  expect(resolveDesktopMarkdownImageArtifact({ src: '/remote/document.pdf' }, target)).toBeNull()
   const content =
     '![Generated image](<file:///remote/markdown-preview-fixture/cat.png> "A &quot;cat&quot;&#10;on a mat")'
   const view = render(
@@ -525,6 +535,60 @@ test('keeps Markdown image ownership through nested desktop services and opens t
     )
     const blob = await openPanel.mock.calls[0][0].loadFile()
     expect(blob.size).toBe(6)
+    for (const interleaved of [false, true]) {
+      const before = `Before image\n\n${content}`
+      const after = `After image\n\n${content}`
+      const message: WorkbenchMessage = {
+        id: 'markdown-image-gallery-reply',
+        role: 'assistant',
+        status: 'done',
+        createdAt: '2026-12-02T12:00:00Z',
+        content: interleaved ? `${before}\n\n${after}` : before,
+        ...(interleaved
+          ? {
+              blocks: [
+                {
+                  id: 'between-images',
+                  subtaskId: 1,
+                  type: 'tool',
+                  toolName: 'bash',
+                  toolInput: { command: 'echo checked' },
+                  toolOutput: 'checked',
+                  status: 'done',
+                  createdAt: 1,
+                },
+              ],
+              runtimeDisplayItems: [
+                { id: 'before', type: 'assistant_text', content: before },
+                { id: 'between-images', type: 'block' },
+                { id: 'after', type: 'assistant_text', content: after },
+              ],
+            }
+          : {}),
+      }
+      view.rerender(
+        <WorkspaceFileReaderContext.Provider value={read}>
+          <AttachmentPreviewContext.Provider value={openPanel}>
+            <DesktopToolServices imageTarget={target}>
+              <MarkdownImageReply message={message} />
+            </DesktopToolServices>
+          </AttachmentPreviewContext.Provider>
+        </WorkspaceFileReaderContext.Provider>
+      )
+      const preview = await screen.findByTestId('generated-image-preview-button')
+      expect(screen.getAllByTestId('generated-image-gallery')).toHaveLength(1)
+      expect(screen.queryByTestId('assistant-markdown-image')).not.toBeInTheDocument()
+      expect(preview).toHaveAttribute('aria-label', 'A "cat"\non a mat')
+      expect(view.container).toHaveTextContent('Before image')
+      if (interleaved) {
+        expect(view.container).toHaveTextContent('After image')
+        expect(screen.getAllByTestId('assistant-message-content')).toHaveLength(2)
+      }
+      fireEvent.click(preview)
+      expect(await screen.findByTestId('attachment-image-lightbox')).toBeInTheDocument()
+      expect(screen.getByTestId('attachment-image-download')).toBeEnabled()
+      expect(localRead).not.toHaveBeenCalled()
+    }
     read.mockRejectedValueOnce(new Error('Device access denied'))
     view.rerender(
       <WorkspaceFileReaderContext.Provider value={read}>
@@ -543,7 +607,15 @@ test('keeps Markdown image ownership through nested desktop services and opens t
       <WorkspaceFileReaderContext.Provider value={read}>
         <DesktopToolServices imageTarget={target}>
           <MarkdownServicesProvider value={{ ...browserMarkdownServices, resolveImageUrl }}>
-            <AssistantMarkdown content={'![Owned](<file:///remote/owned.png>)'} />
+            <MarkdownImageReply
+              message={{
+                id: 'owned-image',
+                role: 'assistant',
+                status: 'done',
+                createdAt: '2026-12-02T12:00:00Z',
+                content: '![Owned](<file:///remote/owned.png>)',
+              }}
+            />
           </MarkdownServicesProvider>
         </DesktopToolServices>
       </WorkspaceFileReaderContext.Provider>
@@ -555,6 +627,7 @@ test('keeps Markdown image ownership through nested desktop services and opens t
       )
     )
     expect(read).toHaveBeenCalledTimes(remoteReads)
+    expect(screen.queryByTestId('generated-image-gallery')).not.toBeInTheDocument()
     expect(localRead).not.toHaveBeenCalled()
   } finally {
     view.unmount()

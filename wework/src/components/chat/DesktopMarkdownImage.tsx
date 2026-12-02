@@ -1,16 +1,14 @@
 import { useMemo } from 'react'
 import { AttachmentImageView } from '@wegent/collaboration'
 import type { MarkdownServices } from '@wegent/collaboration/markdown'
-import { splitAbsoluteWorkspaceFilePath } from '@wegent/chat-core/workspace-file-contract'
-import { mimeTypeForFileName } from '@wegent/chat-core/workspace-file-types'
-import { localMarkdownImagePath } from '@wegent/collaboration/markdown/assistantMarkdownLinks'
 import type { Attachment } from '@/types/api'
 import { useAttachmentImageServices } from './useAttachmentImageServices'
+import {
+  desktopMarkdownImageSource,
+  type MarkdownImageTarget,
+} from './desktopMarkdownImageArtifact'
 
-export interface MarkdownImageTarget {
-  deviceId: string
-  workspacePath: string
-}
+export type { MarkdownImageTarget } from './desktopMarkdownImageArtifact'
 
 type ImageProps = Parameters<NonNullable<MarkdownServices['renderMarkdownImage']>>[0]
 
@@ -20,33 +18,25 @@ export function DesktopMarkdownImage({
 }: ImageProps & { target?: MarkdownImageTarget | null }) {
   const services = useAttachmentImageServices()
   const source = useMemo<{ attachment: Attachment; filename: string } | null>(() => {
-    const path = localMarkdownImagePath(image.src)
-    if (!path) return null
-    try {
-      const { parentPath, fileName } = splitAbsoluteWorkspaceFilePath(path)
-      return {
-        filename: fileName,
-        attachment: {
-          id: 0,
-          filename: image.title?.trim() ? image.title : image.alt?.trim() ? image.alt : fileName,
-          file_size: 0,
-          mime_type: mimeTypeForFileName(fileName),
-          file_extension: fileName.split('.').pop() ?? '',
-          status: 'ready',
-          created_at: '',
-          ...(target
-            ? {
-                workspace_file: {
-                  device_id: target.deviceId,
-                  workspace_path: parentPath,
-                  path: fileName,
-                },
-              }
-            : { local_path: path }),
-        },
-      }
-    } catch {
-      return null
+    const resolved = desktopMarkdownImageSource(
+      { src: image.src, alt: image.alt, title: image.title },
+      target
+    )
+    if (!resolved) return null
+    const { artifact, filename } = resolved
+    return {
+      filename,
+      attachment: {
+        id: 0,
+        filename: artifact.alt,
+        file_size: artifact.size,
+        mime_type: artifact.mimeType,
+        file_extension: artifact.fileExtension,
+        status: 'ready',
+        created_at: '',
+        workspace_file: artifact.workspaceFile,
+        local_preview_url: artifact.src,
+      },
     }
   }, [image.src, image.alt, image.title, target])
   return (

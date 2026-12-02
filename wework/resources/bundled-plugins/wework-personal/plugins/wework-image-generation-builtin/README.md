@@ -125,7 +125,7 @@ JSON
 
 每张已保存图片返回 `path`、`mime_type`、`bytes`、`prompt`、`prompt_source` 和 `markdown`。供应商返回非空修订提示词时，`prompt_source` 为 `provider_revised`；否则 `prompt` 保留本次请求文本，来源为 `request`，不声称经过修订。部分成功结果中的已保存图片也包含这些字段。
 
-`markdown` 是标准图片语法 `![Generated image](<file:///absolute/path> "提示词")`，使用本地文件的绝对 URI 和实际 `prompt` 作为 title；路径中的特殊字符按文件 URL 编码，title 中的引号、反斜杠和换行使用 HTML 实体保留。Skill 在最终正文原样输出每张图片的 `markdown` 一次，不再附加另一份图片。此展示使用标准 Markdown，不依赖宿主专用生图协议。原图不覆盖，输出文件使用新随机名称。支持 PNG/JPEG/WebP/GIF 的格式标识检查（不是完整解码器），每张最多 50 MiB。暂不接收 SVG 结果或流式输出。
+`markdown` 是标准图片语法 `![Generated image](<file:///absolute/path> "提示词")`，使用本地文件的绝对 URI 和实际 `prompt` 作为 title；路径中的特殊字符按文件 URL 编码，title 中的引号、反斜杠和换行使用 HTML 实体保留。Skill 在最终正文原样输出每张图片的 `markdown` 一次，不再附加另一份图片。Wework 会将可读取的本地图片与原生结果合并到同一画廊，正文不重复显示；其他客户端可直接显示这段标准 Markdown，不依赖宿主专用生图协议。原图不覆盖，输出文件使用新随机名称。支持 PNG/JPEG/WebP/GIF 的格式标识检查（不是完整解码器），每张最多 50 MiB。暂不接收 SVG 结果或流式输出。
 
 超时、取消、网络断开不会自动重发付费生成请求。已保存的部分结果会保留；状态不明时提示用户决定是否重试。配置检查不调用付费接口，仅验证本地配置与凭据存在，不能证明模型权限或余额。
 

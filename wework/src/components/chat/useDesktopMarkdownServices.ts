@@ -17,6 +17,7 @@ import { CodexInlineVisualizationHost } from './CodexInlineVisualizationHost'
 import { createElement } from 'react'
 import { useAttachmentDownload } from './AttachmentDownloadContext'
 import { DesktopMarkdownImage, type MarkdownImageTarget } from './DesktopMarkdownImage'
+import { resolveDesktopMarkdownImageArtifact } from './desktopMarkdownImageArtifact'
 
 const readLocalFile = async (path: string) => new Blob([await readElectronLocalFile(path)])
 const desktopStreamingTextFlushIntervalMs = 125
@@ -62,6 +63,12 @@ export function useDesktopMarkdownServices(
           : imageTarget || isElectronRuntime()
             ? image => createElement(DesktopMarkdownImage, { ...image, target: imageTarget })
             : undefined,
+      resolveImageArtifact:
+        imageTarget === undefined && inherited.resolveImageArtifact
+          ? inherited.resolveImageArtifact
+          : imageTarget || isElectronRuntime()
+            ? image => resolveDesktopMarkdownImageArtifact(image, imageTarget)
+            : undefined,
       windowMarkdown: isElectronRuntime(),
       streamingTextFlushIntervalMs: isElectronRuntime()
         ? desktopStreamingTextFlushIntervalMs
@@ -79,6 +86,7 @@ export function useDesktopMarkdownServices(
       plantumlServerUrl,
       imageTarget,
       inherited.renderMarkdownImage,
+      inherited.resolveImageArtifact,
       inherited.readMarkdownImage,
       inherited.openMarkdownImage,
       inherited.resolveImageUrl,

@@ -169,20 +169,42 @@ export function createBuiltinPluginImageChecks({
       await control.command('clickWhenEnabled', `${PANE} [data-testid="send-message-button"]`, {
         timeoutMs: uiTimeoutMs,
       })
-      const message = `${PANE} [data-testid="message-assistant"]:has(${testId('assistant-markdown-image')})`
-      const thumbnail = `${message} ${testId('assistant-markdown-image-open')}`
-      await control.command('waitFor', message, {
-        text: COMPLETE,
-        timeoutMs: workbenchReadyTimeoutMs,
-      })
+      const message = `${PANE} [data-testid="message-assistant"]:has(${testId('generated-image-gallery')})`
+      const thumbnail = `${message} ${testId('generated-image-preview-button')}`
+      const assertSingleGallery = async () => {
+        await control.command('waitFor', message, {
+          text: COMPLETE,
+          timeoutMs: workbenchReadyTimeoutMs,
+        })
+        assert.equal(
+          Number(
+            await control.command(
+              'getElementCount',
+              `${message} ${testId('generated-image-gallery')}`
+            )
+          ),
+          1
+        )
+        assert.equal(
+          Number(
+            await control.command(
+              'getElementCount',
+              `${message} ${testId('assistant-markdown-image')}`
+            )
+          ),
+          0,
+          'The same generated file must not render again as an ordinary Markdown image'
+        )
+        assert.equal(Number(await control.command('getElementCount', `${message} img`)), 1)
+        await waitForImage(`${message} ${testId('generated-image')}`)
+        assert.equal(
+          await control.command('getAttribute', thumbnail, { value: 'aria-label' }),
+          REVISED
+        )
+      }
+      await assertSingleGallery()
       assert.ifError(providerFailure)
       assert.equal(modelRequests, 1)
-      assert.equal(Number(await control.command('getElementCount', `${message} img`)), 1)
-      await waitForImage(`${message} ${testId('assistant-markdown-image')}`)
-      assert.equal(
-        await control.command('getAttribute', thumbnail, { value: 'aria-label' }),
-        REVISED
-      )
       await control.command('hover', thumbnail)
       await control.command('waitFor', '[role="tooltip"]', {
         text: REVISED,
@@ -254,6 +276,15 @@ export function createBuiltinPluginImageChecks({
       assert.equal(Number(await control.command('getElementCount', side, { visible: true })), 0)
       assert.equal(Number(await control.command('getElementCount', `${message} img`)), 1)
       await waitForRuntimePaneReadyToSend(control, uiTimeoutMs)
+      const readyCount = control.readyCount
+      await control.command('reloadMainWindow', 'body')
+      await control.awaitReadyAfter(readyCount)
+      await assertSingleGallery()
+      await control.command('click', thumbnail)
+      await control.command('waitFor', preview, { visible: true, timeoutMs: uiTimeoutMs })
+      await waitForImage(preview)
+      assert.equal(modelRequests, 1, 'Restoring the image must not submit generation again')
+      await control.command('click', `${lightbox} ${testId('attachment-image-lightbox-close')}`)
     } finally {
       active = false
       server.closeAllConnections()
