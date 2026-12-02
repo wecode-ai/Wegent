@@ -1,3 +1,5 @@
+import { captureOwnedProcessSnapshot, readNativeProcessIdentity } from '../process-identity.mjs'
+import { crashOwnedProcessTree } from '../process-lifecycle.mjs'
 import { parseRedisUsage } from '../resource-usage.mjs'
 import { writeCodexConfig, setMatrixUpstreamProtocol } from './desktop-build-flows.mjs'
 import { remoteDeviceE2EExtension } from '../remote-device-extension.mjs'
@@ -1568,17 +1570,23 @@ class RealCloudEnvironment {
     const previousDevice = await this.device(CLOUD_DEVICE_ID)
     const previousInstanceId = previousDevice?.runtime_instance_id
     const previousLog = await readFile(this.remoteExecutorLogPath, 'utf8').catch(() => '')
-    if (shutdown === 'graceful') {
-      await stopProcess(this.remoteExecutor)
-      assert.equal(this.remoteExecutor.exitCode, 0, 'The cloud Executor did not shut down cleanly')
-    }
-    await stopProcessGroup(this.remoteExecutor, { forceStop: shutdown === 'forced' })
     if (shutdown === 'forced') {
-      assert.equal(
-        this.remoteExecutor.signalCode,
-        'SIGKILL',
-        'The cloud Executor was not force-stopped'
-      )
+      // Codex owns a separate process group. Freeze its stdin reader before
+      // killing the Executor so it cannot settle the turn while the pipe closes.
+      const identity = readNativeProcessIdentity(this.remoteExecutor.pid)
+      assert.ok(identity, 'The cloud Executor exited before the injected crash')
+      const snapshot = captureOwnedProcessSnapshot(identity)
+      await crashOwnedProcessTree(this.remoteExecutor, snapshot)
+    } else {
+      if (shutdown === 'graceful') {
+        await stopProcess(this.remoteExecutor)
+        assert.equal(
+          this.remoteExecutor.exitCode,
+          0,
+          'The cloud Executor did not shut down cleanly'
+        )
+      }
+      await stopProcessGroup(this.remoteExecutor)
     }
     await this.waitForDeviceStatus(CLOUD_DEVICE_ID, 'offline', this.remoteExecutorLogPath)
     await beforeSpawn?.()

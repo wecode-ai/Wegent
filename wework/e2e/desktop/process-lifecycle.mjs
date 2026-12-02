@@ -534,10 +534,7 @@ export async function stopProcess(child) {
   }
 }
 
-export async function stopProcessGroup(
-  child,
-  { isOwnedGroup = () => true, forceStop = false } = {}
-) {
+export async function stopProcessGroup(child, { isOwnedGroup = () => true } = {}) {
   if (!child) return
   if (process.platform === 'win32') {
     await stopWindowsProcessTree(child)
@@ -554,7 +551,7 @@ export async function stopProcessGroup(
     signalProcessGroup(processGroupId, name)
   }
   if (!isOwnedGroup()) return
-  signal(forceStop ? 'SIGKILL' : 'SIGTERM')
+  signal('SIGTERM')
   if (child.exitCode === null && child.signalCode === null) {
     try {
       await waitForProcessExit(child, PROCESS_STOP_TIMEOUT_MS)
