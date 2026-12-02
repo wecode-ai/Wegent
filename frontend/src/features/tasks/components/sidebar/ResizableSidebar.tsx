@@ -12,6 +12,7 @@ import {
   DESKTOP_SIDEBAR_COLLAPSE_WIDTH,
   desktopSidebarMaxWidth,
 } from '@wegent/collaboration/workbench-layout'
+import { getPlatform } from '@wegent/collaboration/controls/platform'
 import { useWeworkEmbedded } from '@/features/layout/hooks/useWeworkEmbedded'
 import { useTranslation } from '@/hooks/useTranslation'
 
@@ -36,7 +37,7 @@ const getInitialWidth = (
     return defaultWidth
   }
   if (savedWidth) {
-    const width = parseInt(savedWidth, 10)
+    const width = Math.round(Number(savedWidth))
     if (width >= minWidth && width <= maxWidth) {
       return width
     }
@@ -84,6 +85,7 @@ export default function ResizableSidebar({
   const [isInitialized, setIsInitialized] = useState(false)
   const sidebarId = useId()
   const sidebarRef = useRef<HTMLDivElement>(null)
+  const dragPointer = useRef<number | null>(null)
   const widthRef = useRef(preferredWidth)
   const sidebarWidth = isCollapsed ? 0 : Math.min(preferredWidth, maximum)
 
@@ -121,15 +123,21 @@ export default function ResizableSidebar({
 
   useEffect(() => {
     if (!embedded || viewportWidth < 1024 || !onToggleCollapsed) return
+    const mac = getPlatform() === 'mac'
     const toggle = (event: KeyboardEvent) => {
+      const target = event.target
+      const matchesModifier = mac
+        ? event.metaKey && !event.ctrlKey
+        : event.ctrlKey && !event.metaKey
       if (
         event.defaultPrevented ||
         event.key.toLowerCase() !== 'b' ||
-        (!event.metaKey && !event.ctrlKey) ||
+        !matchesModifier ||
+        event.isComposing ||
         event.altKey ||
         event.shiftKey ||
-        (event.target instanceof HTMLElement &&
-          event.target.closest('input,textarea,[contenteditable=true]'))
+        (target instanceof HTMLElement &&
+          (target.isContentEditable || target.closest('input,textarea,select')))
       )
         return
       event.preventDefault()
@@ -139,75 +147,79 @@ export default function ResizableSidebar({
     return () => window.removeEventListener('keydown', toggle)
   }, [embedded, viewportWidth, onToggleCollapsed])
 
-  // Handle mouse down on resizer
-  const handleMouseDown = (e: React.MouseEvent) => {
-    e.preventDefault()
+  const finishResize = React.useCallback(() => {
+    const pointerId = dragPointer.current
+    if (pointerId === null) return
+    dragPointer.current = null
+    const sidebar = sidebarRef.current
+    if (sidebar?.hasPointerCapture(pointerId)) sidebar.releasePointerCapture(pointerId)
+    setIsResizing(false)
+    saveWidth(widthRef.current)
+  }, [saveWidth])
+
+  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    const sidebar = sidebarRef.current
+    if (event.button !== 0 || dragPointer.current !== null || !sidebar) return
+    event.preventDefault()
+    // Capture on the persistent container so collapsing the handle cannot interrupt the drag.
+    sidebar.setPointerCapture(event.pointerId)
+    dragPointer.current = event.pointerId
     setIsResizing(true)
   }
 
-  // Handle mouse move and mouse up
+  const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.pointerId !== dragPointer.current || !sidebarRef.current) return
+    if (event.pointerType === 'mouse' && event.buttons === 0) {
+      finishResize()
+      return
+    }
+    const sidebarLeft = sidebarRef.current.getBoundingClientRect().left
+    const newWidth = Math.round(event.clientX - sidebarLeft)
+
+    if (newWidth <= collapseThreshold && !isCollapsed && onToggleCollapsed) {
+      if (embedded) finishResize()
+      onToggleCollapsed()
+      return
+    }
+    const width = embedded ? Math.min(maximum, Math.max(minimum, newWidth)) : newWidth
+    if (width >= minimum && width <= maximum) {
+      resizeTo(width)
+      if (width > collapseThreshold && isCollapsed && onToggleCollapsed) onToggleCollapsed()
+    }
+  }
+
+  const handlePointerEnd = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.pointerId === dragPointer.current) finishResize()
+  }
+
   useEffect(() => {
     if (!isResizing) return
-
-    const handleMouseMove = (e: MouseEvent) => {
-      if (!sidebarRef.current) return
-
-      // Calculate width based on mouse position relative to sidebar's left edge
-      const sidebarLeft = sidebarRef.current.getBoundingClientRect().left
-      const newWidth = e.clientX - sidebarLeft
-
-      if (newWidth <= collapseThreshold && !isCollapsed && onToggleCollapsed) {
-        // Finish the desktop drag when the sidebar collapses.
-        if (embedded) {
-          setIsResizing(false)
-          saveWidth(widthRef.current)
-        }
-        onToggleCollapsed()
-        return
-      }
-      const width = embedded ? Math.min(maximum, Math.max(minimum, newWidth)) : newWidth
-      if (width >= minimum && width <= maximum) {
-        resizeTo(width)
-        if (width > collapseThreshold && isCollapsed && onToggleCollapsed) {
-          onToggleCollapsed()
-        }
-      }
+    if (viewportWidth < 1024) {
+      finishResize()
+      return
     }
-
-    const handleMouseUp = () => {
-      setIsResizing(false)
-      saveWidth(widthRef.current)
-    }
-
-    document.addEventListener('mousemove', handleMouseMove)
-    document.addEventListener('mouseup', handleMouseUp)
-    // Prevent text selection while resizing
-    document.body.style.userSelect = 'none'
-    document.body.style.cursor = 'col-resize'
-
+    const { style } = document.body
+    const previousCursor = style.cursor
+    const previousSelection = style.userSelect
+    style.userSelect = 'none'
+    style.cursor = 'col-resize'
+    window.addEventListener('blur', finishResize)
     return () => {
-      document.removeEventListener('mousemove', handleMouseMove)
-      document.removeEventListener('mouseup', handleMouseUp)
-      document.body.style.userSelect = ''
-      document.body.style.cursor = ''
+      window.removeEventListener('blur', finishResize)
+      style.userSelect = previousSelection
+      style.cursor = previousCursor
     }
-  }, [
-    isResizing,
-    embedded,
-    minimum,
-    maximum,
-    collapseThreshold,
-    saveWidth,
-    resizeTo,
-    isCollapsed,
-    onToggleCollapsed,
-  ])
+  }, [isResizing, viewportWidth, finishResize])
 
   return (
     <div
       className={`web-workbench-sidebar hidden lg:flex relative ${isInitialized && !isResizing ? 'transition-all duration-200' : ''} ${flush ? '' : 'pl-3'} z-20`}
       style={{ width: `${sidebarWidth}px`, overflow: 'visible' }}
       ref={sidebarRef}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerEnd}
+      onPointerCancel={handlePointerEnd}
+      onLostPointerCapture={handlePointerEnd}
     >
       {/* Keep children mounted so global shortcuts remain available when collapsed. */}
       <div id={sidebarId} className={isCollapsed ? 'hidden' : 'flex flex-col w-full h-full'}>
@@ -225,9 +237,10 @@ export default function ResizableSidebar({
           aria-valuemin={embedded ? minimum : undefined}
           aria-valuemax={embedded ? maximum : undefined}
           aria-valuenow={embedded ? sidebarWidth : undefined}
+          aria-valuetext={embedded ? t('sidebar.width_pixels', { width: sidebarWidth }) : undefined}
           data-testid={embedded ? 'wework-web-sidebar-resize' : undefined}
-          className="web-workbench-resize absolute top-0 right-0 bottom-0 w-1 cursor-col-resize hover:bg-primary/30 transition-colors group"
-          onMouseDown={handleMouseDown}
+          className="web-workbench-resize absolute top-0 right-0 bottom-0 w-1 cursor-col-resize touch-none hover:bg-primary/30 transition-colors group"
+          onPointerDown={handlePointerDown}
           onKeyDown={
             embedded
               ? event => {
@@ -252,19 +265,10 @@ export default function ResizableSidebar({
           }}
         >
           {/* Visual indicator on hover */}
-          <div className="absolute inset-y-0 -left-1 -right-1 opacity-0 group-hover:opacity-100 transition-opacity" />
+          {!embedded && (
+            <div className="absolute inset-y-0 -left-1 -right-1 opacity-0 group-hover:opacity-100 transition-opacity" />
+          )}
         </div>
-      )}
-
-      {/* Overlay while resizing to prevent interference */}
-      {isResizing && (
-        <div
-          className="fixed inset-0 z-50"
-          style={{
-            cursor: 'col-resize',
-            userSelect: 'none',
-          }}
-        />
       )}
     </div>
   )

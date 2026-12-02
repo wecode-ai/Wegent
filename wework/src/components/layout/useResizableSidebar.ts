@@ -13,7 +13,7 @@ export { DESKTOP_SIDEBAR_MIN_WIDTH as MIN_SIDEBAR_WIDTH } from '@wegent/collabor
 const SIDEBAR_WIDTH_STORAGE_KEY = 'wework.desktop.sidebar.width'
 
 function clampSidebarWidth(width: number): number {
-  return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, width))
+  return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(width)))
 }
 
 function readSidebarMaxWidth() {
@@ -57,7 +57,6 @@ function publishSidebarWidth(width: number) {
 }
 
 function storeSidebarWidth(width: number) {
-  if (sidebarWidthSnapshot === width) return
   try {
     window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(width))
   } catch {

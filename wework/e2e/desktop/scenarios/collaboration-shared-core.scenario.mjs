@@ -186,10 +186,12 @@ async function verifySharedDesktopLayout(control) {
 
   const main = `${ACTIVE_WORKBENCH_SELECTOR} .collaboration-platform-main`
   const mobileToggle = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="collaboration-navigation-toggle"]`
-  try {
+  const previousSize = JSON.parse(
     await control.command('setMainWindowSize', 'body', {
-      value: JSON.stringify({ width: 800, height: initial.viewportHeight }),
+      value: JSON.stringify({ width: 800, height: Math.round(initial.viewportHeight) }),
     })
+  )
+  try {
     await waitForWidth(boardSidebar, 272)
     await control.command('nativePress', boardHandle, { key: 'ArrowRight' })
     assert.equal(
@@ -201,7 +203,7 @@ async function verifySharedDesktopLayout(control) {
     await verifyBoardAlignment()
     assert.ok((await metrics(frame)).width >= 527, 'The narrow workbench must retain content space')
     await control.command('setMainWindowSize', 'body', {
-      value: JSON.stringify({ width: 700, height: initial.viewportHeight }),
+      value: JSON.stringify({ width: 700, height: previousSize.height }),
     })
     await control.command('waitFor', mobileToggle, { visible: true, timeoutMs: 3000 })
     await control.command('waitFor', boardHandle, { visible: false, timeoutMs: 3000 })
@@ -211,7 +213,7 @@ async function verifySharedDesktopLayout(control) {
     await control.command('waitFor', main, { visible: true, timeoutMs: 3000 })
   } finally {
     await control.command('setMainWindowSize', 'body', {
-      value: JSON.stringify({ width: initial.viewportWidth, height: initial.viewportHeight }),
+      value: JSON.stringify(previousSize),
     })
   }
   await control.command('waitFor', boardHandle, { visible: true, timeoutMs: 3000 })
