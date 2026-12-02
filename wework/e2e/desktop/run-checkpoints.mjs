@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 import {
   CHECKPOINT_RESOURCES,
+  CHECKPOINT_RESOURCE_BUDGETS,
   SCENARIO_ONLY_CHECKPOINTS,
   DESKTOP_CHECKPOINTS,
   DESKTOP_CHECKPOINT_GROUPS,
@@ -54,10 +55,57 @@ function formatDuration(durationMs) {
 }
 
 /** Run one checkpoint with an isolated display and retain fully drained failure evidence. */
-function runTaskFlow(args, env, label) {
+async function runTaskFlow(args, env, label) {
+  const startedAt = Date.now()
+  if (label === 'conversation-event-remote-docker' && env.WEWORK_E2E_REMOTE_IMAGE_ARTIFACT) {
+    const repositoryRoot = resolve(weworkDir, '..')
+    const preparationEnvironment = { ...env }
+    delete preparationEnvironment.GITHUB_TOKEN
+    delete preparationEnvironment.WEWORK_E2E_RELEASE_ASSET_TOKEN
+    try {
+      const tail = await runDesktopBuild({
+        command: process.execPath,
+        args: [
+          join(repositoryRoot, '.github/scripts/prepare-event-remote-device.mjs'),
+          env.WEWORK_E2E_REMOTE_IMAGE_BASE,
+          env.WEWORK_E2E_REMOTE_IMAGE_ARTIFACT,
+          env.WEWORK_E2E_REMOTE_IMAGE,
+        ],
+        cwd: repositoryRoot,
+        environment: preparationEnvironment,
+        label: 'Remote Docker device fixture',
+        logPath: join(weworkDir, 'test-results', 'desktop-e2e', `remote-image-${process.pid}.log`),
+      })
+      const summary = tail.match(/^\[desktop-e2e-remote-image-phases\] (\{[^\r\n]+\})$/m)
+      if (summary) {
+        try {
+          const phases = JSON.parse(summary[1])
+          const names = [
+            'archiveVerifyMs',
+            'archiveExtractMs',
+            'connectionPackageMs',
+            'artifactCopyMs',
+            'baseTagMs',
+            'dockerBuildMs',
+            'versionChecksMs',
+            'cleanupMs',
+          ]
+          const timings = Object.fromEntries(
+            names
+              .filter(name => Number.isFinite(phases[name]) && phases[name] >= 0)
+              .map(name => [name, phases[name]])
+          )
+          console.log(`[desktop-e2e-remote-image-phases] ${JSON.stringify(timings)}`)
+        } catch {
+          // Timing evidence must not alter the real fixture result.
+        }
+      }
+    } catch (error) {
+      return { code: 1, durationMs: Date.now() - startedAt, stderrTail: String(error) }
+    }
+  }
   return new Promise((resolvePromise, reject) => {
-    const startedAt = Date.now()
-    let lastOutputAt = startedAt
+    let lastOutputAt = Date.now()
     let resultDir = null
     let outputTail = ''
     let stderrTail = ''
@@ -152,6 +200,7 @@ function annotateCheckpointFailure(checkpoint, failure) {
 async function runDesktopBuild({
   command = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm',
   args = ['run', 'ai:verify:electron:build'],
+  cwd = weworkDir,
   environment = process.env,
   label = 'Desktop build',
   logPath = join(weworkDir, 'test-results', 'desktop-e2e', `desktop-build-${process.pid}.log`),
@@ -169,7 +218,7 @@ async function runDesktopBuild({
     result = await runCommandToLog({
       args,
       command,
-      cwd: weworkDir,
+      cwd,
       env: environment,
       logPath,
     })
@@ -189,6 +238,7 @@ async function runDesktopBuild({
   console.log(
     `[desktop-e2e] ${label} passed: duration=${formatDuration(Date.now() - startedAt)}. Full log: ${logPath}`
   )
+  return result.tail
 }
 
 function requirePrebuiltUpgradePair(checkpoints, environment) {
@@ -340,18 +390,35 @@ async function runParallelCheckpoints(checkpoints) {
   const sharedRuntimeDirectory = await mkdtemp(join(tmpdir(), 'wework-e2e-shared-'))
   try {
     const baseEnvironment = await sharedBuildEnvironment(process.env, checkpoints)
-    const sharedHarnessRuntime = checkpoints.every(checkpoint =>
-      UPGRADE_DIAGNOSTIC_CHECKPOINTS.includes(checkpoint)
-    )
-      ? null
-      : baseEnvironment.WEWORK_E2E_HARNESS_RUNTIME_ROOT?.trim() ||
-        (await prepareSharedHarnessRuntime(
-          baseEnvironment.WEWORK_E2E_APP_BIN,
-          sharedRuntimeDirectory
-        ))
+    const prepareBackend =
+      process.platform === 'linux' &&
+      baseEnvironment.CI === 'true' &&
+      ['core', 'cloud'].includes(baseEnvironment.WEWORK_E2E_PARALLEL_SCOPE) &&
+      checkpoints.filter(checkpoint => CHECKPOINT_RESOURCE_BUDGETS.get(checkpoint) !== 'local')
+        .length > 1
+    const prepared = await Promise.allSettled([
+      checkpoints.every(checkpoint => UPGRADE_DIAGNOSTIC_CHECKPOINTS.includes(checkpoint))
+        ? null
+        : baseEnvironment.WEWORK_E2E_HARNESS_RUNTIME_ROOT?.trim() ||
+          prepareSharedHarnessRuntime(baseEnvironment.WEWORK_E2E_APP_BIN, sharedRuntimeDirectory),
+      prepareBackend
+        ? runDesktopBuild({
+            command: 'uv',
+            args: ['sync', '--project', resolve(weworkDir, '..', 'backend'), '--locked'],
+            environment: baseEnvironment,
+            label: 'Shared Backend Python environment',
+            logPath: join(sharedRuntimeDirectory, 'backend-python.log'),
+          })
+        : null,
+    ])
+    for (const result of prepared) {
+      if (result.status === 'rejected') throw result.reason
+    }
+    const sharedHarnessRuntime = prepared[0].value
     const sharedEnv = {
       ...baseEnvironment,
       ...(sharedHarnessRuntime ? { WEWORK_E2E_HARNESS_RUNTIME_ROOT: sharedHarnessRuntime } : {}),
+      ...(prepareBackend ? { WEWORK_E2E_BACKEND_DEPENDENCIES_READY: 'true' } : {}),
       WEWORK_E2E_PORT_REGISTRY_DIR: sharedRuntimeDirectory,
     }
     const failures = []

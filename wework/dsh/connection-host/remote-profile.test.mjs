@@ -239,6 +239,24 @@ test('a delivered connection runtime survives relocation and cannot overwrite a 
     assert.equal(manifest.runtimeRoot, 'runtime')
     assert.ok(manifest.packageRoots.every(path => path.startsWith('packages/')))
     await assert.rejects(packageConnectionRuntime(input), error => error.code === 'EEXIST')
+    await assert.rejects(
+      packageConnectionRuntime({ ...input, consumeRuntime: true }),
+      error => error.code === 'EEXIST'
+    )
+    await access(input.runtimeRoot)
+    const ownedDestination = join(root, 'owned-delivery')
+    const ownedManifest = await packageConnectionRuntime({
+      ...input,
+      destination: ownedDestination,
+      consumeRuntime: true,
+    })
+    assert.deepEqual(ownedManifest, manifest)
+    await assert.rejects(access(input.runtimeRoot), { code: 'ENOENT' })
+    const ownedDelivery = await readConnectionRuntimeDelivery(
+      join(ownedDestination, 'connection-runtime.json')
+    )
+    assert.equal(ownedDelivery.runtimeRoot, join(ownedDestination, 'runtime'))
+    await access(ownedDelivery.nodeExecutable)
     const moved = join(root, 'another-device', 'connection-runtime')
     await mkdir(dirname(moved), { recursive: true })
     await rename(destination, moved)

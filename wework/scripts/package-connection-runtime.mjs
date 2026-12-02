@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -17,6 +17,7 @@ export async function packageConnectionRuntime({
   dshRoot,
   nodeExecutable,
   destination,
+  consumeRuntime = false,
 }) {
   runtimeRoot = resolve(runtimeRoot)
   dshRoot = resolve(dshRoot)
@@ -62,8 +63,11 @@ export async function packageConnectionRuntime({
   await mkdir(destination)
   let probe
   try {
-    await cp(runtimeRoot, join(destination, 'runtime'), { recursive: true, verbatimSymlinks: true })
-    await assertPortableHarnessRuntime(join(destination, 'runtime'))
+    const deliveredRuntime = join(destination, 'runtime')
+    // Owned, freshly extracted inputs can be relocated on the same filesystem.
+    if (consumeRuntime) await rename(runtimeRoot, deliveredRuntime)
+    else await cp(runtimeRoot, deliveredRuntime, { recursive: true, verbatimSymlinks: true })
+    await assertPortableHarnessRuntime(deliveredRuntime)
     const packageRoots = []
     for (const name of selected) {
       const item = packages.get(name)

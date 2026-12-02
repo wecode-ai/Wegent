@@ -32,6 +32,15 @@ const run = (command, args) =>
   });
 const localBase = `wework-event-fixture-base:${process.pid}`;
 let baseTagged = false;
+const phases = {};
+async function measure(stage, operation) {
+  const started = performance.now();
+  try {
+    return await operation();
+  } finally {
+    phases[stage] = Math.round(performance.now() - started);
+  }
+}
 try {
   const catalogRoot = join(artifact, "electron-app/resources/harness-runtime");
   const catalog = JSON.parse(
@@ -40,61 +49,79 @@ try {
   const runtime = catalog.runtimes.find((item) => item.role === "core");
   assert.ok(runtime && basename(runtime.assetName) === runtime.assetName);
   const archive = join(catalogRoot, runtime.assetName);
-  const hash = createHash("sha256");
-  for await (const bytes of createReadStream(archive)) hash.update(bytes);
-  assert.equal(
-    hash.digest("hex"),
-    runtime.archiveSha256,
-    "Use the exact shared DSH runtime archive",
-  );
+  await measure("archiveVerifyMs", async () => {
+    const hash = createHash("sha256");
+    for await (const bytes of createReadStream(archive)) hash.update(bytes);
+    assert.equal(
+      hash.digest("hex"),
+      runtime.archiveSha256,
+      "Use the exact shared DSH runtime archive",
+    );
+  });
   const unpacked = join(directory, "runtime-input");
   await mkdir(unpacked);
-  await run("tar", ["-xzf", archive, "-C", unpacked]);
-  await packageConnectionRuntime({
-    runtimeRoot: unpacked,
-    dshRoot: resolve("wework/dsh"),
-    nodeExecutable: process.execPath,
-    destination: join(directory, "connection-runtime"),
+  await measure("archiveExtractMs", () =>
+    run("tar", ["-xzf", archive, "-C", unpacked]),
+  );
+  await measure("connectionPackageMs", () =>
+    packageConnectionRuntime({
+      runtimeRoot: unpacked,
+      dshRoot: resolve("wework/dsh"),
+      nodeExecutable: process.execPath,
+      destination: join(directory, "connection-runtime"),
+      consumeRuntime: true,
+    }),
+  );
+  await measure("artifactCopyMs", async () => {
+    await cp(
+      join(artifact, "electron-app/resources/bin/wegent-executor"),
+      join(directory, "executor"),
+    );
+    await cp(
+      join(artifact, "codex/x86_64-unknown-linux-gnu"),
+      join(directory, "codex"),
+      { recursive: true },
+    );
   });
-  await rm(unpacked, { recursive: true });
-  await cp(
-    join(artifact, "electron-app/resources/bin/wegent-executor"),
-    join(directory, "executor"),
+  await measure("baseTagMs", () =>
+    execute("docker", ["tag", baseImage, localBase]),
   );
-  await cp(
-    join(artifact, "codex/x86_64-unknown-linux-gnu"),
-    join(directory, "codex"),
-    { recursive: true },
-  );
-  await execute("docker", ["tag", baseImage, localBase]);
   baseTagged = true;
-  await run("docker", [
-    "build",
-    "--file",
-    resolve("wework/e2e/desktop/fixtures/event-remote-device/Dockerfile"),
-    "--build-arg",
-    `BASE_IMAGE=${localBase}`,
-    "--tag",
-    image,
-    directory,
-  ]);
-  await run("docker", [
-    "run",
-    "--rm",
-    "--entrypoint",
-    "/app/executor",
-    image,
-    "--version",
-  ]);
-  await run("docker", [
-    "run",
-    "--rm",
-    "--entrypoint",
-    "/usr/local/bin/codex",
-    image,
-    "--version",
-  ]);
+  await measure("dockerBuildMs", () =>
+    run("docker", [
+      "build",
+      "--file",
+      resolve("wework/e2e/desktop/fixtures/event-remote-device/Dockerfile"),
+      "--build-arg",
+      `BASE_IMAGE=${localBase}`,
+      "--tag",
+      image,
+      directory,
+    ]),
+  );
+  await measure("versionChecksMs", async () => {
+    await run("docker", [
+      "run",
+      "--rm",
+      "--entrypoint",
+      "/app/executor",
+      image,
+      "--version",
+    ]);
+    await run("docker", [
+      "run",
+      "--rm",
+      "--entrypoint",
+      "/usr/local/bin/codex",
+      image,
+      "--version",
+    ]);
+  });
 } finally {
-  await rm(directory, { recursive: true, force: true });
-  if (baseTagged) await execute("docker", ["image", "rm", localBase]);
+  await measure("cleanupMs", async () => {
+    await rm(directory, { recursive: true, force: true });
+    if (baseTagged) await execute("docker", ["image", "rm", localBase]);
+  });
 }
+
+console.log(`[desktop-e2e-remote-image-phases] ${JSON.stringify(phases)}`);

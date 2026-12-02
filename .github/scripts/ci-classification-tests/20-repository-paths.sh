@@ -199,7 +199,8 @@ assert_case "Wework workflow changes run Wework E2E" "$wework_e2e_expected" \
 assert_case "Wework artifact scripts run Wework E2E" "$wework_e2e_expected" \
   ".github/scripts/archive-wework-core-e2e-build.sh"
 
-assert_case "Wework transport retains E2E coverage" "$wework_e2e_expected" \
+assert_case "Shared archive transport retains both E2E consumers" \
+  "${wework_e2e_expected/platform_e2e=false/platform_e2e=true}" \
   ".github/scripts/wework-core-e2e-transport.mjs"
 
 assert_case "Wework E2E image changes run Wework E2E" "$wework_e2e_expected" \

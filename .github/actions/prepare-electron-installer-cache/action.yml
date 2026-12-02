@@ -1,11 +1,24 @@
 name: Prepare verified Electron installer cache
 description: Reuse published checksum-verified Electron downloads before the official installer
+inputs:
+  shared-zip-artifact:
+    description: Same-run verified Electron ZIP from the desktop artifact producer
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
     - name: Restore published Electron downloads
+      if: inputs.shared-zip-artifact == ''
       shell: bash
       run: .github/scripts/restore-ci-downloads.sh
+
+    - name: Download the shared Electron ZIP
+      if: inputs.shared-zip-artifact != ''
+      uses: actions/download-artifact@v6
+      with:
+        name: ${{ inputs.shared-zip-artifact }}
+        path: .ci-artifacts/electron-installer-zip
 
     - name: Install locked Electron package dependencies
       shell: bash
@@ -17,4 +30,5 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        WEWORK_CI_SHARED_ELECTRON_ZIP_DIR: ${{ inputs.shared-zip-artifact != '' && format('{0}/.ci-artifacts/electron-installer-zip', github.workspace) || '' }}
       run: node .github/scripts/prime-ci-electron-installer-cache.mjs

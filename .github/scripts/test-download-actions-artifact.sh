@@ -11,11 +11,87 @@ printf 'executor binary\n' >"$temp_dir/fixture/wegent-executor"
 printf 'backend binary\n' >"$temp_dir/fixture/wegent-backend-rs"
 (cd "$temp_dir/fixture" && zip -q "$temp_dir/artifact.zip" wegent-executor wegent-backend-rs)
 
+# Reproduce a real interrupted JSON response followed by curl's existing retry.
+node --input-type=module - "$script_dir" "$temp_dir" <<'JS'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { join } from 'node:path'
+
+const [scriptDir, root] = process.argv.slice(2)
+const artifactName = 'executor-e2e-binary'
+const archive = readFileSync(join(root, 'artifact.zip'))
+let discoveryRequests = 0
+const server = createServer((request, response) => {
+  const pathname = new URL(request.url, 'http://localhost').pathname
+  let body
+  if (pathname.endsWith('/workflows/e2e-tests.yml/runs')) {
+    body = JSON.stringify({
+      workflow_runs: [{ id: 42, head_sha: 'target', event: 'pull_request', status: 'completed' }],
+    })
+    if (++discoveryRequests === 1) {
+      response.writeHead(200, { 'Content-Length': Buffer.byteLength(body), Connection: 'close' })
+      response.end(body.slice(0, 22))
+      return
+    }
+  } else if (pathname.endsWith('/runs/42/artifacts')) {
+    body = JSON.stringify({ artifacts: [{ id: 201, name: artifactName }] })
+  } else if (pathname.endsWith('/artifacts/201/zip')) {
+    body = archive
+  } else {
+    response.writeHead(404).end()
+    return
+  }
+  response.writeHead(200, { 'Content-Length': Buffer.byteLength(body), Connection: 'close' })
+  response.end(body)
+})
+
+server.listen(0, '127.0.0.1')
+await once(server, 'listening')
+try {
+  const destination = join(root, 'interrupted-response')
+  const child = spawn(join(scriptDir, 'download-actions-artifact.sh'), [artifactName, destination], {
+    env: {
+      ...process.env,
+      GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`,
+      GITHUB_REPOSITORY: 'example/repo',
+      GITHUB_RUN_ID: '7',
+      GITHUB_TOKEN: 'test-token',
+      GITHUB_EVENT_NAME: 'pull_request',
+      ACTIONS_ARTIFACT_WORKFLOW: 'e2e-tests.yml',
+      ACTIONS_ARTIFACT_HEAD_SHA: 'target',
+      ACTIONS_ARTIFACT_WAIT_SECONDS: '0',
+      ACTIONS_ARTIFACT_JOB: '',
+    },
+    stdio: 'inherit',
+  })
+  const [code] = await once(child, 'exit')
+  assert.equal(code, 0)
+  assert.equal(discoveryRequests, 2)
+  assert.deepEqual(
+    readFileSync(join(destination, 'wegent-executor')),
+    readFileSync(join(root, 'fixture/wegent-executor')),
+  )
+} finally {
+  server.close()
+}
+JS
+
 cat >"$temp_dir/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 url="${@: -1}"
 printf '%s\n' "$url" >>"$TEST_TEMP_DIR/requests"
+output=""
+previous=""
+for argument in "$@"; do
+  if [[ "$previous" == "--output" ]]; then output="$argument"; fi
+  previous="$argument"
+done
+: "${output:?curl response output is required}"
+if [[ "$url" != */zip ]]; then exec >"$output"; fi
 case "$url" in
   */runs/7)
     if [[ "$TEST_CASE" == "current-wrong-sha" ]]; then
@@ -89,14 +165,7 @@ case "$url" in
     fi
     ;;
   */artifacts/201/zip)
-    while (($#)); do
-      if [[ "$1" == "--output" ]]; then
-        cp "$TEST_TEMP_DIR/artifact.zip" "$2"
-        exit 0
-      fi
-      shift
-    done
-    exit 1
+    cp "$TEST_TEMP_DIR/artifact.zip" "$output"
     ;;
   *) echo "Unexpected request: $url" >&2; exit 1 ;;
 esac

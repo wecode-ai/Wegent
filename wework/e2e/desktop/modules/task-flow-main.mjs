@@ -1997,22 +1997,38 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     if (CLOUD_ONLY || CLOUD_FEATURES_ONLY || CLOUD_VISION_ONLY) {
       if (CLOUD_ONLY && SELECTED_DESKTOP_SEGMENT) {
         phase = `cloud-${SELECTED_DESKTOP_SEGMENT}`
-        await verifyCloudCheckpoint({
-          app,
-          appBundlePath,
-          appIdentifier,
-          cloudEnvironment,
-          cloudHistorySearch,
-          codexHome,
-          control,
-          desktopScenario,
-          executorLogPath,
-          restartDesktopApp,
-          setPhase: value => {
-            phase = value
-          },
-          workspacePath,
-        })
+        let phaseStartedAt = performance.now()
+        const reportPhase = () =>
+          console.log(
+            '[desktop-e2e-cloud-phase]',
+            JSON.stringify({
+              checkpoint: SELECTED_DESKTOP_SEGMENT,
+              phase,
+              elapsedMs: Math.round(performance.now() - phaseStartedAt),
+            })
+          )
+        try {
+          await verifyCloudCheckpoint({
+            app,
+            appBundlePath,
+            appIdentifier,
+            cloudEnvironment,
+            cloudHistorySearch,
+            codexHome,
+            control,
+            desktopScenario,
+            executorLogPath,
+            restartDesktopApp,
+            setPhase: value => {
+              reportPhase()
+              phase = value
+              phaseStartedAt = performance.now()
+            },
+            workspacePath,
+          })
+        } finally {
+          reportPhase()
+        }
         await writeFile(
           join(resultDir, 'model-requests.json'),
           `${JSON.stringify(control.modelRequests, null, 2)}\n`,

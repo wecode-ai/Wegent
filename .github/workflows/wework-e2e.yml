@@ -50,10 +50,10 @@ jobs:
       wework_desktop_e2e: ${{ steps.classify.outputs.wework_desktop_e2e }}
       wework_desktop_core_e2e: ${{ steps.classify.outputs.wework_desktop_core_e2e }}
       windows_desktop_core_e2e: ${{ steps.classify.outputs.wework_desktop_core_e2e == 'true' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'ci:all') && (github.event.action != 'labeled' || github.event.label.name == 'ci:all'))) }}
-      wework_desktop_core_e2e_matrix: ${{ steps.linux-matrix.outputs.matrix }}
+      wework_desktop_core_e2e_matrix: ${{ steps.linux-matrix.outputs.core }}
       windows_desktop_core_e2e_matrix: ${{ steps.windows-matrix.outputs.matrix }}
       wework_desktop_cloud_e2e: ${{ steps.classify.outputs.wework_desktop_cloud_e2e }}
-      wework_desktop_cloud_e2e_matrix: ${{ steps.cloud-matrix.outputs.matrix }}
+      wework_desktop_cloud_e2e_matrix: ${{ steps.linux-matrix.outputs.cloud }}
       wework_desktop_other_e2e: ${{ steps.classify.outputs.wework_desktop_other_e2e }}
       wework_desktop_other_e2e_matrix: ${{ steps.classify.outputs.wework_desktop_other_e2e_matrix }}
       wework_desktop_macos_inspector_e2e: ${{ steps.classify.outputs.wework_desktop_macos_inspector_e2e }}
@@ -119,19 +119,12 @@ jobs:
           CORE_MATRIX: ${{ steps.classify.outputs.wework_desktop_core_e2e_matrix }}
         run: node .github/scripts/balance-wework-windows-e2e.mjs >> "$GITHUB_OUTPUT"
 
-      - name: Balance Linux Core checkpoints with 50% more runners
+      - name: Balance Linux Core and Cloud checkpoints within the existing runner budget
         id: linux-matrix
         env:
           CORE_MATRIX: ${{ steps.classify.outputs.wework_desktop_core_e2e_matrix }}
-          CORE_RUNNER_SCALE: "1.5"
-        run: node .github/scripts/order-wework-linux-e2e.mjs --balance-core >> "$GITHUB_OUTPUT"
-
-      - name: Balance Cloud checkpoints with 50% more runners
-        id: cloud-matrix
-        env:
-          CORE_MATRIX: ${{ steps.classify.outputs.wework_desktop_cloud_e2e_matrix }}
-          CORE_RUNNER_SCALE: "1.5"
-        run: node .github/scripts/order-wework-linux-e2e.mjs --balance-cloud >> "$GITHUB_OUTPUT"
+          CLOUD_MATRIX: ${{ steps.classify.outputs.wework_desktop_cloud_e2e_matrix }}
+        run: node .github/scripts/order-wework-linux-e2e.mjs --balance-linux >> "$GITHUB_OUTPUT"
 
       - name: Resolve Wework E2E image
         id: image
@@ -290,6 +283,7 @@ jobs:
     timeout-minutes: 35
     outputs:
       cache-publication-ref: ${{ steps.shared-build.outputs.cache-hit == 'false' && steps.shared-build.outputs.pr-reference || '' }}
+      electron-installer-zip: ${{ steps.electron-installer.outputs.path != '' && 'wework-desktop-electron-installer-zip' || '' }}
     env:
       HOME: /root
     container:
@@ -377,6 +371,34 @@ jobs:
           backend-rs-image: ${{ needs.changes.outputs.backend_rs_image }}
           save-cache: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Locate the verified Electron ZIP used for packaging
+        id: electron-installer
+        if: steps.shared-build.outputs.cache-hit != 'true' && (contains(needs.changes.outputs.wework_desktop_core_e2e_matrix, 'workbench-mode') || contains(needs.changes.outputs.wework_desktop_core_e2e_matrix, 'startup-fault-isolation'))
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFile, readFile } from 'node:fs/promises'
+          import { join } from 'node:path'
+          import { prepareSharedElectronZip } from './wework/scripts/lib/electron-zip-cache.mjs'
+          const electronPackageRoot = 'wework/electron/node_modules/electron'
+          const directory = await prepareSharedElectronZip({
+            electronPackageRoot,
+            downloadArtifact: () => { throw new Error('The shared build did not retain its verified Electron ZIP') },
+          })
+          const { version } = JSON.parse(await readFile(join(electronPackageRoot, 'package.json'), 'utf8'))
+          const path = join(directory, `electron-v${version}-${process.platform}-${process.arch}.zip`)
+          await appendFile(process.env.GITHUB_OUTPUT, `path=${path}\n`)
+          JS
+
+      - name: Upload verified Electron installer ZIP
+        if: steps.electron-installer.outputs.path != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: wework-desktop-electron-installer-zip
+          path: ${{ steps.electron-installer.outputs.path }}
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
       - name: Inspect shared Wework desktop E2E archive
         run: |
           archive=.ci-artifacts/wework-core-e2e-build.tar.zst
@@ -385,11 +407,43 @@ jobs:
           zstd --version
           zstd -t "$archive"
 
-      - name: Upload Wework desktop Core E2E build
+      - name: Split shared Wework desktop E2E archive
+        run: node .github/scripts/wework-core-e2e-transport.mjs split .ci-artifacts/wework-core-e2e-build.tar.zst
+
+      - name: Upload Wework desktop Core E2E build part 0
         uses: actions/upload-artifact@v4
         with:
-          name: wework-desktop-core-e2e-build
-          path: .ci-artifacts/wework-core-e2e-build.tar.zst
+          name: wework-desktop-core-e2e-build-part-0
+          path: |
+            .ci-artifacts/wework-core-e2e-build.tar.zst.part-0
+            .ci-artifacts/wework-core-e2e-build.tar.zst.sha256
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      - name: Upload Wework desktop Core E2E build part 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: wework-desktop-core-e2e-build-part-1
+          path: .ci-artifacts/wework-core-e2e-build.tar.zst.part-1
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      - name: Upload Wework desktop Core E2E build part 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: wework-desktop-core-e2e-build-part-2
+          path: .ci-artifacts/wework-core-e2e-build.tar.zst.part-2
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      - name: Upload Wework desktop Core E2E build part 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: wework-desktop-core-e2e-build-part-3
+          path: .ci-artifacts/wework-core-e2e-build.tar.zst.part-3
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
@@ -473,11 +527,14 @@ jobs:
       - name: Download Wework desktop Core E2E build
         uses: actions/download-artifact@v6
         with:
-          name: wework-desktop-core-e2e-build
+          pattern: wework-desktop-core-e2e-build-part-*
+          merge-multiple: true
           path: .ci-artifacts
 
       - name: Restore Wework desktop Core E2E build
-        run: .github/scripts/restore-wework-core-e2e-build.sh
+        run: |
+          node .github/scripts/wework-core-e2e-transport.mjs join .ci-artifacts/wework-core-e2e-build.tar.zst
+          .github/scripts/restore-wework-core-e2e-build.sh
 
       - name: Set up Collaboration frontend
         if: contains(matrix.segments, 'collaboration-shared-core') || contains(matrix.segments, 'collaboration-agent-automation-chain')
@@ -498,6 +555,8 @@ jobs:
       - name: Restore verified Electron installer cache
         if: contains(matrix.segments, 'workbench-mode') || contains(matrix.segments, 'startup-fault-isolation')
         uses: ./.github/actions/prepare-electron-installer-cache
+        with:
+          shared-zip-artifact: ${{ needs.build-wework-desktop-core-e2e.outputs.electron-installer-zip }}
 
       - name: Install Electron for native startup and schema verification
         if: contains(matrix.segments, 'workbench-mode') || contains(matrix.segments, 'startup-fault-isolation')
@@ -995,11 +1054,14 @@ jobs:
       - name: Download shared Wework desktop E2E build
         uses: actions/download-artifact@v6
         with:
-          name: wework-desktop-core-e2e-build
+          pattern: wework-desktop-core-e2e-build-part-*
+          merge-multiple: true
           path: .ci-artifacts
 
       - name: Restore shared Wework desktop E2E build
-        run: .github/scripts/restore-wework-core-e2e-build.sh
+        run: |
+          node .github/scripts/wework-core-e2e-transport.mjs join .ci-artifacts/wework-core-e2e-build.tar.zst
+          .github/scripts/restore-wework-core-e2e-build.sh
 
       - name: Restore shared Python dependencies
         uses: ./.github/actions/setup-python-uv-cache
@@ -1034,17 +1096,9 @@ jobs:
           go-version: "1.25.9"
           cache: false
 
-      - name: Prepare Remote Docker event recovery from the shared native build
+      - name: Verify Remote Docker fixture daemon
         if: contains(matrix.segments, 'conversation-event-remote-docker')
-        env:
-          EVENT_DEVICE_BASE_IMAGE: ${{ needs.changes.outputs.desktop_image }}
-        run: |
-          docker info >/dev/null
-          image="wework-event-remote:ci-${GITHUB_RUN_ID}"
-          node .github/scripts/prepare-event-remote-device.mjs \
-            "$EVENT_DEVICE_BASE_IMAGE" \
-            "$GITHUB_WORKSPACE/.ci-artifacts/wework-core-e2e-build" "$image"
-          echo "WEWORK_E2E_REMOTE_IMAGE=$image" >> "$GITHUB_ENV"
+        run: docker info >/dev/null
 
       - name: Prepare real mailbox server runtime
         if: contains(matrix.segments, 'stand-in-email')
@@ -1070,6 +1124,9 @@ jobs:
           WEWORK_E2E_RELEASE_ASSET_TOKEN: ${{ contains(matrix.segments, 'plugin-legacy-upgrade') && github.token || '' }}
           WEWORK_E2E_SEGMENTS: ${{ matrix.segments }}
           WEWORK_E2E_DWS_FIXTURE_DIR: ${{ github.workspace }}/.ci-artifacts/dws-account-auth
+          WEWORK_E2E_REMOTE_IMAGE_BASE: ${{ contains(matrix.segments, 'conversation-event-remote-docker') && needs.changes.outputs.desktop_image || '' }}
+          WEWORK_E2E_REMOTE_IMAGE_ARTIFACT: ${{ github.workspace }}/.ci-artifacts/wework-core-e2e-build
+          WEWORK_E2E_REMOTE_IMAGE: ${{ contains(matrix.segments, 'conversation-event-remote-docker') && format('wework-event-remote:ci-{0}', github.run_id) || '' }}
         run: |
           WEWORK_E2E_SEGMENTS="$(node .github/scripts/order-wework-linux-e2e.mjs)"
           echo "checkpoints=$WEWORK_E2E_SEGMENTS" >> "$GITHUB_OUTPUT"
@@ -1189,11 +1246,14 @@ jobs:
       - name: Download shared Wework desktop E2E build
         uses: actions/download-artifact@v6
         with:
-          name: wework-desktop-core-e2e-build
+          pattern: wework-desktop-core-e2e-build-part-*
+          merge-multiple: true
           path: .ci-artifacts
 
       - name: Restore shared Wework desktop E2E build
-        run: .github/scripts/restore-wework-core-e2e-build.sh
+        run: |
+          node .github/scripts/wework-core-e2e-transport.mjs join .ci-artifacts/wework-core-e2e-build.tar.zst
+          .github/scripts/restore-wework-core-e2e-build.sh
 
       - name: Run Wework desktop ${{ matrix.name }} E2E
         env:
@@ -1380,13 +1440,20 @@ jobs:
         if: steps.publication.outputs.required == 'true'
         uses: actions/download-artifact@v6
         with:
-          name: wework-desktop-core-e2e-build
+          pattern: wework-desktop-core-e2e-build-part-*
+          merge-multiple: true
           path: .ci-artifacts
 
       - name: Publish PR-scoped Wework desktop build cache
         if: steps.publication.outputs.required == 'true'
         working-directory: .ci-artifacts
         run: |
+          archive=wework-core-e2e-build.tar.zst
+          expected="$(cat "$archive.sha256")"
+          [[ "$expected" =~ ^[a-f0-9]{64}$ ]]
+          for part in 0 1 2 3; do test -s "$archive.part-$part"; done
+          cat "$archive.part-0" "$archive.part-1" "$archive.part-2" "$archive.part-3" > "$archive"
+          printf '%s  %s\n' "$expected" "$archive" | sha256sum -c -
           oras push --artifact-type application/vnd.wegent.wework-core-e2e-build.v1 \
             "$CACHE_PUBLICATION_REF" wework-core-e2e-build.tar.zst:application/zstd
 
@@ -1472,7 +1539,7 @@ jobs:
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.macos-build.outputs.cache-hit != 'true' && (env.MACOS_COMPLETE_BUILD == 'true' || steps.macos-build.outputs.executor-built-during-packaging == 'true')
         env:
           CACHE_PR_NUMBER: ${{ github.event.pull_request.number }}
-          EXECUTOR_CACHE_VARIANT: ${{ env.MACOS_COMPLETE_BUILD == 'true' && 'pr' || 'opt0-pr' }}
+          EXECUTOR_CACHE_VARIANT: ${{ steps.macos-build.outputs.executor-opt-level == '0' && 'opt0-pr' || 'pr' }}
         run: |
           owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
           digest="$(node .github/scripts/macos-e2e-source-digest.mjs executor)"

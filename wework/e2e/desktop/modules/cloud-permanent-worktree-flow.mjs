@@ -208,12 +208,28 @@ export async function verifyCloudPermanentWorktree({
 }
 
 async function removeCloudPermanentWorktree({ control, cloudEnvironment, projectId, path }) {
-  await control.command('clickWhenEnabled', `[data-testid="project-menu-${projectId}"]`, {
-    visible: true,
-  })
-  await control.command('clickWhenEnabled', `[data-testid="remove-project-${projectId}"]`, {
-    visible: true,
-  })
+  const menuTrigger = `[data-testid="project-menu-${projectId}"]`
+  const expandedBefore = await control
+    .command('getAttribute', menuTrigger, { value: 'aria-expanded' })
+    .catch(() => null)
+  await control.command('clickWhenEnabled', menuTrigger, { visible: true })
+  const expandedAfterClick = await control
+    .command('getAttribute', menuTrigger, { value: 'aria-expanded' })
+    .catch(() => null)
+  try {
+    await control.command('clickWhenEnabled', `[data-testid="remove-project-${projectId}"]`, {
+      visible: true,
+    })
+  } catch (error) {
+    const expandedAfterFailure = await control
+      .command('getAttribute', menuTrigger, { value: 'aria-expanded' })
+      .catch(() => null)
+    console.log(
+      '[desktop-e2e-project-removal-menu]',
+      JSON.stringify({ projectId, expandedBefore, expandedAfterClick, expandedAfterFailure })
+    )
+    throw error
+  }
   await control.command(
     'clickWhenEnabled',
     `[data-testid="remove-project-dialog-${projectId}-confirm-button"]`

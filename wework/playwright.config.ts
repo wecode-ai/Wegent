@@ -67,7 +67,9 @@ export default defineConfig({
       },
     },
     {
-      command: `pnpm exec vite --host 127.0.0.1 --port ${port} --mode e2e`,
+      // Use the real production renderer bundling, including Lucide's lazy catalog.
+      // The dev optimizer exposes thousands of individual modules on cold navigation.
+      command: `pnpm exec vite build --mode e2e --outDir test-results/browser-e2e-build && pnpm exec vite preview --mode e2e --outDir test-results/browser-e2e-build --host 127.0.0.1 --port ${port} --strictPort`,
       url: baseURL,
       reuseExistingServer: !process.env.CI,
       timeout: 120000,

@@ -517,13 +517,47 @@ export async function verifyPluginScopeBoundaries({
       })
       // Category previews only mount four rows; search the already-loaded cold catalog.
       await control.command('fill', testId('plugins-search-input'), { value: PLUGIN_DISPLAY_NAME })
-      const localCatalogRow = await waitForTestIdByText(
-        control,
-        'body',
-        'plugin-marketplace-row-',
-        PLUGIN_DISPLAY_NAME,
-        timeoutMs
-      )
+      let localCatalogRow
+      try {
+        localCatalogRow = await waitForTestIdByText(
+          control,
+          'body',
+          'plugin-marketplace-row-',
+          PLUGIN_DISPLAY_NAME,
+          timeoutMs
+        )
+      } catch (error) {
+        // Preserve the failed cold-load assertion. Read only diagnostic metadata
+        // afterwards to distinguish a missing local marketplace from renderer state.
+        const [catalog, renderer] = await Promise.allSettled([
+          requestPluginExecutor(control, 'codex.app_server_request', {
+            method: 'plugin/list',
+            params: { cwds: null, marketplaceKinds: ['local'] },
+          }),
+          control
+            .command('snapshot', 'body')
+            .then(value =>
+              JSON.parse(value).testIds.filter(id => id.startsWith('plugin-marketplace-row-'))
+            ),
+        ])
+        const markets =
+          catalog.status === 'fulfilled' ? catalog.value.payload?.result?.marketplaces : null
+        const localMarket = Array.isArray(markets)
+          ? markets.find(market => market?.name === PLUGIN_MARKETPLACE_NAME)
+          : null
+        result.healthyColdCatalogFailure = {
+          localListStatus: catalog.status === 'fulfilled' ? catalog.value.status : catalog.status,
+          localMarketplacePresent: Array.isArray(markets) ? Boolean(localMarket) : null,
+          localPluginCount: Array.isArray(localMarket?.plugins) ? localMarket.plugins.length : null,
+          marketplaceCount: Array.isArray(markets) ? markets.length : null,
+          visibleCatalogRows: renderer.status === 'fulfilled' ? renderer.value : null,
+        }
+        console.log(
+          '[plugin-boundary-e2e] healthy cold catalog diagnostics',
+          result.healthyColdCatalogFailure
+        )
+        throw error
+      }
       result.healthyColdLoad = {
         deviceId: bId,
         localCatalogRow,

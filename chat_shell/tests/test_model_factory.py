@@ -9,6 +9,8 @@ provider detection (_detect_provider), and integration of think_config
 into create_from_config.
 """
 
+import subprocess
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -23,6 +25,31 @@ from chat_shell.models.factory import (
     _supports_developer_role,
 )
 from chat_shell.models.openai_reasoning import ChatOpenAIWithReasoning
+
+
+def test_factory_loads_only_selected_provider_sdk(tmp_path):
+    """A fresh process must not import unrelated model SDKs at startup."""
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from chat_shell.models.factory import LangChainModelFactory
+providers = ("langchain_openai", "langchain_anthropic", "langchain_google_genai")
+assert all(provider not in sys.modules for provider in providers)
+LangChainModelFactory.create_from_config({
+    "model": "openai", "model_id": "gpt-4", "api_key": "test-key",
+    "base_url": "http://127.0.0.1:1/v1",
+})
+assert "langchain_openai" in sys.modules
+assert all(provider not in sys.modules for provider in providers[1:])
+""",
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+
 
 # ---------------------------------------------------------------------------
 # _extract_think_params

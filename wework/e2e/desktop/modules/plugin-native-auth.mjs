@@ -6,6 +6,8 @@ import {
   holdInstalledPluginRow,
   holdPluginWriteLease,
   observePausedPluginWrites,
+  readPluginRowWait,
+  readPluginWriteLeaseTtl,
 } from './plugin-write-lease.mjs'
 import { managedRoot } from './managed-plugin-root.mjs'
 import { requestPluginExecutor, until } from './plugin-regression-fixture.mjs'
@@ -14,6 +16,60 @@ const manageSites = '[data-testid="plugin-connection-manage-group:sites"]'
 const sourceAction = '[data-testid="plugin-connector-source-continue"]'
 const detailError = '[data-testid="plugin-detail-action-error"]'
 const logoutStepMs = 3_000
+
+async function readNativeWriteState(cloud, installedId) {
+  const rows = await cloud.queryDatabase(
+    `SELECT name, CAST(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.writeRevision')),0) AS SIGNED) AS revision
+     FROM kinds WHERE id=%s AND user_id=1 AND kind='InstalledPlugin' AND namespace='default'`,
+    [installedId]
+  )
+  assert.equal(rows.length, 1)
+  assert.ok(Number.isSafeInteger(rows[0].revision) && rows[0].revision >= 0)
+  return rows[0]
+}
+
+async function withBlockedNativeAuth({ cloud, installedId, signalAutomaticRetry }, run) {
+  const backgroundRow = await holdInstalledPluginRow(cloud, installedId)
+  let wait
+  let result
+  let before
+  try {
+    await signalAutomaticRetry()
+    wait = await backgroundRow.waitFor('blocked')
+    result = await run()
+    assert.equal(
+      await readPluginRowWait(cloud, wait),
+      1,
+      'Native authorization must still be waiting when the independent plugin mutation finishes'
+    )
+    await backgroundRow.assertHeld()
+    before = await readNativeWriteState(cloud, installedId)
+    assert.ok((await readPluginWriteLeaseTtl(cloud, before.name)) > 0)
+  } finally {
+    await backgroundRow.release()
+  }
+  // The separate credential enrollment can fail because this scenario removes
+  // its local source. The real authorization transaction must still commit and
+  // release its lease before exposing the next contention fixture.
+  const after = await until(
+    async () => {
+      if (
+        (await readPluginWriteLeaseTtl(cloud, before.name)) !== -2 ||
+        (await readPluginRowWait(cloud, wait)) !== 0
+      ) {
+        return null
+      }
+      return readNativeWriteState(cloud, installedId)
+    },
+    state => state !== null && state.revision > before.revision,
+    'Native background authorization did not advance its revision and release its lease'
+  )
+  console.info('[desktop-e2e-native-auth] background authorization recovered', {
+    beforeRevision: before.revision,
+    afterRevision: after.revision,
+  })
+  return result
+}
 
 async function openNativePluginDetail(control, installedId) {
   await control.command('clickWhenEnabled', '[data-testid="plugins-button"]')
@@ -574,18 +630,26 @@ export async function verifyPluginNativeAuth({
       assert.equal(response.payload.result.localCompleted, true)
       return response.payload.result
     }
-    const backgroundRow = await holdInstalledPluginRow(cloud, installedId)
-    try {
-      await signalAutomaticRetry()
-      await backgroundRow.waitFor('blocked')
+    const blockedAuth = {
+      cloud,
+      installedId,
+      signalAutomaticRetry,
+    }
+    const id = await withBlockedNativeAuth(blockedAuth, async () => {
       const installed = await sync({ action: 'install', targetId: release.pluginId })
       const id = Number(installed.operation.plugin.metadata.labels.id)
       assert.ok(await managedRoot(executorHome, id))
-      const upgrade = await cloud.publishPluginRelease({
-        slug,
-        version: '1.0.1',
-        skills: { [slug]: `${slug} updated` },
-      })
+      assert.equal(installed.operation.plugin.spec.version, '1.0.0')
+      return id
+    })
+    // Publishing a release is fixture preparation and can outlast the Native
+    // write budget. Keep it outside the real blocked authorization window.
+    const upgrade = await cloud.publishPluginRelease({
+      slug,
+      version: '1.0.1',
+      skills: { [slug]: `${slug} updated` },
+    })
+    await withBlockedNativeAuth(blockedAuth, async () => {
       const updated = await sync({
         action: 'update',
         targetId: id,
@@ -600,9 +664,7 @@ export async function verifyPluginNativeAuth({
       )
       await sync({ action: 'uninstall', targetId: id })
       assert.equal(await managedRoot(executorHome, id), null)
-    } finally {
-      await backgroundRow.release()
-    }
+    })
     await verifyContendedNativeLogout({
       cloud,
       control,

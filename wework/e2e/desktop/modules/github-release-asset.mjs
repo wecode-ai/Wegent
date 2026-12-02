@@ -18,9 +18,24 @@ export async function fetchGithubReleaseAsset({
   )
   const asset = (await metadata.json()).assets.find(item => item.name === name)
   assert.ok(Number.isSafeInteger(asset?.id) && asset.id > 0, `Release asset is missing: ${name}`)
-  return fetchImpl(`${base}/assets/${asset.id}?download=1`, {
+  const response = await fetchImpl(`${base}/assets/${asset.id}?download=1`, {
     headers: { ...headers, accept: 'application/octet-stream' },
     redirect,
     signal,
   })
+  if (response.status >= 400) {
+    console.error(
+      '[desktop-e2e-release-asset]',
+      JSON.stringify({
+        repository,
+        tag,
+        name,
+        assetId: asset.id,
+        status: response.status,
+        requestId: response.headers.get('x-github-request-id'),
+        date: response.headers.get('date'),
+      })
+    )
+  }
+  return response
 }

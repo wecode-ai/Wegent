@@ -13,16 +13,13 @@ Usage:
 """
 
 import logging
+from importlib import import_module
 from typing import Any
 
-from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models import BaseChatModel
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_openai import ChatOpenAI
 
 from shared.telemetry.decorators import add_span_event, trace_sync
 
-from .openai_reasoning import ChatOpenAIWithReasoning
 from .providers import PROVIDER_ALIASES, detect_provider
 
 logger = logging.getLogger(__name__)
@@ -127,10 +124,10 @@ class LangChainModelFactory:
     - Google (gemini-*)
     """
 
-    # Provider-specific model classes and their parameter mappings
+    # Load only the selected provider SDK; constructing the factory is not model use.
     _PROVIDER_CONFIG = {
         "openai": {
-            "class": ChatOpenAI,
+            "class": ("langchain_openai", "ChatOpenAI"),
             "params": lambda cfg, kw: {
                 "model": cfg["model_id"],
                 "api_key": cfg["api_key"],
@@ -157,7 +154,7 @@ class LangChainModelFactory:
             },
         },
         "anthropic": {
-            "class": ChatAnthropic,
+            "class": ("langchain_anthropic", "ChatAnthropic"),
             "params": lambda cfg, kw: {
                 "model": cfg["model_id"],
                 # Anthropic client requires api_key. If missing but using custom base_url (proxy),
@@ -190,7 +187,7 @@ class LangChainModelFactory:
             },
         },
         "google": {
-            "class": ChatGoogleGenerativeAI,
+            "class": ("langchain_google_genai", "ChatGoogleGenerativeAI"),
             "params": lambda cfg, kw: {
                 "model": cfg["model_id"],
                 # Google client requires api_key. If missing but using custom base_url (proxy),
@@ -320,9 +317,13 @@ class LangChainModelFactory:
 
         # Use ChatOpenAIWithReasoning for OpenAI providers with think_config
         # to capture reasoning_content from non-standard API responses
-        model_class = provider_cfg["class"]
-        if use_reasoning_wrapper and model_class is ChatOpenAI:
+        if use_reasoning_wrapper:
+            from .openai_reasoning import ChatOpenAIWithReasoning
+
             model_class = ChatOpenAIWithReasoning
+        else:
+            module_name, class_name = provider_cfg["class"]
+            model_class = getattr(import_module(module_name), class_name)
 
         add_span_event("instantiating_model_class", {"class": model_class.__name__})
         model = model_class(**params)

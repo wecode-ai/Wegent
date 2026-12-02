@@ -20,6 +20,22 @@ async function installedPluginName(cloud, installedId, userId) {
   return rows[0].name
 }
 
+export async function readPluginWriteLeaseTtl(cloud, name, userId = 1) {
+  const { stdout } = await run(
+    redisCliBinary(),
+    [
+      '-h',
+      '127.0.0.1',
+      '-p',
+      String(cloud.redisPort),
+      'PTTL',
+      `wegent:plugin-write:${userId}:${name}`,
+    ],
+    { timeout: 1000 }
+  )
+  return Number(stdout.trim())
+}
+
 /** A separate process owns a real token-checked lease, never a fake response. */
 export async function holdPluginWriteLease(cloud, item, userId = 1) {
   const installedId = typeof item === 'number' ? item : item?.installedId
@@ -143,6 +159,17 @@ export async function holdInstalledPluginRow(cloud, installedId, userId = 1) {
   }
 }
 
+export async function readPluginRowWait(cloud, wait) {
+  assert.ok(wait.requestingTransactionId && wait.blockingTransactionId)
+  // Independent inserts can replace physical lock IDs without ending the wait.
+  const [row] = await cloud.queryDatabase(
+    `SELECT EXISTS(SELECT 1 FROM performance_schema.data_lock_waits
+     WHERE REQUESTING_ENGINE_TRANSACTION_ID = %s AND BLOCKING_ENGINE_TRANSACTION_ID = %s) AS pending`,
+    [wait.requestingTransactionId, wait.blockingTransactionId]
+  )
+  return row.pending
+}
+
 export async function holdDeviceRegistrationRow(cloud, userId, recordId) {
   assert.ok(Number.isSafeInteger(recordId) && recordId > 0)
   return holdPluginCoordinationFault(cloud, 'device-row', userId, recordId)
@@ -261,7 +288,18 @@ export async function holdPluginCoordinationFault(cloud, mode, userId = 1, recor
   try {
     await waitFor('ready')
   } catch (error) {
-    await release()
+    if (mode === 'lease') {
+      try {
+        console.error('[desktop-e2e-lease-acquisition]', {
+          remainingTtlMs: await readPluginWriteLeaseTtl(cloud, recordId, userId),
+        })
+      } catch {
+        console.error('[desktop-e2e-lease-acquisition] could not read the remaining TTL')
+      }
+    }
+    await release().catch(cleanupError =>
+      console.error('Redis lease helper cleanup failed', cleanupError)
+    )
     throw error
   }
   return { events, waitFor, release }

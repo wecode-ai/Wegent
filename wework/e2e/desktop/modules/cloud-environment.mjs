@@ -57,9 +57,11 @@ const CLOUD_DEVICE_LIFECYCLE_SIBLING_VERSION = '998.0.2'
 export const MANAGED_CLOUD_SANDBOX_ID = 'wework-e2e-managed-cloud-sandbox'
 const MYSQL_READY_TIMEOUT_MS = 60_000
 const MYSQL_HELPER = join(repoDir, 'wework', 'e2e', 'desktop', 'support', 'mysql-helper.py')
+const backendUvRunArgs =
+  process.env.WEWORK_E2E_BACKEND_DEPENDENCIES_READY === 'true' ? ['run', '--no-sync'] : ['run']
 
 async function mysqlRequest(request) {
-  const output = await commandOutputAsync('uv', ['run', 'python', MYSQL_HELPER], {
+  const output = await commandOutputAsync('uv', [...backendUvRunArgs, 'python', MYSQL_HELPER], {
     cwd: join(repoDir, 'backend'),
     env: {
       ...process.env,
@@ -107,7 +109,7 @@ async function waitForProcessUrl(url, child, message) {
   throw new Error(message)
 }
 
-async function startMysqlServer(logPath) {
+async function startMysqlServer(logPath, observePreparation) {
   const mysqlBinary = process.env.WEWORK_E2E_MYSQLD_BIN?.trim() || 'mysqld'
   const dataDirectory = join(resultDir, `cloud-mysql-${process.pid}`)
   await rm(dataDirectory, { recursive: true, force: true })
@@ -115,7 +117,7 @@ async function startMysqlServer(logPath) {
 
   const initializeArgs = ['--no-defaults', '--initialize-insecure', `--datadir=${dataDirectory}`]
   if (process.platform !== 'win32') initializeArgs.push('--user=root')
-  await runChecked(mysqlBinary, initializeArgs)
+  await observePreparation('mysql-initialize', () => runChecked(mysqlBinary, initializeArgs))
 
   const port = await reservePort()
   const socketPath = join(tmpdir(), `wework-mysql-${process.pid}.sock`)
@@ -150,7 +152,9 @@ async function startMysqlServer(logPath) {
     port,
   }
   try {
-    await waitForMysqlReady(connectionOptions, server, logPath)
+    await observePreparation('mysql-ready', () =>
+      waitForMysqlReady(connectionOptions, server, logPath)
+    )
   } catch (error) {
     await stopProcessGroup(server)
     throw error
@@ -439,7 +443,7 @@ class RealCloudEnvironment {
     this.redisPort = redisServer.port
     this.redis = redisServer.redis
     const mysqlServer = await this.observePreparation('mysql-start', () =>
-      startMysqlServer(this.mysqlLogPath)
+      startMysqlServer(this.mysqlLogPath, this.observePreparation)
     )
     this.mysql = mysqlServer.server
     this.mysqlConnectionOptions = mysqlServer.connectionOptions
@@ -500,7 +504,7 @@ class RealCloudEnvironment {
       this.setExecutorLatestVersion('1.0.0')
     )
     await this.observePreparation('database-migrate', () =>
-      runChecked('uv', ['run', 'alembic', 'upgrade', 'head'], {
+      runChecked('uv', [...backendUvRunArgs, 'alembic', 'upgrade', 'head'], {
         cwd: backendDirectory,
         env: backendEnv,
       })
@@ -564,7 +568,7 @@ class RealCloudEnvironment {
     this.pythonBackend = spawn(
       'uv',
       [
-        'run',
+        ...backendUvRunArgs,
         'python',
         '-u',
         '-m',
@@ -657,14 +661,16 @@ class RealCloudEnvironment {
   resourceSamples = 0
 
   async snapshotResourceUsage() {
+    // MySQL 8.0 Bug #35239372: digest index scans can expose discarded rows
+    // from concurrent first executions. Table scans only visit allocated rows.
     const [rows, info] = await Promise.all([
       mysqlRequest({
         ...this.mysqlConnectionOptions,
         operation: 'query',
-        // MySQL bug 35239372 exposes discarded digest slots through this index.
         sql: `SELECT DIGEST AS digest, DIGEST_TEXT AS statementPattern, COUNT_STAR AS statements,
                      SUM_ROWS_EXAMINED AS rowsExamined, FIRST_SEEN AS firstSeen, LAST_SEEN AS lastSeen
-              FROM performance_schema.events_statements_summary_by_digest IGNORE INDEX (SCHEMA_NAME)
+              FROM performance_schema.events_statements_summary_by_digest
+              IGNORE INDEX (SCHEMA_NAME)
               WHERE SCHEMA_NAME = %s AND DIGEST IS NOT NULL
               UNION ALL
               SELECT NULL, NULL, VARIABLE_VALUE, 0, NULL, NULL
@@ -779,10 +785,14 @@ class RealCloudEnvironment {
 
   async publishOfficialSmartApp(sourcePath) {
     assert.ok(this.backendEnv, 'Cloud backend environment is not initialized')
-    await runChecked('uv', ['run', 'python', 'scripts/publish_official_smart_app.py', sourcePath], {
-      cwd: join(repoDir, 'backend'),
-      env: this.backendEnv,
-    })
+    await runChecked(
+      'uv',
+      [...backendUvRunArgs, 'python', 'scripts/publish_official_smart_app.py', sourcePath],
+      {
+        cwd: join(repoDir, 'backend'),
+        env: this.backendEnv,
+      }
+    )
   }
 
   async seedPluginAutoUpdateFixtures(count = 6) {
@@ -854,7 +864,7 @@ class RealCloudEnvironment {
     const output = await commandOutputAsync(
       'uv',
       [
-        'run',
+        ...backendUvRunArgs,
         'python',
         'scripts/publish_official_plugin.py',
         prebuilt?.path ?? packageRoot,
