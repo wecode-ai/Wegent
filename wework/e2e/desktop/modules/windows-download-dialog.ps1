@@ -147,9 +147,11 @@ if ($Action -eq 'context-menu') {
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
         [System.Windows.Automation.ControlType]::MenuItem)
     $labels = $env:WEWORK_E2E_DOWNLOAD_MENU_LABELS | ConvertFrom-Json
+    $observed = [System.Collections.Generic.HashSet[string]]::new()
     while ([DateTime]::UtcNow -lt $deadline) {
         foreach ($window in Find-OwnedWindows) {
             foreach ($item in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $kind)) {
+                [void]$observed.Add("$($item.Current.Name) (offscreen=$($item.Current.IsOffscreen), enabled=$($item.Current.IsEnabled))")
                 if ($item.Current.Name -in $labels -and -not $item.Current.IsOffscreen -and $item.Current.IsEnabled) {
                     $item.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
                     exit 0
@@ -158,7 +160,7 @@ if ($Action -eq 'context-menu') {
         }
         Start-Sleep -Milliseconds 80
     }
-    throw 'Could not find the native embedded-browser Save As menu item'
+    throw "Native menu lookup at ($X,$Y) expected [$($labels -join ', ')]; observed [$($observed -join ', ')]"
 }
 
 $existing = $env:WEWORK_E2E_DOWNLOAD_EXISTING_DIALOGS | ConvertFrom-Json

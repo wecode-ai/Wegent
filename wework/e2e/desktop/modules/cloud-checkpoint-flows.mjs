@@ -16,6 +16,7 @@ import { access, readFile } from 'node:fs/promises'
 import { verifyRiskyCommandApproval } from './risky-command-approval-flow.mjs'
 import { verifyPluginUpgrade } from './plugin-upgrade-flow.mjs'
 import { verifyCreatorAuthenticationToolkit } from './plugin-flows.mjs'
+import { assertMovedProject, moveTaskToProject } from './task-project-move.mjs'
 import { basename } from 'node:path'
 
 import { verifyShortConversationLayout } from './conversation-layout.mjs'
@@ -1269,6 +1270,26 @@ async function verifyCloudCheckpoint({
         await rpc('runtime.codex.app_server.restart', {})
         await withScenario(recovery, () => recovery.verify(control))
       })
+      setPhase('cloud-move-task-between-projects')
+      const source = await verifySubmittedTask()
+      const threadId = await withCloudRuntimeRequest(cloudEnvironment, async request => {
+        const { task } = await request('runtime.tasks.get', { address: source }, source.deviceId)
+        assert.ok(task?.threadId, 'Cloud move source did not expose its existing session')
+        return task.threadId
+      })
+      const destination = join(resultDir, 'task-move-target')
+      await mkdir(destination, { recursive: true })
+      await createCloudProjectFixture(control, destination)
+      const sourceRow = `[data-testid="runtime-local-task-row-${source.taskId}"]`
+      await control.command('clickWhenEnabled', sourceRow, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+      const moved = await moveTaskToProject(
+        control,
+        basename(destination),
+        { ...source, threadId },
+        DEFAULT_STEP_TIMEOUT_MS
+      )
+      await restartDesktopApp()
+      await assertMovedProject(control, moved.projectKey, moved.address, WORKBENCH_READY_TIMEOUT_MS)
       return
     }
     case 'workspace-attachments': {
