@@ -1,3 +1,4 @@
+import { createOfficialPredictionStory } from './reply-prediction-official.scenario.mjs'
 import assert from 'node:assert/strict'
 import { createCloudConfigModelService } from '../modules/cloud-config-model-service.mjs'
 import { queueCloudQuotaGoals } from '../modules/cloud-quota-goal-recovery.mjs'
@@ -18,6 +19,7 @@ export function createDesktopScenario({ workspacePath }) {
   let usageHold
   let restartDesktopApp
   let cloud
+  let prediction
   const model = createCloudConfigModelService({
     readUsage: async () => {
       const held = usageHold
@@ -57,7 +59,12 @@ export function createDesktopScenario({ workspacePath }) {
     },
     prepareApp: model.prepareApp,
     attachServer: model.attachServer,
-    handleHttp: model.handleHttp,
+    get handlesReplyPredictions() {
+      return Boolean(prediction)
+    },
+    handleHttp(...args) {
+      return (prediction ?? model).handleHttp(...args)
+    },
     close: model.close,
     diagnostics: model.diagnostics,
     setRestartDesktopApp(restart) {
@@ -454,6 +461,16 @@ export function createDesktopScenario({ workspacePath }) {
         assert.equal((await task(fixture.taskId)).runtimeHandle?.quotaWait, undefined)
         const goal = (await rpc('runtime.tasks.goal.get', { address: fixture.address })).goal
         assert.equal(goal?.status ?? null, fixture.action === 'clear' ? null : 'paused')
+      }
+      prediction = createOfficialPredictionStory({
+        workspacePath,
+        modelResponseTimeoutMs: RECOVERY_TIMEOUT_MS,
+        cloudProject: cloudGoals.predictionProject,
+      })
+      try {
+        await prediction.verify(control)
+      } finally {
+        prediction = undefined
       }
     },
   }

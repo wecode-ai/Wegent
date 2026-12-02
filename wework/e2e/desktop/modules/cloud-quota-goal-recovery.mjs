@@ -83,6 +83,16 @@ export async function queueCloudQuotaGoals({
   }
 
   return {
+    predictionProject: {
+      request,
+      open: () =>
+        control.command(
+          'clickWhenEnabled',
+          projectRowSelector + ' [data-testid="project-new-conversation-button"]'
+        ),
+      readTask: () => readCloudProjectTask(control, cloud, workspacePath),
+      logPath: cloud.remoteExecutorLogPath,
+    },
     async verifyDurableWait() {
       const [{ address, goal, plan }] = goals
       await readQueuedTask(request, address)

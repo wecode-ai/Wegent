@@ -19,6 +19,8 @@ import { verifyRiskyCommandApproval } from './risky-command-approval-flow.mjs'
 import { verifyPluginUpgrade } from './plugin-upgrade-flow.mjs'
 import { verifyCreatorAuthenticationToolkit } from './plugin-flows.mjs'
 import { assertMovedProject, moveTaskToProject } from './task-project-move.mjs'
+import { createTemporaryChatFilePreview } from './temporary-chat-file-preview.mjs'
+import { verifyProjectMenuAttachment } from '../scenarios/temporary-chat.scenario.mjs'
 import { basename } from 'node:path'
 
 import { verifyShortConversationLayout } from './conversation-layout.mjs'
@@ -1339,8 +1341,10 @@ async function verifyCloudCheckpoint({
       await verifyCloudFileChunkIntegrity({ cloudEnvironment, workspacePath })
       setPhase('cloud-git-review')
       await verifyCloudGitReview({ cloudEnvironment, workspacePath })
-      setPhase('cloud-attachment-submit-cleanup')
+      setPhase('cloud-project-chooser')
       await verification.prepareConversation()
+      await verifyProjectMenuAttachment(control, DEFAULT_STEP_TIMEOUT_MS)
+      setPhase('cloud-attachment-submit-cleanup')
       await verifyAttachmentComposerClearsOnSubmit({ composerSelector, control })
       await verification.verifySubmittedTask()
       setPhase('cloud-attachment-sidebar')
@@ -1361,7 +1365,11 @@ async function verifyCloudCheckpoint({
       })
       const menuTask = await verification.verifySubmittedTask()
       setPhase('cloud-side-chat-image')
-      await verification.verifySideChatImage(menuTask)
+      const preview = createTemporaryChatFilePreview(workspacePath)
+      await verification.verifySideChatImage(menuTask, options => {
+        setPhase('cloud-side-chat-file-preview')
+        return withScenario(preview, () => preview.verify(control, options))
+      })
       setPhase('cloud-workspace-path-mentions')
       await verifyCloudWorkspacePathMentions(
         { composerSelector, control, workspacePath },

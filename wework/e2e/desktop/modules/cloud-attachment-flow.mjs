@@ -61,7 +61,7 @@ export function createCloudAttachmentVerification({
         workspacePath,
       })
     },
-    verifySideChatImage: async source => {
+    verifySideChatImage: async (source, verifyFilePreview) => {
       const indexPath = join(
         dirname(cloudEnvironment.remoteCodexHome),
         'runtime-work',
@@ -69,7 +69,7 @@ export function createCloudAttachmentVerification({
       )
       const readTasks = async () => JSON.parse(await readFile(indexPath, 'utf8')).tasks
       const previous = new Set(Object.keys(await readTasks()))
-      await verifySideChatImageSubmission({
+      const selectors = await verifySideChatImageSubmission({
         control,
         taskRowTestId: `runtime-local-task-row-${source.taskId}`,
         expectedCompletionText: PASTED_ZIP_COMPLETION_TEXT,
@@ -85,6 +85,7 @@ export function createCloudAttachmentVerification({
         filename: SIDE_CHAT_FILENAME,
         expectedBytes: Buffer.from(IMAGE_ARTIFACT_BASE64, 'base64'),
       })
+      await verifyFilePreview({ sourceAddress: source, sideTaskId: tasks[0][0], ...selectors })
       await control.command('click', '[data-testid="toggle-right-workspace-panel-button"]')
     },
     verifySubmittedTask: () => readCloudProjectTask(control, cloudEnvironment, workspacePath),
