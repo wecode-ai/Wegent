@@ -1115,10 +1115,12 @@ async function main() {
   const releaseAssetToken = process.env.WEWORK_E2E_RELEASE_ASSET_TOKEN
   delete process.env.WEWORK_E2E_RELEASE_ASSET_TOKEN
   validateDesktopSegmentOptions()
+  const realModel =
+    DESKTOP_SEGMENT === 'model-compatibility' ? process.env.WEWORK_E2E_REAL_MODEL : undefined
   const runsProjectPluginE2E = DESKTOP_SEGMENT === 'project-ai-settings'
   await mkdir(resultDir, { recursive: true })
   await markDesktopE2EResultActive(resultDir, { ownerProcessId: process.pid })
-  console.log(`[desktop-e2e] result directory: ${resultDir}`)
+  console.log(`[desktop-e2e] ${realModel ? 'temporary ' : ''}result directory: ${resultDir}`)
   const workspacePath = join(resultDir, 'workspace')
   const secondaryProjectPath = join(resultDir, 'Codex', 'secondary-project-root')
   const composerProjectPath = join(resultDir, 'composer-project')
@@ -1258,6 +1260,11 @@ async function main() {
   const stopAsyncDiagnostics = startAsyncResourceDiagnostics(
     join(resultDir, 'node-async-resource-diagnostics.jsonl')
   )
+  const interrupt = () => control.fail(new Error('Real model compatibility test interrupted'))
+  if (realModel) {
+    process.on('SIGINT', interrupt)
+    process.on('SIGTERM', interrupt)
+  }
   try {
     await control.start()
     // Publish bound ports for scenarios without releasing the listening sockets.
@@ -1266,6 +1273,7 @@ async function main() {
     desktopScenario = await loadDesktopScenario(process.env.WEWORK_E2E_DESKTOP_SCENARIO_MODULE, {
       appIdentifier,
       checkpoint: SELECTED_DESKTOP_SEGMENT,
+      realModel,
       async measureCheckpoint(checkpoint, run) {
         const finish = await startResourceBudget(checkpoint, cloudEnvironment, resultDir)
         try {
@@ -1361,7 +1369,7 @@ async function main() {
       executorBinary = await buildExecutor()
     }
     desktopScenario?.setExecutorBinary?.(executorBinary)
-    const desktopAppPromise = buildDesktopApp(appIdentifier, codexBinary)
+    const desktopAppPromise = buildDesktopApp(appIdentifier, codexBinary, Boolean(realModel))
     const desktopApp =
       cloudEnvironment && !localAssistantStory && desktopScenario?.requiresRemoteExecutor !== false
         ? (
@@ -1380,7 +1388,7 @@ async function main() {
     const appBinary = desktopApp.binaryPath
     appBundlePath = desktopApp.appBundlePath
     const resolvedAppCodexBinary = desktopApp.codexBinaryPath ?? codexBinary
-    if (!RUNS_PLUGIN_E2E) {
+    if (!RUNS_PLUGIN_E2E && !realModel) {
       const codexFixtureHome = desktopScenario?.codexFixtureHome ?? codexHome
       const usesModelRoutingSubscription = DESKTOP_SEGMENT === 'model-routing' || MODEL_SWITCH_ONLY
       const modelRoutingConfigToml = usesModelRoutingSubscription
@@ -1459,6 +1467,9 @@ async function main() {
     }
     const appEnvironment = {
       ...process.env,
+      WEWORK_E2E_REAL_MODEL_PROFILE: realModel
+        ? process.env.WEWORK_E2E_REAL_MODEL_PROFILE
+        : undefined,
       CODEX_BINARY_PATH: resolvedAppCodexBinary,
       CODEX_BIN: resolvedAppCodexBinary,
       CODEX_SQLITE_HOME: codexSqliteHome,
@@ -1915,7 +1926,11 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         `${JSON.stringify(control.modelRequests, null, 2)}\n`,
         'utf8'
       )
-      console.log(`Wework desktop extension scenario E2E passed. Evidence: ${resultDir}`)
+      console.log(
+        realModel
+          ? 'Wework desktop real-model scenario E2E passed.'
+          : `Wework desktop extension scenario E2E passed. Evidence: ${resultDir}`
+      )
       return
     }
 
@@ -4868,6 +4883,10 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     console.log(`Wework desktop task-flow E2E passed. Diagnostics: ${resultDir}`)
   } catch (error) {
     testFailed = true
+    if (realModel) {
+      await writeFile(join(resultDir, 'failure.txt'), String(error) + '\n', 'utf8')
+      throw error
+    }
     // Anchor the follow-up measurement to the failure itself; the diagnostic
     // captures below can consume several seconds of wall-clock time.
     const failedAt = Date.now()
@@ -5120,6 +5139,8 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         spawnSync(MACOS_LAUNCH_SERVICES_REGISTER, ['-u', appBundlePath])
       }
     })
+    process.off('SIGINT', interrupt)
+    process.off('SIGTERM', interrupt)
     let cleanupError
     if (teardownFailures.length === 0) {
       try {
