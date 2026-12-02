@@ -684,18 +684,20 @@ jobs:
         with:
           manifest-path: executor/Cargo.toml
 
+      # The filtered platform tests live in these three packages. Select them together
+      # to retain workspace dependency feature unification without compiling unrelated test targets.
       - name: Run local connector auth platform tests
         working-directory: ./executor
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/executor-target
-        run: cargo test --all-features --lib runtime_work::local_connector_auth::tests
+        run: cargo test -p wegent-executor -p wegent-native-home -p wegent-plugin-packages --all-features --lib runtime_work::local_connector_auth::tests
 
       - name: Verify health responds during Windows plugin recovery
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         working-directory: ./executor
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/executor-target
-        run: cargo test --all-features --lib app::windows_plugin_recovery_tests::named_pipe_health_responds_while_plugin_recovery_is_pending -- --exact
+        run: cargo test -p wegent-executor -p wegent-native-home -p wegent-plugin-packages --all-features --lib app::windows_plugin_recovery_tests::named_pipe_health_responds_while_plugin_recovery_is_pending -- --exact
 
       - name: Run native file platform regressions
         if: ${{ !cancelled() }}
@@ -704,17 +706,17 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/executor-target
         run: |
-          cargo test --all-features --lib runtime_work::git_connections::tests::hosting_cli_uses_path_shims_without_shell_interpolation
+          cargo test -p wegent-executor -p wegent-native-home -p wegent-plugin-packages --all-features --lib runtime_work::git_connections::tests::hosting_cli_uses_path_shims_without_shell_interpolation
           node --test --test-name-pattern='long snapshot refs' examples/hooks/turn-diff-logger/logger.test.mjs
-          cargo test --all-features --lib runtime_work::store::tests::atomic_write
+          cargo test -p wegent-executor -p wegent-native-home -p wegent-plugin-packages --all-features --lib runtime_work::store::tests::atomic_write
           cargo test -p wegent-plugin-packages --all-features --lib local::capabilities::runtime_recovery::marketplace_sources::tests
           cargo test -p wegent-plugin-packages --all-features --lib services::workbench::recovery::tests
           cargo test -p wegent-plugin-packages --all-features --lib local::capabilities::plugin_sync_protocol::tests::package_recovery_tests
           cargo test -p wegent-plugin-packages --all-features --lib local::capabilities::runtime_recovery::journal::tests
-          cargo test --all-features --lib claude_execution_home_publishes_runtime_selection_beyond_windows_max_path
+          cargo test -p wegent-executor -p wegent-native-home -p wegent-plugin-packages --all-features --lib claude_execution_home_publishes_runtime_selection_beyond_windows_max_path
           cargo test --manifest-path ../shared/rust/Cargo.toml -p wegent-filesystem --lib json_file::tests
           cargo test -p wegent-subprocess --lib line_reader::tests
-          cargo test --all-features --lib effective_instructions_tests
+          cargo test -p wegent-executor -p wegent-native-home -p wegent-plugin-packages --all-features --lib effective_instructions_tests
           cargo test -p wegent-executor --all-features --lib side_source
           cargo test --manifest-path ../shared/rust/Cargo.toml -p wegent-filesystem atomic_file::tests
           cargo test -p wegent-workspace --lib workspace_files::tests
@@ -729,8 +731,8 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/executor-target
         run: |
-          cargo test --all-features --lib worktree_metadata_can_exceed_the_windows_max_path_limit
-          cargo test --all-features --lib deferred_worktree_rebases_project_roots_using_path_identity
+          cargo test -p wegent-executor -p wegent-native-home -p wegent-plugin-packages --all-features --lib worktree_metadata_can_exceed_the_windows_max_path_limit
+          cargo test -p wegent-executor -p wegent-native-home -p wegent-plugin-packages --all-features --lib deferred_worktree_rebases_project_roots_using_path_identity
           cargo test -p wegent-executor --all-features --lib cleanup_waits_for_owned_git_on_exit_timeout_and_cancellation -- --nocapture
           cargo test -p wegent-workspace --all-features --lib pipe_lifetime_tests
 
@@ -740,7 +742,7 @@ jobs:
         working-directory: ./executor
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/executor-target
-        run: cargo test --all-features --lib clones_and_reuses_repositories_beyond_windows_max_path
+        run: cargo test -p wegent-executor -p wegent-native-home -p wegent-plugin-packages --all-features --lib clones_and_reuses_repositories_beyond_windows_max_path
 
       - name: Run bounded executor and interrupted Goal platform regressions
         if: ${{ !cancelled() }}
@@ -749,16 +751,16 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/executor-target
         run: |
-          cargo test --all-features --lib local::plugin_import::hash_tests
+          cargo test -p wegent-executor -p wegent-native-home -p wegent-plugin-packages --all-features --lib local::plugin_import::hash_tests
           cargo test -p wegent-executor --all-features --lib \
             local::backend::connection_controller::local_sync::recovery::tests::dropping_an_owner
-          cargo test --all-features --lib runtime_rpc_dispatch_fits_a_bounded_worker_stack
-          cargo test --all-features --lib agents::codex::tests::stopping_
-          cargo test --all-features --lib codex_app_server_starts_beyond_windows_max_path
-          cargo test --all-features --lib agents::codex::home::auth_tests
-          cargo test --all-features --lib agents::codex::auth_mode::tests
-          cargo test --all-features --lib closed_notification_stream
-          cargo test --all-features --lib stopped_active_goal_does_not_emit_a_terminal_result_or_discard_its_status
+          cargo test -p wegent-executor -p wegent-native-home -p wegent-plugin-packages --all-features --lib runtime_rpc_dispatch_fits_a_bounded_worker_stack
+          cargo test -p wegent-executor -p wegent-native-home -p wegent-plugin-packages --all-features --lib agents::codex::tests::stopping_
+          cargo test -p wegent-executor -p wegent-native-home -p wegent-plugin-packages --all-features --lib codex_app_server_starts_beyond_windows_max_path
+          cargo test -p wegent-executor -p wegent-native-home -p wegent-plugin-packages --all-features --lib agents::codex::home::auth_tests
+          cargo test -p wegent-executor -p wegent-native-home -p wegent-plugin-packages --all-features --lib agents::codex::auth_mode::tests
+          cargo test -p wegent-executor -p wegent-native-home -p wegent-plugin-packages --all-features --lib closed_notification_stream
+          cargo test -p wegent-executor -p wegent-native-home -p wegent-plugin-packages --all-features --lib stopped_active_goal_does_not_emit_a_terminal_result_or_discard_its_status
 
       - name: Set up Node for native package filesystem regressions
         if: ${{ !cancelled() }}
