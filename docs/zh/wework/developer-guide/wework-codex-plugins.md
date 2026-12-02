@@ -45,7 +45,7 @@ Renderer 通过白名单 Electron capability 调用列举、安装、更新、�
 
 ### 桌面内置插件升级与恢复
 
-macOS 和 Windows 在启动就绪后，按内置市场的默认安装策略异步检查插件，包括 `wework-space`、`smart-app-builder`、`wework-plugin-developer` 和 `wework-image-generation`，不会等待插件升级才进入工作台。检查同时比较版本和完整文件内容，因此相同版本号下的脚本修正也能同步到安装缓存。已是最新且配置存在的插件在其他任务运行时仍可使用；需要修改缓存或配置时才等待所有活动任务和 Codex 请求结束。
+macOS 和 Windows 在启动就绪后，按内置市场的默认安装策略异步检查插件，包括 `wework-space`、`smart-app-builder`、`wework-plugin-developer` 和 `wework-image-generation-builtin`，不会等待插件升级才进入工作台。检查同时比较版本和完整文件内容，因此相同版本号下的脚本修正也能同步到安装缓存。已是最新且配置存在的插件在其他任务运行时仍可使用；需要修改缓存或配置时才等待所有活动任务和 Codex 请求结束。
 
 升级先复制并校验暂存目录，旧缓存保留到配置提交成功；失败时恢复旧缓存，并保留已有插件的禁用状态。插件详情展示更新状态和失败重试入口。手动卸载会停止当前窗口的后台同步并等待已发出的同步请求结束；主动重新安装后恢复同步。
 
