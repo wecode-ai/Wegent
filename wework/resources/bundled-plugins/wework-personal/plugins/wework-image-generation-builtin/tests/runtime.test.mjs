@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { deflateSync } from 'node:zlib'
+import { inspectTransparency } from '../mcp/transparency.mjs'
 
 const PLUGIN = fileURLToPath(new URL('../', import.meta.url))
 const FIXTURE_KEY = 'image-fixture-secret-never-return'
@@ -38,7 +39,10 @@ async function bounded(promise, label, timeout = STEP_TIMEOUT_MS) {
   }
 }
 
-function png(red, green, blue) {
+function pngBytes(
+  scanlines,
+  { width = 1, height = 1, color = 6, depth = 8, interlace = 0, before = [], after = [] } = {}
+) {
   const chunk = (kind, data) => {
     const body = Buffer.concat([Buffer.from(kind), data])
     let crc = 0xffffffff
@@ -53,25 +57,109 @@ function png(red, green, blue) {
     return Buffer.concat([length, body, checksum])
   }
   const header = Buffer.alloc(13)
-  header.writeUInt32BE(1, 0)
-  header.writeUInt32BE(1, 4)
-  header[8] = 8
-  header[9] = 6
+  header.writeUInt32BE(width, 0)
+  header.writeUInt32BE(height, 4)
+  header[8] = depth
+  header[9] = color
+  header[12] = interlace
   return Buffer.concat([
     Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
     chunk('IHDR', header),
-    chunk('IDAT', deflateSync(Buffer.from([0, red, green, blue, 255]))),
+    ...before.map(([type, bytes]) => chunk(type, Buffer.from(bytes))),
+    chunk('IDAT', deflateSync(Buffer.from(scanlines))),
+    ...after.map(([type, bytes]) => chunk(type, Buffer.from(bytes))),
     chunk('IEND', Buffer.alloc(0)),
   ])
 }
 
+const png = (red, green, blue, alpha = 255) => pngBytes([0, red, green, blue, alpha])
 const RED = png(240, 30, 20)
 const BLUE = png(20, 40, 240)
+const TRANSPARENT = png(20, 40, 240, 0)
 const MASK = png(255, 255, 255)
 const imageResponse = (...images) => ({
   data: images.map(image => ({ b64_json: image.toString('base64') })),
 })
 const dataUrl = bytes => `data:image/png;base64,${bytes.toString('base64')}`
+
+test('Transparency inspection counts decoded pixels and bounds malformed or unsupported images', () => {
+  assert.deepEqual(inspectTransparency(BLUE, 'image/png'), {
+    status: 'absent',
+    width: 1,
+    height: 1,
+    transparent_pixels: 0,
+    pixel_count: 1,
+  })
+  assert.deepEqual(inspectTransparency(TRANSPARENT, 'image/png'), {
+    status: 'present',
+    width: 1,
+    height: 1,
+    transparent_pixels: 1,
+    pixel_count: 1,
+  })
+  // Fixed filtered bytes for the same 2x2 RGBA pixels: alpha values 255, 128, 0, 255.
+  const filtered = [
+    [0, 10, 20, 30, 255, 40, 50, 60, 128, 0, 15, 25, 35, 0, 60, 70, 80, 255],
+    [1, 10, 20, 30, 255, 30, 30, 30, 129, 1, 15, 25, 35, 0, 45, 45, 45, 255],
+    [2, 10, 20, 30, 255, 40, 50, 60, 128, 2, 5, 5, 5, 1, 20, 20, 20, 127],
+    [3, 10, 20, 30, 255, 35, 40, 45, 1, 3, 10, 15, 20, 129, 33, 33, 33, 191],
+    [4, 10, 20, 30, 255, 30, 30, 30, 129, 4, 5, 5, 5, 1, 20, 20, 20, 255],
+  ]
+  for (const raw of filtered)
+    assert.deepEqual(inspectTransparency(pngBytes(raw, { width: 2, height: 2 }), 'image/png'), {
+      status: 'present',
+      width: 2,
+      height: 2,
+      transparent_pixels: 2,
+      pixel_count: 4,
+    })
+  const palette = [
+    ['PLTE', [255, 0, 0, 0, 255, 0, 0, 0, 255]],
+    ['tRNS', [255, 128]],
+  ]
+  for (const [raw, options, transparent] of [
+    [[0, 60, 255, 70, 0], { width: 2, color: 4 }, 1],
+    [[0, 9, 10], { width: 2, color: 0, before: [['tRNS', [255, 9]]] }, 1],
+    [[0, 12, 34, 56, 78, 90, 12], { width: 2, color: 2 }, 0],
+    [
+      [0, 12, 34, 56, 78, 90, 12],
+      { width: 2, color: 2, before: [['tRNS', [0, 12, 0, 34, 0, 56]]] },
+      1,
+    ],
+    [[0, 0, 1, 2], { width: 3, color: 3, before: palette }, 1],
+    [[0, 0, 0, 0], { width: 3, color: 3, before: palette }, 0],
+  ]) {
+    const result = inspectTransparency(pngBytes(raw, options), 'image/png')
+    assert.equal(result.status, transparent ? 'present' : 'absent')
+    assert.equal(result.transparent_pixels, transparent)
+    assert.equal(result.pixel_count, options.width)
+  }
+  const badCrc = Buffer.from(TRANSPARENT)
+  badCrc[badCrc.length - 1] ^= 1
+  for (const bytes of [
+    badCrc,
+    TRANSPARENT.subarray(0, -3),
+    pngBytes([5, 0, 0, 0, 0]),
+    pngBytes([0, 0, 0, 0]),
+    pngBytes([0, 4], { color: 3, before: palette }),
+    pngBytes([0, 0, 0, 0, 0], { after: [['PLTE', [0, 0, 0]]] }),
+    pngBytes(Buffer.alloc(4096)),
+  ])
+    assert.equal(inspectTransparency(bytes, 'image/png').status, 'unverified')
+  for (const [options, reason] of [
+    [{ width: 20_000_001 }, 'pixel_limit'],
+    [{ depth: 16 }, 'unsupported_png_bit_depth'],
+    [{ interlace: 1 }, 'unsupported_png_interlace'],
+    [{ before: [['acTL', [0, 0, 0, 1, 0, 0, 0, 0]]] }, 'animated_png'],
+  ])
+    assert.equal(
+      inspectTransparency(pngBytes([0, 0, 0, 0, 0], options), 'image/png').reason,
+      reason
+    )
+  assert.equal(inspectTransparency(Buffer.from([255, 216, 255]), 'image/jpeg').status, 'absent')
+  for (const mime of ['image/webp', 'image/gif'])
+    assert.equal(inspectTransparency(TRANSPARENT, mime).status, 'unverified')
+})
 
 function testEnvironment(directory) {
   const allowed = new Set([
@@ -388,7 +476,7 @@ test(
         ' "An &quot;orange&quot; cat &amp; &lt;sunlight&gt;&#92;window&#10;second line&#13;&#10;last&#9;frame")'
       )
     )
-    f.respond(() => [200, imageResponse(BLUE)])
+    f.respond(() => [200, imageResponse(TRANSPARENT)])
     const edited = await f.client.call(
       'edit_image',
       f.args({
@@ -405,7 +493,9 @@ test(
       })
     )
     assert.equal(edited.status, 'completed')
-    const second = await saved(edited, BLUE, output)
+    const second = await saved(edited, TRANSPARENT, output)
+    assert.equal(edited.images[0].transparency.status, 'present')
+    assert.equal(edited.images[0].transparency.transparent_pixels, 1)
     assert.ok(edited.images[0].markdown.endsWith(` "${PROMPT}")`))
     assert.notEqual(first, second)
     assert.deepEqual(await readFile(first), RED)
@@ -444,6 +534,19 @@ test(
     assert.equal(form.get('background'), 'transparent')
     assert.equal(form.get('output_format'), 'png')
     assert.equal(form.get('quality'), 'high')
+    f.respond(() => [200, imageResponse(BLUE)])
+    const opaque = await f.client.call(
+      'edit_image',
+      f.args({
+        images: f.originals,
+        options: { background: 'transparent', output_format: 'png' },
+      })
+    )
+    assert.equal(opaque.status, 'partial')
+    assert.equal(opaque.error.code, 'transparency_not_confirmed')
+    await saved(opaque, BLUE, f.output)
+    assert.equal(opaque.images[0].transparency.status, 'absent')
+    assert.equal(f.requests.length, 3, 'An opaque image must not cause a second model submission')
   }
 )
 
@@ -639,7 +742,9 @@ test(
       200,
       {
         result: {
-          images: [{ bytes: BLUE.toString('base64'), metadata: { actual_prompt: revisedPrompt } }],
+          images: [
+            { bytes: TRANSPARENT.toString('base64'), metadata: { actual_prompt: revisedPrompt } },
+          ],
         },
       },
     ])
@@ -656,7 +761,9 @@ test(
     ]) {
       const result = await f.client.call(tool, f.args(args))
       assert.equal(result.status, 'completed')
-      await saved(result, BLUE, f.output, revisedPrompt, 'provider_revised')
+      await saved(result, TRANSPARENT, f.output, revisedPrompt, 'provider_revised')
+      if (tool === 'edit_image') assert.equal(result.images[0].transparency.status, 'present')
+      else assert.equal(Object.hasOwn(result.images[0], 'transparency'), false)
     }
     assert.equal(f.requests.length, 2)
     assert.ok(f.requests.every(request => request.path === '/v1/render'))

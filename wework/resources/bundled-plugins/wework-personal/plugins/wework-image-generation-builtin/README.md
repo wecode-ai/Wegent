@@ -137,7 +137,9 @@ JSON
 
 超时、取消、网络断开不会自动重发付费生成请求。已保存的部分结果会保留；状态不明时提示用户决定是否重试。配置检查不调用付费接口，仅验证本地配置与凭据存在，不能证明模型权限或余额。
 
-只有实际检查结果的 alpha 像素和前景保留情况，才能确认透明背景及去背景效果；PNG 格式、RGBA 通道或预览器棋盘格都不等于去背景成功。下述协议测试不代表真实供应商或内部网关的透明输出能力已经验证。
+仅当合并默认值和本次 `options` 后的 `background` 为 `"transparent"` 时，每张已保存图片增加 `transparency`：`status` 为 `present`（实际存在 alpha 小于 255 的像素）、`absent`（已确认没有透明像素）或 `unverified`（无法可靠检查），并可包含 `width`、`height`、`transparent_pixels`、`pixel_count` 和 `reason`。检查支持大小受限、非隔行的常见 8 位 PNG；不支持的位深、隔行、动画、WebP/GIF 或损坏数据会标为 `unverified`，JPEG 及已确认不透明的 RGB 图片标为 `absent`。未请求透明背景的生成不受影响。
+
+没有其他下载或保存错误时，透明检查不是 `present` 会返回 `status: "partial"`、`generation_state: "completed"` 和 `error.code: "transparency_not_confirmed"`；混合错误保留原错误码。已保存图片及逐图 `transparency` 均保留，不删除图片，也不自动重发。`present` 只确认存在透明像素，不证明背景已完整移除或主体完整保留；这些效果仍需检查实际图片。PNG 格式、RGBA 通道或预览器棋盘格都不是成功证据。下述协议测试不代表真实供应商或内部网关的透明输出及去背景效果已经验证。
 
 测试使用真实 Node MCP 进程、真实本地文件与本地 HTTP 模型替身，覆盖生成、编辑、配置、取消与失败路径；不代表真实供应商或 Wework 安装版已验收。运行：
 

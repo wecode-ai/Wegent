@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { ImageError, loadConfig, resolveProvider, serviceUrl } from './config.mjs'
 import { buildRequest, normalizeResponse } from './providers.mjs'
+import { inspectTransparency } from './transparency.mjs'
 
 const MAX_IMAGE_BYTES = 50 * 1024 * 1024
 const MAX_RESPONSE_BYTES = 256 * 1024 * 1024
@@ -264,10 +265,11 @@ export async function runImage(operation, args, cancellation) {
       for (const filename of args.images) inputs.push(await readInput(filename, signal))
     }
     const mask = args.mask ? await readInput(args.mask, signal) : undefined
+    const options = optionsFor(provider, args)
     const request = buildRequest(provider, {
       operation,
       prompt: args.prompt,
-      options: optionsFor(provider, args),
+      options,
       images: inputs,
       mask,
     })
@@ -307,10 +309,20 @@ export async function runImage(operation, args, cancellation) {
     const results = normalizeResponse(provider, payload)
     let failed = 0
     let firstFailure
+    let transparencyUnconfirmed = 0
     for (const [index, item] of results.entries()) {
       try {
-        const image = await saveImage(await imageBytes(item, provider, signal), directory, signal)
-        images.push(imagePresentation(image, item, args.prompt))
+        const bytes = await imageBytes(item, provider, signal)
+        const image = imagePresentation(
+          await saveImage(bytes, directory, signal),
+          item,
+          args.prompt
+        )
+        if (options.background === 'transparent') {
+          image.transparency = inspectTransparency(bytes, image.mime_type)
+          if (image.transparency.status !== 'present') transparencyUnconfirmed += 1
+        }
+        images.push(image)
       } catch (error) {
         if (signal.aborted) throw error
         failed += 1
@@ -324,6 +336,11 @@ export async function runImage(operation, args, cancellation) {
       throw new ImageError(
         'image_save_failed',
         `${failed} image result(s) could not be saved. First failure: result ${firstFailure.index}, category ${firstFailure.code}. Keep the saved images; do not automatically regenerate.`
+      )
+    if (transparencyUnconfirmed)
+      throw new ImageError(
+        'transparency_not_confirmed',
+        `${transparencyUnconfirmed} saved image result(s) did not have confirmed transparent pixels. Inspect each image's transparency metadata. Keep the saved images; do not automatically regenerate.`
       )
     return { status: 'completed', generation_state: generationState, provider: provider.id, images }
   } catch (error) {

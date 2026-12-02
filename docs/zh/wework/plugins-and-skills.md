@@ -61,6 +61,8 @@ Skill 为 AI 提供特定任务的操作说明和资源；插件可以组合 Ski
 
 用户本次明确要求的图片参数通过 `options` 覆盖所选供应商的 `defaults`；未指定的参数保留默认值，不改持久配置。要求去背景或透明底时，在供应商支持的前提下，显式设置 `background: "transparent"` 和 `output_format: "png"`，或用户指定且供应商支持的 `webp`。只写提示词不能保证透明；JSON 网关也必须映射这些参数，不能推断支持。实际检查 alpha 像素及前景保留后才能确认效果，PNG/RGBA 或棋盘格不等于去背景成功；这里不代表内部网关已经实测。
 
+仅当生效参数 `background` 为 `"transparent"` 时，插件检查已保存图片的透明像素，并返回逐图 `transparency.status`：`present` 表示实际存在 alpha 小于 255 的像素，`absent` 表示已确认不透明，`unverified` 表示无法可靠检查。支持大小受限、非隔行的常见 8 位 PNG；其他位深、隔行、动画、WebP/GIF 或损坏数据标为 `unverified`，JPEG 及已确认不透明的 RGB 图片标为 `absent`。没有其他下载或保存错误时，非 `present` 报告 `partial`、`generation_state: "completed"` 和 `transparency_not_confirmed`；混合错误保留原错误码。图片和逐图检查结果均保留，不自动重发。`present` 不证明背景已完整移除或主体完整保留；未请求透明背景的生成不受影响。
+
 CLI 执行返回 `session_id` 而没有 `exit_code` 时，应继续读取同一进程并累计标准输出，直到退出后解析最终 JSON。中间输出为空不是完成，不能因此重复提交、用列目录代替结果，或擅自用 Python 色键处理替代去背景编辑。
 
 高级配置统一使用 `{{...}}` 占位符。网关需要当前任务用户名时，推荐设置 `"headers": { "X-Task-User": "{{user.name}}" }`；`X-Task-User` 仅为请求头名称示例，请求头仅允许 `user.name` 这一身份引用。高级环境变量绑定仍可使用 `"header_env": { "X-Task-User": "WEGENT_SKILL_USER_NAME" }`。读取或保存已有配置时，旧用户名别名会归一化为 `{{user.name}}`，新配置统一使用上述写法。请求体继续使用 `{{model}}`、`{{prompt}}` 等业务参数模板，不提供身份上下文，也不执行表达式。标准 API Key 供应商无需任务身份。
