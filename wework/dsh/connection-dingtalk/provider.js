@@ -31,15 +31,20 @@ const READINESS_ERRORS = new Map([
 
 export function createProvider() {
   const identities = new Map()
+  const displayNames = new Map()
   const readCursors = createReadCursor()
   return {
     async check(ctx, input) {
-      if (input?.readiness === true) return connectionReadiness(ctx, input)
+      if (input?.readiness === true) return connectionReadiness(ctx, input, displayNames)
       let authTarget
       try {
         authTarget = await ctx.cli.describe('dingtalk')
         await requireAuthentication(ctx)
-        const account = activeAccountIdentity(await readTool(ctx, 'listProfiles'))
+        const account = await enrichAccountDisplay(
+          ctx,
+          activeAccountIdentity(await readTool(ctx, 'listProfiles')),
+          displayNames
+        )
         return { status: 'ready', authTarget, ...accountDisplay(account) }
       } catch (error) {
         return {
@@ -702,7 +707,43 @@ function accountDisplay({ profile, accountId, accountName, organizationId, organ
   return { profile, accountId, accountName, organizationId, organizationName }
 }
 
-async function connectionReadiness(ctx, { profile, sources }) {
+function nonEmptyDisplayText(value) {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
+
+async function enrichAccountDisplay(ctx, account, cache) {
+  if (!account?.profile || (account.accountName && account.organizationName)) return account
+  const cached = cache?.get(account.profile)
+  if (cached && cached.expiresAt > Date.now()) {
+    return {
+      ...account,
+      accountName: account.accountName ?? cached.accountName,
+      organizationName: account.organizationName ?? cached.organizationName,
+    }
+  }
+  try {
+    const result = await readTool(ctx, 'getSelf', { profile: account.profile })
+    const employee = Array.isArray(result?.result) ? result.result[0]?.orgEmployeeModel : undefined
+    const accountName =
+      account.accountName ??
+      nonEmptyDisplayText(employee?.orgUserName) ??
+      nonEmptyDisplayText(employee?.name) ??
+      nonEmptyDisplayText(employee?.nick)
+    const organizationName = account.organizationName ?? nonEmptyDisplayText(employee?.orgName)
+    if (cache && (accountName || organizationName)) {
+      cache.set(account.profile, {
+        accountName,
+        organizationName,
+        expiresAt: Date.now() + 5 * 60_000,
+      })
+    }
+    return { ...account, accountName, organizationName }
+  } catch {
+    return account
+  }
+}
+
+async function connectionReadiness(ctx, { profile, sources }, displayNames) {
   const details = {}
   try {
     details.authTarget = await ctx.cli.describe('dingtalk')
@@ -734,6 +775,8 @@ async function connectionReadiness(ctx, { profile, sources }) {
       }
     details.identity = readinessIdentity(selected.identity)
     await verifyAccountToken(ctx, selected.identity, readTool)
+    const enriched = await enrichAccountDisplay(ctx, selected.identity, displayNames)
+    details.identity = readinessIdentity(enriched)
     const read = await verifyMessageRead(ctx, selected.identity, sources)
     if (read === 'verified') await verifyAccountToken(ctx, selected.identity, readTool)
     return { ...details, status: 'ready', permissions: { read, reply: 'unverified' } }

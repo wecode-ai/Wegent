@@ -1044,3 +1044,85 @@ test('resolves own identity through getSelf when listProfiles omits userName', a
   assert.equal(calls.filter(call => call.tool === 'searchUsers').length, 0)
   assert.equal(calls.filter(call => call.tool === 'getSelf').length, 1)
 })
+
+test('check and readiness enrich missing account display names via getSelf with cache and fallback', async () => {
+  const authTarget = { pluginKey: 'dingtalk', connectorSlug: 'dingtalk-access' }
+  const calls = []
+  let failGetSelf = false
+  const ctx = {
+    cli: {
+      async describe(alias) {
+        assert.equal(alias, 'dingtalk')
+        return authTarget
+      },
+      async callTool(alias, input) {
+        assert.equal(alias, 'dingtalk')
+        calls.push(input.tool)
+        if (input.tool === 'componentInfo') return { version: '1.0.58', componentSource: 'managed' }
+        if (input.tool === 'authStatus')
+          return {
+            success: true,
+            authenticated: true,
+            token_valid: true,
+            corp_id: 'corp',
+            user_id: 'user',
+          }
+        if (input.tool === 'listProfiles')
+          return {
+            currentProfile: 'corp:user',
+            profiles: [
+              {
+                profile: 'corp:user',
+                corpId: 'corp',
+                userId: 'user',
+                isCurrent: true,
+                isOrgCurrent: true,
+                status: 'active',
+              },
+            ],
+          }
+        if (input.tool === 'getSelf') {
+          if (failGetSelf) throw new Error('temporary network error')
+          return {
+            success: true,
+            result: [
+              {
+                orgEmployeeModel: {
+                  openDingTalkId: 'own-from-get-self',
+                  orgUserName: 'Alice Zhang',
+                  orgName: 'Acme Corp',
+                },
+              },
+            ],
+          }
+        }
+        assert.fail(`Unexpected operation: ${input.tool}`)
+      },
+    },
+  }
+
+  const provider = createProvider()
+  const first = await provider.check(ctx)
+  assert.equal(first.status, 'ready')
+  assert.equal(first.profile, 'corp:user')
+  assert.equal(first.accountName, 'Alice Zhang')
+  assert.equal(first.organizationName, 'Acme Corp')
+
+  const second = await provider.check(ctx)
+  assert.equal(second.accountName, 'Alice Zhang')
+  assert.equal(second.organizationName, 'Acme Corp')
+  assert.equal(calls.filter(tool => tool === 'getSelf').length, 1)
+
+  const readiness = await provider.check(ctx, { readiness: true })
+  assert.equal(readiness.status, 'ready')
+  assert.equal(readiness.identity.accountName, 'Alice Zhang')
+  assert.equal(readiness.identity.organizationName, 'Acme Corp')
+  assert.equal(calls.filter(tool => tool === 'getSelf').length, 1)
+
+  failGetSelf = true
+  const fallback = await createProvider().check(ctx)
+  assert.equal(fallback.status, 'ready')
+  assert.equal(fallback.profile, 'corp:user')
+  assert.equal(fallback.accountName, undefined)
+  assert.equal(fallback.organizationName, undefined)
+})
