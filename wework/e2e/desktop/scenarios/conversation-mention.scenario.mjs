@@ -239,6 +239,7 @@ export function createDesktopScenario({
   return {
     codexConfigToml: '\n[features]\nplugins = false\n',
     requiresCloudEnvironment: CLOUD_ONLY,
+    requiresNativeCloudAuthorization: CLOUD_ONLY,
 
     prepareRemoteEnvironment({ appEnvironment, modelServerUrl }) {
       appEnvironment.CODEX_OSS_BASE_URL = loadedCompactionModelUrl(modelServerUrl)
