@@ -441,13 +441,16 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       }
     }
 
-    const settlementChecks = new Map<string, ReturnType<typeof setTimeout>>()
+    const settlementChecks = new Map<
+      string,
+      { timer: ReturnType<typeof setTimeout>; deadline: number }
+    >()
     const checkingSettlements = new Set<string>()
     const clearSettlementCheck = (address: RuntimeTaskAddress) => {
       const key = runtimeConversationKey(address)
-      const timer = settlementChecks.get(key)
-      if (timer === undefined) return
-      clearTimeout(timer)
+      const pending = settlementChecks.get(key)
+      if (!pending) return
+      clearTimeout(pending.timer)
       settlementChecks.delete(key)
     }
     const watchActiveTurnSettlement = (address: RuntimeTaskAddress) => {
@@ -458,8 +461,14 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       if (settlementChecks.has(key) || checkingSettlements.has(key)) return
 
       const check = async () => {
+        const pending = settlementChecks.get(key)
+        if (!pending || disposed) return
+        const remaining = pending.deadline - performance.now()
+        if (remaining > 0) {
+          pending.timer = setTimeout(check, Math.ceil(remaining))
+          return
+        }
         settlementChecks.delete(key)
-        if (disposed) return
         checkingSettlements.add(key)
         const expected = store.getTask(address)
         try {
@@ -495,12 +504,20 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
         }
       }
 
-      settlementChecks.set(
-        key,
-        setTimeout(() => {
-          void check()
-        }, ACTIVE_TURN_SETTLEMENT_CHECK_MS)
-      )
+      settlementChecks.set(key, {
+        deadline: performance.now() + ACTIVE_TURN_SETTLEMENT_CHECK_MS,
+        timer: setTimeout(check, ACTIVE_TURN_SETTLEMENT_CHECK_MS),
+      })
+    }
+
+    const observeTurnProgress = (payload: LifecycleEventPayload) => {
+      if (!payload.deviceId || !payload.taskId || !payload.subtaskId) return
+      const address = { deviceId: payload.deviceId, taskId: payload.taskId }
+      const pending = settlementChecks.get(runtimeConversationKey(address))
+      // Only output from the watched turn proves that its terminal event is not overdue.
+      if (pending && store.getTask(address)?.turn.id === payload.subtaskId) {
+        pending.deadline = performance.now() + ACTIVE_TURN_SETTLEMENT_CHECK_MS
+      }
     }
 
     // Restored active turns may not replay a start event after a renderer reload.
@@ -539,7 +556,9 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
         })
         watchActiveTurnSettlement(address)
       },
+      onChatChunk: observeTurnProgress,
       onBlockCreated: payload => {
+        observeTurnProgress(payload)
         const request = pendingRequestUserInputBlockPayload(payload)
         if (!request) return
         const address = matchingLifecycleAddress(store, payload)
@@ -599,7 +618,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       }
       disposed = true
       if (retryTimer !== null) clearTimeout(retryTimer)
-      for (const timer of settlementChecks.values()) clearTimeout(timer)
+      for (const { timer } of settlementChecks.values()) clearTimeout(timer)
       settlementChecks.clear()
       checkingSettlements.clear()
       reads.abort()

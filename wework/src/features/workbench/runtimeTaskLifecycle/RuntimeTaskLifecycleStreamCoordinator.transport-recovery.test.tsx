@@ -65,6 +65,8 @@ function setup() {
     services,
     resume: () => resume(),
     recover: () => handlers.onRuntimeEventLagged?.({ skipped: 0 }),
+    chunk: (subtaskId: string) =>
+      handlers.onChatChunk?.({ ...address, subtaskId, content: 'delta' }),
     startTurn: (turnId = 'turn-1') =>
       handlers.onChatStart?.({
         taskId: address.taskId,
@@ -119,6 +121,22 @@ test('reconciles a completed turn when its terminal stream event is lost', async
 
   await act(() => vi.advanceTimersByTimeAsync(30_000))
   expect(runtime.getRuntimeTask).toHaveBeenCalledOnce()
+})
+
+test('checks for a missed terminal event after output from the current turn stops', async () => {
+  vi.useFakeTimers()
+  const { runtime, mount, startTurn, chunk } = setup()
+  runtime.getRuntimeTask.mockResolvedValue(nativeTask(false, '2'))
+  mount()
+  await act(async () => startTurn())
+  await act(() => vi.advanceTimersByTimeAsync(4_000))
+  await act(async () => chunk('turn-1'))
+  await act(() => vi.advanceTimersByTimeAsync(4_000))
+  expect(runtime.getRuntimeTask).not.toHaveBeenCalled()
+  await act(async () => chunk('older-turn'))
+  await act(() => vi.advanceTimersByTimeAsync(1_000))
+  expect(runtime.getRuntimeTask).toHaveBeenCalledOnce()
+  expect(runtime.getRuntimeTranscript).toHaveBeenCalledOnce()
 })
 
 test('keeps checking an active turn without loading its transcript early', async () => {
