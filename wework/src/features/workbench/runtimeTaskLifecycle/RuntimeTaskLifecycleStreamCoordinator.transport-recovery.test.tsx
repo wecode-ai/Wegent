@@ -71,6 +71,13 @@ function setup() {
         deviceId: address.deviceId,
         subtaskId: turnId,
       }),
+    settleNativeTurn: (turnId = 'turn-1') =>
+      handlers.onRuntimeTurnUpdated?.({
+        ...address,
+        turnId,
+        status: 'settled',
+        task: nativeTask(false, '2', turnId),
+      }),
     finishTurn: (turnId, failed = false, task?: RuntimeTaskSummary) =>
       failed
         ? handlers.onChatError?.({
@@ -119,6 +126,20 @@ test('reconciles a completed turn when its terminal stream event is lost', async
 
   await act(() => vi.advanceTimersByTimeAsync(30_000))
   expect(runtime.getRuntimeTask).toHaveBeenCalledOnce()
+})
+
+test('recovers the assistant response when only native turn settlement arrives', async () => {
+  const { store, runtime, mount, startTurn, settleNativeTurn } = setup()
+  mount()
+
+  await act(async () => startTurn())
+  expect(store.getTask(address)?.turn.phase).toBe('streaming')
+
+  await act(async () => settleNativeTurn())
+
+  expect(store.getTask(address)?.turn.phase).toBe('idle')
+  expect(runtime.getRuntimeTranscript).toHaveBeenCalledOnce()
+  expect(getRuntimeConversationMessages(address).at(-1)?.content).toBe('已恢复的 AI 输出')
 })
 
 test('keeps checking an active turn without loading its transcript early', async () => {

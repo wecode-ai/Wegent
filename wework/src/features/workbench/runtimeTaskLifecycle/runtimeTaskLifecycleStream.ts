@@ -527,8 +527,28 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       },
       onRuntimeTurnUpdated: payload => {
         const address = matchingLifecycleAddress(store, payload)
-        if (address && payload.task) store.syncRuntimeTask(address, payload.task)
-        if (address && payload.status === 'started') watchActiveTurnSettlement(address)
+        if (!address) return
+        const previousTurn = store.getTask(address)?.turn
+        if (payload.task) store.syncRuntimeTask(address, payload.task)
+        if (payload.status === 'started') {
+          watchActiveTurnSettlement(address)
+          return
+        }
+        const turnId = payload.turnId
+        const execution = store.getTask(address)?.task?.executionState
+        // Native settlement cancels the active-turn watchdog. It also establishes
+        // that the transcript can recover output if the response event is lost.
+        if (
+          previousTurn?.active &&
+          turnId &&
+          (!previousTurn.id || previousTurn.id === turnId) &&
+          payload.task?.executionState?.outcome &&
+          execution?.latestTurnId === turnId &&
+          execution.outcome
+        ) {
+          store.settleFirstTurn(address, turnId, execution.outcome)
+          void reconcileTerminalTranscript(address, execution.outcome, turnId, true)
+        }
       },
       onChatStart: payload => {
         const address = matchingLifecycleAddress(store, payload)
