@@ -29,7 +29,7 @@ interface ViewportInput {
   searchMessageId?: string
   scrollElementRef?: RefObject<HTMLDivElement | null>
   measureRow(row: HTMLElement): void
-  measureRows(rows: HTMLElement[], onComplete?: () => void): void
+  measureRows(rows: HTMLElement[], onResizeBatch?: (settled: boolean) => void): void
   onLayoutChange?(reason?: ConversationLayoutChangeReason): void
 }
 interface MeasurementSnapshot {
@@ -283,10 +283,12 @@ export function createMessageListViewportPort() {
             node.querySelectorAll<HTMLElement>('[data-message-row][data-index]')
           )
           if (resize !== null) {
-            next.measureRows(rows, () => {
+            next.measureRows(rows, settled => {
               if (pendingResize !== resize || !input?.ready || !attached()) return
-              pendingResize = null
-              capture()
+              if (settled) {
+                pendingResize = null
+                capture()
+              }
               input.onLayoutChange?.('resize')
             })
           } else {
