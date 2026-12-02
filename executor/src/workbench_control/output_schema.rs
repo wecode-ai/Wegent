@@ -31,9 +31,30 @@ fn conversation() -> Value {
     )
 }
 
+fn conversation_summary() -> Value {
+    let mut summary = object(
+        json!({
+            "conversation_id":string(),"name":string(),"workspace_path":nullable(string()),
+            "project":nullable(object(json!({"project_id":string(),"name":nullable(string())}), &["project_id","name"])),
+            "belongs_to_project":{"type":"boolean"},"updated_at":{"type":"integer"},
+            "match":object(json!({"message_id":{"type":["string","integer","null"]},"cursor":nullable(string())}), &["message_id","cursor"])
+        }),
+        &[
+            "conversation_id",
+            "name",
+            "workspace_path",
+            "project",
+            "belongs_to_project",
+            "updated_at",
+        ],
+    );
+    summary["additionalProperties"] = json!(false);
+    summary
+}
+
 fn conversation_page() -> Value {
     object(
-        json!({"items":array(conversation()),"has_more":{"type":"boolean"},
+        json!({"items":array(conversation_summary()),"has_more":{"type":"boolean"},
             "next_cursor":nullable(string()),"coverage":object(json!({
                 "scope":string(),"device_id":string(),"sources":array(json!({"type":"object"})),
                 "unavailable_count":{"type":"integer"},
@@ -190,12 +211,11 @@ pub(super) fn capability(name: &str) -> Value {
             }), &["device_id","name","status","device_type","current"])),"total":{"type":"integer"}}),
             &["items", "total"],
         ),
-        "list_projects" => object(
+        "list_projects" | "search_projects" => object(
             json!({"items":array(object(json!({
-                "key":string(),"name":string(),"workspace_path":string(),
-                "roots":array(string()),"active":{"type":"boolean"}
-            }), &["key","name","workspace_path"])),"total":{"type":"integer"}}),
-            &["items", "total"],
+                "project_id":string(),"name":string(),"workspace_path":string()
+            }), &["project_id","name","workspace_path"])),"next_cursor":nullable(string())}),
+            &["items", "next_cursor"],
         ),
         "resolve_model" => object(
             json!({"device_id":string(),"name":string(),
@@ -206,13 +226,8 @@ pub(super) fn capability(name: &str) -> Value {
         "list_conversations" | "search_conversations" => conversation_page(),
         "get_conversation" | "bind_change_request" => conversation(),
         "read_conversation" => object(
-            json!({"messages":array(json!({"type":"object"})),
-            "hasMoreBefore":{"type":"boolean"},"hasMoreAfter":{"type":"boolean"},
-            "beforeCursor":nullable(string()),"afterCursor":nullable(string()),
-            "has_more_before":{"type":"boolean"},"has_more_after":{"type":"boolean"},
-            "before_cursor":nullable(string()),"after_cursor":nullable(string()),
-            "contentMayBeTruncated":{"type":"boolean"}}),
-            &["messages"],
+            json!({"messages":array(json!({"type":"object"})),"next_cursor":nullable(string())}),
+            &["messages", "next_cursor"],
         ),
         "continue_conversation" => object(
             json!({"operation":receipt(),"duplicate":{"type":"boolean"}}),

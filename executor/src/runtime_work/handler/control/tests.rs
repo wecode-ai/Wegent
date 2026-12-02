@@ -120,8 +120,8 @@ fn control_context_preserves_personal_authority_and_denies_all_dispatch_aliases(
 fn capability_contract_rejects_unknown_payloads_and_invalid_types() {
     for input in [
         json!({"query":"x","executionRequest":{}}),
-        json!({"query":"x","limit":0}),
-        json!({"query":"x","limit":"20"}),
+        json!({"query":"x","match_by":"name","count":0}),
+        json!({"query":"x","match_by":"name","count":"20"}),
         json!({}),
     ] {
         assert!(workbench_control::validate_arguments("search_conversations", &input).is_err());
@@ -132,7 +132,7 @@ fn capability_contract_rejects_unknown_payloads_and_invalid_types() {
     );
     assert!(workbench_control::validate_arguments(
         "search_conversations",
-        &json!({"query":"x","limit":20})
+        &json!({"query":"x","match_by":"name","count":20})
     )
     .is_ok());
     let valid = json!({"name":"CI","prompt":"Check CI","schedule":{"type":"interval","value":5,"unit":"minutes"},"timezone":"Asia/Shanghai"});
@@ -797,7 +797,7 @@ fn cloud_conversation_search_preserves_visible_titles_and_reports_failed_checks(
             ctx.request.auth_token = Some("synthetic-session-token".into());
             let visible_id =
                 workbench_control::conversation_id("control-test-device", "cloud-visible");
-            let search = || json!({"query":title,"scope":"current_device"});
+            let search = || json!({"query":title,"match_by":"name","scope":"current_device"});
             let result = handler
                 .control_operation(&ctx, "search_conversations", search())
                 .await
@@ -838,7 +838,7 @@ fn cloud_conversation_search_preserves_visible_titles_and_reports_failed_checks(
                 .control_operation(
                     &ctx,
                     "list_conversations",
-                    json!({"limit":100,"scope":"current_device"}),
+                    json!({"count":100,"scope":"current_device"}),
                 )
                 .await
                 .unwrap();
