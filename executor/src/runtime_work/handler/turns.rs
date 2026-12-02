@@ -3048,22 +3048,27 @@ impl RuntimeWorkRpcHandler {
             Ok(turn) => {
                 let status = settlement.status;
                 let thread_id = turn.thread_id.clone();
-                if active_turn.is_none()
+                let finished = if active_turn.is_none()
                     && request
                         .extra
                         .contains_key(command_journal::INTERRUPTED_TURN)
                 {
                     // A terminal native turn found during recovery produces no new lifecycle events.
-                    self.store.update_task(local_task_id, |link| {
-                        super::execution_control::settle_local_execution_link(link, None, status);
-                    });
-                }
-                if !self.finish_local_task(
-                    local_task_id,
-                    execution_id,
-                    Some(thread_id.clone()),
-                    status,
-                ) {
+                    self.finish_recovered_local_task(
+                        local_task_id,
+                        execution_id,
+                        Some(thread_id.clone()),
+                        status,
+                    )
+                } else {
+                    self.finish_local_task(
+                        local_task_id,
+                        execution_id,
+                        Some(thread_id.clone()),
+                        status,
+                    )
+                };
+                if !finished {
                     log_executor_event(
                         "runtime work terminal result ignored for stale execution",
                         &[

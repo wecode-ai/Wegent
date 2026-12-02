@@ -723,6 +723,30 @@ impl RuntimeWorkRpcHandler {
         thread_id: Option<String>,
         status: &str,
     ) -> bool {
+        self.finish_local_task_with_update(local_task_id, execution_id, status, |link| {
+            complete_local_execution_link(link, thread_id, status);
+        })
+    }
+
+    pub(super) fn finish_recovered_local_task(
+        &self,
+        local_task_id: &str,
+        execution_id: u64,
+        thread_id: Option<String>,
+        status: &str,
+    ) -> bool {
+        self.finish_local_task_with_update(local_task_id, execution_id, status, |link| {
+            settle_local_execution_link(link, thread_id, status);
+        })
+    }
+
+    fn finish_local_task_with_update(
+        &self,
+        local_task_id: &str,
+        execution_id: u64,
+        status: &str,
+        update: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> bool {
         let mut active = self
             .active_local_executions
             .lock()
@@ -734,7 +758,7 @@ impl RuntimeWorkRpcHandler {
             return false;
         }
         let updated = self.store.update_task(local_task_id, |link| {
-            complete_local_execution_link(link, thread_id, status);
+            update(link);
             active.remove(local_task_id);
             // Publish completion before releasing its claim, but release before any telemetry I/O.
             drop(active);

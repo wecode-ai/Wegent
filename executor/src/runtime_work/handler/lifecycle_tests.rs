@@ -486,6 +486,56 @@ async fn request_observer_does_not_wait_for_native_publication() {
 }
 
 #[test]
+fn interrupted_terminal_result_settles_only_its_current_execution() {
+    for replaced in [false, true] {
+        let (handler, root, mut request) = setup(&format!("interrupted-terminal-owner-{replaced}"));
+        request.extra.insert(
+            command_journal::INTERRUPTED_TURN.into(),
+            json!("prior-turn"),
+        );
+        let old = start_test_execution(&handler, "task-1");
+        let current = if replaced {
+            start_test_execution(&handler, "task-1")
+        } else {
+            old
+        };
+        handler.store.update_task("task-1", |link| {
+            link.goal_status = None;
+            link.runtime_handle["messages"] = json!([{"role":"user","content":"current input"}]);
+        });
+        let before = handler.local_task_link("task-1").unwrap();
+        handler.handle_turn_result(
+            "task-1",
+            old,
+            &request,
+            None,
+            Ok(crate::agents::completed_native_codex_turn(
+                "thread-1",
+                &json!({"id":"prior-turn","status":"completed","items":[]}),
+            )),
+        );
+        let after = handler.local_task_link("task-1").unwrap();
+        if replaced {
+            assert_eq!(after.execution_state, before.execution_state);
+            assert_eq!(after.runtime_handle, before.runtime_handle);
+            assert_eq!(after.status, before.status);
+            assert_eq!(after.running, before.running);
+            assert!(handler.is_current_local_task_execution("task-1", current));
+        } else {
+            assert_eq!(after.status, "done");
+            assert!(!after.running);
+            assert_eq!(
+                after.execution_state.unwrap().phase,
+                crate::runtime_work::lifecycle::NativeExecutionPhase::Idle
+            );
+            assert!(!handler.is_active_local_task("task-1"));
+            assert!(after.runtime_handle.get("messages").is_none());
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
+#[test]
 fn rpc_success_does_not_settle_admission_before_native_delivery() {
     let (handler, root, request) = setup("rpc-before-native-start");
     let execution = start_test_execution(&handler, "task-1");
