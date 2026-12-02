@@ -325,6 +325,53 @@ describe('ComponentUpdateManager', () => {
     expect(settled).not.toContain(previous)
   })
 
+  test('measures and reclaims superseded blobs on demand', async () => {
+    const fixture = await createFixture()
+    const update = await createExecutorUpdate(fixture.root, 'executor-v3')
+    const manager = createManager(
+      fixture,
+      componentFetch(update.manifest, update.assetName, update.archive)
+    )
+    expect(await manager.stageUpdateForApp(appVersion, 'beta')).toBe(true)
+    await manager.prepareStartup()
+    await manager.confirmStartup()
+
+    const blobs = join(fixture.data, 'managed-components', 'blobs', 'executor')
+    const superseded = join(blobs, 'b'.repeat(64))
+    await mkdir(superseded, { recursive: true })
+    await writeFile(join(superseded, 'payload'), 'x'.repeat(2048))
+
+    expect(await manager.componentCacheUsage()).toEqual({ directories: 1, bytes: 2048 })
+    // Measuring is read-only: the caller decides whether to reclaim.
+    expect(await readdir(blobs)).toContain('b'.repeat(64))
+
+    expect(await manager.pruneCache()).toEqual({ directories: 1, bytes: 2048 })
+    await expect(lstat(superseded)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await manager.componentCacheUsage()).toEqual({ directories: 0, bytes: 0 })
+  })
+
+  test('defers measurement instead of claiming nothing is reclaimable', async () => {
+    const fixture = await createFixture()
+    const update = await createExecutorUpdate(fixture.root, 'executor-v3')
+    const manager = createManager(
+      fixture,
+      componentFetch(update.manifest, update.assetName, update.archive)
+    )
+    expect(await manager.stageUpdateForApp(appVersion, 'beta')).toBe(true)
+    // Leaves activationInProgress set, which is the same window a trial occupies.
+    await manager.prepareStartup()
+
+    expect(await manager.componentCacheUsage()).toEqual({
+      directories: 0,
+      bytes: 0,
+      deferred: true,
+    })
+    expect(await manager.pruneCache()).toEqual({ directories: 0, bytes: 0, deferred: true })
+
+    await manager.confirmStartup()
+    expect(await manager.componentCacheUsage()).toEqual({ directories: 0, bytes: 0 })
+  })
+
   test('downloads only changed plugin code and composes it with unchanged static resources', async () => {
     const fixture = await createFixture()
     const update = await createCorePluginUpdate(fixture.root, 'updated plugin code')

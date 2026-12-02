@@ -656,3 +656,32 @@ fn stand_in_memory_tools_enforce_role_and_external_work_boundaries() {
     )
     .is_err());
 }
+
+#[test]
+fn propose_profile_schema_allows_nullable_workspace_and_branch() {
+    let schema = profile_settings_schema();
+    for workspace in [
+        &schema["properties"]["primary"]["properties"]["workspace"],
+        &schema["properties"]["roles"]["items"]["properties"]["workspace"],
+    ] {
+        assert_eq!(workspace["type"], json!(["object", "null"]));
+        assert_eq!(
+            workspace["properties"]["branch"]["type"],
+            json!(["string", "null"])
+        );
+        assert_eq!(
+            workspace["properties"]["executionMode"]["enum"],
+            json!(["current_workspace", "git_worktree"])
+        );
+    }
+    for model_options in [
+        &schema["properties"]["primary"]["properties"]["modelOptions"],
+        &schema["properties"]["roles"]["items"]["properties"]["modelOptions"],
+    ] {
+        assert_eq!(model_options["type"], json!(["object", "null"]));
+        assert_eq!(
+            model_options["properties"]["reasoning"]["type"],
+            json!("string")
+        );
+    }
+}

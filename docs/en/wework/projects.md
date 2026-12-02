@@ -566,6 +566,8 @@ In Issue activity, click an attachment link or embedded image to preview it and 
 
 ### Attachment and document previews
 
+Open an image in the Issue’s **Attachments** section. When there are multiple images, use the left and right arrows in the preview to cycle through them in attachment order, skipping other files.
+
 Open **Collaboration → project board → Issue → a file link or image in activity**. Markdown attachments render as documents, with embedded images and file links resolved from the same Issue's uploaded attachments. Ordinary web links still open the webpage. Text, code and HTML attachments display source; download other formats to obtain the original file.
 
 Image or file loading failures show an error and **Retry**, retaining the current Issue and preview location. Correct missing or ambiguous attachments, or use an explicit attachment link, then retry. Switching Issues resolves resources again instead of displaying a same-named file from the previous Issue.
