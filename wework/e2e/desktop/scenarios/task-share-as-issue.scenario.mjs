@@ -1063,6 +1063,12 @@ export function createDesktopScenario({
         await click(control, `${activePane} ${selector('send-message-button')}`)
         await wait(control, assistant, { text: reviewReply, timeoutMs: modelResponseTimeoutMs })
         await click(control, share)
+        await wait(control, dialog, { visible: true })
+        await wait(control, selector('issue-project-loading'), { visible: false })
+        assert.equal(
+          Number(await control.command('getElementCount', selector('issue-project-retry'))),
+          0
+        )
         await wait(
           control,
           `${selector('independent-issue-project')}:enabled[data-value="${expectedTarget}"]`

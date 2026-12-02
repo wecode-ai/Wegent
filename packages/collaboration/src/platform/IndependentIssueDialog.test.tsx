@@ -3,6 +3,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
+import { createIndependentIssueDraft } from './independentIssueDraft'
 import { IndependentIssueDialog } from './IndependentIssueDialog'
 import {
   createPersonalIssuesApi,
@@ -377,6 +378,18 @@ it.each([false, true])(
   }
 )
 
+it('warns before discarding a status edit on a restored project', () => {
+  const draft = createIndependentIssueDraft(null, 1, 'Share', '41')
+  const reportDirty = vi.fn()
+  const unsubscribe = draft.subscribe(() => {}, reportDirty)
+  expect(reportDirty).toHaveBeenLastCalledWith(false)
+  draft.setProjectStatus('done')
+  expect(reportDirty).toHaveBeenLastCalledWith(true)
+  draft.setProjectStatus('')
+  expect(reportDirty).toHaveBeenLastCalledWith(false)
+  unsubscribe()
+})
+
 it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
   'submits the same draft fields with a selected project (%s)',
   async mode => {
@@ -446,6 +459,15 @@ it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
         ],
       }),
     }
+    let failProjectLoad: (error: Error) => void
+    if (mode === 'remembered') {
+      api.projects.mockImplementationOnce(
+        () => new Promise((_, reject) => {
+          failProjectLoad = reject
+        })
+      )
+    }
+    const savePreference = vi.fn()
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
     const find = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
@@ -475,7 +497,7 @@ it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
                     requestId: 'share',
                     projectPreference: {
                       read: () => (mode === 'remembered' ? '41' : 'missing'),
-                      save: vi.fn(),
+                      save: savePreference,
                     },
                     conversationFiles: [{ id: 'file', name: 'notes.txt', load: loadFile }],
                     excerpts: [excerpt],
@@ -502,6 +524,18 @@ it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
           />
         )
       })
+      if (mode === 'remembered') {
+        expect(find('independent-issue-save')).toHaveProperty('disabled', true)
+        expect(find('independent-issue-project')).toHaveProperty('disabled', false)
+        await act(async () => failProjectLoad(new Error('Projects unavailable')))
+        expect(find('independent-issue-save')).toHaveProperty('disabled', true)
+        await act(async () => find('issue-project-retry')?.click())
+      }
+      if (mode === 'share') {
+        await act(async () => find('independent-issue-project')?.click())
+        await act(async () => find('independent-issue-project-option-empty')?.click())
+        expect(savePreference).toHaveBeenCalledWith('')
+      }
       await act(async () => {
         editField('independent-issue-title', title)
         editField('independent-issue-description', description)

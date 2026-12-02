@@ -66,7 +66,9 @@ export function createIndependentIssueDraft(
     { onDirtyChange?: (dirty: boolean) => void; last: boolean }
   >()
   const dirty = () =>
-    JSON.stringify(state.draft) !== baseline || state.projectId !== initialProjectId
+    JSON.stringify(state.draft) !== baseline ||
+    state.projectId !== initialProjectId ||
+    Boolean(state.projectStatus)
   const set = <K extends keyof IssueDraftState>(
     key: K,
     value: IssueDraftState[K] | ((current: IssueDraftState[K]) => IssueDraftState[K])

@@ -170,7 +170,7 @@ export function IndependentIssueEditor({
   const statuses = project?.board_config?.statuses ?? []
   const projectId = project ? selectedProjectId : ''
   const projectStatus = selectedStatus || statuses[0]?.id || ''
-  const resolvingProject = Boolean(selectedProjectId) && loadingProjects && !projectPage
+  const resolvingProject = Boolean(selectedProjectId) && !projectPage
   const canSave =
     !busy &&
     !resolvingProject &&
@@ -251,8 +251,7 @@ export function IndependentIssueEditor({
                   </span>
                 )
               }
-              disabled={loadingProjects}
-              value={projectId}
+              value={selectedProjectId && !project ? null : selectedProjectId}
               onChange={value => {
                 setProjectId(value)
                 setProjectStatus('')
@@ -295,7 +294,8 @@ export function IndependentIssueEditor({
           <SelectRoot
             value={normalizeSelectValue(projectStatus)}
             onValueChange={selectedValue => {
-              if (selectedValue !== null) return setProjectStatus(selectedValue)
+              if (selectedValue !== null)
+                setProjectStatus(selectedValue === statuses[0]?.id ? '' : selectedValue)
             }}
           >
             <SelectTrigger
