@@ -41,11 +41,6 @@ pub(crate) fn register(registry: &mut BackgroundJobRegistry, app: Arc<AppState>)
 }
 
 #[derive(FromMysqlRow)]
-struct Check {
-    id: i64,
-}
-
-#[derive(FromMysqlRow)]
 struct DueCheck {
     id: i64,
     check_after: NaiveDateTime,
@@ -435,7 +430,7 @@ pub(super) async fn admit(
             return Ok(false);
         }
         // Retain dispatching until the Executor's journal confirms the command exists.
-        let allowed: Option<Check> = tx.fetch_optional(
+        let allowed: Option<(i64,)> = tx.fetch_optional(
             "SELECT r.id FROM wework_automation_runs r JOIN wework_automation_schedules s ON s.automation_id=r.automation_id \
              JOIN kinds k ON k.id=r.automation_id AND k.is_active AND k.kind='WeworkAutomation' AND k.namespace='default' \
              WHERE r.id=? AND r.user_id=? AND r.admission_token=? AND r.status='dispatching' \
