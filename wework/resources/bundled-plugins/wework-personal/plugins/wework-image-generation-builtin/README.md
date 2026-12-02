@@ -57,7 +57,9 @@ node scripts/settings.mjs start
 
 先保存服务，再点击“完成设置”。默认服务校验失败时，页面会指出服务 ID 和原因，并聚焦“默认服务 → 对话使用”选择器；按提示补齐该服务配置并保存，或选择已配置的默认服务后，再完成设置。保存或完成校验失败不会清空未保存的输入。
 
-`defaults` 保存模型支持的图片参数，如 `size`、`quality`、`output_format`、`watermark`。单次工具调用的 `options` 覆盖这些默认值；连接参数不放在 `options`。可选的顶层 `output_directory` 指定图片保存目录；否则使用任务指定目录或 `~/Pictures/WeWork`。`timeout_seconds` 可在各供应商配置，默认 180 秒。
+`defaults` 保存模型支持的图片参数，如 `size`、`quality`、`output_format`、`watermark`。用户本次明确要求的参数写入 `options`，覆盖所选供应商的 `defaults`；未指定的参数保留默认值，不修改持久配置。连接参数不放在 `options`。可选的顶层 `output_directory` 指定图片保存目录；否则使用任务指定目录或 `~/Pictures/WeWork`。`timeout_seconds` 可在各供应商配置，默认 180 秒。
+
+用户要求去背景或透明底时，在供应商支持的前提下，显式传入 `options.background: "transparent"` 和 `options.output_format: "png"`，或用户指定且供应商支持的 `webp`。只在提示词中要求透明不能保证透明输出。JSON 网关的请求映射必须传递相应参数；不能因为配置能保存或接口兼容就推断支持透明背景。
 
 - `openai-images`：生成请求为 JSON `/images/generations`；编辑默认使用 multipart `/images/edits`（多张 `image[]` 和可选 `mask`）。也可配置 `edit_encoding: "json"` 使用 `images[].image_url`。兼容网关可改 `base_url`、`model`、`paths.generate` / `paths.edit`、`headers` 和 `header_env`（请求头名到环境变量名）。
 - `seedream`：生成和编辑均使用 `/images/generations`，编辑传 `image` 单图或数组。不支持 mask；`n > 1` 转成组图模式及 `max_images` 上限，实际数量由模型决定，新模型是否支持组图以供应商为准。输出格式和尺寸取决于所选模型。
@@ -123,6 +125,8 @@ JSON
 
 生成和编辑只从标准输入读取一个 JSON 对象，最大 1 MiB，不创建请求临时文件。参数为 `prompt`、可选 `provider`、`output_directory`、`options`；编辑另接受有序 `images` 和可选 `mask`。`config` 只检查本机配置，不调用模型。CLI 向标准输出写一份 JSON；`failed` / `partial` 返回非零退出码，调用方仍应读取 JSON 并展示已保存图片。SIGINT / SIGTERM 会取消当前操作并保留引擎返回的 `unknown` 或部分结果，不自动重试。
 
+执行工具返回 `session_id` 且没有 `exit_code` 时，CLI 仍在运行。继续用 `write_stdin` 读取同一进程，累计标准输出，直到进程退出后再解析结果 JSON；中间输出为空不代表完成。不能以列目录代替最终结果、重复提交请求，或擅自用 Python 色键处理替代去背景编辑。
+
 原有 `image_generation_config`、`generate_image`、`edit_image` 标准 MCP 工具继续供外部客户端使用。Skill 不会因 CLI 失败而换 MCP 或供应商再次提交；共享的 MCP 进程不能当作当前任务 shell 身份的来源。
 
 ## 结果与验证边界
@@ -132,6 +136,8 @@ JSON
 `markdown` 是标准图片语法 `![Generated image](<file:///absolute/path> "提示词")`，使用本地文件的绝对 URI 和实际 `prompt` 作为 title；路径中的特殊字符按文件 URL 编码，title 中的引号、反斜杠和换行使用 HTML 实体保留。Skill 在最终正文原样输出每张图片的 `markdown` 一次，不再附加另一份图片。Wework 会将可读取的本地图片与原生结果合并到同一画廊，正文不重复显示；其他客户端可直接显示这段标准 Markdown，不依赖宿主专用生图协议。原图不覆盖，输出文件使用新随机名称。支持 PNG/JPEG/WebP/GIF 的格式标识检查（不是完整解码器），每张最多 50 MiB。暂不接收 SVG 结果或流式输出。
 
 超时、取消、网络断开不会自动重发付费生成请求。已保存的部分结果会保留；状态不明时提示用户决定是否重试。配置检查不调用付费接口，仅验证本地配置与凭据存在，不能证明模型权限或余额。
+
+只有实际检查结果的 alpha 像素和前景保留情况，才能确认透明背景及去背景效果；PNG 格式、RGBA 通道或预览器棋盘格都不等于去背景成功。下述协议测试不代表真实供应商或内部网关的透明输出能力已经验证。
 
 测试使用真实 Node MCP 进程、真实本地文件与本地 HTTP 模型替身，覆盖生成、编辑、配置、取消与失败路径；不代表真实供应商或 Wework 安装版已验收。运行：
 

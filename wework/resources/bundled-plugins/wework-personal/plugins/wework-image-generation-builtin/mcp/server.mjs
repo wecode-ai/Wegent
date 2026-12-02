@@ -16,7 +16,7 @@ const properties = {
   options: {
     type: 'object',
     description:
-      'Provider image parameters such as size, n, quality, output_format or watermark. Connection settings are managed in plugin settings.',
+      'Per-request provider image parameters such as size, n, quality, background, output_format or watermark. Supplied values override the same configured defaults; omitted values retain defaults. Translate explicit user requirements into these options, not just the prompt. For supported transparent output set background=transparent and output_format=png (or requested webp), overriding opaque/JPEG defaults for this call only. Connection settings are managed in plugin settings.',
   },
 }
 

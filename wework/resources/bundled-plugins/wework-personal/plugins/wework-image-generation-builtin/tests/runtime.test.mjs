@@ -358,7 +358,9 @@ test(
   'OpenAI stdio generation and ordered multipart edits preserve originals and output files',
   { timeout: 15000 },
   async t => {
-    const f = await fixture(t)
+    const f = await fixture(t, {
+      provider: { defaults: { background: 'opaque', output_format: 'jpeg', quality: 'high' } },
+    })
     const listed = await f.client.request('tools/list')
     assert.deepEqual(
       new Set(listed.tools.map(tool => tool.name)),
@@ -394,7 +396,12 @@ test(
         output_directory: output,
         images: f.originals,
         mask: f.mask,
-        options: { size: '1024x1024', input_fidelity: 'high' },
+        options: {
+          size: '1024x1024',
+          input_fidelity: 'high',
+          background: 'transparent',
+          output_format: 'png',
+        },
       })
     )
     assert.equal(edited.status, 'completed')
@@ -416,6 +423,9 @@ test(
       prompt: PROMPT,
       size: '1024x1024',
       n: 1,
+      background: 'opaque',
+      output_format: 'jpeg',
+      quality: 'high',
     })
     assert.equal(edit.path, '/v1/images/edits')
     const form = await new Response(edit.body, {
@@ -431,6 +441,9 @@ test(
     assert.equal(form.get('model'), 'image-test')
     assert.equal(form.get('prompt'), PROMPT)
     assert.equal(form.get('input_fidelity'), 'high')
+    assert.equal(form.get('background'), 'transparent')
+    assert.equal(form.get('output_format'), 'png')
+    assert.equal(form.get('quality'), 'high')
   }
 )
 
@@ -602,6 +615,9 @@ test(
           first: '{{image}}',
           mask: '{{mask}}',
           config: '{{options}}',
+          background: '{{background}}',
+          output_format: '{{output_format}}',
+          quality: '{{quality}}',
         },
       },
       response: {
@@ -611,7 +627,13 @@ test(
         revised_prompt: 'metadata.actual_prompt',
       },
     }
-    const f = await fixture(t, { adapter: 'json', provider: { mapping } })
+    const f = await fixture(t, {
+      adapter: 'json',
+      provider: {
+        mapping,
+        defaults: { background: 'opaque', output_format: 'jpeg', quality: 'high' },
+      },
+    })
     const revisedPrompt = 'A blue cat composed from the requested references'
     f.respond(() => [
       200,
@@ -623,7 +645,14 @@ test(
     ])
     for (const [tool, args] of [
       ['generate_image', { options: { n: 1 } }],
-      ['edit_image', { images: f.originals, mask: f.mask, options: { size: '1024x1024' } }],
+      [
+        'edit_image',
+        {
+          images: f.originals,
+          mask: f.mask,
+          options: { size: '1024x1024', background: 'transparent', output_format: 'png' },
+        },
+      ],
     ]) {
       const result = await f.client.call(tool, f.args(args))
       assert.equal(result.status, 'completed')
@@ -632,11 +661,23 @@ test(
     assert.equal(f.requests.length, 2)
     assert.ok(f.requests.every(request => request.path === '/v1/render'))
     const [generate, edit] = f.requests.map(request => JSON.parse(request.body))
-    assert.deepEqual(generate, { engine: 'image-test', text: PROMPT, config: { n: 1 } })
+    assert.deepEqual(generate, {
+      engine: 'image-test',
+      text: PROMPT,
+      config: { n: 1, background: 'opaque', output_format: 'jpeg', quality: 'high' },
+    })
     assert.deepEqual(edit.inputs, [dataUrl(RED), dataUrl(BLUE)])
     assert.equal(edit.first, dataUrl(RED))
     assert.equal(edit.mask, dataUrl(MASK))
-    assert.deepEqual(edit.config, { size: '1024x1024' })
+    assert.deepEqual(edit.config, {
+      size: '1024x1024',
+      background: 'transparent',
+      output_format: 'png',
+      quality: 'high',
+    })
+    assert.equal(edit.background, 'transparent')
+    assert.equal(edit.output_format, 'png')
+    assert.equal(edit.quality, 'high')
   }
 )
 
