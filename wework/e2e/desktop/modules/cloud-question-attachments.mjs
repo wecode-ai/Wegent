@@ -11,7 +11,8 @@ import { waitForSnapshot } from './conversation-layout.mjs'
 import { waitForRestoredTranscript } from './transcript-restoration.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import { runtimeTranscriptBlocks } from './runtime-transcript-evidence.mjs'
-import { ACTIVE_WORKBENCH_SELECTOR, CLOUD_PUBLIC_MODEL_NAME, fetchJson } from './shared.mjs'
+import { readSeededCloudPublicModel } from './cloud-model-recovery.mjs'
+import { ACTIVE_WORKBENCH_SELECTOR, fetchJson } from './shared.mjs'
 import {
   assistantMessage,
   selectedToolCall,
@@ -126,11 +127,7 @@ export function createCloudQuestionAttachments({ modelResponseTimeoutMs }) {
         })
       const workspacePath = join(cloud.runtimeWorkspaceRoot, `question-files-${process.pid}`)
       await mkdir(workspacePath, { recursive: true })
-      const catalog = await request(
-        '/api/models/unified?include_config=true&scope=all&model_category_type=llm&client_origin=wework'
-      )
-      const model = catalog.data.find(candidate => candidate.name === CLOUD_PUBLIC_MODEL_NAME)
-      assert.ok(model, 'The question task requires the seeded public model')
+      const model = await readSeededCloudPublicModel(request)
       const { composerSelector } = await createCloudProjectFixture(
         control,
         workspacePath,

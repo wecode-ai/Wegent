@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { readCloudProjectTask } from './cloud-attachment-flow.mjs'
 import { createCloudProjectFixture } from './cloud-checkpoint-flows.mjs'
+import { readSeededCloudPublicModel } from './cloud-model-recovery.mjs'
 import { modelRequestTexts } from './model-tool-output.mjs'
 import { verifyPendingInteractionsTab } from './pending-interactions-tab.mjs'
 import {
@@ -11,11 +12,7 @@ import {
   selectedToolCall,
   selectTool,
 } from './response-protocol.mjs'
-import {
-  ACTIVE_WORKBENCH_SELECTOR,
-  CLOUD_PUBLIC_MODEL_LABEL,
-  CLOUD_PUBLIC_MODEL_NAME,
-} from './shared.mjs'
+import { ACTIVE_WORKBENCH_SELECTOR, fetchJson } from './shared.mjs'
 import { waitForWorkbenchDebugState } from './workspace-flows.mjs'
 
 const PROMPT = 'WEWORK_CLOUD_CONSECUTIVE_ASYNC_QUESTIONS'
@@ -66,11 +63,16 @@ export function createCloudConsecutiveQuestions({ modelResponseTimeoutMs, uiTime
     async verify(cloud, control) {
       const workspacePath = join(cloud.runtimeWorkspaceRoot, 'consecutive-questions')
       await mkdir(workspacePath, { recursive: true })
+      const model = await readSeededCloudPublicModel(path =>
+        fetchJson(cloud.backendUrl + path, {
+          headers: { Authorization: 'Bearer ' + cloud.authToken },
+        })
+      )
       const { composerSelector } = await createCloudProjectFixture(
         control,
         workspacePath,
-        CLOUD_PUBLIC_MODEL_NAME,
-        CLOUD_PUBLIC_MODEL_LABEL
+        model.name,
+        model.displayName || model.modelId || model.name
       )
       try {
         await control.command('fill', composerSelector, { value: PROMPT })
