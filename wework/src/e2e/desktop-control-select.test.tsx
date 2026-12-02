@@ -134,6 +134,7 @@ describe('selectDesktopControlOption', () => {
 })
 
 import '../../../packages/collaboration/src/test/setup'
+import { Button } from '@ui-sdk/react/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@ui-sdk/react/select'
 import { SelectField } from '@wegent/collaboration/controls/SelectField'
 import * as SelectParts from '@wegent/collaboration/controls/SelectParts'
@@ -143,7 +144,8 @@ import { desktopControlSelectionValue, selectDesktopControlChoice } from './desk
 async function sdkFixture(
   kind: 'select' | 'combobox' | 'cancel' | 'reject' | 'raw',
   disabled = false,
-  disabledOption = false
+  disabledOption = false,
+  precedingControls = 0
 ) {
   const container = document.createElement('div')
   document.body.append(container)
@@ -164,6 +166,9 @@ async function sdkFixture(
     }
     return (
       <>
+        {Array.from({ length: precedingControls }, (_, index) => (
+          <Button key={index}>Action {index}</Button>
+        ))}
         {kind === 'cancel' || kind === 'raw' ? (
           <Select
             value={value}
@@ -236,6 +241,18 @@ for (const kind of ['select', 'combobox', 'raw'] as const) {
   )
 }
 
+test('confirms a custom SDK select value beyond the page snapshot limit', async () => {
+  const fixture = await sdkFixture('raw', false, false, 105)
+  try {
+    expect(await selectDesktopControlChoice(fixture.element, 'second')).toBe('Second project')
+    expect(await desktopControlSelectionValue(fixture.element)).toBe('second')
+    expect(fixture.container.querySelector('output')?.textContent).toBe('second')
+  } finally {
+    await act(async () => fixture.root.unmount())
+    fixture.container.remove()
+  }
+})
+
 test('selects a cloud device by ID from the lazy grouped project picker', async () => {
   const container = document.createElement('div')
   document.body.append(container)
@@ -249,10 +266,17 @@ test('selects a cloud device by ID from the lazy grouped project picker', async 
   function DevicePicker() {
     const [value, setValue] = useState(dockerDeviceId)
     const [loaded, setLoaded] = useState(false)
+    const [busy, setBusy] = useState(false)
     return (
       <SelectParts.SelectRoot
         value={value}
-        onValueChange={next => next !== null && setValue(next)}
+        disabled={busy}
+        onValueChange={next => {
+          if (next !== null) {
+            setBusy(true)
+            setValue(next)
+          }
+        }}
         onOpenChange={open => {
           if (open) void devicesLoaded.then(() => setLoaded(true))
         }}
@@ -300,6 +324,8 @@ test('selects a cloud device by ID from the lazy grouped project picker', async 
     await act(async () => completeDeviceLoad())
     expect(await selection).toBe('云设备 · Wework E2E Cloud Device · 127.0.0.1')
     expect(await desktopControlSelectionValue(trigger)).toBe(cloudDeviceId)
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(trigger.matches(':disabled')).toBe(true)
   } finally {
     await act(async () => root.unmount())
     container.remove()
