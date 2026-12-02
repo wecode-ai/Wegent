@@ -290,10 +290,7 @@ async function waitForCondition(predicate, timeoutMs, message) {
   throw new Error(message)
 }
 
-async function seedUnmanagedCloudDevice(cloud, label) {
-  const owner = await fetchJson(`${cloud.backendUrl}/api/users/me`, {
-    headers: { Authorization: `Bearer ${cloud.authToken}` },
-  })
+async function seedUnmanagedCloudDevice(cloud, ownerId, label) {
   const deviceId = `wework-e2e-unmanaged-${label}-${process.pid}-${Date.now()}`
   const record = {
     apiVersion: 'agent.wecode.io/v1',
@@ -310,16 +307,16 @@ async function seedUnmanagedCloudDevice(cloud, label) {
   const inserted = await cloud.executeDatabase(
     `INSERT INTO kinds (user_id, kind, namespace, name, json, is_active, created_at, updated_at)
      VALUES (%s, 'Device', 'default', %s, %s, 1, NOW(), NOW())`,
-    [owner.id, deviceId, JSON.stringify(record)]
+    [ownerId, deviceId, JSON.stringify(record)]
   )
   assert.equal(inserted.affected, 1, `Unmanaged cloud fixture was not inserted: ${deviceId}`)
   const [stored] = await cloud.queryDatabase(
     `SELECT id FROM kinds
      WHERE user_id = %s AND kind = 'Device' AND namespace = 'default' AND name = %s`,
-    [owner.id, deviceId]
+    [ownerId, deviceId]
   )
   assert.ok(stored?.id, `Unmanaged cloud fixture has no record ID: ${deviceId}`)
-  return { deviceId, ownerId: owner.id, recordId: Number(stored.id) }
+  return { deviceId, ownerId, recordId: Number(stored.id) }
 }
 
 async function setUnmanagedCloudDeviceActive(cloud, fixture, isActive) {
@@ -388,7 +385,7 @@ async function waitForDeviceDeleteResponse(cloud, fixture, status, fromOffset, m
   )
 }
 
-async function reloadConnectionsPage(control, absentSelector) {
+async function reloadConnectionsPage(control) {
   const readyCount = control.readyCount
   await control.command('reloadMainWindow', 'body')
   await control.awaitReadyAfter(readyCount)
@@ -402,24 +399,17 @@ async function reloadConnectionsPage(control, absentSelector) {
     DEFAULT_STEP_TIMEOUT_MS,
     'The refreshed connections page did not load the remaining device inventory'
   )
-  await control.command('waitFor', absentSelector, {
-    visible: false,
-    stableMs: 250,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  assert.equal(
-    Number(await control.command('getElementCount', absentSelector)),
-    0,
-    'A deleted unmanaged cloud registration remained in the refreshed settings DOM'
-  )
 }
 
 async function verifyUnmanagedCloudDeviceDeletion(control, cloud) {
   const fixtures = []
   let verificationError
   try {
-    fixtures.push(await seedUnmanagedCloudDevice(cloud, 'delete'))
-    fixtures.push(await seedUnmanagedCloudDevice(cloud, 'retry'))
+    const owner = await fetchJson(`${cloud.backendUrl}/api/users/me`, {
+      headers: { Authorization: `Bearer ${cloud.authToken}` },
+    })
+    fixtures.push(await seedUnmanagedCloudDevice(cloud, owner.id, 'delete'))
+    fixtures.push(await seedUnmanagedCloudDevice(cloud, owner.id, 'retry'))
     await control.command('navigate', 'body', { value: '/settings/connections' })
     for (const fixture of fixtures) {
       const card = `[data-testid="connection-device-${fixture.deviceId}"]`
@@ -455,12 +445,6 @@ async function verifyUnmanagedCloudDeviceDeletion(control, cloud) {
       'Deleting an unmanaged cloud registration did not reach the record API'
     )
     await assertUnmanagedCloudDeviceInactive(cloud, deleted)
-    await reloadConnectionsPage(control, deletedCard)
-    assert.equal(
-      (await cloud.devices()).some(device => device.device_id === deleted.deviceId),
-      false,
-      'The unmanaged cloud registration returned after refreshing settings'
-    )
     await captureVerificationScreenshot(control, 'cloud-device-unmanaged-deleted.png')
 
     const retried = fixtures[1]
@@ -509,12 +493,25 @@ async function verifyUnmanagedCloudDeviceDeletion(control, cloud) {
       'Retrying deletion from the open dialog did not succeed'
     )
     await assertUnmanagedCloudDeviceInactive(cloud, retried)
-    await reloadConnectionsPage(control, retriedCard)
-    assert.equal(
-      (await cloud.devices()).some(device => device.device_id === retried.deviceId),
-      false,
-      'The retried unmanaged cloud deletion returned after refreshing settings'
-    )
+    await reloadConnectionsPage(control)
+    const activeDevices = await cloud.devices()
+    for (const fixture of fixtures) {
+      const card = `[data-testid="connection-device-${fixture.deviceId}"]`
+      await control.command('waitFor', card, {
+        visible: false,
+        stableMs: 250,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+      assert.equal(
+        Number(await control.command('getElementCount', card)),
+        0,
+        `Deleted cloud registration remained in the refreshed settings DOM: ${fixture.deviceId}`
+      )
+      assert.ok(
+        !activeDevices.some(device => device.device_id === fixture.deviceId),
+        `Deleted cloud registration remained in the device inventory: ${fixture.deviceId}`
+      )
+    }
     await captureVerificationScreenshot(control, 'cloud-device-unmanaged-delete-retried.png')
     console.log(
       '[cloud-device-lifecycle] Unmanaged cloud deletion persisted across refresh and recovered after retry'
