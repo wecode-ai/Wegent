@@ -407,7 +407,22 @@ function KnowledgeDocumentSession({
   const handleSelectKb = useCallback(
     (kb: KbDataItem | { id: number; name: string; namespace: string }) => {
       const groupedKb = sidebar.allKnowledgeBases.find(k => k.id === kb.id)
-      const fullKb = groupedKb ?? ('group_type' in kb ? toKnowledgeBase(kb) : undefined)
+      const supplied = 'group_type' in kb ? toKnowledgeBase(kb) : undefined
+      // A grouped match from a group the user has not joined carries no space
+      // metadata; keep the catalog row's metadata for that case.
+      const space = (item: typeof groupedKb) =>
+        item && 'namespace_level' in item
+          ? (item as { namespace_level?: string | null; namespace_display_name?: string | null })
+          : undefined
+      const groupedSpace = space(groupedKb)
+      const suppliedSpace = space(supplied)
+      const fullKb =
+        groupedKb &&
+        suppliedSpace &&
+        groupedSpace &&
+        !(groupedSpace.namespace_level || groupedSpace.namespace_display_name)
+          ? { ...groupedKb, ...suppliedSpace }
+          : (groupedKb ?? supplied)
       if (fullKb) {
         const isKbSwitch = fullKb.id !== sidebar.selectedKbId
         // Always update state and URL without causing a page remount to avoid UI flickering.

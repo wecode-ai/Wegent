@@ -317,19 +317,24 @@ export function useKnowledgeSidebar({
         setSelectedKbId(prev => (prev !== null && ids.has(prev) ? prev : null))
       } else if (latestSelectedKbIdRef.current !== null) {
         // Catalog-only targets are absent from grouped data, so revalidate the
-        // selection and drop it when the server no longer grants access.
+        // selection apart from the grouped loading lifetime. A confirmed denial
+        // drops the selection and leaves an unavailable state that Retry can redo.
         const catalogTarget = latestSelectedKbIdRef.current
-        try {
-          await getKnowledgeBase(catalogTarget, { cache: 'no-store' })
-        } catch (error) {
-          if (!current() || latestSelectedKbIdRef.current !== catalogTarget) return
+        const selectionGeneration = detailVersion.current
+        void getKnowledgeBase(catalogTarget, { cache: 'no-store' }).catch(error => {
+          if (
+            !current() ||
+            latestSelectedKbIdRef.current !== catalogTarget ||
+            detailVersion.current !== selectionGeneration
+          )
+            return
           if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
             latestSelectedKbIdRef.current = null
-            detailTarget.current = null
+            setDetailRequest({ kbId: catalogTarget, status: 'error' })
             setSelectedKb(null)
             setSelectedKbId(null)
           }
-        }
+        })
       }
     } catch (error) {
       if (current()) setLoadError(error instanceof Error ? error.message : String(error))
