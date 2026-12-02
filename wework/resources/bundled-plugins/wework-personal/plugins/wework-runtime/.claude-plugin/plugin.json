@@ -8,6 +8,7 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "Wework Runtime",
-    "shortDescription": "Built-in Wework workflows"
+    "shortDescription": "Built-in Wework workflows",
+    "category": "Built-in Plugins"
   }
 }

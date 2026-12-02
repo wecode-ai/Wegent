@@ -1,4 +1,4 @@
-param([string]$Action = 'health')
+param([string]$Action = 'start')
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)

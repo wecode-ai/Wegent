@@ -41,7 +41,11 @@ import { getLocalCodexAuthStatus } from './runtimeAuthStatus'
 import { raceWithTimeout } from '@/lib/promise-timeout'
 import { readStoredCloudConnection } from '@/features/cloud-connection/cloudConnectionStorage'
 import { createRequestCache } from '@wegent/chat-core/request-cache'
-import { createPluginDetailCache, type PluginDetailReadOptions } from './codexPluginDetails'
+import {
+  createPluginDetailCache,
+  LocalPluginManifestReadError,
+  type PluginDetailReadOptions,
+} from './codexPluginDetails'
 import {
   createVersionedInstalledCatalog,
   ExpiredPluginInventoryRequest,
@@ -2147,7 +2151,7 @@ async function loadPluginDetail(
       pluginName,
       error: getErrorMessage(error, 'unknown error'),
     })
-    return response.plugin
+    throw new LocalPluginManifestReadError()
   }
 }
 

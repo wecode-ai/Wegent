@@ -100,6 +100,16 @@ async function assertPortClosed(origin) {
 
 test('settings preserve profiles and hidden fields, rotate owned credentials and close after completion', async t => {
   const files = await fixture(t)
+  const previousKey = process.env.OPENAI_API_KEY
+  process.env.OPENAI_API_KEY = 'SYNTHETIC-DEFAULT-ENV-KEY'
+  t.after(() => {
+    if (previousKey === undefined) delete process.env.OPENAI_API_KEY
+    else process.env.OPENAI_API_KEY = previousKey
+  })
+  const current = await session(t)
+  assert.equal((await current.request('/api/config')).status, 200)
+  assert.equal((await current.request('/api/finish', {})).status, 400)
+  await assert.rejects(readFile(files.filename), { code: 'ENOENT' })
   const external = path.join(files.directory, 'user-credential')
   await writeFile(external, 'SYNTHETIC-INITIAL-KEY', { mode: 0o600 })
   const original = {
@@ -118,7 +128,6 @@ test('settings preserve profiles and hidden fields, rotate owned credentials and
     },
   }
   await writeFile(files.filename, JSON.stringify(original), { mode: 0o600 })
-  const current = await session(t)
   const visible = await (await current.request('/api/config')).json()
   assert.equal(JSON.stringify(visible).includes('SYNTHETIC'), false)
   assert.equal(visible.providers[0].defaults_redacted, true)

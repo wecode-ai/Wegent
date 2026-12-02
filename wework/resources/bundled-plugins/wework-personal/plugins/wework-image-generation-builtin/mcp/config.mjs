@@ -240,8 +240,8 @@ export async function resolveProvider(config, id = config.default_provider) {
   return { ...provider, id, headers: Object.fromEntries(headers), timeout_seconds: timeout }
 }
 
-export async function configStatus() {
-  const config = await loadConfig()
+export async function configStatus(options) {
+  const config = await loadConfig(options)
   const providers = []
   for (const id of Object.keys(config.providers)) {
     const provider = config.providers[id]

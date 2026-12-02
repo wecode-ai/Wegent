@@ -28,9 +28,9 @@ function publicError(error) {
   return HTTP_ERRORS[error?.code] || 'The local configuration could not be saved.'
 }
 
-export async function settingsHealth() {
+export async function settingsHealth(options) {
   try {
-    const status = await configStatus()
+    const status = await configStatus(options)
     const ready = status.providers.some(
       provider => provider.id === status.default_provider && provider.configured
     )
@@ -327,7 +327,7 @@ function securityHeaders(response, nonce) {
 }
 
 async function finishRequest(response, finish) {
-  const status = await settingsHealth()
+  const status = await settingsHealth({ requireExplicitFile: true })
   if (status.status !== 'configured') {
     sendJson(response, 400, { error: 'Configure the default provider before finishing.' })
     return

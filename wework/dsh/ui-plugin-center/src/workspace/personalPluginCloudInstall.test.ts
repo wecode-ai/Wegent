@@ -11,6 +11,7 @@ import {
 } from '@/features/cloud-connection/cloudConnectionStorage'
 import { installedItem, item } from '@/features/plugins/pluginMarketplaceCache.test-fixtures'
 import { mergeMarketplaceCatalog } from '@/components/plugins/marketplaceCatalogMerge'
+import { isBundledMarketplacePlugin } from '@/components/plugins/pluginSourcePresentation'
 import { mergeInstalledPlugins } from '@/components/plugins/installedPluginMerge'
 import { requiresPluginInstallWarning } from '@/components/plugins/pluginDistribution'
 import {
@@ -33,8 +34,34 @@ vi.mock('@/desktop/localExecutor', async importOriginal => ({
   ...(await importOriginal<typeof import('@/desktop/localExecutor')>()),
   getKnownLocalExecutorDeviceId: () => mocks.device,
   getKnownLocalExecutorRuntimeInstanceId: () => 'test-runtime',
-  getInitializedBundledPluginMarketplace: () => ({ defaultPluginNames: ['bundled'] }),
+  getInitializedBundledPluginMarketplace: () => ({
+    id: 'wework-personal',
+    defaultPluginNames: ['bundled'],
+  }),
 }))
+
+test('retains a trusted bundled card beside a same-name personal cloud listing', () => {
+  const cloud = item({
+    id: 42,
+    name: 'bundled',
+    latestReleaseId: 7,
+    visibility: 'personal',
+    accessRole: 'owner',
+  })
+  const local = item({
+    id: 'bundled@wework-personal',
+    name: 'bundled',
+    manifest: {
+      marketplaceId: 'wework-personal',
+      marketplacePath: '/bundled',
+    },
+  })
+  const merged = mergeMarketplaceCatalog([cloud], [local], [])
+  expect(merged.map(plugin => plugin.id)).toEqual([42, 'bundled@wework-personal'])
+  expect(merged[0]).toEqual(cloud)
+  expect(isBundledMarketplacePlugin(merged[0])).toBe(false)
+  expect(isBundledMarketplacePlugin(merged[1])).toBe(true)
+})
 
 vi.mock('@/components/plugins/workspace/marketplaceWorkspaceHelpers', async importOriginal => ({
   ...(await importOriginal<

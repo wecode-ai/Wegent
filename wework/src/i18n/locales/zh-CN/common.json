@@ -2944,6 +2944,7 @@
     "plugin_detail_get_started_uninstalled_hint": "点击示例后将自动安装并带入聊天框，不会自动发送",
     "plugin_detail_try_example": "使用示例：{{example}}",
     "plugin_detail_authorization": "应用授权",
+    "plugins_source_builtin": "内置插件",
     "plugin_configuration_title": "插件配置",
     "plugin_configuration_default": "默认配置",
     "plugin_configuration_opening": "配置中…",

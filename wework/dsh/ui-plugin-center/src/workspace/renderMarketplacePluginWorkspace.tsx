@@ -11,6 +11,7 @@ import {
   marketplaceItemHasPausedPluginAutoUpdate,
 } from '@/features/plugins/pluginAutoUpdate'
 import { PluginDetailView } from '../PluginDetailView'
+import { isBundledMarketplacePlugin } from '@/components/plugins/pluginSourcePresentation'
 import { pluginConfigurationKey } from './usePluginWorkspaceConfiguration'
 import { isCloudManagedInstalledPlugin } from '@/components/plugins/installedPluginMerge'
 import { resolvePluginOwnerActions } from '../pluginOwnerActions'
@@ -212,6 +213,7 @@ export function renderMarketplacePluginWorkspace({
     return (
       <>
         <PluginDetailView
+          builtin={isBundledMarketplacePlugin(selectedMarketplacePlugin)}
           plugin={detailPlugin}
           detailLoading={marketplaceDetailLoading}
           backLabel={t('workbench.plugins_back_to_marketplace', '返回插件市场')}

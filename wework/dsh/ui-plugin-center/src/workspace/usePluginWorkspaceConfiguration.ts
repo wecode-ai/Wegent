@@ -32,7 +32,8 @@ export function usePluginWorkspaceConfiguration({
     const token = operations.beginConfiguration(key)
     if (token === null) return
     const reportError = (message: string) => {
-      if (isCurrent()) setPluginDetailActionError({ pluginId: detailId, message })
+      if (isCurrent())
+        setPluginDetailActionError({ pluginId: detailId, message, source: 'configuration' })
     }
     setPluginDetailActionError(null)
     try {

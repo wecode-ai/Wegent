@@ -90,6 +90,7 @@ function testEnvironment(directory) {
     HOME: directory,
     USERPROFILE: directory,
     TEST_IMAGE_KEY: FIXTURE_KEY,
+    OPENAI_API_KEY: FIXTURE_KEY,
   }
 }
 
@@ -273,6 +274,7 @@ async function fixture(t, { adapter = 'openai-images', provider = {} } = {}) {
     root,
     client,
     config,
+    configFile,
     saveConfig,
     requests,
     originals,
@@ -479,6 +481,14 @@ test(
     assert.equal(downloads.length, 1)
     assert.equal(new URL(downloads[0].path, f.baseUrl).search, '?signature=fixture')
     assert.equal(downloads[0].headers.authorization, undefined)
+
+    const other = await fixture(t)
+    f.respond(() => [200, { data: [{ url: `${other.baseUrl}/private-control` }] }])
+    const blocked = await f.client.call('generate_image', f.args())
+    assert.equal(blocked.status, 'failed')
+    assert.equal(blocked.error.code, 'image_save_failed')
+    assert.match(blocked.error.message, /category invalid_image/)
+    assert.equal(other.requests.length, 0, 'Provider URLs cannot target another loopback service')
   }
 )
 
@@ -539,5 +549,16 @@ test(
     const body = JSON.parse(f.requests[0].body)
     assert.equal(body.model, 'reloaded-image-model')
     assert.equal(body.size, '1024x1024')
+
+    await rm(f.configFile)
+    for (const [tool, args] of [
+      ['image_generation_config', {}],
+      ['generate_image', f.args()],
+    ]) {
+      const missing = await f.client.call(tool, args)
+      assert.equal(missing.status, 'failed')
+      assert.equal(missing.error.code, 'configuration_required')
+    }
+    assert.equal(f.requests.length, 1, 'Missing explicit settings must not use public defaults')
   }
 )

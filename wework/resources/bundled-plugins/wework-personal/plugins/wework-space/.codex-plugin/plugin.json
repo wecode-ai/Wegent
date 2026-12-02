@@ -11,7 +11,7 @@
     "shortDescription": "Read and update Wework projects and Issues.",
     "longDescription": "Connects Codex to the Wework-managed local project-space capability. Local projects remain available offline; cloud projects use the authenticated Backend provider when connected.",
     "developerName": "Wework",
-    "category": "Productivity",
+    "category": "Built-in Plugins",
     "capabilities": ["Read", "Write"],
     "defaultPrompt": "Use the current Wework project-space context."
   }

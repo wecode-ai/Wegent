@@ -2953,6 +2953,7 @@
     "plugin_detail_get_started_uninstalled_hint": "Choose an example to install automatically and add it to chat without sending.",
     "plugin_detail_try_example": "Use example: {{example}}",
     "plugin_detail_authorization": "App authorization",
+    "plugins_source_builtin": "Built-in Plugins",
     "plugin_configuration_title": "Plugin configuration",
     "plugin_configuration_default": "Default configuration",
     "plugin_configuration_opening": "Configuring…",

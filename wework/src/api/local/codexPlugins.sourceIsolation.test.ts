@@ -560,6 +560,7 @@ describe('local plugin source isolation', () => {
       const api = createLocalCodexPluginApi()
       const params = { mergeAllMarketplaces: true as const, refresh: true }
       const original = mocks.request.getMockImplementation()!
+      let manifestFails = false
       mocks.request.mockImplementation((method, args) => {
         if (
           method === 'codex.app_server_request' &&
@@ -579,11 +580,14 @@ describe('local plugin source isolation', () => {
               skills: [{ name: 'detail-skill', path: 'skills/detail' }],
             },
           }
-        if (method === 'executor.plugins.manifest.read')
+        if (method === 'executor.plugins.manifest.read') {
+          if (manifestFails)
+            return Promise.reject(new Error('Synthetic manifest transport failure'))
           return {
             connectors: [],
             configuration,
           }
+        }
         return original(method, args)
       })
       const initial = await api.readState(params)
@@ -603,6 +607,22 @@ describe('local plugin source isolation', () => {
         local.items.find(item => item.spec.source.marketplace === 'openai-curated-remote')?.spec
           .components.skills
       ).toEqual([])
+      manifestFails = true
+      await expect(
+        api.readInstalledPluginDetail(detailed, { refresh: true })
+      ).rejects.toMatchObject({
+        name: 'LocalPluginManifestReadError',
+      })
+      expect(
+        peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })?.installedPlugins.find(
+          plugin => plugin.spec.source.marketplace === 'wework-personal'
+        )?.spec.components.configuration
+      ).toEqual(detailed.spec.components.configuration)
+      manifestFails = false
+      expect(
+        (await api.readInstalledPluginDetail(detailed, { refresh: true })).spec.components
+          .configuration
+      ).toEqual(detailed.spec.components.configuration)
       failures.add('plugin/installed')
       const failed = await api.listInstalledPlugins({ refresh: true })
       expect(

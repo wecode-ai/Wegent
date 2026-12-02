@@ -54,6 +54,7 @@ export function renderInstalledPluginWorkspace({
   setSelectedPluginId,
   requestDeletePersonalPlugin,
   setPluginDetailActionError,
+  setMarketplaceDetailRevision,
   togglePluginComponent,
   updatingPluginPolicyIds,
   changePluginAutoUpdatePolicy,
@@ -143,6 +144,11 @@ export function renderInstalledPluginWorkspace({
           plugin={selectedPlugin}
           backLabel={t('workbench.plugins_back_to_marketplace', '返回插件市场')}
           actionError={pluginDetailActionErrorMessage(pluginDetailActionError, selectedPlugin.id)}
+          onRetryAction={
+            pluginDetailActionError?.source === 'detail-read'
+              ? () => setMarketplaceDetailRevision(revision => revision + 1)
+              : undefined
+          }
           usableOnThisDevice={pluginDetailReadyToTry(selectedPlugin, ownedMarketplace)}
           primaryActionLabel={
             selectedUninstalling

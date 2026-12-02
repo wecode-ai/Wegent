@@ -126,7 +126,7 @@ async function handle(message) {
     }
     const result =
       name === 'image_generation_config'
-        ? await configStatus()
+        ? await configStatus({ requireExplicitFile: true })
         : await runImage(name === 'edit_image' ? 'edit' : 'generate', args, controller.signal)
     write({ jsonrpc: '2.0', id, result: textResult(result) })
   } catch (error) {

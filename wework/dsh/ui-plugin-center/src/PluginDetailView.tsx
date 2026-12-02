@@ -38,9 +38,14 @@ import { installedPluginMarketplaceId } from '@/components/plugins/pluginDistrib
 import type { InstalledPluginItem } from '@/components/plugins/PluginManagementRows'
 import { PluginPublicationProgressCard } from './PluginPublicationProgressCard'
 import { PluginSourceAvatar } from '@/components/plugins/PluginSourceAvatar'
+import {
+  isBundledInstalledPlugin,
+  pluginCategoryLabel,
+} from '@/components/plugins/pluginSourcePresentation'
 
 interface PluginDetailViewProps {
   plugin: InstalledPluginItem
+  builtin?: boolean
   detailLoading?: boolean
   onBack: () => void
   backLabel?: string
@@ -115,6 +120,7 @@ interface PluginDetailViewProps {
 
 export function PluginDetailView({
   plugin,
+  builtin,
   detailLoading = false,
   onBack,
   backLabel,
@@ -179,12 +185,14 @@ export function PluginDetailView({
   const [selectedSkill, setSelectedSkill] = useState<DetailComponentItem | null>(null)
 
   const raw = plugin.raw
+  const bundled = builtin ?? isBundledInstalledPlugin(raw)
   const isInstalled = usableOnThisDevice ?? raw.spec.installState === 'installed'
   const hasMaterializedOutdatedRelease =
     raw.spec.installState === 'update_available' &&
     Boolean(raw.status.devices?.some(device => Boolean(device.actualReleaseId)))
-  const distributionLabel =
-    plugin.distribution === 'official'
+  const distributionLabel = bundled
+    ? t('workbench.plugins_source_builtin', '内置插件')
+    : plugin.distribution === 'official'
       ? t('workbench.plugins_distribution_official', 'OpenAI官方')
       : plugin.distribution === 'workspace'
         ? t('workbench.plugins_distribution_workspace', '企业内部')
@@ -193,18 +201,20 @@ export function PluginDetailView({
           : plugin.distribution === 'external'
             ? t('workbench.plugins_distribution_external', '第三方市场')
             : t('workbench.plugins_distribution_public', 'Wework官方')
-  const normalizedSourceLabel =
-    plugin.distribution === 'official' &&
-    /^(?:Codex|OpenAI)\s*(?:官方|official)$/i.test(plugin.sourceLabel.trim())
+  const normalizedSourceLabel = bundled
+    ? distributionLabel
+    : plugin.distribution === 'official' &&
+        /^(?:Codex|OpenAI)\s*(?:官方|official)$/i.test(plugin.sourceLabel.trim())
       ? distributionLabel
       : plugin.sourceLabel
   const componentItems = buildComponentItems(raw)
   const componentStates = raw.spec.componentStates || {}
   const headerMetadata = [
-    formatManifestValue(raw.spec.interface?.category) || plugin.sourceLabel,
+    pluginCategoryLabel(formatManifestValue(raw.spec.interface?.category), t) ||
+      normalizedSourceLabel,
     formatManifestValue(raw.spec.interface?.developerName) ||
       formatManifestValue(raw.spec.author) ||
-      plugin.sourceLabel,
+      normalizedSourceLabel,
   ].filter(
     (value, index, values) =>
       value &&

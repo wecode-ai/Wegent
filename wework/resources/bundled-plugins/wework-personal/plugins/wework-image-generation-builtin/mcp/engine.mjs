@@ -73,7 +73,7 @@ async function readBounded(response, limit) {
   return collectBytes(response.body, limit)
 }
 
-async function imageBytes(item, signal) {
+async function imageBytes(item, provider, signal) {
   if (item.error)
     throw new ImageError('image_result_error', 'The provider reported a failed image result.')
   if (item.b64) {
@@ -97,6 +97,11 @@ async function imageBytes(item, signal) {
   const query = url.search
   url.search = ''
   serviceUrl(url.href)
+  if (url.protocol === 'http:' && url.origin !== new URL(provider.base_url).origin)
+    throw new ImageError(
+      'invalid_image',
+      'Plain HTTP image downloads must use the configured provider origin.'
+    )
   url.search = query
   try {
     const response = await fetch(url, { signal, redirect: 'error' })
@@ -279,7 +284,7 @@ export async function runImage(operation, args, cancellation) {
     let firstFailure
     for (const [index, item] of results.entries()) {
       try {
-        images.push(await saveImage(await imageBytes(item, signal), directory, signal))
+        images.push(await saveImage(await imageBytes(item, provider, signal), directory, signal))
       } catch (error) {
         if (signal.aborted) throw error
         failed += 1

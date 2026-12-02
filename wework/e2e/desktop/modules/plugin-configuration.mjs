@@ -106,16 +106,46 @@ async function openFixture(control, name) {
 
 export async function verifyPluginConfiguration({ control, fixture, codexHome, authMarker }) {
   for (const name of [SECONDARY, PLAIN]) {
-    const installed = await requestExecutor(
+    await requestExecutor(
       control,
-      'runtime.codex.plugin.install_local_first',
-      { marketplacePath: fixture.manifestPath, pluginName: name },
+      'codex.app_server_request',
+      {
+        method: 'plugin/install',
+        params: { marketplacePath: fixture.manifestPath, pluginName: name },
+      },
       DEFAULT_STEP_TIMEOUT_MS
     )
+    const installedManifest = JSON.parse(
+      await readFile(
+        join(
+          codexHome,
+          'plugins/cache',
+          PLUGIN_MARKETPLACE_NAME,
+          name,
+          '0.1.0',
+          '.codex-plugin/plugin.json'
+        ),
+        'utf8'
+      )
+    )
+    assert.equal(installedManifest.name, name, 'Configuration fixture cache has the wrong identity')
     assert.equal(
-      installed.localCommitted,
+      installedManifest.version,
+      '0.1.0',
+      'Configuration fixture cache has the wrong version'
+    )
+  }
+  const installed = await requestExecutor(
+    control,
+    'codex.app_server_request',
+    { method: 'config/read', params: { includeLayers: false } },
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+  for (const name of [SECONDARY, PLAIN]) {
+    assert.equal(
+      Object.hasOwn(installed.config?.plugins ?? {}, `${name}@${PLUGIN_MARKETPLACE_NAME}`),
       true,
-      'Configuration isolation requires a real installed plugin'
+      `Configuration isolation requires the installed ${name} plugin configuration`
     )
   }
   await control.command('waitFor', SECTION, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })

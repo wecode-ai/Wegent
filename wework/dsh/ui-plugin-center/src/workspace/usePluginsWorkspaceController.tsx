@@ -15,6 +15,8 @@ import { usePluginConnectorHealth, pluginConnectorActionError } from './pluginCo
 import { usePluginWorkspacePublishing } from './usePluginWorkspacePublishing'
 import { usePluginWorkspaceConnectors } from './usePluginWorkspaceConnectors'
 import { usePluginWorkspaceConfiguration } from './usePluginWorkspaceConfiguration'
+import type { PluginDetailActionError } from './pluginDetailActionError'
+import { LocalPluginManifestReadError } from '@/api/local/codexPluginDetails'
 import { usePluginWorkspaceInstallation } from './usePluginWorkspaceInstallation'
 import { usePluginWorkspaceDeletion } from './usePluginWorkspaceDeletion'
 import { usePluginInstalledOperations } from './usePluginInstalledOperations'
@@ -104,11 +106,8 @@ export function usePluginsWorkspaceController({
     name: string
     scope: PluginUninstallScope
   } | null>(null)
-  const [localPluginDetailActionError, setPluginDetailActionError] = useState<{
-    pluginId: string | number
-    message: string
-    source?: 'detail-read' | 'auth-health'
-  } | null>(null)
+  const [localPluginDetailActionError, setPluginDetailActionError] =
+    useState<PluginDetailActionError | null>(null)
   const [marketplaceDetailRevision, setMarketplaceDetailRevision] = useState(0)
 
   const [showAddMarketDialog, setShowAddMarketDialog] = useState(false)
@@ -526,10 +525,13 @@ export function usePluginsWorkspaceController({
     (pluginId, error) =>
       setPluginDetailActionError({
         pluginId,
-        message: getErrorMessage(error, 'Unable to load plugin details'),
+        message:
+          error instanceof LocalPluginManifestReadError
+            ? t('workbench.plugins_detail_load_failed', '插件详情加载失败，请重试。')
+            : getErrorMessage(error, 'Unable to load plugin details'),
         source: 'detail-read',
       }),
-    reconciliationRevision,
+    JSON.stringify([reconciliationRevision, marketplaceDetailRevision]),
     pluginId =>
       setPluginDetailActionError(current =>
         current?.source === 'detail-read' && String(current.pluginId) === String(pluginId)

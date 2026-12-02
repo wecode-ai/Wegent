@@ -1,6 +1,13 @@
 import { createRequestCache } from '@wegent/chat-core/request-cache'
 import { ExpiredPluginInventoryRequest } from './codexInstalledCatalog'
 
+export class LocalPluginManifestReadError extends Error {
+  constructor() {
+    super('Unable to read local plugin metadata')
+    this.name = 'LocalPluginManifestReadError'
+  }
+}
+
 export interface PluginDetailReadOptions {
   version?: string
   refresh?: boolean
