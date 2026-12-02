@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { verifySideChatImageSubmission } from './path-attachment-flows.mjs'
+import { verifyTemporaryChatCacheRecovery } from './temporary-chat-cache-recovery.mjs'
 import {
   waitForElementInsideScroller,
   waitForOverflowMetrics,
@@ -19,6 +20,8 @@ import {
   DEFAULT_STEP_TIMEOUT_MS,
   IMAGE_ARTIFACT_BASE64,
   SIDE_CHAT_FILENAME,
+  SIDE_CHAT_COMPLETION_TEXT,
+  SIDE_CHAT_PROMPT,
   PASTED_ZIP_COMPLETION_TEXT,
   WORKBENCH_READY_TIMEOUT_MS,
   assert,
@@ -85,7 +88,24 @@ export function createCloudAttachmentVerification({
         filename: SIDE_CHAT_FILENAME,
         expectedBytes: Buffer.from(IMAGE_ARTIFACT_BASE64, 'base64'),
       })
-      await verifyFilePreview({ sourceAddress: source, sideTaskId: tasks[0][0], ...selectors })
+      const [[sideTaskId, sideTask]] = tasks
+      assert.ok(sideTask.thread_id, 'The owning cloud executor must persist the side thread ID')
+      await verifyTemporaryChatCacheRecovery(control, {
+        address: { ...source, taskId: sideTaskId, threadId: sideTask.thread_id },
+        sourceTaskRow: `runtime-local-task-row-${source.taskId}`,
+        expectedMessages: [
+          { role: 'user', content: SIDE_CHAT_PROMPT },
+          { role: 'assistant', content: SIDE_CHAT_COMPLETION_TEXT },
+        ],
+        sideChatSelector: selectors.sideChatSelector,
+        mainComposerSelector:
+          '[data-testid="desktop-empty-composer-frame"] [data-testid="chat-message-input"]',
+        uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        resultDir,
+      })
+      assert.equal((await readTasks())[sideTaskId]?.thread_id, sideTask.thread_id)
+      assert.equal(control.scenarioRequests.get('side_chat_attachment')?.length, 1)
+      await verifyFilePreview({ sourceAddress: source, sideTaskId, ...selectors })
       await control.command('click', '[data-testid="toggle-right-workspace-panel-button"]')
     },
     verifySubmittedTask: () => readCloudProjectTask(control, cloudEnvironment, workspacePath),
