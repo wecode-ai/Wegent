@@ -1114,7 +1114,6 @@ impl RuntimeWorkRpcHandler {
                 &automation_store,
                 &queued_turns,
                 &active_goal_turns,
-                &persisted_turns.isolation.tasks,
             );
         }
         let handler = Self {

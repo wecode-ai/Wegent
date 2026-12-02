@@ -601,9 +601,13 @@ export async function createDesktopScenario(options) {
       }
       const readyCount = control.readyCount
       await writerWait.beforeRestart(workspace)
-      await goalContinuity.beforeRestart()
+      const captureStoppedQueue = await goalContinuity.beforeRestart()
       await control.command('click', '[data-testid="app-update-restart-confirm"]')
-      await writerWait.afterRestart(root, () => goalContinuity.assertStopped())
+      await writerWait.afterRestart(
+        root,
+        () => goalContinuity.assertStopped(),
+        verifiesFailedActivation ? undefined : captureStoppedQueue
+      )
       if (verifiesFailedActivation && !pair.from.readableDataSchemas.includes(pair.to.dataSchema))
         await confirmUpgradeRecovery(root, workbenchReadyTimeoutMs)
       await control.awaitReadyAfter(readyCount, workbenchReadyTimeoutMs)

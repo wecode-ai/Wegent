@@ -24,6 +24,7 @@ export function createUpgradeGoalContinuity(pair, control, timeoutMs, executorHo
   const legacyQueue = join(directory, 'turn-queue.json')
   const legacyKey = join(directory, 'turn-queue.key')
   let sourceKey
+  let sourceDigest
   let preservedDigest
   const held = new Map()
   const phases = []
@@ -99,7 +100,9 @@ export function createUpgradeGoalContinuity(pair, control, timeoutMs, executorHo
       assert.equal(result.success, true)
       await waitInference(armedAt + 1)
       if (preservedDigest) {
-        const digest = createHash('sha256').update(await readFile(legacyQueue)).digest('hex')
+        const digest = createHash('sha256')
+          .update(await readFile(legacyQueue))
+          .digest('hex')
         assert.equal(digest, preservedDigest, 'Target writes changed the rollback queue')
         assert.ok(
           sourceKey.equals(await readFile(legacyKey)),
@@ -152,7 +155,12 @@ export function createUpgradeGoalContinuity(pair, control, timeoutMs, executorHo
           Buffer.concat([decipher.update(ciphertext.subarray(0, -16)), decipher.final()])
         )
         assert.equal(legacy.activeGoalTurns[address.taskId].localTaskId, address.taskId)
-        preservedDigest = createHash('sha256').update(bytes).digest('hex')
+        assert.equal(
+          createHash('sha256').update(bytes).digest('hex'),
+          sourceDigest,
+          'Target startup changed the rollback queue'
+        )
+        preservedDigest = sourceDigest
       } else {
         await waitInference(armedAt + 1)
         phases.push(stage)
@@ -168,7 +176,11 @@ export function createUpgradeGoalContinuity(pair, control, timeoutMs, executorHo
       const paused = await rpc('runtime.tasks.goal.set', { address, status: 'paused' })
       assert.equal(paused.goal.status, 'paused')
       if (stage === 'upgrade' && preservedDigest)
-        assert.equal(requests, armedAt, 'Legacy inference started before the target paused the Goal')
+        assert.equal(
+          requests,
+          armedAt,
+          'Legacy inference started before the target paused the Goal'
+        )
       holding = false
       for (const [response, id] of held) finish(response, id)
       held.clear()
@@ -190,7 +202,13 @@ export function createUpgradeGoalContinuity(pair, control, timeoutMs, executorHo
     async beforeRestart() {
       if (!enabled) return
       assert.equal(requests, armedAt, 'Target preparation must not recover the source Goal')
-      if (!existsSync(database) && existsSync(legacyQueue)) sourceKey = await readFile(legacyKey)
+      if (existsSync(database) || !existsSync(legacyQueue)) return
+      sourceKey = await readFile(legacyKey)
+      return async () => {
+        sourceDigest = createHash('sha256')
+          .update(await readFile(legacyQueue))
+          .digest('hex')
+      }
     },
     assertStopped() {
       if (enabled)
