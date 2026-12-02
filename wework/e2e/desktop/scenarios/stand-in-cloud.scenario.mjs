@@ -1,9 +1,12 @@
 import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
-import { waitForStandInSchedulerCycle } from '../modules/stand-in-flows.mjs'
+import {
+  openProjectStandIn,
+  sendStandInNotificationFollowUp,
+  waitForStandInSchedulerCycle,
+} from '../modules/stand-in-flows.mjs'
 import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import { verifyCloudAssignmentReceipts } from '../modules/issue-assignment-receipts.mjs'
 import { verifyStandInAssignmentDelivery } from '../modules/stand-in-assignment-delivery.mjs'
-import { openProjectStandIn } from '../modules/stand-in-flows.mjs'
 import { verifyRemoteStandInProjectScope } from '../modules/stand-in-project-connections.mjs'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
@@ -12,6 +15,7 @@ import { requestExecutor } from '../modules/executor-rpc.mjs'
 import {
   assertStandInAccountDevice,
   chooseStandInExecutionDevice,
+  verifyStandInDeviceTurn,
 } from '../modules/stand-in-instance-flows.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
@@ -20,11 +24,14 @@ import {
   selectCollaborationDomain,
   configureFirstProjectExecutionEnvironment,
   selectCollaborationProjectView,
+  currentRuntimeTaskFromDebugSnapshot,
+  waitForWorkbenchDebugState,
 } from '../modules/workspace-flows.mjs'
 import {
   assistantMessage,
   codexRequestKind,
   createSse,
+  latestModelInputText,
   readRequestBody,
   responseCompleted,
   responseCreated,
@@ -32,6 +39,9 @@ import {
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const MARKER = `STAND_IN_CLOUD_${process.pid}`
+
+const NOTIFICATION_FOLLOW_UP = MARKER + '_NOTIFICATION_FOLLOW_UP'
+const NOTIFICATION_REPLY = '云端原任务已收到追问。'
 
 async function until(load, accept, timeoutMs, message) {
   const deadline = Date.now() + timeoutMs
@@ -155,7 +165,11 @@ export function createDesktopScenario({
       response.end(
         createSse([
           responseCreated(id),
-          assistantMessage('任务已核对，请检查结果。'),
+          assistantMessage(
+            latestModelInputText(body).includes(NOTIFICATION_FOLLOW_UP)
+              ? NOTIFICATION_REPLY
+              : '任务已核对，请检查结果。'
+          ),
           responseCompleted(id),
         ])
       )
@@ -559,6 +573,42 @@ export function createDesktopScenario({
           ),
           '0',
           'The completed cloud execution must not offer to start a duplicate personal task'
+        )
+        await control.command('click', '[data-testid="wework-notifications-button"]')
+        const before = (await cloudRpc('runtime.tasks.get', { taskId: cloud.taskId })).task
+        assert.ok(before.threadId, 'The assigned cloud task must already have a native thread')
+        // Dispatch native notification activation with the same task deep link used by the host.
+        const taskLink = [cloud.deviceId, cloud.taskId].map(encodeURIComponent).join('/')
+        await control.command('activateSystemNotification', 'body', {
+          value: 'wework://tasks/' + taskLink,
+        })
+        await waitForWorkbenchDebugState(
+          control,
+          snapshot => {
+            const current = currentRuntimeTaskFromDebugSnapshot(snapshot)
+            return current?.taskId === cloud.taskId && current.deviceId === cloud.deviceId
+          },
+          'The notification did not open the original task on its cloud executor',
+          uiTimeoutMs
+        )
+        await sendStandInNotificationFollowUp(control, CONTENT, NOTIFICATION_FOLLOW_UP)
+        await control.command('waitFor', CONTENT + ' [data-testid="message-assistant"]', {
+          text: NOTIFICATION_REPLY,
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        const { threadId } = await verifyStandInDeviceTurn(
+          cloudRpc,
+          cloud.taskId,
+          NOTIFICATION_FOLLOW_UP,
+          NOTIFICATION_REPLY,
+          CLOUD_DEVICE_ID,
+          modelResponseTimeoutMs
+        )
+        assert.equal(threadId, before.threadId, 'The follow-up must reuse the original cloud thread')
+        assert.deepEqual(
+          (await bindings(cloudIssue)).map(row => [row.device_id, row.task_id]),
+          [[cloud.deviceId, cloud.taskId]],
+          'Following up after a notification must keep the original Issue binding'
         )
         assignmentDelivery = { local, cloud }
       } finally {
