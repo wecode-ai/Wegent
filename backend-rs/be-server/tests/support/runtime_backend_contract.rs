@@ -77,7 +77,9 @@ pub async fn verify(base: &str, mysql: &MysqlService) {
                     "expected_revision":0
                 })),
                 RECEIPT => Some(json!({"kind":"human_read"})),
-                COORDINATOR if method == "PUT" => Some(json!({"enabled":false})),
+                COORDINATOR if method == "PUT" => {
+                    Some(json!({"enabled":false,"expectedGeneration":null}))
+                }
                 COMMAND if method == "PUT" => Some(json!({})),
                 _ => None,
             };
@@ -121,7 +123,7 @@ pub async fn verify(base: &str, mysql: &MysqlService) {
             "PUT",
             COORDINATOR,
             Some(OTHER_KEY),
-            Some(json!({"enabled":false}))
+            Some(json!({"enabled":false,"expectedGeneration":null}))
         )
         .await
         .0,
