@@ -60,6 +60,9 @@ pub(super) async fn has_reporter_in_groups<M: Mysql, R: brz_redis::Redis>(
             ),
         )
         .await?;
+    if has_reporter_without_directory(groups, &members) {
+        return Ok(true);
+    }
     let matched = matched_group_departments(erp, user_id, &members).await?;
     let mut candidates: HashMap<String, Vec<String>> = HashMap::new();
     for member in members {
@@ -79,6 +82,37 @@ pub(super) async fn has_reporter_in_groups<M: Mysql, R: brz_redis::Redis>(
             .find_map(|name| roles.get(name))
             .is_some_and(|role| reporter_or_above(role))
     }))
+}
+
+fn has_reporter_without_directory(
+    groups: &HashSet<String>,
+    members: &[GroupRoleCandidate],
+) -> bool {
+    let mut direct_roles = HashMap::new();
+    let mut directory_groups = HashSet::new();
+    for member in members {
+        if member.direct != 0 {
+            direct_roles.insert(member.group_name.as_str(), member.role.as_str());
+        } else {
+            directory_groups.insert(member.group_name.as_str());
+        }
+    }
+    groups.iter().any(|group| {
+        group_and_ancestors(group)
+            .find_map(|name| {
+                let direct_role = direct_roles.get(name).copied();
+                // A qualifying direct role cannot be lowered. An unresolved
+                // department role could override inheritance at this level.
+                if direct_role.is_some_and(reporter_or_above) {
+                    Some(true)
+                } else if direct_role.is_some() || directory_groups.contains(name) {
+                    Some(false)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(false)
+    })
 }
 
 fn group_and_ancestors(group: &str) -> impl Iterator<Item = &str> {
@@ -240,5 +274,87 @@ pub(super) async fn namespace_id_by_name_on(
     match row {
         Some(row) => Ok(Some(row.get_required::<i64>("namespace_id")?)),
         None => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::erp_provider::ErpProvider;
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
+    use wegent_directory::erp_types::EmployeeInfo;
+
+    struct Directory {
+        unavailable: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl ErpProvider for Directory {
+        async fn employee_id(&self, _: i64) -> MysqlResult<Option<String>> {
+            if self.unavailable {
+                return Err(brz_mysql::MysqlError::InvalidQuery {
+                    reason: "directory unavailable".to_owned(),
+                });
+            }
+            Ok(Some("employee".to_owned()))
+        }
+
+        async fn membership_with_cache(
+            &self,
+            _: Option<&brz_redis::RedisService>,
+            _: i32,
+            _: &str,
+            departments: &[String],
+        ) -> Vec<String> {
+            departments.to_vec()
+        }
+
+        async fn search_employee(&self, _: &str) -> Option<EmployeeInfo> {
+            None
+        }
+    }
+
+    #[tokio::test]
+    async fn a_direct_reporter_grant_survives_an_ancestor_directory_outage() {
+        let fixture = MysqlRows::start_results(|_| {
+            let row = |group: &str, entity: &str, direct| {
+                vec![
+                    ("group_name", Value::Text(group.to_owned())),
+                    ("entity_id", Value::Text(entity.to_owned())),
+                    ("direct", Value::I64(direct)),
+                    ("role", Value::Text("Reporter".to_owned())),
+                ]
+            };
+            let direct = row("reporting/weekly", "17", 1);
+            let department = row("reporting", "department", 0);
+            (direct.clone(), vec![direct, department])
+        })
+        .await;
+        let unavailable = ErpContext {
+            erp: &Directory { unavailable: true },
+            redis: None,
+        };
+        let weekly = HashSet::from(["reporting/weekly".to_owned()]);
+        let monthly = HashSet::from(["reporting/monthly".to_owned()]);
+
+        assert!(
+            has_reporter_in_groups(&fixture.mysql, &unavailable, 17, &weekly)
+                .await
+                .unwrap()
+        );
+        assert!(
+            has_reporter_in_groups(&fixture.mysql, &unavailable, 17, &monthly)
+                .await
+                .is_err()
+        );
+        let available = ErpContext {
+            erp: &Directory { unavailable: false },
+            redis: None,
+        };
+        assert!(
+            has_reporter_in_groups(&fixture.mysql, &available, 17, &monthly)
+                .await
+                .unwrap()
+        );
     }
 }
