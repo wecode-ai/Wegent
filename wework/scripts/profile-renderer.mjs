@@ -551,6 +551,7 @@ async function measureConcurrentTasks({
   await mark('concurrent-pending-start')
   const pendingSamples = [await sampleCpu()]
   const refreshes = []
+  const pendingUpdates = []
   const boundIssues = issues.slice(0, taskIds.length)
   const pendingActions = [...pendingGoalUpdatePieces, ...pendingScrollPieces].sort((a, b) => a - b)
   for (const piece of pendingActions) {
@@ -565,7 +566,10 @@ async function measureConcurrentTasks({
       pendingSamples.push(await sampleCpu())
       continue
     }
+    // Keep diagnostic endpoints separate from the CPU budget's existing samples.
+    const beforeRefresh = await sampleCpu()
     refreshes.push(await measureBoundRefresh(rpc, projectId, taskIds, boundIssues, executorLog))
+    const afterRefresh = await sampleCpu()
     const index = pendingGoalUpdatePieces.indexOf(piece)
     const taskId = taskIds[index + 1]
     const goal = await rpc('runtime.tasks.goal.set', {
@@ -576,6 +580,7 @@ async function measureConcurrentTasks({
     assert.equal(goal.goal?.status, 'active', goal.error)
     const cleared = await rpc('runtime.tasks.goal.clear', { taskId })
     assert.equal(cleared.success, true, cleared.error)
+    pendingUpdates.push({ piece, beforeRefresh, afterRefresh, afterGoal: await sampleCpu() })
   }
   await Promise.all([...finishConcurrent.values()].map(entry => entry.promise))
   await waitForValue(
@@ -589,6 +594,7 @@ async function measureConcurrentTasks({
   return {
     boundRefresh: { databaseIssueCount, refreshes },
     concurrentCpuSamples: { foreground: foregroundSamples, pending: pendingSamples },
+    pendingUpdates,
     foregroundWindow: { before: foregroundBefore, after: foregroundAfter },
   }
 }
@@ -1139,7 +1145,7 @@ export function createDesktopScenario({
         )
         await sampleHeap('settled')
         if (measureProcesses) await sampleProcesses('settled')
-        const { boundRefresh, concurrentCpuSamples, foregroundWindow } =
+        const { boundRefresh, concurrentCpuSamples, foregroundWindow, pendingUpdates } =
           await measureConcurrentTasks({
             control,
             workspacePath,
@@ -1216,6 +1222,7 @@ export function createDesktopScenario({
           concurrentCpuPercent,
           executorConcurrentCpuPercent,
           concurrentCpuSamples,
+          pendingUpdates,
           turnUpdates,
           heapSamples: samples,
           processSamples,
