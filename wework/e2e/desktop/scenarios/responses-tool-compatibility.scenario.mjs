@@ -7,6 +7,7 @@ import {
   selectE2EModel,
   fetchJson,
   CLOUD_PUBLIC_MODEL_NAME,
+  DEFAULT_STEP_TIMEOUT_MS,
   IMAGE_ARTIFACT_BASE64,
   MODEL_REQUEST_TIMEOUT_MS,
 } from '../modules/shared.mjs'
@@ -31,6 +32,8 @@ import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.m
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
 import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
 import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
+import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
+import { waitForCompletedOwnerTaskThread } from '../modules/runtime-task-evidence.mjs'
 
 const MODEL = 'custom-responses-model'
 const MODEL_ID = 'responses-tool-compatibility'
@@ -427,26 +430,38 @@ export function createDesktopScenario({
           CLOUD_MODEL,
           'Portable Responses'
         )
-        let cloudAddress
-        let cloudThreadId
-        for (round = 4; round <= 5; round += 1) {
-          await sendRound(control)
-          const address = await readCloudProjectTask(control, cloudEnvironment, cloudWorkspacePath)
-          const task = await cloudEnvironment.waitForRuntimeTask(address)
-          assert.equal(task.status, 'done')
-          assert.ok(task.threadId, 'The owning cloud executor must persist a native thread')
-          if (cloudAddress) {
-            assert.deepEqual(address, cloudAddress)
-            assert.equal(task.threadId, cloudThreadId, 'The follow-up must reuse the cloud thread')
+        await withCloudRuntimeRequest(cloudEnvironment, async request => {
+          let cloudAddress
+          let cloudThreadId
+          for (round = 4; round <= 5; round += 1) {
+            await sendRound(control)
+            const address = await readCloudProjectTask(
+              control,
+              cloudEnvironment,
+              cloudWorkspacePath
+            )
+            // The project index verifies ownership and path. Read the native thread from its owner.
+            const threadId = await waitForCompletedOwnerTaskThread(
+              async () => {
+                const { task } = await request('runtime.tasks.get', { address }, address.deviceId)
+                return task?.status === 'done' ? task : null
+              },
+              address.taskId,
+              DEFAULT_STEP_TIMEOUT_MS
+            )
+            if (cloudAddress) {
+              assert.deepEqual(address, cloudAddress)
+              assert.equal(threadId, cloudThreadId, 'The follow-up must reuse the cloud thread')
+            }
+            cloudAddress = address
+            cloudThreadId = threadId
+            assert.equal(await readFile(cloudArtifact, 'utf8'), TOOL_OK)
+            assert.ok(
+              requests.filter(request => request.round === round).length >= 2,
+              'Each cloud turn must advertise the tool and return its execution result'
+            )
           }
-          cloudAddress = address
-          cloudThreadId = task.threadId
-          assert.equal(await readFile(cloudArtifact, 'utf8'), TOOL_OK)
-          assert.ok(
-            requests.filter(request => request.round === round).length >= 2,
-            'Each cloud turn must advertise the tool and return its execution result'
-          )
-        }
+        })
         assert.ok(inspectedCloudImage && inspectedCloudContext)
         assert.ok(requests.length >= 6, 'Local, cloud and native turns must execute real tools')
         assert.ok(requests.every(request => !request.rejected))
