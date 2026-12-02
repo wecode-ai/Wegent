@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
+import { availableParallelism, loadavg } from 'node:os'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
@@ -39,6 +40,7 @@ export async function cpuSnapshot(rendererPids, executorPid) {
     ...parseCpuCounters(stdout, rendererPids, executorPid),
     time: performance.now(),
     atUnixMs: Date.now(),
+    system: { availableParallelism: availableParallelism(), loadAverage: loadavg() },
   }
 }
 

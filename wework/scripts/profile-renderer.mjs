@@ -655,7 +655,7 @@ export function createDesktopScenario({
   let finished = false
   let start
   let sampleCpu
-  let readSingleTaskRendererMetrics
+  let readRendererMetrics
   let singleTaskStartMetrics
   let markSingleTask
   const singleModelRequest = Promise.withResolvers()
@@ -826,7 +826,7 @@ export function createDesktopScenario({
       started = true
       singleModelRequest.resolve()
       if (markSingleTask) await markSingleTask('single-task-start')
-      singleTaskStartMetrics = await readSingleTaskRendererMetrics?.()
+      singleTaskStartMetrics = await readRendererMetrics?.()
       start = await sampleCpu()
       await emitStream(response, 'wework-benchmark-response', {
         beforeCompletion: singleStreamCompletion.promise,
@@ -1013,6 +1013,30 @@ export function createDesktopScenario({
         assert.equal(running.runningCount, 0, 'The idle profile requires zero running tasks')
         const before = await windowState()
         assert.equal(before.activity, 'foreground', 'Measure the foreground presentation path')
+        if (enforceBudgets) {
+          await command('Performance.enable', { timeDomain: 'timeTicks' })
+          const { metrics } = await command('Performance.getMetrics')
+          const navigationStart = metrics.find(metric => metric.name === 'NavigationStart')?.value
+          assert.ok(
+            Number.isFinite(navigationStart),
+            'The renderer did not report its navigation clock'
+          )
+          // Collect main-thread counters outside the measured process CPU windows.
+          readRendererMetrics = async () => {
+            try {
+              const { metrics } = await withTimeout(
+                command('Performance.getMetrics'),
+                2000,
+                'The renderer did not report CPU diagnostics'
+              )
+              return {
+                renderer: Object.fromEntries(metrics.map(({ name, value }) => [name, value])),
+              }
+            } catch {
+              return { rendererMetricsUnavailable: true }
+            }
+          }
+        }
         if (capture) {
           await startPerformanceRecording(client, resultDir, target, {
             samplingIntervalUs: threadTiming ? 2000 : 100,
@@ -1024,12 +1048,14 @@ export function createDesktopScenario({
         assert.ok(executorPid, 'The isolated executor did not report its PID')
         sampleCpu = () => cpuSnapshot(pids, executorPid)
         await mark('idle-start')
+        const idleStartMetrics = await readRendererMetrics?.()
         const idleStart = await sampleCpu()
         for (let i = 0; i < idleSamples; i++) {
           await sampleHeap('idle')
           await delay(sampleIntervalMs)
         }
         const idleEnd = await sampleCpu()
+        const idleEndMetrics = await readRendererMetrics?.()
         await mark('idle-end')
         const idleMaintenanceEnd = await readStartupMaintenance(control, readCatalogActivity)
         if (measureProcesses) await sampleProcesses('idle')
@@ -1039,33 +1065,6 @@ export function createDesktopScenario({
         )
         await evaluate(`(${installTurnUpdateProbe.toString()})()`)
         probingTurnUpdates = true
-        if (enforceBudgets) {
-          await command('Performance.enable', { timeDomain: 'timeTicks' })
-          const { metrics } = await command('Performance.getMetrics')
-          const navigationStart = metrics.find(metric => metric.name === 'NavigationStart')?.value
-          assert.ok(
-            Number.isFinite(navigationStart),
-            'The renderer did not report its navigation clock'
-          )
-          // The failure-only capture owns V8 profiling, which consumes renderer CPU.
-          // Keep endpoint diagnostics outside the process CPU measurement window.
-          readSingleTaskRendererMetrics = async () => {
-            const system = { availableParallelism: availableParallelism(), loadAverage: loadavg() }
-            try {
-              const { metrics } = await withTimeout(
-                command('Performance.getMetrics'),
-                2000,
-                'The renderer did not report single-task CPU diagnostics'
-              )
-              return {
-                system,
-                renderer: Object.fromEntries(metrics.map(({ name, value }) => [name, value])),
-              }
-            } catch {
-              return { system, rendererMetricsUnavailable: true }
-            }
-          }
-        }
 
         const controller = new AbortController()
         const collect = async () => {
@@ -1103,7 +1102,7 @@ export function createDesktopScenario({
             const end = await sampleCpu()
             controller.abort()
             if (markSingleTask) await markSingleTask('single-task-end')
-            const endMetrics = await readSingleTaskRendererMetrics?.()
+            const endMetrics = await readRendererMetrics?.()
             return { end, endMetrics }
           } finally {
             singleStreamCompletion.resolve()
@@ -1206,7 +1205,10 @@ export function createDesktopScenario({
           startupMaintenance,
           idleMaintenanceEnd,
           boundRefresh,
-          idleWindow: { start: idleStart, end: idleEnd },
+          idleWindow: {
+            start: { ...idleStart, ...idleStartMetrics },
+            end: { ...idleEnd, ...idleEndMetrics },
+          },
           singleTaskWindow: {
             start: { ...start, ...singleTaskStartMetrics },
             end: { ...end, ...endMetrics },

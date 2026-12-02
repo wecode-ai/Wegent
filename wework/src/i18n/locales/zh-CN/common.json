@@ -3692,6 +3692,7 @@
     "connection_info_action": "连接信息",
     "connection_restart_action": "重启设备",
     "connection_delete_action": "删除设备",
+    "connection_delete_failed": "删除设备失败，请稍后重试",
     "connection_restart_multiple_title": "重启云设备？",
     "connection_restart_multiple_description": "{{device}} 将短暂离线，正在运行的任务和连接可能中断。",
     "connection_restart_version_details": "当前版本 v{{current}}，已发布版本 v{{latest}}。",
