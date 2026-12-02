@@ -100,6 +100,29 @@ export function createDesktopScenario({
     })
   const bindings = issue => request(`/v1/loop-items/${issue.id}/tasks`)
 
+  async function openCompletedAssignmentNotification(control, issue) {
+    const inbox = await request('/v1/wework-notifications?category=collaboration')
+    const notice = inbox.items.find(
+      row => row.kind === 'issue_dispatch_assignment' && row.payload.itemId === issue.id
+    )
+    assert.ok(notice, 'The cloud assignment must retain its notification')
+    await control.command('click', '[data-testid="wework-notifications-button"]')
+    await control.command('click', '[data-testid="wework-notifications-category-collaboration"]')
+    const processing = `[data-testid="notification-processing-${notice.id}"]`
+    await control.command('waitFor', processing)
+    await control.command('waitFor', `[data-testid="notification-stand-in-status-${notice.id}"]`, {
+      text: '处理完毕',
+      timeoutMs: modelResponseTimeoutMs,
+    })
+    assert.equal(await control.command('getElementCount', processing), '1')
+    await control.command('waitFor', processing, { text: '助理处理' })
+    assert.ok(
+      (await control.command('getText', processing)).includes(issue.title),
+      'Completed stand-in notification must preserve its assignment title'
+    )
+    return { notice, processing }
+  }
+
   return {
     requiresCloudEnvironment: true,
     async prepareCloud(cloud) {
@@ -375,30 +398,8 @@ export function createDesktopScenario({
           'The independent remote stand-in must not inherit project agent prompts'
         )
 
-        // Stand-in progress belongs to the original human assignment notification.
-        const inbox = await request('/v1/wework-notifications?category=collaboration')
-        const assignmentNotification = inbox.items.find(
-          row => row.kind === 'issue_dispatch_assignment' && row.payload.itemId === issue.id
-        )
-        assert.ok(assignmentNotification, 'The cloud assignment must retain its notification')
-        await control.command('click', '[data-testid="wework-notifications-button"]')
-        await control.command(
-          'click',
-          '[data-testid="wework-notifications-category-collaboration"]'
-        )
-        const processing = `[data-testid="notification-processing-${assignmentNotification.id}"]`
-        await control.command('waitFor', processing)
-        await control.command(
-          'waitFor',
-          `[data-testid="notification-stand-in-status-${assignmentNotification.id}"]`,
-          { text: '处理完毕' }
-        )
-        assert.equal(await control.command('getElementCount', processing), '1')
-        await control.command('waitFor', processing, { text: '助理处理' })
-        assert.ok(
-          (await control.command('getText', processing)).includes('云端设备自动接手'),
-          'Completed stand-in notification must preserve its assignment title'
-        )
+        const { notice: assignmentNotification, processing } =
+          await openCompletedAssignmentNotification(control, issue)
         await captureScreenshot(
           control,
           'stand-in-notifications-layout.png',
@@ -534,6 +535,30 @@ export function createDesktopScenario({
           (await bindings(cloudIssue)).map(row => [row.device_id, row.task_id]),
           [[CLOUD_DEVICE_ID, cloud.taskId]],
           'Returning from the assistant must preserve the original cloud Issue execution'
+        )
+        const { notice } = await openCompletedAssignmentNotification(control, cloudIssue)
+        assert.ok(notice.payload.humanAssignmentId, 'The notification must identify its assignment')
+        const { items } = await cloudRpc('runtime.stand_in.assignment_tasks', {
+          userId: user.id,
+          assignments: [
+            {
+              projectId: String(project.id),
+              itemId: String(cloudIssue.id),
+              humanAssignmentId: String(notice.payload.humanAssignmentId),
+            },
+          ],
+        })
+        assert.deepEqual(
+          items.map(item => [item.taskId, item.status]),
+          [[cloud.taskId, 'done']]
+        )
+        assert.equal(
+          await control.command(
+            'getElementCount',
+            `[data-testid="notification-stand-in-start-${notice.id}"]`
+          ),
+          '0',
+          'The completed cloud execution must not offer to start a duplicate personal task'
         )
         assignmentDelivery = { local, cloud }
       } finally {

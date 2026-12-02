@@ -7,6 +7,7 @@ import { readCloudProjectTask } from './cloud-attachment-flow.mjs'
 import { clickWithNativeMouse } from './issue-conversation-drawers.mjs'
 import { ensurePlanMode } from './conversation-navigation.mjs'
 import { modelRequestTexts, readPreparedQuestionAttachmentPath } from './model-tool-output.mjs'
+import { waitForSnapshot } from './conversation-layout.mjs'
 import { waitForRestoredTranscript } from './transcript-restoration.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import { runtimeTranscriptBlocks } from './runtime-transcript-evidence.mjs'
@@ -25,6 +26,11 @@ const FILE = 'cloud-question-brief.txt'
 const DONE = 'CLOUD_BLOCKING_QUESTION_FILES_COMPLETE'
 const COMPLETE = 'CLOUD_HTTP_QUESTION_FILES_COMPLETE'
 const CARD = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="request-user-input-card"]`
+const INTERACTIONS =
+  '[data-workspace-tab-content][aria-hidden="false"] [data-testid="runtime-interactions-page"]'
+const INTERACTION_ROW = `${INTERACTIONS} [data-testid="interaction-list-item"]`
+const OPEN_ORIGINAL = `${INTERACTIONS} [data-testid="interaction-open-original"]`
+const ASSISTANT = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`
 const CASES = [
   { kind: 'socket', prompt: PROMPT, content: CONTENT, questionId: 'brief' },
   {
@@ -134,7 +140,7 @@ export function createCloudQuestionAttachments({ modelResponseTimeoutMs }) {
       await ensurePlanMode(control)
       await control.command('fill', composerSelector, { value: PROMPT })
       await control.command('press', composerSelector, { key: 'Enter' })
-      await verifySocketAnswer(control, modelResponseTimeoutMs)
+      const interactionId = await verifySocketAnswer(control, modelResponseTimeoutMs)
       const address = await readCloudProjectTask(control, cloud, workspacePath)
       assert.ok(verified.has('socket'))
       for (const fixture of CASES.slice(1)) {
@@ -143,6 +149,8 @@ export function createCloudQuestionAttachments({ modelResponseTimeoutMs }) {
       }
       const task = await cloud.waitForRuntimeTask(address)
       assert.equal(task.status, 'done')
+      await verifyResolvedQuestionSource(control, interactionId, address, modelResponseTimeoutMs)
+      assert.deepEqual(await readCloudProjectTask(control, cloud, workspacePath), address)
       const readyCount = control.readyCount
       await control.command('reloadMainWindow', 'body')
       await control.awaitReadyAfter(readyCount)
@@ -210,12 +218,17 @@ async function verifySocketAnswer(control, timeoutMs) {
   await control.command('waitFor', dialog, { visible: false, timeoutMs })
   await control.command('click', '[data-testid="workspace-tab-add"]')
   await control.command('click', '[data-testid="workspace-tab-add-pending-interactions"]')
-  const page =
-    '[data-workspace-tab-content][aria-hidden="false"] [data-testid="runtime-interactions-page"]'
-  const item = page + ' [data-testid="interaction-list-item"]'
-  await control.command('waitFor', item, { text: PROMPT, visible: true, timeoutMs })
-  await control.command('click', item, { text: PROMPT })
-  await control.command('clickWhenEnabled', page + ' [data-testid="interaction-open-original"]')
+  await control.command('waitFor', INTERACTION_ROW, { text: PROMPT, visible: true, timeoutMs })
+  await control.command('click', INTERACTION_ROW, { text: PROMPT })
+  const interactionId = await control.command(
+    'getAttribute',
+    INTERACTION_ROW + '[aria-pressed="true"]',
+    {
+      value: 'data-interaction-id',
+    }
+  )
+  assert.ok(interactionId, 'The selected pending cloud question must have an interaction ID')
+  await control.command('clickWhenEnabled', OPEN_ORIGINAL, { timeoutMs })
   await control.command('waitFor', CARD, { text: PROMPT, visible: true, timeoutMs })
   assert.equal(await control.command('getValue', input), draft)
   await clickWithNativeMouse(control, input, timeoutMs)
@@ -230,11 +243,55 @@ async function verifySocketAnswer(control, timeoutMs) {
     'clickWhenEnabled',
     `${CARD} [data-testid="request-user-input-submit-button"]`
   )
+  await control.command('waitFor', ASSISTANT, { text: DONE, timeoutMs })
+  return interactionId
+}
+
+async function verifyResolvedQuestionSource(control, interactionId, address, timeoutMs) {
+  const row = INTERACTION_ROW + `[data-interaction-id=${JSON.stringify(interactionId)}]`
   await control.command(
-    'waitFor',
-    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
-    { text: DONE, timeoutMs }
+    'clickWhenEnabled',
+    '[data-testid="workspace-tab-select-pending-interactions"]',
+    {
+      timeoutMs,
+    }
   )
+  await control.command('waitFor', INTERACTIONS + ' [data-testid="interactions-pending-count"]', {
+    visible: true,
+    timeoutMs,
+  })
+  await control.command('waitFor', row, { visible: false, timeoutMs })
+  await control.command(
+    'clickWhenEnabled',
+    INTERACTIONS + ' [data-testid="interactions-history"]',
+    {
+      timeoutMs,
+    }
+  )
+  await control.command('waitFor', row, { text: PROMPT, visible: true, timeoutMs })
+  await control.command('clickWhenEnabled', row, { timeoutMs })
+  await control.command('waitFor', INTERACTIONS + ' [data-testid="interaction-question-heading"]', {
+    text: PROMPT,
+    visible: true,
+    timeoutMs,
+  })
+  await control.command('clickWhenEnabled', OPEN_ORIGINAL, { timeoutMs })
+  await waitForSnapshot(
+    control,
+    snapshot => {
+      const url = new URL(snapshot.location)
+      return (
+        url.pathname.endsWith('/runtime-tasks') &&
+        url.searchParams.get('deviceId') === address.deviceId &&
+        url.searchParams.get('taskId') === address.taskId
+      )
+    },
+    'The answered cloud question did not open its original task',
+    timeoutMs
+  )
+  await waitForRestoredTranscript(control, address.taskId, timeoutMs)
+  await control.command('waitFor', ASSISTANT, { text: COMPLETE, visible: true, timeoutMs })
+  await control.command('waitFor', CARD, { visible: false, timeoutMs })
 }
 
 async function uploadQuestionFile(cloud, fixture, timeoutMs) {
