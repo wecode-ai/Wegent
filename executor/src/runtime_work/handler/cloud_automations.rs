@@ -172,13 +172,11 @@ pub(super) fn legacy_definition(
         "initialGoal":intent["initialGoal"].is_object(),
     }});
     if mode == "continue_thread" {
-        execution["taskId"] = json!(
-            continuation["taskId"]
-                .as_str()
-                .or_else(|| continuation["address"]["taskId"].as_str())
-                .or(source_id)
-                .ok_or_else(|| invalid("Legacy continuation has no target task"))?
-        );
+        execution["taskId"] = json!(continuation["taskId"]
+            .as_str()
+            .or_else(|| continuation["address"]["taskId"].as_str())
+            .or(source_id)
+            .ok_or_else(|| invalid("Legacy continuation has no target task"))?);
     }
     Ok(json!({
         "name":automation.name,"description":automation.description,"prompt":automation.prompt,
