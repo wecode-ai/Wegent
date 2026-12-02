@@ -1369,7 +1369,7 @@ async function main() {
       executorBinary = await buildExecutor()
     }
     desktopScenario?.setExecutorBinary?.(executorBinary)
-    const desktopAppPromise = buildDesktopApp(appIdentifier, codexBinary)
+    const desktopAppPromise = buildDesktopApp(appIdentifier, codexBinary, Boolean(realModel))
     const desktopApp =
       cloudEnvironment && !localAssistantStory && desktopScenario?.requiresRemoteExecutor !== false
         ? (
@@ -4879,7 +4879,10 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     console.log(`Wework desktop task-flow E2E passed. Diagnostics: ${resultDir}`)
   } catch (error) {
     testFailed = true
-    if (realModel) throw error
+    if (realModel) {
+      await writeFile(join(resultDir, 'failure.txt'), String(error) + '\n', 'utf8')
+      throw error
+    }
     // Anchor the follow-up measurement to the failure itself; the diagnostic
     // captures below can consume several seconds of wall-clock time.
     const failedAt = Date.now()

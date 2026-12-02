@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -26,7 +26,10 @@ import {
   compactInactiveDesktopE2EResults,
   resolveDesktopE2EResultRoot,
 } from './result-retention.mjs'
-import { prepareDesktopE2EBuild } from '../../scripts/lib/desktop-e2e-build.mjs'
+import {
+  prepareDesktopE2EBuild,
+  resolvePackagedDesktopE2EBuild,
+} from '../../scripts/lib/desktop-e2e-build.mjs'
 import { runCommandToLog } from '../../scripts/lib/command-log.mjs'
 import { prepareBundledRuntimeCache } from './modules/bundled-runtime-cache.mjs'
 
@@ -44,19 +47,25 @@ const openboxPath = join(scriptDir, 'run-with-openbox.sh')
 const keyringPath = join(scriptDir, 'run-with-keyring.sh')
 const cliArgs = process.argv.slice(2)
 const args = cliArgs[0] === '--' ? cliArgs.slice(1) : cliArgs
-const realModelIndex = args.indexOf('--real-model')
-const realModel = realModelIndex >= 0 ? args[realModelIndex + 1]?.trim() : undefined
-const requestedArgs = realModelIndex < 0 ? args : args.toSpliced(realModelIndex, 2)
+const requestedArgs = []
+const realModels = []
+for (let index = 0; index < args.length; index++) {
+  if (args[index] === '--real-model') {
+    const model = args[++index]?.trim()
+    if (!model || model.startsWith('--')) throw new Error('--real-model requires a model ID')
+    realModels.push(model)
+  } else {
+    requestedArgs.push(args[index])
+  }
+}
 if (
-  realModelIndex >= 0 &&
-  (!realModel ||
-    realModel.startsWith('--') ||
-    requestedArgs.join(' ') !== '--segment model-compatibility' ||
-    process.env.CI)
+  realModels.length &&
+  (requestedArgs.join(' ') !== '--segment model-compatibility' || process.env.CI)
 ) {
   throw new Error('Use --segment model-compatibility --real-model MODEL_ID on a local machine')
 }
 const allocateXvfbDisplay = createXvfbDisplayAllocator()
+let realModelInterrupted = false
 
 function formatDuration(durationMs) {
   const totalSeconds = Math.max(0, Math.floor(durationMs / 1000))
@@ -105,8 +114,11 @@ function runTaskFlow(args, env, label) {
       if (resultDirMatch) resultDir = resultDirMatch[1].trim()
       if (captureStderr) stderrTail = `${stderrTail}${text}`.slice(-12_000)
     }
-    const interrupt = signal => child.kill(signal)
-    if (realModel) {
+    const interrupt = signal => {
+      realModelInterrupted = true
+      child.kill(signal)
+    }
+    if (realModels.length) {
       process.on('SIGINT', interrupt)
       process.on('SIGTERM', interrupt)
       child.once('close', () => {
@@ -505,12 +517,12 @@ if (previousResults.compacted > 0) {
   console.log(`[desktop-e2e] compacted ${previousResults.compacted} previous result directories`)
 }
 
-if (realModel) {
+if (realModels.length) {
   const resultRoot = await mkdtemp(join(tmpdir(), 'wework-model-compatibility-'))
+  const report = new Map()
   try {
-    await runCheckpoints(['model-compatibility'], {
+    const environment = {
       ...process.env,
-      WEWORK_E2E_REAL_MODEL: realModel,
       WEWORK_E2E_REAL_MODEL_PROFILE: resolve(
         process.env.WEWORK_USER_DATA_DIR ||
           join(
@@ -525,8 +537,43 @@ if (realModel) {
       ),
       WEWORK_E2E_RESULT_ROOT: resultRoot,
       WEWORK_E2E_BACKGROUND_WINDOW: '0',
-    })
+    }
+    if (!environment.WEWORK_E2E_APP_BIN && !environment.WEWORK_E2E_EXECUTOR_BIN) {
+      const { appBinary, executorBinary } = resolvePackagedDesktopE2EBuild(weworkDir)
+      const built = await Promise.all([access(appBinary), access(executorBinary)]).then(
+        () => true,
+        () => false
+      )
+      if (built)
+        Object.assign(environment, {
+          WEWORK_E2E_APP_BIN: appBinary,
+          WEWORK_E2E_EXECUTOR_BIN: executorBinary,
+        })
+    }
+    const checkpoint = 'model-compatibility'
+    const shared = await sharedBuildEnvironment(environment, [checkpoint])
+    for (const model of new Set(realModels)) {
+      const env = checkpointScenarioEnv({ ...shared, WEWORK_E2E_REAL_MODEL: model }, checkpoint)
+      const result = await runTaskFlow(desktopCheckpointArgs(checkpoint), env, model)
+      report.set(model, {
+        model,
+        status: result.code === 0 ? 'passed' : 'failed',
+        seconds: Math.round(result.durationMs / 1000),
+        ...(result.code === 0 ? {} : { failure: await readFailureSummary(result) }),
+      })
+      if (realModelInterrupted || result.signal) break
+    }
+  } catch (error) {
+    for (const model of realModels) {
+      if (!report.has(model))
+        report.set(model, { model, status: 'blocked', failure: String(error) })
+    }
   } finally {
+    for (const model of realModels) {
+      if (!report.has(model)) report.set(model, { model, status: 'cancelled' })
+    }
+    console.table([...report.values()])
+    if ([...report.values()].some(entry => entry.status !== 'passed')) process.exitCode = 1
     await rm(resultRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 } else if (requestedArgs.length > 0) {

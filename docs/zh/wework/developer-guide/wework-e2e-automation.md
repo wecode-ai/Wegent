@@ -693,9 +693,9 @@ GitHub Actions 的 Executor E2E job 会在恢复 Python、Node.js 和 Playwright
 pnpm --filter wework e2e:desktop --segment model-compatibility --real-model MODEL_ID
 ```
 
-将 `MODEL_ID` 替换为模型选择器使用的模型 ID。命令启动隔离的 Wework 实例，使用当前设备已保存的 ChatGPT 登录、自定义模型配置或 Wegent 云端连接。主实例可以关闭。系统凭据不可用时，先在主实例修复对应连接。
+将 `MODEL_ID` 替换为模型选择器使用的模型 ID。命令启动隔离的 Wework 实例，使用当前设备已保存的 ChatGPT 登录、自定义模型配置或 Wegent 云端连接。主实例可以关闭。macOS 首次可能提示测试应用访问钥匙串。选择「始终允许」后，同一份测试应用后续运行会复用授权。应用签名发生变化时，macOS 可能重新询问。
 
-测试用随机值验证首轮回复和同一会话的上下文续接。所选服务会收到测试提示词，并可能消耗额度。每次运行验证一个模型，结束时清理测试实例的数据。省略 `--real-model` 即可运行 CI 使用的 mock 模型版本。
+测试用随机值验证首轮回复和同一会话的上下文续接。所选服务会收到测试提示词，并可能消耗额度。重复传入 `--real-model MODEL_ID` 可以一次验证多个模型。终端汇总每个模型的结果和用时，测试实例的数据在结束时清理。省略 `--real-model` 即可运行 CI 使用的 mock 模型版本。
 
 ## Responses API Mock
 

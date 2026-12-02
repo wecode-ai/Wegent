@@ -107,8 +107,21 @@ export function createDesktopScenario({
         'clickWhenEnabled',
         `${row} [data-testid="project-new-conversation-button"]`
       )
-      if (realModel) await selectE2EModel(control, realModel, [])
-      else await selectE2EModel(control)
+      if (realModel) {
+        await control.command('clickWhenEnabled', '[data-testid="model-selector-button"]')
+        const advanced = '[data-testid="model-advanced-toggle"]'
+        if (Number(await control.command('getElementCount', advanced, { visible: true }))) {
+          await control.command('clickWhenEnabled', advanced)
+        }
+        await control.command(
+          'waitFor',
+          `[data-testid=${JSON.stringify('model-option-' + realModel)}]`,
+          {
+            timeoutMs: 120_000,
+          }
+        )
+        await selectE2EModel(control, realModel, [])
+      } else await selectE2EModel(control)
       const send = async (prompt, expected) => {
         await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: prompt })
         await control.command('clickWhenEnabled', ACTIVE_SEND_BUTTON_SELECTOR)
