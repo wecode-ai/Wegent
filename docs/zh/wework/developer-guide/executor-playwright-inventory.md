@@ -86,3 +86,5 @@ Wework Playwright 在 `wework/e2e/tests` 发现一个 Chromium 用例，验证�
 (cd wework && pnpm exec playwright test --list --reporter=list)
 (cd frontend && E2E_BOOTSTRAP_ADMIN_PASSWORD=list-only E2E_ADMIN_PASSWORD=list-only pnpm exec playwright test --list --no-deps --project executor-device-chromium --project executor-chromium --project executor-stalled-chromium --reporter=list)
 ```
+
+平台测试收集目录、CI 直接调用的协议用例、测试资源与构建脚本另有逐文件记录。[平台文件清单](platform-test-inventory.md)

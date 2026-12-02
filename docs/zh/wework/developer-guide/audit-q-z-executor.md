@@ -14,7 +14,7 @@ sidebar_position: 86
 | `remote-task-access.scenario.mjs` | verifyLiveStreaming、assertStreaming、createRevoked | 移动端访问本机任务，检查流式读取、权限撤销和拒绝访问；属于远程访问本地执行器。 |
 | `remote-worktree-access.scenario.mjs` | verifyMobileProjectManagement、createTaskAccess | 移动客户端管理本机项目及任务授权；cloud-worktree-tools 对云端工作树的文件与终端作独立验证。 |
 | `renderer-storage.scenario.mjs` | createRepairWeWorkFlow、verifyWorkbenchBackgroundSurfaces、verifyComposerDraftRecovery | 本机修复、窗口背景及输入框草稿恢复，属桌面存储。 |
-| `reply-prediction-auth.scenario.mjs` | assertRedactedTask | 本机项目的预测鉴权与脱敏任务；未核实云端预测请求和敏感字段隔离。 |
+| `reply-prediction-auth.scenario.mjs` | assertRedactedTask | model-routing 在目标云端设备恢复对话后启用回复预测，校验预测请求的鉴权头和输入框建议，从设备读取带线程 ID 的任务并检查不含测试凭据。预测鉴权失败后恢复仍需云端证据。 |
 | `reply-prediction-official.scenario.mjs` | createCloudConfigModelService | 本机项目使用官方预测服务；未核实云端任务的预测及恢复。 |
 | `responses-api-gateway.scenario.mjs` | verifyRuntime、verifyRouting、verifyResponsesApiGateway | 同文件 verifyRouting 按 CLOUD_DEVICE_ID 核对网关路由；由 API 创建的请求仅证明网关协议。 |
 | `responses-tool-compatibility.scenario.mjs` | 场景 verify / handleHttp | 检查本地、云端模型及原生工具和写入文件；模型来源与执行设备是两项属性，未定位每轮的云端任务索引。 |
@@ -65,7 +65,7 @@ sidebar_position: 86
 | `stand-in-role-delegation.scenario.mjs` | createOwnerFollowupStory、createNativeProfileWaiter、createStandInRoleBrowserChecks | stand-in-role-delegation-cross-device 验证跨设备角色交接。当前场景仍从本机 personal.get 的 executionDeviceId 发起；原场景对重试、原生模型选择及回到负责人继续对话的完整验收未证明等价。 |
 | `stand-in-scheduled-context.scenario.mjs` | verifyAssistantTeam、createReview、createSharedSettings | 未定位以下完整行为在目标云端任务上的等价断言：定时运行的智能体和上下文 |
 | `stand-in-self-learning.scenario.mjs` | createTrainingModel、verifyLearningReport、createTime | 未定位以下完整行为在目标云端任务上的等价断言：生成学习报告并检查持久化记忆 |
-| `stand-in-sessions.scenario.mjs` | verifyArchiveRecovery | 本地 verifyArchiveRecovery 归档身份会话后检查新的任务、线程和历史隔离。stand-in-cloud-default-entry 检查不同设备线程不互串，stand-in-cloud-device 核对停止后重开原线程；归档后重新创建云端身份会话仍需单独验证。 |
+| `stand-in-sessions.scenario.mjs` | verifyArchiveRecovery | 本地 verifyArchiveRecovery 归档身份会话后检查新的任务、线程和历史隔离。stand-in-cloud-default-entry 检查不同设备线程不互串，stand-in-cloud-device 核对停止后重开原线程；stand-in-cloud-device / verifyCloudRoleArchive 在角色会话归档后重新从该角色发信，核对云端新任务、新线程、旧输入隔离和原归档保留。永久删除替代会话后恢复原归档，核对原线程与历史隔离；删除后再建身份会话，并在恢复的原任务中续轮，核对新会话仍独立。 |
 | `stand-in-shared-settings.scenario.mjs` | 场景 verify / handleHttp | 设备配置或宿主界面验收：切换角色查看共享设置 |
 | `stand-in-sharing.scenario.mjs` | 场景 verify / handleHttp | 设备配置或宿主界面验收：管理共享资源 |
 | `stand-in-teams.scenario.mjs` | 场景 verify / handleHttp | 设备配置或宿主界面验收：管理助手团队 |
@@ -74,7 +74,7 @@ sidebar_position: 86
 | `stand-in-workspace.scenario.mjs` | verifyStandInInstantReturn、createLocalCollaborationProject | 本场景核对本机设备模型所在来源、执行器 ID 及项目跳转。stand-in-cloud-device 直接核对所选设备会话和重开；从项目事项进入助手后返回原工作台的远端导航仍缺证明。 |
 | `stand-in.scenario.mjs` | verifyProjectIntakeBoundary、createHash、createLocalCollaborationProject | 项目助手接单边界；stand-in-cloud 核对远端指派，原入口的全部 intake 限制未逐项对应。 |
 | `startup-fault-isolation.scenario.mjs` | verifyStartupFaultIsolation、createStartupLiveWriter、verifyInitialStorageWriteFailure | 桌面启动数据库锁、初次写入失败及恢复，属宿主启动。 |
-| `streaming-subagent-guidance.scenario.mjs` | createStreamingScenario | 复用 streaming-text；stand-in-cloud-device 验证子代理期间追问，不能证明流式子代理面板中的事件排序。 |
+| `streaming-subagent-guidance.scenario.mjs` | createStreamingScenario | model-routing 从云端项目委派 Anthropic 子代理后打开子代理面板，检查父子回复隔离和唯一子代理。运行中的引导与面板事件排序仍缺远端对照。 |
 | `streaming-text.scenario.mjs` | createVisualizationScrollChecks、verifyContent、verifySubagentStreamingPanel | 云端 model-routing 验证 SSE 工具完成；过大事件、流式可视化滚动、命令取消和 transcript identity 未见逐项远端验证。 |
 | `subagent-command-approval.scenario.mjs` | 场景 verify / handleHttp | resilience 验证主任务命令审批；批准子任务后原子任务收到命令结果并传回父任务缺远端证据。 |
 | `subagent-mcp-approval.scenario.mjs` | 场景 verify / handleHttp | 子任务两个 MCP 调用中一项拒绝、一项通过并返回原子任务，未见远端等价断言。 |

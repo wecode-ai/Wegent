@@ -6,6 +6,7 @@ import { createCloudProjectFixture } from './cloud-checkpoint-flows.mjs'
 import { readCloudProjectTask } from './cloud-attachment-flow.mjs'
 import { ensurePlanMode } from './conversation-navigation.mjs'
 import { modelRequestTexts, readPreparedQuestionAttachmentPath } from './model-tool-output.mjs'
+import { waitForRestoredTranscript } from './transcript-restoration.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import { runtimeTranscriptBlocks } from './runtime-transcript-evidence.mjs'
 import { ACTIVE_WORKBENCH_SELECTOR, CLOUD_PUBLIC_MODEL_NAME, fetchJson } from './shared.mjs'
@@ -141,6 +142,20 @@ export function createCloudQuestionAttachments({ modelResponseTimeoutMs }) {
       }
       const task = await cloud.waitForRuntimeTask(address)
       assert.equal(task.status, 'done')
+      const readyCount = control.readyCount
+      await control.command('reloadMainWindow', 'body')
+      await control.awaitReadyAfter(readyCount)
+      await waitForRestoredTranscript(control, address.taskId, modelResponseTimeoutMs)
+      await control.command(
+        'waitFor',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+        { text: COMPLETE, visible: true, timeoutMs: modelResponseTimeoutMs }
+      )
+      assert.equal(
+        Number(await control.command('getElementCount', CARD)),
+        0,
+        'Reloading the cloud conversation must keep all three answered questions settled'
+      )
     },
   }
 }

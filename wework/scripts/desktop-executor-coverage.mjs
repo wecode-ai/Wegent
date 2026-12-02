@@ -136,3 +136,38 @@ if (process.argv.includes('--by-file')) {
     console.error([entry, local, cloud].join('\t'))
   }
 }
+
+// Platform E2E also exercises device APIs from Web, Python, and CI callers.
+const allPaths = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split(
+  '\0'
+)
+const platformWorkflow = readFileSync(resolve(root, '.github/workflows/e2e-tests.yml'), 'utf8')
+const desktopFiles = new Set(files)
+const workflowTests = new Set(
+  [...platformWorkflow.matchAll(/\b(tests\/[\w./-]+\.py)\b/g)].map(match => match[1])
+)
+const externalFiles = allPaths.filter(
+  path =>
+    path &&
+    !path.startsWith('wework/') &&
+    !path.startsWith('docs/') &&
+    !desktopFiles.has(path) &&
+    (/e2e|playwright|\.spec\./i.test(path) ||
+      (path.startsWith('backend/') && workflowTests.has(path.slice('backend/'.length))) ||
+      ((path.startsWith('.github/scripts/') || path.startsWith('scripts/')) &&
+        platformWorkflow.includes(path)))
+)
+const externalAudit = readFileSync(
+  resolve(root, 'docs/zh/wework/developer-guide/platform-test-inventory.md'),
+  'utf8'
+)
+const externalRows = new Set()
+for (const [, path] of externalAudit.matchAll(/^\| `([^`]+)` \|/gm)) {
+  if (externalRows.has(path)) throw new Error('Duplicate platform audit: ' + path)
+  externalRows.add(path)
+}
+for (const path of externalFiles) {
+  if (!externalRows.delete(path)) throw new Error('Missing platform audit: ' + path)
+}
+if (externalRows.size) throw new Error('Stale platform audit: ' + [...externalRows].join(', '))
+console.error(externalFiles.length + ' external platform test and support files')

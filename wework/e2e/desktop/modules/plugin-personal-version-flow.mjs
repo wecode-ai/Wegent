@@ -265,6 +265,9 @@ async function verifyAuthorCloudInstall({ cloud, control, request, recipient, ro
       await writeFile(source.registryPath, JSON.stringify(registry))
       const originalFiles = source.files
       const originalReleaseId = source.link.cloudReleaseId
+      await control.command('clickWhenEnabled', testId('plugin-detail-back-button'))
+      await control.command('waitFor', testId('plugin-detail-actions-bar'), { visible: false })
+      await refreshPluginInventory(control)
       await startChat(name)
       await control.command('clickWhenEnabled', 'button[data-testid^="plugin-detail-actions-"]')
       await control.command(

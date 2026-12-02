@@ -151,7 +151,12 @@ export async function createDesktopScenario({ executorHome, resultDir, uiTimeout
     async cleanup() {
       await Promise.all([
         rm(tracePath, { force: true }),
-        rm(temp, { recursive: true, force: true }),
+        rm(temp, {
+          recursive: true,
+          force: true,
+          maxRetries: process.platform === 'win32' ? 20 : 0,
+          retryDelay: 100,
+        }),
       ])
     },
   }

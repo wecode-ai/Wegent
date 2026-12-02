@@ -1465,9 +1465,8 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
     control,
     snapshot =>
       snapshot.testIds.includes('goal-status-bar') &&
-      snapshot.testIds.includes('pause-response-button') &&
+      snapshot.testIds.includes('send-mode-menu-button') &&
       snapshotHasAssistantActivity(snapshot) &&
-      !snapshot.testIds.includes('send-message-button') &&
       snapshot.text.includes(GOAL_RESTART_INITIAL_TEXT),
     'Wework did not reconnect to the running cloud Goal after restart',
     WORKBENCH_READY_TIMEOUT_MS,
@@ -1479,12 +1478,17 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
   })
   assert.equal(await control.command('getValue', composerSelector), draft)
   await control.command('fill', composerSelector, { value: '' })
+  await control.command('waitFor', '[data-testid="pause-response-button"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   const runningDebugSnapshot = await waitForWorkbenchDebugState(
     control,
     snapshot =>
       snapshot.workbench?.currentRuntimeTask?.taskId === goalTaskId &&
       snapshot.workbench?.lifecycleCurrentTaskRunning === true &&
-      snapshot.pane?.goal?.status === 'active',
+      snapshot.pane?.goal?.status === 'active' &&
+      snapshot.workbench?.activeLifecycle?.goalStatus === 'active',
     'The running cloud Goal did not finish hydrating after Wework restarted'
   )
   assert.equal(
@@ -1519,6 +1523,15 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
     'The cloud Goal did not settle after completing across a Wework restart',
     DEFAULT_STEP_TIMEOUT_MS,
     ACTIVE_WORKBENCH_SELECTOR
+  )
+  await waitForWorkbenchDebugState(
+    control,
+    snapshot =>
+      snapshot.workbench?.currentRuntimeTask?.taskId === goalTaskId &&
+      snapshot.workbench?.activeLifecycle?.task?.goalStatus === 'complete' &&
+      snapshot.workbench?.activeLifecycle?.task?.goalExecutionStatus === null &&
+      snapshot.pane?.goal === null,
+    'The completed cloud Goal must release autonomous execution and clear the active pane Goal'
   )
   await assertConversationTextOccurrences(control, {
     [GOAL_RESTART_INITIAL_TEXT]: 1,

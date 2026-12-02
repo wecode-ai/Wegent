@@ -1,3 +1,4 @@
+import { verifyCloudRoleArchive } from '../modules/stand-in-cloud-archive.mjs'
 import { createNativeChatStory } from './stand-in-native-chat.scenario.mjs'
 import { createRecallStory } from './stand-in-context.scenario.mjs'
 import { readProfile, readConversationIssueState } from '../modules/stand-in-cloud-storage.mjs'
@@ -904,6 +905,25 @@ export function createDesktopScenario({
       }
       assert.equal(cloudReopened.threadId, cloudFirstTurn.threadId)
       assert.notEqual(cloudReopened.turnId, cloudFirstTurn.turnId)
+      await verifyCloudRoleArchive({
+        control,
+        deviceId: CLOUD_DEVICE_ID,
+        sendChat,
+        remoteRpc,
+        userId: USER,
+        roleId: role.id,
+        taskId,
+        threadId,
+        previousPrompt: PROMPT,
+        freshPrompt: REOPEN_PROMPT + '_AFTER_ARCHIVE',
+        completion: REOPEN_COMPLETE,
+        reopenAndSend: async message => {
+          await reloadMainWindow(control)
+          await control.command('waitFor', testId('stand-in-overview'))
+          await chat(control, role.id, message)
+        },
+        modelResponseTimeoutMs,
+      })
       assert.equal(await readPrimaryDevice(), CLOUD_DEVICE_ID)
       assert.deepEqual(await readStandInBinding(control, uiTimeoutMs), staleBinding)
       await stop(control)

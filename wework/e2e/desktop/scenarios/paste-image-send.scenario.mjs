@@ -8,9 +8,10 @@ import {
   selectE2EModel,
 } from '../modules/shared.mjs'
 
-const TIFF = JSON.parse(
-  await readFile(new URL('../fixtures/clipboard-history-image.json', import.meta.url), 'utf8')
-)
+async function readTiffBase64() {
+  const fixture = new URL('../fixtures/clipboard-history-image.json', import.meta.url)
+  return JSON.parse(await readFile(fixture, 'utf8')).base64
+}
 
 export function createDesktopScenario({
   workspacePath,
@@ -69,7 +70,7 @@ export function createDesktopScenario({
         await control.command('pasteFile', ACTIVE_COMPOSER_SELECTOR, {
           filename: `immediate.${type}`,
           mimeType: `image/${type}`,
-          value: type === 'png' ? IMAGE_ARTIFACT_BASE64 : TIFF.base64,
+          value: type === 'png' ? IMAGE_ARTIFACT_BASE64 : await readTiffBase64(),
         })
         // Submit immediately, without waiting for preview, conversion or upload.
         await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })

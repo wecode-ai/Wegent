@@ -1306,6 +1306,10 @@ export function createHybridWorkbenchServices(
       return api.cleanRuntimeBackgroundTerminals(address)
     },
     guideRuntimeTask(data) {
+      // The backend authorizes uploaded files and issues the executor download token.
+      if (data.attachmentIds?.length && !isLocalDeviceId(data.address.deviceId)) {
+        return cloudServices.runtimeWorkApi!.guideRuntimeTask({ ...data, attachments: undefined })
+      }
       return routeByAddress(data.address).guideRuntimeTask(data)
     },
     getRuntimeGoal(data) {

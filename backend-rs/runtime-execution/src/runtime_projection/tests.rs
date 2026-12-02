@@ -439,6 +439,7 @@ fn the_manager_variant_matches_on_the_conversation_identity() {
 #[test]
 fn goal_thread_and_turn_events_never_bind_the_execution() {
     for event in [
+        "response.subagent.activity",
         "runtime.goal.created",
         "runtime.goal.updated",
         "thread/started",

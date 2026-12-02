@@ -1043,6 +1043,7 @@ class RealCloudEnvironment {
       await this.provisionLifecycleSandbox()
     }
     await prepareEnvironment?.({
+      modelServerUrl: this.modelServerUrl,
       codexHome: this.remoteCodexHome,
       appEnvironment: this.remoteExecutorEnv,
     })

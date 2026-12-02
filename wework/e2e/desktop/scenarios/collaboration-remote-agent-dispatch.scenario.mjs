@@ -616,6 +616,7 @@ export function createDesktopScenario({
   const dispatchBoundary = createDispatchIssueBoundaryRegression(request)
   const marker = `REMOTE_NATIVE_DELEGATION_${process.pid}`
   let delegation
+  let delegatedActivityEvidence
   const result = `${marker}_RESULT`
   const privateEvidence = `${marker}_PRIVATE`
 
@@ -1044,10 +1045,32 @@ export function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
       const activity = scoped('[data-testid="cloud-task-activity-list"]')
-      await control.command('waitFor', activity, {
-        text: result,
-        timeoutMs: modelResponseTimeoutMs,
-      })
+      try {
+        await control.command('waitFor', activity, {
+          text: result,
+          timeoutMs: modelResponseTimeoutMs,
+        })
+      } catch (error) {
+        const messages = await readProjectChatMessages(
+          { backendUrl, authToken, projectId: project.id },
+          delegated.id,
+          uiTimeoutMs
+        )
+        delegatedActivityEvidence = {
+          issueId: delegated.id,
+          modelState: delegation.state,
+          messages: messages.map(message => ({
+            messageId: message.messageId,
+            kind: message.metadata?.kind,
+            status: message.status,
+            contentLength: message.content?.length,
+            containsResult: message.content?.includes(result),
+            containsPrivateEvidence: message.content?.includes(privateEvidence),
+            runtimeAddress: message.runtimeAddress,
+          })),
+        }
+        throw error
+      }
       assert.ok(!(await control.command('getText', activity)).includes(privateEvidence))
       assert.deepEqual(delegation.state, { spawned: true, childRan: true, completed: true })
       const executionRows = await waitForValue(
@@ -1100,6 +1123,7 @@ export function createDesktopScenario({
 
     diagnostics() {
       return {
+        delegatedActivityEvidence,
         issueId: issue?.id ?? null,
         modelRequests,
         toolSearchRequests,

@@ -218,6 +218,72 @@ export function createDesktopScenario({
       return true
     },
 
+    async verifyCloud(control, { newChatSelector, verifyTaskOwner, executorLogPath }) {
+      const startTask = async prompt => {
+        await control.command('clickWhenEnabled', newChatSelector)
+        await selectE2EModel(control)
+        await control.command('fill', COMPOSER, { value: prompt })
+        await control.command('press', COMPOSER, { key: 'Enter' })
+      }
+      const verifyOwner = async () => {
+        const state = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+        await verifyTaskOwner(state.workbench.currentRuntimeTask.taskId)
+      }
+      active = true
+      try {
+        await startTask(PROMPT)
+        await waitUntil(
+          () => requests.length === 2,
+          modelResponseTimeoutMs,
+          'The cloud task did not complete its shell command before the overload'
+        )
+        await verifyOwner()
+        releaseOverload()
+        releaseCompletion()
+        await control.command('waitFor', WORKBENCH + ' [data-testid="message-assistant"]', {
+          text: COMPLETION,
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        assert.equal(requests.length, 3, 'Cloud recovery replayed completed tool work')
+        const before = await readFile(executorLogPath, 'utf8')
+        assertOverloadRetryTiming(before)
+        cancelling = true
+        await startTask(CANCEL_PROMPT)
+        await waitUntil(
+          async () => {
+            const log = await readFile(executorLogPath, 'utf8')
+            return log.slice(before.length).includes('codex overloaded turn recovery')
+          },
+          modelResponseTimeoutMs,
+          'The cloud task did not enter overload backoff'
+        )
+        await control.command(
+          'clickWhenEnabled',
+          WORKBENCH + ' [data-testid="pause-response-button"]',
+          {
+            visible: true,
+            timeoutMs: uiTimeoutMs,
+          }
+        )
+        await waitUntil(
+          async () => {
+            const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+            return snapshot.pane?.status?.isBusy === false
+          },
+          uiTimeoutMs,
+          'The cancelled cloud task remained busy'
+        )
+        await verifyOwner()
+        // Observe the entire retry window so a late request cannot pass the assertion.
+        await new Promise(resolve => setTimeout(resolve, OVERLOAD_FIRST_RETRY_DELAY_MS + 500))
+        assert.equal(cancelRequests.length, 1, 'The cancelled cloud task retried its model request')
+      } finally {
+        active = false
+        releaseOverload()
+        releaseCompletion()
+      }
+    },
+
     async verify(control) {
       active = true
       await createSingleRootLocalProject(control, workspacePath, 'model-overload-recovery')

@@ -2,9 +2,13 @@ import assert from 'node:assert/strict'
 import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
+  CLOUD_DEVICE_ID,
   createSingleRootLocalProject,
   selectE2EModel,
 } from '../modules/shared.mjs'
+import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
+import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
+import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import {
@@ -24,7 +28,7 @@ const COMMENT = 'SPACE_DISCOVERY_COMMENT_PERSISTED'
 const COMPLETE = 'SPACE_DISCOVERY_COMPLETE'
 
 // A standalone personal session: only model responses are synthetic.
-export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelResponseTimeoutMs }) {
+function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
   let project
   let issue
   let steps
@@ -34,7 +38,6 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
   const args = () => ({ space_id: project.id, item_id: issue.id })
 
   return {
-    requiresCloudEnvironment: true,
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
@@ -73,8 +76,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
       response.end(createSse([responseCreated('space-discovery'), ...events]))
       return true
     },
-    async verify(control) {
-      const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
+    async verify(control, rpc, openProject) {
       project = await rpc('projects.create', { name: 'On-demand project discovery' })
       issue = await rpc('todos.create', {
         project_id: project.id,
@@ -108,8 +110,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
         },
         { name: 'get_current_context', args: () => ({}), verify: assertUnbound },
       ]
-      await createSingleRootLocalProject(control, workspacePath, 'project-space-discovery')
-      await selectE2EModel(control)
+      await openProject()
       await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: PROMPT })
       await control.command(
         'waitFor',
@@ -132,6 +133,40 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
       })
       assert.equal(comments.filter(comment => comment.content === COMMENT).length, 1)
       // The checkpoint runner discards its isolated Executor home and workspace.
+    },
+  }
+}
+
+export function createDesktopScenario(options) {
+  let cloud
+  let story = createDiscoveryStory(options)
+  const { workspacePath, uiTimeoutMs } = options
+  return {
+    requiresCloudEnvironment: true,
+    setCloudEnvironment(environment) {
+      cloud = environment
+    },
+    handleHttp(...args) {
+      return story.handleHttp(...args)
+    },
+    async verify(control) {
+      await story.verify(
+        control,
+        (method, params) => requestExecutor(control, method, params, uiTimeoutMs),
+        async () => {
+          await createSingleRootLocalProject(control, workspacePath, 'project-space-discovery')
+          await selectE2EModel(control)
+        }
+      )
+      story = createDiscoveryStory(options)
+      await withCloudRuntimeRequest(cloud, request =>
+        story.verify(
+          control,
+          (method, params) => request(method, params, CLOUD_DEVICE_ID),
+          () => createCloudProjectFixture(control, workspacePath)
+        )
+      )
+      await readCloudProjectTask(control, cloud, workspacePath)
     },
   }
 }

@@ -1,3 +1,4 @@
+import { openCloudPluginProject, verifyCloudPluginTask } from '../modules/cloud-plugin-command.mjs'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -337,23 +338,34 @@ export async function createDesktopScenario({
     )
   }
 
-  async function invoke(control, fixture) {
+  async function invoke(control, fixture, remote = false) {
     const { version } = fixture
-    const record = await waitRuntime(fixture, version)
-    await verifyDeliveredFiles(fixture, record.runtime.codex_link)
+    const pluginPath = remote
+      ? await openCloudPluginProject(
+          control,
+          cloud,
+          fixture,
+          version,
+          workspacePath,
+          workbenchReadyTimeoutMs
+        )
+      : (await waitRuntime(fixture, version)).runtime.codex_link
+    await verifyDeliveredFiles(fixture, pluginPath)
     const id = `legacy-business-${Date.now()}`
     active = {
       id,
       prompt: `WEWORK_LEGACY_PLUGIN ${id}`,
       output: null,
       // Keep the prepared Corepack ahead of host tools after native login-shell hydration.
-      command: `node -e ${quote('Object.assign(process.env,JSON.parse(Buffer.from(process.argv[1],`base64`).toString())); const script=process.argv[2]; process.argv=[process.execPath,script,`doctor`]; import(require(`node:url`).pathToFileURL(script).href)')} ${quote(Buffer.from(JSON.stringify(pluginTools)).toString('base64'))} ${quote(join(record.runtime.codex_link, 'scripts/smart-app-tool.mjs'))}`,
+      command: `node -e ${quote('Object.assign(process.env,JSON.parse(Buffer.from(process.argv[1],`base64`).toString())); const script=process.argv[2]; process.argv=[process.execPath,script,`doctor`]; import(require(`node:url`).pathToFileURL(script).href)')} ${quote(Buffer.from(JSON.stringify(pluginTools)).toString('base64'))} ${quote(join(pluginPath, 'scripts/smart-app-tool.mjs'))}`,
       expected: '"pnpmAvailable": true',
-      skillPath: join(record.runtime.codex_link, 'skills', fixture.skillName, 'SKILL.md'),
+      skillPath: join(pluginPath, 'skills', fixture.skillName, 'SKILL.md'),
       skillName: fixture.skillName,
     }
-    await control.command('click', testId('new-chat-button'))
-    await selectE2EModel(control)
+    if (!remote) {
+      await control.command('click', testId('new-chat-button'))
+      await selectE2EModel(control)
+    }
     await control.command(
       'waitFor',
       `${ACTIVE_WORKBENCH_SELECTOR} ${testId('composer-plugin-picker-button')}`
@@ -376,11 +388,12 @@ export async function createDesktopScenario({
       `${ACTIVE_WORKBENCH_SELECTOR} ${testId('composer-plugin-picker-button')}`,
       { visible: false }
     )
+    if (remote) await verifyCloudPluginTask(control, cloud, workspacePath)
     evidence.push({
       sourceVersion: current.release.version,
       plugin: fixture.slug,
       version,
-      runtime: record.runtime.codex_link,
+      runtime: pluginPath,
       output: active.output,
     })
     active = null
@@ -465,6 +478,7 @@ export async function createDesktopScenario({
       'Reinstall must reactivate the existing account installation'
     )
     await invoke(control, latest)
+    await invoke(control, latest, true)
     assert.equal((await entry(latest)).installed_plugin_id, latest.installedId)
     await openPlugin(control, fixtures.disabled)
     await refreshPluginInventory(control, workbenchReadyTimeoutMs)

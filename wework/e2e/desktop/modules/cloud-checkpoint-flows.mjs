@@ -1,3 +1,8 @@
+import { createDesktopScenario as createMcpApps } from '../scenarios/mcp-apps.scenario.mjs'
+import { createLoadedCompactionProfileVerification } from '../scenarios/loaded-compaction-profile.mjs'
+import { createInterruptedCompactionScenario } from '../scenarios/interrupted-context-compaction.mjs'
+import { createDesktopScenario as createOverloadRecovery } from '../scenarios/model-overload-recovery.scenario.mjs'
+import { createDesktopScenario as createInboxCommandApproval } from '../scenarios/inbox-command-approval.scenario.mjs'
 import { createRateLimitStory } from '../scenarios/executor-retry-status.scenario.mjs'
 import { createDesktopScenario as createSseScenario } from '../scenarios/model-sse-parsing.scenario.mjs'
 import { createDesktopScenario as createInitialGoalImage } from '../scenarios/initial-goal-image.scenario.mjs'
@@ -865,6 +870,14 @@ async function verifyCloudCheckpoint({
     const address = await verifySubmittedTask()
     assert.equal(address.taskId, taskId, 'The selected cloud project owns a different task')
   }
+  async function withScenario(scenario, verify) {
+    control.setDesktopScenario(scenario)
+    try {
+      return await verify()
+    } finally {
+      control.setDesktopScenario(desktopScenario)
+    }
+  }
   switch (checkpoint) {
     case 'cloud-git-worktree':
     case 'cloud-worktree-capability':
@@ -903,17 +916,19 @@ async function verifyCloudCheckpoint({
       {
         const stories = createSseScenario({
           cloudModels: LOCAL_MODEL_CASES,
+          readPredictionTask: address =>
+            withCloudRuntimeRequest(cloudEnvironment, async request => {
+              const { task } = await request('runtime.tasks.get', { address }, address.deviceId)
+              return task
+            }),
           newChatSelector,
           uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
           modelResponseTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
           verifyTask: verifySubmittedTask,
         })
-        control.setDesktopScenario(stories)
-        try {
+        await withScenario(stories, async () => {
           await stories.verifyConversationStories(control)
-        } finally {
-          control.setDesktopScenario(desktopScenario)
-        }
+        })
       }
       return
     case 'window-lifecycle':
@@ -1006,10 +1021,41 @@ async function verifyCloudCheckpoint({
         newChatSelector,
         verifyTaskOwner,
       })
-      control.setDesktopScenario(waiting)
-      try {
+      await withScenario(waiting, async () => {
         await waiting.verify(control)
+      })
+      setPhase('cloud-model-overload-recovery')
+      const overload = createOverloadRecovery({
+        workspacePath,
+        resultDir,
+        uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        modelResponseTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+      })
+      await withScenario(overload, async () => {
+        await overload.verifyCloud(control, {
+          newChatSelector,
+          verifyTaskOwner,
+          executorLogPath: remoteExecutorLogPath,
+        })
+      })
+      setPhase('cloud-inbox-command-approval')
+      const inbox = createInboxCommandApproval({
+        workspacePath,
+        workbenchReadyTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+        cloudProject: {
+          newChatSelector,
+          verifyTaskOwner,
+          send: (deviceId, params) =>
+            withCloudRuntimeRequest(cloudEnvironment, request =>
+              request('runtime.tasks.send', params, deviceId)
+            ),
+        },
+      })
+      control.setDesktopScenario(inbox)
+      try {
+        await inbox.verify(control)
       } finally {
+        inbox.cleanup()
         control.setDesktopScenario(desktopScenario)
       }
       setPhase('cloud-command-approval')
@@ -1071,6 +1117,32 @@ async function verifyCloudCheckpoint({
         assert.equal(rejected.accepted, false)
         assert.equal(rejected.code, 'no_active_turn')
       })
+      setPhase('cloud-compaction-recovery')
+      await control.command('clickWhenEnabled', newChatSelector)
+      await selectE2EModel(control)
+      const interrupted = createInterruptedCompactionScenario({
+        uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        modelResponseTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+      })
+      const loaded = createLoadedCompactionProfileVerification({
+        modelResponseTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+        workspacePath,
+      })
+      control.setDesktopScenario(interrupted)
+      try {
+        await interrupted.verify(control)
+        const { taskId, deviceId } = await verifySubmittedTask()
+        control.setDesktopScenario(loaded)
+        await withCloudRuntimeRequest(cloudEnvironment, request =>
+          loaded.verify(control, (method, params) => {
+            assert.equal(params.taskId, taskId)
+            return request(method, params, deviceId)
+          })
+        )
+        await verifyTaskOwner(taskId)
+      } finally {
+        control.setDesktopScenario(desktopScenario)
+      }
       setPhase('cloud-project-history-search')
       assert.ok(cloudHistorySearch, 'Cloud history search fixture was not prepared')
       await cloudHistorySearch.verify({
@@ -1083,6 +1155,35 @@ async function verifyCloudCheckpoint({
       assert.ok(desktopScenario, 'conversation-state requires its desktop scenario module')
       setPhase('cloud-conversation-mention')
       await desktopScenario.verify(control)
+      setPhase('cloud-mcp-app-session-and-tool-recovery')
+      await withCloudRuntimeRequest(cloudEnvironment, async request => {
+        const rpc = (method, params) => request(method, params, CLOUD_DEVICE_ID)
+        const mcp = createMcpApps({
+          resultDir,
+          workspacePath,
+          uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+          modelResponseTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+          cloudProject: {
+            rpc,
+            verifyTaskOwner,
+            verifyCurrentTask: verifySubmittedTask,
+            open: () => control.command('clickWhenEnabled', newChatSelector),
+          },
+        })
+        const codexHome = cloudEnvironment.remoteCodexHome
+        mcp.prepareApp({ codexHome })
+        const configPath = join(codexHome, 'config.toml')
+        const originalConfig = await readFile(configPath, 'utf8')
+        try {
+          await writeFile(configPath, originalConfig + mcp.codexConfigToml)
+          await rpc('runtime.codex.app_server.restart', {})
+          control.setDesktopScenario(mcp)
+          await mcp.verify(control)
+        } finally {
+          control.setDesktopScenario(desktopScenario)
+          await writeFile(configPath, originalConfig)
+        }
+      })
       return
     }
     case 'workspace-attachments': {
@@ -1138,13 +1239,10 @@ async function verifyCloudCheckpoint({
           uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
           openProject: verification.prepareConversation,
         })
-        control.setDesktopScenario(scenario)
-        try {
+        await withScenario(scenario, async () => {
           await scenario.verify(control)
           await verification.verifySubmittedTask()
-        } finally {
-          control.setDesktopScenario(desktopScenario)
-        }
+        })
       }
       setPhase('cloud-conversation-menu')
       await verifyCloudConversationMenu({ cloudEnvironment, address: menuTask, workspacePath })

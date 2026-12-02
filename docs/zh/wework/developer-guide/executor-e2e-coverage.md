@@ -6,7 +6,7 @@ sidebar_position: 80
 
 以 Git 跟踪的文件为范围，覆盖桌面场景、共享流程、Playwright、Bombadil、应用自动化、测试协议与构建支持。使用 `node wework/scripts/desktop-executor-coverage.mjs` 从当前提交重新列出路径、checkpoint 和 CI 归属。每次新增或重命名文件都应在下表记录判断；新增任务断言还需指出设备选择、真实执行结果和所属 CI 入口。复用同一断言时分别验证本地与云端执行器上的任务。
 
-下表的“随场景”表示文件本身没有独立运行要求。分片注册不证明远端任务执行，例如 embedded-browser 在 Cloud 分片中明确创建本地项目。逐文件判断描述云端验证的适用性；涉及多种行为的模块还须逐条核对用户故事和真实执行结果。
+下表的“随场景”表示文件本身没有独立运行要求。分片注册不证明远端任务执行。逐文件判断描述云端验证的适用性；涉及多种行为的模块还须逐条核对用户故事和真实执行结果。
 
 ## 已追踪到执行断言的用户故事
 
@@ -14,6 +14,23 @@ sidebar_position: 80
 
 | 用户目标 | 在 Wework 中的操作 | 执行归属和结果的证据 | CI checkpoint | 本地执行入口 | 云端执行入口 |
 | --- | --- | --- | --- | --- | --- |
+| 从个人会话发现项目、读取私有事项并评论 | 分别从本地和所选云端设备的项目发送同一请求，发现工具后读取事项并提交评论 | 模型初始上下文不含私有描述；检查两次未绑定上下文、工具实际读回描述、评论只写入一次，并在远端任务索引核对工作目录 | project-space-tool-discovery | `scenarios/project-space-tool-discovery.scenario.mjs` | `scenarios/project-space-tool-discovery.scenario.mjs` |
+| 从收件箱批准云端命令 | 打开收件箱处理命令审批，再打开原任务 | 核对目标文件已删除、审批请求身份保留、重复审批被拒 | resilience | `scenarios/inbox-command-approval.scenario.mjs` | `scenarios/inbox-command-approval.scenario.mjs` |
+| 模型过载后继续已完成的工具工作 | 等待过载退避后恢复回答 | 检查工具输出保留、原工作只执行一次 | resilience | `scenarios/model-overload-recovery.scenario.mjs` | `scenarios/model-overload-recovery.scenario.mjs` |
+| 在过载退避期间取消请求 | 在重试等待期间取消云端任务 | 检查原任务结束并且模型没有收到下一次请求 | resilience | `scenarios/model-overload-recovery.scenario.mjs` | `scenarios/model-overload-recovery.scenario.mjs` |
+| 归档助手角色会话后开始独立会话并恢复旧会话 | 从助手入口重开，验证历史后继续旧任务 | 分别核对任务、线程及两端的消息隔离 | stand-in-cloud-device | `scenarios/stand-in-sessions.scenario.mjs` | `modules/stand-in-cloud-archive.mjs` |
+| 压缩中断后继续对话 | 重新打开原任务，检查恢复提示和摘要 | 复用场景的验收断言，运行结果见对应提交的分片日志 | conversation-state | `scenarios/interrupted-context-compaction.mjs` | `scenarios/interrupted-context-compaction.mjs` |
+| 在已载入线程中更换模型再压缩 | 从原任务触发压缩，核对线程、模型和压缩项 | 复用场景的验收断言，运行结果见对应提交的分片日志 | conversation-state | `scenarios/loaded-compaction-profile.mjs` | `scenarios/loaded-compaction-profile.mjs` |
+| 替换 MCP 应用会话后继续使用新会话 | 打开工具应用并替换会话，检查旧会话释放与新连接 | 复用场景的验收断言，运行结果见对应提交的分片日志 | conversation-state | `scenarios/mcp-app-session-regression.mjs` | `scenarios/mcp-app-session-regression.mjs` |
+| 普通 MCP 服务移除后再打开历史任务 | 验证工具发现和移除后的历史状态 | 复用场景的验收断言，运行结果见对应提交的分片日志 | conversation-state | `scenarios/ordinary-mcp-regression.mjs` | `scenarios/ordinary-mcp-regression.mjs` |
+| 插件路径恢复后执行实际命令 | 在项目会话运行插件的业务命令并核对输出 | 复用场景的验收断言，运行结果见对应提交的分片日志 | plugin-runtime-path-recovery | `scenarios/plugin-runtime-path-recovery.scenario.mjs` | `scenarios/plugin-runtime-path-recovery.scenario.mjs` |
+| 升级旧插件后继续调用命令 | 重装后调用 doctor，检查结果和设备任务归属 | 复用场景的验收断言，运行结果见对应提交的分片日志 | plugin-legacy-upgrade | `scenarios/plugin-legacy-upgrade.scenario.mjs` | `scenarios/plugin-legacy-upgrade.scenario.mjs` |
+| 刷新设备路由后调用已选插件 | 从输入框选择插件并发送消息，核对目标执行器任务 | 复用场景的验收断言，运行结果见对应提交的分片日志 | plugin-runtime-route-refresh | `scenarios/plugin-runtime-route-refresh.scenario.mjs` | `scenarios/plugin-runtime-route-refresh.scenario.mjs` |
+| 在事项协作输入框调用插件 | 从原事项发送插件请求并核对实际设备 | 复用场景的验收断言，运行结果见对应提交的分片日志 | plugin-collaboration-composer-isolation | `scenarios/plugin-collaboration-composer-isolation.scenario.mjs` | `scenarios/plugin-collaboration-composer-isolation.scenario.mjs` |
+| 在私有实验会话中明确发布结论 | 从云端项目发送，关联事项，在私有会话填写草稿并发布 | 云端设备任务可读，公开评论仅一条，草稿与原文均保持私有 | collaboration-exp | `scenarios/collaboration-exp.scenario.mjs` | `scenarios/collaboration-exp.scenario.mjs` |
+| 从协调者私有会话发布项目结论 | 选择远端设备，向协调者提交请求，在发布面板选择原事项 | 核对远端会话、公开评论及私有草稿，发布没有新增模型轮次 | collaboration-human-round-resume | `scenarios/project-coordinator-publication.scenario.mjs` | `scenarios/collaboration-human-round-resume.scenario.mjs` |
+| 查看子代理独立会话 | 打开子代理面板并阅读其回复 | 核对父子会话内容隔离及任务设备 | model-routing | `scenarios/model-sse-parsing.scenario.mjs` | `scenarios/model-sse-parsing.scenario.mjs` |
+| 模型故障后读取回复建议 | 恢复会话后等待回复建议 | 核对预测请求鉴权、台前任务及目标设备的持久线程 | model-routing | `scenarios/reply-prediction-auth.scenario.mjs` | `scenarios/model-sse-parsing.scenario.mjs` |
 | 第一次接入一台远端机器并让它创建文件 | 在设备设置中添加设备，复制接入命令，等待新设备在线，在该设备创建文件夹项目，发送创建文件的请求，再追问 | 测试用命令中的 ID 和凭据启动真实执行器。工作台任务的 deviceId 等于新生成的 ID，工作区路径匹配，目标文件内容正确。追问后校验设备身份请求 | remote-device-onboarding | 云端专属 | `modules/desktop-build-flows.mjs` |
 | 在写文件的过程中排队一条追问，又决定取消 | 打开云端项目并发送请求，回复尚在流式输出时提交追问，切到另一会话，再切回取消排队 | 其他会话不显示源队列，返回原任务后队列项仍在，取消后消失；首轮工具输出及写入文件已核验 | core-task-flow | `modules/task-flow-main.mjs` | `modules/desktop-build-flows.mjs` |
 | 继续已有的云端对话并读回两轮消息 | 在原任务中追问，回复期间离开并返回，结束后再次切换和返回 | 原会话恢复首轮与追问的用户和助手消息，逐项核对顺序及出现次数 | core-task-flow | `modules/task-flow-main.mjs` | `modules/desktop-build-flows.mjs` |
@@ -90,6 +107,8 @@ sidebar_position: 80
 已在本地队列和批量归档场景复用设备工作树断言，逐项检查起始提交、撤回、终端、文件与 Git 面板以及恢复后的文件内容。[工作树故事与验收入口](executor-worktree-stories.md)
 
 ## 分片执行证据
+
+提交 `9e48c113e6` 的 Linux 桌面分片通过 23/28，Windows 通过 10/15，macOS 桌面作业通过 1/1。Linux 失败发生在 collaboration-remote-agent-dispatch、cloud-model-recovery、plugin-toggle-persistence、resilience、conversation-state、goal-lifecycle。Windows 失败发生在 collaboration-human-round-resume、collaboration-remote-agent-dispatch、collaboration-milestones、archived-fork-cleanup、idle-filesystem-io、dsh-owner-capture。macOS 工作流执行内存与 Inspector 等专项，并未执行上述完整云端故事。修复后的行为需用新提交的运行结果核对。[三平台运行记录](https://github.com/wecode-ai/Wegent/actions/runs/46710049267)
 
 提交 `dd4b69e443` 的平台结果。Linux 和 Windows 按桌面分片计数，macOS 按桌面作业计数。checkpoint 次数取自 runner 的终态日志，同一分片内按名称去重。[三平台运行记录](https://github.com/wecode-ai/Wegent/actions/runs/46692726747)
 
@@ -440,6 +459,12 @@ sidebar_position: 80
 | `wework/e2e/desktop/modules/cloud-permanent-worktree-flow.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyCloudPermanentWorktree` |
 | `wework/e2e/desktop/modules/cloud-question-attachments.mjs` | 需要 | cloud-model-recovery：API 在指定设备创建任务，桌面提交 Socket 问题答案，云端实际读取附件字节；另两种 HTTP 答题由协议驱动 |
 | `wework/e2e/desktop/modules/cloud-runtime-request.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `withCloudRuntimeRequest` |
+| `wework/e2e/desktop/modules/cloud-plugin-command.mjs` | 需要 | 从目标设备新建插件会话并核对实际运行任务。 |
+| `wework/e2e/desktop/modules/cloud-team-conversation.mjs` | 需要 | 从云端助手创建小组，验证目标设备的小组、会话和本地索引隔离。 |
+| `wework/e2e/desktop/modules/cloud-team-member-devices.mjs` | 需要 | 核对小组成员所选设备和成员实际执行任务。 |
+| `wework/e2e/desktop/modules/stand-in-cloud-storage.mjs` | 随场景 | 读取目标执行器的助手档案和会话事项持久状态，供云端故事断言。 |
+| `wework/e2e/desktop/modules/stand-in-team-storage-story.mjs` | 随场景 | 小组配置写入失败和恢复由调用方验证其实际设备。 |
+| `wework/e2e/desktop/modules/stand-in-cloud-archive.mjs` | 需要 | 归档和永久删除云端助手会话，区分重建身份与旧会话。 |
 | `wework/e2e/desktop/modules/cloud-sidebar-project-flow.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyGitCloneDeviceRecovery` |
 | `wework/e2e/desktop/modules/cloud-worktree-flows.mjs` | 需要 | launchTask 和五个 verify 函数读取远端 runtime-work 与工作树 |
 | `wework/e2e/desktop/modules/codex-protocol-gate.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createCodexProtocolGate` |

@@ -66,6 +66,8 @@ export async function verifyRiskyCommandApproval(control, workspacePath, verifyT
   const allow = '[data-testid="request-user-input-option-__codex_approval-0"]'
 
   await control.command('click', trigger)
+  await control.command('click', '[data-testid="permission-mode-workspace-write"]')
+  await control.command('click', trigger)
   await control.command('click', '[data-testid="permission-mode-full-access"]')
   for (const mode of ['manual', 'ai', 'automatic', 'ai']) {
     const option = `[data-testid="command-approval-confirm-option-${mode}"]`

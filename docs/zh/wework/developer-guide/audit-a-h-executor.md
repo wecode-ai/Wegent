@@ -37,9 +37,9 @@ sidebar_position: 86
 | `collaboration-app-queue-identity.scenario.mjs` | remote-agent-dispatch 在活动卡追问后核对原始 runtimeAddress、绑定集合及事项的 in_review/succeeded；APP 本机卡片单一预览另由本场景检查。 |
 | `collaboration-board-move-recovery.scenario.mjs` | 看板移动、旧快照延后抵达和编辑重试检查事项数据与 UI。 |
 | `collaboration-delivery-editing.scenario.mjs` | 交付物在线编辑路径由本文件调用云端回归模块；本地协作项目也参与，编辑不等于执行器发起新任务。 |
-| `collaboration-exp.scenario.mjs` | 本文件显式选本地项目；未定位远端任务将唯一结论回写原事项的同款验收。 |
+| `collaboration-exp.scenario.mjs` | 从所选远端设备的项目发送请求并在设备索引核对任务，关联原云端事项，在私有会话保留草稿并显式发布唯一结论，检查共享评论未包含私有提示和草稿。待实跑。 |
 | `collaboration-external-agents.scenario.mjs` | 配置外部 Worker 与 XML Hook 验证第三方接单；与 Wework 原生设备执行边界不同。 |
-| `collaboration-human-round-resume.scenario.mjs` | 未定位人工轮次后由远端负责人在原任务续办的完整同款断言。 |
+| `collaboration-human-round-resume.scenario.mjs` | 在 Wework 创建并授权云端项目，负责人指定远端设备。人工任务正式交付后，仅在该设备日志校验原任务恰有两轮，并核对事项进入待确认。新增远端绑定待实跑。 |
 | `collaboration-issue-assignment-activity.scenario.mjs` | 本地与云端事项入口、评论通知、时间线和输入焦点属事项交互；执行回执部分在 remote-agent-dispatch 检查。 |
 | `collaboration-issue-comment-attachments.scenario.mjs` | 评论附件上传失败无持久化是事项存储边界。 |
 | `collaboration-issue-mcp-comments.scenario.mjs` | add_board_item_comment 和 list_board_item_comments 由 HTTP MCP 客户端直接调用，另经 REST 写入后核对提醒和跨事项隔离。personalAccess.verify 单独验证任务工具权限；其完整批量操作尚缺远端任务对照。 |
@@ -53,7 +53,7 @@ sidebar_position: 86
 | `collaboration-personal-issues.scenario.mjs` | 个人事项草稿保留、冲突、关联和布局是事项层；创建任务后的执行位置仍须由具体任务断言证明。 |
 | `collaboration-remote-agent-dispatch.scenario.mjs` | 本文件检查远端指派、工作树、自动运行与子智能体归属。 |
 | `collaboration-remote-group-coordinate.scenario.mjs` | 本文件检查远端小组负责人、成员线程、后续回复及取消。 |
-| `collaboration-runtime-reconciliation.scenario.mjs` | 未定位远端继续会话时注入过期终态后，仍完成且释放并发槽的等价断言。 |
+| `collaboration-runtime-reconciliation.scenario.mjs` | setupRemote 将真实远端执行器接入事件代理并为项目智能体绑定该设备。verifyStaleTerminals 在原任务继续时回放五类旧终态，检查续轮状态不变、完成内容、活动槽清零和重载后的活动记录。 |
 | `collaboration-shared-core.scenario.mjs` | 未定位与本地相同的私有任务、共享事项指派隔离和导入后任务绑定全套云端断言。 |
 | `collaboration-template-app-device-routing.scenario.mjs` | 本文件核对模板生成的智能体、小组和设备授权；配置不单独证明模型运行。 |
 | `collaboration-template-offline-device-routing.scenario.mjs` | 本文件验证模板碰到离线设备时的路由修复。 |
@@ -63,7 +63,7 @@ sidebar_position: 86
 | `computer-use.scenario.mjs` | 宿主驱动、菜单、桥接端口、崩溃和禁用检查属于设备原生桌面能力。 |
 | `connection-observation-storage.scenario.mjs` | 观察历史清理和超时后保留订阅状态检查本地存储。 |
 | `connector-oauth.scenario.mjs` | 检查授权、切换账户和恢复原任务；plugin-account-auth-password 有远端业务读取，OAuth 加载模式不重复授权等断言尚未逐项映射。 |
-| `consecutive-questions.scenario.mjs` | cloud-model-recovery 有远端阻塞问题回答；重载后多个连续问题、跨窗状态与已答问题不再出现未定位完整对照。 |
+| `consecutive-questions.scenario.mjs` | cloud-model-recovery 在同一云端任务依序回答三项 Socket / HTTP 问题，重载后核对原任务、最终回复可见及待答卡数量为零。多窗草稿合并和多个同时待答的问题仍缺云端对照。 |
 | `consecutive-task-archive.scenario.mjs` | 未定位远端连续第三次侧栏归档在传输队列外等待的断言。 |
 | `context-compaction.scenario.mjs` | 未定位云端执行任务拒绝压缩请求时与传输超时区分的断言。 |
 | `conversation-event-control-context.scenario.mjs` | 复用 conversation-event-wakeup；未定位远端控制上下文原样进入恢复轮次的全部断言。 |
@@ -86,7 +86,7 @@ sidebar_position: 86
 | `goal-output-identity.scenario.mjs` | goal-lifecycle 在远端任务运行中填写草稿并强制重启桌面，重开原任务检查草稿全文，检查自动续轮前后两条回答分别只出现一次且次序正确。独立场景中的执行器中断后原生 turn ID 重建仍需核实。 |
 | `goal-overload-recovery.scenario.mjs` | 未定位远端 Goal 遇到 overload 的退避时间及恢复后继续推进断言。 |
 | `goal-resume-route.scenario.mjs` | 未定位远端 Goal 因模型拒绝而停止再按原路由恢复的同款断言。 |
-| `goal-state-sync.scenario.mjs` | goal-lifecycle 检查远端目标运行，未定位该场景双视图同步清除目标的等价断言。 |
+| `goal-state-sync.scenario.mjs` | goal-lifecycle 在重启后核对工作台和会话都为 active，完成后核对原任务 complete、执行标记释放及会话 Goal 清除。手动暂停、阻塞和清除之间的同步仍缺云端断言。 |
 | `goal-stopped-state.scenario.mjs` | 未定位远端失败 Goal 载入 native history 后维持停止的断言。 |
 | `goal-stream-order.scenario.mjs` | 未定位远端加载分页历史后旧流式轮次不会挤占当前目标轮次的等价断言。 |
 | `harness-apps.scenario.mjs` | Smart App 模型和归档生命周期、分享权限在应用层；未定位通过指定云端执行器运行同一应用的等价断言。 |

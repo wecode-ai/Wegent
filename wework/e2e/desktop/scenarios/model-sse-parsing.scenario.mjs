@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
+  MODEL_API_KEY,
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
   createSingleRootLocalProject,
@@ -44,6 +45,7 @@ const SUBAGENT_DONE = 'ANTHROPIC_SUBAGENT_DONE'
 const HISTORY_ERROR_PROMPT = 'WEWORK_E2E_HISTORY_ERROR'
 const HISTORY_CONTINUE_PROMPT = 'WEWORK_E2E_HISTORY_CONTINUE'
 const HISTORY_CONTINUED = 'WEWORK_E2E_HISTORY_CONTINUED'
+const RECOVERY_SUGGESTION = '检查恢复后的会话'
 const HISTORY_RECOVERY_BUTTON = '[data-testid="assistant-error-continue-in-new-conversation"]'
 
 async function verifyHistoryRecovery(
@@ -120,6 +122,7 @@ export function createDesktopScenario({
   cloudModels,
   newChatSelector = '[data-testid="new-chat-button"]',
   verifyTask,
+  readPredictionTask,
 }) {
   let modelControl
   const observed = []
@@ -152,15 +155,57 @@ export function createDesktopScenario({
       }
     )
     assert.ok(subagents.done)
+    await control.command('clickWhenEnabled', '[data-testid="subagent-activity-chip"]')
+    const childPanel = '[data-testid="subagent-conversation-scroll"]'
+    await control.command('waitFor', childPanel, {
+      text: SUBAGENT_RESULT,
+      timeoutMs: uiTimeoutMs,
+    })
+    assert.ok(!(await control.command('getText', childPanel)).includes(SUBAGENT_DONE))
+    const parentReply = await control.command(
+      'getText',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="assistant-message-content"]`
+    )
+    assert.ok(!parentReply.includes(SUBAGENT_RESULT))
+    await control.command('click', '[data-testid="subagent-conversation-back"]')
+    await control.command('waitFor', '[data-testid="subagent-overview-item"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    assert.equal(
+      Number(await control.command('getElementCount', '[data-testid="subagent-overview-item"]')),
+      1
+    )
+    await control.command('click', '[data-testid="right-workspace-subagents-tab-close-button"]')
     subagents.active = false
     await verifyTask?.()
+    if (cloudModels) {
+      await control.command('setAppPreferences', 'body', {
+        value: JSON.stringify({ replyPredictionsEnabled: true }),
+      })
+    }
     await verifyHistoryRecovery(control, uiTimeoutMs, {
       newChatSelector,
       responsesModel,
       verifyTask,
     })
+    if (cloudModels) {
+      await control.command(
+        'waitFor',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="chat-message-input-prediction"]`,
+        { text: RECOVERY_SUGGESTION, timeoutMs: modelResponseTimeoutMs }
+      )
+      const address = await verifyTask()
+      const task = await readPredictionTask(address)
+      assert.equal(task.taskId, address.taskId)
+      assert.ok(task.threadId, 'Prediction lost the native cloud thread')
+      assert.ok(
+        !JSON.stringify(task).includes(MODEL_API_KEY),
+        'Task metadata exposed the prediction credential'
+      )
+    }
   }
   return {
+    handlesReplyPredictions: Boolean(cloudModels),
     verifyConversationStories,
     codexConfigToml: '\n[features.multi_agent_v2]\nenabled = true\n',
     close() {
@@ -224,6 +269,21 @@ export function createDesktopScenario({
           model,
           JSON.stringify({ suggestion: null })
         )
+        return true
+      }
+      if (
+        cloudModels &&
+        model.protocol === 'responses' &&
+        isReplyPredictionRequest(body) &&
+        JSON.stringify(body.input).includes(HISTORY_CONTINUED)
+      ) {
+        assert.equal(request.headers.authorization, 'Bearer ' + MODEL_API_KEY)
+        const id = 'history-prediction'
+        modelControl.writeSse(response, [
+          responseCreated(id),
+          assistantMessage(JSON.stringify({ suggestion: RECOVERY_SUGGESTION })),
+          responseCompleted(id),
+        ])
         return true
       }
       if (handleEmptyReplyPrediction(body, response)) return true

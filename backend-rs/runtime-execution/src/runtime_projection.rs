@@ -395,6 +395,7 @@ pub fn non_binding_runtime_event(event_name: &str) -> bool {
     event_name.starts_with("runtime.goal.")
         || event_name.starts_with("thread/")
         || event_name == "runtime.turn.updated"
+        || event_name == "response.subagent.activity"
 }
 
 /// `handle_runtime_event`: the execution aggregate's acceptance rules and
