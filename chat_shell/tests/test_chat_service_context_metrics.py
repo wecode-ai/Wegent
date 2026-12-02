@@ -6,6 +6,8 @@
 
 from types import SimpleNamespace
 
+from markdown_it import MarkdownIt
+
 from chat_shell.services.chat_service import (
     _connector_authorization_message,
     _resolve_final_context_metric_messages,
@@ -53,6 +55,21 @@ def test_connector_action_survives_failed_personal_tool_discovery():
         )
         == "connector_auth_required connectorSlug=dingtalk_docs"
     )
+    href = "wegent://modal/connector-oauth?slug=dingtalk_docs"
+    for delimiter in ("```", "~~~~"):
+        answer = f"{delimiter}markdown\n[授权示例]({href})"
+        guidance = _connector_authorization_message(
+            request, context, loaded_skills=["dingtalk-docs"], existing_answer=answer
+        )
+        tokens = MarkdownIt("commonmark").parse(f"{answer}\n\n{guidance}")
+        assert [
+            child.attrGet("href")
+            for token in tokens
+            for child in token.children or ()
+            if child.type == "link_open"
+        ] == [href]
+        assert tokens[0].type == "fence"
+        assert "connector_auth_required" not in tokens[0].content
 
     registered_tools.append(
         SimpleNamespace(_wegent_mcp_server_label="dingtalk-docs_dingtalk_docs")

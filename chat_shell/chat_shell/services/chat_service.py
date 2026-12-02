@@ -25,6 +25,8 @@ from abc import ABC, abstractmethod
 from typing import Any, AsyncIterator
 from urllib.parse import quote
 
+from markdown_it import MarkdownIt
+
 from chat_shell.compression.context_metrics import (
     PHASE_BUILD_MESSAGES,
     PHASE_FINAL,
@@ -47,6 +49,34 @@ from shared.models.execution import EventType, ExecutionEvent, ExecutionRequest
 from shared.telemetry.decorators import add_span_event, trace_async
 
 logger = logging.getLogger(__name__)
+_AUTHORIZATION_MARKDOWN = MarkdownIt("commonmark")
+
+
+def _authorization_markdown_context(answer: str) -> tuple[set[str], str]:
+    """Find real links and a fence that would consume appended authorization."""
+    probe = "wegent-connector-authorization-probe"
+    source = f"{answer}\n\n{probe}"
+    tokens = _AUTHORIZATION_MARKDOWN.parse(source)
+    destinations = {
+        href
+        for token in tokens
+        for child in token.children or ()
+        if child.type == "link_open"
+        if (href := child.attrGet("href")) is not None
+    }
+    total_lines = source.count("\n") + 1
+    fence = next(
+        (
+            token.markup
+            for token in reversed(tokens)
+            if token.type == "fence"
+            and token.map
+            and token.map[1] == total_lines
+            and token.content.removesuffix("\n").rsplit("\n", 1)[-1] == probe
+        ),
+        "",
+    )
+    return destinations, fence
 
 
 def _connector_authorization_message(
@@ -90,17 +120,26 @@ def _connector_authorization_message(
         name = re.sub(r"([^\w\s-])", r"\\\1", " ".join(name.split()))
         label = f"授权{name}" if chinese else f"Authorize {name}"
         href = f"wegent://modal/connector-oauth?slug={quote(slug)}"
-        if f"]({href})" not in existing_answer:
-            links.append(f"- [{label}]({href})")
+        links.append((label, href))
         markers.append(f"connector_auth_required connectorSlug={slug}")
-    if not links:
-        return "\n".join(markers)
-    introduction = (
-        "本次请求需要先授权以下连接器。"
-        if chinese
-        else "This request needs authorization for the following connectors."
-    )
-    return "\n\n".join((introduction, "\n".join(links), "\n".join(markers)))
+    if not markers:
+        return ""
+    destinations, fence = set(), ""
+    if existing_answer:
+        destinations, fence = _authorization_markdown_context(existing_answer)
+    new_links = [
+        f"- [{label}]({href})" for label, href in links if href not in destinations
+    ]
+    sections = [fence] if fence else []
+    if new_links:
+        introduction = (
+            "本次请求需要先授权以下连接器。"
+            if chinese
+            else "This request needs authorization for the following connectors."
+        )
+        sections.extend((introduction, "\n".join(new_links)))
+    sections.append("\n".join(markers))
+    return "\n\n".join(sections)
 
 
 def _resolve_final_context_metric_messages(
