@@ -51,6 +51,7 @@ export function createDesktopScenario({ uiTimeoutMs, captureScreenshot }) {
         await openStandInSettings(control)
         await wait(`${panel} header h2`, { text: '设置', visible: true })
         await wait(testId('stand-in-role-name'))
+        await wait(testId('stand-in-prompt'))
       }
       await openRole()
       await wait(testId('stand-in-connections-open'), { text: '连接' })

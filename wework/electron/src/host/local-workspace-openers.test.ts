@@ -222,6 +222,7 @@ describe('local workspace openers', () => {
 
   test.runIf(process.platform === 'darwin')('opens a Rex workspace through its CLI', async () => {
     const rexApp = '/Applications/Rex.app'
+    const rexServerEndpoint = 'unix:///tmp/wework-rex.sock'
     const rexCli = join(
       homedir(),
       'Library',
@@ -235,6 +236,8 @@ describe('local workspace openers', () => {
       'MacOS',
       'rex'
     )
+    const previousRexServer = process.env.REX_SERVER
+    process.env.REX_SERVER = 'remote.example:9999'
     accessMock.mockImplementation(async path => {
       if (path === rexApp || path === rexCli) return
       throw new Error('Path is not installed')
@@ -243,18 +246,23 @@ describe('local workspace openers', () => {
     execFileMock.mockImplementation((...args: unknown[]) => {
       const file = String(args[0])
       const commandArgs = Array.isArray(args[1]) ? args[1].map(String) : []
+      const rexArgs = commandArgs[0] === '-S' ? commandArgs.slice(2) : commandArgs
       const callback = args.at(-1)
       if (typeof callback !== 'function') return undefined
       if (file === '/usr/bin/mdfind') {
         callback(new Error('Spotlight result is unavailable'), '', '')
         return undefined
       }
-      if (file === rexCli && commandArgs[0] === 'ls') {
+      if (file === rexCli && commandArgs[0] === 'whoami') {
+        callback(null, JSON.stringify({ endpoint: rexServerEndpoint }), '')
+        return undefined
+      }
+      if (file === rexCli && rexArgs[0] === 'ls') {
         callback(null, JSON.stringify({ sessions }), '')
         return undefined
       }
-      if (file === rexCli && commandArgs[0] === 'new') {
-        sessions = [{ session_id: 'session:test', label: commandArgs[1] }]
+      if (file === rexCli && rexArgs[0] === 'new') {
+        sessions = [{ session_id: 'session:test', label: rexArgs[1] }]
         callback(
           null,
           JSON.stringify({
@@ -265,7 +273,7 @@ describe('local workspace openers', () => {
         )
         return undefined
       }
-      if (file === rexCli && commandArgs[0] === 'client' && commandArgs[1] === 'ls') {
+      if (file === rexCli && rexArgs[0] === 'client' && rexArgs[1] === 'ls') {
         callback(
           null,
           JSON.stringify({
@@ -286,7 +294,7 @@ describe('local workspace openers', () => {
         )
         return undefined
       }
-      if (file === rexCli && commandArgs[0] === '-C' && commandArgs[2] === 'do') {
+      if (file === rexCli && rexArgs[0] === '-C' && rexArgs[2] === 'do') {
         callback(null, '', '')
         return undefined
       }
@@ -297,10 +305,14 @@ describe('local workspace openers', () => {
     await openLocalWorkspace('rex', '/workspace/rex/.')
 
     const newCallsAfterCreate = execFileMock.mock.calls.filter(
-      call => String(call[0]) === rexCli && Array.isArray(call[1]) && call[1][0] === 'new'
+      call =>
+        String(call[0]) === rexCli &&
+        Array.isArray(call[1]) &&
+        call[1][0] === '-S' &&
+        call[1][2] === 'new'
     )
     expect(newCallsAfterCreate).toHaveLength(1)
-    const createdArgs = newCallsAfterCreate[0][1] as string[]
+    const createdArgs = (newCallsAfterCreate[0][1] as string[]).slice(2)
     const pathHash = createHash('sha256').update('/workspace/rex').digest('hex').slice(0, 6)
     expect(createdArgs[1]).toBe(`[Wework]rex (${pathHash})`)
 
@@ -310,19 +322,21 @@ describe('local workspace openers', () => {
     })
     expect(execFileMock).toHaveBeenCalledWith(
       rexCli,
-      ['new', createdArgs[1], '--cwd', '/workspace/rex', '--json'],
+      ['-S', rexServerEndpoint, 'new', createdArgs[1], '--cwd', '/workspace/rex', '--json'],
       expect.objectContaining({ timeout: 10_000 }),
       expect.any(Function)
     )
     expect(execFileMock).toHaveBeenCalledWith(
       rexCli,
-      ['client', 'ls', '--json'],
+      ['-S', rexServerEndpoint, 'client', 'ls', '--json'],
       expect.objectContaining({ timeout: 3_000 }),
       expect.any(Function)
     )
     expect(execFileMock).toHaveBeenCalledWith(
       rexCli,
       [
+        '-S',
+        rexServerEndpoint,
         '-C',
         'client:app',
         'do',
@@ -337,16 +351,86 @@ describe('local workspace openers', () => {
     await openLocalWorkspace('rex', '/workspace/rex')
 
     const newCallsAfterReuse = execFileMock.mock.calls.filter(
-      call => String(call[0]) === rexCli && Array.isArray(call[1]) && call[1][0] === 'new'
+      call =>
+        String(call[0]) === rexCli &&
+        Array.isArray(call[1]) &&
+        call[1][0] === '-S' &&
+        call[1][2] === 'new'
     )
     expect(newCallsAfterReuse).toHaveLength(1)
     expect(execFileMock).toHaveBeenCalledWith(
       rexCli,
-      ['-C', 'client:app', 'do', 'session.select', 'session_id=session:test'],
+      [
+        '-S',
+        rexServerEndpoint,
+        '-C',
+        'client:app',
+        'do',
+        'session.select',
+        'session_id=session:test',
+      ],
       expect.objectContaining({ timeout: 8_000 }),
       expect.any(Function)
     )
+
+    const rexCalls = execFileMock.mock.calls.filter(call => String(call[0]) === rexCli)
+    for (const call of rexCalls) {
+      const options = call[2] as { env: NodeJS.ProcessEnv }
+      expect(options.env).not.toHaveProperty('REX_SERVER')
+    }
+    const serverCalls = rexCalls.filter(call => Array.isArray(call[1]) && call[1][0] === '-S')
+    expect(serverCalls.length).toBeGreaterThan(0)
+    for (const call of serverCalls) {
+      expect((call[1] as string[])[1]).toBe(rexServerEndpoint)
+    }
+    if (previousRexServer === undefined) delete process.env.REX_SERVER
+    else process.env.REX_SERVER = previousRexServer
   })
+
+  test.runIf(process.platform === 'darwin')(
+    'fails actionably when the Rex server cannot be resolved',
+    async () => {
+      const rexApp = '/Applications/Rex.app'
+      const rexCli = join(
+        homedir(),
+        'Library',
+        'Application Support',
+        'com.superlogical.rex',
+        'RexServer',
+        'Versions',
+        'Current',
+        'Rex Server.app',
+        'Contents',
+        'MacOS',
+        'rex'
+      )
+      accessMock.mockImplementation(async path => {
+        if (path === rexApp || path === rexCli) return
+        throw new Error('Path is not installed')
+      })
+      execFileMock.mockImplementation((...args: unknown[]) => {
+        const file = String(args[0])
+        const commandArgs = Array.isArray(args[1]) ? args[1].map(String) : []
+        const callback = args.at(-1)
+        if (typeof callback !== 'function') return undefined
+        if (file === '/usr/bin/mdfind') {
+          callback(new Error('Spotlight result is unavailable'), '', '')
+          return undefined
+        }
+        if (file === rexCli && commandArgs[0] === 'whoami') {
+          callback(new Error('Rex server unavailable'), '', '')
+          return undefined
+        }
+        callback(new Error('Not found'), '', '')
+        return undefined
+      })
+
+      await expect(openLocalWorkspace('rex', '/workspace/rex')).rejects.toThrow(
+        'Rex server is not available: Rex server unavailable'
+      )
+      expect(spawnMock).not.toHaveBeenCalled()
+    }
+  )
 
   test('detects the cross-platform Windows editor presets', async () => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')

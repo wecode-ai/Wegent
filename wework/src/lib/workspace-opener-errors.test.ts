@@ -39,4 +39,14 @@ describe('workspace opener error messages', () => {
       )
     ).toBe('workbench.workspace_opener_rex_activation_failed')
   })
+
+  test('explains how to recover when Rex server discovery fails', () => {
+    expect(
+      workspaceOpenerErrorMessage(
+        new Error('Rex server is not available: whoami failed'),
+        'Rex',
+        translate
+      )
+    ).toBe('workbench.workspace_opener_rex_server_unavailable')
+  })
 })

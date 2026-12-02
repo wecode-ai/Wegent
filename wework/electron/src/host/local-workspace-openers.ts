@@ -1,9 +1,9 @@
 import { execFile, spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { access, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, extname, join, resolve } from 'node:path'
+import { basename, dirname, extname, join } from 'node:path'
 import { promisify } from 'node:util'
+import { launchMacRexWorkspace } from './rex-workspace-openers.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -461,7 +461,6 @@ const WORKSPACE_OPENER_STORE = 'local-workspace-openers.json'
 
 let windowsShortcutTargets: Promise<Map<string, string>> | null = null
 let windowsShortcutRefresh: Promise<Map<string, string>> | null = null
-const rexWorkspaceSessionPromises = new Map<string, Promise<RexWorkspaceSession>>()
 
 export async function listLocalWorkspaceOpeners(
   dataDirectory?: string,
@@ -553,7 +552,10 @@ export async function openLocalWorkspace(
       throw new Error(`Workspace opener ${openerId} is not installed`)
     }
     if (openerId === 'rex') {
-      await launchMacRexWorkspace(applicationPath, workspacePath)
+      await launchMacRexWorkspace(applicationPath, workspacePath, {
+        launchDetached,
+        pathExists,
+      })
       return
     }
     await launchDetached('/usr/bin/open', ['-a', applicationPath, workspacePath])
@@ -673,195 +675,6 @@ async function loadWorkspaceOpenerIcon(
   } catch {
     return undefined
   }
-}
-
-async function launchMacRexWorkspace(
-  applicationPath: string,
-  workspacePath: string
-): Promise<void> {
-  const rexCli = await resolveRexCli()
-  if (rexCli) {
-    await launchDetached('/usr/bin/open', ['-a', applicationPath])
-    const resolvedWorkspacePath = resolve(workspacePath)
-    const label = rexWorkspaceSessionLabel(resolvedWorkspacePath)
-    const session = await resolveRexWorkspaceSession(rexCli, resolvedWorkspacePath, label)
-    await selectRexWorkspaceSession(rexCli, session)
-    return
-  }
-  await launchDetached('/usr/bin/open', ['-a', applicationPath, workspacePath])
-}
-
-interface RexWorkspaceSession {
-  sessionId: string
-  windowId?: string
-}
-
-async function createRexWorkspaceSession(
-  rexCli: string,
-  workspacePath: string,
-  label: string
-): Promise<RexWorkspaceSession> {
-  const { stdout } = await execFileAsync(rexCli, ['new', label, '--cwd', workspacePath, '--json'], {
-    timeout: 10_000,
-  })
-  const parsed: unknown = JSON.parse(stdout)
-  if (!parsed || typeof parsed !== 'object') {
-    throw new Error('Rex returned an invalid session response')
-  }
-  const sessionId = 'session_id' in parsed ? parsed.session_id : undefined
-  if (typeof sessionId !== 'string' || !sessionId) {
-    throw new Error('Rex did not return a session ID')
-  }
-  const initialWindows = 'initial_windows' in parsed ? parsed.initial_windows : undefined
-  const windowId =
-    Array.isArray(initialWindows) && initialWindows[0] && typeof initialWindows[0] === 'object'
-      ? initialWindows[0].window_id
-      : undefined
-  return {
-    sessionId,
-    windowId: typeof windowId === 'string' && windowId ? windowId : undefined,
-  }
-}
-
-function rexWorkspaceSessionLabel(workspacePath: string): string {
-  const resolvedWorkspacePath = resolve(workspacePath)
-  const projectName =
-    basename(resolvedWorkspacePath)
-      .replace(/\s+/g, '-')
-      .replace(/[^\p{L}\p{N}._-]+/gu, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 80) || 'workspace'
-  const pathHash = createHash('sha256').update(resolvedWorkspacePath).digest('hex').slice(0, 6)
-  return `[Wework]${projectName} (${pathHash})`
-}
-
-async function resolveRexWorkspaceSession(
-  rexCli: string,
-  workspacePath: string,
-  label: string
-): Promise<RexWorkspaceSession> {
-  const existing = rexWorkspaceSessionPromises.get(label)
-  if (existing) return existing
-  const pending = (async () => {
-    const sessions = await listRexSessions(rexCli)
-    const session = sessions.find(candidate => candidate.label === label)
-    if (session) return { sessionId: session.sessionId }
-    return createRexWorkspaceSession(rexCli, workspacePath, label)
-  })()
-  rexWorkspaceSessionPromises.set(label, pending)
-  try {
-    return await pending
-  } finally {
-    rexWorkspaceSessionPromises.delete(label)
-  }
-}
-
-async function listRexSessions(
-  rexCli: string
-): Promise<Array<{ sessionId: string; label: string }>> {
-  const { stdout } = await execFileAsync(rexCli, ['ls', '--json'], { timeout: 5_000 })
-  const parsed: unknown = JSON.parse(stdout)
-  const sessions =
-    parsed && typeof parsed === 'object' && 'sessions' in parsed ? parsed.sessions : undefined
-  if (!Array.isArray(sessions)) return []
-  return sessions.flatMap(session => {
-    if (!session || typeof session !== 'object') return []
-    const sessionId = 'session_id' in session ? session.session_id : undefined
-    const label = 'label' in session ? session.label : undefined
-    return typeof sessionId === 'string' && typeof label === 'string' ? [{ sessionId, label }] : []
-  })
-}
-
-async function selectRexWorkspaceSession(
-  rexCli: string,
-  session: RexWorkspaceSession
-): Promise<void> {
-  const clientId = await waitForRexAppClient(rexCli)
-  const args = [
-    '-C',
-    clientId,
-    'do',
-    'session.select',
-    `session_id=${session.sessionId}`,
-    ...(session.windowId ? [`window_id=${session.windowId}`] : []),
-  ]
-  try {
-    await execFileAsync(rexCli, args, { timeout: 8_000 })
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
-    throw new Error(`Rex session activation failed: ${detail}`, { cause: error })
-  }
-}
-
-async function waitForRexAppClient(rexCli: string): Promise<string> {
-  const deadline = Date.now() + 5_000
-  while (Date.now() < deadline) {
-    try {
-      const { stdout } = await execFileAsync(rexCli, ['client', 'ls', '--json'], {
-        timeout: 3_000,
-      })
-      const parsed: unknown = JSON.parse(stdout)
-      const clients =
-        parsed && typeof parsed === 'object' && 'clients' in parsed ? parsed.clients : undefined
-      const appClient = Array.isArray(clients)
-        ? clients.find(
-            client =>
-              client &&
-              typeof client === 'object' &&
-              (!('connection_state' in client) || client.connection_state !== 'lost') &&
-              'info' in client &&
-              client.info &&
-              typeof client.info === 'object' &&
-              'kind' in client.info &&
-              client.info.kind === 'app' &&
-              'platform' in client.info &&
-              client.info.platform === 'macos' &&
-              'client_id' in client &&
-              typeof client.client_id === 'string'
-          )
-        : undefined
-      if (appClient && typeof appClient === 'object' && 'client_id' in appClient) {
-        return String(appClient.client_id)
-      }
-    } catch {
-      // The app may still be starting while the local server accepts clients.
-    }
-    await new Promise(resolve => setTimeout(resolve, 200))
-  }
-  throw new Error('Rex app client is not connected')
-}
-
-async function resolveRexCli(): Promise<string | null> {
-  const configured = process.env.REX_BIN_DIR?.trim()
-  if (configured) {
-    const candidate = join(configured, 'rex')
-    if (await pathExists(candidate)) return candidate
-  }
-
-  const applicationSupportCli = join(
-    homedir(),
-    'Library',
-    'Application Support',
-    'com.superlogical.rex',
-    'RexServer',
-    'Versions',
-    'Current',
-    'Rex Server.app',
-    'Contents',
-    'MacOS',
-    'rex'
-  )
-  if (await pathExists(applicationSupportCli)) return applicationSupportCli
-
-  try {
-    const { stdout } = await execFileAsync('/usr/bin/which', ['rex'])
-    const resolved = stdout.trim()
-    if (resolved && (await pathExists(resolved))) return resolved
-  } catch {
-    // Fall back to opening the app when its CLI is unavailable.
-  }
-
-  return null
 }
 
 function withFileManager(
