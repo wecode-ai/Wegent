@@ -89,6 +89,8 @@ export async function verifyCloudInterruptedTaskRecovery({
     'The interrupted cloud task did not bind its first native turn'
   )
   const [, threadId] = before.native
+  assert.ok(threadId, 'The cloud command did not bind an original thread')
+  assert.ok(before.commandFingerprint, 'The cloud command did not record its fingerprint')
   let priorTurnId = before.native[2]
   for (const [index, shutdown] of ['graceful', 'forced'].entries()) {
     await cloud.restartCloudExecutor({ shutdown })
