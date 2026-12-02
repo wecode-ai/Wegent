@@ -296,11 +296,10 @@ async function verifyManualSessionReply(
       timeoutMs
     )
     await sendIssueReply(control, scoped, executionCardId, QUEUED, timeoutMs)
-    await control.command(
-      'waitFor',
-      scoped('[data-testid^="conversation-queue-row-queued-task-card-"]'),
-      { text: QUEUED, visible: true, timeoutMs }
-    )
+    const queuedRow = scoped('[data-testid^="conversation-queue-row-queued-task-card-"]')
+    await control.command('waitFor', queuedRow, { text: QUEUED, timeoutMs })
+    await control.command('scrollIntoView', queuedRow)
+    await control.command('waitFor', queuedRow, { text: QUEUED, visible: true, timeoutMs })
     assert.deepEqual(queue.turns, [CONTINUATION])
   } finally {
     queue.release.resolve()
