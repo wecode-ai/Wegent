@@ -83,7 +83,9 @@ impl RuntimeWorkRpcHandler {
             "list_devices" => {
                 boxed_rpc(move || async move { self.control_list_devices(context).await })
             }
-            "list_projects" => boxed_rpc(move || async move { self.control_list_projects(&args) }),
+            "list_projects" => {
+                boxed_rpc(move || async move { self.control_list_projects(&args, false) })
+            }
             "resolve_model" => {
                 boxed_rpc(move || async move { self.control_resolve_model(context, &args).await })
             }
