@@ -297,6 +297,7 @@ If a command's exit result arrives after the response stops, its tool entry stil
 
 <a id="question-answers"></a>
 While a subagent is running, an empty task composer shows the Stop button. Enter a draft to show the Send button and send a follow-up message.
+When you reopen a stopped reply, Wework checks the child thread’s execution history. An interrupted subagent shows **Interrupted**. Select it to read the output saved before the interruption.
 
 ### Answer AI questions
 

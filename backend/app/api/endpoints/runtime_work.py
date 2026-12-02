@@ -4,11 +4,16 @@
 
 """Runtime-native local work endpoints for Wework."""
 
-from fastapi import APIRouter, Body, Depends, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.core.security import get_current_user, get_model_inference_user
+from app.core.security import (
+    RuntimeAccount,
+    get_current_user,
+    get_model_inference_user,
+    get_runtime_account,
+)
 from app.models.user import User
 from app.schemas.runtime_transcript_transport import RuntimeTranscriptChunkResponse
 from app.schemas.runtime_work import (
@@ -379,13 +384,18 @@ async def revert_runtime_file_changes_endpoint(
 async def send_runtime_message_endpoint(
     request: RuntimeSendRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    account: RuntimeAccount = Depends(get_runtime_account),
 ):
     """Continue a native runtime LocalTask through the owning local executor."""
+    if account.via_device_key and request.im_question_answer is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Device keys require an IM question answer",
+        )
 
     return await runtime_work_service.send_runtime_message(
         db=db,
-        user_id=current_user.id,
+        user_id=account.user.id,
         request=request,
     )
 

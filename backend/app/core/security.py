@@ -86,6 +86,30 @@ def get_current_user(
     return user
 
 
+@dataclass(frozen=True)
+class RuntimeAccount:
+    user: User
+    via_device_key: bool
+
+
+def get_runtime_account(
+    token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)
+) -> RuntimeAccount:
+    """Accept a user session or active personal device key for runtime endpoints."""
+    from app.core.auth_utils import is_api_key, verify_api_key
+
+    if not is_api_key(token):
+        return RuntimeAccount(get_current_user(token, db), via_device_key=False)
+    user = verify_api_key(db, token, update_last_used_at=False)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired API key",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return RuntimeAccount(user, via_device_key=True)
+
+
 def get_model_inference_user(
     token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)
 ) -> tuple[User, int | None]:

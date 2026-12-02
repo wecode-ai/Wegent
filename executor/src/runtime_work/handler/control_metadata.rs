@@ -43,6 +43,17 @@ impl CodexControlSnapshot {
         self.runtime_status == "active" || self.pending_owner_transition || self.active_owner_goal
     }
 
+    pub(super) fn inactive_subagent_status(&self) -> Option<&'static str> {
+        if !self.is_inactive_for_owner_resolution() {
+            return None;
+        }
+        match self.latest_turn_status {
+            "completed" => Some("done"),
+            "failed" | "interrupted" | "cancelled" => Some("error"),
+            _ => None,
+        }
+    }
+
     pub(super) fn diagnostic_summary(&self) -> Value {
         json!({"runtimeStatus":self.runtime_status,"latestTurnStatus":self.latest_turn_status,
             "derivedActivity":format!("{:?}",self.activity),"hasOwnedControl":self.has_owned_control,

@@ -23,6 +23,47 @@ use crate::{
 
 use super::LocalBackendConfig;
 
+pub(super) async fn capability_sync_account(config: &LocalBackendConfig) -> Result<i64, String> {
+    if !config.auth_token.starts_with("wg-") {
+        let (_, account) = probe_account_capabilities(
+            &config.backend_url,
+            &config.auth_token,
+            &config.runtime_instance_id,
+        )
+        .await?;
+        return Ok(account);
+    }
+
+    let url = crate::agents::runtime_capabilities::api_url(
+        &config.backend_url,
+        "/api/devices/runtime-owner",
+    )?;
+    let response = crate::agents::backend_url::backend_http_client()?
+        .get(url)
+        .bearer_auth(&config.auth_token)
+        .timeout(std::time::Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(|_| "Device account lookup unavailable".to_owned())?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        let detail = serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|value| value["detail"].as_str().map(str::to_owned))
+            .filter(|detail| !detail.trim().is_empty());
+        return Err(detail.unwrap_or_else(|| format!("Device account lookup returned {status}")));
+    }
+    let owner = response
+        .json::<Value>()
+        .await
+        .map_err(|_| format!("Invalid device account response ({status})"))?;
+    owner["id"]
+        .as_i64()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| "Device account lookup returned no owner".to_owned())
+}
+
 pub(super) async fn probe_account_capabilities(
     backend_url: &str,
     auth_token: &str,

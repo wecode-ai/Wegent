@@ -45,12 +45,13 @@ describe('AssistantMarkdown preview links', () => {
   })
   async function render(
     context: MobileFilePreviewActions | null = null,
-    content = '[file](src/main.ts) ![external](https://images.example/test.png)'
+    content = '[file](src/main.ts) ![external](https://images.example/test.png)',
+    onOutputCopied?: (kind: 'assistant_message' | 'code_block') => void
   ) {
     await act(() => {
       renderer = create(
         <FilePreviewContext.Provider value={context}>
-          <AssistantMarkdown>{content}</AssistantMarkdown>
+          <AssistantMarkdown onOutputCopied={onOutputCopied}>{content}</AssistantMarkdown>
         </FilePreviewContext.Provider>
       )
     })
@@ -120,6 +121,17 @@ describe('AssistantMarkdown preview links', () => {
     })
     await act(() => markdown.props.contextMenuItems[0].onPress())
     expect(Clipboard.setStringAsync).toHaveBeenCalledWith('```ts\nconst answer = 42\n```')
+  })
+
+  it('reports successful whole-message and native code-block copies without the copied text', async () => {
+    const copied = vi.fn()
+    const markdown = await render(null, 'private message', copied)
+    vi.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    await act(() => markdown.props.contextMenuItems[0].onPress())
+    expect(copied).not.toHaveBeenCalled()
+    await act(() => markdown.props.contextMenuItems[0].onPress())
+    markdown.props.onCopyPress({ code: 'private code', language: 'ts' })
+    expect(copied.mock.calls).toEqual([['assistant_message'], ['code_block']])
   })
 
   it('reuses a stable leading section and copies the latest whole reply from any chunk', async () => {

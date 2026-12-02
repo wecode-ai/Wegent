@@ -72,13 +72,24 @@ def _card(create: MagicMock) -> dict[str, str]:
     )
 
 
+@pytest.mark.parametrize(
+    ("description", "detail"),
+    [
+        ("pr: https://example.org/pr/1", "pr: https://example.org/pr/1"),
+        ("测" * 241, "测" * 239 + "…"),
+        ("  ", ""),
+    ],
+)
 def test_direct_assignment_card_names_the_issue_and_pending_assignee(
     capture_notification: MagicMock,
+    description: str,
+    detail: str,
 ) -> None:
     previous_assignee = User(id=1, user_name="旧负责人")
     human = User(id=2, user_name="新负责人")
     actor = User(id=3, user_name="项目经理")
     issue = _issue()
+    issue.description = description
 
     collaboration_human_assignments.notify_direct_human_assignment(
         _db(previous_assignee, human, actor),
@@ -95,6 +106,8 @@ def test_direct_assignment_card_names_the_issue_and_pending_assignee(
     assert card["itemTitle"] == "修复通知卡片"
     assert card["itemKey"] == "2026TEST-12"
     assert card["metaLine"] == "发布看板 · 待人工验收 · 负责人：新负责人"
+    assert card["detail"] == detail
+    assert card["showDetail"] == ("true" if detail else "false")
     assert issue.assignee_user_id == previous_assignee.id
     payload = capture_notification.call_args.kwargs["payload"]
     assert payload["action"] == "open_issue"
@@ -185,6 +198,7 @@ def test_external_assignment_card_uses_the_provider_target_not_the_sparse_index(
     assert card["kindLabel"] == "任务分配"
     assert card["headline"] == "项目经理 将任务分配给你"
     assert card["itemTitle"] == "处理远端任务"
+    assert card["detail"] == "确认远端 Issue 的验收结果。"
     assert card["itemKey"] == "123EXT-42"
     assert card["metaLine"] == "代码托管看板 · 等待确认 · 负责人：新负责人"
     # The explicit target replaces board context lookup, not the wakeup's node lock.

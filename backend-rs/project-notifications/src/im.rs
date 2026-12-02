@@ -507,11 +507,7 @@ fn card_params(
         .iter()
         .find(|(_, url)| url.starts_with("http://") || url.starts_with("https://"));
     let secondary = links.iter().find(|(_, url)| url.starts_with("wework://"));
-    let detail = if body.chars().count() > 240 {
-        format!("{}…", body.chars().take(239).collect::<String>())
-    } else {
-        body.into()
-    };
+    let detail = super::detail_preview(body);
     let meta = [
         payload["projectName"].as_str().unwrap_or(""),
         payload["itemStatus"].as_str().unwrap_or(""),
