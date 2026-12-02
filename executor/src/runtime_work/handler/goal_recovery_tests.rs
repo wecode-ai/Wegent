@@ -32,6 +32,25 @@ fn block_goal_admission(handler: &RuntimeWorkRpcHandler) {
 }
 
 #[test]
+fn repeated_goal_notifications_reuse_the_recorded_request() {
+    run_goal_test(async {
+        let (handler, _root, request) = setup("unchanged-goal-notification");
+        handler.store.update_task("task-1", |link| {
+            store_runtime_execution_request(&mut link.runtime_handle, &request);
+        });
+        assert!(handler.ensure_active_goal_turn("task-1", None));
+        handler.persist_current_turn_state().await.unwrap();
+        let before = fs::read(&*handler.turn_queue_path).unwrap();
+        let reads = handler.store.full_task_read_count();
+        handler.journal_active_goal_turn("task-1", None);
+        tokio::task::yield_now().await;
+        let _operation = handler.turn_queue_operation.lock().await;
+        assert_eq!(handler.store.full_task_read_count(), reads);
+        assert_eq!(fs::read(&*handler.turn_queue_path).unwrap(), before);
+    });
+}
+
+#[test]
 fn activating_an_owned_goal_does_not_admit_another_continuation() {
     run_goal_test(async {
         for local_owner in [false, true] {

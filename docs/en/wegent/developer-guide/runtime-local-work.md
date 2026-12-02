@@ -43,6 +43,8 @@ The executor is also the only source that projects Issue lifecycle status. After
 
 The executor looks up bindings by device ID and runtime task ID. When SQLite records a newer status observation, it returns the IDs of the Issues that need a status check. The binding updates and Issue transitions commit in the same transaction.
 
+Queue changes update admissions and quota waits. Command receipts and Goal recovery records share the encrypted snapshot. When an active Goal is already recorded, a repeated notification retries persistence only after a failed Goal snapshot write.
+
 ## List Refresh
 
 Wework requests the task list on startup, explicit refresh, or device-state changes. It no longer refreshes the list through a fixed polling interval.

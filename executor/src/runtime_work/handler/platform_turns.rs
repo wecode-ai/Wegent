@@ -241,13 +241,7 @@ impl RuntimeWorkRpcHandler {
                 .lock()
                 .expect("command journal poisoned")
                 .insert(key.clone(), cancelled);
-            let queued = self
-                .turn_scheduler
-                .lock()
-                .expect("turn scheduler poisoned")
-                .queued_turns
-                .clone();
-            if let Err(error) = self.persist_turn_queue(queued, None, &[]).await {
+            if let Err(error) = self.write_current_turn_snapshot_locked().await {
                 let mut journal = self
                     .command_journal
                     .lock()
@@ -495,13 +489,7 @@ impl RuntimeWorkRpcHandler {
             }
             previous
         };
-        let queued = self
-            .turn_scheduler
-            .lock()
-            .expect("turn scheduler poisoned")
-            .queued_turns
-            .clone();
-        if let Err(error) = self.persist_turn_queue(queued, None, &[]).await {
+        if let Err(error) = self.write_current_turn_snapshot_locked().await {
             self.command_journal
                 .lock()
                 .expect("command journal poisoned")
@@ -608,13 +596,7 @@ impl RuntimeWorkRpcHandler {
                         true
                     });
                 if changed {
-                    let queued = self
-                        .turn_scheduler
-                        .lock()
-                        .expect("turn scheduler poisoned")
-                        .queued_turns
-                        .clone();
-                    if let Err(error) = self.persist_turn_queue(queued, None, &[]).await {
+                    if let Err(error) = self.write_current_turn_snapshot_locked().await {
                         log_executor_event(
                             "suspended cancellation persistence failed",
                             &[("code", error.code)],
@@ -663,13 +645,7 @@ impl RuntimeWorkRpcHandler {
                 }
                 journal.insert(key.clone(), cancelled);
             }
-            let queued = self
-                .turn_scheduler
-                .lock()
-                .expect("turn scheduler poisoned")
-                .queued_turns
-                .clone();
-            if self.persist_turn_queue(queued, None, &[]).await.is_err() {
+            if self.write_current_turn_snapshot_locked().await.is_err() {
                 self.command_journal
                     .lock()
                     .expect("command journal poisoned")

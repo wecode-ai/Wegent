@@ -185,11 +185,7 @@ impl RuntimeWorkRpcHandler {
                 "active": ids.len(),
                 "active_task_ids": ids,
                 "queued": scheduler.queued_turns.len(),
-                "categories": {
-                    "personal": scheduler.capacity(RuntimeTaskKind::Personal),
-                    "standIn": scheduler.capacity(RuntimeTaskKind::StandIn),
-                    "agent": scheduler.capacity(RuntimeTaskKind::Agent),
-                },
+                "categories": scheduler.capacity_by_kind(),
             })
             .as_object()
             .expect("capacity object")
