@@ -11,6 +11,7 @@ import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.
 import { handleEmptyReplyPrediction } from '../modules/response-protocol.mjs'
 import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
 import { createCodexProtocolGate } from '../modules/codex-protocol-gate.mjs'
+import { shellCommandResponse } from '../modules/shell-command-response.mjs'
 
 const WORKBENCH = '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
 const COMPOSER = `${WORKBENCH} [data-testid="chat-message-input"][contenteditable="true"]`
@@ -53,54 +54,6 @@ function overloaded(id) {
       },
     },
   }
-}
-
-function toolEvents(id, body, workspacePath) {
-  const execNamespace = (body.input ?? [])
-    .filter(item => item.type === 'additional_tools')
-    .flatMap(item => item.tools ?? [])
-    .find(tool => tool.type === 'namespace' && tool.tools?.some(child => child.name === 'exec'))
-  const command = `echo ${TOOL_MARKER}`
-  if (execNamespace) {
-    const exec = execNamespace.tools.find(tool => tool.name === 'exec')
-    assert.ok(exec.description.includes('exec_command'), 'Code mode did not advertise exec_command')
-    return [
-      {
-        type: 'response.output_item.done',
-        output_index: 0,
-        item: {
-          id: `${id}-call`,
-          type: 'custom_tool_call',
-          call_id: CALL_ID,
-          namespace: execNamespace.name,
-          name: 'exec',
-          input: `text(await tools.exec_command(${JSON.stringify({ cmd: command, workdir: workspacePath, yield_time_ms: 1000 })}))`,
-        },
-      },
-      completed(id),
-    ]
-  }
-  const names = new Set((body.tools ?? []).map(tool => tool.name))
-  const name = names.has('exec_command') ? 'exec_command' : 'shell_command'
-  assert.ok(names.has(name), 'The real Codex did not advertise its shell tool')
-  const argumentsValue =
-    name === 'exec_command'
-      ? { cmd: command, workdir: workspacePath, yield_time_ms: 1000 }
-      : { command, workdir: workspacePath, timeout_ms: 1000 }
-  return [
-    {
-      type: 'response.output_item.done',
-      output_index: 0,
-      item: {
-        id: `${id}-call`,
-        type: 'function_call',
-        call_id: CALL_ID,
-        name,
-        arguments: JSON.stringify(argumentsValue),
-      },
-    },
-    completed(id),
-  ]
 }
 
 async function waitUntil(predicate, timeoutMs, message) {
@@ -178,7 +131,12 @@ export function createDesktopScenario({
       requests.push(body)
       assert.ok(JSON.stringify(body).includes(PROMPT), 'Recovery lost the original task')
       if (requests.length === 1) {
-        response.end(sse(toolEvents(id, body, workspacePath)))
+        response.end(
+          sse([
+            ...shellCommandResponse(body, CALL_ID, `echo ${TOOL_MARKER}`, workspacePath),
+            completed(id),
+          ])
+        )
         return true
       }
       const toolOutputs = (body.input ?? []).filter(
