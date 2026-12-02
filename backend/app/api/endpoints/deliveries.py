@@ -31,10 +31,12 @@ from app.api.endpoints.issue_assignment_actions import (
 )
 from app.core.config import settings
 from app.core.security import (
+    RuntimeAccount,
     get_current_user,
     get_current_user_flexible_for_executor,
     get_current_user_jwt_apikey_tasktoken,
     get_current_user_optional,
+    get_runtime_account,
 )
 from app.models.delivery import (
     Delivery,
@@ -296,10 +298,10 @@ def bind_cloud_project_task(
     project_id: int,
     values: LoopItemTaskBind,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    account: RuntimeAccount = Depends(get_runtime_account),
 ) -> LoopItemTaskBindingResponse:
     binding = loop_item_service.bind_project_task(
-        db, project_id, values, current_user.id
+        db, project_id, values, account.user.id
     )
     return LoopItemTaskBindingResponse.model_validate(binding)
 
@@ -308,9 +310,9 @@ def bind_cloud_project_task(
 def unbind_runtime_task_cloud_context(
     values: LoopItemTaskBind,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    account: RuntimeAccount = Depends(get_runtime_account),
 ) -> None:
-    loop_item_service.unbind_cloud_context(db, values, current_user.id)
+    loop_item_service.unbind_cloud_context(db, values, account.user.id)
 
 
 @router.get(
@@ -1283,10 +1285,10 @@ def unbind_loop_item_task(
     item_id: str,
     values: LoopItemTaskBind,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    account: RuntimeAccount = Depends(get_runtime_account),
 ) -> None:
-    external_loop_item_provider.ensure_shadow(db, item_id, current_user.id)
-    loop_item_service.unbind_task(db, item_id, values, current_user.id)
+    external_loop_item_provider.ensure_shadow(db, item_id, account.user.id)
+    loop_item_service.unbind_task(db, item_id, values, account.user.id)
 
 
 @router.post(

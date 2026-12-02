@@ -777,13 +777,13 @@ async def create_runtime_task_endpoint(
 async def materialize_runtime_task_endpoint(
     request: RuntimeTaskMaterializeRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    account: RuntimeAccount = Depends(get_runtime_account),
 ):
     """Compile an authorized task for direct dispatch by a local runtime."""
 
     compiled = runtime_work_service.materialize_runtime_task_create(
         db=db,
-        user_id=current_user.id,
+        user_id=account.user.id,
         request=request,
     )
     return RuntimeTaskMaterializeResponse(

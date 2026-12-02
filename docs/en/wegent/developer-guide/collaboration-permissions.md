@@ -14,6 +14,8 @@ Personal assistant sharing commits the portable definition, the named recipient'
 
 The cloud personal assistant worker discovers its context, reads snapshots and submits routing decisions through a private Executor endpoint. Executor binds the context to the device account and retains event, role and send-confirmation checks. The connection collector retains its read-only scope. Owner synchronization accepts user sessions and valid personal device keys. Its transaction scopes the publication to the authenticated account and checks the definition revision. CP01–CP20 remain unchanged.
 
+The Backend resolves the account for Executor collaboration requests and applies the operation's existing permission checks. Personal device keys support Issue binding and rollback, task context, personal Issue claims and replies, share snapshots and copy receipts, project coordination, and the Git event inbox. Project and Issue access, binding ownership, named share grants, and Git device and generation checks still apply in their business transactions. The Executor identifies absent task context from the Backend's explicit response. The hybrid gateway contract covers sessions, valid and expired device keys, connector credentials, cross-account denial, and receipt idempotency. CP01–CP20 remain unchanged.
+
 A project adopting a personal assistant team definition may reuse the lead role, member Team references and group duties. A personal team conversation acts for its user. A project assignment runs under its authorized virtual member. Each member requires project authorization for the tools and connections it uses. Personal account grants confer no project access. The assignment records the requesting user, execution and delivery record the acting project member, and a human approval records the user who made the decision. The device or assigning user may authorize dispatch and callbacks. Connectors handling project group executions must check the executing principal’s grants. They must never select a personal OAuth connection by assigner, device owner or Agent creator. This applies to lead turns, member turns and continuations.
 
 Project group task credentials can authorize dispatch callbacks and interactive questions. Inference uses a separate signed credential bound to the assigned Model resource ID. The model gateway resolves the requested model name or alias and checks that ID before forwarding the request. Knowledge reads require both an authorized task binding or Bot default and permission to read the requested knowledge base. Personal runtime identity, the personal resource catalog, subscriptions and outbound credentials issued in a user's name require personal authorization.
@@ -546,6 +548,14 @@ recipient identity, Issue access and execution permission, and binding device
 ownership. The CI `stand-in-cloud` scenario uses a backend-issued personal API
 key for the remote Executor from assignment intake through public reply. The
 permission contract tests cover Developer and Viewer decisions with both credentials.
+
+Executor account lookups choose the device-owner or session-profile endpoint
+using the same credential rule. An independent Issue is visible to a device key
+only while the account can act on its current assignment. Claim and reply
+transactions recheck assignment identity and device ownership. Reassignment
+invalidates the previous claim. The CI hybrid-gateway HTTP contract exercises
+sessions, personal keys, expired keys and connector-scoped tokens. Missing task
+bindings return a domain 404 and unsupported transcript-turn writes return 405.
 
 Cloud hosts and remote devices confirmed by the Backend device catalog use their
 exact registered identity for task metadata without a desktop-alias identity RPC.

@@ -11,7 +11,7 @@ use super::{
     ProjectListRow, WorkspaceContext, collaboration_access, members, project_access_point_statement,
 };
 use crate::ProjectState;
-use crate::auth::{RuntimeAccount, SessionUser};
+use crate::auth::RuntimeAccount;
 use crate::http_compat::FastApiError;
 
 /// `_parent_contexts`: the parent `CollaborationWorkspace` of every listed
@@ -226,13 +226,13 @@ async fn list_cloud_projects(
 async fn get_cloud_project(
     #[inject(state)] state: &ProjectState,
     project_id: &str,
-    #[auth] current_user: SessionUser,
+    #[auth] current_user: RuntimeAccount,
 ) -> Result<collaboration_access::CollaborativeProject, FastApiError> {
     cloud_project(
         &state.mysql,
         project_id,
-        current_user.0.id,
-        &current_user.0.user_name,
+        current_user.id,
+        &current_user.user_name,
     )
     .await
 }
