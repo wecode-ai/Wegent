@@ -141,11 +141,16 @@ impl RuntimeWorkRpcHandler {
         if role_id == "@primary" {
             return primary_device.is_none_or(|device| self.stand_in_device_runs_here(device));
         }
-        let definition = account["definitions"]
+        let Some(definition) = account["definitions"]
             .as_array()
-            .and_then(|definitions| definitions.iter().find(|entry| entry["roleId"] == role_id));
-        let configured_device = definition
-            .and_then(|entry| entry["bot"]["spec"]["execution_policy"]["environment_id"].as_str())
+            .and_then(|definitions| definitions.iter().find(|entry| entry["roleId"] == role_id))
+        else {
+            // Non-retired secondary roles absent from cloud definitions are device-owned;
+            // their local executionDeviceId governs placement.
+            return true;
+        };
+        let configured_device = definition["bot"]["spec"]["execution_policy"]["environment_id"]
+            .as_str()
             .map(str::trim)
             .filter(|device| !device.is_empty())
             .or(primary_device);
@@ -293,16 +298,7 @@ impl RuntimeWorkRpcHandler {
         }
         let cloud_connected = self.backend_connection_snapshot()?.is_some();
         let cloud_account = if user_id > 0 && cloud_connected {
-            match self.cloud_assistant_account().await {
-                Ok(account) => account,
-                Err(error) => {
-                    log_executor_event(
-                        "stand-in cloud account lookup failed",
-                        &[("error", error.message)],
-                    );
-                    None
-                }
-            }
+            self.cloud_assistant_account().await?
         } else {
             None
         };

@@ -152,13 +152,14 @@ async function resolveStandInProjectTargets(
 /** Device responses merge only saves made since that read began. */
 export function createStandInProjectsStore(services: WorkbenchServices, userId: number) {
   let settings: StandInProjectSettings[] = []
+  const rowsByDevice = new Map<string, StandInProjectSettings[]>()
   let devices: DeviceInfo[] = []
   let signature = ''
   let epoch = 0
   let disconnect: (() => void) | undefined
   let triggerRefresh: ((accountOverride?: PersonalAssistantAccount) => Promise<void>) | undefined
   const listeners = new Set<() => void>()
-  const publish = (rowsByDevice: Map<string, StandInProjectSettings[]>) => {
+  const publish = () => {
     settings = [...rowsByDevice.values()].flat()
     listeners.forEach(listener => listener())
   }
@@ -169,7 +170,6 @@ export function createStandInProjectsStore(services: WorkbenchServices, userId: 
     let localDeviceId = ''
     let activeTargets = new Set<string>()
     let accountScope: AccountScope | null = null
-    const rowsByDevice = new Map<string, StandInProjectSettings[]>()
     const changes = new Map<
       string,
       { deviceId: string; value: StandInProjectSettings; mutation: number }
@@ -209,7 +209,7 @@ export function createStandInProjectsStore(services: WorkbenchServices, userId: 
           .map(change => change.value)
           .filter(row => !authorized.some(existing => rowKey(existing) === rowKey(row))),
       ])
-      publish(rowsByDevice)
+      publish()
     }
     const refreshAll = async (accountOverride?: PersonalAssistantAccount) => {
       const revision = ++refreshRevision
@@ -235,7 +235,15 @@ export function createStandInProjectsStore(services: WorkbenchServices, userId: 
       }
       activeTargets = nextTargets
       accountScope = resolved.accountScope
-      if (removed || (!nextTargets.size && settings.length > 0)) publish(rowsByDevice)
+      for (const [deviceId, rows] of [...rowsByDevice.entries()]) {
+        const authorized = rows.filter(row => isRoleAuthorizedOnDevice(accountScope, deviceId, row))
+        if (authorized.length !== rows.length) {
+          if (authorized.length) rowsByDevice.set(deviceId, authorized)
+          else rowsByDevice.delete(deviceId)
+          removed = true
+        }
+      }
+      if (removed || (!nextTargets.size && settings.length > 0)) publish()
       await Promise.allSettled([...nextTargets].map(deviceId => loadDevice(deviceId)))
     }
     triggerRefresh = refreshAll
@@ -250,7 +258,7 @@ export function createStandInProjectsStore(services: WorkbenchServices, userId: 
         ...existing.filter(row => rowKey(row) !== rowKey(value)),
         value,
       ])
-      publish(rowsByDevice)
+      publish()
     })
     const unsubscribePersonal = subscribePersonalStandIn(value => {
       if (!current() || value.userId !== userId) return
@@ -258,7 +266,7 @@ export function createStandInProjectsStore(services: WorkbenchServices, userId: 
       if (!targetDeviceId) return
       if (value.lifecycle?.status === 'stopping' || value.lifecycle?.status === 'stopped') {
         requests.set(targetDeviceId, (requests.get(targetDeviceId) ?? 0) + 1)
-        if (rowsByDevice.delete(targetDeviceId)) publish(rowsByDevice)
+        if (rowsByDevice.delete(targetDeviceId)) publish()
         return
       }
       void loadDevice(targetDeviceId, true).catch(error => {

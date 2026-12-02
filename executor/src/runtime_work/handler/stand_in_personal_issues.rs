@@ -63,10 +63,19 @@ impl RuntimeWorkRpcHandler {
             Err(error) if error.code == "source_removed" => return Ok(()),
             Err(error) => return Err(error),
         };
-        let configs: Vec<_> = configs
+        let mut configs: Vec<_> = configs
             .into_iter()
             .filter(|config| personal_assignment_after_enable(&issue, config))
             .collect();
+        if configs.is_empty() {
+            return Ok(());
+        }
+        if let Some(account) = self.cloud_assistant_account().await? {
+            configs.retain(|config| self.cloud_account_authorizes_role(&account, config));
+            if configs.is_empty() {
+                return Ok(());
+            }
+        }
         let binding = &issue["human_task_binding"];
         for config in super::personal_stand_in::automatic_assignment_roles(&configs, &issue) {
             match self.execute_stand_in_task(config, &issue, binding).await {

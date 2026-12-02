@@ -59,30 +59,41 @@ async fn assigned_issue_event_is_durable_before_cursor_advances() {
 async fn superseded_device_skips_issue_polling_listing_and_policy_blocks() {
     let event_polls = Arc::new(AtomicUsize::new(0));
     let observed_polls = event_polls.clone();
-    let assistant_state = Arc::new(Mutex::new(json!({
-        "assistant": {
-            "revision": "rev-1",
-            "retiredRoleIds": [],
-            "definitions": [
-                {
-                    "roleId": "@primary",
-                    "bot": {
-                        "metadata": {"name": "primary", "namespace": "personal-assistant"},
-                        "spec": {"execution_policy": {"mode": "fixed", "environment_id": "remote-exec"}}
+    let assistant_state = Arc::new(Mutex::new((
+        axum::http::StatusCode::OK,
+        json!({
+            "assistant": {
+                "revision": "rev-1",
+                "retiredRoleIds": [],
+                "definitions": [
+                    {
+                        "roleId": "@primary",
+                        "bot": {
+                            "metadata": {"name": "primary", "namespace": "personal-assistant"},
+                            "spec": {"execution_policy": {"mode": "fixed", "environment_id": "remote-exec"}}
+                        },
+                        "ghost": {"spec": {"systemPrompt": ""}}
                     },
-                    "ghost": {"spec": {"systemPrompt": ""}}
-                }
-            ]
-        }
-    })));
+                    {
+                        "roleId": "reviewer",
+                        "bot": {
+                            "metadata": {"name": "reviewer", "namespace": "personal-assistant"},
+                            "spec": {"execution_policy": {"mode": "fixed", "environment_id": "remote-exec"}}
+                        },
+                        "ghost": {"spec": {"systemPrompt": ""}}
+                    }
+                ]
+            }
+        }),
+    )));
     let state_for_route = assistant_state.clone();
     let router = Router::new()
         .route("/api/users/me", get(|| async { Json(json!({"id": 52})) }))
         .route(
             "/api/v1/personal-assistant",
             get(move || {
-                let body = state_for_route.lock().unwrap().clone();
-                async move { Json(body) }
+                let (status, body) = state_for_route.lock().unwrap().clone();
+                async move { (status, Json(body)) }
             }),
         )
         .route(
@@ -150,7 +161,7 @@ async fn superseded_device_skips_issue_polling_listing_and_policy_blocks() {
     ]);
     store.save_personal_stand_in(52, "mac", settings).unwrap();
 
-    // Primary moved to remote-exec and reviewer is not in cloud definitions:
+    // Primary and cloud-defined reviewer moved to remote-exec:
     // this device must not poll, must return no listed projects, and must not emit blocked_policy receipts.
     handler.collect_stand_in_issue_events().await.unwrap();
     assert_eq!(event_polls.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -170,31 +181,27 @@ async fn superseded_device_skips_issue_polling_listing_and_policy_blocks() {
         .unwrap();
     assert!(store.pending_assignment_receipts().unwrap().is_empty());
 
-    // When a secondary role is explicitly bound to this device, only its automatic projects are listed.
-    *assistant_state.lock().unwrap() = json!({
-        "assistant": {
-            "revision": "rev-2",
-            "retiredRoleIds": [],
-            "definitions": [
-                {
-                    "roleId": "@primary",
-                    "bot": {
-                        "metadata": {"name": "primary", "namespace": "personal-assistant"},
-                        "spec": {"execution_policy": {"mode": "fixed", "environment_id": "remote-exec"}}
-                    },
-                    "ghost": {"spec": {"systemPrompt": ""}}
-                },
-                {
-                    "roleId": "reviewer",
-                    "bot": {
-                        "metadata": {"name": "reviewer", "namespace": "personal-assistant"},
-                        "spec": {"execution_policy": {"mode": "fixed", "environment_id": "mac"}}
-                    },
-                    "ghost": {"spec": {"systemPrompt": ""}}
-                }
-            ]
-        }
-    });
+    // A non-retired secondary role absent from cloud definitions stays device-owned on this
+    // Executor, while @primary moved to remote-exec stays excluded.
+    *assistant_state.lock().unwrap() = (
+        axum::http::StatusCode::OK,
+        json!({
+            "assistant": {
+                "revision": "rev-2",
+                "retiredRoleIds": [],
+                "definitions": [
+                    {
+                        "roleId": "@primary",
+                        "bot": {
+                            "metadata": {"name": "primary", "namespace": "personal-assistant"},
+                            "spec": {"execution_policy": {"mode": "fixed", "environment_id": "remote-exec"}}
+                        },
+                        "ghost": {"spec": {"systemPrompt": ""}}
+                    }
+                ]
+            }
+        }),
+    );
     let listed = handler
         .list_stand_in_settings(json!({"userId": 52}))
         .await
@@ -206,31 +213,73 @@ async fn superseded_device_skips_issue_polling_listing_and_policy_blocks() {
         .filter_map(|row| row["projectId"].as_str())
         .collect();
     assert_eq!(project_ids, vec!["proj-auto"]);
+    handler.collect_stand_in_issue_events().await.unwrap();
+    assert_eq!(event_polls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // Retiring that secondary role blocks it immediately.
+    *assistant_state.lock().unwrap() = (
+        axum::http::StatusCode::OK,
+        json!({
+            "assistant": {
+                "revision": "rev-3",
+                "retiredRoleIds": ["reviewer"],
+                "definitions": [
+                    {
+                        "roleId": "@primary",
+                        "bot": {
+                            "metadata": {"name": "primary", "namespace": "personal-assistant"},
+                            "spec": {"execution_policy": {"mode": "fixed", "environment_id": "remote-exec"}}
+                        },
+                        "ghost": {"spec": {"systemPrompt": ""}}
+                    }
+                ]
+            }
+        }),
+    );
+    let retired_list = handler
+        .list_stand_in_settings(json!({"userId": 52}))
+        .await
+        .unwrap();
+    assert_eq!(retired_list["items"], json!([]));
 
     // A pending stop intent on this device suppresses listing and polling immediately.
-    *assistant_state.lock().unwrap() = json!({
-        "assistant": {
-            "revision": "rev-3",
-            "retiredRoleIds": [],
-            "stopIntents": [{"deviceId": "mac", "requestId": "stop-1"}],
-            "definitions": [
-                {
-                    "roleId": "@primary",
-                    "bot": {
-                        "metadata": {"name": "primary", "namespace": "personal-assistant"},
-                        "spec": {"execution_policy": {"mode": "fixed", "environment_id": "mac"}}
-                    },
-                    "ghost": {"spec": {"systemPrompt": ""}}
-                }
-            ]
-        }
-    });
+    *assistant_state.lock().unwrap() = (
+        axum::http::StatusCode::OK,
+        json!({
+            "assistant": {
+                "revision": "rev-4",
+                "retiredRoleIds": [],
+                "stopIntents": [{"deviceId": "mac", "requestId": "stop-1"}],
+                "definitions": [
+                    {
+                        "roleId": "@primary",
+                        "bot": {
+                            "metadata": {"name": "primary", "namespace": "personal-assistant"},
+                            "spec": {"execution_policy": {"mode": "fixed", "environment_id": "mac"}}
+                        },
+                        "ghost": {"spec": {"systemPrompt": ""}}
+                    }
+                ]
+            }
+        }),
+    );
     handler.collect_stand_in_issue_events().await.unwrap();
-    assert_eq!(event_polls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(event_polls.load(std::sync::atomic::Ordering::SeqCst), 1);
     let stopped_list = handler
         .list_stand_in_settings(json!({"userId": 52}))
         .await
         .unwrap();
     assert_eq!(stopped_list["items"], json!([]));
+
+    // Cloud account lookup failures must not be treated as authorization for stale local roles.
+    *assistant_state.lock().unwrap() = (
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        json!({"detail": "backend failure"}),
+    );
+    let lookup_error = handler
+        .list_stand_in_settings(json!({"userId": 52}))
+        .await
+        .unwrap_err();
+    assert_eq!(lookup_error.code, "cloud_request_failed");
     server.abort();
 }

@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  createPersonalAssistantAccountApi,
   publishPersonalAssistantAccount,
+  subscribePersonalAssistantAccount,
   type PersonalAssistantAccount,
 } from '@/api/personalAssistantAccount'
+import type { HttpClient } from '@/api/http'
 import { standInProjectTags } from '@/api/personalStandIn'
 import type { StandInProjectSettings } from '@/api/standIn'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
@@ -205,5 +208,124 @@ describe('stand-in project badge store', () => {
       expect(store.getSnapshot()).toEqual([])
     })
     unsubscribe()
+  })
+
+  it('revalidates retired roles and removed devices even when replacement list requests fail', async () => {
+    let failLists = false
+    const list = vi.fn(async (_userId: number, deviceId: string) => {
+      if (failLists) throw new Error('temporary list failure')
+      if (deviceId === 'electron-mac') {
+        return [
+          projectRow({
+            id: '@primary',
+            projectId: 'primary-project',
+            executionDeviceId: 'electron-mac',
+          }),
+          projectRow({
+            id: 'reviewer',
+            projectId: 'reviewer-project',
+            executionDeviceId: 'electron-mac',
+          }),
+        ]
+      }
+      return [
+        projectRow({
+          id: 'cloud-helper',
+          projectId: 'cloud-project',
+          executionDeviceId: 'remote-exec',
+        }),
+      ]
+    })
+    const account = makeAccount([
+      { roleId: '@primary', executionDeviceId: 'electron-mac' },
+      { roleId: 'reviewer', executionDeviceId: 'electron-mac' },
+      { roleId: 'cloud-helper', executionDeviceId: 'remote-exec' },
+    ])
+    const services = {
+      getLocalRuntimeSidebarIdentity: async () => ({ deviceId: 'electron-mac' }),
+      personalAssistantAccountApi: { get: async () => account },
+      standInApi: { list },
+    } as unknown as WorkbenchServices
+
+    const store = createStandInProjectsStore(services, 7)
+    let unsubscribe = store.subscribe(devices, () => {})
+    await vi.waitFor(() => {
+      expect(
+        store
+          .getSnapshot()
+          .map(row => row.projectId)
+          .sort()
+      ).toEqual(['cloud-project', 'primary-project', 'reviewer-project'])
+    })
+
+    // Retiring a role on a retained device must clear its row even if the refresh fails.
+    failLists = true
+    publishPersonalAssistantAccount(
+      makeAccount(
+        [
+          { roleId: '@primary', executionDeviceId: 'electron-mac' },
+          { roleId: 'cloud-helper', executionDeviceId: 'remote-exec' },
+        ],
+        { retiredRoleIds: ['reviewer'] }
+      )
+    )
+    await vi.waitFor(() => {
+      expect(
+        store
+          .getSnapshot()
+          .map(row => row.projectId)
+          .sort()
+      ).toEqual(['cloud-project', 'primary-project'])
+    })
+
+    // Reconnecting after a device goes offline must drop its rows even if remaining targets fail.
+    unsubscribe()
+    unsubscribe = store.subscribe([devices[0]], () => {})
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().map(row => row.projectId)).toEqual(['primary-project'])
+    })
+    unsubscribe()
+  })
+
+  it('serializes account mutations so stop intents are not overwritten by earlier updates', async () => {
+    const published: PersonalAssistantAccount[] = []
+    const unsubscribe = subscribePersonalAssistantAccount(account => {
+      published.push(account)
+    })
+    let releaseFirst!: () => void
+    const firstBlocked = new Promise<void>(resolve => {
+      releaseFirst = resolve
+    })
+    const patchCalls: unknown[] = []
+    const api = createPersonalAssistantAccountApi({
+      patch: vi.fn(async (_path: string, body: unknown) => {
+        patchCalls.push(body)
+        if (patchCalls.length === 1) {
+          await firstBlocked
+          return {
+            assistant: makeAccount([{ roleId: '@primary', executionDeviceId: 'remote-exec' }]),
+          }
+        }
+        return {
+          assistant: makeAccount([{ roleId: '@primary', executionDeviceId: 'remote-exec' }], {
+            stopDevices: ['remote-exec'],
+          }),
+        }
+      }),
+    } as unknown as HttpClient)
+
+    const definitionsPromise = api.updateDefinitions('rev-1', [
+      { roleId: '@primary', name: 'Primary', prompt: '', executionDeviceId: 'remote-exec' },
+    ])
+    const stopPromise = api.updateStopIntent('remote-exec', 'mark', 'stop-1')
+    await Promise.resolve()
+    expect(patchCalls).toHaveLength(1)
+    releaseFirst()
+    await Promise.all([definitionsPromise, stopPromise])
+    unsubscribe()
+
+    expect(patchCalls).toHaveLength(2)
+    expect(published).toHaveLength(2)
+    expect(published[1]?.stopIntents).toEqual([{ deviceId: 'remote-exec', requestId: 'stop-1' }])
   })
 })
