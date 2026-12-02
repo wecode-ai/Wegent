@@ -17,8 +17,6 @@
     "category": "设计工具",
     "capabilities": ["Read", "Write"],
     "defaultPrompt": ["生成一张阳光窗台上的小橘猫图片。", "将这张图片改成水彩风格，保留主体构图。"],
-    "brandColor": "#7C3AED",
-    "composerIcon": "./assets/icon.svg",
-    "logo": "./assets/icon.svg"
+    "brandColor": "#7C3AED"
   }
 }
