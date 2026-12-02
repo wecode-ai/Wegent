@@ -61,13 +61,17 @@ export function createStandInProposalRegression({
   modelResponseTimeoutMs,
   captureScreenshot,
   resultDir,
+  roleId = ROLE,
+  userId = USER,
+  targetRpc,
 }) {
   let draft
   let generation = 1
   let workspaceRound = 0
   let workspacePhase = null
   let delegatedTaskId = null
-  const rpc = (control, method, args) => requestExecutor(control, method, args, uiTimeoutMs)
+  const rpc = (control, method, args) =>
+    targetRpc ? targetRpc(method, args) : requestExecutor(control, method, args, uiTimeoutMs)
   const standInTool = (body, toolName, argumentsValue, toolCallId) =>
     mcpToolRequestEvents(body, {
       toolName,
@@ -76,7 +80,145 @@ export function createStandInProposalRegression({
       searchCallId: `${toolCallId}-search`,
       toolCallId,
     }).events
+  async function verifyWorkspace(control, saved) {
+    if (!resultDir) return
+    const repoDir = join(resultDir, 'proposal-workspace-repo')
+    const { developSha } = await prepareWorktreeFixtureRepo(repoDir)
+    const registered = await rpc(control, 'runtime.projects.upsert_local', {
+      projectKey: WORKSPACE_PROJECT_KEY,
+      name: WORKSPACE_PROJECT_NAME,
+      roots: [repoDir],
+      runtime: 'codex',
+    })
+    assert.equal(registered.success, true)
+    assert.equal(registered.projectKey, WORKSPACE_PROJECT_KEY)
+    const primaryBefore = await rpc(control, 'runtime.tasks.get', {
+      taskId: `stand-in-chat-${userId}-primary`,
+    })
+    await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
+    await control.command('waitFor', INPUT)
+
+    workspacePhase = 'propose'
+    workspaceRound += 1
+    await control.command('fill', INPUT, { value: `${WORKSPACE_MARKER} reject` })
+    await control.command('clickWhenEnabled', `${CHAT} [data-testid="send-message-button"]`)
+    await control.command('waitFor', `${CHAT} [data-testid="stand-in-proposal-workspace"]`, {
+      text: WORKSPACE_PROJECT_NAME,
+      timeoutMs: modelResponseTimeoutMs,
+    })
+    await control.command('waitFor', `${CHAT} [data-testid="stand-in-proposal-workspace"]`, {
+      text: 'develop',
+    })
+    await control.command('waitFor', `${CHAT} [data-testid="stand-in-proposal-workspace-scope"]`)
+    await control.command('clickWhenEnabled', `${CHAT} [data-testid="stand-in-proposal-reject"]`)
+    await control.command('waitFor', `${CHAT} [data-testid="stand-in-proposal-result"]`, {
+      text: '配置未应用',
+    })
+    await control.command('waitFor', `${CHAT} [data-testid="stand-in-proposal-result"]`, {
+      text: WORKSPACE_PROJECT_NAME,
+    })
+    assert.deepEqual(await rpc(control, 'runtime.stand_in.personal.get', { userId }), saved)
+
+    workspaceRound += 1
+    await control.command('fill', INPUT, { value: `${WORKSPACE_MARKER} accept` })
+    await control.command('clickWhenEnabled', `${CHAT} [data-testid="send-message-button"]`)
+    await control.command('waitFor', `${CHAT} [data-testid="stand-in-proposal-workspace"]`, {
+      text: WORKSPACE_PROJECT_NAME,
+      timeoutMs: modelResponseTimeoutMs,
+    })
+    await control.command('waitFor', `${CHAT} [data-testid="stand-in-proposal-workspace"]`, {
+      text: 'develop',
+    })
+    await control.command('clickWhenEnabled', `${CHAT} [data-testid="stand-in-proposal-accept"]`)
+    await control.command('waitFor', `${CHAT} [data-testid="stand-in-proposal-result"]`, {
+      text: '配置已应用',
+    })
+    await control.command('waitFor', `${CHAT} [data-testid="stand-in-proposal-result"]`, {
+      text: WORKSPACE_PROJECT_NAME,
+    })
+    const afterWorkspace = await rpc(control, 'runtime.stand_in.personal.get', { userId })
+    const expectedWorkspace = {
+      projectKey: WORKSPACE_PROJECT_KEY,
+      executionMode: 'git_worktree',
+      branch: 'develop',
+    }
+    assert.deepEqual(afterWorkspace.primary?.workspace, expectedWorkspace)
+    assert.deepEqual(
+      afterWorkspace.roles.find(role => role.id === roleId)?.workspace,
+      expectedWorkspace
+    )
+
+    workspacePhase = 'delegate'
+    await control.command('fill', INPUT, { value: `${WORKSPACE_MARKER} delegate` })
+    await control.command('clickWhenEnabled', `${CHAT} [data-testid="send-message-button"]`)
+    await control.command('waitFor', CHAT, {
+      text: '已委派评审角色在新工作树中执行验证。',
+      timeoutMs: modelResponseTimeoutMs,
+    })
+    assert.ok(delegatedTaskId, 'Delegated specialist task ID must be recorded')
+    const deadline = Date.now() + modelResponseTimeoutMs
+    let delegatedTask
+    while (Date.now() < deadline) {
+      const result = await rpc(control, 'runtime.tasks.get', { taskId: delegatedTaskId })
+      delegatedTask = result.task
+      assert.notEqual(delegatedTask?.status, 'failed', JSON.stringify(result))
+      if (delegatedTask?.status === 'done') break
+      await new Promise(resolve => setTimeout(resolve, 200))
+    }
+    assert.equal(delegatedTask?.status, 'done', JSON.stringify(delegatedTask))
+    assert.equal(delegatedTask.workspaceKind, 'worktree')
+    assert.notEqual(delegatedTask.workspacePath, repoDir)
+    assert.equal(await runGit(delegatedTask.workspacePath, ['rev-parse', 'HEAD']), developSha)
+    assert.equal(
+      (await readFile(join(delegatedTask.workspacePath, 'develop-marker.txt'), 'utf8')).replace(
+        /\r\n/g,
+        '\n'
+      ),
+      'DEVELOP_WORKTREE_OK\n'
+    )
+    await rename(repoDir, `${repoDir}-unavailable`)
+    workspacePhase = 'continue-unavailable'
+    await control.command('fill', INPUT, {
+      value: `${WORKSPACE_MARKER} unavailable-continue`,
+    })
+    await control.command('clickWhenEnabled', `${CHAT} [data-testid="send-message-button"]`)
+    await control.command('waitFor', CHAT, {
+      text: '已有会话在新项目不可用后仍可继续。',
+      timeoutMs: modelResponseTimeoutMs,
+    })
+    const primaryAfter = await rpc(control, 'runtime.tasks.get', {
+      taskId: `stand-in-chat-${userId}-primary`,
+    })
+    assert.equal(primaryAfter.task.workspacePath, primaryBefore.task.workspacePath)
+    workspacePhase = null
+    return { primaryBefore: primaryBefore.task, primaryAfter: primaryAfter.task, delegatedTaskId }
+  }
+
   return {
+    async verifyCloudWorkspace(control) {
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
+      await control.command('waitFor', INPUT)
+      workspacePhase = 'baseline'
+      await control.command('fill', INPUT, { value: `${WORKSPACE_MARKER} baseline` })
+      await control.command('clickWhenEnabled', `${CHAT} [data-testid="send-message-button"]`)
+      await control.command('waitFor', CHAT, {
+        text: '原云端会话已准备。',
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      const before = await rpc(control, 'runtime.stand_in.personal.get', { userId })
+      try {
+        const { primaryBefore, primaryAfter, delegatedTaskId } = await verifyWorkspace(
+          control,
+          before
+        )
+        assert.ok(primaryBefore.threadId, 'The cloud primary must have an original native thread')
+        assert.equal(primaryAfter.threadId, primaryBefore.threadId)
+        return { primaryThreadId: primaryAfter.threadId, delegatedTaskId }
+      } finally {
+        workspacePhase = null
+        await rpc(control, 'runtime.stand_in.personal.save', { userId, settings: before })
+      }
+    },
     async handleHttp(req, response, url) {
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
@@ -87,6 +229,18 @@ export function createStandInProposalRegression({
       )
         return false
       const input = JSON.stringify(body.input ?? [])
+      if (workspacePhase === 'baseline' && input.includes(`${WORKSPACE_MARKER} baseline`)) {
+        const id = `worktree-baseline-${Date.now()}`
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.end(
+          createSse([
+            responseCreated(id),
+            assistantMessage('原云端会话已准备。'),
+            responseCompleted(id),
+          ])
+        )
+        return true
+      }
       if (
         workspacePhase === 'continue-unavailable' &&
         input.includes(`${WORKSPACE_MARKER} unavailable-continue`)
@@ -115,7 +269,7 @@ export function createStandInProposalRegression({
             body,
             'delegate_role_task',
             {
-              roleId: ROLE,
+              roleId,
               requestId: 'workspace-proposal-verify-delegate',
               title: 'Verify proposed develop worktree',
               message: WORKSPACE_DELEGATE_MARKER,
@@ -181,7 +335,7 @@ export function createStandInProposalRegression({
                 }
               : profile.primary,
             roles: profile.roles.map(role =>
-              role.id === ROLE
+              role.id === roleId
                 ? {
                     ...role,
                     workspace: nextWorkspace,
@@ -345,116 +499,7 @@ export function createStandInProposalRegression({
       await control.command('waitFor', `[data-testid="stand-in-overview-role-${ROLE}"]`)
       assert.deepEqual(await rpc(control, 'runtime.stand_in.personal.get', { userId: USER }), saved)
 
-      if (!resultDir) return
-      const repoDir = join(resultDir, 'proposal-workspace-repo')
-      const { developSha } = await prepareWorktreeFixtureRepo(repoDir)
-      const registered = await rpc(control, 'runtime.projects.upsert_local', {
-        projectKey: WORKSPACE_PROJECT_KEY,
-        name: WORKSPACE_PROJECT_NAME,
-        roots: [repoDir],
-        runtime: 'codex',
-      })
-      assert.equal(registered.success, true)
-      assert.equal(registered.projectKey, WORKSPACE_PROJECT_KEY)
-      const primaryBefore = await rpc(control, 'runtime.tasks.get', {
-        taskId: `stand-in-chat-${USER}-primary`,
-      })
-      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
-      await control.command('waitFor', INPUT)
-
-      workspacePhase = 'propose'
-      workspaceRound += 1
-      await control.command('fill', INPUT, { value: `${WORKSPACE_MARKER} reject` })
-      await control.command('clickWhenEnabled', `${CHAT} [data-testid="send-message-button"]`)
-      await control.command('waitFor', `${CHAT} [data-testid="stand-in-proposal-workspace"]`, {
-        text: WORKSPACE_PROJECT_NAME,
-        timeoutMs: modelResponseTimeoutMs,
-      })
-      await control.command('waitFor', `${CHAT} [data-testid="stand-in-proposal-workspace"]`, {
-        text: 'develop',
-      })
-      await control.command('waitFor', `${CHAT} [data-testid="stand-in-proposal-workspace-scope"]`)
-      await control.command('clickWhenEnabled', `${CHAT} [data-testid="stand-in-proposal-reject"]`)
-      await control.command('waitFor', `${CHAT} [data-testid="stand-in-proposal-result"]`, {
-        text: '配置未应用',
-      })
-      await control.command('waitFor', `${CHAT} [data-testid="stand-in-proposal-result"]`, {
-        text: WORKSPACE_PROJECT_NAME,
-      })
-      assert.deepEqual(await rpc(control, 'runtime.stand_in.personal.get', { userId: USER }), saved)
-
-      workspaceRound += 1
-      await control.command('fill', INPUT, { value: `${WORKSPACE_MARKER} accept` })
-      await control.command('clickWhenEnabled', `${CHAT} [data-testid="send-message-button"]`)
-      await control.command('waitFor', `${CHAT} [data-testid="stand-in-proposal-workspace"]`, {
-        text: WORKSPACE_PROJECT_NAME,
-        timeoutMs: modelResponseTimeoutMs,
-      })
-      await control.command('waitFor', `${CHAT} [data-testid="stand-in-proposal-workspace"]`, {
-        text: 'develop',
-      })
-      await control.command('clickWhenEnabled', `${CHAT} [data-testid="stand-in-proposal-accept"]`)
-      await control.command('waitFor', `${CHAT} [data-testid="stand-in-proposal-result"]`, {
-        text: '配置已应用',
-      })
-      await control.command('waitFor', `${CHAT} [data-testid="stand-in-proposal-result"]`, {
-        text: WORKSPACE_PROJECT_NAME,
-      })
-      const afterWorkspace = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
-      const expectedWorkspace = {
-        projectKey: WORKSPACE_PROJECT_KEY,
-        executionMode: 'git_worktree',
-        branch: 'develop',
-      }
-      assert.deepEqual(afterWorkspace.primary?.workspace, expectedWorkspace)
-      assert.deepEqual(
-        afterWorkspace.roles.find(role => role.id === ROLE)?.workspace,
-        expectedWorkspace
-      )
-
-      workspacePhase = 'delegate'
-      await control.command('fill', INPUT, { value: `${WORKSPACE_MARKER} delegate` })
-      await control.command('clickWhenEnabled', `${CHAT} [data-testid="send-message-button"]`)
-      await control.command('waitFor', CHAT, {
-        text: '已委派评审角色在新工作树中执行验证。',
-        timeoutMs: modelResponseTimeoutMs,
-      })
-      assert.ok(delegatedTaskId, 'Delegated specialist task ID must be recorded')
-      const deadline = Date.now() + modelResponseTimeoutMs
-      let delegatedTask
-      while (Date.now() < deadline) {
-        const result = await rpc(control, 'runtime.tasks.get', { taskId: delegatedTaskId })
-        delegatedTask = result.task
-        assert.notEqual(delegatedTask?.status, 'failed', JSON.stringify(result))
-        if (delegatedTask?.status === 'done') break
-        await new Promise(resolve => setTimeout(resolve, 200))
-      }
-      assert.equal(delegatedTask?.status, 'done', JSON.stringify(delegatedTask))
-      assert.equal(delegatedTask.workspaceKind, 'worktree')
-      assert.notEqual(delegatedTask.workspacePath, repoDir)
-      assert.equal(await runGit(delegatedTask.workspacePath, ['rev-parse', 'HEAD']), developSha)
-      assert.equal(
-        (await readFile(join(delegatedTask.workspacePath, 'develop-marker.txt'), 'utf8')).replace(
-          /\r\n/g,
-          '\n'
-        ),
-        'DEVELOP_WORKTREE_OK\n'
-      )
-      await rename(repoDir, `${repoDir}-unavailable`)
-      workspacePhase = 'continue-unavailable'
-      await control.command('fill', INPUT, {
-        value: `${WORKSPACE_MARKER} unavailable-continue`,
-      })
-      await control.command('clickWhenEnabled', `${CHAT} [data-testid="send-message-button"]`)
-      await control.command('waitFor', CHAT, {
-        text: '已有会话在新项目不可用后仍可继续。',
-        timeoutMs: modelResponseTimeoutMs,
-      })
-      const primaryAfter = await rpc(control, 'runtime.tasks.get', {
-        taskId: `stand-in-chat-${USER}-primary`,
-      })
-      assert.equal(primaryAfter.task.workspacePath, primaryBefore.task.workspacePath)
-      workspacePhase = null
+      await verifyWorkspace(control, saved)
     },
   }
 }

@@ -1,3 +1,4 @@
+import { createStandInProposalRegression } from '../modules/stand-in-proposal-regression.mjs'
 import { createDesktopScenario as createListConfirmation } from './stand-in-list-confirmation.scenario.mjs'
 import { verifyCloudMemoryLifecycle } from '../modules/stand-in-cloud-memory.mjs'
 import { respondToProfileMemoryTurn } from '../modules/stand-in-memory-context.mjs'
@@ -929,6 +930,24 @@ export function createDesktopScenario({
       }
       await control.command('navigate', 'body', { value: '/stand-in' })
       assert.equal(await readPrimaryDevice(), CLOUD_DEVICE_ID)
+      const workspaceProposal = createStandInProposalRegression({
+        resultDir: cloud.runtimeWorkspaceRoot,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+        targetRpc: remoteRpc,
+        roleId: role.id,
+        userId: USER,
+      })
+      activeModelStory = workspaceProposal
+      try {
+        const evidence = await workspaceProposal.verifyCloudWorkspace(control)
+        console.log('[desktop-e2e] cloud stand-in workspace proposal verified', {
+          deviceId: CLOUD_DEVICE_ID,
+          ...evidence,
+        })
+      } finally {
+        activeModelStory = undefined
+      }
       assert.deepEqual(await readStandInBinding(control, uiTimeoutMs), staleBinding)
       await stop(control)
       await reloadMainWindow(control)
