@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import false
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import CustomHTTPException
@@ -28,7 +29,7 @@ from app.schemas.knowledge import (
     ResourceScope,
 )
 from app.schemas.namespace import GroupRole
-from app.services.knowledge import knowledge_visibility_query
+from app.services.knowledge import catalog_providers, knowledge_visibility_query
 from app.services.knowledge.catalog import (
     KnowledgeCatalogFilters,
     get_knowledge_catalog_response,
@@ -288,6 +289,132 @@ def test_catalog_organization_count_is_independent_of_space_filter(
         test_db, owner.id, KnowledgeCatalogFilters(keyword="catalog-group")
     )
     assert grouped_only.organization_count == 0
+
+
+@pytest.mark.unit
+def test_catalog_level_filter_precedes_counts_and_pagination(
+    test_db: Session,
+) -> None:
+    """Level counts describe the keyword matches; the level filter narrows paging."""
+    owner = _create_user(test_db, "catalog-level-owner")
+    group_namespace = _create_namespace(test_db, owner, "catalog-level-group")
+    organization_namespace = _create_namespace(
+        test_db, owner, "catalog-level-company", level="organization"
+    )
+    _add_member(test_db, group_namespace, owner, GroupRole.Owner, owner.id)
+    _add_member(test_db, organization_namespace, owner, GroupRole.Owner, owner.id)
+    for namespace, name in (
+        ("default", "level-personal"),
+        (group_namespace.name, "level-group-kb"),
+        (organization_namespace.name, "level-company-kb"),
+    ):
+        KnowledgeService.create_knowledge_base(
+            test_db, owner.id, KnowledgeBaseCreate(name=name, namespace=namespace)
+        )
+
+    company_only = get_knowledge_catalog_response(
+        test_db, owner.id, KnowledgeCatalogFilters(level="organization", limit=1)
+    )
+    assert company_only.total == 1
+    assert [item.name for item in company_only.items] == ["level-company-kb"]
+    assert company_only.items[0].namespace_level == "organization"
+    assert company_only.items[0].knowledge_level == "organization"
+    assert company_only.items[0].organization_name is None
+    assert company_only.level_counts == {"personal": 1, "group": 1, "organization": 1}
+
+    personal_only = get_knowledge_catalog_response(
+        test_db,
+        owner.id,
+        KnowledgeCatalogFilters(keyword="level-", level="personal"),
+    )
+    assert personal_only.total == 1
+    assert personal_only.level_counts == {"personal": 1, "group": 1, "organization": 1}
+
+    unknown_level = get_knowledge_catalog_response(
+        test_db, owner.id, KnowledgeCatalogFilters(level="company")
+    )
+    assert unknown_level.items == []
+    assert unknown_level.total == 0
+    assert unknown_level.has_more is False
+    assert unknown_level.level_counts == {"personal": 1, "group": 1, "organization": 1}
+
+
+@pytest.mark.unit
+def test_catalog_providers_replace_access_binding_and_levels(
+    test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deployment routes authorization, binding eligibility and levels itself."""
+    owner = _create_user(test_db, "catalog-provider-owner")
+    group_namespace = _create_namespace(test_db, owner, "catalog-provider-group")
+    _add_member(test_db, group_namespace, owner, GroupRole.Owner, owner.id)
+    for namespace, name in (
+        ("default", "provider-personal"),
+        (group_namespace.name, "provider-group-kb"),
+    ):
+        KnowledgeService.create_knowledge_base(
+            test_db, owner.id, KnowledgeBaseCreate(name=name, namespace=namespace)
+        )
+
+    def classify_company(
+        db: Session, rows: list[tuple[int, str]]
+    ) -> dict[int, tuple[str, str | None]]:
+        return {
+            knowledge_base_id: ("company", "Weibo") for knowledge_base_id, _ in rows
+        }
+
+    monkeypatch.setattr(catalog_providers, "_level_classifier", classify_company)
+    response = get_knowledge_catalog_response(
+        test_db, owner.id, KnowledgeCatalogFilters(level="company", limit=1)
+    )
+    assert response.total == 2
+    assert response.level_counts == {"company": 2}
+    assert response.items[0].knowledge_level == "company"
+    assert response.items[0].organization_name == "Weibo"
+    # The namespace level stays available for callers that group by space.
+    assert response.items[0].namespace_level in {"personal", "group"}
+
+    binding_calls: list[str] = []
+
+    def resolve_all(
+        db: Session,
+        user_id: int,
+        candidate_ids: tuple[int, ...],
+        scope: ResourceScope,
+        group_name: str | None,
+    ) -> catalog_providers.CatalogAccess:
+        return catalog_providers.CatalogAccess(
+            query=db.query(Kind).filter(Kind.kind == "KnowledgeBase"),
+            context=None,
+            organization_names=frozenset(),
+        )
+
+    def deny_binding(db: Session, query, access, group_name: str):
+        binding_calls.append(group_name)
+        return query.filter(false())
+
+    monkeypatch.setattr(catalog_providers, "_access_resolver", resolve_all)
+    monkeypatch.setattr(catalog_providers, "_binding_group_filter", deny_binding)
+    assert (
+        list_knowledge_catalog(test_db, owner.id, KnowledgeCatalogFilters()).total == 2
+    )
+    bound = list_knowledge_catalog(
+        test_db, owner.id, KnowledgeCatalogFilters(binding_group="any-group")
+    )
+    assert bound.total == 0
+    assert binding_calls == ["any-group"]
+
+    def deny_access(*args) -> catalog_providers.CatalogAccess:
+        return catalog_providers.CatalogAccess(
+            query=None, context=None, organization_names=frozenset()
+        )
+
+    monkeypatch.setattr(catalog_providers, "_access_resolver", deny_access)
+    denied = get_knowledge_catalog_response(
+        test_db, owner.id, KnowledgeCatalogFilters(level="company")
+    )
+    assert denied.items == []
+    assert denied.total == 0
+    assert denied.level_counts == {}
 
 
 @pytest.mark.unit

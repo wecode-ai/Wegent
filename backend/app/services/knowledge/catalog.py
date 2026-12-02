@@ -4,7 +4,7 @@
 
 """Authorized native knowledge base discovery for web and MCP."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from sqlalchemy import func, select
@@ -19,11 +19,13 @@ from app.schemas.knowledge import (
     KnowledgeCatalogResponse,
     ResourceScope,
 )
+from app.services.knowledge.catalog_providers import (
+    CatalogAccess,
+    classify_catalog_levels,
+    filter_catalog_binding_group,
+    resolve_catalog_access,
+)
 from app.services.knowledge.knowledge_visibility_query import (
-    apply_direct_access_filter,
-    build_direct_access_query_context,
-    build_knowledge_base_visibility_query,
-    filter_knowledge_bases_for_agent_group,
     knowledge_base_json_text,
 )
 from app.services.knowledge.namespace_utils import (
@@ -47,6 +49,7 @@ class KnowledgeCatalogFilters:
     include_code: bool = True
     space_level: NamespaceLevel | None = None
     space_namespace: str | None = None
+    level: str | None = None
     binding_group: str | None = None
     candidate_ids: tuple[int, ...] = ()
     sort_by: KnowledgeCatalogSort = "created"
@@ -61,6 +64,7 @@ class KnowledgeCatalogPage:
     total: int
     space_counts: dict[str, int]
     organization_count: int = 0
+    level_counts: dict[str, int] = field(default_factory=dict)
 
 
 def _apply_catalog_filters(db: Session, query, filters: KnowledgeCatalogFilters):
@@ -82,6 +86,14 @@ def _apply_catalog_filters(db: Session, query, filters: KnowledgeCatalogFilters)
     elif filters.category == "document" or not filters.include_code:
         query = query.filter(~code)
     return query
+
+
+def _count_levels(level_rows: list[tuple[int, str]], levels) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for knowledge_base_id, _ in level_rows:
+        level = levels[knowledge_base_id][0]
+        counts[level] = counts.get(level, 0) + 1
+    return counts
 
 
 def _apply_space_filter(query, filters, organization_names):
@@ -127,26 +139,35 @@ def list_knowledge_catalog(
     filters: KnowledgeCatalogFilters,
     *,
     include_space_counts: bool = False,
+    include_level_counts: bool = False,
 ) -> KnowledgeCatalogPage:
-    """Search the direct-access catalog, counting and paging unique native IDs."""
-    context = build_direct_access_query_context(db, user_id)
-    query = build_knowledge_base_visibility_query(
-        db,
-        user_id=user_id,
-        scope=filters.scope,
-        group_name=filters.group_name,
-        permission_context=context,
+    """Search the authorized catalog, counting and paging unique native IDs."""
+    access = resolve_catalog_access(
+        db, user_id, filters.candidate_ids, filters.scope, filters.group_name
     )
+    query = access.query
     if query is None:
         return KnowledgeCatalogPage([], 0, {})
 
-    # Visibility predicates use EXISTS and the base query has one row per Kind.
-    query = apply_direct_access_filter(db, query, user_id, context)
     if filters.binding_group:
-        query = filter_knowledge_bases_for_agent_group(
-            db, query, context, filters.binding_group
-        )
+        query = filter_catalog_binding_group(db, query, access, filters.binding_group)
     query = _apply_catalog_filters(db, query, filters)
+    level_counts: dict[str, int] = {}
+    if filters.level or include_level_counts:
+        # Levels are resolved once for the authorized keyword matches, so the
+        # filter, its counts and the page total describe the same candidate set.
+        level_rows = query.with_entities(Kind.id, Kind.namespace).tuples().all()
+        levels = classify_catalog_levels(db, level_rows)
+        level_counts = _count_levels(level_rows, levels)
+        if filters.level:
+            matching_ids = [
+                knowledge_base_id
+                for knowledge_base_id, (level, _) in levels.items()
+                if level == filters.level
+            ]
+            if not matching_ids:
+                return KnowledgeCatalogPage([], 0, {}, 0, level_counts)
+            query = query.filter(Kind.id.in_(matching_ids))
     space_counts = (
         dict(
             query.with_entities(Kind.namespace, func.count())
@@ -157,7 +178,7 @@ def list_knowledge_catalog(
         if include_space_counts
         else {}
     )
-    query = _apply_space_filter(query, filters, context.organization_names)
+    query = _apply_space_filter(query, filters, access.organization_names)
     total = query.count()
     items = (
         _sort_catalog(db, query, filters)
@@ -170,9 +191,11 @@ def list_knowledge_catalog(
     organization_count = sum(
         count
         for namespace, count in space_counts.items()
-        if namespace in context.organization_names
+        if namespace in access.organization_names
     )
-    return KnowledgeCatalogPage(items, total, space_counts, organization_count)
+    return KnowledgeCatalogPage(
+        items, total, space_counts, organization_count, level_counts
+    )
 
 
 def get_document_counts(db: Session, knowledge_base_ids: list[int]) -> dict[int, int]:
@@ -192,13 +215,17 @@ def get_document_counts(db: Session, knowledge_base_ids: list[int]) -> dict[int,
 def get_knowledge_catalog_response(
     db: Session, user_id: int, filters: KnowledgeCatalogFilters
 ) -> KnowledgeCatalogResponse:
-    page = list_knowledge_catalog(db, user_id, filters, include_space_counts=True)
+    page = list_knowledge_catalog(
+        db, user_id, filters, include_space_counts=True, include_level_counts=True
+    )
     namespaces = load_active_namespace_map(db, (kb.namespace for kb in page.items))
     counts = get_document_counts(db, [kb.id for kb in page.items])
+    levels = classify_catalog_levels(db, [(kb.id, kb.namespace) for kb in page.items])
     items = []
     for kb in page.items:
         namespace = namespaces.get(kb.namespace)
         level = classify_namespace_level(kb.namespace, namespace)
+        knowledge_level, organization_name = levels[kb.id]
         spec = kb.json.get("spec") or {}
         items.append(
             KnowledgeCatalogItem(
@@ -208,6 +235,8 @@ def get_knowledge_catalog_response(
                 user_id=kb.user_id,
                 namespace=kb.namespace,
                 namespace_level=level,
+                knowledge_level=knowledge_level,
+                organization_name=organization_name,
                 namespace_display_name=(
                     namespace.display_name or namespace.name
                     if namespace
@@ -228,4 +257,5 @@ def get_knowledge_catalog_response(
         limit=filters.limit,
         space_counts=page.space_counts,
         organization_count=page.organization_count,
+        level_counts=page.level_counts,
     )
