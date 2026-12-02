@@ -22,6 +22,7 @@ import asyncio
 import logging
 import re
 from abc import ABC, abstractmethod
+from string import punctuation
 from typing import Any, AsyncIterator
 from urllib.parse import quote
 
@@ -50,12 +51,15 @@ from shared.telemetry.decorators import add_span_event, trace_async
 
 logger = logging.getLogger(__name__)
 _AUTHORIZATION_MARKDOWN = MarkdownIt("commonmark")
+_MARKDOWN_LABEL_ESCAPES = str.maketrans(
+    {character: f"\\{character}" for character in punctuation}
+)
 
 
 def _authorization_markdown_context(answer: str) -> tuple[set[str], str]:
     """Find real links and a fence that would consume appended authorization."""
     probe = "wegent-connector-authorization-probe"
-    source = f"{answer}\n\n{probe}"
+    source = f"{answer}\n\n{probe}".replace("\r\n", "\n").replace("\r", "\n")
     tokens = _AUTHORIZATION_MARKDOWN.parse(source)
     destinations = {
         href
@@ -117,7 +121,7 @@ def _connector_authorization_message(
             for skill in action.get("personal_skills", [])
         ):
             continue
-        name = re.sub(r"([^\w\s-])", r"\\\1", " ".join(name.split()))
+        name = " ".join(name.split()).translate(_MARKDOWN_LABEL_ESCAPES)
         label = f"授权{name}" if chinese else f"Authorize {name}"
         href = f"wegent://modal/connector-oauth?slug={quote(slug)}"
         links.append((label, href))

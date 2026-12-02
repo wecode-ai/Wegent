@@ -56,8 +56,8 @@ def test_connector_action_survives_failed_personal_tool_discovery():
         == "connector_auth_required connectorSlug=dingtalk_docs"
     )
     href = "wegent://modal/connector-oauth?slug=dingtalk_docs"
-    for delimiter in ("```", "~~~~"):
-        answer = f"{delimiter}markdown\n[授权示例]({href})"
+    for delimiter, newline in (("```", "\n"), ("~~~~", "\r"), ("```", "\r\n")):
+        answer = f"{delimiter}markdown{newline}[授权示例]({href})"
         guidance = _connector_authorization_message(
             request, context, loaded_skills=["dingtalk-docs"], existing_answer=answer
         )
@@ -80,6 +80,20 @@ def test_connector_action_survives_failed_personal_tool_discovery():
         )
         == ""
     )
+
+
+def test_connector_authorization_label_preserves_the_published_name():
+    request = ExecutionRequest(
+        prompt="Read from the connector",
+        connector_authorization=[
+            {"slug": "docs", "name": "Docs（_EU_） [Read]", "preflight": True}
+        ],
+    )
+
+    message = _connector_authorization_message(request, ChatContextResult())
+
+    rendered = MarkdownIt("commonmark").render(message)
+    assert ">Authorize Docs（_EU_） [Read]</a>" in rendered
 
 
 def test_prefers_final_live_state_messages_when_available():
