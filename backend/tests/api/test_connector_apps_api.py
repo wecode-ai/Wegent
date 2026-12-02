@@ -997,3 +997,56 @@ def test_admin_can_test_a_connector_app_restricted_to_other_roles(
 
     assert response.status_code == 200
     assert response.json()["is_error"] is False
+
+
+def test_connector_apps_catalog_accepts_device_key_while_oauth_remains_jwt_only(
+    test_client: TestClient,
+    test_db: Session,
+    test_admin_user: User,
+    test_api_key,
+):
+    raw_key, _ = test_api_key
+    _create_app(
+        test_db,
+        test_admin_user,
+        slug="dingtalk_docs",
+        name="DingTalk Docs",
+        auth_type="oauth2",
+        tool_allowlist=[],
+    )
+    _create_app(
+        test_db,
+        test_admin_user,
+        slug="admin-only",
+        name="Admin Only",
+        visibility="roles",
+        allowed_roles=["admin"],
+        tool_allowlist=[],
+    )
+    headers = _admin_headers(raw_key)
+
+    catalog_response = test_client.get("/api/connector-apps", headers=headers)
+    invalid_key_response = test_client.get(
+        "/api/connector-apps", headers=_admin_headers("wg-invalid-key")
+    )
+    oauth_session_response = test_client.post(
+        "/api/connector-apps/dingtalk_docs/oauth/sessions", headers=headers
+    )
+    oauth_poll_response = test_client.get(
+        "/api/connector-apps/oauth/sessions/session-1/poll",
+        params={"poll_token": "tok"},
+        headers=headers,
+    )
+    disconnect_response = test_client.delete(
+        "/api/connector-apps/dingtalk_docs/connection", headers=headers
+    )
+
+    assert catalog_response.status_code == 200
+    assert [item["slug"] for item in catalog_response.json()] == ["dingtalk_docs"]
+    assert catalog_response.json()[0]["auth_type"] == "oauth2"
+    assert catalog_response.json()[0]["connection"]["status"] == "disconnected"
+    assert invalid_key_response.status_code == 401
+    assert invalid_key_response.json()["detail"] == "Invalid or expired API key"
+    assert oauth_session_response.status_code == 401
+    assert oauth_poll_response.status_code == 401
+    assert disconnect_response.status_code == 401

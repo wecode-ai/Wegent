@@ -170,7 +170,7 @@ function buildStepRequest(
     label: rawStep.label ?? request.label,
     browserSessionId: rawStep.browserSessionId ?? request.browserSessionId,
     timeoutMs: stepTimeoutMs,
-    ...(action === 'click' && !hasExplicitTimeout
+    ...(action === 'click' && !hasExplicitTimeout && !Number.isFinite(request.timeoutMs)
       ? { cursorTimeoutMs: Math.min(stepTimeoutMs, DEFAULT_BATCH_CURSOR_TIMEOUT_MS) }
       : {}),
   }

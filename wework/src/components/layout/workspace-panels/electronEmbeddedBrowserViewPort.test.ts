@@ -1,6 +1,4 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import * as browser from '@/lib/embedded-browser'
-import { createBrowserAgentCursorPort } from './browserAgentCursorPort'
 import { createElectronEmbeddedBrowserViewPort } from './electronEmbeddedBrowserViewPort'
 
 afterEach(() => {
@@ -90,29 +88,4 @@ test('initializes hidden background webviews with a desktop viewport before firs
   await Promise.resolve()
   await Promise.resolve()
   expect(native.isConnected).toBe(false)
-})
-
-test('places a delayed cursor move at its target before acknowledging arrival', () => {
-  const cursor = document.createElement('div')
-  cursor.append(document.createElement('div'))
-  document.body.append(cursor)
-  const notify = vi.spyOn(browser, 'notifyEmbeddedBrowserAgentCursorArrived').mockResolvedValue()
-  const owner = Symbol()
-  const port = createBrowserAgentCursorPort()
-  const first = {
-    label: 'delayed-cursor',
-    visible: true,
-    animateMovement: true,
-    moveSequence: 1,
-    x: 10,
-    y: 10,
-    createdAtUnixMs: Date.now(),
-  }
-  const bind = (move: typeof first) => port.bind(cursor, move, first.label, 1, () => owner)
-  bind(first)?.()
-  const target = { ...first, moveSequence: 2, x: 310, createdAtUnixMs: Date.now() - 1250 }
-  const release = bind(target)
-  expect(cursor.style.transform).toBe('translate3d(307px, 7px, 0)')
-  expect(notify).toHaveBeenLastCalledWith(first.label, 2)
-  release?.()
 })

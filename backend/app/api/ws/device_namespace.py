@@ -207,6 +207,7 @@ DEVICE_TRACE_EXCLUDED_EVENTS = {
     "plugin.auth.transfer.prepare",
     "plugin.auth.transfer.finish",
     "plugin.auth.transfer.abort",
+    "plugin.auth.accounts",
     "plugin.auth.execute",
     "plugin.auth.oauth.begin",
     "plugin.auth.oauth.finish",
@@ -1137,6 +1138,7 @@ class DeviceNamespace(socketio.AsyncNamespace):
             "plugin.auth.transfer.prepare": "on_plugin_auth_transfer_prepare",
             "plugin.auth.transfer.finish": "on_plugin_auth_transfer_finish",
             "plugin.auth.transfer.abort": "on_plugin_auth_transfer_abort",
+            "plugin.auth.accounts": "on_plugin_auth_accounts",
             "plugin.auth.execute": "on_plugin_auth_execute",
             "plugin.auth.oauth.begin": "on_plugin_auth_oauth_begin",
             "plugin.auth.oauth.finish": "on_plugin_auth_oauth_finish",
@@ -2337,6 +2339,16 @@ class DeviceNamespace(socketio.AsyncNamespace):
             sid=sid,
             session=await self.get_session(sid),
             operation="oauth_finish",
+            data=data,
+        )
+
+    async def on_plugin_auth_accounts(self, sid: str, data: dict) -> dict:
+        from app.api.ws.plugin_auth_broker import exchange
+
+        return await exchange(
+            sid=sid,
+            session=await self.get_session(sid),
+            operation="accounts",
             data=data,
         )
 

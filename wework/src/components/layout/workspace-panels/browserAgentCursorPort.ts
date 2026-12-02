@@ -87,6 +87,16 @@ export function createBrowserAgentCursorPort() {
         clearRipples()
         return cleanup
       }
+      const acknowledgeArrival = () => {
+        if (!isCurrent() || cursor.moveSequence <= acknowledgedSequence) return
+        acknowledgedSequence = cursor.moveSequence
+        void notifyEmbeddedBrowserAgentCursorArrived(label, cursor.moveSequence)
+          .then(() => diagnostic('acknowledged'))
+          .catch(error => {
+            diagnostic('acknowledgement-failed')
+            console.error('Failed to acknowledge embedded browser agent cursor:', error)
+          })
+      }
       const point: CursorPoint = {
         x: Math.max(0, cursor.x * scale),
         y: Math.max(0, cursor.y * scale),
@@ -130,30 +140,22 @@ export function createBrowserAgentCursorPort() {
       element.dataset.visible = 'true'
       element.style.opacity = '1'
 
-      const arrive = () => {
+      if (!shouldMove || !previous) {
         currentPoint = point
         renderCursor(element, motionElement, point, 0, 1)
-        if (!isNewMove) return
-        acknowledgedSequence = cursor.moveSequence
-        void notifyEmbeddedBrowserAgentCursorArrived(label, cursor.moveSequence)
-          .then(() => diagnostic('acknowledged'))
-          .catch(error =>
-            console.error('Failed to acknowledge embedded browser agent cursor:', error)
-          )
+        acknowledgeArrival()
         triggerArrivalFeedback()
-      }
-      const curved = distance > CURSOR_CURVE_THRESHOLD
-      const responseSeconds = curved ? Math.min(0.28, 0.21 + distance / 6_000) : 0.19
-      const maxDurationMs = responseSeconds * CURSOR_SPRING_MAX_DURATION_MULTIPLIER
-      // IPC delivery and rendering share the host move's animation interval.
-      const eventAgeMs = Math.max(0, Date.now() - cursor.createdAtUnixMs)
-      if (!shouldMove || !previous || eventAgeMs >= maxDurationMs) {
-        arrive()
         return cleanup
       }
 
+      const curved = distance > CURSOR_CURVE_THRESHOLD
       const control = curved ? curveControlPoint(previous, point, element.parentElement) : null
-      const startedAt = performance.now() - eventAgeMs
+      const responseSeconds = curved ? Math.min(0.28, 0.21 + distance / 6_000) : 0.19
+      const maxDurationMs = responseSeconds * CURSOR_SPRING_MAX_DURATION_MULTIPLIER
+      // Include host-to-renderer delivery time in the motion timeline. A queued
+      // move may already have reached its destination when the overlay binds.
+      const now = performance.now()
+      const startedAt = now - Math.max(0, Date.now() - cursor.createdAtUnixMs)
       const animate = (now: number) => {
         if (!isCurrent()) return
         const elapsedMs = Math.max(0, now - startedAt)
@@ -176,12 +178,15 @@ export function createBrowserAgentCursorPort() {
         renderCursor(element, motionElement, nextPoint, rotation, 1 - motionAmount * 0.12)
         if (progress >= CURSOR_ARRIVAL_PROGRESS_THRESHOLD || elapsedMs >= maxDurationMs) {
           animationFrame = null
-          arrive()
+          currentPoint = point
+          renderCursor(element, motionElement, point, 0, 1)
+          acknowledgeArrival()
+          triggerArrivalFeedback()
           return
         }
         animationFrame = window.requestAnimationFrame(animate)
       }
-      animationFrame = window.requestAnimationFrame(animate)
+      animate(now)
 
       return cleanup
     },

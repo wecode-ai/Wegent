@@ -6555,7 +6555,7 @@
       "select_resource": "Select",
       "add_selected": "Add selected ({{count}})",
       "clear_selection": "Clear selection",
-      "authorize_on_device": "Connect the account on the selected execution device, then refresh.",
+      "authorize_on_device": "Connect the account on your local device or grant this device in Plugin Management, then refresh.",
       "switch_role": "Switch assistants",
       "calendar_event": "Event details",
       "connection_account": "Account",
