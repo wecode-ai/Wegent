@@ -759,6 +759,7 @@
     "project_hover_waiting_count": "{{count}} waiting",
     "project_hover_unread_count": "{{count}} unread",
     "project_hover_active_count": "{{count}} active",
+    "project_has_running_tasks": "Tasks are running",
     "open_project_folder_failed": "Unable to open folder",
     "open_project_source": "Open {{source}}",
     "chat_actions": "Chat actions",

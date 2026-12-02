@@ -144,23 +144,26 @@ async function waitForSnapshot(control, predicate, message, timeoutMs) {
   throw new Error(`${message}; last testIds=${JSON.stringify(lastSnapshot?.testIds ?? [])}`)
 }
 
-async function assertProjectRunningStatus(
-  control,
-  projectId,
-  { expanded, runningCount, timeoutMs }
-) {
+async function assertProjectRunningStatus(control, projectId, { expanded, timeoutMs }) {
   const projectButton =
     '[data-testid="project-row-' + projectId + '"] [data-testid="project-item-button"]'
   await control.command('waitFor', projectButton + '[aria-expanded="' + expanded + '"]', {
     timeoutMs,
   })
   const runningStatus = '[data-testid="project-running-status-' + projectId + '"]'
-  await control.command('waitFor', runningStatus, { timeoutMs })
-  const label = await control.command('getAttribute', runningStatus, { value: 'aria-label' })
-  assert.ok(
-    label.includes(String(runningCount)),
-    'Project aggregate status did not include ' + runningCount + ' running tasks: ' + label
-  )
+  await control.command('waitFor', runningStatus, { visible: !expanded, timeoutMs })
+  if (!expanded) {
+    assert.equal(
+      await control.command('getElementCount', runningStatus + ' svg', { visible: true }),
+      '1',
+      'The collapsed project should show one running spinner'
+    )
+    assert.equal(
+      await control.command('getText', runningStatus),
+      '',
+      'The collapsed project should show no running task count'
+    )
+  }
 }
 
 export async function assertQueuePosition(control, selector, expected, visible, message) {
@@ -396,20 +399,17 @@ export function createDesktopScenario({
         '[data-testid="project-row-' + createdProjectId + '"] [data-testid="project-item-button"]'
       await assertProjectRunningStatus(control, createdProjectId, {
         expanded: true,
-        runningCount: 1,
         timeoutMs: uiTimeoutMs,
       })
       await control.command('click', projectButtonSelector)
       await assertProjectRunningStatus(control, createdProjectId, {
         expanded: false,
-        runningCount: 1,
         timeoutMs: uiTimeoutMs,
       })
       await captureScreenshot(control, 'runtime-queue-project-01-collapsed-running.png', 'body')
       await control.command('click', projectButtonSelector)
       await assertProjectRunningStatus(control, createdProjectId, {
         expanded: true,
-        runningCount: 1,
         timeoutMs: uiTimeoutMs,
       })
 
@@ -565,7 +565,16 @@ export function createDesktopScenario({
       )
       await assertProjectRunningStatus(control, createdProjectId, {
         expanded: true,
-        runningCount: 2,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('click', projectButtonSelector)
+      await assertProjectRunningStatus(control, createdProjectId, {
+        expanded: false,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('click', projectButtonSelector)
+      await assertProjectRunningStatus(control, createdProjectId, {
+        expanded: true,
         timeoutMs: uiTimeoutMs,
       })
       await prepareScreenshot(control)
