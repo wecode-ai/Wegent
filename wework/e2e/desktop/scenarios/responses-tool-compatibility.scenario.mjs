@@ -32,7 +32,7 @@ import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.m
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
 import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
 import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
-import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
+import { findOwnedRuntimeTask } from '../modules/workspace-attachment-evidence.mjs'
 import { waitForCompletedOwnerTaskThread } from '../modules/runtime-task-evidence.mjs'
 
 const MODEL = 'custom-responses-model'
@@ -435,16 +435,36 @@ export function createDesktopScenario({
         for (round = 4; round <= 5; round += 1) {
           await sendRound(control)
           const address = await readCloudProjectTask(control, cloudEnvironment, cloudWorkspacePath)
-          // Open the owner RPC connection when the workbench has finished the turn and task lookup.
-          const threadId = await withCloudRuntimeRequest(cloudEnvironment, request =>
-            waitForCompletedOwnerTaskThread(
-              async () => {
-                const { task } = await request('runtime.tasks.get', { address }, address.deviceId)
-                return task?.status === 'done' ? task : null
-              },
-              address.taskId,
-              DEFAULT_STEP_TIMEOUT_MS
-            )
+          // Read the native transcript through the authenticated owner route.
+          const threadId = await waitForCompletedOwnerTaskThread(
+            async () => {
+              const work = await cloudEnvironment.runtimeWork()
+              const evidence = findOwnedRuntimeTask(work, address.deviceId, address.taskId)
+              if (evidence?.task.status !== 'done' || evidence.task.running !== false) return null
+              assert.equal(evidence.task.workspacePath, address.workspacePath)
+              const transcript = await fetchJson(
+                `${cloudEnvironment.backendUrl}/api/runtime-work/transcript`,
+                {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${cloudEnvironment.authToken}`,
+                    'Content-Type': 'application/json',
+                  },
+                  body: JSON.stringify(address),
+                }
+              )
+              assert.equal(transcript.taskId, address.taskId)
+              assert.equal(transcript.workspacePath, address.workspacePath)
+              assert.equal(transcript.runtime, 'codex')
+              return transcript.messages.some(
+                message =>
+                  message.role === 'assistant' && message.content.includes(`${DONE} ${round}`)
+              )
+                ? transcript
+                : null
+            },
+            address.taskId,
+            DEFAULT_STEP_TIMEOUT_MS
           )
           if (cloudAddress) {
             assert.deepEqual(address, cloudAddress)
