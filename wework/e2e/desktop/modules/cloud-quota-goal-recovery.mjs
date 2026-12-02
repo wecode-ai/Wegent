@@ -9,6 +9,7 @@ import {
   selectE2EModel,
 } from './shared.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
+import { waitForWorkbenchDebugState } from './workspace-flows.mjs'
 
 const FINISH = 'WEWORK_CLOUD_QUOTA_GOAL_COMPLETE'
 const TIMEOUT = 60_000
@@ -112,6 +113,16 @@ export async function queueCloudQuotaGoals({
       text: ORDINARY_TASK,
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
+    await waitForWorkbenchDebugState(
+      control,
+      snapshot => {
+        const active = snapshot.pane?.currentRuntimeTask ?? snapshot.workbench?.currentRuntimeTask
+        return (
+          active?.deviceId === ordinaryAddress.deviceId && active?.taskId === ordinaryAddress.taskId
+        )
+      },
+      'The stopped cloud conversation did not regain the active task address'
+    )
     assert.deepEqual(await readCloudProjectTask(control, cloud, workspacePath), ordinaryAddress)
   }
 
