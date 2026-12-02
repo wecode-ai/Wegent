@@ -30,9 +30,9 @@ function nativeTask(running: boolean, revision: string, turnId = 'turn-1'): Runt
   }
 }
 
-function setup() {
+function setup(remoteHostId?: string) {
   const store = new RuntimeTaskLifecycleStore('transport-recovery')
-  store.syncRuntimeWork(runtimeWork(true))
+  store.syncRuntimeWork(runtimeWork(true, remoteHostId))
   store.setCurrentTask(address)
   let handlers: ChatStreamHandlers = {}
   let resume = () => {}
@@ -65,6 +65,20 @@ function setup() {
     services,
     resume: () => resume(),
     recover: () => handlers.onRuntimeEventLagged?.({ skipped: 0 }),
+    chunk: (subtaskId: string) =>
+      handlers.onChatChunk?.({
+        ...address,
+        deviceId: remoteHostId ?? address.deviceId,
+        subtaskId,
+        content: 'delta',
+      }),
+    blockDelta: (subtaskId: string) =>
+      handlers.onBlockUpdated?.({
+        ...address,
+        subtaskId,
+        blockId: 'thinking',
+        contentDelta: 'delta',
+      }),
     startTurn: (turnId = 'turn-1') =>
       handlers.onChatStart?.({
         taskId: address.taskId,
@@ -120,6 +134,27 @@ test('reconciles a completed turn when its terminal stream event is lost', async
   await act(() => vi.advanceTimersByTimeAsync(30_000))
   expect(runtime.getRuntimeTask).toHaveBeenCalledOnce()
 })
+
+test.each(['chunk', 'blockDelta'] as const)(
+  'checks for a missed terminal event after %s output stops',
+  async kind => {
+    vi.useFakeTimers()
+    const fixture = setup('remote-host')
+    const { runtime, mount, startTurn } = fixture
+    const send = fixture[kind]
+    runtime.getRuntimeTask.mockResolvedValue(nativeTask(false, '2'))
+    mount()
+    await act(async () => startTurn())
+    await act(() => vi.advanceTimersByTimeAsync(4_000))
+    await act(async () => send('turn-1'))
+    await act(() => vi.advanceTimersByTimeAsync(4_000))
+    expect(runtime.getRuntimeTask).not.toHaveBeenCalled()
+    await act(async () => send('older-turn'))
+    await act(() => vi.advanceTimersByTimeAsync(1_000))
+    expect(runtime.getRuntimeTask).toHaveBeenCalledOnce()
+    expect(runtime.getRuntimeTranscript).toHaveBeenCalledOnce()
+  }
+)
 
 test('keeps checking an active turn without loading its transcript early', async () => {
   vi.useFakeTimers()
