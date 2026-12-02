@@ -379,10 +379,15 @@ describe('local workspace openers', () => {
         const options = call[2] as { env: NodeJS.ProcessEnv }
         expect(options.env).not.toHaveProperty('REX_SERVER')
       }
-      const serverCalls = rexCalls.filter(call => Array.isArray(call[1]) && call[1][0] === '-S')
-      expect(serverCalls.length).toBeGreaterThan(0)
-      for (const call of serverCalls) {
-        expect((call[1] as string[])[1]).toBe(rexServerEndpoint)
+      const sessionCalls = rexCalls.filter(call => {
+        const args = Array.isArray(call[1]) ? (call[1] as string[]) : []
+        return args[0] !== 'whoami'
+      })
+      expect(sessionCalls.length).toBeGreaterThan(0)
+      for (const call of sessionCalls) {
+        const args = call[1] as string[]
+        expect(args[0]).toBe('-S')
+        expect(args[1]).toBe(rexServerEndpoint)
       }
     } finally {
       if (previousRexServer === undefined) delete process.env.REX_SERVER
@@ -551,6 +556,37 @@ describe('local workspace openers', () => {
         refreshWindowsShortcuts: true,
       })
       expect(shortcutScans).toBe(2)
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform)
+    }
+  })
+
+  test('scans shortcuts on refresh even when openers resolve elsewhere', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    let shortcutScans = 0
+    accessMock.mockImplementation(async () => undefined)
+    execFileMock.mockImplementation((...args: unknown[]) => {
+      const file = String(args[0])
+      const callback = args.at(-1)
+      if (typeof callback !== 'function') return undefined
+      if (file === 'powershell.exe') {
+        shortcutScans += 1
+        callback(null, '', '')
+        return undefined
+      }
+      callback(new Error('Not found'), '', '')
+      return undefined
+    })
+    try {
+      const fresh = await importFreshOpeners()
+      await fresh.listLocalWorkspaceOpeners(undefined, undefined, {
+        refreshWindowsShortcuts: true,
+      })
+      expect(shortcutScans).toBe(1)
+
+      await fresh.listLocalWorkspaceOpeners()
+      expect(shortcutScans).toBe(1)
     } finally {
       if (platform) Object.defineProperty(process, 'platform', platform)
     }

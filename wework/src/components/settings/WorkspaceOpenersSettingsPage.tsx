@@ -93,6 +93,7 @@ export function WorkspaceOpenersSettingsPage() {
             variant="secondary"
             size="sm"
             type="button"
+            data-testid="workspace-openers-load-error-retry"
             onClick={() => void refreshOpeners()}
           >
             {t('workbench.retry')}

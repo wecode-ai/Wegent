@@ -112,6 +112,10 @@ export function WorkspaceFileToolbar({
   const [opening, setOpening] = useState(false)
   const [operationError, setActionError] = useState<string | null>(null)
   const [dismissedReadFailure, setDismissedReadFailure] = useState<unknown>()
+  const [dismissedShortcutError, setDismissedShortcutError] = useState<{
+    data: unknown
+    error: string
+  }>()
   const local = target.workspaceSource !== 'remote' && isLocalTerminalAvailable()
   const scope = useMemo(
     () => ({ deviceId: target.deviceId, root: target.path, path, local }),
@@ -139,6 +143,12 @@ export function WorkspaceFileToolbar({
   const shortcutError = local
     ? openerSnapshot.data?.find(opener => opener.shortcutError)?.shortcutError
     : undefined
+  const visibleShortcutError =
+    dismissedShortcutError &&
+    dismissedShortcutError.data === openerSnapshot.data &&
+    dismissedShortcutError.error === shortcutError
+      ? undefined
+      : shortcutError
   const openerRetryItem: ActionMenuItem | null =
     openerSnapshot.failure || shortcutError
       ? {
@@ -179,7 +189,7 @@ export function WorkspaceFileToolbar({
   const actionError =
     operationError ??
     (readFailure && readFailure !== dismissedReadFailure ? String(readFailure.error) : null) ??
-    shortcutError ??
+    visibleShortcutError ??
     null
   const normalizedPath = normalizeWorkspaceSeparators(path)
   const separator = normalizedPath.lastIndexOf('/')
@@ -452,6 +462,9 @@ export function WorkspaceFileToolbar({
             onClick={() => {
               setActionError(null)
               setDismissedReadFailure(readFailure)
+              setDismissedShortcutError(
+                shortcutError ? { data: openerSnapshot.data, error: shortcutError } : undefined
+              )
             }}
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-muted"
           >

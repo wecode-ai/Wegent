@@ -148,10 +148,12 @@ async function selectRexWorkspaceSession(
 async function waitForRexAppClient(rexCli: string, server: string): Promise<string> {
   const deadline = Date.now() + 5_000
   let discoveryError: unknown
+  let listedClients = false
   while (Date.now() < deadline) {
     try {
       const { stdout } = await rexExec(rexCli, server, ['client', 'ls', '--json'], 3_000)
       const parsed: unknown = JSON.parse(stdout)
+      listedClients = true
       const clients =
         parsed && typeof parsed === 'object' && 'clients' in parsed ? parsed.clients : undefined
       const appClient = Array.isArray(clients)
@@ -180,7 +182,7 @@ async function waitForRexAppClient(rexCli: string, server: string): Promise<stri
     }
     await new Promise(resolve => setTimeout(resolve, 200))
   }
-  if (discoveryError) {
+  if (discoveryError && !listedClients) {
     const detail = discoveryError instanceof Error ? discoveryError.message : String(discoveryError)
     throw new Error(`Rex app client discovery failed: ${detail}`, { cause: discoveryError })
   }

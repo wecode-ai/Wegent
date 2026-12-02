@@ -489,9 +489,9 @@ export async function listLocalWorkspaceOpeners(
   }
 
   if (process.platform === 'win32') {
-    const shortcutDiscovery = createLazyWindowsShortcutDiscovery(
-      options.refreshWindowsShortcuts ?? false
-    )
+    const refreshWindowsShortcuts = options.refreshWindowsShortcuts ?? false
+    const shortcutDiscovery = createLazyWindowsShortcutDiscovery(refreshWindowsShortcuts)
+    if (refreshWindowsShortcuts) void shortcutDiscovery.start()
     const availability = await Promise.all(
       WINDOWS_OPENERS.map(async opener => {
         const builtInTerminal = opener.id === 'cmd' || opener.id === 'powershell'
