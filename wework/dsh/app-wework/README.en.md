@@ -10,6 +10,7 @@ The host declares these standard extension points:
 - `wework.app`
 - `wework.plugins.action`
 - `wework.task.status`
+- `wework.composer.prediction` — The first reply prediction contribution runs once per window for background tasks and once per composer to publish its current suggestion. Disabling predictions releases both subscriptions.
 - `wework.conversation.summary`
 - `wework.home`
 - `wework.board.card.status`

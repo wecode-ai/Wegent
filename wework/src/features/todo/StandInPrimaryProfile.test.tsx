@@ -1,3 +1,5 @@
+import * as automationModule from '../../../dsh/ui-automations/src/route'
+import { installDshUiTestContributions } from '@/test/setup.dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createRef } from 'react'
@@ -268,6 +270,7 @@ test('keeps a schedule draft within its device scope and clears its editor after
       </WorkbenchContext.Provider>
     </AuthContext.Provider>
   )
+  await installDshUiTestContributions({}, { 'plugins/wework-ui-automations.js': automationModule })
   const view = render(profile(settings))
   fireEvent.click(await screen.findByTestId('create-automation-button'))
   fireEvent.change(await screen.findByTestId('automation-name-input'), {
@@ -324,6 +327,20 @@ test('a model change keeps the unified instructions for a profile without learni
     preferences: 'Ask for evidence\n\nPrivate context',
     model: { model_id: model.model_id },
   })
+})
+
+test('saves a background review model independently from the assistant model', async () => {
+  const { model, save } = openPrimaryProfile()
+  fireEvent.click(screen.getByTestId('stand-in-primary-execution-toggle'))
+  fireEvent.click(screen.getByTestId('stand-in-review-model-select'))
+  const modelOption = `model-option-${runnerModelKey(model)}`
+  if (!screen.queryByTestId(modelOption)) {
+    fireEvent.click(await screen.findByTestId('model-group-codex-provider:fixture'))
+  }
+  fireEvent.click(await screen.findByTestId(modelOption))
+  const primary = save()
+  expect(primary?.reviewModel?.model?.model_id).toBe(model.model_id)
+  expect(primary?.model).toBeUndefined()
 })
 
 test('saves a confirmed task permission with the primary profile', async () => {

@@ -41,7 +41,7 @@ pub(super) fn matches_delegation_command(
 }
 
 impl RuntimeWorkRpcHandler {
-    pub(super) async fn with_current_delegation_command<T>(
+    pub(in crate::runtime_work::handler) async fn with_current_delegation_command<T>(
         &self,
         actor: &RuntimeTaskLink,
         caller_command: Option<&str>,
@@ -230,7 +230,7 @@ impl RuntimeWorkRpcHandler {
         Ok(self.role_submission_response(identity.user, id, &row, replayed))
     }
 
-    pub(super) fn role_submission_response(
+    pub(in crate::runtime_work::handler) fn role_submission_response(
         &self,
         user: i64,
         id: &str,

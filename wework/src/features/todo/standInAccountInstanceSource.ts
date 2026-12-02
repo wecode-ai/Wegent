@@ -687,6 +687,12 @@ export function createAccountStandInInstanceSource({
           !sameTarget(binding.target, expectedTarget) ||
           (input.version !== undefined && binding.version !== input.version)
         ) {
+          console.warn('[Wework] Assistant stop confirmation expired', {
+            targetChanged: !sameTarget(binding.target, expectedTarget),
+            confirmedVersion: input.version,
+            currentVersion: binding.version,
+            currentStatus: binding.status,
+          })
           throw Object.assign(new Error('version conflict'), { code: 'version_conflict' })
         }
         // This is the profile observed when the user confirmed this target. It
@@ -705,6 +711,7 @@ export function createAccountStandInInstanceSource({
             observation?.devices ?? []
           )
           if (latestReachable && latestReachable !== expectedTarget.deviceId) {
+            console.warn('[Wework] Assistant stop target changed during account refresh')
             observation?.publishAccount?.(latest)
             pinnedSelection = undefined
             refreshAfterMutation = true

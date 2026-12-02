@@ -39,6 +39,7 @@ fn application_defaults(
             .insert(super::device::RETENTION_JOB.to_owned());
         configuration.job_allowlist.extend([
             super::cleanup::COMPLETION_CLEANUP.to_owned(),
+            super::robot::REFRESH_READY.to_owned(),
             super::robot::managed_jobs::SCAN.to_owned(),
             super::robot::managed_jobs::EXECUTE.to_owned(),
             crate::external_agents::DELIVERY_JOB.to_owned(),
@@ -73,6 +74,7 @@ mod tests {
             [
                 super::super::cleanup::COMPLETION_CLEANUP.to_owned(),
                 super::super::device::RETENTION_JOB.to_owned(),
+                super::super::robot::REFRESH_READY.to_owned(),
                 super::super::robot::managed_jobs::SCAN.to_owned(),
                 super::super::robot::managed_jobs::EXECUTE.to_owned(),
                 crate::external_agents::DELIVERY_JOB.to_owned(),

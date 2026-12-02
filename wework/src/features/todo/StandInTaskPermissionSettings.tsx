@@ -22,7 +22,7 @@ export function StandInTaskPermissionSettings({
     >
       <PermissionModeSelector
         value={value?.permissionMode ?? 'read-only'}
-        commandApproval={value?.commandApproval}
+        commandApproval={value?.commandApproval ?? 'manual'}
         disabled={disabled}
         showChevron
         onChange={(permissionMode, commandApproval) => {

@@ -49,7 +49,11 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
     fn connection_service_owner<'a>(
         &'a self,
     ) -> Pin<Box<dyn Future<Output = Result<i64, AppIpcError>> + Send + 'a>> {
-        Box::pin(self.initialize_connection_service_owner())
+        Box::pin(async {
+            let initialization = self.task_send_gate("stand-in-owner:connection");
+            let _initializing = initialization.lock().await;
+            self.initialize_connection_service_owner().await
+        })
     }
 
     fn handle_connection_read_rpc<'a>(
@@ -64,6 +68,15 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
             payload,
             grant,
         ))
+    }
+
+    fn handle_personal_coordination_rpc<'a>(
+        &'a self,
+        owner: i64,
+        method: &'a str,
+        payload: Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
+        Box::pin(self.personal_coordination_rpc(owner, method, payload))
     }
 
     fn reconcile_bound_task_statuses<'a>(
@@ -153,8 +166,15 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
                         if !task_id.starts_with(&format!("stand-in-chat-{owner}-")) {
                             return Err(denied());
                         }
-                        let Some(task) = self.local_task_link(task_id) else {
-                            return Ok(json!({"success": true, "task": null}));
+                        let resolved = if payload["resolveIdentityConversation"] == true {
+                            self.store.identity_conversation_target(task_id)
+                        } else {
+                            task_id.to_owned()
+                        };
+                        let Some(task) = self.local_task_link(&resolved) else {
+                            return Ok(
+                                json!({"success": true, "task": null, "conversationTaskId": resolved}),
+                            );
                         };
                         let origin = &task.runtime_handle["origin"];
                         if origin["type"] != "stand_in_identity"

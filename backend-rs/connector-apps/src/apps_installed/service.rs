@@ -213,7 +213,12 @@ pub(crate) fn list_visible_apps<'a>(
 }
 
 pub(crate) fn is_visible(app: &ConnectorApp, user: &UserRow) -> bool {
-    app.enabled && (app.visibility == "all" || app.allowed_roles.contains(&user.users_role))
+    is_visible_for_role(app, &user.users_role)
+}
+
+pub(crate) fn is_visible_for_role(app: &ConnectorApp, role: &str) -> bool {
+    app.enabled
+        && (app.visibility == "all" || app.allowed_roles.iter().any(|allowed| allowed == role))
 }
 
 /// Whether the app is connected for the user (`_connected_apps`).
@@ -344,7 +349,9 @@ where
                 Err(error) => {
                     tracing::warn!(
                         connector = %app.slug,
-                        %error,
+                        request_id = crate::request_id().as_deref(),
+                        failure = error.kind(),
+                        trigger = "automatic",
                         "connector grant refresh failed"
                     );
                     return Err(SessionError::from_refresh(error));

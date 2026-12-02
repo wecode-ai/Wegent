@@ -471,7 +471,7 @@ impl RuntimeWorkRpcHandler {
             payload["origin"]["memoryReview"] = json!(true);
         }
         let mut prepared = if memory_review {
-            self.prepare_background_stand_in_execution(payload, &config)
+            self.prepare_stand_in_review_execution(payload, &mut config)
                 .await?
         } else {
             self.prepare_stand_in_execution(payload, &config).await?
@@ -490,10 +490,18 @@ impl RuntimeWorkRpcHandler {
             let additional = request
                 .entry("additionalContext")
                 .or_insert_with(|| json!({}));
-            additional.as_object_mut().ok_or_else(invalid)?.insert(
-                "wework.stand-in-review".into(),
-                json!({"kind":"application","value":if memory_review {crate::runtime_work::automations::MEMORY_REVIEW_INSTRUCTIONS} else {crate::runtime_work::automations::WEEKLY_REVIEW_INSTRUCTIONS}}),
-            );
+            use crate::runtime_work::automations::{
+                MEMORY_REVIEW_INSTRUCTIONS, WEEKLY_REVIEW_INSTRUCTIONS,
+            };
+            let instructions = if memory_review {
+                json!({"kind":"application","runtimePolicy":true,"value":MEMORY_REVIEW_INSTRUCTIONS})
+            } else {
+                json!({"kind":"application","value":WEEKLY_REVIEW_INSTRUCTIONS})
+            };
+            additional
+                .as_object_mut()
+                .ok_or_else(invalid)?
+                .insert("wework.stand-in-review".into(), instructions);
         }
         let system = prepared["executionRequest"]["system_prompt"]
             .as_str()

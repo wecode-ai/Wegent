@@ -65,6 +65,10 @@ end
   unless content.include?(calendar_copy) && content.index(calendar_copy) < content.index("cargo build")
     raise "#{path} must copy the offline calendar before compiling shared crates"
   end
+  catalog_copy = "COPY shared/data/builtin-connector-apps.json #{workspace}/shared/data/builtin-connector-apps.json"
+  unless content.include?(catalog_copy) && content.index(catalog_copy) < content.index("cargo build")
+    raise "#{path} must copy the builtin connector catalog before compiling shared crates"
+  end
 end
 source_copy = builder.lines
   .drop_while { |line| !line.start_with?("FROM ${DEPS_IMAGE} AS build") }

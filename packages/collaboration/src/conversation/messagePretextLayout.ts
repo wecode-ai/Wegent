@@ -77,7 +77,6 @@ const HOVER_ACTION_HEIGHT = 20
 const MIN_ASSISTANT_ROW_HEIGHT = 44
 const MIN_USER_ROW_HEIGHT = 48
 const COLLAPSED_USER_TEXT_HEIGHT = 176
-const USER_COLLAPSE_BUTTON_HEIGHT = 36
 const IMAGE_ATTACHMENT_HEIGHT = 80
 const DOCUMENT_ATTACHMENT_HEIGHT = 34
 const FAILED_ASSISTANT_CARD_HEIGHT = 128
@@ -175,7 +174,7 @@ function estimateUserMessageHeight(
       )
     : 0
   const collapsedTextHeight = shouldCollapseUserMessage(message.content)
-    ? Math.min(textHeight, COLLAPSED_USER_TEXT_HEIGHT) + USER_COLLAPSE_BUTTON_HEIGHT
+    ? Math.min(textHeight, COLLAPSED_USER_TEXT_HEIGHT)
     : textHeight
   const attachmentHeight = estimateAttachmentStackHeight(message.attachments)
   const contentHeight =

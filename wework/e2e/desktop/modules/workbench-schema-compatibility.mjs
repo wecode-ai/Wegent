@@ -145,12 +145,7 @@ export async function verifyWorkbenchSchemaCompatibility({ appBinary, appEnviron
       prepareManagedExecutorEnvironment({ environment: devPrepared, dataDirectory: devPrepared.WEWORK_USER_DATA_DIR });
       assert.notEqual(devPrepared.WEGENT_CODEX_HOME, path.dirname(nativeAuth));
       const developmentAuth = path.join(devPrepared.WEGENT_CODEX_HOME, 'auth.json');
-      if (process.platform === 'win32') {
-        assert.equal((await fs.lstat(developmentAuth)).isFile(), true);
-        assert.equal(await fs.readFile(developmentAuth, 'utf8'), 'synthetic-development-auth');
-      } else {
-        assert.equal(await fs.realpath(developmentAuth), nativeAuth);
-      }
+      await assert.rejects(fs.lstat(developmentAuth), { code: 'ENOENT' });
       assert.equal(devPrepared.WEGENT_CODEX_HOME, path.join(devHome, '.wegent', 'development', 'workbench', 'wework', 'default', 'codex'));
       assert.equal(await fs.readFile(nativeAuth, 'utf8'), 'synthetic-development-auth');
       await assert.rejects(fs.lstat(path.join(devHome, '.wegent', 'workbench')), { code: 'ENOENT' });

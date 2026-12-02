@@ -813,6 +813,7 @@ class DeliveryResponse(BaseModel):
     status: Literal["draft", "delivered"]
     created_at: datetime
     delivered_at: datetime | None
+    delivery_correlation_id: str | None = None
     assets: list[DeliveryAssetResponse] = Field(default_factory=list)
     fulfillments: list[DeliveryFulfillment] = Field(default_factory=list)
 

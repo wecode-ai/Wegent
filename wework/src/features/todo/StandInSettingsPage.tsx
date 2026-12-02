@@ -21,7 +21,6 @@ import type {
   WorkspaceStandInSettings,
 } from '@wegent/collaboration'
 import { createTagDraft } from '@wegent/collaboration'
-import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -943,6 +942,7 @@ function StandInSettingsEditor({
                       <ControlButton
                         type="button"
                         data-testid="stand-in-role-delete"
+                        aria-haspopup="dialog"
                         disabled={saving || loading}
                         onClick={() => setConfirmDelete(true)}
                         variant="destructive-ghost"
@@ -999,63 +999,44 @@ function StandInSettingsEditor({
               ) : null}
             </StandInSettingsActions>
           )}
-          {confirmDelete && saved && (
-            <DialogSurface
-              kind="alertdialog"
-              onClose={() => {
-                if (!saving) (() => setConfirmDelete(false))()
-              }}
-              modal={false}
-              render={
-                <div
-                  aria-label={t('standIn.personal.delete_role')}
-                  className="border-t border-border px-5 py-4"
-                />
+          {confirmDelete && saved && savedRole && (
+            <ConfirmDialog
+              open
+              destructive
+              pending={saving}
+              title={t('standIn.personal.delete_role')}
+              description={
+                <>
+                  {t(
+                    saved.cloudDefinitionRevision
+                      ? 'standIn.account.delete_role_help'
+                      : 'standIn.personal.delete_role_help',
+                    { name: savedRole.name || t('standIn.personal.unnamed_assistant') }
+                  )}
+                  {state.error && (
+                    <span role="alert" className="mt-2 block text-error">
+                      {state.error}
+                    </span>
+                  )}
+                </>
               }
-            >
-              <p className="text-sm">
-                {t(
-                  saved.cloudDefinitionRevision
-                    ? 'standIn.account.delete_role_help'
-                    : 'standIn.personal.delete_role_help',
-                  {
-                    name: role.name || t('standIn.personal.unnamed_assistant'),
-                  }
-                )}
-              </p>
-              <div className="mt-3 flex justify-end gap-2">
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid="stand-in-role-delete-cancel"
-                  disabled={saving}
-                  onClick={() => setConfirmDelete(false)}
-                  className="min-h-11 rounded-md px-3 hover:bg-muted md:min-h-8"
-                >
-                  {t('standIn.cancel')}
-                </ControlButton>
-                <ControlButton
-                  variant="destructive"
-                  size="sm"
-                  type="button"
-                  data-testid="stand-in-role-delete-confirm"
-                  disabled={saving}
-                  onClick={async () => {
-                    const result = await state.save(
-                      { ...saved, roles: saved.roles.filter(row => row.id !== role.id) },
-                      { kind: 'delete', roleId: role.id }
-                    )
-                    if (result) {
-                      setConfirmDelete(false)
-                      onDeleted?.()
-                      onCancel?.()
-                    }
-                  }}
-                >
-                  {t('standIn.personal.confirm_delete_role')}
-                </ControlButton>
-              </div>
-            </DialogSurface>
+              cancelLabel={t('standIn.cancel')}
+              confirmLabel={t('standIn.personal.confirm_delete_role')}
+              cancelTestId="stand-in-role-delete-cancel"
+              confirmTestId="stand-in-role-delete-confirm"
+              onClose={() => setConfirmDelete(false)}
+              onConfirm={async () => {
+                const result = await state.save(
+                  { ...saved, roles: saved.roles.filter(row => row.id !== savedRole.id) },
+                  { kind: 'delete', roleId: savedRole.id }
+                )
+                if (result) {
+                  setConfirmDelete(false)
+                  onDeleted?.()
+                  onCancel?.()
+                }
+              }}
+            />
           )}
         </>
       ) : (

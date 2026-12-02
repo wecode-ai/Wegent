@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "pluginOrder": 4000,
   "ci": {
     "plugins": {

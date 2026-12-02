@@ -143,8 +143,8 @@ window.__ModuleLoader__.load({
         if (!overlay)
           return h(
             'section',
-            { 'data-testid': 'voice-input-settings', className: 'space-y-4' },
-            h('h2', { className: 'heading-small' }, title),
+            { 'data-testid': 'voice-input-settings', className: 'wework-voice-settings' },
+            h('h2', { className: 'mb-2 px-0.5 text-sm font-semibold text-text-primary' }, title),
             preparation
           )
         if (!open) return null

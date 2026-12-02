@@ -524,6 +524,25 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn delete_archived_link(&self, link: RuntimeTaskLink) -> Value {
         self.store.upsert_task(link.clone());
+        let origin = &link.runtime_handle["origin"];
+        if origin["type"] == "stand_in_identity" {
+            if let Some(user) = origin["userId"].as_i64() {
+                if let Ok(identity) = super::stand_in_conversations::scoped_conversation_task_id(
+                    user,
+                    origin["standInId"].as_str(),
+                    &origin["conversationScope"],
+                ) {
+                    if self
+                        .store
+                        .identity_conversation_matches(&identity, &link.local_task_id)
+                    {
+                        if let Err(error) = self.store.reserve_identity_conversation(&identity) {
+                            return task_action_failure(&link, error.to_string());
+                        }
+                    }
+                }
+            }
+        }
         if let Err(error) = self.mark_archived_link_deleted(&link) {
             return task_action_failure(&link, error.to_string());
         }

@@ -2,11 +2,11 @@ ARG DEPS_IMAGE=dependency-sources
 FROM ubuntu:24.04 AS toolchain
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 COPY .github/ci/rust-toolchain /tmp/rust-toolchain
-RUN sed -i 's#http://archive\.ubuntu\.com/ubuntu#http://security.ubuntu.com/ubuntu#g' \
+RUN sed -i -E 's#http://(archive|security)\.ubuntu\.com/ubuntu#http://mirrors.edge.kernel.org/ubuntu#g' \
       /etc/apt/sources.list.d/ubuntu.sources \
     && apt-get -o APT::Update::Error-Mode=any update \
     && apt-get install -y --no-install-recommends \
-    build-essential ca-certificates cmake curl nasm pkg-config libssl-dev zlib1g-dev \
+    build-essential ca-certificates cmake curl nasm pkg-config libssl-dev rsync zlib1g-dev \
     && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
       | sh -s -- -y --profile minimal --default-toolchain "$(cat /tmp/rust-toolchain)" \
     && rm -rf /var/lib/apt/lists/*
@@ -20,6 +20,7 @@ WORKDIR /workspace/backend-rs
 FROM toolchain AS dependency-sources
 COPY shared/rust /workspace/shared/rust
 COPY shared/assets/calendars /workspace/shared/assets/calendars
+COPY shared/data/builtin-connector-apps.json /workspace/shared/data/builtin-connector-apps.json
 COPY --exclude=be-server/src --exclude=be-server/examples --exclude=be-server/tests \
     --exclude=config --exclude=docs --exclude=init_data --exclude=migrations/reference --exclude=scripts backend-rs/ ./
 
@@ -34,9 +35,6 @@ RUN mkdir -p be-server/src be-server/examples \
 
 FROM ${DEPS_IMAGE} AS build
 # Preserve mtimes of identical inputs so Cargo can reuse unchanged local crates.
-RUN apt-get -o APT::Update::Error-Mode=any update \
-    && apt-get install -y --no-install-recommends rsync \
-    && rm -rf /var/lib/apt/lists/*
 COPY shared/rust /source/shared/rust
 COPY shared/assets/calendars /source/shared/assets/calendars
 COPY --exclude=config --exclude=docs --exclude=init_data \

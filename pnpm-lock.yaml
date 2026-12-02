@@ -799,6 +799,9 @@ importers:
       dequal:
         specifier: 2.0.3
         version: 2.0.3
+      diff:
+        specifier: 9.0.0
+        version: 9.0.0
       html2canvas:
         specifier: 1.4.1
         version: 1.4.1

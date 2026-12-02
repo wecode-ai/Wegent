@@ -1,3 +1,4 @@
+import { waitForSnapshot as waitForProcessExplorer } from './process-explorer-observation.mjs'
 import { fetchLocalRuntime } from './runtime-request.mjs'
 import { withNativePluginDecision } from './native-plugin-approval.mjs'
 import assert from 'node:assert/strict'
@@ -46,7 +47,6 @@ const UI_PLUGINS = [
     slot: 'wework.settings.page',
     contributions: [
       'general',
-      'connections',
       'appearance',
       'context',
       'model-settings',
@@ -56,8 +56,6 @@ const UI_PLUGINS = [
       'runtimes',
       'about',
       'appshots',
-      'plugins',
-      'browser',
       'execution-environments',
       'harnesses',
       'hooks',
@@ -87,6 +85,7 @@ const UI_PLUGINS = [
   },
   {
     name: '@wegent/dsh-ui-plugin-center',
+    settingsId: 'plugins',
     directory: 'wework-ui-plugin-center',
     slot: 'wework.route',
     contributions: ['plugin-center.catalog', 'plugin-center.create', 'plugin-center.management'],
@@ -114,6 +113,7 @@ const UI_PLUGINS = [
   },
   {
     name: '@wegent/dsh-ui-cloud-work',
+    settingsId: 'connections',
     directory: 'wework-ui-cloud-work',
     slot: 'wework.route',
     contributions: ['cloud-work.root'],
@@ -172,6 +172,18 @@ export async function verifyCoreDshUiPluginComposition({
       plugin.contributions.every(contribution => !slots[plugin.slot]?.includes(contribution))
     )
   )
+  await control.command('openProcessExplorer', 'body')
+  try {
+    const explorer = await waitForProcessExplorer(
+      control,
+      snapshot => snapshot.testIds.includes('standalone-route-unavailable'),
+      'A profile without the process explorer plugin must explain the missing standalone route',
+      DEFAULT_STEP_TIMEOUT_MS
+    )
+    assert.equal(explorer.testIds.includes('process-explorer-window'), false)
+  } finally {
+    await control.command('closeProcessExplorerWindow', 'body')
+  }
   await ensureExperimentalFeaturesEnabled(control)
   for (const plugin of UI_PLUGINS) {
     await assertFeatureAbsent(control, plugin)
@@ -185,6 +197,9 @@ export async function verifyCoreDshUiPluginComposition({
         false,
         `${plugin.name} contributed ${contribution} before it was installed`
       )
+    }
+    if (plugin.settingsId) {
+      assert.ok(!before['wework.settings.page']?.includes(plugin.settingsId))
     }
     if (plugin.navigation) {
       assert.equal(
@@ -216,6 +231,12 @@ export async function verifyCoreDshUiPluginComposition({
       ...(installedContributions.get(plugin.slot) ?? []),
       ...plugin.contributions,
     ])
+    if (plugin.settingsId) {
+      installedContributions.set('wework.settings.page', [
+        ...(installedContributions.get('wework.settings.page') ?? []),
+        plugin.settingsId,
+      ])
+    }
     if (plugin.navigation) {
       installedContributions.set('wework.sidebar.navigation', [
         ...(installedContributions.get('wework.sidebar.navigation') ?? []),
@@ -229,14 +250,41 @@ export async function verifyCoreDshUiPluginComposition({
       )
     )
     await assertInstalledFeatureVisible(control, plugin)
+    if (plugin.name === '@wegent/dsh-ui-core-settings') {
+      await assertInstalledFeatureVisible(control, {
+        route: '/settings/browser',
+        testId: 'browser-settings-page',
+      })
+    }
+    if (plugin.route === '/plugins' || plugin.route === '/sites') {
+      await assertAssistantOpensFromSidebar(control, plugin)
+    }
     if (plugin.name === '@wegent/dsh-ui-applications') {
       await verifySitesAccessConfiguration(control)
     }
     if (plugin.name === '@wegent/dsh-ui-automations') {
+      await control.command('clickWhenEnabled', '[data-testid="create-automation-button"]')
+      await control.command('waitFor', '[data-testid="automation-name-input"]', {
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+      for (const testId of ['automation-detail-close', 'automation-discard']) {
+        await control.command('clickWhenEnabled', `[data-testid="${testId}"]`, {
+          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        })
+      }
       assert.equal(
         (await readSlots(control))['wework.sidebar.navigation']?.includes('automations.navigation'),
         true
       )
+    }
+    if (plugin.settingsId) {
+      await assertInstalledFeatureVisible(control, {
+        route: `/settings/${plugin.settingsId}`,
+        testId:
+          plugin.settingsId === 'plugins'
+            ? 'plugin-settings-page'
+            : 'connections-device-settings-page',
+      })
     }
     if (plugin.name === '@wegent/dsh-conversation-export') {
       await verifyConversationExportOutsideWorkspace(control, resultDir)
@@ -266,7 +314,8 @@ export async function verifyCoreDshUiPluginComposition({
       control,
       slots =>
         !slots[plugin.slot]?.some(contribution => plugin.contributions.includes(contribution)) &&
-        !slots['wework.sidebar.navigation']?.includes(plugin.navigation.id)
+        !slots['wework.sidebar.navigation']?.includes(plugin.navigation.id) &&
+        (!plugin.settingsId || !slots['wework.settings.page']?.includes(plugin.settingsId))
     )
     await assertFeatureAbsent(control, plugin)
 
@@ -281,7 +330,8 @@ export async function verifyCoreDshUiPluginComposition({
       control,
       slots =>
         plugin.contributions.every(contribution => slots[plugin.slot]?.includes(contribution)) &&
-        slots['wework.sidebar.navigation']?.includes(plugin.navigation.id)
+        slots['wework.sidebar.navigation']?.includes(plugin.navigation.id) &&
+        (!plugin.settingsId || slots['wework.settings.page']?.includes(plugin.settingsId))
     )
     await assertInstalledFeatureVisible(control, plugin)
   }
@@ -770,6 +820,30 @@ async function assertInstalledFeatureVisible(control, plugin) {
   await control.command('waitFor', `[data-testid="${plugin.testId}"]`, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
+}
+
+async function assertAssistantOpensFromSidebar(control, plugin) {
+  const activeTab = '[data-workspace-tab-content][aria-hidden="false"]'
+  const page = `[data-testid="${plugin.testId}"]`
+  const source = `${activeTab} [data-testid="desktop-auxiliary-surface"]:has(${page})`
+  const assistantViews = [
+    'personal-assistant-connect-cloud',
+    'personal-assistant-account-setup',
+    'personal-stand-in-workspace',
+  ].map(testId => `${activeTab} [data-testid="${testId}"]`)
+
+  await control.command('clickWhenEnabled', `${source} [data-testid="personal-stand-in-button"]`, {
+    visible: true,
+  })
+  await control.command('waitFor', assistantViews.join(', '), { visible: true })
+  const { location } = JSON.parse(await control.command('snapshot', activeTab))
+  assert.ok(
+    new URL(location).pathname.endsWith('/stand-in'),
+    `${plugin.route} did not open My Assistant`
+  )
+
+  await control.command('navigate', 'body', { value: plugin.route })
+  await control.command('waitFor', `${source} ${page}`, { visible: true })
 }
 
 async function setPluginEnabledAndRestart(control, origin, restartDesktopApp, plugin, enabled) {

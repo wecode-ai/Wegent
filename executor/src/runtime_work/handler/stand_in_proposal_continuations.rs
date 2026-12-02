@@ -114,14 +114,7 @@ impl RuntimeWorkRpcHandler {
         let role = origin["standInId"].as_str();
         if origin["userId"] != user
             || origin["deviceId"] != self.device_id
-            || super::stand_in_conversations::scoped_conversation_task_id(
-                user,
-                role,
-                &origin["conversationScope"],
-            )
-            .ok()
-            .as_deref()
-                != Some(task)
+            || !self.matches_identity_conversation(user, role, &origin["conversationScope"], task)
         {
             return Err(denied());
         }
@@ -195,15 +188,12 @@ impl RuntimeWorkRpcHandler {
         let Some(user) = origin["userId"].as_i64().filter(|id| *id >= 0) else {
             return;
         };
-        if super::stand_in_conversations::scoped_conversation_task_id(
+        if !self.matches_identity_conversation(
             user,
             origin["standInId"].as_str(),
             &origin["conversationScope"],
-        )
-        .ok()
-        .as_deref()
-            != Some(task.as_str())
-        {
+            &task,
+        ) {
             return;
         }
         let id = payload
@@ -270,14 +260,13 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let actor = self.local_task_link(&identity.task_id).ok_or_else(denied)?;
         let origin = &actor.runtime_handle["origin"];
-        let task = super::stand_in_conversations::scoped_conversation_task_id(
+        let task = &identity.task_id;
+        if !self.matches_identity_conversation(
             identity.user,
             identity.role.as_deref(),
             &origin["conversationScope"],
-        )
-        .map_err(|_| denied())?;
-        if identity.task_id != task
-            || identity.device != self.device_id
+            task,
+        ) || identity.device != self.device_id
             || identity.work.is_some()
             || identity.project.is_some()
             || identity.coordinator_batch.is_some()
@@ -302,7 +291,7 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         let continuation = (args["continueCurrentRequest"] == true)
-            .then(|| self.current_stand_in_owner_request(&task))
+            .then(|| self.current_stand_in_owner_request(task))
             .flatten()
             .filter(|owner| {
                 owner["cancelled"] != true

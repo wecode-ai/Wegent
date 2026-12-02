@@ -485,9 +485,10 @@ export function useStartNewChat({
           initialInput
         )
       }
-      const project = state.currentProject
-        ? findFirstSelectableProject(state.projects, state.runtimeWork, [state.currentProject.id])
-        : null
+      const project =
+        !options?.localDeviceId && state.currentProject
+          ? findFirstSelectableProject(state.projects, state.runtimeWork, [state.currentProject.id])
+          : null
       if (project) {
         writeLastProjectId(ownershipKey, project.id)
         dispatch({
@@ -503,11 +504,9 @@ export function useStartNewChat({
       writeLastProjectId(ownershipKey, null)
       dispatch({
         type: 'project_cleared',
-        standaloneDeviceId: getRememberedStandaloneDeviceId(
-          user,
-          state.devices,
-          state.standaloneDeviceId
-        ),
+        standaloneDeviceId:
+          options?.localDeviceId ??
+          getRememberedStandaloneDeviceId(user, state.devices, state.standaloneDeviceId),
         standaloneWorkspacePath: null,
         ...(initialInput ? { startFreshChat: true } : {}),
       })

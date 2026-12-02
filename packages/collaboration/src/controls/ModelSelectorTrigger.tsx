@@ -19,6 +19,7 @@ interface ModelSelectorTriggerProps {
   tooltipLabel: string
   modelProviderId?: string
   buttonClassName?: string
+  buttonTestId?: string
   maxClosedWidth?: number
   onToggle: () => void
 }
@@ -51,6 +52,7 @@ export function ModelSelectorTrigger({
   tooltipLabel,
   modelProviderId,
   buttonClassName,
+  buttonTestId = 'model-selector-button',
   maxClosedWidth,
   onToggle,
 }: ModelSelectorTriggerProps) {
@@ -72,7 +74,7 @@ export function ModelSelectorTrigger({
         variant="unstyled"
         ref={setButton}
         type="button"
-        data-testid="model-selector-button"
+        data-testid={buttonTestId}
         data-model-provider-id={modelProviderId}
         onClick={onToggle}
         disabled={disabled}

@@ -6,9 +6,10 @@ import type {
 } from '../../electron/src/shared/browser-download'
 import { invokeDesktopHost, subscribeDesktopHostEvents } from '@/api/dsh/desktopHost'
 import { normalizeBrowserUrl } from './browser-url'
-import { isElectronRuntime } from './runtime-environment'
+import { getDesktopWindowLabel, isElectronRuntime } from './runtime-environment'
 import { logRuntimeTaskCreateStage } from './runtime-create-diagnostics'
 import type { BrowserAnnotationState } from '@/types/browser-annotation'
+import type { BrowserViewportResizeRequest } from '../../electron/src/shared/browser-viewport'
 
 type UnlistenFn = () => void
 
@@ -175,6 +176,7 @@ interface ElectronBrowserHostEvent {
     | 'download'
     | 'local-file-preview'
     | 'open-request'
+    | 'resize-request'
     | 'page-state'
     | 'popup'
   payload: Record<string, unknown>
@@ -391,6 +393,13 @@ export function listenEmbeddedBrowserCloseRequests(
   return listenElectronBrowserEvents('close-request', handler)
 }
 
+export function listenEmbeddedBrowserResizeRequests(
+  handler: (request: BrowserViewportResizeRequest) => void
+): Promise<UnlistenFn> | null {
+  if (!canUseEmbeddedBrowser()) return null
+  return listenElectronBrowserEvents('resize-request', handler)
+}
+
 export function listenEmbeddedBrowserAgentState(
   handler: (event: EmbeddedBrowserAgentStateEvent) => void
 ): Promise<UnlistenFn> | null {
@@ -439,7 +448,8 @@ export async function openEmbeddedBrowser(
   label = DEFAULT_EMBEDDED_BROWSER_LABEL,
   visible = true,
   readyWhenHidden = true,
-  navigateExisting = true
+  navigateExisting = true,
+  viewportObserverId?: string
 ): Promise<EmbeddedBrowserPageState> {
   return invokeDesktopHost<EmbeddedBrowserPageState>('browser.open', {
     label,
@@ -448,6 +458,9 @@ export async function openEmbeddedBrowser(
     visible,
     readyWhenHidden,
     navigateExisting,
+    ...(viewportObserverId && {
+      viewportObserver: { id: viewportObserverId, windowLabel: getDesktopWindowLabel() },
+    }),
   })
 }
 
@@ -474,6 +487,30 @@ export async function setEmbeddedBrowserDeviceMetrics(
     width: metrics?.width ?? null,
     height: metrics?.height ?? null,
     scale: metrics?.scale ?? null,
+  })
+}
+
+export async function completeEmbeddedBrowserViewportResize(
+  request: BrowserViewportResizeRequest,
+  error?: string
+): Promise<void> {
+  await invokeDesktopHost<void>('browser.completeViewportResize', {
+    label: request.label,
+    id: request.id,
+    error,
+  })
+}
+
+export async function setEmbeddedBrowserViewportObserver(
+  label: string,
+  observerId: string,
+  observed: boolean
+): Promise<void> {
+  await invokeDesktopHost<void>('browser.setViewportObserver', {
+    label,
+    observerId,
+    windowLabel: getDesktopWindowLabel(),
+    observed,
   })
 }
 

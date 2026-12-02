@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 3931,
+      "max": 5897
+    },
+    "mysqlRowsExamined": {
+      "expected": 1017,
+      "max": 1526
+    },
+    "redisCommands": {
+      "expected": 37845,
+      "max": 56768
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 178000,
   "scenario": "./scenarios/dots-closed-loops.scenario.mjs",
   "scenarioOnly": true,

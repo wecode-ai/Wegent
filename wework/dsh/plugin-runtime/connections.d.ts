@@ -282,6 +282,9 @@ export interface ConnectionProvider {
       checkpoint: ConnectionCheckpoint
       committedCheckpoint?: ConnectionCheckpoint
       force?: boolean
+      /** Host-derived demand from active Git review-feedback consumers. */
+      includeReviewFeedback?: boolean
+      reviewFeedbackSince?: string
     }
   ): Promise<ConnectionPage>
 }

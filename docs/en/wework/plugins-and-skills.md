@@ -22,7 +22,7 @@ On versions that support local execution, when the capability is enabled for you
 
 An installed plugin can still require account authorization. Open its details and connect the required apps before using their protected capabilities. Refreshing does not authorize apps or switch accounts. After an interruption, reopen the plugin page and refresh to recover unfinished local work.
 
-<!-- ui-source: src/components/settings/PluginSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-plugin-center/src/PluginSettingsPage.tsx -->
 
 ### Individual plugin operations
 
@@ -105,6 +105,16 @@ On the **Plugins** page, choose **Create → Import plugin** to import a standar
 If you do not have a package yet, choose **Download example plugin** in the import dialog and use it as the starting point for the manifest, Skills, and MCP configuration. After selecting a ZIP, Wework previews its name, version, and included capabilities. Packages with executable capabilities require an explicit trust confirmation before import and installation. When a package is invalid, the dialog identifies the missing file or unsupported ZIP type.
 
 When connected to your organization server, installing or importing a plugin you created first completes the local installation. Wework then installs it for your account in the background so your cloud devices can sync it. The first sync uploads a version available only to you if the plugin has no cloud version. You can keep using the local plugin if cloud sync fails.
+
+Synchronization and marketplace refresh preserve the author's personal source, unpublished changes, and currently installed local version. Cloud devices install the published release selected for the account. These versions may differ; synchronization never requires deleting the original. Local authorization uses the current installation's connector declaration, rather than selecting an authorization program from retained older caches. Credential migration still requires matching the published release's authorization declaration.
+
+<a id="sync-personal-plugin-to-account"></a>
+
+## Sync a personal plugin to the current account
+
+Open **Left sidebar → Plugins → Personal creations → your plugin → More actions → Sync to current account**. **Manage plugins → Codex plugins → plugin name** opens the same details. This action appears when an account is connected, the current account owns the personal cloud listing, and the corresponding original source is available locally.
+
+Use this action when an older local association cannot finish syncing after an upgrade. It confirms the association with the current account, retains an existing account installation, preserves the local original and unpublished edits, and keeps sharing permissions. The app then checks local installation state and reports success only after verification. On failure, the source remains available; check your connection and retry.
 
 ## Managed local Python
 
@@ -260,7 +270,9 @@ The AI uses those controlled tools to open, inspect, and operate the Wework buil
 without launching an external browser. Restored sessions reuse the plugin set recorded when they
 were created, so restarting Wework does not remove their plugin capabilities.
 
-Type `/` in the composer to choose a Skill, or name the Skill in your request. Wework supplies its instructions to AI for that task.
+Type `$` or `/` in the composer to choose a Skill, or name the Skill in your request. Wework supplies its instructions to AI for that task.
+
+After installing a Skill in a Codex conversation, type `$` again to open the refreshed Skill list in the same conversation.
 
 The collaboration home uses the same slash picker when creating an Issue task. Skills become selectable once their catalog is available, without waiting for plugin icons to load.
 

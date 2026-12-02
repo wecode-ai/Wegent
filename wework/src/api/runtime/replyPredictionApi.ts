@@ -3,7 +3,7 @@ import type { ModelSelectionConfig } from '@/types/api'
 import {
   cancellableTextGeneration,
   textGenerationRequest,
-} from '@/features/reply-predictions/textGenerationCancellation'
+} from '@/api/runtime/textGenerationCancellation'
 
 export function createReplyPredictionApi(
   request: <T>(method: string, params: Record<string, unknown>, signal?: AbortSignal) => Promise<T>,

@@ -204,6 +204,7 @@ export function createBrowserActions(model: BrowserSessionModel) {
     model.actions.scheduleEmbeddedBrowserBoundsSync(model.options.active)
   }
   const updateDeviceToolbar = (patch: Partial<BrowserDeviceToolbarState>): void => {
+    model.runtime.browserBoundsSyncGeneration += 1
     model.set('deviceToolbar', current => {
       const next = { ...current, ...patch }
       return next
@@ -219,10 +220,15 @@ export function createBrowserActions(model: BrowserSessionModel) {
     model.set('zoomPercent', BROWSER_ZOOM_DEFAULT_PERCENT)
     model.actions.updateDeviceToolbar({ presetId, width: preset.width, height: preset.height })
   }
-  const handleDeviceDimensionsChange = (width: number, height: number): void => {
+  const handleDeviceDimensionsChange = (
+    width: number,
+    height: number,
+    isEnabled = model.state.deviceToolbar.isEnabled
+  ): void => {
     const nextWidth = clampDeviceDimension(width, BROWSER_DEVICE_MIN_WIDTH)
     const nextHeight = clampDeviceDimension(height, BROWSER_DEVICE_MIN_HEIGHT)
     model.actions.updateDeviceToolbar({
+      isEnabled,
       width: nextWidth,
       height: nextHeight,
       presetId: matchDevicePresetId(nextWidth, nextHeight),

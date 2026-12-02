@@ -8,6 +8,7 @@ import { Check, Copy, Pencil } from 'lucide-react'
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import { useMarkdownServices } from '../markdown/MarkdownServices'
 import { useConversationTranslation } from './ConversationTranslation'
+import { useToolInteractionServices } from './ToolInteractionServices'
 
 function ForkTurnIcon() {
   return (
@@ -83,6 +84,7 @@ export function MessageHoverActions({
 }) {
   const { t } = useConversationTranslation()
   const { copyText } = useMarkdownServices()
+  const { onOutputAction } = useToolInteractionServices()
   const [copied, setCopied] = useState(false)
   const [forking, setForking] = useState(false)
   const [resetCopiedAfterHide, setResetCopiedAfterHide] = useState(false)
@@ -101,6 +103,9 @@ export function MessageHoverActions({
     void copyText(copyContent).then(() => {
       setCopied(true)
       setResetCopiedAfterHide(false)
+      if (message.role === 'assistant' && message.status === 'done' && copyContent.trim()) {
+        onOutputAction?.('copy', 'assistant_message')
+      }
     })
   }
 

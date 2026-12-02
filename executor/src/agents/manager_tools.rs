@@ -121,6 +121,7 @@ pub(super) fn shell_request(request: &ExecutionRequest) -> ExecutionRequest {
     member.auth_token = None;
     member.runtime_auth_token = None;
     member.skill_identity_token = None;
+    member.extra.remove("task_token");
     member
 }
 
