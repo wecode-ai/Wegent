@@ -44,7 +44,12 @@ export function setPreferredWorkspaceOpener(path: string, opener: LocalWorkspace
 }
 
 export function getWorkspaceOpenerDisplayPreferences(): WorkspaceOpenerDisplayPreferences {
-  const raw = localStorage.getItem(storageKey)
+  let raw: string | null
+  try {
+    raw = localStorage.getItem(storageKey)
+  } catch {
+    return cachedDisplayPreferences
+  }
   if (raw === cachedDisplayRaw) return cachedDisplayPreferences
   const preferences = readPreferences()
   cachedDisplayRaw = raw
@@ -84,6 +89,19 @@ export function orderWorkspaceOpeners<T extends { id: string }>(
     return [opener]
   })
   return [...ordered, ...available.values()]
+}
+
+export function preserveUnavailableWorkspaceOpenerOrder(
+  savedOrder: readonly string[],
+  detectedOrder: readonly string[]
+): string[] {
+  const detected = new Set(detectedOrder)
+  let detectedIndex = 0
+  const nextOrder = savedOrder.map(id => {
+    if (!detected.has(id)) return id
+    return detectedOrder[detectedIndex++] ?? id
+  })
+  return [...nextOrder, ...detectedOrder.slice(detectedIndex)]
 }
 
 export function visibleWorkspaceOpeners<T extends { id: string }>(

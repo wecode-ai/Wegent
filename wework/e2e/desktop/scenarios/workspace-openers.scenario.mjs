@@ -90,6 +90,8 @@ export function createDesktopScenario(options) {
         )
       }
 
+      const canReorderOpeners = catalog.filter(opener => opener.available).length > 1
+
       await openOpenersSettingsFromNavigation(control)
       const targetId = 'file-manager'
       if (process.platform === 'darwin') {
@@ -100,12 +102,20 @@ export function createDesktopScenario(options) {
         )
       }
       const initialOrder = await orderOf(control, targetId)
-      assert.ok(initialOrder > 0, 'The file manager should not initially be first')
-      await control.command('click', `[data-testid="workspace-opener-move-up-${targetId}"]`)
-      await control.command(
-        'waitFor',
-        `[data-testid="workspace-opener-row-${targetId}"][data-order="${initialOrder - 1}"]`
-      )
+      if (canReorderOpeners) {
+        assert.ok(initialOrder > 0, 'The file manager should not initially be first')
+        await control.command('click', `[data-testid="workspace-opener-move-up-${targetId}"]`)
+        await control.command(
+          'waitFor',
+          `[data-testid="workspace-opener-row-${targetId}"][data-order="${initialOrder - 1}"]`
+        )
+      } else {
+        assert.equal(
+          initialOrder,
+          0,
+          'A single detected opener should hold the only order position'
+        )
+      }
 
       await control.command('click', `[data-testid="workspace-opener-visible-${targetId}"]`)
       await control.command(
@@ -144,7 +154,10 @@ export function createDesktopScenario(options) {
         'waitFor',
         `[data-testid="workspace-openers-visible-section"] [data-testid="workspace-opener-row-${targetId}"][data-visible="true"]`
       )
-      assert.equal(await orderOf(control, targetId), initialOrder - 1)
+      assert.equal(
+        await orderOf(control, targetId),
+        canReorderOpeners ? initialOrder - 1 : initialOrder
+      )
 
       await control.command('click', `[data-testid="workspace-opener-visible-${targetId}"]`)
       await control.command(

@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import {
   getPreferredWorkspaceOpener,
   getWorkspaceOpenerDisplayPreferences,
   orderWorkspaceOpeners,
+  preserveUnavailableWorkspaceOpenerOrder,
   resetWorkspaceOpenerDisplayPreferences,
   setPreferredWorkspaceOpener,
   setWorkspaceOpenerDisplayPreferences,
@@ -13,6 +14,7 @@ const openers = [{ id: 'vscode' }, { id: 'cursor' }, { id: 'zed' }, { id: 'emacs
 
 describe('workspace opener display preferences', () => {
   beforeEach(() => localStorage.clear())
+  afterEach(() => vi.restoreAllMocks())
 
   test('orders detected tools and keeps unknown saved ids from affecting the result', () => {
     setWorkspaceOpenerDisplayPreferences({
@@ -39,6 +41,27 @@ describe('workspace opener display preferences', () => {
       { id: 'vscode' },
       { id: 'zed' },
     ])
+  })
+
+  test('reorders detected tools without losing saved positions for unavailable tools', () => {
+    expect(
+      preserveUnavailableWorkspaceOpenerOrder(
+        ['vscode', 'zed', 'cursor'],
+        ['cursor', 'vscode', 'emacs']
+      )
+    ).toEqual(['cursor', 'zed', 'vscode', 'emacs'])
+  })
+
+  test('keeps the last successful snapshot when storage reads fail', () => {
+    const preferences = { displayOrder: ['zed', 'vscode'], hidden: ['cursor'] }
+    setWorkspaceOpenerDisplayPreferences(preferences)
+    expect(getWorkspaceOpenerDisplayPreferences()).toEqual(preferences)
+
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('storage unavailable')
+    })
+
+    expect(getWorkspaceOpenerDisplayPreferences()).toEqual(preferences)
   })
 
   test('resets display preferences while preserving the preferred opener', () => {

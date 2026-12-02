@@ -4,6 +4,7 @@ import {
   type LocalWorkspaceOpenerId,
 } from '@/lib/local-workspace-openers'
 import type { LocalWorkspaceOpenerAvailability } from '@/lib/local-terminal'
+import { getPlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import {
   Menu,
@@ -14,7 +15,7 @@ import {
 } from '@wegent/collaboration/controls/MenuParts'
 import { controlOption, controlPopup } from '@wegent/collaboration/controls/recipes'
 import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
-import { ChevronDown, Code2, Folder, Monitor, Settings2, SquareTerminal } from 'lucide-react'
+import { ChevronDown, Code2, Folder, Monitor, Plus, Settings2, SquareTerminal } from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
 
 interface LocalWorkspaceOpenerPickerProps {
@@ -27,6 +28,7 @@ interface LocalWorkspaceOpenerPickerProps {
   preferredPlacement?: 'above' | 'below'
   align?: 'start' | 'end'
   catalog: readonly LocalWorkspaceOpenerAvailability[]
+  onChooseOther?: () => void | Promise<void>
   onManage?: () => void
   onOpen?: () => void | Promise<void>
   onSelect: (opener: LocalWorkspaceOpenerId) => void | Promise<void>
@@ -42,6 +44,7 @@ export function LocalWorkspaceOpenerPicker({
   preferredPlacement = 'below',
   align = 'end',
   catalog,
+  onChooseOther,
   onManage,
   onOpen,
   onSelect,
@@ -75,6 +78,7 @@ export function LocalWorkspaceOpenerPicker({
       label: localWorkspaceOpenerLabel(opener, t),
       iconDataUrl: opener.iconDataUrl,
     }))
+  const showChooseOther = getPlatform() === 'win' && onChooseOther != null
   return (
     <>
       <Menu
@@ -141,6 +145,21 @@ export function LocalWorkspaceOpenerPicker({
               >
                 <Settings2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                 {t('workbench.opener_manage')}
+              </MenuItem>
+            </>
+          )}
+          {showChooseOther && (
+            <>
+              <MenuSeparator className="my-1 h-px bg-border" />
+              <MenuItem
+                value="choose-other"
+                render={<button type="button" />}
+                data-testid="open-local-workspace-choose-other-button"
+                onSelect={onChooseOther}
+                className={controlOption}
+              >
+                <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {t('workbench.opener_choose_other')}
               </MenuItem>
             </>
           )}

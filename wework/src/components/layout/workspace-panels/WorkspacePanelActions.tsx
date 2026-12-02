@@ -15,7 +15,11 @@ import {
   OPEN_TERMINAL_COMMAND,
   TOGGLE_SIDE_PANEL_COMMAND,
 } from '@/lib/keybindings'
-import { isLocalTerminalAvailable, openLocalWorkspace } from '@/lib/local-terminal'
+import {
+  isLocalTerminalAvailable,
+  openLocalWorkspace,
+  pickLocalWorkspaceOpenerExe,
+} from '@/lib/local-terminal'
 import {
   DEFAULT_LOCAL_WORKSPACE_OPENER_ID,
   LOCAL_WORKSPACE_OPENERS,
@@ -98,12 +102,8 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
 
   const openers = useLocalWorkspaceOpeners(localWorkspaceEnabled)
   const catalog = useMemo(
-    () =>
-      visibleWorkspaceOpeners(
-        openers.status === 'error' ? [] : (openers.data ?? []),
-        openerDisplayPreferences
-      ),
-    [openers.status, openers.data, openerDisplayPreferences]
+    () => visibleWorkspaceOpeners(openers.data ?? [], openerDisplayPreferences),
+    [openers.data, openerDisplayPreferences]
   )
   const openerAvailability = catalog
     ? Object.fromEntries(catalog.map(item => [item.id, item.available]))
@@ -112,6 +112,12 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
     (catalog ?? []).map(item => [item.id, localWorkspaceOpenerLabel(item, t)])
   )
   const refreshLocalWorkspaceOpeners = openers.refresh
+  const handleChooseOther = async () => {
+    const picked = await pickLocalWorkspaceOpenerExe()
+    if (picked) {
+      await refreshLocalWorkspaceOpeners()
+    }
+  }
 
   const availableOpenerIds = openerAvailability
     ? (Object.keys(openerAvailability) as LocalWorkspaceOpenerId[]).filter(
@@ -264,6 +270,7 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
               )}
               catalog={catalog ?? []}
               onManage={() => navigateTo('/settings/coding/openers')}
+              onChooseOther={handleChooseOther}
               onOpen={refreshLocalWorkspaceOpeners}
               onSelect={handleOpenLocalWorkspace}
             />

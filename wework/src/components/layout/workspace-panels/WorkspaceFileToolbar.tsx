@@ -128,15 +128,12 @@ export function WorkspaceFileToolbar({
   const contextIsDirectory = context?.isDirectory ?? isDirectory
   const openerSnapshot = useLocalWorkspaceOpeners(local)
   const openerDisplayPreferences = useWorkspaceOpenerDisplayPreferences()
-  const openers =
-    openerSnapshot.status === 'error'
-      ? []
-      : openerSnapshot.data
-        ? visibleWorkspaceOpeners(
-            openerSnapshot.data.filter(item => item.available && item.id !== 'file-manager'),
-            openerDisplayPreferences
-          )
-        : null
+  const openers = openerSnapshot.data
+    ? visibleWorkspaceOpeners(
+        openerSnapshot.data.filter(item => item.available && item.id !== 'file-manager'),
+        openerDisplayPreferences
+      )
+    : null
   const hostedResource = useMemo(
     () =>
       createAsyncResource(

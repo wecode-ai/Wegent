@@ -3,6 +3,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { localWorkspaceOpenerLabel } from '@/lib/local-workspace-openers'
 import {
   orderWorkspaceOpeners,
+  preserveUnavailableWorkspaceOpenerOrder,
   resetWorkspaceOpenerDisplayPreferences,
   setWorkspaceOpenerDisplayPreferences,
   useWorkspaceOpenerDisplayPreferences,
@@ -24,6 +25,7 @@ export function WorkspaceOpenersSettingsPage() {
   const shown = ordered.filter(opener => !hidden.has(opener.id))
   const hiddenOpeners = ordered.filter(opener => hidden.has(opener.id))
   const loading = !snapshot.settled
+  const hasLoadedCatalog = snapshot.data !== undefined
   const hasDisplayPreferences =
     displayPreferences.hidden.length > 0 || displayPreferences.displayOrder.length > 0
 
@@ -36,7 +38,10 @@ export function WorkspaceOpenersSettingsPage() {
     if (visible) nextHidden.delete(id)
     else nextHidden.add(id)
     saveDisplayPreferences({
-      displayOrder: ordered.map(opener => opener.id),
+      displayOrder: preserveUnavailableWorkspaceOpenerOrder(
+        displayPreferences.displayOrder,
+        ordered.map(opener => opener.id)
+      ),
       hidden: [...nextHidden],
     })
   }
@@ -51,8 +56,34 @@ export function WorkspaceOpenersSettingsPage() {
     const nextOrder = ordered.map(opener =>
       hidden.has(opener.id) ? opener.id : visibleIds[nextVisibleIndex++]
     )
-    saveDisplayPreferences({ displayOrder: nextOrder, hidden: displayPreferences.hidden })
+    saveDisplayPreferences({
+      displayOrder: preserveUnavailableWorkspaceOpenerOrder(
+        displayPreferences.displayOrder,
+        nextOrder
+      ),
+      hidden: displayPreferences.hidden,
+    })
   }
+
+  const loadError =
+    snapshot.status === 'error' ? (
+      <SettingsGroup>
+        <SettingsRow
+          label={
+            <span className="text-destructive">{t('workbench.workspace_openers_load_failed')}</span>
+          }
+        >
+          <ControlButton
+            variant="secondary"
+            size="sm"
+            type="button"
+            onClick={() => void snapshot.refresh()}
+          >
+            {t('workbench.retry')}
+          </ControlButton>
+        </SettingsRow>
+      </SettingsGroup>
+    ) : null
 
   const renderOpenerRow = (
     opener: (typeof ordered)[number],
@@ -175,39 +206,26 @@ export function WorkspaceOpenersSettingsPage() {
         }
       />
 
-      {snapshot.status === 'error' ? (
-        <SettingsGroup>
-          <SettingsRow
-            label={
-              <span className="text-destructive">
-                {t('workbench.workspace_openers_load_failed')}
-              </span>
-            }
-          >
-            <ControlButton
-              variant="secondary"
-              size="sm"
-              type="button"
-              onClick={() => void snapshot.refresh()}
-            >
-              {t('workbench.retry')}
-            </ControlButton>
-          </SettingsRow>
-        </SettingsGroup>
+      {loadError && !hasLoadedCatalog ? (
+        loadError
       ) : loading ? (
         <div className="flex items-center gap-2 py-6 text-sm text-text-secondary">
           <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" />
           {t('common.loading')}
         </div>
       ) : ordered.length === 0 ? (
-        <div
-          data-testid="workspace-openers-empty"
-          className="rounded-lg bg-surface px-4 py-8 text-center text-sm text-text-secondary"
-        >
-          {t('workbench.workspace_openers_empty')}
+        <div className="space-y-6">
+          {loadError}
+          <div
+            data-testid="workspace-openers-empty"
+            className="rounded-lg bg-surface px-4 py-8 text-center text-sm text-text-secondary"
+          >
+            {t('workbench.workspace_openers_empty')}
+          </div>
         </div>
       ) : (
         <div className="space-y-6">
+          {loadError}
           <section data-testid="workspace-openers-visible-section">
             <h2 className="mb-2 text-sm font-semibold text-text-primary">
               {t('workbench.workspace_openers_visible_section')}

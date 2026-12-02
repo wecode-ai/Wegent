@@ -537,6 +537,16 @@ export async function listLocalWorkspaceOpeners(): Promise<LocalWorkspaceOpenerA
   return workspaceOpenersRequest
 }
 
+export async function pickLocalWorkspaceOpenerExe(): Promise<string | null> {
+  if (!isLocalTerminalAvailable()) {
+    return null
+  }
+
+  const picked = await invokeDesktopHost<string | null>('workspace.pickOpener')
+  if (picked) workspaceOpenersRequest = null
+  return picked
+}
+
 export async function openLocalFile(path?: string): Promise<void> {
   if (!isLocalTerminalAvailable()) {
     throw new Error(i18n.t('localRuntime:local_file_opening_unavailable'))

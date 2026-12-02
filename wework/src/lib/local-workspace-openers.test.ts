@@ -11,6 +11,10 @@ vi.mock('./platform', () => ({
 const translate = ((key: string) => key) as TFunction
 
 describe('local workspace opener labels', () => {
+  test('keeps the saved Windows custom opener in the renderer catalog', () => {
+    expect(LOCAL_WORKSPACE_OPENERS).toContainEqual({ id: 'custom', label: 'Custom' })
+  })
+
   test('keeps regular preset labels unchanged', () => {
     for (const opener of LOCAL_WORKSPACE_OPENERS) {
       if (opener.id === 'file-manager' || opener.id === 'terminal') continue

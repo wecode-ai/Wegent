@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
@@ -8,6 +8,7 @@ import {
   listLocalWorkspaceOpeners,
   openFileInWorkspaceApp,
   openLocalWorkspace,
+  saveCustomWorkspaceOpener,
 } from './local-workspace-openers.js'
 
 const { accessMock, execFileMock, spawnMock } = vi.hoisted(() => {
@@ -40,7 +41,7 @@ vi.mock('node:fs/promises', async importOriginal => ({
 }))
 
 describe('local workspace openers', () => {
-  test.each(['vscode', 'cursor', 'terminal', 'rex', 'file-manager'])(
+  test.each(['vscode', 'cursor', 'terminal', 'rex', 'file-manager', 'custom'])(
     'opens a file through the selected %s target',
     async opener => {
       const directory = await mkdtemp(join(tmpdir(), 'wework-file-opener-'))
@@ -87,6 +88,20 @@ describe('local workspace openers', () => {
       }
       return undefined
     })
+  })
+
+  test('reports a missing target before attempting to launch the opener', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-missing-file-opener-'))
+    const services = { open: vi.fn().mockResolvedValue(undefined), reveal: vi.fn() }
+    try {
+      await expect(
+        openFileInWorkspaceApp('vscode', join(directory, 'missing.md'), services)
+      ).rejects.toThrow('Workspace target not found:')
+      expect(services.open).not.toHaveBeenCalled()
+      expect(services.reveal).not.toHaveBeenCalled()
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
   })
 
   test('always exposes the native file manager', async () => {
@@ -249,7 +264,18 @@ describe('local workspace openers', () => {
         callback(
           null,
           JSON.stringify({
-            clients: [{ client_id: 'client:app', info: { kind: 'app', platform: 'macos' } }],
+            clients: [
+              {
+                client_id: 'client:lost',
+                connection_state: 'lost',
+                info: { kind: 'app', platform: 'macos' },
+              },
+              {
+                client_id: 'client:app',
+                connection_state: 'connected',
+                info: { kind: 'app', platform: 'macos' },
+              },
+            ],
           }),
           ''
         )
@@ -380,8 +406,42 @@ describe('local workspace openers', () => {
       )
       expect(openers.some(opener => opener.id === 'macvim')).toBe(false)
       expect(openers.some(opener => opener.id === 'notepad-plus-plus')).toBe(false)
+      expect(openers.find(opener => opener.id === 'custom')).toEqual(
+        expect.objectContaining({ label: 'Custom', available: false })
+      )
     } finally {
       if (platform) Object.defineProperty(process, 'platform', platform)
+    }
+  })
+
+  test('persists, detects and launches a custom Windows executable', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    const dataDirectory = await mkdtemp(join(tmpdir(), 'wework-custom-opener-'))
+    const executablePath = 'C:\\Tools\\Helix\\hx.exe'
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    try {
+      await saveCustomWorkspaceOpener(dataDirectory, executablePath)
+      await expect(
+        readFile(join(dataDirectory, 'local-workspace-openers.json'), 'utf8')
+      ).resolves.toContain('C:\\\\Tools\\\\Helix\\\\hx.exe')
+
+      accessMock.mockImplementation(async candidate => {
+        if (candidate === executablePath) return
+        throw new Error('Path is not installed')
+      })
+      const openers = await listLocalWorkspaceOpeners(dataDirectory)
+      expect(openers.find(opener => opener.id === 'custom')).toEqual(
+        expect.objectContaining({ label: 'hx', available: true })
+      )
+
+      await openLocalWorkspace('custom', 'C:\\Workspace', dataDirectory)
+      expect(spawnMock).toHaveBeenCalledWith(executablePath, ['C:\\Workspace'], {
+        detached: true,
+        stdio: 'ignore',
+      })
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform)
+      await rm(dataDirectory, { recursive: true, force: true })
     }
   })
 })

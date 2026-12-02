@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { access, readFile, stat } from 'node:fs/promises'
+import { access, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -439,6 +439,15 @@ const WINDOWS_OPENERS: WindowsWorkspaceOpener[] = [
     commonDirectories: ['%ProgramFiles%/PowerShell/7'],
     executableNames: ['pwsh.exe'],
   },
+  {
+    id: 'custom',
+    label: 'Custom',
+    category: 'winOnly',
+    environmentVariables: [],
+    commands: [],
+    commonDirectories: [],
+    executableNames: [],
+  },
 ]
 
 const WORKSPACE_OPENER_STORE = 'local-workspace-openers.json'
@@ -482,7 +491,7 @@ export async function listLocalWorkspaceOpeners(
           id: opener.id,
           category: opener.category,
           available: ['cmd', 'powershell'].includes(opener.id) || Boolean(executable),
-          label: opener.label,
+          label: opener.id === 'custom' && executable ? executableLabel(executable) : opener.label,
           ...(iconDataUrl ? { iconDataUrl } : {}),
         }
       })
@@ -537,7 +546,15 @@ export async function openFileInWorkspaceApp(
     reveal: (path: string) => void
   }
 ): Promise<void> {
-  const fileStat = await stat(path)
+  let fileStat
+  try {
+    fileStat = await stat(path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new Error(`Workspace target not found: ${path}`, { cause: error })
+    }
+    throw error
+  }
   if (!fileStat.isFile() && !fileStat.isDirectory()) {
     throw new Error('Path is not a regular file or directory')
   }
@@ -549,6 +566,19 @@ export async function openFileInWorkspaceApp(
     opener
   )
   await services.open(opener, terminal && fileStat.isFile() ? dirname(path) : path)
+}
+
+export async function saveCustomWorkspaceOpener(
+  dataDirectory: string,
+  executablePath: string
+): Promise<void> {
+  const entries = await readWindowsExecutableOverrides(dataDirectory)
+  entries.custom = executablePath
+  const storePath = join(dataDirectory, WORKSPACE_OPENER_STORE)
+  const temporaryPath = `${storePath}.tmp`
+  await mkdir(dataDirectory, { recursive: true })
+  await writeFile(temporaryPath, `${JSON.stringify(entries, null, 2)}\n`, { mode: 0o600 })
+  await rename(temporaryPath, storePath)
 }
 
 async function fileManagerAvailability(
@@ -712,6 +742,7 @@ async function waitForRexAppClient(rexCli: string): Promise<string> {
             client =>
               client &&
               typeof client === 'object' &&
+              (!('connection_state' in client) || client.connection_state !== 'lost') &&
               'info' in client &&
               client.info &&
               typeof client.info === 'object' &&
@@ -1012,4 +1043,9 @@ async function readWindowsExecutableOverrides(
   } catch {
     return {}
   }
+}
+
+function executableLabel(executablePath: string): string {
+  const normalizedPath = executablePath.replaceAll('\\', '/')
+  return basename(normalizedPath, extname(normalizedPath))
 }

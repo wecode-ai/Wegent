@@ -33,6 +33,7 @@ export const LOCAL_WORKSPACE_OPENERS = [
   { id: 'warp', label: 'Warp' },
   { id: 'cmd', label: 'CMD' },
   { id: 'powershell', label: 'PowerShell' },
+  { id: 'custom', label: 'Custom' },
 ] as const
 
 export type BuiltinLocalWorkspaceOpenerId = (typeof LOCAL_WORKSPACE_OPENERS)[number]['id']

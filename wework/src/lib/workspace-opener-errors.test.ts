@@ -20,6 +20,16 @@ describe('workspace opener error messages', () => {
     )
   })
 
+  test('reports a missing workspace target separately from an unavailable opener', () => {
+    expect(
+      workspaceOpenerErrorMessage(
+        new Error('Workspace target not found: /workspace/deleted.md'),
+        'Zed',
+        translate
+      )
+    ).toBe('workbench.workspace_opener_target_missing')
+  })
+
   test('explains how to recover when Rex cannot activate its new session', () => {
     expect(
       workspaceOpenerErrorMessage(

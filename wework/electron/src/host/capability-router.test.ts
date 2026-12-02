@@ -9,6 +9,7 @@ describe('HostCapabilityRouter', () => {
   test('exposes the decision route token capabilities separately from the model proxy', () => {
     expect(HOST_CAPABILITIES).toContain('smartApps.storeDecisionToken')
     expect(HOST_CAPABILITIES).toContain('smartApps.takeDecisionToken')
+    expect(HOST_CAPABILITIES).toContain('workspace.pickOpener')
   })
 
   test('dispatches only explicitly granted capabilities', async () => {

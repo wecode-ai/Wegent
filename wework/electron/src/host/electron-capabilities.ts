@@ -75,6 +75,7 @@ import {
   listLocalWorkspaceOpeners,
   openLocalWorkspace,
   openFileInWorkspaceApp,
+  saveCustomWorkspaceOpener,
 } from './local-workspace-openers.js'
 import type { DesktopHostEventBroker } from './desktop-host-events.js'
 import type { SecureValueStore } from './secure-value-store.js'
@@ -1553,6 +1554,17 @@ export function createElectronCapabilityRouter(
     } catch (error) {
       throw workspaceOpenerFailure('open_workspace', opener, path, error)
     }
+  })
+  router.register('workspace.pickOpener', async () => {
+    if (process.platform !== 'win32') return null
+    const result = await dialog.showOpenDialog(requiredWindow(window), {
+      properties: ['openFile'],
+      filters: [{ name: 'Executable', extensions: ['exe', 'cmd', 'bat', 'com'] }],
+    })
+    const executablePath = result.canceled ? null : (result.filePaths[0] ?? null)
+    if (!executablePath) return null
+    await saveCustomWorkspaceOpener(app.getPath('userData'), executablePath)
+    return executablePath
   })
   router.register('smartApps.list', () => requiredSmartApps(smartApps).list())
   router.register('smartApps.createDirectory', params =>
