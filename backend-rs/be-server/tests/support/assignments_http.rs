@@ -201,8 +201,21 @@ pub async fn request_path(
     if let Some(payload) = payload {
         request = request.json(&payload);
     }
-    let response = request.send().await.unwrap();
+    let response = request
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("{method} {path}: {error}"));
     let status = response.status().as_u16();
-    let body = response.json::<Value>().await.unwrap();
+    let bytes = response
+        .bytes()
+        .await
+        .unwrap_or_else(|error| panic!("{method} {path} returned {status}: {error}"));
+    let body = if bytes.is_empty() && (status == 204 || status >= 400) {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            panic!("{method} {path} returned {status} without valid JSON: {error}")
+        })
+    };
     (status, body)
 }
