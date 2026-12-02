@@ -475,7 +475,7 @@ impl RuntimeWorkRpcHandler {
                     );
                     // A successful activation must survive shutdown even when
                     // no local send still owns the native continuation.
-                    self.persist_current_turn_state().await?;
+                    self.persist_goal(&link.local_task_id).await?;
                     // Route preparation loaded the session before activation; native Goal owns continuation.
                 }
                 let mut response = task_action_success(&link);

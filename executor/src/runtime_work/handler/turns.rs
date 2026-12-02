@@ -4,29 +4,11 @@
 
 use super::*;
 use crate::agents::{CODEX_APP_SERVER_ACTIVE_GOAL_INTERRUPTED, CODEX_APP_SERVER_EXECUTOR_SHUTDOWN};
-use aes_gcm::{
-    aead::{Aead, KeyInit},
-    Aes256Gcm, Nonce,
-};
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
-use std::fs::OpenOptions;
-use std::io::Write;
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    Mutex as StdMutex, OnceLock,
-};
+use std::sync::atomic::Ordering;
 use wegent_protocol::chat_errors::error_info;
 
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
-
-const RUNTIME_TURN_QUEUE_VERSION: u64 = 1;
-const RUNTIME_TURN_QUEUE_AAD: &[u8] = b"wework-runtime-turn-queue-v1";
 const WORKTREE_PREPARATION_STOP_WAIT_ATTEMPTS: usize = 600;
 const WORKTREE_PREPARATION_STOP_WAIT_MS: u64 = 50;
-static RUNTIME_TURN_QUEUE_WRITE_LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
-static RUNTIME_TURN_QUEUE_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
 fn personal_runtime_scope(request: &ExecutionRequest, runtime_handle: &Value) -> bool {
     let is_empty_origin = |origin: &Value| {
         origin.is_null() || origin.as_object().is_some_and(|object| object.is_empty())
@@ -121,25 +103,6 @@ fn initial_turn_presentation(request: &ExecutionRequest) -> Option<(String, Opti
     Some((request.subtask_id.clone(), client_user_message_id))
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct EncryptedRuntimeTurnQueue {
-    version: u64,
-    nonce: String,
-    ciphertext: String,
-}
-
-#[derive(serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct RuntimeTurnQueuePayload {
-    version: u64,
-    turns: VecDeque<SpawnTurnRequest>,
-    #[serde(default)]
-    active_goal_turns: HashMap<String, SpawnTurnRequest>,
-    #[serde(default)]
-    commands: command_journal::CommandJournal,
-}
-
 #[derive(Default)]
 pub(super) struct RuntimeTurnQueueState {
     pub(super) queued_turns: VecDeque<SpawnTurnRequest>,
@@ -148,11 +111,7 @@ pub(super) struct RuntimeTurnQueueState {
 }
 
 pub(super) fn runtime_turn_queue_path() -> PathBuf {
-    runtime_work_dir().join("turn-queue.json")
-}
-
-fn runtime_turn_queue_key_path(queue_path: &Path) -> PathBuf {
-    queue_path.with_file_name("turn-queue.key")
+    runtime_work_dir().join(turn_queue_store::FILE_NAME)
 }
 
 #[cfg(test)]
@@ -163,55 +122,8 @@ pub(super) fn read_runtime_turn_queue(
 }
 
 pub(super) fn read_runtime_turn_state(queue_path: &Path) -> Result<RuntimeTurnQueueState, String> {
-    let envelope_bytes = match fs::read(queue_path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(RuntimeTurnQueueState::default());
-        }
-        Err(error) => return Err(format!("Failed to read {}: {error}", queue_path.display())),
-    };
-    let envelope = serde_json::from_slice::<EncryptedRuntimeTurnQueue>(&envelope_bytes)
-        .map_err(|error| format!("Failed to parse {}: {error}", queue_path.display()))?;
-    if envelope.version != RUNTIME_TURN_QUEUE_VERSION {
-        return Err(format!(
-            "Unsupported runtime turn queue version {}",
-            envelope.version
-        ));
-    }
-    let key = read_runtime_turn_queue_key(queue_path)?;
-    let nonce = BASE64
-        .decode(envelope.nonce)
-        .map_err(|error| format!("Failed to decode runtime turn queue nonce: {error}"))?;
-    let ciphertext = BASE64
-        .decode(envelope.ciphertext)
-        .map_err(|error| format!("Failed to decode runtime turn queue payload: {error}"))?;
-    let nonce: [u8; 12] = nonce
-        .try_into()
-        .map_err(|_| "Runtime turn queue nonce must be 12 bytes".to_owned())?;
-    let cipher = Aes256Gcm::new_from_slice(&key)
-        .map_err(|error| format!("Failed to initialize runtime turn queue cipher: {error}"))?;
-    let plaintext = cipher
-        .decrypt(
-            Nonce::from_slice(&nonce),
-            aes_gcm::aead::Payload {
-                msg: &ciphertext,
-                aad: RUNTIME_TURN_QUEUE_AAD,
-            },
-        )
-        .map_err(|_| "Failed to decrypt runtime turn queue".to_owned())?;
-    let payload = serde_json::from_slice::<RuntimeTurnQueuePayload>(&plaintext)
-        .map_err(|error| format!("Failed to parse decrypted runtime turn queue: {error}"))?;
-    if payload.version != RUNTIME_TURN_QUEUE_VERSION {
-        return Err(format!(
-            "Unsupported decrypted runtime turn queue version {}",
-            payload.version
-        ));
-    }
-    Ok(RuntimeTurnQueueState {
-        queued_turns: payload.turns,
-        active_goal_turns: payload.active_goal_turns,
-        commands: payload.commands,
-    })
+    turn_queue_store::read(queue_path)
+        .map_err(|error| format!("Failed to read {}: {error}", queue_path.display()))
 }
 
 #[cfg(test)]
@@ -222,88 +134,30 @@ pub(super) fn write_runtime_turn_queue(
     write_runtime_turn_state(queue_path, turns, &HashMap::new(), &Default::default())
 }
 
+#[cfg(test)]
 pub(super) fn write_runtime_turn_state(
     queue_path: &Path,
     turns: &VecDeque<SpawnTurnRequest>,
     active_goal_turns: &HashMap<String, SpawnTurnRequest>,
     commands: &command_journal::CommandJournal,
 ) -> Result<(), String> {
-    write_turn_snapshot(
-        queue_path,
-        RuntimeTurnQueuePayload {
-            version: RUNTIME_TURN_QUEUE_VERSION,
-            turns: turns.clone(),
-            active_goal_turns: active_goal_turns.clone(),
-            commands: commands.clone(),
-        },
-    )
-}
-
-fn write_turn_snapshot(
-    queue_path: &Path,
-    mut payload: RuntimeTurnQueuePayload,
-) -> Result<(), String> {
-    let _write_guard = RUNTIME_TURN_QUEUE_WRITE_LOCK
-        .get_or_init(|| StdMutex::new(()))
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let parent = queue_path
-        .parent()
-        .ok_or_else(|| "Runtime turn queue path has no parent".to_owned())?;
-    fs::create_dir_all(parent)
-        .map_err(|error| format!("Failed to create {}: {error}", parent.display()))?;
-    let key = load_or_create_runtime_turn_queue_key(queue_path)?;
-    for turn in payload
-        .turns
-        .iter_mut()
-        .chain(payload.active_goal_turns.values_mut())
-        .chain(
-            payload
-                .commands
-                .values_mut()
-                .map(|command| &mut command.turn),
-        )
-    {
-        if turn.platform_command.is_some() {
-            let request = &mut turn.request;
-            request.clear_backend_credentials();
-            redact_execution_profile_secrets(&mut request.bot);
-            redact_execution_profile_secrets(&mut request.model_config);
-            redact_execution_profile_secrets(&mut request.validation_params);
-            for server in &mut request.mcp_servers {
-                redact_execution_profile_secrets(server);
-            }
-            let mut extra = Value::Object(std::mem::take(&mut request.extra));
-            redact_execution_profile_secrets(&mut extra);
-            if let Value::Object(fields) = extra {
-                request.extra = fields;
-            }
-        }
-        submitted_model::redact_persisted_submitted_interface(turn);
-    }
-    let plaintext = serde_json::to_vec(&payload)
-        .map_err(|error| format!("Failed to serialize runtime turn queue: {error}"))?;
-    let mut nonce = [0_u8; 12];
-    getrandom::fill(&mut nonce)
-        .map_err(|error| format!("Failed to generate runtime turn queue nonce: {error}"))?;
-    let cipher = Aes256Gcm::new_from_slice(&key)
-        .map_err(|error| format!("Failed to initialize runtime turn queue cipher: {error}"))?;
-    let ciphertext = cipher
-        .encrypt(
-            Nonce::from_slice(&nonce),
-            aes_gcm::aead::Payload {
-                msg: &plaintext,
-                aad: RUNTIME_TURN_QUEUE_AAD,
-            },
-        )
-        .map_err(|_| "Failed to encrypt runtime turn queue".to_owned())?;
-    let envelope = serde_json::to_vec_pretty(&EncryptedRuntimeTurnQueue {
-        version: RUNTIME_TURN_QUEUE_VERSION,
-        nonce: BASE64.encode(nonce),
-        ciphertext: BASE64.encode(ciphertext),
-    })
-    .map_err(|error| format!("Failed to serialize encrypted runtime turn queue: {error}"))?;
-    write_private_atomic(queue_path, &envelope)
+    let changes = turn_queue_store::Changes {
+        replace: true,
+        queued: turn_queue_store::queue_entries(turns)
+            .enumerate()
+            .map(|(pos, (key, turn))| (key, pos as i64, turn.clone()))
+            .collect(),
+        goals: active_goal_turns
+            .iter()
+            .map(|(k, v)| (k.clone(), Some(v.clone())))
+            .collect(),
+        commands: commands
+            .iter()
+            .map(|(k, v)| (k.clone(), Some(v.clone())))
+            .collect(),
+        ..Default::default()
+    };
+    turn_queue_store::write(queue_path, changes).map_err(|error| error.to_string())
 }
 
 pub(super) fn remove_worktree_turns_after_restart(
@@ -338,56 +192,6 @@ pub(super) fn remove_worktree_turns_after_restart(
         !deferred_worktree && !managed_worktree
     });
     initial_count - turns.len()
-}
-
-fn read_runtime_turn_queue_key(queue_path: &Path) -> Result<[u8; 32], String> {
-    let key_path = runtime_turn_queue_key_path(queue_path);
-    let key = fs::read(&key_path)
-        .map_err(|error| format!("Failed to read {}: {error}", key_path.display()))?;
-    key.try_into()
-        .map_err(|_| "Runtime turn queue key must be 32 bytes".to_owned())
-}
-
-fn load_or_create_runtime_turn_queue_key(queue_path: &Path) -> Result<[u8; 32], String> {
-    match read_runtime_turn_queue_key(queue_path) {
-        Ok(key) => return Ok(key),
-        Err(_) if runtime_turn_queue_key_path(queue_path).exists() => {
-            return read_runtime_turn_queue_key(queue_path);
-        }
-        Err(_) => {}
-    }
-    let mut key = [0_u8; 32];
-    getrandom::fill(&mut key)
-        .map_err(|error| format!("Failed to generate runtime turn queue key: {error}"))?;
-    write_private_atomic(&runtime_turn_queue_key_path(queue_path), &key)?;
-    Ok(key)
-}
-
-fn write_private_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("runtime-turn-queue");
-    let temp_path = path.with_file_name(format!(
-        ".{file_name}.{}.{}.{}.tmp",
-        std::process::id(),
-        now_ms(),
-        RUNTIME_TURN_QUEUE_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut options = OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let mut file = options
-        .open(&temp_path)
-        .map_err(|error| format!("Failed to create {}: {error}", temp_path.display()))?;
-    file.write_all(content)
-        .and_then(|_| file.sync_all())
-        .map_err(|error| format!("Failed to write {}: {error}", temp_path.display()))?;
-    fs::rename(&temp_path, path).map_err(|error| {
-        let _ = fs::remove_file(&temp_path);
-        format!("Failed to replace {}: {error}", path.display())
-    })
 }
 
 pub(super) fn hook_user(request: &ExecutionRequest) -> HookUser {
@@ -477,13 +281,86 @@ impl RuntimeWorkRpcHandler {
                     .collect(),
             )
         });
-        let mut commands = self
-            .command_journal
-            .lock()
-            .expect("command journal lock should not be poisoned")
-            .clone();
-        command_journal::project_queue(&mut commands, &turns, starting)?;
-        let owner_admissions: Vec<_> = turns
+        let baseline = previous.filter(|_| self.queue_reconciled.load(Ordering::Acquire));
+        let mut old: HashMap<_, _> = baseline
+            .into_iter()
+            .flat_map(|s| turn_queue_store::queue_entries(&s.queued_turns).enumerate())
+            .map(|(pos, (key, turn))| (key, (pos, turn)))
+            .collect();
+        let mut changes = turn_queue_store::Changes {
+            replace: baseline.is_none(),
+            ..Default::default()
+        };
+        let mut changed_turns = VecDeque::new();
+        let mut replaced = Vec::new();
+        for (pos, (key, turn)) in turn_queue_store::queue_entries(&turns).enumerate() {
+            match old.remove(&key) {
+                Some((old_pos, before)) if before == turn => {
+                    if old_pos != pos {
+                        changes.moved.push((key, pos as i64));
+                    }
+                }
+                before => {
+                    if let Some((_, turn)) = before {
+                        replaced.push(turn);
+                    }
+                    changes.queued.push((key, pos as i64, turn.clone()));
+                    changed_turns.push_back(turn.clone());
+                }
+            }
+        }
+        let journal = {
+            let saved = self
+                .command_journal
+                .lock()
+                .expect("command journal poisoned");
+            if changes.replace {
+                saved.clone()
+            } else {
+                old.values()
+                    .map(|(_, turn)| *turn)
+                    .chain(replaced)
+                    .chain(changed_turns.iter())
+                    .chain(starting)
+                    .filter_map(|turn| {
+                        let id = turn.request.extra.get("runtime_command_id")?.as_str()?;
+                        let key = command_journal::key(&turn.local_task_id, id);
+                        Some((key.clone(), saved.get(&key)?.clone()))
+                    })
+                    .collect()
+            }
+        };
+        let mut commands = journal;
+        command_journal::project_queue(&mut commands, &changed_turns, starting)?;
+        changes.removed.extend(old.into_keys());
+        changes.commands.extend(
+            commands
+                .iter()
+                .map(|(key, value)| (key.clone(), Some(value.clone()))),
+        );
+        {
+            let goals = self
+                .active_goal_turns
+                .lock()
+                .expect("active Goal map poisoned");
+            if changes.replace {
+                changes
+                    .goals
+                    .extend(goals.iter().map(|(k, v)| (k.clone(), Some(v.clone()))));
+            } else {
+                let tasks: HashSet<_> = changed_turns
+                    .iter()
+                    .chain(starting)
+                    .map(|turn| &turn.local_task_id)
+                    .collect();
+                changes.goals.extend(
+                    tasks
+                        .into_iter()
+                        .map(|task| (task.clone(), goals.get(task).cloned())),
+                );
+            }
+        }
+        let owner_admissions: Vec<_> = changed_turns
             .iter()
             .chain(starting)
             .filter(|turn| turn.platform_command.is_none())
@@ -494,28 +371,12 @@ impl RuntimeWorkRpcHandler {
                     .map(|owner| (turn.local_task_id.clone(), owner.clone()))
             })
             .collect();
-        let queue_path = Arc::clone(&self.turn_queue_path);
-        let active_goal_turns = self
-            .active_goal_turns
+        self.commit_queue_changes(changes).await?;
+        self.queue_reconciled.store(true, Ordering::Release);
+        self.command_journal
             .lock()
-            .expect("active Goal turn map lock should not be poisoned")
-            .clone();
-        let (committed_commands, turns) = tokio::task::spawn_blocking(move || {
-            write_runtime_turn_state(&queue_path, &turns, &active_goal_turns, &commands)
-                .map(|()| (commands, turns))
-        })
-        .await
-        .map_err(|error| {
-            AppIpcError::new(
-                "runtime_queue_failed",
-                format!("Runtime queue writer task failed: {error}"),
-            )
-        })?
-        .map_err(|error| AppIpcError::new("runtime_queue_failed", error))?;
-        *self
-            .command_journal
-            .lock()
-            .expect("command journal lock should not be poisoned") = committed_commands;
+            .expect("command journal poisoned")
+            .extend(commands);
         for (task, owner) in &owner_admissions {
             self.record_stand_in_owner_admission(task, owner);
         }
@@ -999,7 +860,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn record_active_goal_thread(&self, local_task_id: &str, thread_id: &str) {
-        let updated = {
+        {
             let mut active_goal_turns = self
                 .active_goal_turns
                 .lock()
@@ -1012,18 +873,15 @@ impl RuntimeWorkRpcHandler {
             turn.fork_thread_path = None;
             turn.resume_thread_id = Some(thread_id.to_owned());
             turn.initial_thread_goal = None;
-            turn.clone()
-        };
+        }
         self.set_goal_execution_status(local_task_id, Some("running"));
         let handler = self.clone();
+        let local_task_id = local_task_id.to_owned();
         tokio::spawn(async move {
-            if let Err(error) = handler.persist_current_turn_state().await {
+            if let Err(error) = handler.persist_goal(&local_task_id).await {
                 log_executor_event(
                     "active Goal turn persistence failed",
-                    &[
-                        ("local_task_id", updated.local_task_id),
-                        ("error", error.message),
-                    ],
+                    &[("local_task_id", local_task_id), ("error", error.message)],
                 );
             }
         });
@@ -1035,14 +893,18 @@ impl RuntimeWorkRpcHandler {
         active_turn: Option<&ActiveCodexTurn>,
     ) {
         if !self.ensure_active_goal_turn(local_task_id, active_turn)
-            && !self.goal_snapshot_write_failed.load(Ordering::Acquire)
+            && !self
+                .failed_goal_writes
+                .lock()
+                .expect("failed Goal writes poisoned")
+                .contains(local_task_id)
         {
             return;
         }
         let handler = self.clone();
         let local_task_id = local_task_id.to_owned();
         tokio::spawn(async move {
-            if let Err(error) = handler.persist_current_turn_state().await {
+            if let Err(error) = handler.persist_goal(&local_task_id).await {
                 log_executor_event(
                     "active Goal notification persistence failed",
                     &[("local_task_id", local_task_id), ("error", error.message)],
@@ -1143,7 +1005,7 @@ impl RuntimeWorkRpcHandler {
         let handler = self.clone();
         let local_task_id = local_task_id.to_owned();
         tokio::spawn(async move {
-            if let Err(error) = handler.persist_current_turn_state().await {
+            if let Err(error) = handler.persist_goal(&local_task_id).await {
                 log_executor_event(
                     "active Goal turn cleanup persistence failed",
                     &[("local_task_id", local_task_id), ("error", error.message)],
@@ -1167,8 +1029,9 @@ impl RuntimeWorkRpcHandler {
         }
         self.set_goal_execution_status(local_task_id, Some("needsAttention"));
         let handler = self.clone();
+        let local_task_id = local_task_id.to_owned();
         tokio::spawn(async move {
-            if let Err(error) = handler.persist_current_turn_state().await {
+            if let Err(error) = handler.persist_goal(&local_task_id).await {
                 log_executor_event(
                     "active Goal attention state persistence failed",
                     &[("error", error.message)],
@@ -1204,44 +1067,62 @@ impl RuntimeWorkRpcHandler {
         self.schedule_turn(turn, TurnAdmission::Normal, false).await
     }
 
-    pub(super) async fn persist_current_turn_state(&self) -> Result<(), AppIpcError> {
+    pub(super) async fn persist_goal(&self, task: &str) -> Result<(), AppIpcError> {
         let _operation = self.turn_queue_operation.lock().await;
-        let result = self.write_current_turn_snapshot_locked().await;
-        self.goal_snapshot_write_failed
-            .store(result.is_err(), Ordering::Release);
+        let turn = self
+            .active_goal_turns
+            .lock()
+            .expect("active Goal map poisoned")
+            .get(task)
+            .cloned();
+        let result = self
+            .commit_queue_changes(turn_queue_store::Changes {
+                goals: vec![(task.to_owned(), turn)],
+                ..Default::default()
+            })
+            .await;
+        let mut failed = self
+            .failed_goal_writes
+            .lock()
+            .expect("failed Goal writes poisoned");
+        if result.is_err() {
+            failed.insert(task.to_owned());
+        } else {
+            failed.remove(task);
+        }
         result
     }
 
-    /// The caller holds turn_queue_operation. A receipt or Goal update does not
-    /// change queue admission, quota projections, or the wake deadline.
-    pub(super) async fn write_current_turn_snapshot_locked(&self) -> Result<(), AppIpcError> {
-        let handler = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let turns = handler
-                .turn_scheduler
-                .lock()
-                .expect("turn scheduler poisoned")
-                .queued_turns
-                .clone();
-            let active_goal_turns = handler
-                .active_goal_turns
-                .lock()
-                .expect("active Goal map poisoned")
-                .clone();
-            let commands = handler
+    pub(super) async fn write_commands_locked(&self, keys: &[&str]) -> Result<(), AppIpcError> {
+        let commands = {
+            let journal = self
                 .command_journal
                 .lock()
-                .expect("command journal poisoned")
-                .clone();
-            write_turn_snapshot(
-                &handler.turn_queue_path,
-                RuntimeTurnQueuePayload {
-                    version: RUNTIME_TURN_QUEUE_VERSION,
-                    turns,
-                    active_goal_turns,
-                    commands,
-                },
-            )
+                .expect("command journal poisoned");
+            keys.iter()
+                .map(|&key| (key.to_owned(), journal.get(key).cloned()))
+                .collect()
+        };
+        self.commit_queue_changes(turn_queue_store::Changes {
+            commands,
+            ..Default::default()
+        })
+        .await
+    }
+
+    async fn commit_queue_changes(
+        &self,
+        changes: turn_queue_store::Changes,
+    ) -> Result<(), AppIpcError> {
+        if self.queue_restore_failed {
+            return Err(AppIpcError::new(
+                "runtime_queue_failed",
+                "Cannot update unreadable runtime queue",
+            ));
+        }
+        let path = self.turn_queue_path.clone();
+        tokio::task::spawn_blocking(move || {
+            turn_queue_store::write(&path, changes).map_err(|error| error.to_string())
         })
         .await
         .map_err(|error| AppIpcError::new("runtime_queue_failed", error.to_string()))?
@@ -3774,6 +3655,49 @@ mod tests {
     }
 
     #[test]
+    fn isolated_queue_preserves_legacy_files_and_unrelated_ciphertexts() {
+        use rusqlite::Connection;
+        let root = tempfile::tempdir().unwrap();
+        let path = root
+            .path()
+            .join(runtime_turn_queue_path().file_name().unwrap());
+        let legacy = root.path().join("turn-queue.json");
+        let legacy_key = root.path().join("turn-queue.key");
+        fs::write(&legacy, b"opaque legacy ciphertext").unwrap();
+        fs::write(&legacy_key, [47; 32]).unwrap();
+        assert!(read_runtime_turn_state(&path)
+            .unwrap()
+            .queued_turns
+            .is_empty());
+        let waiting = VecDeque::from([scheduled_turn("waiting")]);
+        write_runtime_turn_queue(&path, &waiting).unwrap();
+        let db = Connection::open(&path).unwrap();
+        let queued_bytes = || {
+            db.query_row("SELECT data FROM records WHERE kind=1", [], |r| {
+                r.get::<_, Vec<u8>>(0)
+            })
+            .unwrap()
+        };
+        let before = queued_bytes();
+        turn_queue_store::write(
+            &path,
+            turn_queue_store::Changes {
+                goals: vec![("active".into(), Some(scheduled_turn("active")))],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(queued_bytes(), before);
+        assert_eq!(fs::read(&legacy).unwrap(), b"opaque legacy ciphertext");
+        assert_eq!(fs::read(&legacy_key).unwrap(), [47; 32]);
+        // A rolled-back writer can advance its queue without changing the target queue.
+        fs::write(&legacy, b"legacy write after rollback").unwrap();
+        let reopened = read_runtime_turn_state(&path).unwrap();
+        assert_eq!(reopened.queued_turns[0].local_task_id, "waiting");
+        assert!(reopened.active_goal_turns.contains_key("active"));
+    }
+
+    #[test]
     fn persisted_queue_round_trips_without_plaintext_credentials() {
         let temp = tempfile::tempdir().expect("temporary queue directory should exist");
         let queue_path = temp.path().join("turn-queue.json");
@@ -3789,7 +3713,7 @@ mod tests {
         let turns = VecDeque::from([turn]);
 
         write_runtime_turn_queue(&queue_path, &turns).expect("runtime queue should be persisted");
-        let disk = fs::read_to_string(&queue_path).expect("runtime queue file should be readable");
+        let disk = String::from_utf8_lossy(&fs::read(&queue_path).unwrap()).into_owned();
         assert!(!disk.contains("top-secret-auth-token"));
         assert!(!disk.contains("runtime-secret-token"));
         assert!(!disk.contains("model-secret-key"));
@@ -3824,7 +3748,7 @@ mod tests {
                 .permissions()
                 .mode()
                 & 0o777;
-            let key_mode = fs::metadata(runtime_turn_queue_key_path(&queue_path))
+            let key_mode = fs::metadata(turn_queue_store::key_path(&queue_path))
                 .expect("runtime queue key metadata should be readable")
                 .permissions()
                 .mode()
@@ -3862,7 +3786,7 @@ mod tests {
             command.turn.request.auth_token.as_deref(),
             Some("command-secret")
         );
-        let disk = fs::read_to_string(&path).unwrap();
+        let disk = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
         assert!(!disk.contains("durable input"));
         assert!(!disk.contains("command-secret"));
         assert!(restored.queued_turns.is_empty());

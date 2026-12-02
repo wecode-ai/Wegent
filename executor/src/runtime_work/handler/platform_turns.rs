@@ -241,7 +241,7 @@ impl RuntimeWorkRpcHandler {
                 .lock()
                 .expect("command journal poisoned")
                 .insert(key.clone(), cancelled);
-            if let Err(error) = self.write_current_turn_snapshot_locked().await {
+            if let Err(error) = self.write_commands_locked(&[&wildcard, &key]).await {
                 let mut journal = self
                     .command_journal
                     .lock()
@@ -489,7 +489,7 @@ impl RuntimeWorkRpcHandler {
             }
             previous
         };
-        if let Err(error) = self.write_current_turn_snapshot_locked().await {
+        if let Err(error) = self.write_commands_locked(&[&id]).await {
             self.command_journal
                 .lock()
                 .expect("command journal poisoned")
@@ -583,24 +583,27 @@ impl RuntimeWorkRpcHandler {
         let Some((key, binding)) = binding else {
             if let Some((attempt, deliver)) = suspended() {
                 let key = command_journal::key(&session, &attempt);
-                let changed = self
-                    .command_journal
-                    .lock()
-                    .expect("command journal poisoned")
-                    .get_mut(&key)
-                    .is_some_and(|command| {
+                let previous = {
+                    let mut journal = self
+                        .command_journal
+                        .lock()
+                        .expect("command journal poisoned");
+                    journal.get_mut(&key).and_then(|command| {
                         if command.state != command_journal::CommandState::AwaitingUser {
-                            return false;
+                            return None;
                         }
+                        let previous = command.clone();
                         command.state = command_journal::CommandState::Cancelled;
-                        true
-                    });
-                if changed {
-                    if let Err(error) = self.write_current_turn_snapshot_locked().await {
+                        Some(previous)
+                    })
+                };
+                if let Some(previous) = previous {
+                    if let Err(error) = self.persist_changed_command_locked(previous).await {
                         log_executor_event(
                             "suspended cancellation persistence failed",
                             &[("code", error.code)],
                         );
+                        return false;
                     }
                 }
                 drop(operation);
@@ -645,7 +648,7 @@ impl RuntimeWorkRpcHandler {
                 }
                 journal.insert(key.clone(), cancelled);
             }
-            if self.write_current_turn_snapshot_locked().await.is_err() {
+            if self.write_commands_locked(&[&key]).await.is_err() {
                 self.command_journal
                     .lock()
                     .expect("command journal poisoned")

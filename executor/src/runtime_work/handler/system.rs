@@ -57,12 +57,6 @@ impl RuntimeWorkRpcHandler {
             return false;
         }
         reconciliation.last_attempt = Some(now);
-        let remaining_queued_turns = self
-            .turn_scheduler
-            .lock()
-            .expect("runtime turn scheduler lock should not be poisoned")
-            .queued_turns
-            .clone();
         let worktrees = self.worktrees.clone();
         let store = self.store.clone();
         let recoverable_goal_task_ids = self
@@ -108,6 +102,13 @@ impl RuntimeWorkRpcHandler {
                         &[("local_task_id", task_id)],
                     );
                 }
+                let _operation = self.turn_queue_operation.lock().await;
+                let remaining_queued_turns = self
+                    .turn_scheduler
+                    .lock()
+                    .expect("runtime turn scheduler lock should not be poisoned")
+                    .queued_turns
+                    .clone();
                 if let Err(error) = self
                     .persist_turn_queue(remaining_queued_turns, None, &[])
                     .await

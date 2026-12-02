@@ -242,6 +242,7 @@ mod transcript_search;
 mod transcript_sync;
 mod turn_settlement;
 use turn_settlement::TurnSettlement;
+mod turn_queue_store;
 mod turns;
 mod workspace_read;
 mod workspaces;
@@ -367,7 +368,7 @@ fn worktree_error_code(error: &str) -> &'static str {
     .unwrap_or("worktree_prepare_failed")
 }
 
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SpawnTurnRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -598,7 +599,9 @@ pub struct RuntimeWorkRpcHandler {
     turn_queue_operation: Arc<AsyncMutex<()>>,
     turn_queue_path: Arc<PathBuf>,
     quota_wake: Arc<tokio::sync::Notify>,
-    goal_snapshot_write_failed: Arc<AtomicBool>,
+    failed_goal_writes: Arc<Mutex<HashSet<String>>>,
+    queue_restore_failed: bool,
+    queue_reconciled: Arc<AtomicBool>,
     quota_waker_started: Arc<AtomicBool>,
     preparing_turns: Arc<Mutex<HashMap<String, PreparingTurn>>>,
     active_local_executions: Arc<Mutex<HashMap<String, ActiveLocalExecution>>>,
@@ -1116,7 +1119,9 @@ impl RuntimeWorkRpcHandler {
             turn_queue_operation: Arc::new(AsyncMutex::new(())),
             turn_queue_path: Arc::new(turn_queue_path),
             quota_wake: Arc::new(tokio::sync::Notify::new()),
-            goal_snapshot_write_failed: Arc::new(AtomicBool::new(false)),
+            failed_goal_writes: Arc::default(),
+            queue_restore_failed: !turn_queue_read,
+            queue_reconciled: Arc::default(),
             quota_waker_started: Arc::new(AtomicBool::new(false)),
             preparing_turns: Arc::new(Mutex::new(HashMap::new())),
             active_local_executions: Arc::new(Mutex::new(HashMap::new())),

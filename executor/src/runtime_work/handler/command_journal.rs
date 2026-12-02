@@ -384,7 +384,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         previous: RuntimeCommand,
     ) -> Result<(), AppIpcError> {
-        if let Err(error) = self.write_current_turn_snapshot_locked().await {
+        if let Err(error) = self.write_commands_locked(&[&previous.key()]).await {
             self.command_journal
                 .lock()
                 .expect("command journal poisoned")
@@ -411,7 +411,7 @@ impl RuntimeWorkRpcHandler {
             }
         };
         let previous = update(next);
-        if let Err(error) = self.write_current_turn_snapshot_locked().await {
+        if let Err(error) = self.write_commands_locked(&[key]).await {
             update(previous);
             return Err(error);
         }

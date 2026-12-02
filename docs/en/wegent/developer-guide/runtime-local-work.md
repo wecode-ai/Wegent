@@ -43,7 +43,7 @@ The executor is also the only source that projects Issue lifecycle status. After
 
 The executor looks up bindings by device ID and runtime task ID. When SQLite records a newer status observation, it returns the IDs of the Issues that need a status check. The binding updates and Issue transitions commit in the same transaction.
 
-Queue changes update admissions and quota waits. Command receipts and Goal recovery records share the encrypted snapshot. When an active Goal is already recorded, a repeated notification retries persistence only after a failed Goal snapshot write.
+The executor starts with an empty queue on first use of the new format. It encrypts queued requests, active Goals, and command receipts individually in `turn-queue-v2.sqlite`. Scheduling changes commit in one transaction. A receipt or Goal update writes only its own record. The previous release retains `turn-queue.json` and `turn-queue.key` for rollback. Requests and Goals in the old queue do not resume on upgrade, and redelivered historical commands can run again. Each version resumes its own queue after rollback or re-upgrade.
 
 ## List Refresh
 
