@@ -602,6 +602,7 @@ export function createDesktopScenario({
         [
           'streaming-content',
           async control => {
+            await guidanceOrder.verifyStoppedQuestion(control)
             await oversizedEvent.verify(control)
             await completion.verify(control)
             assert.match(
