@@ -16,17 +16,20 @@ impl RuntimeWorkRpcHandler {
         let settings = store
             .all_personal_stand_ins(&self.device_id)
             .map_err(settings_error)?;
-        let eligible_role = |role: &Value| {
+        let role_needs_issue_events = |user: Option<i64>, role: &Value| {
+            let role_id = role["id"].as_str().unwrap_or_default();
             role["enabled"] == true
                 && role["collaboration"]["enabled"] == true
-                && self.stand_in_role_runs_here(role)
                 && super::personal_stand_in::role_has_automatic_collaboration(role)
+                && (self.stand_in_role_runs_here(role)
+                    || (role_id != "@primary"
+                        && self.has_local_cloud_stand_in_issue_task(user, role_id, None)))
         };
         if !settings.iter().any(|settings| {
             settings["lifecycle"]["status"].is_null()
                 && crate::task_runtime::personal_stand_in::stand_in_identities(settings)
                     .iter()
-                    .any(&eligible_role)
+                    .any(|role| role_needs_issue_events(settings["userId"].as_i64(), role))
         }) {
             return Ok(());
         }
@@ -37,16 +40,18 @@ impl RuntimeWorkRpcHandler {
                 settings["userId"] == user && settings["lifecycle"]["status"].is_null()
             })
             .flat_map(crate::task_runtime::personal_stand_in::stand_in_identities)
-            .filter(|role| eligible_role(role))
+            .filter(|role| role_needs_issue_events(Some(user), role))
             .collect();
         if candidates.is_empty() {
             return Ok(());
         }
         if let Some(account) = self.cloud_assistant_account().await? {
-            if !candidates
-                .iter()
-                .any(|role| self.cloud_account_authorizes_role(&account, role))
-            {
+            if !candidates.iter().any(|role| {
+                self.cloud_account_authorizes_role(&account, role)
+                    || self.cloud_account_allows_existing_issue_continuation(
+                        &account, user, role, None,
+                    )
+            }) {
                 return Ok(());
             }
         }

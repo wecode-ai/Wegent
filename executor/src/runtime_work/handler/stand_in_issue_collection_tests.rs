@@ -283,3 +283,171 @@ async fn superseded_device_skips_issue_polling_listing_and_policy_blocks() {
     assert_eq!(lookup_error.code, "cloud_request_failed");
     server.abort();
 }
+
+#[tokio::test]
+async fn redirected_secondary_role_keeps_polling_for_existing_bound_issue_only() {
+    let event_polls = Arc::new(AtomicUsize::new(0));
+    let observed_polls = event_polls.clone();
+    let assistant_state = Arc::new(Mutex::new(json!({
+        "assistant": {
+            "revision": "rev-1",
+            "retiredRoleIds": [],
+            "definitions": [
+                {
+                    "roleId": "@primary",
+                    "bot": {
+                        "metadata": {"name": "primary", "namespace": "personal-assistant"},
+                        "spec": {"execution_policy": {"mode": "fixed", "environment_id": "mac"}}
+                    },
+                    "ghost": {"spec": {"systemPrompt": ""}}
+                },
+                {
+                    "roleId": "reviewer",
+                    "bot": {
+                        "metadata": {"name": "reviewer", "namespace": "personal-assistant"},
+                        "spec": {"execution_policy": {"mode": "fixed", "environment_id": "remote-exec"}}
+                    },
+                    "ghost": {"spec": {"systemPrompt": ""}}
+                }
+            ]
+        }
+    })));
+    let state_for_route = assistant_state.clone();
+    let router = Router::new()
+        .route("/api/users/me", get(|| async { Json(json!({"id": 52})) }))
+        .route(
+            "/api/v1/personal-assistant",
+            get(move || {
+                let body = state_for_route.lock().unwrap().clone();
+                async move { Json(body) }
+            }),
+        )
+        .route(
+            "/api/v1/stand-in-issue-events",
+            get(move || {
+                observed_polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async { Json(json!({"events": [], "cursor": 0, "has_more": false})) }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
+    let root = tempfile::tempdir().unwrap();
+    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    handler.store = RuntimeWorkStore::new(root.path().join("runtime-index.json"));
+    handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+    handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
+        backend_url: backend,
+        auth_token: "test".into(),
+        authenticated_user_id: Some(52),
+        ..Default::default()
+    })));
+    let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    let mut settings = store.personal_stand_in(52, "mac").unwrap();
+    settings["roles"] = json!([
+        {
+            "id": "reviewer",
+            "name": "Reviewer",
+            "enabled": true,
+            "prompt": "Review PRs",
+            "executionDeviceId": "remote-exec",
+            "version": 2,
+            "tags": [],
+            "collaboration": {
+                "enabled": true,
+                "allProjects": false,
+                "projects": [{"id": "proj-1", "store": "cloud"}],
+                "excludedProjects": [],
+                "tags": [],
+                "policy": {"automatic": true, "askBeforeAct": false}
+            }
+        }
+    ]);
+    store
+        .save_personal_stand_in(52, "mac", settings.clone())
+        .unwrap();
+
+    // Without an existing local task, the redirected role does not poll or list projects.
+    handler.collect_stand_in_issue_events().await.unwrap();
+    assert_eq!(event_polls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(
+        handler
+            .list_stand_in_settings(json!({"userId": 52}))
+            .await
+            .unwrap()["items"],
+        json!([])
+    );
+
+    // With an existing unarchived cloud stand-in task, this device keeps polling and allows
+    // continuation for that Issue, while excluding new Issues and sidebar badges.
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: "stand-in-issue-existing".into(),
+        status: "done".into(),
+        runtime_handle: json!({
+            "origin": {
+                "type": "issue_dispatch",
+                "initiatedBy": "stand_in",
+                "userId": 52,
+                "standInId": "reviewer",
+                "projectStore": "cloud",
+                "cloudProjectId": "proj-1",
+                "loopItemId": "ISSUE-1"
+            }
+        }),
+        ..RuntimeTaskLink::default()
+    });
+    handler.collect_stand_in_issue_events().await.unwrap();
+    assert_eq!(event_polls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(
+        handler
+            .list_stand_in_settings(json!({"userId": 52}))
+            .await
+            .unwrap()["items"],
+        json!([])
+    );
+    let existing_configs = handler
+        .cloud_issue_intake_configs(
+            std::slice::from_ref(&settings),
+            52,
+            "proj-1",
+            "ISSUE-1",
+            IssueIntakeTrigger::Mention,
+        )
+        .await
+        .unwrap();
+    assert_eq!(existing_configs.len(), 1);
+    assert_eq!(existing_configs[0]["id"], "reviewer");
+    let new_issue_configs = handler
+        .cloud_issue_intake_configs(
+            std::slice::from_ref(&settings),
+            52,
+            "proj-1",
+            "ISSUE-2",
+            IssueIntakeTrigger::Mention,
+        )
+        .await
+        .unwrap();
+    assert!(new_issue_configs.is_empty());
+
+    // Stop intent suppresses continuation polling immediately.
+    *assistant_state.lock().unwrap() = json!({
+        "assistant": {
+            "revision": "rev-2",
+            "retiredRoleIds": [],
+            "stopIntents": [{"deviceId": "mac", "requestId": "stop-1"}],
+            "definitions": [
+                {
+                    "roleId": "@primary",
+                    "bot": {
+                        "metadata": {"name": "primary", "namespace": "personal-assistant"},
+                        "spec": {"execution_policy": {"mode": "fixed", "environment_id": "mac"}}
+                    },
+                    "ghost": {"spec": {"systemPrompt": ""}}
+                }
+            ]
+        }
+    });
+    handler.collect_stand_in_issue_events().await.unwrap();
+    assert_eq!(event_polls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    server.abort();
+}

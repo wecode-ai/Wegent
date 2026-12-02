@@ -157,6 +157,46 @@ impl RuntimeWorkRpcHandler {
         configured_device.is_none_or(|device| self.stand_in_device_runs_here(device))
     }
 
+    pub(super) fn has_local_cloud_stand_in_issue_task(
+        &self,
+        user: Option<i64>,
+        role_id: &str,
+        issue: Option<(&str, &str)>,
+    ) -> bool {
+        !role_id.is_empty()
+            && self.store.any_unarchived_task(|task| {
+                let origin = &task.runtime_handle["origin"];
+                origin["initiatedBy"] == "stand_in"
+                    && origin["type"] == "issue_dispatch"
+                    && origin["projectStore"] == "cloud"
+                    && origin["standInId"] == role_id
+                    && user.is_none_or(|id| origin["userId"] == id)
+                    && issue.is_none_or(|(project, item)| {
+                        origin["cloudProjectId"] == project && origin["loopItemId"] == item
+                    })
+            })
+    }
+
+    pub(super) fn cloud_account_allows_existing_issue_continuation(
+        &self,
+        account: &Value,
+        user: i64,
+        role: &Value,
+        issue: Option<(&str, &str)>,
+    ) -> bool {
+        if self.cloud_account_has_stop_intent_here(account) || self.stand_in_role_runs_here(role) {
+            return false;
+        }
+        let role_id = role["id"].as_str().unwrap_or_default();
+        if role_id.is_empty() || role_id == "@primary" {
+            return false;
+        }
+        let retired = account["retiredRoleIds"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|id| id == role_id));
+        !retired && self.has_local_cloud_stand_in_issue_task(Some(user), role_id, issue)
+    }
+
     pub(super) fn cloud_account_has_any_role_here(&self, account: &Value) -> bool {
         if self.cloud_account_has_stop_intent_here(account) {
             return false;
@@ -270,7 +310,15 @@ impl RuntimeWorkRpcHandler {
             })
             .flat_map(stand_in_identities)
             .filter(|role| {
-                account.is_none_or(|account| self.cloud_account_authorizes_role(account, role))
+                account.is_none_or(|account| {
+                    self.cloud_account_authorizes_role(account, role)
+                        || self.cloud_account_allows_existing_issue_continuation(
+                            account,
+                            user,
+                            role,
+                            Some((project, issue_id)),
+                        )
+                })
             })
             .collect::<Vec<_>>();
         self.issue_intake_roles(&roles, user, project, "cloud", issue_id, Some(trigger))
