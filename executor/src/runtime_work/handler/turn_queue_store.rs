@@ -391,7 +391,7 @@ fn restore_record(
             Nonce::from_slice(&nonce),
             Payload {
                 msg: &data,
-                aad: &id,
+                aad: id,
             },
         )
         .map_err(|_| "Failed to decrypt runtime queue record")?;
