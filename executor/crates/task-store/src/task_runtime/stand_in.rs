@@ -179,27 +179,47 @@ impl LocalTaskStore {
 
 pub(super) fn validate_execution_settings(value: &Value) -> Result<(), TaskRuntimeError> {
     if let Some(workspace) = value.get("workspace").filter(|value| !value.is_null()) {
+        if !workspace.is_object() {
+            return Err(TaskRuntimeError::Invalid(
+                "invalid Stand-in workspace: expected an object {projectKey, executionMode, branch?} or null"
+                    .into(),
+            ));
+        }
         if !workspace["projectKey"]
             .as_str()
             .is_some_and(|value| !value.trim().is_empty())
-            || !matches!(
-                workspace["executionMode"].as_str(),
-                Some("current_workspace" | "git_worktree")
-            )
-            || workspace
-                .get("branch")
-                .is_some_and(|branch| !branch.is_null() && !branch.is_string())
         {
             return Err(TaskRuntimeError::Invalid(
-                "invalid Stand-in workspace".into(),
+                "invalid Stand-in workspace: workspace.projectKey must be a non-empty local project key"
+                    .into(),
+            ));
+        }
+        if !matches!(
+            workspace["executionMode"].as_str(),
+            Some("current_workspace" | "git_worktree")
+        ) {
+            return Err(TaskRuntimeError::Invalid(
+                "invalid Stand-in workspace: workspace.executionMode must be \"current_workspace\" or \"git_worktree\""
+                    .into(),
+            ));
+        }
+        if workspace
+            .get("branch")
+            .is_some_and(|branch| !branch.is_null() && !branch.is_string())
+        {
+            return Err(TaskRuntimeError::Invalid(
+                "invalid Stand-in workspace: workspace.branch must be a string or null".into(),
             ));
         }
     }
-    if value.get("goalMode").is_some_and(|goal| !goal.is_boolean())
+    if value
+        .get("goalMode")
+        .is_some_and(|goal| !goal.is_null() && !goal.is_boolean())
         || value.get("modelOptions").is_some_and(|options| {
-            !options
-                .as_object()
-                .is_some_and(|options| options.values().all(Value::is_string))
+            !options.is_null()
+                && !options
+                    .as_object()
+                    .is_some_and(|options| options.values().all(Value::is_string))
         })
         || value.get("model").is_some_and(|model| {
             !model.is_null()
