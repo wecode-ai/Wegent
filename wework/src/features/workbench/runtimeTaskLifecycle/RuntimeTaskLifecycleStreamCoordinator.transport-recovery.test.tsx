@@ -85,6 +85,13 @@ function setup(remoteHostId?: string) {
         deviceId: address.deviceId,
         subtaskId: turnId,
       }),
+    settleNativeTurn: (turnId = 'turn-1') =>
+      handlers.onRuntimeTurnUpdated?.({
+        ...address,
+        turnId,
+        status: 'settled',
+        task: nativeTask(false, '2', turnId),
+      }),
     finishTurn: (turnId, failed = false, task?: RuntimeTaskSummary) =>
       failed
         ? handlers.onChatError?.({
@@ -135,6 +142,53 @@ test('reconciles a completed turn when its terminal stream event is lost', async
   expect(runtime.getRuntimeTask).toHaveBeenCalledOnce()
 })
 
+test('recovers the assistant response when only native turn settlement arrives', async () => {
+  const { store, runtime, mount, startTurn, settleNativeTurn } = setup()
+  mount()
+
+  await act(async () => startTurn())
+  expect(store.getTask(address)?.turn.phase).toBe('streaming')
+
+  await act(async () => settleNativeTurn())
+
+  expect(store.getTask(address)?.turn.phase).toBe('idle')
+  expect(runtime.getRuntimeTranscript).toHaveBeenCalledOnce()
+  expect(getRuntimeConversationMessages(address).at(-1)?.content).toBe('已恢复的 AI 输出')
+})
+
+test('recovers the completed assistant response from a task-list refresh without turn events', async () => {
+  const { store, runtime, mount } = setup()
+  mount()
+
+  await act(async () => store.syncRuntimeTask(address, nativeTask(true, '1')))
+  expect(store.getTask(address)?.turn.phase).toBe('streaming')
+
+  const work = runtimeWork(false)
+  work.chats[0]!.tasks = [nativeTask(false, '2')]
+  await act(async () => store.syncRuntimeWork(work))
+
+  expect(store.getTask(address)?.turn.phase).toBe('idle')
+  expect(runtime.getRuntimeTask).not.toHaveBeenCalled()
+  expect(runtime.getRuntimeTranscript).toHaveBeenCalledOnce()
+  expect(getRuntimeConversationMessages(address).at(-1)?.content).toBe('已恢复的 AI 输出')
+})
+
+test('reads the transcript when an idle task snapshot advances to a completed follow-up', async () => {
+  const { store, runtime, mount } = setup()
+  store.syncRuntimeTask(address, nativeTask(false, '1'))
+  mount()
+
+  const work = runtimeWork(false)
+  work.chats[0]!.tasks = [nativeTask(false, '2', 'turn-2')]
+  await act(async () => store.syncRuntimeWork(work))
+
+  expect(store.getTask(address)?.turn.latestId).toBe('turn-2')
+  expect(runtime.getRuntimeTranscript).toHaveBeenCalledOnce()
+
+  work.chats[0]!.tasks = [nativeTask(false, '3', 'turn-2')]
+  await act(async () => store.syncRuntimeWork(work))
+  expect(runtime.getRuntimeTranscript).toHaveBeenCalledOnce()
+})
 test.each(['chunk', 'blockDelta'] as const)(
   'checks for a missed terminal event after %s output stops',
   async kind => {

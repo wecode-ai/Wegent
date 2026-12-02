@@ -687,6 +687,7 @@ struct ActiveLocalExecution {
 #[derive(Debug, PartialEq, Eq)]
 struct PreparingTurn {
     owner_request: Option<Value>,
+    quota_recheck_key: Option<String>,
     cancellation_requested: bool,
 }
 
@@ -975,6 +976,14 @@ impl RuntimeWorkRpcHandler {
             log_executor_event("runtime turn queue restore failed", &[("error", error)]);
             turns::RuntimeTurnQueueState::default()
         });
+        for turn in &persisted_turns.queued_turns {
+            if turn.request.extra.contains_key(quota_recovery::MARKER) {
+                log_executor_event(
+                    "quota recovery wait loaded",
+                    &[("task_id", turn.local_task_id.clone())],
+                );
+            }
+        }
         quota_recovery::restore_dispatches(&mut persisted_turns);
         for command in persisted_turns.commands.values_mut() {
             // The platform engine keeps suspended interactions in process memory.
@@ -1005,8 +1014,16 @@ impl RuntimeWorkRpcHandler {
             }) == Some(true)
         };
         persisted_turns.queued_turns.retain(|turn| {
-            turn.request.extra.get(RESUME_GOAL_ONLY_MARKER) != Some(&Value::Bool(true))
-                || !goal_is_inactive(&turn.local_task_id)
+            let retained = turn.request.extra.get(RESUME_GOAL_ONLY_MARKER)
+                != Some(&Value::Bool(true))
+                || !goal_is_inactive(&turn.local_task_id);
+            if !retained && turn.request.extra.contains_key(quota_recovery::MARKER) {
+                log_executor_event(
+                    "quota recovery wait dropped on startup",
+                    &[("task_id", turn.local_task_id.clone())],
+                );
+            }
+            retained
         });
         persisted_turns.active_goal_turns.retain(|task, turn| {
             if goal_is_inactive(task) {

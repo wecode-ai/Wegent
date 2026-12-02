@@ -25,13 +25,16 @@ const DONE = 'WEWORK_NATIVE_GUIDANCE_RECEIVED'
 
 // Reuse the existing CI checkpoint and its real runtime; only model replies are simulated.
 export function createDesktopScenario(options) {
-  const existing = createNativeLifecycle(options)
+  return createGuidanceStory(options, createNativeLifecycle(options))
+}
+
+export function createGuidanceStory(options, existing) {
   let active = false
   let requests = 0
   let held
   let finish
   let releaseInitial
-  let codexHome
+  let codexHome = options.cloud?.codexHome
   const initial = new Promise(resolve => {
     releaseInitial = resolve
   })
@@ -42,16 +45,16 @@ export function createDesktopScenario(options) {
     ...existing,
     async prepareApp(context) {
       codexHome = context.codexHome
-      await existing.prepareApp?.(context)
+      await existing?.prepareApp?.(context)
     },
     cleanup() {
       releaseInitial()
       finish()
       held?.end()
-      existing.cleanup?.()
+      existing?.cleanup?.()
     },
     async handleHttp(request, response, url) {
-      if (!active) return existing.handleHttp(request, response, url)
+      if (!active) return existing?.handleHttp(request, response, url) ?? false
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(request)
@@ -78,13 +81,13 @@ export function createDesktopScenario(options) {
       return true
     },
     async verify(control) {
-      await existing.verify(control)
+      await existing?.verify(control)
       active = true
       let address
       assert.equal(typeof codexHome, 'string', 'The native runtime Home was not prepared')
       const connectorSkill = join(codexHome, 'skills', 'wegent-connector-native-guidance')
-      const origin = await control.command('getLocationOrigin', 'body')
-      const rpc = async (method, params) => {
+      const localRpc = async (method, params) => {
+        const origin = await control.command('getLocationOrigin', 'body')
         const response = await fetchLocalRuntime(control, `${origin}/wework/executor/v1/rpc`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -96,6 +99,7 @@ export function createDesktopScenario(options) {
         assert.equal(payload.ok, true, payload.error?.message)
         return payload.result
       }
+      const rpc = options.cloud?.rpc ?? localRpc
       try {
         await mkdir(connectorSkill, { recursive: true })
         await writeFile(
@@ -103,10 +107,13 @@ export function createDesktopScenario(options) {
           '---\nname: wegent-connector-native-guidance\ndescription: Native guidance capability fixture\n---\n\nThis connector is no longer installed.\n'
         )
         await writeFile(join(connectorSkill, '.wegent-connector'), 'managed\n')
-        await control.command('click', '[data-testid="new-chat-button"]')
-        const workspace = join(options.workspacePath, 'native-guidance')
-        await mkdir(workspace, { recursive: true })
-        await createSingleRootLocalProject(control, workspace, 'native-guidance')
+        if (options.cloud) await options.cloud.openProject()
+        else {
+          await control.command('click', '[data-testid="new-chat-button"]')
+          const workspace = join(options.workspacePath, 'native-guidance')
+          await mkdir(workspace, { recursive: true })
+          await createSingleRootLocalProject(control, workspace, 'native-guidance')
+        }
         await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: GOAL })
         await control.command('clickWhenEnabled', '[data-testid="send-message-button"]')
         const started = await waitForWorkbenchDebugState(
@@ -115,6 +122,11 @@ export function createDesktopScenario(options) {
           'The ordinary request did not reach the model'
         )
         address = started.workbench.currentRuntimeTask
+        if (options.cloud) {
+          const owner = await options.cloud.readTask()
+          assert.equal(owner.taskId, address.taskId)
+          assert.equal(owner.deviceId, address.deviceId)
+        }
         // Add the Goal after the ordinary request starts so its local control can finish.
         const goal = await rpc('runtime.tasks.goal.set', {
           address,
@@ -132,7 +144,8 @@ export function createDesktopScenario(options) {
             snapshot.pane?.status?.isBusy === true,
           'The Goal did not reach its native continuation'
         )
-        address = continued.workbench.currentRuntimeTask
+        assert.equal(continued.workbench.currentRuntimeTask.taskId, address.taskId)
+        assert.equal(continued.workbench.currentRuntimeTask.deviceId, address.deviceId)
         const turnId = continued.workbench.activeLifecycle.task.executionState.turnId
         await waitForValue(
           () => rpc('runtime.tasks.running_count', {}),
@@ -140,9 +153,9 @@ export function createDesktopScenario(options) {
           'The original local request did not release its execution control',
           options.uiTimeoutMs
         )
-        const publication = JSON.parse(
-          await control.command('clearLocalExecutorConnectors', 'body')
-        )
+        const publication = options.cloud
+          ? await rpc('runtime.connectors.clear', { syncRevision: Date.now() * 1000 })
+          : JSON.parse(await control.command('clearLocalExecutorConnectors', 'body'))
         assert.equal(
           publication.changed,
           true,
@@ -170,9 +183,12 @@ export function createDesktopScenario(options) {
           snapshot => snapshot.pane?.status?.isBusy === false,
           'The guided native turn did not settle'
         )
-        const rejected = await rpc('runtime.tasks.guidance', { address, message: 'too late' })
-        assert.equal(rejected.accepted, false)
-        assert.equal(rejected.code, 'no_active_turn')
+        if (options.cloud) await options.cloud.verifyLateGuidance(address)
+        else {
+          const rejected = await rpc('runtime.tasks.guidance', { address, message: 'too late' })
+          assert.equal(rejected.accepted, false)
+          assert.equal(rejected.code, 'no_active_turn')
+        }
       } finally {
         await rm(connectorSkill, { recursive: true, force: true })
         if (address) await rpc('runtime.tasks.goal.clear', { address })

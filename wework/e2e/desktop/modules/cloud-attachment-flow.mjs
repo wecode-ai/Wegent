@@ -1,4 +1,7 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import { verifySideChatImageSubmission } from './path-attachment-flows.mjs'
+import { verifyTemporaryChatCacheRecovery } from './temporary-chat-cache-recovery.mjs'
 import {
   waitForElementInsideScroller,
   waitForOverflowMetrics,
@@ -16,6 +19,10 @@ import {
   COMPOSER_READY_STABILITY_MS,
   DEFAULT_STEP_TIMEOUT_MS,
   IMAGE_ARTIFACT_BASE64,
+  SIDE_CHAT_FILENAME,
+  SIDE_CHAT_COMPLETION_TEXT,
+  SIDE_CHAT_PROMPT,
+  PASTED_ZIP_COMPLETION_TEXT,
   WORKBENCH_READY_TIMEOUT_MS,
   assert,
   join,
@@ -57,7 +64,51 @@ export function createCloudAttachmentVerification({
         workspacePath,
       })
     },
-    verifySubmittedTask: () => readCloudAttachmentTask(control, cloudEnvironment, workspacePath),
+    verifySideChatImage: async (source, verifyFilePreview) => {
+      const indexPath = join(
+        dirname(cloudEnvironment.remoteCodexHome),
+        'runtime-work',
+        'index.json'
+      )
+      const readTasks = async () => JSON.parse(await readFile(indexPath, 'utf8')).tasks
+      const previous = new Set(Object.keys(await readTasks()))
+      const selectors = await verifySideChatImageSubmission({
+        control,
+        taskRowTestId: `runtime-local-task-row-${source.taskId}`,
+        expectedCompletionText: PASTED_ZIP_COMPLETION_TEXT,
+      })
+      const tasks = Object.entries(await readTasks()).filter(
+        ([id, task]) =>
+          !previous.has(id) && task.ephemeral && task.workspace_path === source.workspacePath
+      )
+      assert.equal(tasks.length, 1, 'The cloud project must own one new side conversation')
+      await assertRuntimeTaskAttachments({
+        root: cloudEnvironment.runtimeWorkspaceRoot,
+        taskIds: [tasks[0][0]],
+        filename: SIDE_CHAT_FILENAME,
+        expectedBytes: Buffer.from(IMAGE_ARTIFACT_BASE64, 'base64'),
+      })
+      const [[sideTaskId, sideTask]] = tasks
+      assert.ok(sideTask.thread_id, 'The owning cloud executor must persist the side thread ID')
+      await verifyTemporaryChatCacheRecovery(control, {
+        address: { ...source, taskId: sideTaskId, threadId: sideTask.thread_id },
+        sourceTaskRow: `runtime-local-task-row-${source.taskId}`,
+        expectedMessages: [
+          { role: 'user', content: SIDE_CHAT_PROMPT },
+          { role: 'assistant', content: SIDE_CHAT_COMPLETION_TEXT },
+        ],
+        sideChatSelector: selectors.sideChatSelector,
+        mainComposerSelector:
+          '[data-testid="desktop-empty-composer-frame"] [data-testid="chat-message-input"]',
+        uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        resultDir,
+      })
+      assert.equal((await readTasks())[sideTaskId]?.thread_id, sideTask.thread_id)
+      assert.equal(control.scenarioRequests.get('side_chat_attachment')?.length, 1)
+      await verifyFilePreview({ sourceAddress: source, sideTaskId, ...selectors })
+      await control.command('click', '[data-testid="toggle-right-workspace-panel-button"]')
+    },
+    verifySubmittedTask: () => readCloudProjectTask(control, cloudEnvironment, workspacePath),
     verifyTaskAttachments: async tasks => {
       const deadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
       const message = `The cloud attachment verification did not finish within ${DEFAULT_STEP_TIMEOUT_MS}ms`
@@ -126,9 +177,9 @@ async function prepareCloudAttachmentConversation(
   })
 }
 
-async function readCloudAttachmentTask(control, cloudEnvironment, workspacePath) {
+export async function readCloudProjectTask(control, cloudEnvironment, workspacePath) {
   const deadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
-  const message = `The owning cloud runtime did not expose its attachment task within ${DEFAULT_STEP_TIMEOUT_MS}ms`
+  const message = `The owning cloud runtime did not expose its project task within ${DEFAULT_STEP_TIMEOUT_MS}ms`
   let taskId
   while (Date.now() < deadline) {
     const snapshot = JSON.parse(
@@ -139,14 +190,10 @@ async function readCloudAttachmentTask(control, cloudEnvironment, workspacePath)
       )
     )
     const address = snapshot.pane?.currentRuntimeTask ?? snapshot.workbench?.currentRuntimeTask
-    assert.equal(address?.deviceId, CLOUD_DEVICE_ID, 'The attachment task used the wrong device')
-    assert.ok(address.taskId, 'The attachment task did not expose its actual task ID')
+    assert.equal(address?.deviceId, CLOUD_DEVICE_ID, 'The project task used the wrong device')
+    assert.ok(address.taskId, 'The project task did not expose its actual task ID')
     taskId ??= address.taskId
-    assert.equal(
-      address.taskId,
-      taskId,
-      'The UI attachment task changed during workspace resolution'
-    )
+    assert.equal(address.taskId, taskId, 'The UI project task changed during workspace resolution')
     const evidence = findOwnedRuntimeTask(
       await readBeforeDeadline(() => cloudEnvironment.runtimeWork(), deadline, message),
       CLOUD_DEVICE_ID,
@@ -159,12 +206,12 @@ async function readCloudAttachmentTask(control, cloudEnvironment, workspacePath)
       assert.equal(
         evidence.task.workspacePath,
         address.workspacePath,
-        'The UI attachment task workspace differs from its owning cloud runtime'
+        'The UI project task workspace differs from its owning cloud runtime'
       )
       assert.equal(
         evidence.task.workspacePath,
         workspacePath,
-        'The attachment task did not execute in the selected cloud project'
+        'The project task did not execute in the selected cloud project'
       )
       return {
         deviceId: evidence.workspace.deviceId,

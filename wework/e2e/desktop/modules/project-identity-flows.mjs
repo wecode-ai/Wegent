@@ -1,9 +1,15 @@
 import {
+  ACTIVE_COMPOSER_SELECTOR,
+  ACTIVE_WORKBENCH_SELECTOR,
   CLOUD_DEVICE_ID,
   COMPOSER_READY_STABILITY_MS,
+  FRESH_CHAT_COMPLETION_TEXT,
+  FRESH_CHAT_PROMPT,
   WORKBENCH_READY_TIMEOUT_MS,
   assert,
+  selectE2EModel,
 } from './shared.mjs'
+import { readCloudProjectTask } from './cloud-attachment-flow.mjs'
 import { waitForWorkbenchDebugState } from './workspace-flows.mjs'
 
 async function waitForProjectsByTitle(
@@ -99,4 +105,45 @@ export async function verifyLocalAndCloudProjectIdentity(control, projectTitle, 
   assert.ok(snapshot.testIds.includes(`project-remote-folder-icon-${cloudProjectId}`))
   assert.ok(snapshot.testIds.includes(`project-folder-icon-${localProjectId}`))
   return localProjectId
+}
+
+export async function verifySamePathCloudProjectTask(
+  control,
+  cloud,
+  workspacePath,
+  cloudId,
+  localId
+) {
+  control.setScenario('fresh_chat')
+  const cloudRow = `[data-testid="project-row-${cloudId}"]`
+  await control.command('hover', cloudRow)
+  await control.command(
+    'clickWhenEnabled',
+    `${cloudRow} [data-testid="project-new-conversation-button"]`
+  )
+  await selectE2EModel(control)
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: FRESH_CHAT_PROMPT })
+  await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+  await control.command(
+    'waitFor',
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+    {
+      text: FRESH_CHAT_COMPLETION_TEXT,
+      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+    }
+  )
+  const { taskId } = await readCloudProjectTask(control, cloud, workspacePath)
+  const taskRow = `[data-testid="runtime-local-task-row-${taskId}"]`
+  for (const projectId of [cloudId, localId]) {
+    const button = `[data-testid="project-row-${projectId}"] [data-testid="project-item-button"]`
+    if ((await control.command('getAttribute', button, { value: 'aria-expanded' })) !== 'true')
+      await control.command('click', button)
+  }
+  const cloudPanel = `[data-testid="project-local-tasks-panel-${cloudId}"]`
+  const localPanel = `[data-testid="project-local-tasks-panel-${localId}"]`
+  await control.command('waitFor', `${cloudPanel} ${taskRow}`, {
+    visible: true,
+    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  })
+  assert.equal(Number(await control.command('getElementCount', `${localPanel} ${taskRow}`)), 0)
 }

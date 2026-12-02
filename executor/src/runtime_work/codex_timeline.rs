@@ -13,7 +13,7 @@ use super::util::string_field;
 
 const TURN_CURSOR_PREFIX: &str = "wework-codex-turn:";
 
-pub(super) fn turn_cursor(turn_id: &str) -> String {
+pub(crate) fn turn_cursor(turn_id: &str) -> String {
     format!("{TURN_CURSOR_PREFIX}{turn_id}")
 }
 
@@ -78,6 +78,10 @@ pub(crate) async fn load_timeline_page(
         }),
     )
     .await?;
+    // A newer turn can be present in metadata before it has timeline entries.
+    if full_content && target.is_some() {
+        thread["timelineLatestTurnId"] = metadata["data"][0]["id"].clone();
+    }
     let mut turns = previous
         .as_ref()
         .map(|cursor| cursor.turns.clone())
@@ -139,7 +143,8 @@ pub(crate) async fn load_timeline_page(
         let target_found = target.is_some_and(|target| {
             page_entries.iter().any(|entry| {
                 timeline_entry_turn_id(entry).as_deref() == Some(target)
-                    && (entry["type"] == "turnStarted" || entry["item"]["type"] == "userMessage")
+                    && (entry["type"] == "turnStarted"
+                        || (!full_content && entry["item"]["type"] == "userMessage"))
             })
         });
         // Carry completion metadata when a native page cuts through an older turn.
@@ -162,9 +167,10 @@ pub(crate) async fn load_timeline_page(
             next_cursor = string_field(&page, "nextCursor");
             entry_offset = 0;
         }
-        if next_cursor.is_none() && entry_offset == 0
+        if target_found
+            || (next_cursor.is_none() && entry_offset == 0)
             || (!full_content && (has_remainder || page_bytes >= 2 * 1024 * 1024))
-            || (!full_content && (target_found || (target.is_none() && entries.len() >= budget)))
+            || (!full_content && target.is_none() && entries.len() >= budget)
         {
             if target.is_some() && !target_found && entries.is_empty() {
                 return Err("Requested turn is no longer present in native history".into());

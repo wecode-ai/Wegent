@@ -88,6 +88,7 @@ export function createDesktopScenario({
   beforeSubagentOutput,
   verifyInterruptedSubagent,
   subagentTextRelease,
+  cloud,
 }) {
   const completion = createStreamingCompletionChecks({ resultDir, uiTimeoutMs })
   const oversizedEvent = createOversizedEventChecks({ resultDir, uiTimeoutMs })
@@ -561,6 +562,16 @@ export function createDesktopScenario({
     },
 
     async verify(control) {
+      if (cloud && verifyInterruptedSubagent) {
+        await cloud.openProject()
+        active = true
+        try {
+          await verifyInterruptedSubagent(control)
+        } finally {
+          active = false
+        }
+        return
+      }
       await selectWorkbenchTheme(control, { timeoutMs: uiTimeoutMs })
       active = true
       await control.command('setLocalStorageItem', 'body', {
