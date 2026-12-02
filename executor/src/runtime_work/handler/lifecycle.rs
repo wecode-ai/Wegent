@@ -145,6 +145,21 @@ impl RuntimeWorkRpcHandler {
             state.request_turn_id = Some(turn_id.to_owned());
             state.revision = next_runtime_event_sequence().to_string();
             state.updated_at = now_ms();
+            if request
+                .extra
+                .contains_key(command_journal::INTERRUPTED_TURN)
+            {
+                let stored_request = &mut link.runtime_handle["executionRequest"];
+                if request
+                    .extra
+                    .get("runtime_command_id")
+                    .is_some_and(|id| stored_request["runtime_command_id"] == *id)
+                {
+                    // Keep the exact turn durable even before the async receipt update.
+                    stored_request[command_journal::CONTINUATION_BINDING] =
+                        json!({"threadId":thread_id,"turnId":turn_id});
+                }
+            }
             clear_preparation_failure(link);
             project_native_execution(link, &state);
             changed = true;

@@ -44,6 +44,7 @@ pub(super) struct RuntimeCommand {
 pub(super) type CommandJournal = std::collections::BTreeMap<String, RuntimeCommand>;
 
 pub(super) const INTERRUPTED_TURN: &str = "wegent_interrupted_turn";
+pub(super) const CONTINUATION_BINDING: &str = "interruptedContinuationBinding";
 
 /// Resume owned native work ahead of follow-up messages in the same session.
 pub(super) fn restore_interrupted_turns(
@@ -113,10 +114,15 @@ fn interrupted_native_binding(
         return None;
     }
     let thread = link.thread_id.as_ref()?;
-    let native_turn = command
-        .native
-        .as_ref()
-        .and_then(|(_, bound_thread, turn)| (bound_thread == thread).then_some(turn.as_str()))
+    let continuation = &link.runtime_handle["executionRequest"][CONTINUATION_BINDING];
+    let native_turn = continuation["turnId"]
+        .as_str()
+        .filter(|_| continuation["threadId"] == *thread)
+        .or_else(|| {
+            command.native.as_ref().and_then(|(_, bound_thread, turn)| {
+                (bound_thread == thread).then_some(turn.as_str())
+            })
+        })
         .or_else(|| {
             link.runtime_handle["turnIdsBySubtask"][&command.turn.request.subtask_id].as_str()
         })?;
