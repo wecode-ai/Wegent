@@ -262,15 +262,22 @@ export function createBuiltinPluginImageChecks({
       })
       assert.equal(Number(await control.command('getElementCount', `${side} img`)), 1)
       await waitForImage(`${side} ${testId('attachment-image-lightbox-image')}`)
-      if (
-        Number(
-          await control.command('getElementCount', testId('environment-info-popover'), {
-            visible: true,
-          })
-        ) === 0
-      ) {
-        await control.command('click', testId('environment-info-button'), { visible: true })
+      const openSummary = async (refresh = false) => {
+        const popover = testId('environment-info-popover')
+        let visible = Number(await control.command('getElementCount', popover, { visible: true }))
+        if (refresh && visible) {
+          await control.command('click', testId('environment-info-button'), { visible: true })
+          await control.command('waitFor', popover, { visible: false, timeoutMs: uiTimeoutMs })
+          visible = 0
+        }
+        if (!visible) {
+          await control.command('click', testId('environment-info-button'), { visible: true })
+        }
+        await control.command('waitFor', testId('conversation-output-summary'), {
+          timeoutMs: uiTimeoutMs,
+        })
       }
+      await openSummary()
       await control.command('waitFor', testId('conversation-output-summary'), {
         visible: true,
         timeoutMs: uiTimeoutMs,
@@ -281,30 +288,65 @@ export function createBuiltinPluginImageChecks({
         'The image output fixture must remain a non-Git workspace'
       )
       const output = testId(`conversation-output-item-image:${image.path}`)
-      await control.command('waitFor', output, { timeoutMs: uiTimeoutMs })
-      assert.equal(Number(await control.command('getElementCount', output)), 1)
-      await control.command('click', output)
-      await control.command('waitFor', testId('workspace-file-path'), {
-        text: image.path,
-        timeoutMs: uiTimeoutMs,
-      })
       const binary = testId('workspace-binary-file-preview')
-      await control.command('waitFor', binary, {
-        visible: true,
-        timeoutMs: uiTimeoutMs,
-      })
       const outputImage = `${binary} .image-stage > img`
-      await waitForImage(outputImage, 'data:')
-      assert.equal(
-        await control.command('getAttribute', outputImage, { value: 'src' }),
-        `data:image/png;base64,${ATTACHMENT_BASE64}`
-      )
-      assert.equal(
-        Number(await control.command('getElementCount', `${binary} img`, { visible: true })),
-        1
-      )
-      assert.equal(Number(await control.command('getElementCount', side, { visible: true })), 0)
-      assert.equal(Number(await control.command('getElementCount', `${message} img`)), 1)
+      const assertImageOutput = async () => {
+        await control.command('waitFor', output, { timeoutMs: uiTimeoutMs })
+        await control.command('scrollIntoView', output)
+        await control.command('waitFor', output, { visible: true, timeoutMs: uiTimeoutMs })
+        assert.equal(Number(await control.command('getElementCount', output)), 1)
+        assert.equal(
+          Number(
+            await control.command(
+              'getElementCount',
+              '[data-testid^="conversation-output-item-image:"]'
+            )
+          ),
+          1,
+          'The same generated image must appear only once in the output summary'
+        )
+        await control.command('click', output)
+        await control.command('waitFor', testId('workspace-file-path'), {
+          text: image.path,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', binary, { visible: true, timeoutMs: uiTimeoutMs })
+        await waitForImage(outputImage, 'data:')
+        assert.equal(
+          await control.command('getAttribute', outputImage, { value: 'src' }),
+          `data:image/png;base64,${ATTACHMENT_BASE64}`
+        )
+        assert.equal(
+          Number(await control.command('getElementCount', `${binary} img`, { visible: true })),
+          1
+        )
+        assert.equal(Number(await control.command('getElementCount', side, { visible: true })), 0)
+        assert.equal(Number(await control.command('getElementCount', `${message} img`)), 1)
+        assert.deepEqual(await readFile(image.path), PNG)
+        assert.equal(modelRequests, 1, 'Opening an existing output must not generate another image')
+      }
+      await assertImageOutput()
+      await execute('git', ['-C', workspacePath, 'init', '-b', 'image-outputs-e2e'], {
+        timeout: uiTimeoutMs,
+      })
+      const assertGitSummary = async () => {
+        await openSummary(true)
+        await control.command('waitFor', testId('environment-git-section'), {
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('scrollIntoView', testId('environment-git-section'))
+        await control.command('waitFor', testId('environment-git-section'), {
+          visible: true,
+          text: 'image-outputs-e2e',
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', testId('environment-changes-button'), {
+          enabled: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        await assertImageOutput()
+      }
+      await assertGitSummary()
       await waitForRuntimePaneReadyToSend(control, uiTimeoutMs)
       const readyCount = control.readyCount
       await control.command('reloadMainWindow', 'body')
@@ -315,6 +357,7 @@ export function createBuiltinPluginImageChecks({
       await waitForImage(preview)
       assert.equal(modelRequests, 1, 'Restoring the image must not submit generation again')
       await control.command('click', `${lightbox} ${testId('attachment-image-lightbox-close')}`)
+      await assertGitSummary()
     } finally {
       active = false
       server.closeAllConnections()
