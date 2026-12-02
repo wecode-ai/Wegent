@@ -142,6 +142,23 @@ test('recovers the assistant response when only native turn settlement arrives',
   expect(getRuntimeConversationMessages(address).at(-1)?.content).toBe('已恢复的 AI 输出')
 })
 
+test('recovers the completed assistant response from a task-list refresh without turn events', async () => {
+  const { store, runtime, mount } = setup()
+  mount()
+
+  await act(async () => store.syncRuntimeTask(address, nativeTask(true, '1')))
+  expect(store.getTask(address)?.turn.phase).toBe('streaming')
+
+  const work = runtimeWork(false)
+  work.chats[0]!.tasks = [nativeTask(false, '2')]
+  await act(async () => store.syncRuntimeWork(work))
+
+  expect(store.getTask(address)?.turn.phase).toBe('idle')
+  expect(runtime.getRuntimeTask).not.toHaveBeenCalled()
+  expect(runtime.getRuntimeTranscript).toHaveBeenCalledOnce()
+  expect(getRuntimeConversationMessages(address).at(-1)?.content).toBe('已恢复的 AI 输出')
+})
+
 test('keeps checking an active turn without loading its transcript early', async () => {
   vi.useFakeTimers()
   const { store, runtime, mount, startTurn } = setup()

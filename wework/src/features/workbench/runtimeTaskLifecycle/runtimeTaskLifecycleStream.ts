@@ -464,22 +464,9 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
         const expected = store.getTask(address)
         try {
           if (!expected?.turn.active) return
-          const activeTurnId = expected.turn.id
           const task = await getTask(address, { signal: reads.signal })
           if (disposed) return
           if (task) store.syncRuntimeTask(address, task, expected)
-          const current = store.getTask(address)
-          if (current?.turn.active) return
-          const terminalTurnId = task?.executionState?.latestTurnId ?? activeTurnId
-          if (!terminalTurnId) return
-          const turnOutcome = task?.executionState?.outcome
-          if (turnOutcome && task?.executionState?.latestTurnId === terminalTurnId) {
-            store.settleFirstTurn(address, terminalTurnId, turnOutcome)
-          }
-          const outcome = task?.executionState?.outcome ?? task?.executionState?.executionOutcome
-          if (outcome) {
-            await reconcileTerminalTranscript(address, outcome, terminalTurnId, true)
-          }
         } catch (error) {
           if (disposed) return
           console.warn('[Wework] Runtime turn settlement check failed', {
@@ -503,7 +490,6 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       )
     }
 
-    // Restored active turns may not replay a start event after a renderer reload.
     const unsubscribeStore = store.subscribeTaskChanges((keys, before, after) => {
       for (const key of keys) {
         const previous = before.get(key)
@@ -516,8 +502,26 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
           clearSettlementCheck(previous.address)
         }
         if (current?.turn.active) watchActiveTurnSettlement(current.address)
+        const execution = current?.task?.executionState
+        const turnId = execution?.latestTurnId
+        const turnOutcome = execution?.outcome
+        const outcome = turnOutcome ?? execution?.executionOutcome
+        // A task-list refresh or a watchdog lookup can settle a turn before
+        // its response arrives. Read its canonical transcript at that transition.
+        if (
+          previous?.turn.active &&
+          current &&
+          !current.turn.active &&
+          turnId &&
+          outcome &&
+          current.turn.latestId === turnId
+        ) {
+          if (turnOutcome) store.settleFirstTurn(current.address, turnId, turnOutcome)
+          void reconcileTerminalTranscript(current.address, outcome, turnId, true)
+        }
       }
     })
+    // Restored active turns may not replay a start event after a renderer reload.
     for (const address of store.getActiveTurnAddresses()) watchActiveTurnSettlement(address)
 
     const unsubscribe = services.chatStream.subscribe({
@@ -528,27 +532,8 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       onRuntimeTurnUpdated: payload => {
         const address = matchingLifecycleAddress(store, payload)
         if (!address) return
-        const previousTurn = store.getTask(address)?.turn
         if (payload.task) store.syncRuntimeTask(address, payload.task)
-        if (payload.status === 'started') {
-          watchActiveTurnSettlement(address)
-          return
-        }
-        const turnId = payload.turnId
-        const execution = store.getTask(address)?.task?.executionState
-        // Native settlement cancels the active-turn watchdog. It also establishes
-        // that the transcript can recover output if the response event is lost.
-        if (
-          previousTurn?.active &&
-          turnId &&
-          (!previousTurn.id || previousTurn.id === turnId) &&
-          payload.task?.executionState?.outcome &&
-          execution?.latestTurnId === turnId &&
-          execution.outcome
-        ) {
-          store.settleFirstTurn(address, turnId, execution.outcome)
-          void reconcileTerminalTranscript(address, execution.outcome, turnId, true)
-        }
+        if (payload.status === 'started') watchActiveTurnSettlement(address)
       },
       onChatStart: payload => {
         const address = matchingLifecycleAddress(store, payload)
