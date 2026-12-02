@@ -87,7 +87,10 @@ class _CrawlDocumentResponses:
 
     def status_for(self, frame) -> int | None:
         # A newly created iframe can receive its response before committing its URL.
-        if frame.url == "about:blank" or frame.url.startswith(("http://", "https://")):
+        # A paused frame target keeps the URL empty until the response commits.
+        if frame.url in ("", "about:blank") or frame.url.startswith(
+            ("http://", "https://")
+        ):
             return self.statuses.get(frame)
         return None
 
