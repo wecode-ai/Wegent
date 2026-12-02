@@ -280,6 +280,8 @@ export interface ConnectionProvider {
     input: {
       source: ConnectionSource
       checkpoint: ConnectionCheckpoint
+      /** Durable observation identity for correlating collection diagnostics. */
+      observationId?: string
       committedCheckpoint?: ConnectionCheckpoint
       force?: boolean
       /** Host-derived demand from active Git review-feedback consumers. */

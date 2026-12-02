@@ -134,9 +134,32 @@ impl RuntimeWorkRpcHandler {
             };
             if !self.is_current_local_task_execution(task_id, execution_id)
                 || link.thread_id.as_deref() != Some(thread_id)
-                || state.phase != NativeExecutionPhase::Starting
-                || state.turn_id.is_some()
             {
+                return;
+            }
+            let starting = state.phase == NativeExecutionPhase::Starting && state.turn_id.is_none();
+            let already_started = state.phase == NativeExecutionPhase::Running
+                && state.turn_id.as_deref() == Some(turn_id)
+                && state.request_turn_id.as_deref() == Some(turn_id);
+            if !starting && !already_started {
+                return;
+            }
+            if request
+                .extra
+                .contains_key(command_journal::INTERRUPTED_TURN)
+            {
+                let stored_request = &mut link.runtime_handle["executionRequest"];
+                if request
+                    .extra
+                    .get("runtime_command_id")
+                    .is_some_and(|id| stored_request["runtime_command_id"] == *id)
+                {
+                    // Keep the exact turn durable even before the async receipt update.
+                    stored_request[command_journal::CONTINUATION_BINDING] =
+                        json!({"threadId":thread_id,"turnId":turn_id});
+                }
+            }
+            if !starting {
                 return;
             }
             state.phase = NativeExecutionPhase::Running;

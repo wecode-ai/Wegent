@@ -7,11 +7,11 @@ import {
 } from '../controls/ScrollArea'
 import { ArrowRightToLine, CircleAlert, Copy, CopyCheck, TextWrap } from 'lucide-react'
 import type { CSSProperties, HTMLProps, ReactNode } from 'react'
-import { memo, useRef, useState } from 'react'
+import { memo, useContext, useRef, useState } from 'react'
 import { useDeadlineExpired } from '../clock'
 import { Button as ControlButton } from './Button'
 import { codeThemeCSS } from './codeTheme'
-import { useMarkdownServices } from './MarkdownServices'
+import { MarkdownOutputActionContext, useMarkdownServices } from './MarkdownServices'
 import { useCodeHighlight } from './useCodeHighlight'
 
 import type { HighlightedCode } from './highlightCode'
@@ -68,7 +68,8 @@ export function MarkdownCodeBlock({
   isStreaming = false,
   sourceLine,
 }: MarkdownCodeBlockProps) {
-  const { copyText, onCopy, translate: t, theme } = useMarkdownServices()
+  const { copyText, translate: t, theme } = useMarkdownServices()
+  const onOutputAction = useContext(MarkdownOutputActionContext)
   const [copyFeedback, setCopyFeedback] = useState<{
     status: 'idle' | 'copied' | 'failed'
     until?: number
@@ -107,7 +108,7 @@ export function MarkdownCodeBlock({
     if (request === copyRequest.current) {
       setCopyFeedback({ status: 'copied', until: Date.now() + 1500 })
     }
-    onCopy?.()
+    onOutputAction?.('copy', 'code_block')
   }
 
   const toggleWrapLines = () => {

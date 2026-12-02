@@ -111,6 +111,7 @@ export interface AnalyticsEventMap
   conversation_first_turn_settled: Pick<ConversationLaunchProperties, 'launch_id'> & {
     result: TelemetryResult
   }
+  invited_issue_detail_viewed: Record<string, never>
   delivery_entry_shown: Record<string, never>
   delivery_dialog_opened: Record<string, never>
   delivery_submit_requested: DeliveryAttemptProperties
@@ -292,7 +293,7 @@ export interface AnalyticsEventMap
   ai_output_action_completed: {
     action: 'copy' | 'open_file' | 'run' | 'apply' | 'expand' | 'accept' | 'reject'
     source: 'chat' | 'workbench' | 'board'
-    output_kind?: 'assistant_message'
+    output_kind?: 'assistant_message' | 'code_block' | 'table'
   }
   generation_regenerated: {
     execution_target: ExecutionTarget
@@ -383,6 +384,7 @@ export const ANALYTICS_EVENT_PROPERTY_KEYS: {
   conversation_launch_failed: [...LAUNCH_KEYS, 'failure_stage'],
   conversation_created: LAUNCH_KEYS,
   conversation_first_turn_settled: ['launch_id', 'result'],
+  invited_issue_detail_viewed: [],
   delivery_entry_shown: [],
   delivery_dialog_opened: [],
   delivery_submit_requested: DELIVERY_ATTEMPT_KEYS,
@@ -677,7 +679,7 @@ export const ANALYTICS_EVENT_VALUE_CONSTRAINTS: {
   ai_output_action_completed: {
     action: ['copy', 'open_file', 'run', 'apply', 'expand', 'accept', 'reject'],
     source: ['chat', 'workbench', 'board'],
-    output_kind: ['assistant_message'],
+    output_kind: ['assistant_message', 'code_block', 'table'],
   },
   generation_regenerated: {
     execution_target: EXECUTION_TARGETS,

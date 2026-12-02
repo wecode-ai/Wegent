@@ -22,6 +22,7 @@ import { BrowserTaskDrafts } from './issue-detail/BrowserTaskDrafts'
 import { saveProjectBoardViews } from './project-board/saveProjectBoardViews'
 import { RuntimeConfigurationProvider } from './runtime-profile/RuntimeConfigurationProvider'
 import { useMemo } from 'react'
+import { InvitedIssuePanel } from './issue-detail/InvitedIssuePanel'
 
 import { collaborationMessages, createCollaborationTranslator } from './i18n'
 import { collaborationTestIds } from './testIds'
@@ -380,7 +381,11 @@ export function CollaborationApp({
 
   if (selectedIssue?.invited_only) {
     return (
-      <section
+      <InvitedIssuePanel
+        key={selectedIssue.id}
+        issue={selectedIssue}
+        requestedIssueId={host.location.issueId}
+        onViewed={host.onInvitedIssueViewed}
         className="collaboration-app collaboration-app-project issue-drawer-workspace"
         data-testid={collaborationTestIds.root}
       >
@@ -410,7 +415,7 @@ export function CollaborationApp({
             onError={() => commands.reportError(messages.loadFailed)}
           />
         </IssueDescriptionLoadContext.Provider>
-      </section>
+      </InvitedIssuePanel>
     )
   }
 

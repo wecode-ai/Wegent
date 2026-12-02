@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { chmod, copyFile, mkdir, readFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -51,6 +52,43 @@ async function usePreparedFixture(resultDir, timeoutMs) {
   ])
   await chmod(join(sourceRoot, 'store-helper'), 0o755)
   return { archive, sourceRoot }
+}
+
+async function connectCloudRuntimeRpc(cloud, timeoutMs) {
+  const { io } = createRequire(
+    new URL('../../../../packages/chat-core/package.json', import.meta.url)
+  )(process.env.WEWORK_E2E_SOCKET_IO_CLIENT || 'socket.io-client')
+  const socket = io(`${cloud.backendUrl}/wework-runtime`, {
+    path: '/socket.io',
+    transports: ['websocket'],
+    auth: { token: cloud.authToken },
+    autoConnect: false,
+    forceNew: true,
+    reconnection: false,
+    timeout: timeoutMs,
+  })
+  await new Promise((resolvePromise, reject) => {
+    socket.once('connect', resolvePromise)
+    socket.once('connect_error', reject)
+    socket.connect()
+  })
+  return {
+    async call(method, params) {
+      const ack = await socket.timeout(timeoutMs).emitWithAck('runtime:request', {
+        type: 'request',
+        id: randomUUID(),
+        method,
+        params,
+        device_id: CLOUD_DEVICE_ID,
+        timeout_seconds: timeoutMs / 1000,
+      })
+      assert.equal(ack.ok, true, `${method}: ${ack.error?.message}`)
+      return ack.result
+    },
+    close() {
+      socket.disconnect()
+    },
+  }
 }
 
 export async function verifyDwsCloudAccount({
@@ -137,6 +175,123 @@ export async function verifyDwsCloudAccount({
     'DWS automatic grants for both cloud and remote executors were not saved'
   )
   await invoke(command, 'synthetic-corp:synthetic-user')
+  // Migrate the second pre-seeded DWS account so the cloud device holds two
+  // concurrent DingTalk grants, then verify real plugin.auth.accounts
+  // enumeration and explicit --profile execution end-to-end.
+  assert.equal(JSON.parse((await store('select-other')).stdout).verified, true)
+  const otherConnection = await waitForValue(
+    () => api('/plugin-connections'),
+    list =>
+      list.some(
+        item =>
+          item.installed_plugin_id === installedId &&
+          item.account_id === 'synthetic-corp:other-user' &&
+          item.status === 'connected' &&
+          item.device_ids.includes(CLOUD_DEVICE_ID)
+      ),
+    timeoutMs,
+    'Second DWS account did not enroll and grant to the cloud executor'
+  ).then(list =>
+    list.find(
+      item =>
+        item.installed_plugin_id === installedId && item.account_id === 'synthetic-corp:other-user'
+    )
+  )
+  await invoke(command, 'plugin_auth_account_selection_required')
+  const cloudRuntime = await connectCloudRuntimeRpc(cloud, timeoutMs)
+  try {
+    const providerId = '@wegent/dsh-connection-dingtalk/dingtalk'
+    const readiness = await waitForValue(
+      () => cloudRuntime.call('runtime.connections.readiness', { providerId }),
+      value => value?.status === 'identity_required' && value.candidates?.length === 2,
+      timeoutMs,
+      'Cloud DingTalk connection readiness did not enumerate both granted accounts'
+    )
+    assert.deepEqual(readiness.candidates.map(candidate => candidate.profile).sort(), [
+      'synthetic-corp:other-user',
+      'synthetic-corp:synthetic-user',
+    ])
+    const explicitReadiness = await cloudRuntime.call('runtime.connections.readiness', {
+      providerId,
+      profile: 'synthetic-corp:other-user',
+    })
+    assert.equal(explicitReadiness.status, 'ready')
+    assert.equal(explicitReadiness.identity?.profile, 'synthetic-corp:other-user')
+    const catalog = await cloudRuntime.call('runtime.connections.catalog', {})
+    const dingtalkProvider = catalog.items.find(item => item.id === providerId)
+    assert.ok(dingtalkProvider, 'Cloud DingTalk connection provider must exist in catalog')
+    const dependency = dingtalkProvider.dependencies.find(item => item.alias === 'dingtalk')
+    assert.ok(
+      dependency?.resolved,
+      'Cloud DingTalk dependency must resolve to the installed plugin'
+    )
+    const resolvedSource = {
+      marketplaceId: dependency.resolved.marketplaceId,
+      pluginId: dependency.resolved.pluginId,
+    }
+    const listedProfiles = await cloudRuntime.call('runtime.connections.cli', {
+      providerId: dingtalkProvider.id,
+      dependencyAlias: dependency.alias,
+      source: resolvedSource,
+      expectedVersion: dependency.resolved.version,
+      operation: 'callTool',
+      tool: 'listProfiles',
+      arguments: {},
+    })
+    assert.equal(listedProfiles.currentProfile, null)
+    assert.deepEqual(
+      listedProfiles.profiles.map(entry => ({
+        profile: entry.profile,
+        isCurrent: entry.isCurrent,
+        isOrgCurrent: entry.isOrgCurrent,
+        status: entry.status,
+      })),
+      [
+        {
+          profile: 'synthetic-corp:other-user',
+          isCurrent: false,
+          isOrgCurrent: false,
+          status: 'active',
+        },
+        {
+          profile: 'synthetic-corp:synthetic-user',
+          isCurrent: false,
+          isOrgCurrent: false,
+          status: 'active',
+        },
+      ]
+    )
+    const explicitStatus = await cloudRuntime.call('runtime.connections.cli', {
+      providerId: dingtalkProvider.id,
+      dependencyAlias: dependency.alias,
+      source: resolvedSource,
+      expectedVersion: dependency.resolved.version,
+      operation: 'callTool',
+      tool: 'authStatus',
+      arguments: { profile: 'synthetic-corp:other-user' },
+    })
+    assert.deepEqual(explicitStatus, {
+      success: true,
+      authenticated: true,
+      token_valid: true,
+      user_id: 'other-user',
+      corp_id: 'synthetic-corp',
+    })
+  } finally {
+    cloudRuntime.close()
+  }
+  const latestOther = (await api('/plugin-connections')).find(
+    item => item.id === otherConnection.id
+  )
+  await api(`/plugin-connections/${otherConnection.id}/devices/${CLOUD_DEVICE_ID}`, 'DELETE', {
+    expected_revision: latestOther.revision,
+  })
+  await waitForValue(
+    () => api('/plugin-connections'),
+    list => !list.find(item => item.id === otherConnection.id).device_ids.includes(CLOUD_DEVICE_ID),
+    timeoutMs,
+    'Second DWS cloud grant was not revoked'
+  )
   const latest = (await api('/plugin-connections')).find(item => item.id === connection.id)
   await api(`/plugin-connections/${connection.id}/devices/${CLOUD_DEVICE_ID}`, 'DELETE', {
     expected_revision: latest.revision,

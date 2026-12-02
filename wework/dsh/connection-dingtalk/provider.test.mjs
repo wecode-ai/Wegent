@@ -973,3 +973,156 @@ test('read operations preserve collection checkpoints and actual native errors',
     )
   }
 })
+
+test('resolves own identity through getSelf when listProfiles omits userName', async () => {
+  const calls = []
+  const ctx = {
+    cli: {
+      async callTool(alias, input) {
+        assert.equal(alias, 'dingtalk')
+        calls.push(structuredClone(input))
+        if (input.tool === 'listProfiles')
+          return {
+            currentProfile: 'corp:user',
+            profiles: [
+              {
+                profile: 'corp:user',
+                corpId: 'corp',
+                userId: 'user',
+                isCurrent: true,
+                isOrgCurrent: true,
+                status: 'active',
+              },
+            ],
+          }
+        if (input.tool === 'getSelf')
+          return {
+            success: true,
+            result: [{ orgEmployeeModel: { openDingTalkId: 'own-from-get-self' } }],
+          }
+        if (input.tool === 'listMentions')
+          return {
+            result: {
+              conversationMessagesList: [
+                conversation('selected', false, 'alice'),
+                conversation('selected', false, 'own-from-get-self'),
+              ],
+              hasMore: false,
+              nextCursor: '0',
+            },
+          }
+        if (input.tool === 'listConversation')
+          return {
+            contractVersion: 'im.message-list.v1',
+            paginationKnown: true,
+            hasMore: false,
+            complete: true,
+            failedCount: 0,
+            failures: [],
+            messages: [
+              nativeMessage('own-msg', { senderId: 'own-from-get-self' }),
+              nativeMessage('other-msg', { senderId: 'alice' }),
+            ],
+          }
+        assert.fail(`Unexpected operation: ${input.tool}`)
+      },
+    },
+  }
+  const source = readSource('group')
+  const provider = createProvider()
+  assert.deepEqual(await provider.validate(ctx, source), source)
+  const collected = await provider.collect(ctx, {
+    source,
+    checkpoint: { after: source.enabledAfter, until: '2026-10-25T00:00:00Z', cursor: '0' },
+  })
+  assert.equal(collected.events.length, 1)
+  assert.equal(collected.events[0].senderId, 'alice')
+  const history = await provider.readSource(ctx, { source, query: { limit: 2 } })
+  assert.equal(history.items.length, 2)
+  assert.equal(history.items.find(item => item.id === 'own-msg')?.isOwn, true)
+  assert.equal(history.items.find(item => item.id === 'other-msg')?.isOwn, false)
+  assert.equal(calls.filter(call => call.tool === 'searchUsers').length, 0)
+  assert.equal(calls.filter(call => call.tool === 'getSelf').length, 1)
+})
+
+test('check and readiness enrich missing account display names via getSelf with cache and fallback', async () => {
+  const authTarget = { pluginKey: 'dingtalk', connectorSlug: 'dingtalk-access' }
+  const calls = []
+  let failGetSelf = false
+  const ctx = {
+    cli: {
+      async describe(alias) {
+        assert.equal(alias, 'dingtalk')
+        return authTarget
+      },
+      async callTool(alias, input) {
+        assert.equal(alias, 'dingtalk')
+        calls.push(input.tool)
+        if (input.tool === 'componentInfo') return { version: '1.0.58', componentSource: 'managed' }
+        if (input.tool === 'authStatus')
+          return {
+            success: true,
+            authenticated: true,
+            token_valid: true,
+            corp_id: 'corp',
+            user_id: 'user',
+          }
+        if (input.tool === 'listProfiles')
+          return {
+            currentProfile: 'corp:user',
+            profiles: [
+              {
+                profile: 'corp:user',
+                corpId: 'corp',
+                userId: 'user',
+                isCurrent: true,
+                isOrgCurrent: true,
+                status: 'active',
+              },
+            ],
+          }
+        if (input.tool === 'getSelf') {
+          if (failGetSelf) throw new Error('temporary network error')
+          return {
+            success: true,
+            result: [
+              {
+                orgEmployeeModel: {
+                  openDingTalkId: 'own-from-get-self',
+                  orgUserName: 'Alice Zhang',
+                  orgName: 'Acme Corp',
+                },
+              },
+            ],
+          }
+        }
+        assert.fail(`Unexpected operation: ${input.tool}`)
+      },
+    },
+  }
+
+  const provider = createProvider()
+  const first = await provider.check(ctx)
+  assert.equal(first.status, 'ready')
+  assert.equal(first.profile, 'corp:user')
+  assert.equal(first.accountName, 'Alice Zhang')
+  assert.equal(first.organizationName, 'Acme Corp')
+
+  const second = await provider.check(ctx)
+  assert.equal(second.accountName, 'Alice Zhang')
+  assert.equal(second.organizationName, 'Acme Corp')
+  assert.equal(calls.filter(tool => tool === 'getSelf').length, 1)
+
+  const readiness = await provider.check(ctx, { readiness: true })
+  assert.equal(readiness.status, 'ready')
+  assert.equal(readiness.identity.accountName, 'Alice Zhang')
+  assert.equal(readiness.identity.organizationName, 'Acme Corp')
+  assert.equal(calls.filter(tool => tool === 'getSelf').length, 1)
+
+  failGetSelf = true
+  const fallback = await createProvider().check(ctx)
+  assert.equal(fallback.status, 'ready')
+  assert.equal(fallback.profile, 'corp:user')
+  assert.equal(fallback.accountName, undefined)
+  assert.equal(fallback.organizationName, undefined)
+})

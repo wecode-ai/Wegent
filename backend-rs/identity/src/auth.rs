@@ -44,6 +44,91 @@ impl AppAuthenticator {
 #[derive(Debug)]
 pub struct SessionUser(pub UserRow);
 
+/// An active account authenticated by a session or a personal device API key.
+/// Only endpoints used directly by an Executor should select this principal.
+#[derive(Debug)]
+pub struct RuntimeAccount {
+    user: UserRow,
+    pub via_device_key: bool,
+}
+
+const INVALID_RUNTIME_API_KEY: &str = "Wegent-Runtime-Invalid-Api-Key";
+
+impl From<SessionUser> for RuntimeAccount {
+    fn from(session: SessionUser) -> Self {
+        Self {
+            user: session.0,
+            via_device_key: false,
+        }
+    }
+}
+
+impl Deref for RuntimeAccount {
+    type Target = UserRow;
+
+    fn deref(&self) -> &Self::Target {
+        &self.user
+    }
+}
+
+impl brz_http_server::Authenticator<RuntimeAccount> for AppAuthenticator {
+    async fn authenticate<'a>(
+        &'a self,
+        request: brz_http_server::AuthRequest<'a>,
+    ) -> Result<RuntimeAccount, brz_http_server::AuthFailure> {
+        let authorization = request
+            .header("authorization")
+            .and_then(|value| std::str::from_utf8(value).ok());
+        let Some(key) = bearer_credential(authorization).filter(|key| key.starts_with("wg-"))
+        else {
+            return <Self as brz_http_server::Authenticator<SessionUser>>::authenticate(
+                self, request,
+            )
+            .await
+            .map(RuntimeAccount::from);
+        };
+        let user = crate::flexible_auth::verify_api_key(&self.state.mysql, key)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "runtime API key lookup failed");
+                brz_http_server::AuthFailure::Internal
+            })?
+            .ok_or_else(|| {
+                brz_http_server::AuthFailure::invalid_credentials(INVALID_RUNTIME_API_KEY)
+            })?;
+        Ok(RuntimeAccount {
+            user,
+            via_device_key: true,
+        })
+    }
+
+    fn api_log_id<'a>(
+        &'a self,
+        principal: &'a RuntimeAccount,
+    ) -> Option<&'a dyn std::fmt::Display> {
+        Some(&principal.user_name)
+    }
+
+    fn reject(
+        &self,
+        request: brz_http_server::AuthRequest<'_>,
+        failure: brz_http_server::AuthFailure,
+        arena: &brz_http_server::EphemeralBytesArena,
+    ) -> brz_http_server::Response {
+        use brz_http_server::IntoHttpError as _;
+        if matches!(
+            failure,
+            brz_http_server::AuthFailure::InvalidCredentials {
+                challenge: INVALID_RUNTIME_API_KEY,
+            }
+        ) {
+            return crate::http_compat::FastApiError::unauthorized("Invalid or expired API key")
+                .into_http_error(arena);
+        }
+        <Self as brz_http_server::Authenticator<SessionUser>>::reject(self, request, failure, arena)
+    }
+}
+
 /// Session principal for endpoints whose source `get_current_user` shares the
 /// request-scoped SQLAlchemy session with the endpoint body.
 ///
@@ -557,260 +642,8 @@ pub enum AuthFailure {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use jsonwebtoken::EncodingKey;
-
-    fn config() -> AuthConfig {
-        AuthConfig {
-            jwt_key: "test-key".to_string(),
-            legacy_jwt_keys: Vec::new(),
-            algorithm: "HS256".to_string(),
-        }
-    }
-
-    fn header(value: &'static str) -> Option<&'static str> {
-        Some(value)
-    }
-
-    fn token_for(claims: serde_json::Value) -> String {
-        let header = jsonwebtoken::Header::new(Algorithm::HS256);
-        let key = EncodingKey::from_secret("test-key".as_bytes());
-        jsonwebtoken::encode(&header, &claims, &key).unwrap()
-    }
-
-    #[test]
-    fn extracts_bearer_token() {
-        assert_eq!(
-            extract_authorization_token(header("Bearer abc.def")),
-            "abc.def"
-        );
-        assert_eq!(extract_authorization_token(header("bearer abc")), "abc");
-        assert_eq!(extract_authorization_token(header("abc")), "abc");
-        assert_eq!(extract_authorization_token(None), "");
-    }
-
-    /// The recorded source sends one `COM_QUERY` with the user name inlined.
-    #[test]
-    fn by_name_lookup_matches_the_recorded_text_protocol_statement() {
-        assert_eq!(
-            user_by_name_text_query("qindi"),
-            "SELECT users.id AS users_id, users.user_name AS users_user_name, users.password_hash AS users_password_hash, users.email AS users_email, users.git_info AS users_git_info, users.is_active AS users_is_active, users.`role` AS users_role, users.auth_source AS users_auth_source, users.preferences AS users_preferences, users.created_at AS users_created_at, users.updated_at AS users_updated_at \nFROM users \nWHERE users.user_name = 'qindi' \n LIMIT 1"
-        );
-    }
-
-    #[test]
-    fn quote_literal_escapes_like_pymysql() {
-        assert_eq!(quote_literal("o'brien\\x"), "'o\\'brien\\\\x'");
-        assert_eq!(quote_literal("微博"), "'微博'");
-    }
-
-    #[test]
-    fn bearer_credential_matches_source_scheme() {
-        assert_eq!(bearer_credential(header("Bearer abc")), Some("abc"));
-        assert_eq!(bearer_credential(header("bearer abc")), Some("abc"));
-        assert_eq!(bearer_credential(header("BEARER abc")), Some("abc"));
-        // Only the scheme selects the branch; the credential itself is
-        // forwarded verbatim, including an empty one.
-        assert_eq!(bearer_credential(header("Bearer ")), Some(""));
-        assert_eq!(bearer_credential(header("Bearer")), Some(""));
-        assert_eq!(bearer_credential(header("abc")), None);
-        assert_eq!(bearer_credential(header("Basic abc")), None);
-        assert_eq!(bearer_credential(header("")), None);
-        assert_eq!(bearer_credential(None), None);
-    }
-
-    /// The recorded representative sends no `Authorization` header, which the
-    /// source scheme rejects with `401 "Not authenticated"` before any
-    /// verification or user lookup runs.
-    #[tokio::test]
-    async fn missing_bearer_credential_is_not_authenticated() {
-        let mysql = crate::sql_test_support::KindQueryCapture::default();
-        for (authorization, label) in [
-            (None, "no header"),
-            (header(""), "empty header"),
-            (header("Basic abc"), "non-bearer scheme"),
-        ] {
-            let error = get_current_user(&config(), &mysql, authorization)
-                .await
-                .err()
-                .unwrap_or_else(|| panic!("{label} must be rejected"));
-            assert!(
-                matches!(error, AuthFailure::NotAuthenticated),
-                "{label} reports the wrong failure"
-            );
-        }
-        assert!(
-            mysql.queries().is_empty(),
-            "the scheme rejects before the user lookup"
-        );
-    }
-
-    /// An empty `Bearer` credential reaches verification and reports the
-    /// invalid-credential detail instead.
-    #[tokio::test]
-    async fn empty_bearer_credential_is_invalid_credentials() {
-        let mysql = crate::sql_test_support::KindQueryCapture::default();
-        for value in ["Bearer ", "Bearer"] {
-            let error = get_current_user(&config(), &mysql, header(value))
-                .await
-                .err()
-                .unwrap_or_else(|| panic!("{value:?} must be rejected"));
-            assert!(
-                matches!(error, AuthFailure::InvalidCredentials),
-                "{value:?} reports the wrong failure"
-            );
-        }
-    }
-
-    #[test]
-    fn session_reject_details_follow_the_failure() {
-        for (failure, detail) in [
-            (AuthFailure::NotAuthenticated, "Not authenticated"),
-            (
-                AuthFailure::InvalidCredentials,
-                "Could not validate credentials",
-            ),
-            (AuthFailure::UserNotActivated, "User not activated"),
-        ] {
-            assert_eq!(session_auth_detail(session_auth_failure(failure)), detail);
-        }
-    }
-
-    #[test]
-    fn verifies_session_token_and_rejects_scoped_tokens() {
-        let token = token_for(serde_json::json!({"sub": "guofeng10"}));
-        assert_eq!(verify_token(&config(), &token).unwrap(), "guofeng10");
-
-        let scoped = token_for(serde_json::json!({"sub": "u", "scope": "read"}));
-        assert!(verify_token(&config(), &scoped).is_err());
-
-        let service = token_for(serde_json::json!({"sub": "u", "token_use": "api_key"}));
-        assert!(verify_token(&config(), &service).is_err());
-
-        let wework = token_for(serde_json::json!({"sub": "u", "token_use": "wework_access"}));
-        assert_eq!(verify_token(&config(), &wework).unwrap(), "u");
-    }
-
-    /// The deferred principal resolves only the credential; the handler runs
-    /// the user lookup on its writer transaction with the same 401 mapping.
-    #[test]
-    fn deferred_session_principal_keeps_the_source_credential_failures() {
-        assert!(matches!(
-            verify_session_token(&config(), None),
-            Err(AuthFailure::NotAuthenticated)
-        ));
-        assert!(matches!(
-            verify_session_token(&config(), header("Basic abc")),
-            Err(AuthFailure::NotAuthenticated)
-        ));
-        assert!(matches!(
-            verify_session_token(&config(), header("Bearer not-a-jwt")),
-            Err(AuthFailure::InvalidCredentials)
-        ));
-        let token = token_for(serde_json::json!({"sub": "shangpeng"}));
-        let authorization = format!("Bearer {token}");
-        assert_eq!(
-            verify_session_token(&config(), Some(authorization.as_str())).ok(),
-            Some("shangpeng".to_string())
-        );
-    }
-
-    #[test]
-    fn present_exp_and_nbf_are_validated_without_leeway() {
-        // python-jose's default decode options validate a present `exp`/`nbf`
-        // with zero leeway, so a session token the source rejects must not pass
-        // here on `jsonwebtoken`'s 60-second default leeway or its skipped `nbf`.
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock after the epoch")
-            .as_secs() as i64;
-
-        let expired = token_for(serde_json::json!({"sub": "u", "exp": now - 30}));
-        assert!(verify_token(&config(), &expired).is_err());
-
-        let not_yet_valid = token_for(serde_json::json!({"sub": "u", "nbf": now + 30}));
-        assert!(verify_token(&config(), &not_yet_valid).is_err());
-
-        let current = token_for(serde_json::json!({"sub": "u", "exp": now + 30, "nbf": now - 30}));
-        assert_eq!(verify_token(&config(), &current).unwrap(), "u");
-    }
-
-    #[test]
-    fn rejects_wrong_signature_and_missing_sub() {
-        let foreign = {
-            let header = jsonwebtoken::Header::new(Algorithm::HS256);
-            let key = EncodingKey::from_secret("other-key".as_bytes());
-            jsonwebtoken::encode(&header, &serde_json::json!({"sub": "u"}), &key).unwrap()
-        };
-        assert!(verify_token(&config(), &foreign).is_err());
-
-        let missing_sub = token_for(serde_json::json!({"n": 1}));
-        assert!(verify_token(&config(), &missing_sub).is_err());
-    }
-
-    #[test]
-    fn python_scope_truthiness_matches_session_classification() {
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../tests/fixtures/jwt-python-jose.json")).unwrap();
-        for case in fixture["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|case| case["name"].as_str().unwrap().starts_with("scope_"))
-        {
-            assert_eq!(
-                verify_token(&config(), &token_for(case["claims"].clone())).is_ok(),
-                case["session_valid"].as_bool().unwrap(),
-                "Python session case {}",
-                case["name"]
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn reader_failure_stays_a_server_error() {
-        let mysql = crate::sql_test_support::KindQueryCapture::failing_reads();
-        let token = token_for(serde_json::json!({"sub":"u"}));
-        let authorization = format!("Bearer {token}");
-        let failure = get_current_user(&config(), &mysql, Some(&authorization))
-            .await
-            .expect_err("reader must fail");
-        assert!(matches!(failure, AuthFailure::Dependency));
-        assert_eq!(mysql.queries().len(), 1);
-
-        use brz_http_server::IntoHttpError as _;
-        let arena = brz_http_server::EphemeralBytesArena::new(256);
-        let response = session_auth_error(failure).into_http_error(&arena);
-        assert_eq!(
-            response.status(),
-            brz_http_server::StatusCode::INTERNAL_SERVER_ERROR
-        );
-    }
-
-    #[test]
-    fn unsupported_configured_algorithm_cannot_fall_back_to_hs256() {
-        let token = token_for(serde_json::json!({"sub":"u"}));
-        let mut config = config();
-        config.algorithm = "RS256".to_string();
-        assert!(verify_token(&config, &token).is_err());
-    }
-
-    #[test]
-    fn rotates_to_legacy_keys() {
-        let config = AuthConfig {
-            jwt_key: "new-key".to_string(),
-            legacy_jwt_keys: vec!["old-key".to_string()],
-            algorithm: "HS256".to_string(),
-        };
-        let legacy = {
-            let header = jsonwebtoken::Header::new(Algorithm::HS256);
-            let key = EncodingKey::from_secret("old-key".as_bytes());
-            jsonwebtoken::encode(&header, &serde_json::json!({"sub": "legacy-user"}), &key).unwrap()
-        };
-        assert_eq!(verify_token(&config, &legacy).unwrap(), "legacy-user");
-    }
-}
+#[path = "auth_tests.rs"]
+mod tests;
 
 #[cfg(test)]
 mod scope_contract_tests {

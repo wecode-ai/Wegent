@@ -9,6 +9,7 @@ import copy
 import json
 import time
 from threading import Event, Lock
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import httpx
@@ -207,7 +208,7 @@ class TestSandboxManager:
             manager,
             "_terminate_sandbox_locked",
             new_callable=AsyncMock,
-            return_value=(True, "terminated"),
+            return_value={"deleted": True, "redis_cleared": True},
         )
 
         mocker.patch.object(
@@ -246,7 +247,7 @@ class TestSandboxManager:
             manager,
             "_terminate_sandbox_locked",
             new_callable=AsyncMock,
-            return_value=(True, "terminated"),
+            return_value={"deleted": True, "redis_cleared": True},
         )
 
         result = await manager.cleanup_stale_sandboxes(inactive_hours=24)
@@ -325,7 +326,7 @@ class TestSandboxManager:
             manager,
             "_terminate_sandbox_locked",
             new_callable=AsyncMock,
-            return_value=(True, "terminated"),
+            return_value={"deleted": True},
         )
 
         result = await manager.cleanup_stale_sandboxes(inactive_hours=24)
@@ -384,7 +385,7 @@ class TestSandboxManager:
         mocker.patch.object(
             manager._repository,
             "load_sandbox",
-            side_effect=lambda _: copy.copy(current),
+            side_effect=lambda _key, **_kwargs: copy.copy(current),
         )
         save_sandbox = mocker.patch.object(
             manager._repository, "save_sandbox", side_effect=save
@@ -428,7 +429,7 @@ class TestSandboxManager:
             assert result["deleted"][0]["sandbox_id"] == "12345"
         renewed, error = await asyncio.wait_for(keep_alive, timeout=2)
         assert renewed is None
-        assert error == "Sandbox 012345 not found"
+        assert error == "Sandbox 12345 not found"
         assert save_sandbox.call_count == 2
 
     # ----- create_sandbox Tests -----
@@ -510,6 +511,96 @@ class TestSandboxManager:
         assert sandbox is not None
         assert sandbox.sandbox_id == "12345"
         ensure_workspace.assert_awaited_once_with(sandbox)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure_stage", ["workspace", "skills", "save"])
+    async def test_create_sandbox_cannot_report_reuse_after_losing_ownership_or_storage(
+        self, sandbox_manager_with_mock_redis, sample_sandbox, mocker, failure_stage
+    ):
+        manager = sandbox_manager_with_mock_redis
+        lease = SimpleNamespace(
+            lock_name="task-lifecycle:12345", owner_token="owner", lost=asyncio.Event()
+        )
+        mocker.patch.object(
+            manager, "_acquire_task_lifecycle_lease", return_value=(lease, None)
+        )
+        mocker.patch.object(manager, "_release_task_lifecycle_lease")
+        mocker.patch.object(
+            manager._repository, "load_sandbox", return_value=sample_sandbox
+        )
+        mocker.patch.object(
+            manager._health_checker, "check_health_sync", return_value=True
+        )
+        save = mocker.patch.object(
+            manager._repository, "save_sandbox", return_value=False
+        )
+
+        async def prepare_workspace(sandbox):
+            if failure_stage == "workspace":
+                lease.lost.set()
+
+        async def prepare_skills(sandbox, url):
+            if failure_stage == "skills":
+                lease.lost.set()
+
+        mocker.patch.object(
+            manager, "_ensure_sandbox_workspace", side_effect=prepare_workspace
+        )
+        skills = mocker.patch.object(
+            manager, "_prepare_sandbox_skills", side_effect=prepare_skills
+        )
+
+        _, error = await manager.create_sandbox(
+            shell_type="ClaudeCode",
+            user_id=100,
+            user_name="testuser",
+            metadata={"task_id": 12345},
+        )
+
+        assert error is not None and "retry the request" in error
+        assert save.call_count == int(failure_stage == "save")
+        assert skills.await_count == int(failure_stage != "workspace")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("storage_failure", ["read", "write"])
+    async def test_create_sandbox_does_not_start_when_session_storage_fails(
+        self,
+        sandbox_manager_with_mock_redis,
+        mock_redis_client,
+        mocker,
+        storage_failure,
+    ):
+        manager = sandbox_manager_with_mock_redis
+        if storage_failure == "read":
+            mock_redis_client.hget.side_effect = OSError("Redis unavailable")
+        else:
+            from executor_manager.services.sandbox.repository import (
+                _SAVE_SANDBOX_WHILE_OWNED,
+            )
+
+            def fail_reservation(script, *_args):
+                if script == _SAVE_SANDBOX_WHILE_OWNED:
+                    raise OSError("Redis unavailable")
+                return 1
+
+            mock_redis_client.eval.side_effect = fail_reservation
+        start = mocker.patch.object(manager, "_start_sandbox_container")
+
+        _, error = await manager.create_sandbox(
+            shell_type="ClaudeCode",
+            user_id=100,
+            user_name="testuser",
+            metadata={"task_id": 12345},
+        )
+
+        from executor_manager.services.sandbox.manager import (
+            SandboxLifecycleUnavailable,
+        )
+
+        assert isinstance(error, SandboxLifecycleUnavailable)
+        start.assert_not_awaited()
+        if storage_failure == "read":
+            mock_redis_client.hset.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_create_sandbox_container_start_failure(
@@ -622,7 +713,7 @@ class TestSandboxManager:
         manager = sandbox_manager_with_mock_redis
         mock_redis_client.hget.return_value = None
 
-        async def start_container(sandbox):
+        async def start_container(sandbox, *, lease=None):
             sandbox.set_running("http://sandbox.example:8080")
 
         mocker.patch.object(
@@ -709,7 +800,7 @@ class TestSandboxManager:
         manager = sandbox_manager_with_mock_redis
         saved_sandboxes = {}
 
-        def load_sandbox(sandbox_id):
+        def load_sandbox(sandbox_id, *, require_definitive_result=False):
             return saved_sandboxes.get(str(sandbox_id))
 
         def save_sandbox(sandbox, *, lease_owner=None, **kwargs):
@@ -722,7 +813,7 @@ class TestSandboxManager:
         start_entered = asyncio.Event()
         release_start = asyncio.Event()
 
-        async def start_sandbox(sandbox):
+        async def start_sandbox(sandbox, *, lease=None):
             nonlocal start_count
             start_count += 1
             start_entered.set()
@@ -801,6 +892,49 @@ class TestSandboxManager:
         assert results[1][0].base_url == "http://localhost:10001"
         assert list(saved_sandboxes) == ["12345"]
         assert metadata["task_id"] == "00012345"
+
+    @pytest.mark.asyncio
+    async def test_cancelled_create_keeps_lifecycle_lease_until_start_finishes(
+        self, sandbox_manager_with_mock_redis, mocker
+    ):
+        manager = sandbox_manager_with_mock_redis
+        lease = SimpleNamespace(
+            lock_name="task-lifecycle:12345", owner_token="owner", lost=asyncio.Event()
+        )
+        mocker.patch.object(
+            manager, "_acquire_task_lifecycle_lease", return_value=(lease, None)
+        )
+        release = mocker.patch.object(manager, "_release_task_lifecycle_lease")
+        started = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def start_container(sandbox, *, lease=None):
+            started.set()
+            await finish.wait()
+            return "Container unavailable"
+
+        mocker.patch.object(
+            manager, "_start_sandbox_container", side_effect=start_container
+        )
+        creation = asyncio.create_task(
+            manager.create_sandbox(
+                shell_type="ClaudeCode",
+                user_id=100,
+                user_name="testuser",
+                metadata={"task_id": 12345},
+            )
+        )
+        await asyncio.wait_for(started.wait(), timeout=1)
+        creation.cancel()
+        await asyncio.sleep(0)
+        creation.cancel()
+        await asyncio.sleep(0)
+        release.assert_not_awaited()
+
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(creation, timeout=1)
+        release.assert_awaited_once_with(lease)
 
     # ----- _build_sandbox_task Tests -----
 
@@ -882,10 +1016,11 @@ class TestSandboxManager:
         assert task["bot"][0]["skill_refs"] == resolved.skill_refs
 
     @pytest.mark.asyncio
-    async def test_cold_sandbox_waits_for_required_skills_before_running(
-        self, sandbox_manager_with_mock_redis, sample_sandbox, mocker
+    @pytest.mark.parametrize("storage_failure", [None, "session", "skills"])
+    async def test_cold_sandbox_confirms_running_and_skill_state(
+        self, sandbox_manager_with_mock_redis, sample_sandbox, mocker, storage_failure
     ):
-        """A cold sandbox must stay pending until the executor confirms Skills."""
+        """Report successful startup only after saving its runtime and skills."""
         from executor_manager.models.sandbox import SandboxStatus
         from executor_manager.services.sandbox.skill_sync import ResolvedTaskSkills
 
@@ -944,18 +1079,88 @@ class TestSandboxManager:
             new_callable=AsyncMock,
             side_effect=bind_before_running,
         )
+        save = mocker.patch.object(
+            manager._repository,
+            "save_sandbox",
+            side_effect=[storage_failure != "session", storage_failure != "skills"],
+        )
+        mocker.patch(
+            "executor_manager.services.sandbox.manager.Sandbox.create",
+            return_value=sample_sandbox,
+        )
+        mocker.patch.object(manager._lifecycle_lock, "renew_owned", return_value=True)
+        mocker.patch.object(manager, "_ensure_sandbox_workspace", return_value=None)
+        mocker.patch.object(manager, "_restore_sandbox_after_create")
 
-        error = await manager._start_sandbox_container(sample_sandbox)
+        _, error = await manager.create_sandbox(
+            shell_type="ClaudeCode",
+            user_id=100,
+            user_name="testuser",
+            metadata={"task_id": 12345},
+        )
 
-        assert error is None
+        if storage_failure == "session":
+            assert error and "Could not publish sandbox" in error
+            bind.assert_not_awaited()
+            sync.assert_not_awaited()
+            executor.submit_executor.assert_not_called()
+            return
         assert sample_sandbox.status == SandboxStatus.RUNNING
-        assert sample_sandbox.metadata["skill_sync_status"] == "ready"
         assert sample_sandbox.metadata["heartbeat_monitoring"] == "active"
+        bind.assert_awaited_once_with("http://sandbox:8080", sample_sandbox.sandbox_id)
+
+        assert bool(error) == (storage_failure == "skills")
+        assert save.call_args.kwargs["previous_runtime"].sandbox_id == "12345"
+        assert sample_sandbox.metadata["skill_sync_status"] == "ready"
         assert (
             sample_sandbox.metadata["synced_skill_fingerprint"] == resolved.fingerprint
         )
-        bind.assert_awaited_once_with("http://sandbox:8080", sample_sandbox.sandbox_id)
         sync.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("lease_lost_at", ["submission", "readiness"])
+    async def test_cold_sandbox_does_not_publish_after_lease_loss(
+        self, sandbox_manager_with_mock_redis, mocker, lease_lost_at
+    ):
+        manager = sandbox_manager_with_mock_redis
+        lease = SimpleNamespace(
+            lock_name="task-lifecycle:12345", owner_token="owner", lost=asyncio.Event()
+        )
+        mocker.patch.object(
+            manager, "_acquire_task_lifecycle_lease", return_value=(lease, None)
+        )
+        mocker.patch.object(manager, "_release_task_lifecycle_lease")
+        mocker.patch.object(
+            manager._lifecycle_lock,
+            "renew_owned",
+            return_value=lease_lost_at != "submission",
+        )
+        executor = mocker.patch(
+            "executor_manager.services.sandbox.manager.ExecutorDispatcher.get_executor"
+        ).return_value
+        executor.submit_executor.return_value = {"status": "success"}
+        save = mocker.patch.object(
+            manager._repository, "save_sandbox", return_value=True
+        )
+        bind = mocker.patch.object(manager._runtime_binder, "bind")
+
+        async def ready(executor, container_name):
+            lease.lost.set()
+            return "http://sandbox:8080"
+
+        mocker.patch.object(manager, "_wait_for_container_ready", side_effect=ready)
+
+        _, error = await manager.create_sandbox(
+            shell_type="ClaudeCode",
+            user_id=100,
+            user_name="testuser",
+            metadata={"task_id": 12345},
+        )
+
+        assert error is not None and "lifecycle lock" in error
+        assert executor.submit_executor.call_count == int(lease_lost_at == "readiness")
+        save.assert_called_once()
+        bind.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_cold_sandbox_allows_optional_runtime_heartbeat_failure(
@@ -1425,14 +1630,68 @@ class TestSandboxManager:
         assert sandbox is None
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("runtime_status", ["success", "failed", "replaced"])
     async def test_get_sandbox_health_check_fails(
         self,
         sandbox_manager_with_mock_redis,
         mock_redis_client,
         sample_sandbox_redis_data,
         mocker,
+        runtime_status,
     ):
-        """Test stale sandbox metadata is cleared when health check fails."""
+        """Remove only the unhealthy runtime and return a healthy replacement."""
+        manager = sandbox_manager_with_mock_redis
+        mock_redis_client.hget.return_value = sample_sandbox_redis_data
+        check_health = mocker.patch.object(
+            manager._health_checker, "check_health_sync", return_value=False
+        )
+        if runtime_status == "replaced":
+            replacement = json.loads(sample_sandbox_redis_data)
+            replacement["container_name"] = "replacement"
+            replacement["base_url"] = "http://replacement:8080"
+            replacement_data = json.dumps(replacement)
+            mock_redis_client.hget.side_effect = [
+                sample_sandbox_redis_data,
+                replacement_data,
+                replacement_data,
+            ]
+            check_health.side_effect = lambda url: url == replacement["base_url"]
+        delete_sandbox = mocker.patch.object(
+            manager._repository, "delete_sandbox_if_current", return_value=True
+        )
+        executor = MagicMock()
+        executor.delete_executor.return_value = {"status": runtime_status}
+        executor.delete_executor_by_task_id.return_value = {"status": runtime_status}
+        mocker.patch(
+            "executor_manager.services.sandbox.manager.ExecutorDispatcher.get_executor",
+            return_value=executor,
+        )
+
+        sandbox = await manager.get_sandbox("12345", check_health=True)
+
+        if runtime_status == "replaced":
+            assert sandbox is not None
+            assert sandbox.container_name == replacement["container_name"]
+            check_health.assert_called_with(replacement["base_url"])
+            executor.delete_executor.assert_not_called()
+            executor.delete_executor_by_task_id.assert_not_called()
+        else:
+            assert sandbox is None
+        if runtime_status == "success":
+            delete_sandbox.assert_called_once_with(
+                "12345", mocker.ANY, lease_owner=mocker.ANY
+            )
+        else:
+            delete_sandbox.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_failed_runtime_removal_does_not_replace_sandbox(
+        self,
+        sandbox_manager_with_mock_redis,
+        mock_redis_client,
+        sample_sandbox_redis_data,
+        mocker,
+    ):
         manager = sandbox_manager_with_mock_redis
         mock_redis_client.hget.return_value = sample_sandbox_redis_data
         mocker.patch.object(
@@ -1517,6 +1776,206 @@ class TestSandboxManager:
     # ----- terminate_sandbox Tests -----
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("replaced", [False, True])
+    async def test_refresh_activity_only_writes_current_sandbox(
+        self, sandbox_manager_with_mock_redis, sample_sandbox, mocker, replaced
+    ):
+        manager = sandbox_manager_with_mock_redis
+        current = copy.copy(sample_sandbox)
+        if replaced:
+            current.created_at += 1
+        mocker.patch.object(manager._repository, "load_sandbox", return_value=current)
+        save = mocker.patch.object(
+            manager._repository, "save_sandbox", return_value=True
+        )
+
+        refreshed, _ = await manager.refresh_sandbox_activity(
+            sample_sandbox.sandbox_id, expected_runtime=sample_sandbox
+        )
+        assert (refreshed is not None) is not replaced
+        if replaced:
+            save.assert_not_called()
+        else:
+            assert current.last_activity_at > sample_sandbox.last_activity_at
+            assert save.call_args.args[0] is current
+
+    @pytest.mark.asyncio
+    async def test_repeated_cancellation_keeps_cleanup_lease(
+        self, sandbox_manager_with_mock_redis, mocker
+    ):
+        manager = sandbox_manager_with_mock_redis
+        lease = MagicMock()
+        lease.lost.is_set.return_value = False
+        mocker.patch.object(
+            manager, "_try_acquire_task_lifecycle_lease", return_value=lease
+        )
+        mocker.patch.object(manager._repository, "load_sandbox", return_value=None)
+        release = mocker.patch.object(manager, "_release_task_lifecycle_lease")
+        started = asyncio.Event()
+        finish = Event()
+        loop = asyncio.get_running_loop()
+
+        def delete_runtime(*args, **kwargs):
+            loop.call_soon_threadsafe(started.set)
+            assert finish.wait(2)
+
+        mocker.patch.object(manager, "_delete_task_sandbox", side_effect=delete_runtime)
+        cleanup = asyncio.create_task(manager.cleanup_sandbox_by_task_id(task_id=12345))
+        await started.wait()
+        cleanup.cancel()
+        await asyncio.sleep(0)
+        cleanup.cancel()
+        await asyncio.sleep(0)
+        release.assert_not_awaited()
+
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await cleanup
+        release.assert_awaited_once_with(lease)
+
+    @pytest.mark.asyncio
+    async def test_e2b_delete_does_not_remove_replacement_after_lookup(
+        self, sandbox_manager_with_mock_redis, sample_sandbox, mocker
+    ):
+        from fastapi import HTTPException, Request
+
+        from executor_manager.routers import e2b
+
+        manager = sandbox_manager_with_mock_redis
+        replacement = copy.copy(sample_sandbox)
+        replacement.created_at += 1
+        mocker.patch.object(e2b, "get_sandbox_manager", return_value=manager)
+        mocker.patch.object(e2b, "_find_sandbox_by_e2b_id", return_value=sample_sandbox)
+        mocker.patch.object(
+            manager._repository, "load_sandbox", return_value=replacement
+        )
+        remove = mocker.patch.object(manager, "_delete_sandbox_container")
+
+        with pytest.raises(HTTPException) as error:
+            await e2b.delete_sandbox("original-e2b-id", Request({"type": "http"}))
+
+        assert error.value.status_code == 404
+        assert error.value.detail["code"] == "not_found"
+        remove.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("index_state", ["valid", "unowned", "mismatched"])
+    async def test_e2b_delete_uses_index_before_reading_other_sessions(
+        self,
+        sandbox_manager_with_mock_redis,
+        mock_redis_client,
+        sample_sandbox_redis_data,
+        mocker,
+        index_state,
+    ):
+        from fastapi import HTTPException, Request
+
+        from executor_manager.routers import e2b
+
+        manager = sandbox_manager_with_mock_redis
+        record = json.loads(sample_sandbox_redis_data)
+        record["metadata"]["e2b_sandbox_id"] = (
+            "other-e2b-id" if index_state == "mismatched" else "test-e2b-id"
+        )
+        mock_redis_client.get.return_value = "12345"
+        if index_state != "unowned":
+            mock_redis_client.zscore.return_value = 1.0
+        mock_redis_client.hget.return_value = json.dumps(record)
+        mocker.patch.object(e2b, "get_sandbox_manager", return_value=manager)
+        remove = mocker.patch.object(
+            manager, "_terminate_sandbox_locked", return_value=(True, "terminated")
+        )
+
+        request = Request({"type": "http"})
+        if index_state != "valid":
+            with pytest.raises(HTTPException) as error:
+                await e2b.delete_sandbox("test-e2b-id", request)
+            assert error.value.status_code == 404
+            remove.assert_not_awaited()
+            return
+
+        mock_redis_client.zrange.side_effect = OSError("Index scan unavailable")
+        response = await e2b.delete_sandbox("test-e2b-id", request)
+
+        assert response.status_code == 204
+        assert remove.await_args.args[0] == "12345"
+        mock_redis_client.zrange.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("matching_record", [False, True])
+    async def test_e2b_delete_checks_legacy_sessions_after_invalid_record(
+        self,
+        sandbox_manager_with_mock_redis,
+        mock_redis_client,
+        sample_sandbox_redis_data,
+        mocker,
+        matching_record,
+    ):
+        from fastapi import HTTPException, Request
+
+        from executor_manager.routers import e2b
+
+        manager = sandbox_manager_with_mock_redis
+        record = json.loads(sample_sandbox_redis_data)
+        record["metadata"]["e2b_sandbox_id"] = "test-e2b-id"
+        mock_redis_client.zrange.return_value = ["12344", "12345"]
+        mock_redis_client.hget.side_effect = [
+            "{",
+            json.dumps(record) if matching_record else None,
+            json.dumps(record),
+        ]
+        mocker.patch.object(e2b, "get_sandbox_manager", return_value=manager)
+        remove = mocker.patch.object(
+            manager, "_terminate_sandbox_locked", return_value=(True, "terminated")
+        )
+
+        request = Request({"type": "http"})
+        if matching_record:
+            response = await e2b.delete_sandbox("test-e2b-id", request)
+            assert response.status_code == 204
+            assert remove.await_args.args[0] == "12345"
+        else:
+            with pytest.raises(HTTPException) as error:
+                await e2b.delete_sandbox("test-e2b-id", request)
+            assert error.value.status_code == 503
+            remove.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("entry_point", ["task", "e2b", "e2b_numeric"])
+    @pytest.mark.parametrize("storage_failed", [False, True])
+    async def test_delete_distinguishes_lookup_failure_from_missing_sandbox(
+        self,
+        sandbox_manager_with_mock_redis,
+        mock_redis_client,
+        mocker,
+        entry_point,
+        storage_failed,
+    ):
+        from fastapi import HTTPException, Request
+
+        from executor_manager.routers import e2b, sandbox
+
+        if storage_failed:
+            if entry_point == "e2b":
+                mock_redis_client.zrange.side_effect = OSError("Redis unavailable")
+            else:
+                mock_redis_client.hget.side_effect = OSError("Redis unavailable")
+        routes = sandbox if entry_point == "task" else e2b
+        mocker.patch.object(
+            routes, "get_sandbox_manager", return_value=sandbox_manager_with_mock_redis
+        )
+        delete = (
+            sandbox.terminate_sandbox if entry_point == "task" else e2b.delete_sandbox
+        )
+        sandbox_id = "test-e2b-id" if entry_point == "e2b" else "12345"
+
+        with pytest.raises(HTTPException) as error:
+            await delete(sandbox_id, Request({"type": "http"}))
+
+        assert error.value.status_code == (503 if storage_failed else 404)
+        mock_redis_client.delete.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_terminate_sandbox_success(
         self,
         sandbox_manager_with_mock_redis,
@@ -1560,7 +2019,7 @@ class TestSandboxManager:
         mocker.patch.object(
             manager._repository,
             "load_sandbox",
-            side_effect=lambda _: copy.deepcopy(stored),
+            side_effect=lambda _key, **_kwargs: copy.deepcopy(stored),
         )
         save = mocker.patch.object(
             manager._repository, "save_sandbox", side_effect=save_sandbox
@@ -1610,11 +2069,17 @@ class TestSandboxManager:
         mocker.patch.object(
             manager._repository,
             "load_sandbox",
-            side_effect=lambda _: copy.deepcopy(stored),
+            side_effect=lambda _key, **_kwargs: copy.deepcopy(stored),
         )
         mocker.patch.object(manager._repository, "save_sandbox", side_effect=persist)
         mocker.patch.object(
             manager._repository, "delete_sandbox_if_current", side_effect=[False, True]
+        )
+        binding = mocker.patch.object(
+            manager._repository, "load_executor_binding_full", return_value=None
+        )
+        revoke = mocker.patch.object(
+            manager._repository, "revoke_executor_binding", return_value=True
         )
         callback = mocker.patch.object(
             manager,
@@ -1631,6 +2096,10 @@ class TestSandboxManager:
         first = await manager.cleanup_sandbox_by_task_id(
             task_id=12345, archive_before_delete=True
         )
+        binding.return_value = {
+            "executor_name": "replacement",
+            "container_id": "b" * 64,
+        }
         second = await manager.cleanup_sandbox_by_task_id(
             task_id=12345, archive_before_delete=True
         )
@@ -1640,6 +2109,63 @@ class TestSandboxManager:
         assert stored.cleanup_container_removed and stored.cleanup_archive == "EMPTY"
         callback.assert_awaited_once()
         executor.delete_executor.assert_called_once()
+        binding.assert_called_once()
+        revoke.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_cleanup_retries_revocation_for_removed_docker_id(
+        self, sandbox_manager_with_mock_redis, sample_sandbox, mocker
+    ):
+        from executor_manager.services.sandbox.manager import DockerExecutor
+
+        manager = sandbox_manager_with_mock_redis
+        container_id = "a" * 64
+        mocker.patch.object(
+            manager._repository, "load_sandbox", return_value=sample_sandbox
+        )
+        mocker.patch.object(
+            manager._repository,
+            "load_executor_binding_full",
+            return_value={
+                "executor_name": sample_sandbox.container_name,
+                "container_id": container_id,
+            },
+        )
+        revoke = mocker.patch.object(
+            manager._repository, "revoke_executor_binding", side_effect=[None, True]
+        )
+        clear = mocker.patch.object(
+            manager._repository, "delete_sandbox_if_current", return_value=True
+        )
+        docker = mocker.Mock(spec=DockerExecutor)
+        docker.delete_executor.side_effect = [
+            {"status": "success", "container_id": container_id},
+            {"status": "not_found", "container_id": container_id},
+        ]
+        mocker.patch(
+            "executor_manager.services.sandbox.manager.ExecutorDispatcher.get_executor",
+            return_value=docker,
+        )
+
+        first = await manager.cleanup_sandbox_by_task_id(
+            task_id=12345, archive_before_delete=False
+        )
+        assert first["deleted"] and not first["redis_cleared"]
+        clear.assert_not_called()
+
+        retry = await manager.cleanup_sandbox_by_task_id(
+            task_id=12345, archive_before_delete=False
+        )
+        assert retry["redis_cleared"]
+        assert revoke.call_count == 2
+        clear.assert_called_once()
+        remove = mocker.call(
+            sample_sandbox.container_name,
+            can_delete=mocker.ANY,
+            expected_container_id=container_id,
+        )
+        assert docker.delete_executor.call_args_list == [remove, remove]
+        docker.delete_executor_by_task_id.assert_not_called()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("wait_for_owner", [False, True])
@@ -1676,12 +2202,14 @@ class TestSandboxManager:
         release.assert_called_once_with("task-lifecycle:12345", "owner")
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("revoke_succeeds", [False, True])
     async def test_terminate_sandbox_cleans_redis(
         self,
         sandbox_manager_with_mock_redis,
         mock_redis_client,
         sample_sandbox_redis_data,
         mocker,
+        revoke_succeeds,
     ):
         """Test Redis cleanup after termination."""
         manager = sandbox_manager_with_mock_redis
@@ -1700,6 +2228,21 @@ class TestSandboxManager:
             return_value=mock_executor,
         )
 
+        if not revoke_succeeds:
+            from executor_manager.services.sandbox.manager import (
+                SandboxLifecycleUnavailable,
+            )
+
+            mocker.patch.object(
+                manager._repository, "revoke_executor_binding", return_value=None
+            )
+            success, reason = await manager.terminate_sandbox("12345")
+            assert not success
+            assert isinstance(reason, SandboxLifecycleUnavailable)
+            pipe.zrem.assert_not_called()
+            pipe.delete.assert_not_called()
+            return
+
         await manager.terminate_sandbox("12345")
 
         pipe.zrem.assert_called()
@@ -1707,14 +2250,99 @@ class TestSandboxManager:
         pipe.execute.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_cleanup_sandbox_by_task_id_deletes_by_label_when_saved_name_is_stale(
+    @pytest.mark.parametrize("lookup_status", ["failed", "not_found", "success"])
+    @pytest.mark.parametrize("admin_cleanup", [False, True])
+    async def test_sandbox_removal_retries_without_clearing_live_credentials(
         self,
         sandbox_manager_with_mock_redis,
         mock_redis_client,
         sample_sandbox_redis_data,
         mocker,
+        lookup_status,
+        admin_cleanup,
     ):
-        """Test task cleanup removes labeled containers when Redis has a stale name."""
+        from executor_manager.services.sandbox.manager import (
+            SandboxLifecycleUnavailable,
+        )
+
+        manager = sandbox_manager_with_mock_redis
+        mock_redis_client.hget.return_value = sample_sandbox_redis_data
+        pipe = mock_redis_client.pipeline.return_value.__enter__.return_value
+        pipe.hget.return_value = json.dumps(
+            {**json.loads(sample_sandbox_redis_data), "status": "terminating"}
+        )
+        mock_redis_client.get.return_value = json.dumps(
+            {"executor_name": "wegent-task-testuser-12345", "container_id": "a" * 64}
+        )
+        executor = mocker.patch(
+            "executor_manager.services.sandbox.manager.ExecutorDispatcher.get_executor"
+        ).return_value
+        executor.delete_executor.side_effect = [
+            {"status": "failed", "error_msg": "runtime temporarily unavailable"},
+            {"status": "success", "container_id": "a" * 64},
+        ]
+        executor.delete_executor_by_task_id.return_value = {
+            "status": lookup_status,
+            "deleted_containers": (
+                ["wegent-task-testuser-orphan"] if lookup_status == "success" else []
+            ),
+        }
+        revoke = mocker.spy(manager._repository, "revoke_executor_binding")
+
+        if admin_cleanup:
+            result = await manager.cleanup_sandbox_by_task_id(
+                task_id=12345, archive_before_delete=False
+            )
+            assert result["reason"] == "delete_failed"
+            assert result["redis_cleared"] is False
+        else:
+            success, reason = await manager.terminate_sandbox("12345")
+            assert not success
+            assert isinstance(reason, SandboxLifecycleUnavailable)
+
+        revoke.assert_not_called()
+        mock_redis_client.delete.assert_not_called()
+        assert manager._repository.load_sandbox("12345").status.value == "running"
+
+        if admin_cleanup:
+            result = await manager.cleanup_sandbox_by_task_id(
+                task_id=12345, archive_before_delete=False
+            )
+            assert result["deleted"] is True
+            assert result["redis_cleared"] is True
+        else:
+            success, _ = await manager.terminate_sandbox("12345")
+            assert success is True
+        revoke.assert_called_once_with(
+            12345,
+            expected_executor_name="wegent-task-testuser-12345",
+            expected_callback_token="",
+            expected_container_id="a" * 64,
+            expect_missing=False,
+            sandbox=True,
+            lease_owner=mocker.ANY,
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("named_status", "label_status", "target_name"),
+        [
+            ("unauthorized", "success", "wegent-task-testuser-orphan"),
+            ("failed", "success", "wegent-task-testuser-12345"),
+            ("failed", "not_found", "wegent-task-testuser-12345"),
+        ],
+    )
+    async def test_cleanup_sandbox_by_task_id_can_recover_via_label(
+        self,
+        sandbox_manager_with_mock_redis,
+        mock_redis_client,
+        sample_sandbox_redis_data,
+        mocker,
+        named_status,
+        label_status,
+        target_name,
+    ):
+        """Label lookup can recover from a stale name or retry the named removal."""
         manager = sandbox_manager_with_mock_redis
         mock_redis_client.hget.return_value = sample_sandbox_redis_data
         pipe = mock_redis_client.pipeline.return_value.__enter__.return_value
@@ -1723,20 +2351,27 @@ class TestSandboxManager:
         )
         mock_executor = MagicMock()
         mock_executor.delete_executor.return_value = {
-            "status": "unauthorized",
-            "error_msg": "stale saved container name",
+            "status": named_status,
+            "error_msg": "named removal unsuccessful",
         }
+        outcome_key = (
+            "deleted_containers" if label_status == "success" else "absent_containers"
+        )
+        label_result = {
+            "status": label_status,
+            outcome_key: [target_name],
+            "confirmed_container_ids": {target_name: "a" * 64},
+        }
+        revoke = mocker.spy(manager._repository, "revoke_executor_binding")
         loop = asyncio.get_running_loop()
 
-        def delete_by_label(task_id, *, can_delete):
+        def delete_by_label(task_id, *, can_delete, sandbox_only):
             assert can_delete()
+            assert sandbox_only
             loop_advanced = Event()
             loop.call_soon_threadsafe(loop_advanced.set)
             assert loop_advanced.wait(2), "Container lookup blocked the event loop"
-            return {
-                "status": "success",
-                "deleted_containers": ["wegent-task-testuser-orphan"],
-            }
+            return label_result
 
         mock_executor.delete_executor_by_task_id.side_effect = delete_by_label
         mocker.patch(
@@ -1750,41 +2385,176 @@ class TestSandboxManager:
             archive_before_delete=False,
         )
 
-        assert result["deleted"] is True
+        assert result["deleted"] is (label_status == "success")
         assert result["redis_cleared"] is True
-        assert result["delete_result"]["deleted_containers"] == [
-            "wegent-task-testuser-orphan"
-        ]
+        assert result["delete_result"] == label_result
+        revoke.assert_called_once_with(
+            12345,
+            expected_executor_name="",
+            expected_callback_token="",
+            expected_container_id="",
+            expect_missing=True,
+            sandbox=True,
+            lease_owner=mocker.ANY,
+        )
         mock_executor.delete_executor.assert_called_once_with(
             "wegent-task-testuser-12345", can_delete=mocker.ANY
         )
         mock_executor.delete_executor_by_task_id.assert_called_once_with(
-            "12345", can_delete=mocker.ANY
+            "12345", sandbox_only=True, can_delete=mocker.ANY
         )
         pipe.zrem.assert_called()
         pipe.delete.assert_called()
 
-    # ----- keep_alive Tests -----
-
     @pytest.mark.asyncio
-    async def test_keep_alive_success(
+    @pytest.mark.parametrize("lost_before_fallback", [False, True])
+    async def test_admin_cleanup_skips_delete_after_losing_lifecycle_lease(
         self,
         sandbox_manager_with_mock_redis,
         mock_redis_client,
         sample_sandbox_redis_data,
         mocker,
+        lost_before_fallback,
     ):
-        """Test successful timeout extension."""
         manager = sandbox_manager_with_mock_redis
         mock_redis_client.hget.return_value = sample_sandbox_redis_data
-        mocker.patch.object(
-            manager._health_checker, "check_health_sync", return_value=True
+        executor = mocker.patch(
+            "executor_manager.services.sandbox.manager.ExecutorDispatcher.get_executor"
+        ).return_value
+        executor.delete_executor.return_value = {"status": "failed"}
+        renew = mocker.patch.object(
+            manager._lifecycle_lock,
+            "renew_owned",
+            side_effect=[True, False] if lost_before_fallback else [False],
         )
+
+        result = await manager.cleanup_sandbox_by_task_id(
+            task_id=12345, archive_before_delete=False
+        )
+
+        assert result["reason"] == "lifecycle_busy"
+        assert result["redis_cleared"] is False
+        assert renew.call_count == (2 if lost_before_fallback else 1)
+        assert executor.delete_executor.call_count == int(lost_before_fallback)
+        executor.delete_executor_by_task_id.assert_not_called()
+        mock_redis_client.delete.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tracked_by_manager", [False, True])
+    async def test_admin_cleanup_keeps_orphan_index_until_binding_is_revoked(
+        self,
+        sandbox_manager_with_mock_redis,
+        mock_redis_client,
+        mocker,
+        tracked_by_manager,
+    ):
+        manager = sandbox_manager_with_mock_redis
+        mock_redis_client.hget.return_value = None
+        mock_redis_client.zscore.return_value = 1.0 if tracked_by_manager else None
+        pipe = mock_redis_client.pipeline.return_value.__enter__.return_value
+        pipe.hget.return_value = None
+        executor = mocker.patch(
+            "executor_manager.services.sandbox.manager.ExecutorDispatcher.get_executor"
+        ).return_value
+        executor.delete_executor_by_task_id.return_value = {"status": "not_found"}
+        revoke = mocker.patch.object(
+            manager._repository, "revoke_executor_binding", side_effect=[None, True]
+        )
+
+        result = await manager.cleanup_sandbox_by_task_id(task_id=12345)
+
+        if not tracked_by_manager:
+            assert result["redis_cleared"] is True
+            revoke.assert_not_called()
+            return
+
+        assert result["reason"] == "sandbox_metadata_cleanup_failed"
+        assert result["redis_cleared"] is False
+        assert revoke.call_args.args == (12345,)
+        assert revoke.call_args.kwargs["sandbox"]
+        pipe.zrem.assert_not_called()
+
+        result = await manager.cleanup_sandbox_by_task_id(task_id=12345)
+
+        assert result["redis_cleared"] is True
+        assert revoke.call_count == 2
+        pipe.zrem.assert_any_call(manager._repository.active_sandboxes_zset, "12345")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("reuse_name", [False, True])
+    async def test_task_cleanup_preserves_runtime_replaced_during_archive(
+        self,
+        sandbox_manager_with_mock_redis,
+        mock_redis_client,
+        sample_sandbox_redis_data,
+        mocker,
+        reuse_name,
+    ):
+        manager = sandbox_manager_with_mock_redis
+        original = json.loads(sample_sandbox_redis_data)
+        replacement = {**original, "created_at": original["created_at"] + 1}
+        if not reuse_name:
+            replacement["container_name"] = "replacement"
+        mock_redis_client.hget.return_value = sample_sandbox_redis_data
+
+        async def archive(sandbox):
+            assert sandbox.created_at == original["created_at"]
+            mock_redis_client.hget.return_value = json.dumps(replacement)
+            return _SandboxArchiveOutcome.ARCHIVED
+
+        mocker.patch.object(
+            manager, "_archive_sandbox_before_cleanup", side_effect=archive
+        )
+        executor = mocker.patch(
+            "executor_manager.services.sandbox.manager.ExecutorDispatcher.get_executor"
+        ).return_value
+
+        result = await manager.cleanup_sandbox_by_task_id(task_id=12345)
+
+        assert result["archived"] is True
+        assert result["skipped"] is True
+        assert result["reason"] == "sandbox_replaced"
+        assert result["redis_cleared"] is False
+        executor.delete_executor.assert_not_called()
+        executor.delete_executor_by_task_id.assert_not_called()
+        mock_redis_client.delete.assert_not_called()
+
+    # ----- keep_alive Tests -----
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("condition", ["healthy", "replaced", "storage_failed"])
+    async def test_keep_alive_revalidates_before_persisting(
+        self,
+        sandbox_manager_with_mock_redis,
+        mock_redis_client,
+        sample_sandbox_redis_data,
+        mocker,
+        condition,
+    ):
+        """Renew only the observed runtime and require a successful write."""
+        manager = sandbox_manager_with_mock_redis
+        mock_redis_client.hget.return_value = sample_sandbox_redis_data
+        if condition == "replaced":
+            replacement = json.loads(sample_sandbox_redis_data)
+            replacement["created_at"] += 1
+            mock_redis_client.hget.side_effect = [
+                sample_sandbox_redis_data,
+                json.dumps(replacement),
+            ]
+        elif condition == "storage_failed":
+            mocker.patch.object(manager._repository, "save_sandbox", return_value=False)
 
         sandbox, error = await manager.keep_alive("12345", additional_timeout=600)
 
-        assert error is None
-        assert sandbox is not None
+        if condition == "healthy":
+            assert error is None
+            assert sandbox is not None
+            assert sandbox.expires_at > time.time()
+        else:
+            assert sandbox is None
+            assert error
+            if condition == "replaced":
+                mock_redis_client.hset.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_keep_alive_sandbox_not_found(
@@ -1839,12 +2609,14 @@ class TestSandboxManager:
         assert "subtask_id is required" in error
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("condition", ["healthy", "removed", "storage_failed"])
     async def test_create_execution_success(
         self,
         sandbox_manager_with_mock_redis,
         mock_redis_client,
         sample_sandbox_redis_data,
         mocker,
+        condition,
     ):
         """Test successful execution creation."""
         manager = sandbox_manager_with_mock_redis
@@ -1864,7 +2636,8 @@ class TestSandboxManager:
         def save_execution(_execution, *, expected_runtime, lease_owner):
             assert expected_runtime.sandbox_id == "12345"
             assert lease_owner == ("task-lifecycle:12345", "owner")
-            return lease_held
+            assert lease_held
+            return condition != "storage_failed"
 
         mocker.patch.object(
             manager._lifecycle_lock, "acquire_owned", side_effect=acquire
@@ -1872,7 +2645,7 @@ class TestSandboxManager:
         mocker.patch.object(
             manager._lifecycle_lock, "release_owned", side_effect=release
         )
-        mocker.patch.object(
+        save = mocker.patch.object(
             manager._repository, "save_execution", side_effect=save_execution
         )
         mocker.patch.object(
@@ -1880,17 +2653,273 @@ class TestSandboxManager:
         )
 
         # Mock _run_execution to avoid actual HTTP call
-        mocker.patch.object(manager, "_run_execution", new_callable=AsyncMock)
+        run = mocker.patch.object(manager, "_run_execution", new_callable=AsyncMock)
+
+        if condition == "removed":
+            mock_redis_client.hget.side_effect = [
+                sample_sandbox_redis_data,
+                sample_sandbox_redis_data,
+                None,
+            ]
 
         execution, error = await manager.create_execution(
             sandbox_id="12345", prompt="Test prompt", metadata={"subtask_id": 1}
         )
 
-        assert error is None
-        assert execution is not None
-        assert execution.prompt == "Test prompt"
+        if condition == "healthy":
+            assert error is None
+            assert execution is not None
+            assert execution.prompt == "Test prompt"
+            run.assert_called_once()
+            save.assert_called_once()
+            assert any(
+                "ZADD" in redis_call.args[0]
+                for redis_call in mock_redis_client.eval.call_args_list
+            )
+        else:
+            assert execution is None
+            assert error
+            run.assert_not_called()
+            if condition == "removed":
+                save.assert_not_called()
+                mock_redis_client.hset.assert_not_called()
+            else:
+                from executor_manager.services.sandbox.manager import (
+                    SandboxLifecycleUnavailable,
+                )
+
+                assert isinstance(error, SandboxLifecycleUnavailable)
+
+    @pytest.mark.asyncio
+    async def test_create_execution_dispatches_if_request_is_cancelled_during_unlock(
+        self,
+        sandbox_manager_with_mock_redis,
+        mock_redis_client,
+        sample_sandbox_redis_data,
+        mocker,
+    ):
+        manager = sandbox_manager_with_mock_redis
+        mock_redis_client.hget.return_value = sample_sandbox_redis_data
+        mocker.patch.object(
+            manager._health_checker, "check_health_sync", return_value=True
+        )
+        unlocking = asyncio.Event()
+        dispatch = asyncio.Event()
+        original_release = manager._release_task_lifecycle_lease
+
+        async def release(lease):
+            unlocking.set()
+            try:
+                await asyncio.Future()
+            finally:
+                await original_release(lease)
+
+        async def run(sandbox, execution, timeout):
+            dispatch.set()
+
+        mocker.patch.object(
+            manager, "_release_task_lifecycle_lease", side_effect=release
+        )
+        mocker.patch.object(manager, "_run_execution", side_effect=run)
+        submission = asyncio.create_task(
+            manager.create_execution(
+                sandbox_id="12345", prompt="Test prompt", metadata={"subtask_id": 1}
+            )
+        )
+        try:
+            await asyncio.wait_for(unlocking.wait(), timeout=1)
+        finally:
+            submission.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await submission
+
+        await asyncio.wait_for(dispatch.wait(), timeout=1)
 
     # ----- get_execution Tests -----
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "change", ["removed_before", "removed_during", "paused", "retried", "completed"]
+    )
+    async def test_background_execution_rechecks_sandbox_before_dispatch_and_write(
+        self,
+        sandbox_manager_with_mock_redis,
+        sample_sandbox,
+        sample_execution,
+        mocker,
+        change,
+    ):
+        from executor_manager.models.sandbox import ExecutionStatus, SandboxStatus
+
+        manager = sandbox_manager_with_mock_redis
+        sample_sandbox.expires_at = None
+        current = copy.copy(sample_sandbox)
+        if change == "paused":
+            current.status = SandboxStatus.PENDING
+            records = [current, current]
+        elif change == "removed_before":
+            records = [None, None]
+        else:
+            records = [current, None if change == "removed_during" else current]
+        stored = copy.copy(sample_execution)
+        updated = copy.copy(stored)
+        if change == "retried":
+            updated.execution_id = "new-execution"
+        elif change == "completed":
+            updated.set_completed("Done")
+        attempts = iter(zip(records, [stored, updated]))
+        writes = []
+
+        def persist(state, *, expected_runtime, raise_on_storage_error):
+            assert expected_runtime is sample_sandbox
+            assert raise_on_storage_error
+            runtime, current_execution = next(attempts)
+            if runtime is None or current_execution.execution_id != state.execution_id:
+                return False
+            if current_execution.status is ExecutionStatus.COMPLETED:
+                return False
+            if (
+                state.status is ExecutionStatus.RUNNING
+                and runtime.status is not SandboxStatus.RUNNING
+            ):
+                return False
+            writes.append(state.status)
+            return True
+
+        mocker.patch.object(manager._repository, "save_execution", side_effect=persist)
+        send = mocker.patch.object(
+            manager._execution_runner,
+            "send_execution_request",
+            return_value=(False, "Connection closed"),
+        )
+
+        await manager._run_execution(sample_sandbox, sample_execution, 30)
+
+        if change in {"removed_before", "paused"}:
+            send.assert_not_awaited()
+            assert not writes
+            assert sample_execution.status == ExecutionStatus.FAILED
+        else:
+            send.assert_awaited_once()
+            assert writes == [ExecutionStatus.RUNNING]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("completed_before_retry", [False, True])
+    async def test_failed_execution_status_write_rechecks_before_retry(
+        self,
+        sandbox_manager_with_mock_redis,
+        sample_sandbox,
+        sample_execution,
+        mocker,
+        completed_before_retry,
+    ):
+        from executor_manager.models.sandbox import ExecutionStatus
+        from executor_manager.services.sandbox.repository import (
+            ExecutionStorageUnavailable,
+        )
+
+        manager = sandbox_manager_with_mock_redis
+        sample_sandbox.expires_at = None
+        mocker.patch.object(
+            manager._repository, "load_sandbox", return_value=sample_sandbox
+        )
+        stored = copy.copy(sample_execution)
+        fail_terminal_write = True
+
+        def save_execution(state, *, expected_runtime, raise_on_storage_error):
+            nonlocal stored, fail_terminal_write
+            assert expected_runtime is sample_sandbox
+            assert raise_on_storage_error
+            if state.status == ExecutionStatus.FAILED and fail_terminal_write:
+                fail_terminal_write = False
+                if completed_before_retry:
+                    stored.set_completed("Done")
+                raise ExecutionStorageUnavailable("Redis temporarily unavailable")
+            if stored.status is ExecutionStatus.COMPLETED:
+                return False
+            stored = copy.copy(state)
+            return True
+
+        mocker.patch.object(
+            manager._repository, "load_execution", side_effect=lambda *_: stored
+        )
+        mocker.patch.object(
+            manager._repository, "save_execution", side_effect=save_execution
+        )
+        send = mocker.patch.object(
+            manager._execution_runner,
+            "send_execution_request",
+            return_value=(False, "Connection closed"),
+        )
+
+        await manager._run_execution(sample_sandbox, sample_execution, 30)
+
+        send.assert_awaited_once()
+        if completed_before_retry:
+            assert stored.status == ExecutionStatus.COMPLETED
+            assert stored.result == "Done"
+        else:
+            assert stored.status == ExecutionStatus.FAILED
+            assert stored.error_message == "Connection closed"
+
+    @pytest.mark.asyncio
+    async def test_lifecycle_lease_uses_canonical_numeric_task_id(
+        self, sandbox_manager_with_mock_redis, mocker
+    ):
+        manager = sandbox_manager_with_mock_redis
+        acquire = mocker.patch.object(
+            manager._lifecycle_lock, "acquire_owned", return_value="owner-token"
+        )
+        dispatch_lease, error = await manager._acquire_task_lifecycle_lease("0012345")
+        assert error is None
+        await manager._release_task_lifecycle_lease(dispatch_lease)
+        cleanup_lease = await manager._try_acquire_task_lifecycle_lease("12345")
+        await manager._release_task_lifecycle_lease(cleanup_lease)
+
+        assert [call.args[0] for call in acquire.call_args_list] == [
+            "task-lifecycle:12345",
+            "task-lifecycle:12345",
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("wait_for_lock", [False, True])
+    async def test_cancelled_lease_acquisition_releases_late_owner(
+        self, sandbox_manager_with_mock_redis, mocker, wait_for_lock
+    ):
+        manager = sandbox_manager_with_mock_redis
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+        resume = Event()
+
+        def acquire_owned(lock_name, ttl):
+            loop.call_soon_threadsafe(entered.set)
+            if not resume.wait(timeout=3):
+                raise AssertionError("Timed out waiting to complete Redis acquisition")
+            return "owner-token"
+
+        mocker.patch.object(
+            manager._lifecycle_lock, "acquire_owned", side_effect=acquire_owned
+        )
+        release = mocker.patch.object(manager._lifecycle_lock, "release_owned")
+        acquire = (
+            manager._acquire_task_lifecycle_lease
+            if wait_for_lock
+            else manager._try_acquire_task_lifecycle_lease
+        )
+        acquisition = asyncio.create_task(acquire("12345"))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            acquisition.cancel()
+            await asyncio.sleep(0)
+            assert not acquisition.done()
+            acquisition.cancel()
+            await asyncio.sleep(0)
+        finally:
+            resume.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(acquisition, timeout=2)
+        release.assert_called_once_with("task-lifecycle:12345", "owner-token")
 
     @pytest.mark.asyncio
     async def test_get_execution_found(
@@ -2044,54 +3073,24 @@ class TestSandboxManager:
         assert result is True
         mock_redis_client.hset.assert_called()
 
-    def test_save_execution_without_update_activity_does_not_update_zset(
+    def test_save_execution_does_not_update_zset(
         self,
         sandbox_manager_with_mock_redis,
         mock_redis_client,
         sample_execution,
         mocker,
     ):
-        """Test save_execution with update_activity=False does NOT update ZSet timestamp.
-
-        This is the default behavior for execution status updates (running, failed, completed).
-        GC timestamp should only be refreshed for new executions.
-        """
+        """Execution status updates refresh the hash TTL without extending GC activity."""
         manager = sandbox_manager_with_mock_redis
         mock_redis_client.reset_mock()
 
-        result = manager._repository.save_execution(
-            sample_execution, update_activity=False
-        )
+        result = manager._repository.save_execution(sample_execution)
 
         assert result is True
         mock_redis_client.hset.assert_called()
         mock_redis_client.expire.assert_called()
         # ZSet should NOT be updated for status updates
         mock_redis_client.zadd.assert_not_called()
-
-    def test_save_execution_with_update_activity_updates_zset(
-        self,
-        sandbox_manager_with_mock_redis,
-        mock_redis_client,
-        sample_execution,
-        mocker,
-    ):
-        """Test save_execution with update_activity=True DOES update ZSet timestamp.
-
-        This should be used when creating new executions or on callback to keep sandbox alive.
-        """
-        manager = sandbox_manager_with_mock_redis
-        mock_redis_client.reset_mock()
-
-        result = manager._repository.save_execution(
-            sample_execution, update_activity=True
-        )
-
-        assert result is True
-        mock_redis_client.hset.assert_called()
-        mock_redis_client.expire.assert_called()
-        # ZSet SHOULD be updated for new executions
-        mock_redis_client.zadd.assert_called_once()
 
     def test_load_execution_success(
         self, sandbox_manager_with_mock_redis, mock_redis_client, sample_execution
@@ -2482,6 +3481,7 @@ class TestSandboxManager:
         sample_sandbox.base_url = "http://sandbox:8080"
         sample_sandbox.last_activity_at = 1704067000.0
         lease = MagicMock()
+        lease.lost = asyncio.Event()
         mocker.patch.object(
             manager,
             "_try_acquire_task_lifecycle_lease",
@@ -2548,12 +3548,28 @@ class TestSandboxManager:
         load.assert_not_awaited()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("delete_status", "revoked", "lease_lost", "storage_failure"),
+        [
+            ("success", True, False, None),
+            ("success", False, False, None),
+            ("failed", False, False, None),
+            ("success", False, True, None),
+            ("success", False, False, "sandbox_write"),
+            ("success", False, False, "execution_read"),
+            ("success", False, False, "execution_write"),
+        ],
+    )
     async def test_handle_executor_dead_terminates_sandbox(
         self,
         sandbox_manager_with_mock_redis,
         mock_redis_client,
         sample_sandbox_redis_data,
         mocker,
+        delete_status,
+        revoked,
+        lease_lost,
+        storage_failure,
     ):
         """Test marks sandbox as failed and cleans up when executor dies."""
         from executor_manager.models.sandbox import SandboxStatus
@@ -2562,39 +3578,73 @@ class TestSandboxManager:
         mock_redis_client.hget.return_value = sample_sandbox_redis_data
         mock_redis_client.hgetall.return_value = {"__sandbox__": "{}"}
         sandbox = manager._repository.load_sandbox("12345")
-        lease = MagicMock(lock_name="task-lifecycle:12345", owner_token="owner")
-        lease.lost.is_set.return_value = False
-        save = mocker.spy(manager._repository, "save_sandbox")
+        lease = SimpleNamespace(
+            lock_name="task-lifecycle:12345", owner_token="owner", lost=asyncio.Event()
+        )
+        save = mocker.patch.object(
+            manager._repository,
+            "save_sandbox",
+            return_value=storage_failure != "sandbox_write",
+        )
         from executor_manager.models.sandbox import Execution, ExecutionStatus
 
         pending = Execution.create(
             sandbox.sandbox_id, "work", {"task_id": 12345, "subtask_id": 1}
         )
         mocker.patch.object(
-            manager._repository, "list_executions", return_value=([pending], None)
+            manager._repository,
+            "list_executions",
+            return_value=(
+                ([], "Redis unavailable")
+                if storage_failure == "execution_read"
+                else ([pending], None)
+            ),
         )
-        persist_execution = mocker.spy(manager._repository, "save_execution")
+        persist_execution = mocker.patch.object(
+            manager._repository,
+            "save_execution",
+            return_value=storage_failure != "execution_write",
+        )
 
         # Mock ExecutorDispatcher to avoid actual Docker calls
         mock_executor = MagicMock()
-        mock_executor.delete_executor.return_value = {"status": "success"}
+
+        def delete_container(_name, *, can_delete):
+            assert can_delete()
+            if lease_lost:
+                lease.lost.set()
+            return {"status": delete_status, "container_id": "a" * 64}
+
+        mock_executor.delete_executor.side_effect = delete_container
         mocker.patch(
             "executor_manager.services.sandbox.manager.ExecutorDispatcher.get_executor",
             return_value=mock_executor,
         )
-
+        revoke = mocker.patch.object(
+            manager._repository, "revoke_executor_binding", return_value=revoked
+        )
+        untrack = mocker.patch.object(manager._repository, "remove_from_active_set")
         await manager._handle_executor_dead(sandbox, lease)
 
         assert save.call_args.args[0].status is SandboxStatus.FAILED
         assert save.call_args.kwargs["lease_owner"] == ("task-lifecycle:12345", "owner")
-        assert (
-            persist_execution.call_args.kwargs["expected_status"]
-            is ExecutionStatus.PENDING
-        )
-        assert pending.status is ExecutionStatus.FAILED
+        if storage_failure not in {"sandbox_write", "execution_read"}:
+            assert (
+                persist_execution.call_args.kwargs["expected_status"]
+                is ExecutionStatus.PENDING
+            )
+            assert pending.status is ExecutionStatus.FAILED
+        else:
+            persist_execution.assert_not_called()
+        untrack.assert_not_called()
+        if storage_failure:
+            mock_executor.delete_executor.assert_not_called()
+            revoke.assert_not_called()
+            return
         mock_executor.delete_executor.assert_called_once_with(
             sandbox.container_name, can_delete=mocker.ANY
         )
+        assert revoke.call_count == int(delete_status == "success" and not lease_lost)
 
     @pytest.mark.asyncio
     async def test_heartbeat_cleanup_leaves_replacement_untouched(
@@ -2645,7 +3695,7 @@ class TestSandboxManager:
             manager,
             "_terminate_sandbox_locked",
             new_callable=AsyncMock,
-            return_value=(True, "Terminated"),
+            return_value={"deleted": True},
         )
 
         await manager._collect_expired_sandboxes()
@@ -2655,53 +3705,189 @@ class TestSandboxManager:
         )
 
     @pytest.mark.asyncio
-    async def test_collect_expired_sandboxes_cleans_orphaned(
+    async def test_collect_expired_sandboxes_retries_orphan_revocation(
         self, sandbox_manager_with_mock_redis, mock_redis_client, mocker
     ):
-        """An entry without a session hash still deletes its Pod by task id."""
+        """An absent runtime stays indexed until its callback binding is revoked."""
         manager = sandbox_manager_with_mock_redis
         mock_redis_client.zrangebyscore.return_value = ["12345"]
         mock_redis_client.hget.return_value = None
+        mock_redis_client.zscore.return_value = 1.0
         pipe = mock_redis_client.pipeline.return_value.__enter__.return_value
         pipe.hget.return_value = None
         mock_executor = MagicMock()
-        mock_executor.delete_executor_by_task_id.return_value = {"status": "success"}
+        owner = {
+            "executor_name": "removed-runtime",
+            "container_id": "a" * 64,
+            "callback_token_digest": "b" * 64,
+        }
+        mock_redis_client.get.side_effect = lambda key: (
+            json.dumps(owner) if key == "sandbox_executor:12345:owner" else None
+        )
+        mock_executor.delete_executor_by_task_id.side_effect = [
+            {"status": "success"},
+            {"status": "not_found"},
+        ]
         mocker.patch(
             "executor_manager.services.sandbox.manager.ExecutorDispatcher.get_executor",
             return_value=mock_executor,
         )
+        revoke = mocker.patch.object(
+            manager._repository, "revoke_executor_binding", side_effect=[None, True]
+        )
 
         await manager._collect_expired_sandboxes()
 
-        mock_executor.delete_executor_by_task_id.assert_called_once_with(
-            "12345", can_delete=mocker.ANY
+        pipe.execute.assert_not_called()
+        revoke.assert_called_once_with(
+            12345,
+            expected_executor_name="removed-runtime",
+            expected_callback_token="",
+            expected_container_id="a" * 64,
+            expect_missing=False,
+            sandbox=True,
+            lease_owner=mocker.ANY,
+        )
+        await manager._collect_expired_sandboxes()
+        assert mock_executor.delete_executor_by_task_id.call_count == 2
+        mock_executor.delete_executor_by_task_id.assert_called_with(
+            "12345", sandbox_only=True, can_delete=mocker.ANY
         )
         pipe.zrem.assert_called_with("wegent-sandbox:active", "12345")
         pipe.execute.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_collect_expired_sandboxes_keeps_orphan_when_delete_fails(
+    async def test_orphan_cleanup_uses_the_binding_observed_before_removal(
         self, sandbox_manager_with_mock_redis, mock_redis_client, mocker
     ):
-        """A failed orphan delete keeps the entry so the next GC retries."""
         manager = sandbox_manager_with_mock_redis
         mock_redis_client.zrangebyscore.return_value = ["12345"]
-        mock_redis_client.hget.return_value = None
-        mock_executor = MagicMock()
-        mock_executor.delete_executor_by_task_id.return_value = {
-            "status": "failed",
-            "error_msg": "api unavailable",
+        mock_redis_client.zscore.return_value = 1.0
+        record = {
+            "executor_name": "runtime",
+            "callback_token": "old",
+            "container_id": "a" * 64,
         }
-        mocker.patch(
-            "executor_manager.services.sandbox.manager.ExecutorDispatcher.get_executor",
-            return_value=mock_executor,
+        mock_redis_client.get.return_value = json.dumps(record)
+        executor = mocker.patch(
+            "executor_manager.services.sandbox.manager.ExecutorDispatcher.get_executor"
+        ).return_value
+
+        def delete_and_replace(*args, **kwargs):
+            mock_redis_client.get.return_value = json.dumps(
+                {**record, "callback_token": "new", "container_id": "b" * 64}
+            )
+            return {"status": "success"}
+
+        executor.delete_executor_by_task_id.side_effect = delete_and_replace
+        revoke = mocker.patch.object(
+            manager._repository, "revoke_executor_binding", return_value=False
         )
 
         await manager._collect_expired_sandboxes()
 
-        mock_executor.delete_executor_by_task_id.assert_called_once_with(
-            "12345", can_delete=mocker.ANY
+        revoke.assert_called_once_with(
+            12345,
+            expected_executor_name="runtime",
+            expected_callback_token="old",
+            expected_container_id="a" * 64,
+            expect_missing=False,
+            sandbox=True,
+            lease_owner=mocker.ANY,
         )
+        mock_redis_client.zrem.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "condition",
+        [
+            "new_session",
+            "busy",
+            "lookup_failed",
+            "new_activity",
+            "untracked",
+            "lease_lost",
+        ],
+    )
+    async def test_collect_expired_sandboxes_skips_orphan_during_activation(
+        self,
+        sandbox_manager_with_mock_redis,
+        mock_redis_client,
+        sample_sandbox_redis_data,
+        mocker,
+        condition,
+    ):
+        manager = sandbox_manager_with_mock_redis
+        mock_redis_client.zrangebyscore.return_value = ["12345"]
+        mock_redis_client.hget.return_value = None
+        if condition == "new_session":
+            mock_redis_client.hget.side_effect = [None, sample_sandbox_redis_data]
+        elif condition == "lookup_failed":
+            mock_redis_client.hget.side_effect = [None, OSError("Redis unavailable")]
+        elif condition == "new_activity":
+            mock_redis_client.zscore.return_value = time.time()
+        elif condition == "busy":
+            mocker.patch.object(
+                manager, "_try_acquire_task_lifecycle_lease", return_value=None
+            )
+        elif condition == "lease_lost":
+            mock_redis_client.zscore.return_value = 1.0
+            renew = mocker.patch.object(
+                manager._lifecycle_lock, "renew_owned", return_value=False
+            )
+        executor = mocker.patch(
+            "executor_manager.services.sandbox.manager.ExecutorDispatcher.get_executor"
+        ).return_value
+
+        await manager._collect_expired_sandboxes()
+
+        executor.delete_executor_by_task_id.assert_not_called()
+        mock_redis_client.zrem.assert_not_called()
+        if condition == "untracked":
+            mock_redis_client.zscore.assert_called_once_with(
+                manager._repository.active_sandboxes_zset, "12345"
+            )
+        elif condition == "lease_lost":
+            renew.assert_called_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("supports_label_lookup", [False, True])
+    async def test_collect_expired_sandboxes_keeps_orphan_when_delete_fails(
+        self,
+        sandbox_manager_with_mock_redis,
+        mock_redis_client,
+        mocker,
+        supports_label_lookup,
+    ):
+        """A failed orphan delete keeps the entry so the next GC retries."""
+        from executor_manager.executors.base import Executor
+
+        manager = sandbox_manager_with_mock_redis
+        mock_redis_client.zrangebyscore.return_value = ["12345"]
+        mock_redis_client.hget.return_value = None
+        mock_redis_client.zscore.return_value = 1.0
+        mock_executor = MagicMock()
+        if supports_label_lookup:
+            mock_executor.delete_executor_by_task_id.return_value = {
+                "status": "failed",
+                "error_msg": "api unavailable",
+            }
+        else:
+            mock_executor.delete_executor_by_task_id.side_effect = (
+                Executor.delete_executor_by_task_id.__get__(mock_executor)
+            )
+        mocker.patch(
+            "executor_manager.services.sandbox.manager.ExecutorDispatcher.get_executor",
+            return_value=mock_executor,
+        )
+        revoke = mocker.spy(manager._repository, "revoke_executor_binding")
+
+        await manager._collect_expired_sandboxes()
+
+        mock_executor.delete_executor_by_task_id.assert_called_once_with(
+            "12345", sandbox_only=True, can_delete=mocker.ANY
+        )
+        revoke.assert_not_called()
         mock_redis_client.zrem.assert_not_called()
         mock_redis_client.pipeline.assert_not_called()
 
@@ -2747,7 +3933,7 @@ class TestSandboxManager:
             manager,
             "_terminate_sandbox_locked",
             new_callable=AsyncMock,
-            return_value=(True, "Terminated"),
+            return_value={"deleted": True},
         )
 
         await manager._collect_expired_sandboxes()
@@ -2779,7 +3965,7 @@ class TestSandboxManager:
             manager,
             "_terminate_sandbox_locked",
             new_callable=AsyncMock,
-            return_value=(True, "Terminated"),
+            return_value={"deleted": True},
         )
 
         await manager._collect_expired_sandboxes()
@@ -2789,19 +3975,30 @@ class TestSandboxManager:
         )
 
     @pytest.mark.asyncio
-    async def test_collect_expired_sandboxes_skips_sandbox_renewed_while_archiving(
+    @pytest.mark.parametrize(
+        "change", ["renewed", "replaced", "new_execution", "lookup_failed"]
+    )
+    async def test_collect_expired_sandboxes_preserves_changed_runtime(
         self,
         sandbox_manager_with_mock_redis,
         mock_redis_client,
         sample_sandbox,
         mocker,
+        change,
     ):
-        """A task that becomes active during archiving must not be terminated."""
+        """Renewed or replaced sandboxes must survive an in-progress archive."""
         manager = sandbox_manager_with_mock_redis
         mock_redis_client.zrangebyscore.return_value = ["12345"]
         sample_sandbox.last_activity_at = time.time() - 25 * 3600
         renewed = copy.copy(sample_sandbox)
-        renewed.last_activity_at = time.time()
+        if change == "renewed":
+            renewed.last_activity_at = time.time()
+        elif change == "replaced":
+            renewed.created_at += 1
+        elif change == "new_execution":
+            mock_redis_client.zscore.return_value = time.time()
+        else:
+            mock_redis_client.zscore.side_effect = OSError("Redis unavailable")
         mocker.patch.object(
             manager._repository,
             "load_sandbox",
@@ -2817,7 +4014,7 @@ class TestSandboxManager:
             manager,
             "_terminate_sandbox_locked",
             new_callable=AsyncMock,
-            return_value=(True, "Terminated"),
+            return_value={"deleted": True},
         )
 
         await manager._collect_expired_sandboxes()

@@ -1,6 +1,6 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Button as ControlButton } from '../markdown/Button'
-import { useDocumentEvent, useIntersectionEvent } from '../dom-events'
+import { useDetailViewObservation } from './useDetailViewObservation'
 import { IssueDeliveryContent } from './IssueDeliveryContent'
 import { IssueDeliveryEditor } from './IssueDeliveryEditor'
 import { ArrowLeft, X } from 'lucide-react'
@@ -27,8 +27,6 @@ export function IssueDetailDeliveryView({ model }: { model: IssueDetailModel }) 
     editItemId,
     handleKeyDown,
   } = model
-  const panelRef = useRef<HTMLElement>(null)
-  const observation = useRef<'hidden' | 'visible' | 'reported'>('hidden')
   // Use the immutable receipt key from this detail opening.
   const [correlationId] = useState(() => selectedDelivery?.delivery_correlation_id)
   const viewerId = Number(props.currentUserId ?? project?.current_user_id)
@@ -44,30 +42,9 @@ export function IssueDetailDeliveryView({ model }: { model: IssueDetailModel }) 
     viewerId !== creatorId
   )
   const reportViewed = useCallback(() => {
-    if (
-      !correlationId ||
-      observation.current !== 'visible' ||
-      document.visibilityState !== 'visible'
-    )
-      return
-    observation.current = 'reported'
-    onViewed?.(correlationId)
+    if (correlationId) onViewed?.(correlationId)
   }, [correlationId, onViewed])
-  const observeVisibility = useCallback<IntersectionObserverCallback>(
-    entries => {
-      if (observation.current === 'reported') return
-      const entry = entries.at(-1)
-      observation.current =
-        entry?.isIntersecting && entry.intersectionRatio > 0 ? 'visible' : 'hidden'
-      reportViewed()
-    },
-    [reportViewed]
-  )
-  useIntersectionEvent(panelRef, observeVisibility, {
-    enabled: observe,
-    threshold: 0.01,
-  })
-  useDocumentEvent('visibilitychange', reportViewed, { enabled: observe })
+  const panelRef = useDetailViewObservation(observe ? reportViewed : undefined)
 
   if (!selectedDelivery || !item) return null
   return (
