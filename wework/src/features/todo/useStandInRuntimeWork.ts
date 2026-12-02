@@ -98,33 +98,39 @@ export function indexStandInDeviceProjects(
 
 export type StandInDeviceProjectLookup = readonly [deviceId: string, projectKeys: readonly string[]]
 
-interface StandInDeviceProjectsSnapshot {
-  byDevice: ReadonlyMap<string, ReadonlyMap<string, StandInDeviceProjectInfo>>
-  errors: ReadonlyMap<string, string>
+interface StandInFetchedDeviceProjects {
+  projects: ReadonlyMap<string, StandInDeviceProjectInfo>
   fetchedForInitial: RuntimeWorkListResponse | null | undefined
+}
+
+interface StandInDeviceProjectsSnapshot {
+  byDevice: ReadonlyMap<string, StandInFetchedDeviceProjects>
+  errors: ReadonlyMap<string, string>
+  retrying: ReadonlySet<string>
 }
 
 const IDLE_DEVICE_PROJECTS_SNAPSHOT: StandInDeviceProjectsSnapshot = {
   byDevice: new Map(),
   errors: new Map(),
-  fetchedForInitial: undefined,
+  retrying: new Set(),
 }
 
 function createStandInDeviceProjectsStore(
   api: RuntimeWorkApi,
   deviceIds: readonly string[],
-  fetchedForInitial: RuntimeWorkListResponse | null | undefined
+  initialAtCreate: RuntimeWorkListResponse | null | undefined
 ) {
   let snapshot: StandInDeviceProjectsSnapshot = {
     byDevice: new Map(),
     errors: new Map(),
-    fetchedForInitial,
+    retrying: new Set(),
   }
   let started = false
   let active = false
   const deviceGenerations = new Map<string, number>()
   const pending = new Set<string>()
-  const byDevice = new Map<string, ReadonlyMap<string, StandInDeviceProjectInfo>>()
+  const retrying = new Set<string>()
+  const byDevice = new Map<string, StandInFetchedDeviceProjects>()
   const errors = new Map<string, string>()
   const listeners = new Set<() => void>()
 
@@ -132,17 +138,28 @@ function createStandInDeviceProjectsStore(
     snapshot = {
       byDevice: new Map(byDevice),
       errors: new Map(errors),
-      fetchedForInitial,
+      retrying: new Set(retrying),
     }
     listeners.forEach(listener => listener())
   }
 
-  const fetchDevices = (ids: readonly string[]) => {
+  const fetchDevices = (
+    ids: readonly string[],
+    fetchedForInitial: RuntimeWorkListResponse | null | undefined,
+    isRetry = false
+  ) => {
     if (ids.length === 0) return
     let changed = false
     for (const id of ids) {
-      if (errors.delete(id)) changed = true
       pending.add(id)
+      if (isRetry) {
+        if (!retrying.has(id)) {
+          retrying.add(id)
+          changed = true
+        }
+      } else if (errors.delete(id)) {
+        changed = true
+      }
     }
     if (changed) publish()
     for (const id of ids) {
@@ -152,13 +169,18 @@ function createStandInDeviceProjectsStore(
         data => {
           if (!active || deviceGenerations.get(id) !== generation) return
           pending.delete(id)
+          retrying.delete(id)
           errors.delete(id)
-          byDevice.set(id, indexStandInDeviceProjects(data, id))
+          byDevice.set(id, {
+            projects: indexStandInDeviceProjects(data, id),
+            fetchedForInitial,
+          })
           publish()
         },
         cause => {
           if (!active || deviceGenerations.get(id) !== generation) return
           pending.delete(id)
+          retrying.delete(id)
           errors.set(id, getStandInErrorMessage(cause, 'load_environment_failed'))
           reportStandInError('load_environment', cause, id)
           publish()
@@ -174,7 +196,7 @@ function createStandInDeviceProjectsStore(
       active = true
       if (!started) {
         started = true
-        fetchDevices(deviceIds)
+        fetchDevices(deviceIds, initialAtCreate)
       }
       return () => {
         listeners.delete(listener)
@@ -186,14 +208,15 @@ function createStandInDeviceProjectsStore(
           if (pending.size > 0) {
             started = false
             pending.clear()
+            retrying.clear()
           }
         }
       }
     },
-    retryFailed() {
+    retryFailed(currentInitial: RuntimeWorkListResponse | null | undefined) {
       if (!active) return
-      const retryIds = [...errors.keys()]
-      if (retryIds.length > 0) fetchDevices(retryIds)
+      const retryIds = [...errors.keys()].filter(id => !pending.has(id))
+      if (retryIds.length > 0) fetchDevices(retryIds, currentInitial, true)
     },
   }
 }
@@ -207,6 +230,7 @@ export function useStandInDeviceProjects(
 ): {
   projects: ReadonlyMap<string, ReadonlyMap<string, StandInDeviceProjectInfo>>
   error: string | null
+  retrying: boolean
   retry(): void
 } {
   const lookupKey = lookups.map(([id, keys]) => `${id}\x1f${keys.join('\x1e')}`).join('\0')
@@ -256,16 +280,16 @@ export function useStandInDeviceProjects(
   )
   const projects = useMemo(() => {
     if (snapshot.byDevice.size === 0) return initialByDevice
-    const fetchedIsNewer = snapshot.fetchedForInitial === initialRuntimeWork
     const merged = new Map<string, ReadonlyMap<string, StandInDeviceProjectInfo>>(initialByDevice)
-    for (const [id, fetched] of snapshot.byDevice) {
+    for (const [id, entry] of snapshot.byDevice) {
+      const fetchedIsNewer = entry.fetchedForInitial === initialRuntimeWork
       const existing = merged.get(id)
       if (!existing) {
-        merged.set(id, fetched)
+        merged.set(id, entry.projects)
         continue
       }
       const combined = new Map<string, StandInDeviceProjectInfo>(existing)
-      for (const [key, info] of fetched) {
+      for (const [key, info] of entry.projects) {
         if (fetchedIsNewer || !combined.has(key)) combined.set(key, info)
       }
       merged.set(id, combined)
@@ -276,10 +300,11 @@ export function useStandInDeviceProjects(
     for (const message of snapshot.errors.values()) return message
     return null
   }, [snapshot.errors])
+  const retrying = snapshot.retrying.size > 0
   const retry = useCallback(() => {
-    store?.retryFailed()
-  }, [store])
-  return { projects, error, retry }
+    store?.retryFailed(initialRuntimeWork)
+  }, [store, initialRuntimeWork])
+  return { projects, error, retrying, retry }
 }
 
 /** Keep environment reads and recovery independent of editable personal settings. */

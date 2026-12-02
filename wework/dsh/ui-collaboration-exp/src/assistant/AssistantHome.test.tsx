@@ -1883,6 +1883,7 @@ describe('AssistantHome', () => {
       roles: [roleA, roleB],
     }
     let rejectDeviceB!: (reason: Error) => void
+    let resolveDeviceBRetry!: (value: RuntimeWorkListResponse) => void
     let deviceBAttempts = 0
     const listRuntimeWork = vi.fn(async ({ deviceId }: { deviceId: string }) => {
       if (deviceId === 'device-a') {
@@ -1918,31 +1919,9 @@ describe('AssistantHome', () => {
           rejectDeviceB = reject
         })
       }
-      return {
-        projects: [
-          {
-            project: {
-              key: 'proj-b',
-              name: 'Recovered Device Repo',
-              workspacePath: '/b/repo',
-              roots: ['/b/repo'],
-            },
-            deviceWorkspaces: [
-              {
-                id: 'ws-b',
-                deviceId: 'device-b',
-                workspacePath: '/b/repo',
-                available: true,
-                workspaceKind: 'project',
-                workspaceSource: 'local',
-                tasks: [],
-              },
-            ],
-          },
-        ],
-        chats: [],
-        totalTasks: 0,
-      }
+      return await new Promise<RuntimeWorkListResponse>(resolve => {
+        resolveDeviceBRetry = resolve
+      })
     })
     ;(mocks.workbench.services as Record<string, unknown>).runtimeWorkApi = { listRuntimeWork }
     mocks.source.settings = baseSettings
@@ -1991,8 +1970,38 @@ describe('AssistantHome', () => {
       'Fast Device Repo'
     )
 
-    // Retry only re-queries failed device B and resolves its label in place.
+    // Retry keeps the recovery button mounted and disabled while in flight, then resolves in place.
+    const retryButton = screen.getByTestId('stand-in-proposal-workspace-retry')
+    fireEvent.click(retryButton)
+    await waitFor(() => {
+      expect(screen.getByTestId('stand-in-proposal-workspace-retry')).toBeDisabled()
+    })
     fireEvent.click(screen.getByTestId('stand-in-proposal-workspace-retry'))
+    resolveDeviceBRetry({
+      projects: [
+        {
+          project: {
+            key: 'proj-b',
+            name: 'Recovered Device Repo',
+            workspacePath: '/b/repo',
+            roots: ['/b/repo'],
+          },
+          deviceWorkspaces: [
+            {
+              id: 'ws-b',
+              deviceId: 'device-b',
+              workspacePath: '/b/repo',
+              available: true,
+              workspaceKind: 'project',
+              workspaceSource: 'local',
+              tasks: [],
+            },
+          ],
+        },
+      ],
+      chats: [],
+      totalTasks: 0,
+    })
     await waitFor(() => {
       expect(screen.getAllByTestId('stand-in-proposal-workspace')[1]).toHaveTextContent(
         'standIn.inherit_environment → Recovered Device Repo · standIn.current_workspace'

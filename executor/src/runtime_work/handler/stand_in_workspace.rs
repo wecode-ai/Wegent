@@ -8,9 +8,33 @@ pub(in crate::runtime_work::handler) fn is_stand_in_local_project(
 }
 
 pub(super) fn restore_existing_task_workspace(payload: &mut Value, link: &RuntimeTaskLink) {
+    let saved_request = &link.runtime_handle["executionRequest"];
+    let restored_path = if saved_request["workspace_source"] == "git_worktree"
+        && runtime_session_id_from_link(link).is_none()
+    {
+        saved_request["deferred_worktree_source_path"]
+            .as_str()
+            .filter(|path| !path.trim().is_empty())
+            .or_else(|| {
+                let path = link.workspace_path.trim();
+                (!path.is_empty()).then_some(link.workspace_path.as_str())
+            })
+    } else {
+        let path = link.workspace_path.trim();
+        (!path.is_empty()).then_some(link.workspace_path.as_str())
+    };
+    if let Some(path) = restored_path {
+        payload["workspacePath"] = json!(path);
+    }
+    if let Some(project_key) = saved_request["runtime_project_key"]
+        .as_str()
+        .filter(|key| !key.trim().is_empty())
+    {
+        payload["runtimeProjectKey"] = json!(project_key);
+    }
     let request = &mut payload["executionRequest"];
     for field in ["workspace_source", "standaloneChatWorkspace"] {
-        if let Some(saved) = link.runtime_handle["executionRequest"].get(field) {
+        if let Some(saved) = saved_request.get(field) {
             request[field] = saved.clone();
         } else if let Some(object) = request.as_object_mut() {
             object.remove(field);
@@ -236,7 +260,41 @@ mod tests {
                 assert!(existing["executionRequest"]
                     .get("workspace_source")
                     .is_none());
-                assert!(existing.get("workspacePath").is_none());
+                assert_eq!(
+                    existing["workspacePath"],
+                    existing_workspace.to_string_lossy().as_ref()
+                );
+
+                // A persisted sessionless coordinator with a saved workspace path (and no
+                // standaloneChatWorkspace flag) must still carry workspacePath so recovery can
+                // start its native session via create_task_after_local_checks.
+                handler.upsert_local_task(RuntimeTaskLink {
+                    local_task_id: "stand-in-coordinator-7".into(),
+                    workspace_path: existing_workspace.to_string_lossy().into_owned(),
+                    runtime_handle: json!({
+                        "origin": {"type": "stand_in_coordinator", "userId": 7},
+                        "executionRequest": {"user_id": 7}
+                    }),
+                    ..Default::default()
+                });
+                let coordinator = handler
+                    .prepare_stand_in_execution(
+                        json!({
+                            "taskId": "stand-in-coordinator-7",
+                            "message": "Retry persisted sessionless coordinator",
+                            "origin": {"type": "stand_in_coordinator", "userId": 7}
+                        }),
+                        &config,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    coordinator["workspacePath"],
+                    existing_workspace.to_string_lossy().as_ref()
+                );
+                assert!(coordinator["executionRequest"]
+                    .get("standaloneChatWorkspace")
+                    .is_none());
 
                 let new_task_error = handler
                     .prepare_stand_in_execution(

@@ -133,6 +133,7 @@ export function StandInProposalCard({
   const {
     projects: deviceProjects,
     error: deviceProjectsError,
+    retrying: retryingDeviceProjects,
     retry: retryDeviceProjects,
   } = useStandInDeviceProjects(runtimeWorkApi, workspaceProjectLookups, runtimeWork, proposal.id)
   const deviceNamesById = useMemo(() => {
@@ -247,8 +248,9 @@ export function StandInProposalCard({
                   variant="unstyled"
                   type="button"
                   data-testid="stand-in-proposal-workspace-retry"
+                  disabled={retryingDeviceProjects}
                   onClick={retryDeviceProjects}
-                  className="shrink-0 rounded px-2 py-1 text-xs font-medium text-text-primary hover:bg-muted"
+                  className="shrink-0 rounded px-2 py-1 text-xs font-medium text-text-primary hover:bg-muted disabled:opacity-50"
                 >
                   {t('standIn.reload')}
                 </ControlButton>
