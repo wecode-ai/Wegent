@@ -7,6 +7,7 @@ import { createWeworkDeliverySharedWorkspaceApi } from '@/features/collaboration
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
 import { saveBlobToDownloads } from '@/lib/blobDownload'
+import { trackBusinessEvent } from '@/telemetry/businessEvents'
 import type { ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
 import type { WorkspaceAttachmentPreviewSource } from '@/types/workspace-files'
 import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
@@ -53,6 +54,10 @@ import { normalizeTaskDescription } from './taskDescription'
 import { TaskDescriptionEditor } from './TaskDescriptionEditor'
 
 type DeliveryApi = NonNullable<WorkbenchServices['deliveryApi']>
+
+function reportDeliveryDetailViewed(correlationId: string) {
+  trackBusinessEvent('delivery_detail_viewed', { delivery_correlation_id: correlationId })
+}
 
 export interface TodoEditorCreateProps {
   mode: 'create'
@@ -287,6 +292,7 @@ export function TodoEditor(props: TodoEditorProps) {
   )
 
   const extensions: SharedIssueDetailExtensions = {
+    onDeliveryDetailViewed: reportDeliveryDetailViewed,
     normalizeDescription: normalizeTaskDescription,
     isExecutionActive: item => isLoopItemExecutionActive(item as CloudLoopItem),
     openAttachment: async (id, filename, contentType, sizeBytes) => {

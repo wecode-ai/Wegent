@@ -125,6 +125,7 @@ class DeliveryService:
                     source_binding.id if source_binding is not None else None
                 ),
                 source_task_snapshot=source_snapshot,
+                metadata_json={"delivery_correlation_id": str(uuid.uuid4())},
                 status="draft",
                 markdown_object_key=markdown_key,
                 chat_object_key=chat_key,

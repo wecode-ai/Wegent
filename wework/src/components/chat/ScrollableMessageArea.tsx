@@ -28,6 +28,7 @@ type SearchableMessageAreaProps = Omit<
 > & {
   mcpApp?: McpAppConversationServices
   imageTarget?: { deviceId: string; workspacePath: string } | null
+  trackAssistantMessageCopy?: boolean
   virtualize?: boolean
   transcriptError?: string | null
   onSearchTranscript?: (
@@ -53,6 +54,7 @@ type SearchableMessageAreaProps = Omit<
 export function ScrollableMessageArea({
   mcpApp,
   imageTarget,
+  trackAssistantMessageCopy,
   virtualize,
   transcriptError,
   onSearchTranscript,
@@ -124,7 +126,11 @@ export function ScrollableMessageArea({
     [visibleSearchPage, transcriptError, onRetryTranscript, props.loading, props.historyError, t]
   )
   return (
-    <DesktopToolServices imageTarget={imageTarget} mcpApp={mcpApp}>
+    <DesktopToolServices
+      imageTarget={imageTarget}
+      mcpApp={mcpApp}
+      trackAssistantMessageCopy={trackAssistantMessageCopy}
+    >
       <SharedScrollableMessageArea
         {...props}
         {...presentation}

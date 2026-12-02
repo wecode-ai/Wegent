@@ -958,6 +958,9 @@ def test_delivery_flow_creates_immutable_snapshot(
     )
     assert finalized.status_code == 200
     assert finalized.json()["status"] == "delivered"
+    correlation_id = finalized.json()["delivery_correlation_id"]
+    assert uuid.UUID(correlation_id).version == 4
+    assert correlation_id != delivery_id
     assert any(key.endswith("manifest.json") for key in delivery_storage.objects)
     assert published_events == [(item_id, "delivery_finalized")]
     test_db.expire_all()
@@ -972,6 +975,7 @@ def test_delivery_flow_creates_immutable_snapshot(
         f"/api/v1/deliveries/{delivery_id}", headers=_auth(test_token)
     )
     assert detail.status_code == 200
+    assert detail.json()["delivery_correlation_id"] == correlation_id
     assert detail.json()["markdown"].startswith("# Handoff")
     assert detail.json()["chat"]["scope"] == "conversation"
     assert detail.json()["source_task_snapshot"]["taskId"] == "runtime-task-1"
@@ -1143,6 +1147,7 @@ def test_delivery_response_reads_expired_orm_fields(
     assert response.id == delivery.id
     assert response.loop_item_id == item_id
     assert response.status == "draft"
+    assert response.delivery_correlation_id is None
 
 
 def test_pull_request_delivery_creates_change_request_binding(
