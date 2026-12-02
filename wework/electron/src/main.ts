@@ -707,7 +707,7 @@ const runtimeLogDirectories = [
     ? [dirname(configuredExecutorLogFile)]
     : []),
 ].filter((directory, index, directories) => directories.indexOf(directory) === index)
-let stopE2EFilesystemTrace: Awaited<ReturnType<typeof startE2EFilesystemTrace>>
+let e2eFilesystemTrace: Awaited<ReturnType<typeof startE2EFilesystemTrace>>
 const logRetention = new LogRetentionService({
   directories: runtimeLogDirectories,
   onResult: reportLogCleanup,
@@ -2953,12 +2953,12 @@ async function configureDesktopRuntime(): Promise<void> {
           appUpdates,
           browserAnnotations,
           cleanupStaleTemporaryImages: async () => {
+            const trace = e2eFilesystemTrace
+            e2eFilesystemTrace = undefined
             try {
-              await cleanupStaleTemporaryImages()
+              await cleanupStaleTemporaryImages(trace?.imageRoot)
             } finally {
-              const stopTrace = stopE2EFilesystemTrace
-              stopE2EFilesystemTrace = undefined
-              await stopTrace?.()
+              await trace?.stop()
             }
           },
           events: desktopHostEvents,
@@ -3375,7 +3375,7 @@ if (hasSingleInstanceLock) {
         syncDockBadge(app.dock, 0, developmentDockIdentity.badge)
         console.info('[development] Dock identity configured', developmentDockIdentity)
       }
-      stopE2EFilesystemTrace = await startE2EFilesystemTrace()
+      e2eFilesystemTrace = await startE2EFilesystemTrace()
       logStartupStep('log-retention-start', 'started')
       startStartupMaintenance('log retention', () => logRetention.start())
       if (keepE2EWindowInBackground) {

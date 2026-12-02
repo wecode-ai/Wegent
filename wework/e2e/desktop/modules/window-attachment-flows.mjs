@@ -16,6 +16,7 @@ import {
 
 import { waitForBlankConversation } from './memory-tool-flows.mjs'
 import { logDesktopE2eSignal, processExitDiagnostics } from '../process-lifecycle.mjs'
+import { invokeLocalHost } from './runtime-request.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { collectRuntimeQueueEvidence } from './runtime-queue-evidence.mjs'
 
@@ -1163,7 +1164,8 @@ async function verifyBackgroundTaskWindowLifecycle({
 }
 
 async function verifyPopoutWindowLifecycle(control, composerSelector) {
-  await control.command('closeMainWindowToTray', 'body')
+  // Native acknowledges the hide without blocking the main renderer’s next control poll.
+  await invokeLocalHost(control, 'e2e.hideMainWindow')
   try {
     await waitForWindowVisibility(control, { mainVisible: false })
     await verifyPopoutWithMainHidden(control)

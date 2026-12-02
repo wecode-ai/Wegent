@@ -1,5 +1,6 @@
-import { readFile, rm } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { mkdir, mkdtemp, readFile, rm, stat, utimes } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import type { WebContents } from 'electron'
 import {
@@ -127,18 +128,14 @@ describe('materializeTemporaryImage', () => {
   })
 
   test('removes stale managed temporary image directories', async () => {
-    const contents = {
-      executeJavaScript: vi.fn(async () => 'data:image/png;base64,aW1hZ2U='),
-    } as unknown as WebContents
-    const path = await materializeTemporaryImage(contents, {
-      filename: 'remote.png',
-      localPath: null,
-      sourceUrl: 'blob:remote',
-    })
-    temporaryDirectories.push(dirname(path))
+    const root = await mkdtemp(join(tmpdir(), 'wework-cleanup-test-'))
+    temporaryDirectories.push(root)
+    const directory = join(root, 'wework-image-preview-expired')
+    await mkdir(directory)
+    await utimes(directory, 0, 0)
 
-    await cleanupStaleTemporaryImages(0, Date.now() + 1_000)
+    await cleanupStaleTemporaryImages(root)
 
-    await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(stat(directory)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 })

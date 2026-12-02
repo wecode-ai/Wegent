@@ -1,7 +1,7 @@
-import { isAbsolute } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { contentTracing } from 'electron'
 
-export async function startE2EFilesystemTrace(): Promise<(() => Promise<string>) | undefined> {
+export async function startE2EFilesystemTrace() {
   const path = process.env.WEWORK_E2E_FILESYSTEM_TRACE
   if (
     process.env.VITE_WEWORK_E2E !== 'true' ||
@@ -16,5 +16,8 @@ export async function startE2EFilesystemTrace(): Promise<(() => Promise<string>)
     included_categories: ['node.fs.async'],
     included_process_ids: [process.pid],
   })
-  return () => contentTracing.stopRecording(path)
+  return {
+    imageRoot: join(dirname(path), 'image-cleanup-fixtures'),
+    stop: () => contentTracing.stopRecording(path),
+  }
 }

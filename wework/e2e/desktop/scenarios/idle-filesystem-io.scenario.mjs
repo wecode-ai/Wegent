@@ -1,15 +1,5 @@
 import assert from 'node:assert/strict'
-import {
-  mkdir,
-  mkdtemp,
-  readFile,
-  readdir,
-  realpath,
-  rm,
-  utimes,
-  writeFile,
-} from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile, readdir, realpath, rm, utimes, writeFile } from 'node:fs/promises'
 import { join, toNamespacedPath } from 'node:path'
 import { writeDiagnosticFile } from '../../../scripts/ai-verify-devtools.mjs'
 import { waitForValue } from '../modules/wait.mjs'
@@ -52,8 +42,8 @@ async function readTrace(path) {
 
 export async function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) {
   const directory = await realpath(resultDir)
-  // Chromium creates its singleton socket below TMPDIR, subject to the Unix socket path limit.
-  const temp = await mkdtemp(join(tmpdir(), 'ww-io-'))
+  const temp = join(directory, 'image-cleanup-fixtures')
+  await mkdir(temp)
   const logs = join(executorHome, 'logs')
   const tracePath = join(directory, 'idle-filesystem-raw-trace.json')
   const stale = Array.from({ length: STALE_IMAGES }, (_, index) => `${IMAGE_PREFIX}stale-${index}`)
@@ -77,9 +67,6 @@ export async function createDesktopScenario({ executorHome, resultDir, uiTimeout
 
   return {
     appEnvironment: {
-      TEMP: temp,
-      TMP: temp,
-      TMPDIR: temp,
       WEWORK_E2E_FILESYSTEM_TRACE: tracePath,
       WEWORK_E2E_SYSTEM_PRESSURE: 'idle',
       WEWORK_E2E_BACKGROUND_WINDOW: '0',
