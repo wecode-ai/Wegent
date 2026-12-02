@@ -354,7 +354,14 @@ describe('EmbeddedBrowserBridge', () => {
         source: 'agent',
       })
     )
-    expect(browser.navigate).toHaveBeenCalledWith('workspace-browser-2', 'https://example.test/')
+    expect(browser.navigate).toHaveBeenCalledWith(
+      'workspace-browser-2',
+      'https://example.test/',
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+        deadlineEpochMs: expect.any(Number),
+      })
+    )
   })
 
   test.each(['unchanged', 'revoked', 'tabChanged'] as const)(
@@ -410,8 +417,11 @@ describe('EmbeddedBrowserBridge', () => {
         expect(browser.waitForAgentCursorArrival).toHaveBeenCalledWith(
           'workspace-browser',
           expect.any(Number),
-          5_000
+          expect.any(Number)
         )
+        const cursorBudgetArg = browser.waitForAgentCursorArrival.mock.calls[0]?.[2]
+        expect(cursorBudgetArg).toBeGreaterThan(0)
+        expect(cursorBudgetArg).toBeLessThanOrEqual(5_000)
         expect(browser.evaluate).toHaveBeenCalledOnce()
         if (revoked) enabled = false
         if (change === 'tabChanged') browser.activeLabel.mockReturnValue('workspace-browser-2')
@@ -431,7 +441,7 @@ describe('EmbeddedBrowserBridge', () => {
         }
         expect(browser.evaluate).toHaveBeenCalledTimes(change === 'unchanged' ? 2 : 1)
         for (const call of browser.evaluate.mock.calls) {
-          expect(call[2]).toEqual({ awaitPromise: false })
+          expect(call[2]).toMatchObject({ awaitPromise: false })
         }
         expect(browser.hideAgentCursor).not.toHaveBeenCalled()
       } finally {
@@ -527,7 +537,11 @@ describe('EmbeddedBrowserBridge', () => {
     )
     expect(browser.navigate).toHaveBeenCalledWith(
       'workspace-browser-blank-0',
-      'https://example.test/'
+      'https://example.test/',
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+        deadlineEpochMs: expect.any(Number),
+      })
     )
   })
 
@@ -569,7 +583,11 @@ describe('EmbeddedBrowserBridge', () => {
     })
     expect(browser.navigate).toHaveBeenCalledWith(
       'workspace-browser',
-      'https://example.test/redirect'
+      'https://example.test/redirect',
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+        deadlineEpochMs: expect.any(Number),
+      })
     )
   })
 
@@ -684,12 +702,12 @@ describe('EmbeddedBrowserBridge', () => {
           expect(browser.evaluate).toHaveBeenCalledExactlyOnceWith(
             'workspace-browser',
             '(fixtureExpression)',
-            { readOnly: true }
+            expect.objectContaining({ readOnly: true })
           )
         } else {
           expect(browser.evaluate.mock.calls[0]?.[1]).not.toContain('fixtureExpression')
           expect(browser.evaluate.mock.calls[1]?.[1]).toContain('fixtureExpression')
-          expect(browser.evaluate.mock.calls[1]?.[2]).toEqual({ readOnly: true })
+          expect(browser.evaluate.mock.calls[1]?.[2]).toMatchObject({ readOnly: true })
           expect(browser.evaluate).toHaveBeenCalledTimes(2)
         }
       } finally {
@@ -735,13 +753,13 @@ describe('EmbeddedBrowserBridge', () => {
       })
       expect(browser.evaluate.mock.calls[0]?.[1]).toContain('"probeMode":"prepare"')
       expect(browser.evaluate.mock.calls[0]?.[1]).not.toContain('fixtureExpression')
-      expect(browser.evaluate.mock.calls[0]?.[2]).toBeUndefined()
+      expect(browser.evaluate.mock.calls[0]?.[2]?.readOnly).toBeUndefined()
       expect(browser.evaluate.mock.calls[1]?.[1]).toContain('"probeMode":"guarded"')
       expect(browser.evaluate.mock.calls[1]?.[1]).toContain(
         '"evaluateExpression":() => (fixtureExpression === "$&")'
       )
       expect(browser.evaluate.mock.calls[1]?.[1]).toContain('"textVisible":"fixture"')
-      expect(browser.evaluate.mock.calls[1]?.[2]).toEqual({ readOnly: true })
+      expect(browser.evaluate.mock.calls[1]?.[2]).toMatchObject({ readOnly: true })
       expect(browser.evaluate.mock.calls[2]?.[1]).toContain('"documentId":"fixture"')
       expect(browser.evaluate.mock.calls[3]?.[1]).toContain('"probeMode":"prepare"')
       expect(browser.evaluate.mock.calls[3]?.[1]).not.toContain('fixtureExpression')
@@ -815,6 +833,11 @@ describe('EmbeddedBrowserBridge', () => {
         }),
       ])
       await expect(response).resolves.toEqual({ ok: false, error: 'Browser operation cancelled' })
+      const cancelledOptions = browser.evaluate.mock.calls[0]?.[2] as
+        | { timeoutMs?: number; signal?: AbortSignal }
+        | undefined
+      expect(cancelledOptions?.timeoutMs).toBeGreaterThan(0)
+      expect(cancelledOptions?.signal?.aborted).toBe(true)
       pending.resolve({ ok: true })
       expect(browser.evaluate).toHaveBeenCalledOnce()
     } finally {
@@ -860,6 +883,11 @@ describe('EmbeddedBrowserBridge', () => {
           ok: true,
           data: { ok: false, error: { code: 'wait_timeout' } },
         })
+        const timedOutOptions = browser.evaluate.mock.calls.at(-1)?.[2] as
+          | { timeoutMs?: number; signal?: AbortSignal }
+          | undefined
+        expect(timedOutOptions?.timeoutMs).toBeGreaterThan(0)
+        expect(timedOutOptions?.signal).toBeInstanceOf(AbortSignal)
         release()
         expect(browser.evaluate).toHaveBeenCalledTimes(phase === 'prepare' ? 1 : 2)
       } finally {
@@ -1323,6 +1351,817 @@ describe('EmbeddedBrowserBridge', () => {
       await rm(executorHome, { recursive: true, force: true })
     }
   })
+
+  test('executes batch steps inside one debugger session and stops on failure', async () => {
+    const executorHome = await mkdtemp(join(tmpdir(), 'wework-browser-bridge-'))
+    const browser = fakeBrowser()
+    browser.has.mockReturnValue(true)
+    const withDebuggerSession = vi.fn(
+      async <T>(_label: string, operation: () => Promise<T>): Promise<T> => operation()
+    )
+    browser.manager.withDebuggerSession = withDebuggerSession
+    browser.evaluate
+      .mockResolvedValueOnce({ ok: true, action: 'fill' })
+      .mockResolvedValueOnce({ ok: true, action: 'press' })
+      .mockResolvedValueOnce({ ok: true, kind: 'browser.wait', reason: 'page_stable' })
+      .mockResolvedValueOnce({
+        kind: 'browser.inspect',
+        inspectText: 'Page: Done\nURL: https://example.test/',
+      })
+    const bridge = new EmbeddedBrowserBridge(browser.manager, executorHome)
+    bridges.push(bridge)
+    const runtimePath = await bridge.start()
+    const identity = JSON.parse(await readFile(runtimePath, 'utf8')) as {
+      address: string
+      token: string
+    }
+
+    try {
+      const okResponse = await fetch(`http://${identity.address}/browser`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${identity.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'batch',
+          steps: [
+            { action: 'fill', index: 1, text: 'hello' },
+            { action: 'press', key: 'Enter' },
+          ],
+          inspectAfter: true,
+        }),
+      })
+      await expect(okResponse.json()).resolves.toMatchObject({
+        ok: true,
+        data: {
+          ok: true,
+          kind: 'browser.batch',
+          completedSteps: 2,
+          totalSteps: 2,
+          inspect: { kind: 'browser.inspect' },
+        },
+      })
+      expect(withDebuggerSession).toHaveBeenCalledOnce()
+
+      browser.evaluate.mockResolvedValueOnce({
+        ok: false,
+        action: 'fill',
+        error: { code: 'element_not_found', message: 'Missing element' },
+      })
+      const failedResponse = await fetch(`http://${identity.address}/browser`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${identity.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'batch',
+          steps: [
+            { action: 'fill', index: 99, text: 'missing' },
+            { action: 'press', key: 'Enter' },
+          ],
+          inspectAfter: true,
+        }),
+      })
+      await expect(failedResponse.json()).resolves.toMatchObject({
+        ok: true,
+        data: {
+          ok: false,
+          kind: 'browser.batch',
+          completedSteps: 0,
+          totalSteps: 2,
+          error: { code: 'element_not_found' },
+        },
+      })
+      expect(browser.evaluate).toHaveBeenCalledTimes(5)
+
+      // Thrown exception mid-batch preserves completed step history instead of failing the HTTP envelope.
+      browser.evaluate
+        .mockResolvedValueOnce({ ok: true, action: 'fill' })
+        .mockRejectedValueOnce(new Error('Target detached mid-batch'))
+      const thrownResponse = await fetch(`http://${identity.address}/browser`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${identity.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'batch',
+          steps: [
+            { action: 'fill', index: 1, text: 'submitted' },
+            { action: 'press', key: 'Enter' },
+          ],
+        }),
+      })
+      await expect(thrownResponse.json()).resolves.toMatchObject({
+        ok: true,
+        data: {
+          ok: false,
+          kind: 'browser.batch',
+          completedSteps: 1,
+          totalSteps: 2,
+          steps: [
+            { index: 0, action: 'fill', ok: true },
+            { index: 1, action: 'press', ok: false },
+          ],
+          error: { code: 'operation_failed', message: 'Target detached mid-batch' },
+        },
+      })
+
+      // Active tab switch mid-batch aborts remaining steps instead of acting on the new tab.
+      browser.activeLabel.mockReturnValue('workspace-browser')
+      browser.evaluate.mockImplementationOnce(async () => {
+        browser.activeLabel.mockReturnValue('workspace-browser-2')
+        return { ok: true, action: 'fill' }
+      })
+      const tabSwitchResponse = await fetch(`http://${identity.address}/browser`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${identity.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'batch',
+          steps: [
+            { action: 'fill', index: 1, text: 'tab-a' },
+            { action: 'press', key: 'Enter' },
+          ],
+        }),
+      })
+      await expect(tabSwitchResponse.json()).resolves.toMatchObject({
+        ok: true,
+        data: {
+          ok: false,
+          kind: 'browser.batch',
+          completedSteps: 1,
+          totalSteps: 2,
+          error: { code: 'approval_target_changed' },
+        },
+      })
+
+      // Total batch timeout aborts an in-flight evaluate instead of waiting 10s,
+      // signals underlying CDP cancellation, and blocks overlapping retries until settled.
+      browser.activeLabel.mockReturnValue('workspace-browser')
+      const stalledEval = Promise.withResolvers<unknown>()
+      let capturedSignal: AbortSignal | undefined
+      browser.evaluate
+        .mockResolvedValueOnce({ ok: true, action: 'fill' })
+        .mockImplementationOnce((_label, _expression, options) => {
+          capturedSignal = options?.signal
+          return stalledEval.promise
+        })
+      const evalTimeoutStartedAt = performance.now()
+      const evalTimeoutResponse = await fetch(`http://${identity.address}/browser`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${identity.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'batch',
+          timeoutMs: 80,
+          steps: [
+            { action: 'fill', index: 1, text: 'fast' },
+            { action: 'press', key: 'Enter' },
+          ],
+        }),
+      })
+      await expect(evalTimeoutResponse.json()).resolves.toMatchObject({
+        ok: true,
+        data: {
+          ok: false,
+          kind: 'browser.batch',
+          completedSteps: 1,
+          totalSteps: 2,
+          steps: [
+            { index: 0, action: 'fill', ok: true },
+            { index: 1, action: 'press', ok: false },
+          ],
+          error: { code: 'batch_timeout', suggestedNextAction: 'inspect' },
+        },
+      })
+      expect(performance.now() - evalTimeoutStartedAt).toBeLessThan(1_500)
+      expect(capturedSignal?.aborted).toBe(true)
+
+      // While the timed-out mutation has not yet settled in Chromium, reject overlapping mutations.
+      const overlapResponse = await fetch(`http://${identity.address}/browser`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${identity.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'press',
+          key: 'Enter',
+          timeoutMs: 120,
+        }),
+      })
+      await expect(overlapResponse.json()).resolves.toMatchObject({
+        ok: true,
+        data: {
+          ok: false,
+          kind: 'browser.action',
+          action: 'press',
+          error: { code: 'operation_in_flight', suggestedNextAction: 'inspect' },
+        },
+      })
+
+      // Once the terminated CDP call settles, subsequent mutations on the tab proceed normally.
+      stalledEval.reject(new Error('Execution was terminated'))
+      await Promise.resolve()
+
+      // Multiple concurrent waiters woken when an older mutation settles never execute in parallel.
+      const firstMutation = Promise.withResolvers<unknown>()
+      const secondMutation = Promise.withResolvers<unknown>()
+      let activeMutations = 0
+      let maxConcurrentMutations = 0
+      browser.evaluate.mockImplementation(async () => {
+        activeMutations += 1
+        maxConcurrentMutations = Math.max(maxConcurrentMutations, activeMutations)
+        try {
+          if (browser.evaluate.mock.calls.length === 1) return await firstMutation.promise
+          return await secondMutation.promise
+        } finally {
+          activeMutations -= 1
+        }
+      })
+      browser.evaluate.mockClear()
+      const postPress = (timeoutMs = 150) =>
+        fetch(`http://${identity.address}/browser`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${identity.token}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ action: 'press', key: 'Enter', timeoutMs }),
+        }).then(response => response.json())
+
+      const reqA = postPress(2_000)
+      await vi.waitFor(() => expect(browser.evaluate).toHaveBeenCalledTimes(1))
+      const pausedChecksBeforeWaiters = vi.mocked(browser.manager.isAgentControlPaused).mock.calls
+        .length
+      const reqB = postPress(2_000)
+      const reqC = postPress(2_000)
+      // Each request checks isAgentControlPaused in handleRequest + runAction pre-check (2 each).
+      await vi.waitFor(() =>
+        expect(
+          vi.mocked(browser.manager.isAgentControlPaused).mock.calls.length
+        ).toBeGreaterThanOrEqual(pausedChecksBeforeWaiters + 4)
+      )
+      firstMutation.resolve({ ok: true, action: 'press' })
+      await vi.waitFor(() => expect(browser.evaluate).toHaveBeenCalledTimes(2))
+      // While the winner (B or C) holds the slot, wait for the other waiter's operation_in_flight event.
+      const loserResult = await Promise.race([reqB, reqC])
+      expect(loserResult).toMatchObject({
+        ok: true,
+        data: { ok: false, error: { code: 'operation_in_flight' } },
+      })
+      expect(maxConcurrentMutations).toBe(1)
+      secondMutation.resolve({ ok: true, action: 'press' })
+      const [resA, resB, resC] = await Promise.all([reqA, reqB, reqC])
+      expect(resA).toMatchObject({ ok: true, data: { ok: true, action: 'press' } })
+      const waiterCodes = [resB, resC].map(res =>
+        res.data?.ok ? 'ok' : (res.data?.error?.code ?? 'unknown')
+      )
+      expect(waiterCodes.sort()).toEqual(['ok', 'operation_in_flight'])
+      expect(maxConcurrentMutations).toBe(1)
+      browser.evaluate.mockReset()
+
+      // Total batch timeout cancels a pending approval wait instead of exceeding the budget.
+      browser.evaluate.mockResolvedValueOnce({
+        ok: false,
+        action: 'fill',
+        approval: { required: true, reason: 'submit' },
+      })
+      vi.mocked(browser.manager.registerAgentApproval).mockReturnValueOnce({
+        approvalId: 'approval-batch-timeout',
+        action: 'fill',
+        summary: 'Confirm fill?',
+        createdAt: Date.now(),
+      })
+      vi.mocked(browser.manager.waitForAgentApproval).mockImplementationOnce(
+        (_label, _id, signal) =>
+          new Promise(resolve => {
+            signal.addEventListener('abort', () => resolve('cancelled'), { once: true })
+          })
+      )
+      const approvalTimeoutStartedAt = performance.now()
+      const approvalTimeoutResponse = await fetch(`http://${identity.address}/browser`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${identity.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'batch',
+          timeoutMs: 80,
+          steps: [{ action: 'fill', index: 1, text: 'needs-approval' }],
+        }),
+      })
+      await expect(approvalTimeoutResponse.json()).resolves.toMatchObject({
+        ok: true,
+        data: {
+          ok: false,
+          kind: 'browser.batch',
+          completedSteps: 0,
+          totalSteps: 1,
+          error: { code: 'batch_timeout', suggestedNextAction: 'inspect' },
+        },
+      })
+      expect(performance.now() - approvalTimeoutStartedAt).toBeLessThan(1_500)
+
+      // Batch click without explicit per-step timeout caps cursor arrival wait at 1500ms, not 30s.
+      browser.waitForAgentCursorArrival.mockClear()
+      browser.evaluate
+        .mockResolvedValueOnce({
+          ok: true,
+          previewOnly: true,
+          target: { rect: { x: 20, y: 20, width: 60, height: 30 } },
+        })
+        .mockResolvedValueOnce({ ok: true, action: 'click' })
+      const batchClickResponse = await fetch(`http://${identity.address}/browser`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${identity.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'batch',
+          timeoutMs: 30_000,
+          steps: [{ action: 'click', index: 1 }],
+        }),
+      })
+      await expect(batchClickResponse.json()).resolves.toMatchObject({
+        ok: true,
+        data: { ok: true, kind: 'browser.batch', completedSteps: 1, totalSteps: 1 },
+      })
+      expect(browser.waitForAgentCursorArrival).toHaveBeenCalledWith(
+        'workspace-browser',
+        expect.any(Number),
+        1_500
+      )
+
+      // Batch retries a dynamic semantic target after a prior mutation and respects autoSettle: false.
+      browser.evaluate.mockReset()
+      browser.evaluate
+        .mockResolvedValueOnce({ ok: true, action: 'fill' })
+        .mockResolvedValueOnce({
+          ok: false,
+          action: 'click',
+          error: { code: 'element_not_found', message: 'Menu item not mounted yet' },
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          previewOnly: true,
+          target: { rect: { x: 40, y: 40, width: 80, height: 24 } },
+        })
+        .mockResolvedValueOnce({ ok: true, action: 'click' })
+        .mockResolvedValueOnce({
+          kind: 'browser.inspect',
+          inspectText: 'Page: Updated\nURL: https://example.test/',
+        })
+      const semanticRetryResponse = await fetch(`http://${identity.address}/browser`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${identity.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'batch',
+          autoSettle: false,
+          inspectAfter: true,
+          steps: [
+            { action: 'fill', index: 1, text: 'open menu' },
+            { action: 'click', role: 'menuitemcheckbox', name: 'English', waitForTargetMs: 500 },
+          ],
+        }),
+      })
+      await expect(semanticRetryResponse.json()).resolves.toMatchObject({
+        ok: true,
+        data: {
+          ok: true,
+          kind: 'browser.batch',
+          completedSteps: 2,
+          totalSteps: 2,
+          inspect: { kind: 'browser.inspect' },
+        },
+      })
+      expect(browser.evaluate).toHaveBeenCalledTimes(5)
+
+      // Per-step timeoutMs applies cumulatively across dynamic target retries without resetting.
+      browser.evaluate.mockReset()
+      const seenDeadlines: number[] = []
+      const firstAttempt = Promise.withResolvers<unknown>()
+      const secondAttemptStarted = Promise.withResolvers<void>()
+      let evalCalls = 0
+      browser.evaluate
+        .mockResolvedValueOnce({ ok: true, action: 'fill' })
+        .mockImplementation(async (_label, _script, options) => {
+          evalCalls += 1
+          if (typeof options?.timeoutMs === 'number') seenDeadlines.push(options.timeoutMs)
+          if (evalCalls === 1) {
+            return firstAttempt.promise
+          }
+          secondAttemptStarted.resolve()
+          return new Promise((_resolve, reject) => {
+            options?.signal?.addEventListener(
+              'abort',
+              () => reject(new Error('Browser operation cancelled')),
+              { once: true }
+            )
+          })
+        })
+      const stepTimeoutStartedAt = performance.now()
+      const stepTimeoutPromise = fetch(`http://${identity.address}/browser`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${identity.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'batch',
+          timeoutMs: 5_000,
+          steps: [
+            { action: 'fill', index: 1, text: 'trigger' },
+            {
+              action: 'click',
+              role: 'button',
+              name: 'Never mounts',
+              timeoutMs: 320,
+              waitForTargetMs: 1_500,
+            },
+          ],
+        }),
+      })
+      await vi.waitFor(() => {
+        expect(seenDeadlines.length).toBe(1)
+      })
+      await new Promise(resolve => setTimeout(resolve, 40))
+      firstAttempt.resolve({
+        ok: false,
+        action: 'click',
+        error: { code: 'element_not_found', message: 'Still missing' },
+      })
+      await secondAttemptStarted.promise
+      const stepTimeoutResponse = await stepTimeoutPromise
+      const stepTimeoutPayload = (await stepTimeoutResponse.json()) as {
+        ok: boolean
+        data: { ok: boolean; completedSteps: number; error?: { code?: string } }
+      }
+      expect(stepTimeoutPayload.ok).toBe(true)
+      expect(stepTimeoutPayload.data.ok).toBe(false)
+      expect(stepTimeoutPayload.data.completedSteps).toBe(1)
+      expect(stepTimeoutPayload.data.error?.code).toBe('operation_timed_out')
+      expect(performance.now() - stepTimeoutStartedAt).toBeLessThan(900)
+      expect(seenDeadlines.length).toBe(2)
+      expect(seenDeadlines[1]).toBeLessThan(seenDeadlines[0])
+
+      // Per-step timeoutMs also cancels a pending approval wait inside a longer batch.
+      browser.evaluate.mockReset()
+      browser.evaluate.mockResolvedValueOnce({
+        ok: false,
+        action: 'fill',
+        approval: { required: true, reason: 'submit' },
+      })
+      vi.mocked(browser.manager.registerAgentApproval).mockReturnValueOnce({
+        approvalId: 'approval-step-timeout',
+        action: 'fill',
+        summary: 'Confirm fill?',
+        createdAt: Date.now(),
+      })
+      vi.mocked(browser.manager.waitForAgentApproval).mockImplementationOnce(
+        (_label, _id, signal) =>
+          new Promise(resolve => {
+            signal.addEventListener('abort', () => resolve('cancelled'), { once: true })
+          })
+      )
+      const stepApprovalStartedAt = performance.now()
+      const stepApprovalResponse = await fetch(`http://${identity.address}/browser`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${identity.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'batch',
+          timeoutMs: 5_000,
+          steps: [{ action: 'fill', index: 1, text: 'needs-approval', timeoutMs: 80 }],
+        }),
+      })
+      await expect(stepApprovalResponse.json()).resolves.toMatchObject({
+        ok: true,
+        data: {
+          ok: false,
+          kind: 'browser.batch',
+          completedSteps: 0,
+          totalSteps: 1,
+          error: { code: 'operation_timed_out', suggestedNextAction: 'inspect' },
+        },
+      })
+      expect(performance.now() - stepApprovalStartedAt).toBeLessThan(1_000)
+
+      // Batch retries an inspected button that transitions from disabled (element_not_actionable) after fill.
+      browser.evaluate.mockReset()
+      browser.evaluate
+        .mockResolvedValueOnce({ ok: true, action: 'fill' })
+        .mockResolvedValueOnce({
+          ok: false,
+          action: 'click',
+          error: { code: 'element_not_actionable', message: 'Target element is disabled.' },
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          previewOnly: true,
+          target: { rect: { x: 20, y: 20, width: 60, height: 30 } },
+        })
+        .mockResolvedValueOnce({ ok: true, action: 'click' })
+      const disabledRetryResponse = await fetch(`http://${identity.address}/browser`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${identity.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'batch',
+          steps: [
+            { action: 'fill', index: 1, text: 'hello' },
+            { action: 'click', index: 2, waitForTargetMs: 500 },
+          ],
+        }),
+      })
+      await expect(disabledRetryResponse.json()).resolves.toMatchObject({
+        ok: true,
+        data: { ok: true, kind: 'browser.batch', completedSteps: 2, totalSteps: 2 },
+      })
+
+      // A trailing inspect step with inspectAfter=true must not run a duplicate final inspect.
+      browser.evaluate.mockClear()
+      browser.evaluate.mockResolvedValueOnce({
+        kind: 'browser.inspect',
+        inspectId: 'insp-reused',
+        inspectText: 'Page: Reused',
+      })
+      const reuseInspectResponse = await fetch(`http://${identity.address}/browser`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${identity.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'batch',
+          inspectAfter: true,
+          inspectOptions: { mode: 'compact' },
+          steps: [{ action: 'inspect', options: { mode: 'compact' } }],
+        }),
+      })
+      await expect(reuseInspectResponse.json()).resolves.toMatchObject({
+        ok: true,
+        data: {
+          ok: true,
+          kind: 'browser.batch',
+          completedSteps: 1,
+          totalSteps: 1,
+          inspect: { inspectId: 'insp-reused', inspectText: 'Page: Reused' },
+        },
+      })
+      expect(browser.evaluate).toHaveBeenCalledTimes(1)
+
+      // Replacing the guest WebContents under the same pinned label aborts subsequent batch steps.
+      browser.evaluate.mockReset()
+      let currentGuestId = 101
+      browser.guestIdentity.mockImplementation(() => currentGuestId)
+      browser.evaluate.mockImplementationOnce(async () => {
+        currentGuestId = 202
+        return { ok: true, action: 'fill' }
+      })
+      const replacedGuestResponse = await fetch(`http://${identity.address}/browser`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${identity.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'batch',
+          steps: [
+            { action: 'fill', index: 1, text: 'first' },
+            { action: 'fill', index: 2, text: 'must-not-run-on-replacement' },
+          ],
+        }),
+      })
+      await expect(replacedGuestResponse.json()).resolves.toMatchObject({
+        ok: true,
+        data: {
+          ok: false,
+          completedSteps: 1,
+          error: { code: 'approval_target_changed' },
+        },
+      })
+      expect(browser.evaluate).toHaveBeenCalledTimes(1)
+
+      // Overlapping inspect completing while a batch runs does not emit idle until the batch ends.
+      browser.evaluate.mockReset()
+      vi.mocked(browser.manager.emitAgentState).mockClear()
+      const holdBatchStep = Promise.withResolvers<unknown>()
+      browser.evaluate
+        .mockImplementationOnce(() => holdBatchStep.promise)
+        .mockResolvedValueOnce({ kind: 'browser.inspect', inspectId: 'overlap' })
+      const runningBatch = fetch(`http://${identity.address}/browser`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${identity.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'batch',
+          steps: [{ action: 'fill', index: 1, text: 'hold' }],
+        }),
+      })
+      await vi.waitFor(() => {
+        expect(browser.evaluate).toHaveBeenCalledTimes(1)
+      })
+      const overlappingInspect = await fetch(`http://${identity.address}/browser`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${identity.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ action: 'inspect' }),
+      })
+      await expect(overlappingInspect.json()).resolves.toMatchObject({ ok: true })
+      expect(
+        vi.mocked(browser.manager.emitAgentState).mock.calls.some(([, status]) => status === 'idle')
+      ).toBe(false)
+      holdBatchStep.resolve({ ok: true, action: 'fill' })
+      await expect((await runningBatch).json()).resolves.toMatchObject({
+        ok: true,
+        data: { ok: true },
+      })
+      expect(
+        vi.mocked(browser.manager.emitAgentState).mock.calls.some(([, status]) => status === 'idle')
+      ).toBe(true)
+
+      // Relabeling a tab keeps the mutation lease attached to the same guest WebContents.
+      browser.evaluate.mockReset()
+      currentGuestId = 303
+      let activeTabLabel = 'workspace-browser'
+      browser.activeLabel.mockImplementation(() => activeTabLabel)
+      const holdRelabelMutation = Promise.withResolvers<unknown>()
+      browser.evaluate.mockImplementationOnce(() => holdRelabelMutation.promise)
+      const relabeledFirstMutation = fetch(`http://${identity.address}/browser`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${identity.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ action: 'fill', index: 1, text: 'first', timeoutMs: 2_000 }),
+      })
+      await vi.waitFor(() => {
+        expect(browser.evaluate).toHaveBeenCalledTimes(1)
+      })
+      activeTabLabel = 'workspace-browser-relabeled'
+      const overlappingRelabeled = await fetch(`http://${identity.address}/browser`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${identity.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ action: 'fill', index: 2, text: 'second', timeoutMs: 60 }),
+      })
+      await expect(overlappingRelabeled.json()).resolves.toMatchObject({
+        ok: true,
+        data: { ok: false, error: { code: 'operation_in_flight' } },
+      })
+      holdRelabelMutation.resolve({ ok: true, action: 'fill' })
+      await expect((await relabeledFirstMutation).json()).resolves.toMatchObject({
+        ok: true,
+        data: { ok: true },
+      })
+      browser.activeLabel.mockImplementation(() => 'workspace-browser')
+    } finally {
+      await bridge.stop()
+      await rm(executorHome, { recursive: true, force: true })
+    }
+  })
+
+  test('enforces batch timeout when fullControlEnabled hangs on settings I/O', async () => {
+    const executorHome = await mkdtemp(join(tmpdir(), 'wework-browser-batch-settings-timeout-'))
+    const browser = fakeBrowser()
+    browser.has.mockReturnValue(true)
+    const bridge = new EmbeddedBrowserBridge(
+      browser.manager,
+      executorHome,
+      () => new Promise<boolean>(() => undefined)
+    )
+    bridges.push(bridge)
+    try {
+      const runtimePath = await bridge.start()
+      const identity = JSON.parse(await readFile(runtimePath, 'utf8')) as {
+        address: string
+        token: string
+      }
+      const startedAt = performance.now()
+      const response = await fetch(`http://${identity.address}/browser`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${identity.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'batch',
+          timeoutMs: 80,
+          steps: [{ action: 'press', key: 'Enter' }],
+        }),
+      })
+      await expect(response.json()).resolves.toMatchObject({
+        ok: true,
+        data: {
+          ok: false,
+          kind: 'browser.batch',
+          completedSteps: 0,
+          totalSteps: 1,
+          error: { code: 'batch_timeout', suggestedNextAction: 'inspect' },
+        },
+      })
+      expect(performance.now() - startedAt).toBeLessThan(1_500)
+      expect(browser.evaluate).not.toHaveBeenCalled()
+    } finally {
+      await bridge.stop()
+      await rm(executorHome, { recursive: true, force: true })
+    }
+  })
+
+  test.each(['paused', 'tabChanged', 'revoked'] as const)(
+    'rechecks control state after waiting for the mutation lease (%s)',
+    async change => {
+      const executorHome = await mkdtemp(join(tmpdir(), 'wework-browser-lease-recheck-'))
+      const browser = fakeBrowser()
+      browser.has.mockReturnValue(true)
+      const firstMutation = Promise.withResolvers<unknown>()
+      browser.evaluate.mockImplementationOnce(() => firstMutation.promise)
+      let fullControl = true
+      const bridge = new EmbeddedBrowserBridge(
+        browser.manager,
+        executorHome,
+        async () => fullControl
+      )
+      bridges.push(bridge)
+      try {
+        const runtimePath = await bridge.start()
+        const identity = JSON.parse(await readFile(runtimePath, 'utf8')) as {
+          address: string
+          token: string
+        }
+        const postPress = () =>
+          fetch(`http://${identity.address}/browser`, {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${identity.token}`,
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({ action: 'press', key: 'Enter', timeoutMs: 2_000 }),
+          }).then(response => response.json())
+
+        const reqA = postPress()
+        await vi.waitFor(() => expect(browser.evaluate).toHaveBeenCalledTimes(1))
+        const pausedChecksBeforeB = vi.mocked(browser.manager.isAgentControlPaused).mock.calls
+          .length
+        const reqB = postPress()
+        // With fullControl=true, B checks isAgentControlPaused in handleRequest, dispatchWithApproval, and runAction pre-check (3 calls).
+        await vi.waitFor(() =>
+          expect(
+            vi.mocked(browser.manager.isAgentControlPaused).mock.calls.length
+          ).toBeGreaterThanOrEqual(pausedChecksBeforeB + 3)
+        )
+
+        if (change === 'paused') {
+          vi.mocked(browser.manager.isAgentControlPaused).mockReturnValue(true)
+        } else if (change === 'tabChanged') {
+          browser.activeLabel.mockReturnValue('workspace-browser-2')
+        } else {
+          fullControl = false
+        }
+
+        firstMutation.resolve({ ok: true, action: 'press' })
+        const [resA, resB] = await Promise.all([reqA, reqB])
+        expect(resA).toMatchObject({ ok: true, data: { ok: true, action: 'press' } })
+        expect(resB).toMatchObject({
+          ok: true,
+          data: {
+            ok: false,
+            error: {
+              code: change === 'paused' ? 'user_control' : 'approval_target_changed',
+            },
+          },
+        })
+        expect(browser.evaluate).toHaveBeenCalledTimes(1)
+      } finally {
+        firstMutation.resolve({ ok: true, action: 'press' })
+        await bridge.stop()
+        await rm(executorHome, { recursive: true, force: true })
+      }
+    }
+  )
 })
 
 function fakeBrowser() {
@@ -1379,12 +2218,16 @@ function fakeBrowser() {
     }
   )
   const clearData = vi.fn(async () => 1)
+  const guestIdentity = vi.fn(() => 1)
+  const navigationToken = vi.fn(() => 1)
   const hideAgentCursor = vi.fn()
   const showAgentCursor = vi.fn(() => 1)
   const waitForAgentCursorArrival = vi.fn(async () => true)
   const manager = {
     activeLabel,
     has,
+    guestIdentity,
+    navigationToken,
     requestOpen,
     state,
     navigate,
@@ -1412,6 +2255,8 @@ function fakeBrowser() {
     activeLabel,
     clearData,
     clickAt,
+    guestIdentity,
+    navigationToken,
     inspectNativeClickTarget,
     evaluate,
     has,

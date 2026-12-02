@@ -29,6 +29,9 @@ outputs:
   executor-built-during-packaging:
     description: Whether packaging compiled an Executor instead of using a restored binary.
     value: ${{ steps.package.outputs.executor-built }}
+  executor-opt-level:
+    description: Optimization level of an Executor compiled during packaging.
+    value: ${{ steps.package.outputs.executor-opt-level }}
   backend-rs-bin:
     description: Shared macOS build result.
     value: ${{ steps.configure.outputs.backend-rs-bin }}
@@ -101,21 +104,13 @@ runs:
           ${{ runner.os }}-pnpm-store-v2-
           ${{ runner.os }}-pnpm-store-v1-
 
-    - name: Restore shared Wework Electron build dependencies
+    - name: Restore macOS Electron downloads
       if: steps.macos-build.outputs.cache-hit != 'true'
-      id: wework-cargo-sources-cache
+      id: macos-electron-cache
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
-        path: |
-          ~/.cargo/registry
-          ~/.cargo/git
-          executor/target
-          backend-rs/target
-          ~/Library/Caches/electron
-        key: ${{ runner.os }}-wework-electron-app-v3-${{ hashFiles('executor/Cargo.lock', 'backend-rs/Cargo.lock', 'wework/electron/package.json', 'wework/electron/pnpm-lock.yaml', 'pnpm-lock.yaml', '.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml') }}
-        restore-keys: |
-          ${{ runner.os }}-wework-electron-app-v3-
-          ${{ runner.os }}-wework-electron-app-v1-
+        path: ~/Library/Caches/electron
+        key: ${{ runner.os }}-${{ runner.arch }}-wework-electron-downloads-v1-${{ hashFiles('wework/electron/pnpm-lock.yaml') }}
 
     - name: Restore macOS arm64 executor runtime
       id: macos-executor-runtime-cache
@@ -147,9 +142,8 @@ runs:
         runtime_root="$HOME/.cache/wegent/wework-macos-e2e-runtimes"
         executor_references=("$EXECUTOR_SOURCE_REF" "$EXECUTOR_HEAD_REF")
         if [[ -n "$CACHE_PR_NUMBER" ]]; then
-          if [[ "$INCLUDE_BACKEND" == "true" ]]; then
-            executor_references+=("$EXECUTOR_SOURCE_REF-pr-$CACHE_PR_NUMBER")
-          else
+          executor_references+=("$EXECUTOR_SOURCE_REF-pr-$CACHE_PR_NUMBER")
+          if [[ "$INCLUDE_BACKEND" != "true" ]]; then
             executor_references+=("$EXECUTOR_SOURCE_REF-opt0-pr-$CACHE_PR_NUMBER")
           fi
         fi
@@ -164,6 +158,38 @@ runs:
             "$BACKEND_SOURCE_REF" \
             "$BACKEND_HEAD_REF"
         fi
+
+    - name: Check which native runtimes need compilation
+      if: steps.macos-build.outputs.cache-hit != 'true'
+      id: missing-runtimes
+      shell: bash
+      run: |
+        runtime_root="$HOME/.cache/wegent/wework-macos-e2e-runtimes"
+        for component in executor backend-rs; do
+          if [[ ! -x "$runtime_root/wegent-$component" ]]; then
+            echo "$component=true" >> "$GITHUB_OUTPUT"
+          fi
+        done
+
+    - name: Restore macOS Executor build dependencies
+      if: steps.missing-runtimes.outputs.executor == 'true'
+      id: macos-executor-target-cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: executor/target
+        key: ${{ runner.os }}-${{ runner.arch }}-wework-executor-release-target-v1-${{ hashFiles('executor/Cargo.lock', '.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml') }}
+        restore-keys: |
+          ${{ runner.os }}-${{ runner.arch }}-wework-executor-release-target-v1-
+
+    - name: Restore macOS Backend build dependencies
+      if: inputs.include-backend == 'true' && steps.missing-runtimes.outputs.backend-rs == 'true'
+      id: macos-backend-target-cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: backend-rs/target
+        key: ${{ runner.os }}-${{ runner.arch }}-wework-backend-dev-target-v1-${{ hashFiles('backend-rs/Cargo.lock', '.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml') }}
+        restore-keys: |
+          ${{ runner.os }}-${{ runner.arch }}-wework-backend-dev-target-v1-
 
     - name: Build native runtimes and install dependencies
       if: steps.macos-build.outputs.cache-hit != 'true'
@@ -180,7 +206,7 @@ runs:
             "$runtime_root/wegent-executor" "$runtime_root/wegent-backend-rs" &
           children+=("$!")
         fi
-        pnpm install --frozen-lockfile &
+        pnpm install --frozen-lockfile --filter wework... &
         children+=("$!")
         pnpm --dir wework/electron install --frozen-lockfile &
         children+=("$!")
@@ -204,7 +230,9 @@ runs:
       env:
         WEWORK_ELECTRON_DEPENDENCIES_READY: "true"
         WEWORK_EXECUTOR_PROFILE: release
-        CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ inputs.include-backend == 'true' && '3' || '0' }}
+        # Complete builds and exact warmed targets use the release cache. An
+        # ordinary PR with a cold compiler cache must avoid the 15-minute build.
+        CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ (inputs.include-backend == 'true' || steps.macos-executor-target-cache.outputs.cache-hit == 'true') && '3' || '0' }}
         WEWORK_EXECUTOR_TARGET_DIR: ${{ github.workspace }}/executor/target
       run: |
         runtime_root="$HOME/.cache/wegent/wework-macos-e2e-runtimes"
@@ -213,6 +241,7 @@ runs:
           export WEWORK_E2E_PREBUILT_EXECUTOR_PATH="$executor_runtime"
         else
           echo 'executor-built=true' >> "$GITHUB_OUTPUT"
+          echo "executor-opt-level=$CARGO_PROFILE_RELEASE_OPT_LEVEL" >> "$GITHUB_OUTPUT"
         fi
 
         CARGO_BUILD_TARGET=aarch64-apple-darwin pnpm --filter wework ai:verify:electron:build
@@ -307,14 +336,23 @@ runs:
         path: ~/.cache/wegent/wework-macos-e2e-runtimes/wegent-backend-rs
         key: ${{ steps.macos-backend-rs-runtime-cache.outputs.cache-primary-key }}
 
-    - name: Save shared Wework Electron build dependencies
-      if: steps.macos-build.outputs.cache-hit != 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.wework-cargo-sources-cache.outputs.cache-hit != 'true'
+    - name: Save macOS Executor build dependencies
+      if: steps.missing-runtimes.outputs.executor == 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.macos-executor-target-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
-        path: |
-          ~/.cargo/registry
-          ~/.cargo/git
-          executor/target
-          backend-rs/target
-          ~/Library/Caches/electron
-        key: ${{ steps.wework-cargo-sources-cache.outputs.cache-primary-key }}
+        path: executor/target
+        key: ${{ steps.macos-executor-target-cache.outputs.cache-primary-key }}
+
+    - name: Save macOS Backend build dependencies
+      if: inputs.include-backend == 'true' && steps.missing-runtimes.outputs.backend-rs == 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.macos-backend-target-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: backend-rs/target
+        key: ${{ steps.macos-backend-target-cache.outputs.cache-primary-key }}
+
+    - name: Save macOS Electron downloads
+      if: steps.macos-build.outputs.cache-hit != 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.macos-electron-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: ~/Library/Caches/electron
+        key: ${{ steps.macos-electron-cache.outputs.cache-primary-key }}

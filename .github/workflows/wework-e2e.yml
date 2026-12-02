@@ -50,10 +50,10 @@ jobs:
       wework_desktop_e2e: ${{ steps.classify.outputs.wework_desktop_e2e }}
       wework_desktop_core_e2e: ${{ steps.classify.outputs.wework_desktop_core_e2e }}
       windows_desktop_core_e2e: ${{ steps.classify.outputs.wework_desktop_core_e2e == 'true' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'ci:all') && (github.event.action != 'labeled' || github.event.label.name == 'ci:all'))) }}
-      wework_desktop_core_e2e_matrix: ${{ steps.linux-matrix.outputs.matrix }}
+      wework_desktop_core_e2e_matrix: ${{ steps.linux-matrix.outputs.core }}
       windows_desktop_core_e2e_matrix: ${{ steps.windows-matrix.outputs.matrix }}
       wework_desktop_cloud_e2e: ${{ steps.classify.outputs.wework_desktop_cloud_e2e }}
-      wework_desktop_cloud_e2e_matrix: ${{ steps.cloud-matrix.outputs.matrix }}
+      wework_desktop_cloud_e2e_matrix: ${{ steps.linux-matrix.outputs.cloud }}
       wework_desktop_other_e2e: ${{ steps.classify.outputs.wework_desktop_other_e2e }}
       wework_desktop_other_e2e_matrix: ${{ steps.classify.outputs.wework_desktop_other_e2e_matrix }}
       wework_desktop_macos_inspector_e2e: ${{ steps.classify.outputs.wework_desktop_macos_inspector_e2e }}
@@ -119,19 +119,12 @@ jobs:
           CORE_MATRIX: ${{ steps.classify.outputs.wework_desktop_core_e2e_matrix }}
         run: node .github/scripts/balance-wework-windows-e2e.mjs >> "$GITHUB_OUTPUT"
 
-      - name: Balance Linux Core checkpoints with 50% more runners
+      - name: Balance Linux Core and Cloud checkpoints within the existing runner budget
         id: linux-matrix
         env:
           CORE_MATRIX: ${{ steps.classify.outputs.wework_desktop_core_e2e_matrix }}
-          CORE_RUNNER_SCALE: "1.5"
-        run: node .github/scripts/order-wework-linux-e2e.mjs --balance-core >> "$GITHUB_OUTPUT"
-
-      - name: Balance Cloud checkpoints with 50% more runners
-        id: cloud-matrix
-        env:
-          CORE_MATRIX: ${{ steps.classify.outputs.wework_desktop_cloud_e2e_matrix }}
-          CORE_RUNNER_SCALE: "1.5"
-        run: node .github/scripts/order-wework-linux-e2e.mjs --balance-cloud >> "$GITHUB_OUTPUT"
+          CLOUD_MATRIX: ${{ steps.classify.outputs.wework_desktop_cloud_e2e_matrix }}
+        run: node .github/scripts/order-wework-linux-e2e.mjs --balance-linux >> "$GITHUB_OUTPUT"
 
       - name: Resolve Wework E2E image
         id: image
@@ -1472,7 +1465,7 @@ jobs:
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.macos-build.outputs.cache-hit != 'true' && (env.MACOS_COMPLETE_BUILD == 'true' || steps.macos-build.outputs.executor-built-during-packaging == 'true')
         env:
           CACHE_PR_NUMBER: ${{ github.event.pull_request.number }}
-          EXECUTOR_CACHE_VARIANT: ${{ env.MACOS_COMPLETE_BUILD == 'true' && 'pr' || 'opt0-pr' }}
+          EXECUTOR_CACHE_VARIANT: ${{ steps.macos-build.outputs.executor-opt-level == '0' && 'opt0-pr' || 'pr' }}
         run: |
           owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
           digest="$(node .github/scripts/macos-e2e-source-digest.mjs executor)"
