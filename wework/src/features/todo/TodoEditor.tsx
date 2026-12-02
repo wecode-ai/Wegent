@@ -446,6 +446,7 @@ export function TodoEditor(props: TodoEditorProps) {
     canStartWork: false,
     selectedTaskId: props.selectedTaskId,
     currentAssignment: props.currentAssignment,
+    currentUserId: props.currentUserId,
     linkedTaskAction:
       props.mode === 'edit' && canEditProjectSpaceIssue(props.item) && existingTaskSource
         ? (bindings: SharedIssueDetailTaskBinding[]) => (

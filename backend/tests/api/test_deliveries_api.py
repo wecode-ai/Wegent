@@ -941,6 +941,9 @@ def test_delivery_flow_creates_immutable_snapshot(
     )
     assert draft_response.status_code == 201
     delivery_id = draft_response.json()["id"]
+    assert "delivery_correlation_id" not in (
+        test_db.get(Delivery, delivery_id).metadata_json or {}
+    )
 
     asset_response = test_client.post(
         f"/api/v1/deliveries/{delivery_id}/assets",
