@@ -57,11 +57,11 @@ test('revalidates default knowledge bindings when the Agent source team changes'
     const capabilities = dialog.getByTestId('simple-additional-capabilities-toggle')
     const picker = dialog.getByTestId('default-knowledge-base-trigger')
     const option = (id: number) => page.getByTestId(`default-knowledge-base-option-${id}`)
-    // Binding conflicts open the section automatically, so only toggle it when closed.
-    const openCapabilities = async () => {
-      if ((await capabilities.getAttribute('aria-expanded')) !== 'true') {
-        await capabilities.press('Enter')
-      }
+    // Binding conflicts open the section automatically, so toggle it only when
+    // its state differs from what the step needs.
+    const setCapabilitiesOpen = async (open: boolean) => {
+      const expanded = (await capabilities.getAttribute('aria-expanded')) === 'true'
+      if (expanded !== open) await capabilities.press('Enter')
     }
 
     const groupA = target(libraryA.group)
@@ -74,7 +74,7 @@ test('revalidates default knowledge bindings when the Agent source team changes'
     }
     await groupA.check()
     await expect(target(libraryA.group)).toBeChecked()
-    await openCapabilities()
+    await setCapabilitiesOpen(true)
     await picker.press('Enter')
     await page.getByTestId('default-knowledge-base-search-input').fill(prefix)
     await option(libraryA.id).click()
@@ -84,7 +84,7 @@ test('revalidates default knowledge bindings when the Agent source team changes'
     await expect(chipA).toBeVisible()
     await expect(save).toBeEnabled()
 
-    await openCapabilities()
+    await setCapabilitiesOpen(false)
     await expect(picker).toBeHidden()
     await target(libraryB.group).check()
     await expect(target(libraryB.group)).toBeChecked()
@@ -100,7 +100,7 @@ test('revalidates default knowledge bindings when the Agent source team changes'
     expect((await switched).status()).toBe(200)
     await expect(save).toBeDisabled()
 
-    await openCapabilities()
+    await setCapabilitiesOpen(true)
     await expect(chipA).toContainText(/Unavailable in this scope|当前范围不可绑定/)
     await picker.press('Enter')
     await page.getByTestId('default-knowledge-base-search-input').fill(prefix)
