@@ -38,7 +38,6 @@
     "wework/src/components/chat/FileChangesPatchDiff.tsx",
     "wework/src/components/chat/fileChangesPatchCache*",
     "wework/src/components/chat/fileChangesReview*",
-    "wework/e2e/desktop/modules/task-project-move.mjs",
-    "wework/e2e/desktop/modules/cloud-history-search.mjs"
+    "wework/e2e/desktop/modules/task-project-move.mjs"
   ]
 }

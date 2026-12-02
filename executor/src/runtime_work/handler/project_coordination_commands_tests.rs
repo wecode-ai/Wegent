@@ -357,8 +357,8 @@ async fn project_coordinator_accepts_cloud_team_profiles_for_materialization() {
     let mut profile = crate::runtime_work::handler::stand_in_agent::cloud_agent_profile(&json!({
         "wegentTeamId": 42,
         "runtime": "wegent",
-        "executionPolicy": {"mode":"user_select"},
-        "modelPolicy": {"mode":"user_select"}
+        "executionPolicy": null,
+        "modelPolicy": null
     }))
     .unwrap();
     let normalized = handler

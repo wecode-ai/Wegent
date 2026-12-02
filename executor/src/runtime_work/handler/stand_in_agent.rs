@@ -47,7 +47,7 @@ impl RuntimeWorkRpcHandler {
         self.normalize_stand_in_agent_policy(agent).await
     }
 
-    pub(super) async fn normalize_stand_in_agent_policy(
+    async fn normalize_stand_in_agent_policy(
         &self,
         mut agent: Value,
     ) -> Result<Value, AppIpcError> {

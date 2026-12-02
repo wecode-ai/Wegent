@@ -27,7 +27,8 @@ impl RuntimeWorkRpcHandler {
         agent: Value,
     ) -> Result<Value, AppIpcError> {
         if agent["runtime"] == "wegent" && agent["wegentTeamId"].as_u64().is_some_and(|id| id > 0) {
-            return self.normalize_stand_in_agent_policy(agent).await;
+            // Project listings carry the Team binding; the lead Bot owns its policies.
+            return Ok(agent);
         }
         self.normalize_stand_in_agent(agent).await
     }
@@ -235,6 +236,10 @@ impl RuntimeWorkRpcHandler {
                 ));
             }
             agent["runtime"] = compiled["payload"]["runtime"].clone();
+            let lead = &request["bot"][0];
+            agent["execution_policy"] = lead["execution_policy"].clone();
+            agent["model_policy"] = lead["model_policy"].clone();
+            agent = self.normalize_stand_in_agent(agent).await?;
             agent["bot"] = request["bot"].clone();
             agent["collaboration_model"] = request["collaboration_model"].clone();
             input["executionRequest"] = request.clone();
