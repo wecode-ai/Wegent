@@ -930,6 +930,27 @@ export function createDesktopScenario({
         'Inventory changes never switch the saved primary device'
       )
       await stop(control)
+      const openStoppedRoleSettings = async () => {
+        await control.command('clickWhenEnabled', testId('stand-in-inactive-settings-open'))
+        await control.command(
+          'clickWhenEnabled',
+          testId(`stand-in-inactive-edit-role-${historyRole.id}`)
+        )
+        await control.command('waitFor', testId('stand-in-role-name'))
+      }
+      const stoppedRoleName = 'Account-local history while stopped'
+      await openStoppedRoleSettings()
+      await control.command('fill', testId('stand-in-role-name'), { value: stoppedRoleName })
+      await control.command('clickWhenEnabled', testId('stand-in-save'))
+      await control.command('waitFor', testId(`stand-in-inactive-edit-role-${historyRole.id}`), {
+        text: stoppedRoleName,
+      })
+      await reloadMainWindow(control)
+      await control.command('waitFor', testId('stand-in-instance-stopped'))
+      await openStoppedRoleSettings()
+      assert.equal(await control.command('getValue', testId('stand-in-role-name')), stoppedRoleName)
+      await control.command('clickWhenEnabled', testId('stand-in-close'))
+      await control.command('clickWhenEnabled', testId('stand-in-inactive-settings-close'))
       await bind(control, USER, CLOUD_DEVICE_ID)
       await peerClient.verify(control, localDevice, {
         cloud,

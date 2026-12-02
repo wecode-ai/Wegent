@@ -513,7 +513,7 @@ function StandInSettingsEditor({
       value={role.executionDeviceId}
       currentDeviceId={state.currentDeviceId}
       devices={userId === 0 ? [] : devices}
-      disabled={saving || moving}
+      disabled={saving || moving || Boolean(saved?.lifecycle)}
       onChange={value => {
         if (value === role.executionDeviceId) return
         setNotice(false)

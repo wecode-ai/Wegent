@@ -1025,10 +1025,10 @@ impl LocalTaskStore {
             }
         }
         let previous = read_personal(connection, user, device)?;
-        super::stand_in_lifecycle::preserve_stopped_import(&previous, &mut value)?;
         if value["version"] != previous["version"] {
             return Err(TaskRuntimeError::VersionConflict);
         }
+        super::stand_in_lifecycle::preserve_lifecycle_on_save(&previous, &mut value)?;
         if let Some(routes) = previous.get("delegationRoutes") {
             value["delegationRoutes"] = routes.clone();
         } else if let Some(fields) = value.as_object_mut() {

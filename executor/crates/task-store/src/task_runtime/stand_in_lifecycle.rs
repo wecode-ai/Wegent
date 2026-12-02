@@ -30,8 +30,8 @@ fn legacy_stopping_matches(binding: &Value, user: i64, device: &str) -> bool {
         && binding["target"]["deviceId"].as_str() == Some(device)
 }
 
-/// A stopped target accepts only portable, disabled imports without changing its saved grants.
-pub(super) fn preserve_stopped_import(
+/// Settings own the desired configuration. Only lifecycle operations control intake.
+pub(super) fn preserve_lifecycle_on_save(
     previous: &Value,
     value: &mut Value,
 ) -> Result<(), TaskRuntimeError> {
@@ -39,13 +39,71 @@ pub(super) fn preserve_stopped_import(
         value.as_object_mut().unwrap().remove("lifecycle");
         return Ok(());
     }
-    let old = previous["roles"].as_array().unwrap();
+    validate_inactive_portable_import(previous, value)?;
+    let mut lifecycle = previous["lifecycle"].clone();
+    if value["primary"].is_null() {
+        value["primary"] = previous["primary"].clone();
+    }
+    if let Some(primary) = value["primary"].as_object_mut() {
+        // Disabled flags in an inactive profile describe intake, so a settings
+        // round trip must keep the enablement captured when stopping.
+        if primary.get("enabled") == Some(&Value::Bool(true)) {
+            lifecycle["primaryEnabled"] = json!(true);
+        }
+        primary.insert("enabled".into(), json!(false));
+    }
+    let enabled = lifecycle["enabledRoles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<HashSet<_>>();
+    let mut resume_roles = Vec::new();
+    for role in value["roles"].as_array_mut().unwrap() {
+        if role["enabled"] == true || role["id"].as_str().is_some_and(|id| enabled.contains(id)) {
+            resume_roles.push(role["id"].clone());
+        }
+        role["enabled"] = json!(false);
+    }
+    lifecycle["enabledRoles"] = json!(resume_roles);
+    value["lifecycle"] = lifecycle;
+    Ok(())
+}
+
+fn validate_inactive_portable_import(
+    previous: &Value,
+    value: &Value,
+) -> Result<(), TaskRuntimeError> {
+    fn index_roles(roles: &[Value]) -> HashMap<&str, &Value> {
+        roles
+            .iter()
+            .filter_map(|role| Some((role["id"].as_str()?, role)))
+            .collect()
+    }
+
+    let previous_roles = previous["roles"].as_array().map_or(&[][..], Vec::as_slice);
+    let before = index_roles(previous_roles);
     let roles = value["roles"].as_array().unwrap();
-    let unchanged = old.iter().all(|role| roles.iter().any(|next| next == role));
-    let portable = roles
+    let imports_role = roles.iter().any(|role| {
+        role["migrationSource"].is_string()
+            && before
+                .get(role["id"].as_str().unwrap())
+                .is_none_or(|old_role| {
+                    old_role["migrationSource"] != role["migrationSource"]
+                        || old_role["executionDeviceId"] != role["executionDeviceId"]
+                })
+    });
+    if !imports_role && value.get("transferredTeamDefinition").is_none() {
+        return Ok(());
+    }
+    let incoming = index_roles(roles);
+    let unchanged = before
         .iter()
-        .filter(|role| !old.iter().any(|before| before["id"] == role["id"]))
-        .all(|role| {
+        .all(|(id, role)| incoming.get(id) == Some(role));
+    let portable = incoming
+        .iter()
+        .filter(|(id, _)| !before.contains_key(*id))
+        .all(|(_, role)| {
             role["enabled"] == false
                 && role["migrationSource"]
                     .as_str()
@@ -57,12 +115,12 @@ pub(super) fn preserve_stopped_import(
         });
     if previous["lifecycle"]["status"] != "stopped"
         || value["primary"] != previous["primary"]
+        || before.len() != previous_roles.len()
         || !unchanged
         || !portable
     {
         return Err(TaskRuntimeError::Invalid("A stopped stand-in accepts only disabled portable imports without changing existing configuration".into()));
     }
-    value["lifecycle"] = previous["lifecycle"].clone();
     Ok(())
 }
 
@@ -874,7 +932,7 @@ mod tests {
     }
 
     #[test]
-    fn stopped_targets_only_append_disabled_portable_imports_and_never_restore_their_enablement() {
+    fn portable_imports_on_stopped_targets_cannot_modify_existing_roles_or_grants() {
         let root = tempfile::tempdir().unwrap();
         let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
         let mut settings = store.personal_stand_in(7, "mac").unwrap();
@@ -896,26 +954,79 @@ mod tests {
         let mut draft = stopped.clone();
         draft["roles"].as_array_mut().unwrap().push(imported);
         draft["lifecycle"]["enabledRoles"] = json!(["migrated-test"]);
-        let saved = store
-            .save_personal_stand_in(7, "mac", draft.clone())
-            .unwrap();
-        assert_eq!(saved["lifecycle"], stopped["lifecycle"]);
-        let mut edit = saved.clone();
+        let mut edit = draft.clone();
         edit["primary"]["prompt"] = json!("Overwrite existing responsibilities");
         assert!(store.save_personal_stand_in(7, "mac", edit).is_err());
-        let mut enable = saved.clone();
+        let mut enable = draft.clone();
         enable["roles"][1]["enabled"] = json!(true);
         assert!(store.save_personal_stand_in(7, "mac", enable).is_err());
-        let mut granted = saved.clone();
-        let mut next = draft["roles"][1].clone();
-        next["id"] = json!("migrated-with-workspace");
-        next["workspace"] = json!({"projectKey":"source-private-directory"});
-        granted["roles"].as_array_mut().unwrap().push(next);
+        let mut granted = draft.clone();
+        granted["roles"][1]["workspace"] = json!({"projectKey":"source-private-directory"});
         assert!(store.save_personal_stand_in(7, "mac", granted).is_err());
+        let saved = store.save_personal_stand_in(7, "mac", draft).unwrap();
+        assert_eq!(saved["lifecycle"], stopped["lifecycle"]);
         let resumed = store
             .transition_personal_stand_in(7, "mac", "start")
             .unwrap();
         assert_eq!(resumed["roles"][1]["enabled"], false);
         assert_eq!(resumed["roles"][1]["name"], "Imported responsibilities");
+    }
+
+    #[test]
+    fn settings_edits_persist_during_stop_without_releasing_the_stop() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tasks.sqlite");
+        let store = LocalTaskStore::open(&path).unwrap();
+        let mut settings = store.personal_stand_in(7, "mac").unwrap();
+        settings["roles"] = json!([crate::task_runtime::personal_stand_in::empty_role(
+            "feed", "mac"
+        )]);
+        let active = store.save_personal_stand_in(7, "mac", settings).unwrap();
+        store
+            .transition_personal_stand_in(7, "mac", "stop")
+            .unwrap();
+        let stopping = store
+            .remember_stand_in_stop_tasks(7, "mac", &["pending-task".into()])
+            .unwrap();
+        assert!(matches!(
+            store.save_personal_stand_in(7, "mac", active),
+            Err(TaskRuntimeError::VersionConflict)
+        ));
+        let mut edit = stopping.clone();
+        edit["roles"][0]["name"] = json!("Feed assistant");
+        edit["roles"][0]["enabled"] = json!(true);
+        edit["roles"][0]["collaboration"]["enabled"] = json!(true);
+        edit["roles"][0]["collaboration"]["allProjects"] = json!(false);
+        edit["roles"][0]["collaboration"]["projects"] = json!([{"id":"feed","store":"cloud"}]);
+        edit["lifecycle"] = Value::Null;
+        let saved = store.save_personal_stand_in(7, "mac", edit).unwrap();
+        assert_eq!(saved["lifecycle"]["status"], "stopping");
+        assert_eq!(saved["lifecycle"]["tasks"], stopping["lifecycle"]["tasks"]);
+        assert_eq!(saved["roles"][0]["enabled"], false);
+        assert!(store
+            .transition_personal_stand_in(7, "mac", "start")
+            .is_err());
+
+        let store = LocalTaskStore::open(&path).unwrap();
+        let mut stopped = store
+            .transition_personal_stand_in(7, "mac", "stopped")
+            .unwrap();
+        assert_eq!(stopped["roles"][0]["name"], "Feed assistant");
+        stopped["roles"][0]["prompt"] = json!("Review incoming Feed requests");
+        let saved = store.save_personal_stand_in(7, "mac", stopped).unwrap();
+        assert_eq!(saved["lifecycle"]["status"], "stopped");
+        assert_eq!(saved["roles"][0]["enabled"], false);
+        let resumed = store
+            .transition_personal_stand_in(7, "mac", "start")
+            .unwrap();
+        assert_eq!(resumed["roles"][0]["enabled"], true);
+        assert_eq!(
+            resumed["roles"][0]["prompt"],
+            "Review incoming Feed requests"
+        );
+        assert_eq!(
+            resumed["roles"][0]["collaboration"]["projects"][0]["id"],
+            "feed"
+        );
     }
 }

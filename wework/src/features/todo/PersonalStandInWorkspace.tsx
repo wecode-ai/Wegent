@@ -45,6 +45,7 @@ import {
   useSyncExternalStore,
 } from 'react'
 import { createLocalWorkspaceApi } from './localWorkspaceApi'
+import { InactiveStandInSettings } from './InactiveStandInSettings'
 import { StandInMigrationError } from './migrateStandIn'
 import { PersonalAssistantAccountSetup } from './PersonalAssistantAccountSetup'
 import {
@@ -487,6 +488,19 @@ function AccountStandInWorkspace({
     ...availableDevices.map(device => ({ userId, deviceId: device.device_id, name: device.name })),
   ]
   const alternateDevices = deviceChoices.filter(value => value.deviceId !== deviceId)
+  const settingsScope = target ? accountScope : null
+  const [openSettingsScope, setOpenSettingsScope] = useState<string | null>(null)
+  const inactiveSettingsAction = settingsScope && api && assistantServices.standInApi && (
+    <Button
+      type="button"
+      variant="outline"
+      className="min-h-11 md:min-h-8"
+      data-testid="stand-in-inactive-settings-open"
+      onClick={() => setOpenSettingsScope(settingsScope)}
+    >
+      {t('standIn.workspace.details_manage')}
+    </Button>
+  )
   const bindDevice = (device: string) => instance.bind({ userId, backendUrl, deviceId: device })
   const renderBindChoices = (choices: typeof deviceChoices) => (
     <div className="flex flex-wrap gap-2">
@@ -749,6 +763,7 @@ function AccountStandInWorkspace({
         <section className="space-y-4 p-5" data-testid="stand-in-instance-stopped">
           <h2 className="text-heading-sm font-medium">{t('standIn.instance.stopped')}</h2>
           <p className="text-sm text-text-secondary">{t('standIn.instance.bind_help')}</p>
+          {inactiveSettingsAction}
           {renderBindChoices(deviceChoices)}
         </section>
       ) : binding.status === 'stopping' ? (
@@ -759,6 +774,7 @@ function AccountStandInWorkspace({
             </p>
             {actions}
           </div>
+          {inactiveSettingsAction}
           {alternateDevices.length > 0 && renderBindChoices(alternateDevices)}
         </section>
       ) : binding.status === 'unavailable' || binding.status === 'activating' ? (
@@ -946,6 +962,19 @@ function AccountStandInWorkspace({
         <p role="alert" className="p-5 text-sm">
           {t('standIn.errors.backend_connection_unavailable')}
         </p>
+      )}
+      {active && api && target && settingsScope && openSettingsScope === settingsScope && (
+        <InactiveStandInSettings
+          key={settingsScope}
+          api={api}
+          projects={projects}
+          services={assistantServices}
+          devices={devices}
+          userId={ownerId}
+          deviceId={target.deviceId}
+          localDeviceId={localDeviceId ?? ''}
+          onClose={() => setOpenSettingsScope(null)}
+        />
       )}
       <ConfirmDialog
         open={
