@@ -435,6 +435,13 @@ impl RuntimeWorkRpcHandler {
                 return;
             }
             Err(error) if error.code == "quota_recovery_cancelled" => {
+                log_executor_event(
+                    "quota recovery eligibility changed",
+                    &[
+                        ("task_id", turn.local_task_id.clone()),
+                        ("reason", error.message.clone()),
+                    ],
+                );
                 self.finish_local_task_execution(&turn.local_task_id, execution);
                 self.end_quota_turn(&turn, &error.message).await;
                 return;
@@ -553,7 +560,16 @@ impl RuntimeWorkRpcHandler {
             .await
             .map_err(quota_error)?;
         let (blocked, reset_at) = quota_deadline(&limits, &turn.request.model_config);
-        if blocked && reset_at.is_none_or(|at| at > now_ms()) {
+        let reset_pending = reset_at.is_none_or(|at| at > now_ms());
+        log_executor_event(
+            "quota recovery limit rechecked",
+            &[
+                ("task_id", turn.local_task_id.clone()),
+                ("blocked", blocked.to_string()),
+                ("reset_pending", reset_pending.to_string()),
+            ],
+        );
+        if blocked && reset_pending {
             return Ok(Some(reset_at));
         }
         Ok(None)

@@ -256,6 +256,13 @@ async function emitRuntimeRequest<T>(
               elapsed_ms: Date.now() - startedAt,
               code: ack.error?.code,
               retryable: ack.error?.retryable,
+              acknowledgement_matches_request: ack.id === requestId,
+              ...(method === "runtime.tasks.transcript" && {
+                transcript_limit:
+                  typeof params.limit === "number" ? params.limit : undefined,
+                transcript_transfer: params.transcriptTransfer !== undefined,
+                transcript_project_session: params.projectSession != null,
+              }),
             }),
           );
           reject(
