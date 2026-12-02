@@ -1671,7 +1671,7 @@ describe('EmbeddedBrowserBridge', () => {
       })
       expect(performance.now() - approvalTimeoutStartedAt).toBeLessThan(1_500)
 
-      // Batch click without explicit per-step timeout caps cursor arrival wait at 1500ms, not 30s.
+      // Cursor delivery shares the batch deadline when the click has no step timeout.
       browser.waitForAgentCursorArrival.mockClear()
       browser.evaluate
         .mockResolvedValueOnce({
@@ -1688,7 +1688,7 @@ describe('EmbeddedBrowserBridge', () => {
         },
         body: JSON.stringify({
           action: 'batch',
-          timeoutMs: 30_000,
+          timeoutMs: 8_000,
           steps: [{ action: 'click', index: 1 }],
         }),
       })
@@ -1699,8 +1699,11 @@ describe('EmbeddedBrowserBridge', () => {
       expect(browser.waitForAgentCursorArrival).toHaveBeenCalledWith(
         'workspace-browser',
         expect.any(Number),
-        1_500
+        expect.any(Number)
       )
+      const cursorBudget = browser.waitForAgentCursorArrival.mock.calls[0]?.[2]
+      expect(cursorBudget).toBeGreaterThan(1_500)
+      expect(cursorBudget).toBeLessThanOrEqual(8_000)
 
       // Batch retries a dynamic semantic target after a prior mutation and respects autoSettle: false.
       browser.evaluate.mockReset()

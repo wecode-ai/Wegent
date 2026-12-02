@@ -53,7 +53,6 @@ interface BrowserBridgeRequest {
   x?: number
   y?: number
   timeoutMs?: number
-  cursorTimeoutMs?: number
   waitForTargetMs?: number
   autoSettle?: boolean
   settleMs?: number
@@ -921,13 +920,7 @@ export class EmbeddedBrowserBridge {
       if (remainingBeforeCursor !== null && remainingBeforeCursor <= 0) {
         throw new Error('Timed out waiting for embedded browser agent cursor arrival')
       }
-      const requestedCursorTimeoutMs = request.cursorTimeoutMs ?? request.timeoutMs
-      const cursorTimeoutMs =
-        remainingBeforeCursor !== null
-          ? requestedCursorTimeoutMs !== undefined
-            ? Math.min(requestedCursorTimeoutMs, remainingBeforeCursor)
-            : remainingBeforeCursor
-          : requestedCursorTimeoutMs
+      const cursorTimeoutMs = remainingBeforeCursor ?? undefined
       const moveSequence = this.browser.showAgentCursor(label, point.x, point.y)
       const arrived = await withTimeout(
         this.browser.waitForAgentCursorArrival(label, moveSequence, cursorTimeoutMs),

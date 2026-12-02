@@ -5,7 +5,6 @@ export interface EmbeddedBrowserBatchStepRequest {
   label?: string
   browserSessionId?: string
   timeoutMs?: number
-  cursorTimeoutMs?: number
   waitForTargetMs?: number
   selector?: string
   role?: string
@@ -57,7 +56,6 @@ export interface EmbeddedBrowserBatchHost {
 const MAX_BATCH_STEPS = 10
 const DEFAULT_BATCH_TIMEOUT_MS = 30_000
 const MAX_BATCH_TIMEOUT_MS = 40_000
-const DEFAULT_BATCH_CURSOR_TIMEOUT_MS = 1_500
 const DEFAULT_BATCH_TARGET_WAIT_MS = 1_500
 const MAX_BATCH_TARGET_WAIT_MS = 5_000
 const BATCH_TARGET_POLL_MS = 60
@@ -161,8 +159,7 @@ function buildStepRequest(
   rawStep: EmbeddedBrowserBatchStepRequest,
   action: string,
   request: EmbeddedBrowserBatchRequest,
-  stepTimeoutMs: number,
-  hasExplicitTimeout: boolean
+  stepTimeoutMs: number
 ): EmbeddedBrowserBatchStepRequest {
   return {
     ...rawStep,
@@ -170,9 +167,6 @@ function buildStepRequest(
     label: rawStep.label ?? request.label,
     browserSessionId: rawStep.browserSessionId ?? request.browserSessionId,
     timeoutMs: stepTimeoutMs,
-    ...(action === 'click' && !hasExplicitTimeout
-      ? { cursorTimeoutMs: Math.min(stepTimeoutMs, DEFAULT_BATCH_CURSOR_TIMEOUT_MS) }
-      : {}),
   }
 }
 
@@ -404,13 +398,7 @@ export async function runEmbeddedBrowserBatch(
               })
             }
             const stepRequest = {
-              ...buildStepRequest(
-                rawStep,
-                action,
-                request,
-                attemptRemaining,
-                hasExplicitStepTimeout
-              ),
+              ...buildStepRequest(rawStep, action, request, attemptRemaining),
               ...(pinnedGuestId !== null ? { expectedGuestId: pinnedGuestId } : {}),
               ...(pinnedLabel === null && (action === 'open' || action === 'navigate')
                 ? {
