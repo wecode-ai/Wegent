@@ -1,3 +1,4 @@
+import { createDesktopScenario as createGoalStateSync } from '../scenarios/goal-state-sync.scenario.mjs'
 import { createGuidanceStory } from '../scenarios/native-guidance.scenario.mjs'
 import { createDesktopScenario as createArchivedForkCleanup } from '../scenarios/archived-fork-cleanup.scenario.mjs'
 import { createDesktopScenario as createArchivedWorktreeCleanup } from '../scenarios/archived-worktree-cleanup.scenario.mjs'
@@ -1069,6 +1070,22 @@ async function verifyCloudCheckpoint({
         },
       })
       await withScenario(guidance, () => guidance.verify(control))
+      setPhase('cloud-manual-goal-state-sync')
+      await withCloudRuntimeRequest(cloudEnvironment, async request => {
+        const stateSync = createGoalStateSync({
+          workspacePath,
+          uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+          cloudProject: {
+            async openProject() {
+              await control.command('clickWhenEnabled', newChatSelector)
+              await selectE2EModel(control)
+            },
+            rpc: (method, params) => request(method, params, CLOUD_DEVICE_ID),
+            readTask: verifySubmittedTask,
+          },
+        })
+        await withScenario(stateSync, () => stateSync.verify(control))
+      })
       return
     }
     case 'supervisor-lifecycle':
