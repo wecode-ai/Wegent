@@ -6334,7 +6334,7 @@ fn append_managed_mcp_config(
 }
 
 fn embedded_browser_label(request: &ExecutionRequest) -> Option<String> {
-    let task_id = request.task_id.trim();
+    let task_id = super::task_identity::effective_local_task_id(request);
     if task_id.is_empty() {
         return None;
     }

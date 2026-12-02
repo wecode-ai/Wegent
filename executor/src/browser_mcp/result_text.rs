@@ -10,7 +10,8 @@ pub(crate) fn text_result_with_options(
     include_json: bool,
 ) -> Value {
     let data = data.into();
-    let text = combined_text_result_with_options(&data, include_json)
+    let text = batch_text_result_with_options(&data, include_json)
+        .or_else(|| combined_text_result_with_options(&data, include_json))
         .or_else(|| inspect_text_result_with_options(&data, include_json))
         .or_else(|| action_text_result_with_options(&data, include_json))
         .unwrap_or_else(|| {
@@ -19,6 +20,93 @@ pub(crate) fn text_result_with_options(
                 .unwrap_or_else(|| serde_json::to_string_pretty(&data).unwrap_or_default())
         });
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
+}
+
+fn batch_text_result_with_options(data: &Value, include_json: bool) -> Option<String> {
+    if data.get("kind").and_then(Value::as_str) != Some("browser.batch") {
+        return None;
+    }
+    let ok = data.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let completed = data
+        .get("completedSteps")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let total = data.get("totalSteps").and_then(Value::as_u64).unwrap_or(0);
+    let mut sections = vec![format!("Batch: ok={ok} completed={completed}/{total}")];
+    if let Some(steps) = data.get("steps").and_then(Value::as_array) {
+        let summary_lines = steps
+            .iter()
+            .map(|step| {
+                let index = step.get("index").and_then(Value::as_u64).unwrap_or(0);
+                let action = step
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let step_ok = step.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                let outcome = step
+                    .pointer("/result/outcome")
+                    .and_then(Value::as_str)
+                    .map(|value| format!(" outcome={value}"))
+                    .unwrap_or_default();
+                format!("Step {index}: {action} ok={step_ok}{outcome}")
+            })
+            .collect::<Vec<_>>();
+        if !summary_lines.is_empty() {
+            sections.push(summary_lines.join("\n"));
+        }
+    }
+    if let Some(error) = data.get("error") {
+        sections.push(format!(
+            "Error: {}",
+            serde_json::to_string(error).unwrap_or_default()
+        ));
+    }
+    let inspect_text = data
+        .pointer("/inspect/inspectText")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            data.get("steps")
+                .and_then(Value::as_array)
+                .and_then(|steps| steps.last())
+                .filter(|step| {
+                    step.get("action").and_then(Value::as_str) == Some("inspect")
+                        && step.get("ok").and_then(Value::as_bool) == Some(true)
+                })
+                .and_then(|step| {
+                    step.pointer("/result/inspectText")
+                        .and_then(Value::as_str)
+                        .filter(|text| !text.trim().is_empty())
+                })
+        });
+    if let Some(inspect_text) = inspect_text.filter(|text| !text.trim().is_empty()) {
+        let mut section = format!("Inspect:\n{inspect_text}");
+        if let Some(hint) = login_wall_hint(inspect_text) {
+            section.push_str("\n\n");
+            section.push_str(hint);
+        }
+        section.push_str("\n\n");
+        section.push_str(action_guidance_text());
+        sections.push(section);
+    }
+    if include_json {
+        sections.push(format!(
+            "JSON:\n{}",
+            serde_json::to_string_pretty(data).unwrap_or_default()
+        ));
+    } else {
+        sections.push(format!(
+            "Metadata: {}",
+            serde_json::to_string(&json!({
+                "kind": "browser.batch",
+                "ok": ok,
+                "completedSteps": completed,
+                "totalSteps": total,
+                "elapsedMs": data.get("elapsedMs"),
+            }))
+            .unwrap_or_default()
+        ));
+    }
+    Some(sections.join("\n\n"))
 }
 
 fn combined_text_result_with_options(data: &Value, include_json: bool) -> Option<String> {
