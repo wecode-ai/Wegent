@@ -244,6 +244,10 @@ export function createDesktopScenario({
       await control.command('navigate', 'body', { value: '/' })
       await control.command('navigate', 'body', { value: '/settings/archived-conversations' })
       await control.command('waitFor', '[data-testid="archived-conversations-settings-page"]')
+      await control.command('waitFor', '[data-testid="archived-operation-error"]', {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
       assert.equal(
         Number(await control.command('getElementCount', parentDelete)),
         0,
