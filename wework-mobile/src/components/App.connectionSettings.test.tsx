@@ -6,6 +6,11 @@ import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../../App'
+import { MobileWorkbenchTabs as IosWorkbenchTabs } from './MobileWorkbenchTabs.ios'
+import { WorkbenchAppsScreen } from './WorkbenchTabPages'
+import { MobileAssistantWorkspace } from './MobileAssistantWorkspace'
+import { AssistantProfileForm } from './AssistantProfileForm'
+import type { MobileRuntimeState } from '@/hooks/useMobileRuntime'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const logout = vi.hoisted(() => vi.fn())
@@ -21,6 +26,7 @@ const authState = vi.hoisted(() => ({
 }))
 const runtime = vi.hoisted(() => ({
   work: { projects: [], chats: [] },
+  taskRunningByKey: new Map<string, boolean>(),
   messages: [],
   currentAddress: null as { deviceId: string; taskId: string } | null,
   selectedWorkspace: null,
@@ -77,20 +83,71 @@ vi.mock('@/components/PhoneProviderEditorScreen', () => ({
 }))
 vi.mock('@/components/PrivacyPolicyScreen', () => ({ PrivacyPolicyScreen: 'PrivacyPolicyScreen' }))
 vi.mock('@/hooks/useMobileDiagnostics', () => ({ useMobileDiagnostics: vi.fn() }))
+vi.mock('@/telemetry/mobileTelemetry', () => ({
+  mobileTelemetry: { recordStartup: vi.fn(), choose: vi.fn(), recordScreen: vi.fn() },
+}))
+vi.mock('@/telemetry/useMobileTelemetry', () => ({
+  useMobileTelemetryRuntime: () => ({
+    ready: false,
+    available: false,
+    asked: false,
+    enabled: false,
+    saving: false,
+    active: false,
+    error: null,
+  }),
+}))
+vi.mock('@/telemetry/useMobileTaskTelemetry', () => ({ useMobileTaskTelemetry: vi.fn() }))
+vi.mock('@/components/TelemetryConsentDialog', () => ({
+  TelemetryConsentDialog: 'TelemetryConsentDialog',
+}))
 vi.mock('@/theme', () => ({ lightTheme: {}, darkTheme: {} }))
+vi.mock('expo-crypto', () => ({ randomUUID: () => 'assistant-test-id' }))
+vi.mock('expo-secure-store', () => ({}))
+vi.mock('@/components/AssistantConversationScreen', () => ({
+  AssistantConversationScreen: 'AssistantConversationScreen',
+}))
 vi.mock('expo-status-bar', () => ({ StatusBar: 'StatusBar' }))
 vi.mock('react-native', () => ({
   ScrollView: 'ScrollView',
+  View: 'View',
+  Image: 'Image',
+  Pressable: 'Pressable',
+  TextInput: 'TextInput',
+  Switch: 'Switch',
+  BackHandler: { addEventListener: vi.fn(() => ({ remove: vi.fn() })) },
+  Platform: { OS: 'ios' },
   Keyboard: { dismiss: vi.fn() },
   StyleSheet: { create: (styles: unknown) => styles },
   useColorScheme: () => 'light',
 }))
+vi.mock('react-native-reanimated', () => ({
+  default: { View: 'AnimatedView' },
+  ReduceMotion: { System: 'system' },
+  useAnimatedStyle: (callback: () => unknown) => callback(),
+  withSpring: (value: number) => value,
+  withTiming: (value: number) => value,
+}))
+vi.mock('@/components/ConversationEdgeMask', () => ({
+  ConversationEdgeMask: 'ConversationEdgeMask',
+}))
 vi.mock('react-native-safe-area-context', () => ({
   SafeAreaProvider: 'SafeAreaProvider',
   SafeAreaView: 'SafeAreaView',
+  useSafeAreaInsets: () => ({ top: 62, bottom: 34, left: 0, right: 0 }),
 }))
-vi.mock('react-native-keyboard-controller', () => ({ KeyboardProvider: 'KeyboardProvider' }))
-vi.mock('@react-navigation/native', () => ({ NavigationContainer: 'NavigationContainer' }))
+const keyboard = vi.hoisted(() => ({ visible: false }))
+vi.mock('react-native-keyboard-controller', () => ({
+  KeyboardProvider: 'KeyboardProvider',
+  useKeyboardState: (select: (state: { isVisible: boolean }) => boolean) =>
+    select({ isVisible: keyboard.visible }),
+}))
+vi.mock('@react-navigation/native', () => ({
+  NavigationContainer: 'NavigationContainer',
+  useIsFocused: () => true,
+  useFocusEffect: (effect: Parameters<typeof React.useEffect>[0]) =>
+    React.useEffect(effect, [effect]),
+}))
 vi.mock('@react-navigation/native-stack', () => ({
   createNativeStackNavigator: () => ({
     Navigator: 'Navigator',
@@ -133,6 +190,7 @@ vi.mock('react-native-paper', () => {
     PaperProvider: 'PaperProvider',
     Portal: 'Portal',
     Snackbar: 'Snackbar',
+    ActivityIndicator: 'ActivityIndicator',
     Text: 'Text',
     useTheme: () => ({ dark: false, colors: {} }),
   }
@@ -142,7 +200,11 @@ vi.mock('@/components/ConversationListScreen', () => ({
   ConversationListScreen: 'ConversationListScreen',
 }))
 vi.mock('@/components/ConversationScreen', () => ({ ConversationScreen: 'ConversationScreen' }))
-vi.mock('@/components/LiquidGlass', () => ({ LiquidGlassButton: 'LiquidGlassButton' }))
+vi.mock('@/components/LiquidGlass', () => ({
+  LiquidGlassButton: 'LiquidGlassButton',
+  LiquidGlassSurface: 'LiquidGlassSurface',
+}))
+vi.mock('@/components/WorkbenchSidebar', () => ({ WorkbenchSidebar: 'WorkbenchSidebar' }))
 vi.mock('@/components/ModelPickerDialog', () => ({ ModelPickerScreen: 'ModelPickerScreen' }))
 vi.mock('@/components/ProjectDialog', () => ({ ProjectDialog: 'ProjectDialog' }))
 vi.mock('@/components/files/FilePreviewProvider', () => ({
@@ -458,4 +520,205 @@ describe('conversation focus request ownership', () => {
     await act(() => transition())
     expect(conversation().props.composerFocusRequest).toBe(0)
   })
+})
+
+it('keeps the home screen mounted and exposes the same tabs on assistant and apps', async () => {
+  let renderer!: ReactTestRenderer
+  await act(() => {
+    renderer = create(<App />)
+  })
+  const element = (id: string) => renderer.root.findByProps({ testID: id })
+  const list = () => renderer.root.findByType('ConversationListScreen' as never)
+  const home = list()
+  expect(element('workbench-tab-home').props.accessibilityState.selected).toBe(true)
+  await act(() => element('workbench-tab-assistant').props.onPress())
+  expect(element('workbench-assistant')).toBeDefined()
+  expect(element('workbench-tab-assistant').props.accessibilityState.selected).toBe(true)
+  expect(list()).toBe(home)
+  expect(home.props.active).toBe(false)
+
+  await act(() => element('workbench-tab-apps').props.onPress())
+  expect(element('workbench-apps')).toBeDefined()
+  expect(renderer.root.findAllByProps({ testID: 'workbench-app-meeting-recording' })).toHaveLength(
+    0
+  )
+  expect(element('workbench-tab-apps').props.accessibilityState.selected).toBe(true)
+  await act(() => element('workbench-apps-settings').props.onPress())
+  expect(navigation.navigate).toHaveBeenCalledWith('settings')
+  await act(() => element('workbench-tab-home').props.onPress())
+  expect(list()).toBe(home)
+  expect(home.props.active).toBe(true)
+
+  keyboard.visible = true
+  await act(() => renderer.update(<App />))
+  expect(renderer.root.findAllByProps({ testID: 'workbench-tab-bar' })).toHaveLength(0)
+  expect(home.props.bottomDockOffset).toBeUndefined()
+  keyboard.visible = false
+  await act(() => renderer.unmount())
+})
+
+it('keeps one iOS tab bar mounted and gives the three docks the same screen offset', async () => {
+  let renderer!: ReactTestRenderer
+  const renderHome = vi.fn<React.ComponentProps<typeof IosWorkbenchTabs>['renderHome']>(() => null)
+  const renderAssistant = vi.fn((offset?: number) => (
+    <MobileAssistantWorkspace
+      onOpenTask={() => {}}
+      userId={0}
+      accountScope="local"
+      runtime={{ devices: [] } as unknown as MobileRuntimeState}
+      bottomDockOffset={offset}
+      onModelPicker={vi.fn()}
+    />
+  ))
+  const renderApps = vi.fn((offset?: number) => (
+    <WorkbenchAppsScreen
+      bottomDockOffset={offset}
+      failures={[]}
+      onRetryFailure={vi.fn()}
+      onSettings={vi.fn()}
+      userLabel="Demo"
+    />
+  ))
+  const render = () => (
+    <IosWorkbenchTabs
+      renderHome={renderHome}
+      renderAssistant={renderAssistant}
+      renderApps={renderApps}
+    />
+  )
+  try {
+    await act(() => {
+      renderer = create(render())
+    })
+    const find = (testID: string) => renderer.root.findByProps({ testID })
+    const bar = find('workbench-tab-bar')
+    const dockOffset = renderHome.mock.lastCall?.[1]
+    expect(dockOffset).toEqual(expect.any(Number))
+    expect(renderAssistant).toHaveBeenLastCalledWith(dockOffset)
+    expect(renderApps).toHaveBeenLastCalledWith(dockOffset)
+    const assistantControls = find('workbench-assistant').findByProps({ pointerEvents: 'box-none' })
+    const appsControls = find('workbench-apps').findByProps({ pointerEvents: 'box-none' })
+    expect(assistantControls.props.style).toEqual(appsControls.props.style)
+    expect(assistantControls.props.style[0].position).toBe('absolute')
+    await act(() => find('workbench-tab-apps').props.onPress())
+    expect(find('workbench-tab-bar')).toBe(bar)
+    expect(find('workbench-tab-apps').props.accessibilityState.selected).toBe(true)
+    expect(renderHome).toHaveBeenLastCalledWith(false, dockOffset)
+    await act(() => find('workbench-tab-assistant').props.onPress())
+    await act(() => find('assistant-work-overview-entry').props.onPress())
+    expect(find('assistant-work-overview')).toBeDefined()
+    expect(renderer.root.findAllByProps({ testID: 'workbench-tab-bar' })).toHaveLength(0)
+    await act(() => find('assistant-work-back').props.onPress())
+    expect(find('workbench-tab-bar')).toBeDefined()
+    await act(() => find('assistant-create').props.onPress())
+    expect(renderer.root.findAllByProps({ testID: 'workbench-tab-bar' })).toHaveLength(0)
+    await act(() => find('assistant-profile-back').props.onPress())
+    expect(find('workbench-tab-bar')).toBeDefined()
+
+    keyboard.visible = true
+    await act(() => renderer.update(render()))
+    expect(find('workbench-tab-bar')).toBeDefined()
+    expect(renderHome).toHaveBeenLastCalledWith(false, undefined)
+  } finally {
+    keyboard.visible = false
+    await act(() => renderer?.unmount())
+  }
+})
+
+it('keeps the assistant draft after a failed exit save and retries before opening chat', async () => {
+  const onBack = vi.fn()
+  const onChat = vi.fn()
+  const onSubmit = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('Offline'))
+    .mockResolvedValueOnce(undefined)
+  let renderer!: ReactTestRenderer
+  await act(() => {
+    renderer = create(
+      <AssistantProfileForm
+        active
+        assistant={{ id: '@primary', name: '助理', deviceId: 'device', ownerId: 1 }}
+        avatar={1}
+        devices={[]}
+        defaultDeviceId="device"
+        api={{} as React.ComponentProps<typeof AssistantProfileForm>['api']}
+        onBack={onBack}
+        onChat={onChat}
+        onSubmit={onSubmit}
+        bottomInset={0}
+        topInset={0}
+      />
+    )
+  })
+  try {
+    const find = (testID: string) => renderer.root.findAllByProps({ testID }).at(-1)!
+    await act(() => find('assistant-profile-back').props.onPress())
+    expect(onBack).toHaveBeenCalledOnce()
+    expect(onSubmit).not.toHaveBeenCalled()
+    onBack.mockClear()
+
+    await act(() => find('assistant-profile-name').props.onChangeText('新名字'))
+    await act(() => find('assistant-profile-back').props.onPress())
+    expect(onBack).not.toHaveBeenCalled()
+    expect(find('assistant-profile-name').props.value).toBe('新名字')
+    await act(() => find('assistant-profile-chat').props.onPress())
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+    expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({ name: '新名字' }))
+    expect(onChat).toHaveBeenCalledOnce()
+  } finally {
+    await act(() => renderer.unmount())
+  }
+})
+
+it.each(['create', 'recover'])('moves the assistant device selection in %s mode', async mode => {
+  const device = {
+    id: 1,
+    device_id: 'device-a',
+    name: 'Device A',
+    device_type: 'local',
+    status: 'online',
+    bind_shell: 'claudecode',
+  } as const
+  const onSubmit = vi.fn().mockResolvedValue(undefined)
+  const onBack = vi.fn()
+  const recovering = mode === 'recover'
+  let renderer!: ReactTestRenderer
+  await act(() => {
+    renderer = create(
+      <AssistantProfileForm
+        active
+        assistant={recovering ? { id: 'role', name: '助理', deviceId: '', ownerId: 1 } : undefined}
+        allowDeviceRecovery={recovering}
+        avatar={1}
+        devices={[device, { ...device, id: 2, device_id: 'device-b', name: 'Device B' }]}
+        defaultDeviceId="device-a"
+        api={{} as React.ComponentProps<typeof AssistantProfileForm>['api']}
+        onBack={onBack}
+        onSubmit={onSubmit}
+        bottomInset={0}
+        topInset={0}
+      />
+    )
+  })
+  try {
+    const find = (testID: string) => renderer.root.findAllByProps({ testID }).at(-1)!
+    const selected = (id: string) => find(`assistant-profile-device-${id}`)
+    expect(selected('device-a').props.accessibilityState.selected).toBe(!recovering)
+    if (recovering) {
+      await act(() => find('assistant-profile-back').props.onPress())
+      expect(onBack).toHaveBeenCalledOnce()
+      expect(onSubmit).not.toHaveBeenCalled()
+    }
+    await act(() => selected('device-b').props.onPress())
+    expect(selected('device-a').props.accessibilityState.selected).toBe(false)
+    expect(selected('device-b').props.accessibilityState.selected).toBe(true)
+    expect(selected('device-b').findByProps({ name: 'checkmark' })).toBeDefined()
+    await act(() => find('assistant-profile-name').props.onChangeText('助理'))
+    await act(() =>
+      find(recovering ? 'assistant-profile-back' : 'assistant-profile-save').props.onPress()
+    )
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ deviceId: 'device-b' }))
+  } finally {
+    await act(() => renderer.unmount())
+  }
 })

@@ -13,8 +13,11 @@ function denied() {
 const GIT_READ_FIELDS = new Set([
   'accountId',
   'after',
+  'branch',
+  'cursor',
   'entityKind',
   'instance',
+  'includeReviewFeedback',
   'jobId',
   'login',
   'number',
@@ -26,6 +29,7 @@ const GIT_READ_FIELDS = new Set([
   'query',
   'repository',
   'repositoryId',
+  'reviewFeedbackComment',
   'sha',
 ])
 
@@ -92,9 +96,12 @@ export function bindGitProvider(providerId, provider, request, declaredAuthTarge
           return result
         }
         const git = Object.freeze({
-          read: params =>
+          read: (params, { signal } = {}) =>
             name === 'collect'
-              ? sharedRead({ ...params, providerId }, context.signal)
+              ? sharedRead(
+                  { ...params, providerId },
+                  signal ? AbortSignal.any([context.signal, signal]) : context.signal
+                )
               : call('runtime.connections.git.read', params),
           authTarget: async params => {
             context.signal.throwIfAborted()

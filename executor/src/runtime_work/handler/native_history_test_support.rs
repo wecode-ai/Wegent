@@ -3,6 +3,19 @@
 
 use super::*;
 
+pub(in crate::runtime_work::handler) fn install_native_model_discovery(
+    handler: &mut RuntimeWorkRpcHandler,
+    root: &std::path::Path,
+) {
+    install_native_history(handler, root, vec![], None);
+    fs::write(
+        root.join("config_read.json"),
+        json!({"config":{"model":"gpt-test","model_provider":"openai"}}).to_string(),
+    )
+    .unwrap();
+    fs::write(root.join("model_list.json"), json!({"data":[{"id":"gpt-test","model":"gpt-test","isDefault":true,"defaultReasoningEffort":"none","supportedReasoningEfforts":[]}]}).to_string()).unwrap();
+}
+
 pub(in crate::runtime_work::handler) fn install_native_history(
     handler: &mut RuntimeWorkRpcHandler,
     root: &std::path::Path,

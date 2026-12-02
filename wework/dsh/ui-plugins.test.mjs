@@ -4,17 +4,22 @@ import test from 'node:test'
 import vm from 'node:vm'
 
 const packages = [
+  'browser-runtime',
   'conversation-export',
   'ui-core-apps',
   'ui-core-settings',
   'ui-plugin-center',
   'ui-applications',
+  'ui-collaboration-exp',
   'ui-automations',
+  'ui-reply-predictions',
   'ui-cloud-work',
   'ui-home-focus',
   'ui-home-developer',
+  'ui-process-explorer',
   'ui-git',
   'ui-outputs',
+  'ui-feedback',
 ]
 
 async function loadPlugin(packageName) {
@@ -89,7 +94,18 @@ test('core apps are contributed through wework.app', async () => {
 test('core settings are metadata-driven DSH pages', async () => {
   const { injections, registrations } = await registrationsOf('ui-core-settings')
   assert.deepEqual(injections, ['wework.settings.page'])
-  assert.equal(registrations.length, 18)
+  assert.equal(registrations.length, 15)
+  for (const [owner, id] of [
+    ['browser-runtime', 'browser'],
+    ['ui-plugin-center', 'plugins'],
+    ['ui-cloud-work', 'connections'],
+  ]) {
+    const owned = (await registrationsOf(owner)).registrations.find(
+      entry => entry.options.name === 'wework.settings.page' && entry.options.id === id
+    )
+    assert.equal(owned?.descriptor.module, `plugins/wework-ui-${id}-settings.js`)
+    assert.ok(!registrations.some(entry => entry.options.id === id))
+  }
   assert.equal(registrations[0].descriptor.path, '/settings')
   assert.equal(registrations[0].descriptor.module, 'plugins/wework-ui-core-settings.js')
   assert.equal(registrations.at(-1).descriptor.module, 'plugins/wework-ui-core-settings.js')

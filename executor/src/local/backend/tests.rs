@@ -196,6 +196,7 @@ fn restore_env(key: &str, value: Option<OsString>) {
 
 fn backend_config(device_id: &str) -> LocalBackendConfig {
     LocalBackendConfig {
+        authenticated_user_id: None,
         backend_url: "https://backend.example.com".to_string(),
         socket_url: "wss://socket.example.com".to_string(),
         auth_token: "token".to_string(),
@@ -573,6 +574,20 @@ async fn app_remote_task_consent_is_enforced_at_network_dispatch_and_event_forwa
         "remote_control_disabled"
     );
     assert!(!access.enabled());
+    let assistant_task = json!({
+        "method":"runtime.stand_in.role_task.start","appTaskAccessScope":"stand-in-role-task",
+        "payload":{"intent":{"roleId":"@primary"}}
+    });
+    assert_eq!(
+        network(assistant_task.clone()).await.unwrap()["code"],
+        "remote_control_disabled"
+    );
+    assert_eq!(
+        network(json!({"method":"runtime.runner.catalog","payload":{"codeProjects":{}}}))
+            .await
+            .unwrap()["code"],
+        "remote_control_disabled"
+    );
     assert_eq!(handler.0.load(AtomicOrdering::SeqCst), 2);
 }
 

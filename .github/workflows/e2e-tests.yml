@@ -957,6 +957,7 @@ jobs:
           PYTHONPATH: ${{ matrix.shardIndex == 4 && format('{0}/backend/tests/e2e/event_probe:..:.:tests/e2e', github.workspace) || '..:.:tests/e2e' }}
           WEGENT_E2E_EVENT_PROBE_DIR: ${{ matrix.shardIndex == 4 && format('{0}/.ci-artifacts/knowledge-event-probe', github.workspace) || '' }}
           EXTERNAL_KNOWLEDGE_MCP_ENABLED: "true"
+          EXTERNAL_KNOWLEDGE_MCP_TRUSTED_CLIENT_IP_HEADER: "X-Full-Forwarded-For"
           EMBEDDED_CELERY_ENABLED: "false"
           DATABASE_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
           RS_DATABASE_URL_COLLATION: utf8mb4_0900_ai_ci
@@ -1093,6 +1094,11 @@ jobs:
           EXECUTOR_READY_INTERVAL: "1"
           OTEL_ENABLED: "false"
         run: |
+          if [[ "${{ matrix.shardIndex }}" == 1 ]]; then
+            uv run --no-sync python -c 'import os, redis; redis.Redis.from_url(os.environ["REDIS_URL"]).execute_command("ACL", "SETUSER", "archive-e2e-manager", "reset", "on", "nopass", "~*", "&*", "+@all")'
+            export REDIS_URL=redis://archive-e2e-manager:unused@redis:6379/0
+            export EXECUTOR_IMAGE=wegent/e2e-workspace-executor:latest
+          fi
           manager_ip="$(hostname -i | awk '{print $1}')"
           export NETWORK="$(docker inspect "$(hostname)" --format '{{range $name, $network := .NetworkSettings.Networks}}{{$name}}{{end}}')"
           export TASK_API_DOMAIN="http://$manager_ip:8000"
@@ -1109,6 +1115,17 @@ jobs:
           done
           cat workspace-manager.log
           exit 1
+
+      - name: Verify sandbox archive and cleanup across services
+        if: matrix.shardIndex == 1
+        working-directory: ./backend
+        env:
+          DATABASE_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
+          E2E_API_URL: http://localhost:8000
+          E2E_EXECUTOR_MANAGER_URL: http://localhost:8001
+          E2E_ARCHIVE_REDIS_USER: archive-e2e-manager
+          PYTHONPATH: ..:.
+        run: uv run --no-sync python -m tests.e2e.sandbox_archive_cleanup
 
       - name: Verify backend is running
         run: |
@@ -1313,6 +1330,7 @@ jobs:
         env:
           DATABASE_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
           REDIS_URL: redis://redis:6379/0
+          EXTERNAL_KNOWLEDGE_MCP_TRUSTED_CLIENT_IP_HEADER: "X-Full-Forwarded-For"
           SECRET_KEY: test-secret-key-for-ci-testing
           ALGORITHM: HS256
           ENVIRONMENT: development
@@ -1521,6 +1539,7 @@ jobs:
         timeout-minutes: 15
         working-directory: ./frontend
         env:
+          DATABASE_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
           E2E_BASE_URL: http://localhost:3000
           E2E_API_URL: http://localhost:8000
           MOCK_MODEL_SERVER_URL: http://localhost:9999

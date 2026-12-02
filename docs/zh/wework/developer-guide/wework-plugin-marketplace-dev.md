@@ -395,4 +395,4 @@ Wework 官方公开插件的最终方案。
 | Release 服务抽象        | `backend/app/services/official_plugin_publisher.py`    |
 | 统一扫描                | `backend/app/services/plugin_package_scanner.py`       |
 | 市场控制面              | `backend/app/services/plugin_marketplace_service.py`   |
-| Wework 市场 UI          | `wework/src/components/plugins/`                       |
+| Wework 市场 UI          | `wework/dsh/ui-plugin-center/src/`                       |

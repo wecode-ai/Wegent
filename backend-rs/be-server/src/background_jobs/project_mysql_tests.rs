@@ -43,7 +43,11 @@ async fn verify_legacy_agent_execution(mysql: &MysqlService) -> Result<()> {
     let require = async |project: &'static str, user: i64| {
         super::authority::agent_execution_on(&mut &*mysql, project, 1, "legacy", user).await
     };
-    assert_eq!(require("project-1", 7).await?, Some(metadata.clone()));
+    let authorized = require("project-1", 7)
+        .await?
+        .context("Legacy agent is authorized")?;
+    assert_eq!(authorized.metadata, metadata);
+    assert!(authorized.team.is_none());
     assert!(require("project-2", 7).await.is_err());
     assert!(require("project-1", 8).await.is_err());
     let (Json(stored), version): (Json<Value>, i64) = mysql

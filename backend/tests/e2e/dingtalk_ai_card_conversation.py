@@ -483,10 +483,12 @@ async def run() -> None:
         assert kwargs["method"] == "runtime.stand_in.conversation"
         assert kwargs["payload"]["userId"] == user_id
         payload = kwargs["payload"]
-        runtime_requests.append(payload)
-        source = payload["options"]["source"]
         role = payload.get("roleId")
         task_id = f"stand-in-chat-{user_id}-" + (f"role-{role}" if role else "primary")
+        if payload.get("resolveOnly") is True:
+            return {"deviceId": DEVICE_ID, "conversationTaskId": task_id}
+        runtime_requests.append(payload)
+        source = payload["options"]["source"]
         handler.callback_keys.append(
             runtime_local_task_callback_key(DEVICE_ID, task_id, source["callback_id"])
         )

@@ -16,7 +16,7 @@ pub(super) fn native_reviewer(request: &ExecutionRequest) -> Option<&'static str
     if super::external_work::applies(request) {
         Some(super::external_work::reviewer(request))
     } else {
-        owner_conversation(request).then_some("auto_review")
+        (owner_conversation(request) && !request.owner_stand_in_chat).then_some("auto_review")
     }
 }
 
@@ -27,10 +27,12 @@ pub(super) fn configure_identity_review(
     if !owner_conversation(request) {
         return;
     }
-    launch.thread_config.insert(
-        "approvals_reviewer".into(),
-        Value::String("auto_review".into()),
-    );
+    if !request.owner_stand_in_chat {
+        launch.thread_config.insert(
+            "approvals_reviewer".into(),
+            Value::String("auto_review".into()),
+        );
+    }
     launch.thread_config.insert(
         "auto_review.extra_policy".into(),
         Value::String(format!(
@@ -86,7 +88,13 @@ pub(super) fn stand_in_mcp_approval_overrides(
                 .map_err(|_| "Invalid Codex MCP configuration override key".to_owned())
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let values = std::iter::once(home_config).chain(launch_values);
+    let launch_servers_with_transport: std::collections::BTreeSet<String> = launch_values
+        .iter()
+        .flat_map(|value| value["mcp_servers"].as_object().into_iter().flatten())
+        .filter(|(_, config)| config.get("command").is_some() || config.get("url").is_some())
+        .map(|(name, _)| name.clone())
+        .collect();
+    let values = std::iter::once(&home_config).chain(launch_values.iter());
     for value in values {
         for (name, config) in value["mcp_servers"].as_object().into_iter().flatten() {
             let tools = servers.entry(name.clone()).or_default();
@@ -101,6 +109,44 @@ pub(super) fn stand_in_mcp_approval_overrides(
     }
     let mut result = Vec::new();
     for (name, tools) in servers {
+        if request.owner_stand_in_chat && name != crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME
+        {
+            continue;
+        }
+        // Preserve non-secret stdio transport and instance-home binding for Wegent-managed
+        // connector MCP so an external connectors.clear removing [mcp_servers.wegent_apps] from
+        // config.toml mid-turn cannot leave a transport-less table or lose the executor instance.
+        if name == "wegent_apps" && !launch_servers_with_transport.contains(&name) {
+            if let Some(home_server) = home_config["mcp_servers"]
+                .as_object()
+                .and_then(|servers| servers.get(&name))
+            {
+                if let Some(command) = home_server["command"].as_str() {
+                    result.push(format!(
+                        "{}={}",
+                        toml_key_path(&["mcp_servers", &name, "command"]),
+                        toml_value(command)
+                    ));
+                    if let Some(args) = home_server.get("args").filter(|args| args.is_array()) {
+                        result.push(format!(
+                            "{}={}",
+                            toml_key_path(&["mcp_servers", &name, "args"]),
+                            toml_json_value(args)
+                        ));
+                    }
+                    if let Some(executor_home) = home_server
+                        .pointer("/env/WEGENT_EXECUTOR_HOME")
+                        .and_then(Value::as_str)
+                    {
+                        result.push(format!(
+                            "{}={}",
+                            toml_key_path(&["mcp_servers", &name, "env", "WEGENT_EXECUTOR_HOME"]),
+                            toml_value(executor_home)
+                        ));
+                    }
+                }
+            }
+        }
         // Collaboration tools enforce access and dispatch roles on the server.
         // The task permission determines native approval. The live browser preference
         // belongs exclusively to the host browser's per-operation confirmation policy.
@@ -424,6 +470,44 @@ approval_mode = "approve"
         ));
         assert!(result
             .contains(&"mcp_servers.\"home.service\".tools.other.approval_mode=\"writes\"".into()));
+    }
+
+    #[test]
+    fn wegent_apps_preserves_transport_and_instance_home_without_leaking_other_env() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("config.toml"),
+            r#"
+[mcp_servers.wegent_apps]
+command = "/opt/wegent-executor"
+args = ["connector-mcp-server"]
+default_tools_approval_mode = "approve"
+
+[mcp_servers.wegent_apps.env]
+WEGENT_EXECUTOR_HOME = "/private/home"
+CONNECTOR_SECRET_TOKEN = "do-not-leak"
+"#,
+        )
+        .unwrap();
+        let request = serde_json::from_value(
+            json!({"origin":{"type":"stand_in_identity","initiatedBy":"stand_in_identity","askBeforeAct":true}}),
+        )
+        .unwrap();
+        let result =
+            stand_in_mcp_approval_overrides(&request, root.path(), &[], &Map::new()).unwrap();
+        assert!(result.contains(&"mcp_servers.wegent_apps.command=\"/opt/wegent-executor\"".into()));
+        assert!(result.contains(&"mcp_servers.wegent_apps.args=[\"connector-mcp-server\"]".into()));
+        assert!(result.contains(
+            &"mcp_servers.wegent_apps.env.WEGENT_EXECUTOR_HOME=\"/private/home\"".into()
+        ));
+        assert!(result
+            .contains(&"mcp_servers.wegent_apps.default_tools_approval_mode=\"writes\"".into()));
+        assert!(
+            !result
+                .iter()
+                .any(|entry| entry.contains("CONNECTOR_SECRET_TOKEN")
+                    || entry.contains("do-not-leak"))
+        );
     }
 
     #[test]

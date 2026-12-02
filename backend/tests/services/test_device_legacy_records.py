@@ -11,7 +11,11 @@ from fastapi import HTTPException
 from app.api.endpoints import devices as devices_api
 from app.models.kind import Kind
 from app.services.device import record_operations
-from app.services.device.identity import DeviceIdentityConflictError, record_route_id
+from app.services.device.identity import (
+    DeviceIdentityConflictError,
+    find_registration_device,
+    record_route_id,
+)
 from app.services.device.local_provider import AppDeviceProvider
 from app.services.device.runtime_route import resolve_runtime_route_identity
 from app.services.device_service import device_service
@@ -75,6 +79,54 @@ def isolated_cache(monkeypatch):
         AsyncMock(side_effect=lambda keys: {key: values.get(key) for key in keys}),
     )
     return values
+
+
+def test_registration_prefers_submitted_name_for_same_runtime(test_db, test_user):
+    old = Kind(
+        user_id=test_user.id,
+        namespace="default",
+        name="local-device",
+        kind="Device",
+        is_active=False,
+        json={
+            "spec": {
+                "deviceType": "app",
+                "deviceId": "local-device",
+                "runtimeInstanceId": "runtime-a",
+                "appDeviceId": "local-device",
+            }
+        },
+    )
+    renamed = Kind(
+        user_id=test_user.id,
+        namespace="default",
+        name="electron-new",
+        kind="Device",
+        is_active=False,
+        json={
+            "spec": {
+                "deviceType": "app",
+                "deviceId": "electron-new",
+                "runtimeInstanceId": "runtime-a",
+                "appDeviceId": "electron-old",
+            }
+        },
+    )
+    test_db.add_all([old, renamed])
+    test_db.commit()
+
+    target = find_registration_device(
+        test_db,
+        test_user.id,
+        "electron-new",
+        "runtime-a",
+        "electron-next",
+        device_type="app",
+    )
+
+    assert target.device is not None
+    assert target.device.id == renamed.id
+    assert target.name == "electron-new"
 
 
 async def test_same_logical_id_has_independent_online_records(

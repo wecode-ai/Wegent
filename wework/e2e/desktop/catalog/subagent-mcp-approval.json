@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 130025,
   "scenario": "./scenarios/subagent-mcp-approval.scenario.mjs",
   "scenarioOnly": true,

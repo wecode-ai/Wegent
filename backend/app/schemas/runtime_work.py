@@ -960,6 +960,16 @@ class RuntimeTaskQueueReorderResponse(RuntimeTaskCancelResponse):
     ordered_task_ids: list[str] = Field(default_factory=list, alias="orderedTaskIds")
 
 
+class RuntimeProjectSpaceBinding(BaseModel):
+    """Backend project space that owns one runtime creation binding."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    space_id: str = Field(min_length=1)
+    item_id: Optional[str] = Field(default=None, min_length=1)
+    store: Literal["backend"] = "backend"
+
+
 class RuntimeTaskCreateRequest(BaseModel):
     """Producer-facing task intent before target and CRD materialization."""
 
@@ -1071,6 +1081,10 @@ class RuntimeTaskCreateRequest(BaseModel):
         default=None,
         alias="cloudProjectId",
         min_length=1,
+    )
+    project_space: Optional[RuntimeProjectSpaceBinding] = Field(
+        default=None,
+        alias="projectSpace",
     )
     origin: Optional[dict[str, Any]] = None
     additional_context: Optional[dict[str, dict[str, Any]]] = Field(

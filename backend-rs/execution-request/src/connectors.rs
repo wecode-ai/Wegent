@@ -82,7 +82,7 @@ fn assemble(request: &mut ExecutionRequest, apps: &[App], has_local_device: bool
                 continue;
             }
             let name = format!("wegent-connector-{}", app.config.slug);
-            let matched = keywords_match(&message, &app.keywords);
+            let matched = keywords_match(&message, app);
             if shell == "ClaudeCode" && !matched {
                 continue;
             }
@@ -148,24 +148,29 @@ fn update_provider_skills(
         connector_mcp_url(&request.backend_url)
     };
     for skill in &mut request.skill_configs {
-        let Some(slug) = skill["connector_slug"].as_str().map(str::to_owned) else {
+        let Some(slug) = skill["connector_slug"].as_str() else {
             continue;
         };
         let app = apps
             .iter()
-            .find(|app| app.config.slug == slug && app.available);
-        let available = app.is_some();
+            .find(|app| app.config.slug == slug || app.provider_slug == Some(slug));
+        if let Some(app) = app {
+            skill["connector_slug"] = json!(app.config.slug);
+        }
+        let available = app.is_some_and(|app| app.available);
         skill["connector_available"] = json!(available);
         if available {
             skill.as_object_mut().unwrap().remove("mcpServers");
-            if !local
+            if let Some(app) = app
+                && !local
                 && selected.contains(skill["name"].as_str().unwrap_or(""))
-                && app.is_some_and(|app| app.config.tool_loading_mode == "lazy")
+                && app.config.tool_loading_mode == "lazy"
             {
+                let slug = &app.config.slug;
                 skill["mcpServers"] = json!({
-                    (format!("wegent-connector-{slug}")): scoped_skill_server(&connector_url, &token, &slug)
+                    (format!("wegent-connector-{slug}")): scoped_skill_server(&connector_url, &token, slug)
                 });
-                explicit.insert(slug);
+                explicit.insert(slug.clone());
             }
         }
     }
@@ -286,11 +291,27 @@ fn prompt_text(prompt: &Value) -> String {
         .join("\n")
 }
 
-fn keywords_match(text: &str, keywords: &[String]) -> bool {
-    keywords.iter().any(|keyword| {
+fn keywords_match(text: &str, app: &App) -> bool {
+    let mut normalized_text = None;
+    let ordinary_sheet = app.represents_builtin("dingtalk_sheet");
+    app.keywords.iter().any(|keyword| {
         let lower = keyword.to_lowercase();
-        let terms: Vec<_> = lower.split_whitespace().collect();
-        !terms.is_empty() && terms.iter().all(|term| text.contains(term))
+        let phrase = lower.trim();
+        if ordinary_sheet {
+            // Disjoint terms in these ordinary-sheet aliases also match AI tables.
+            let mut terms = phrase.split_whitespace();
+            let alias = match (terms.next(), terms.next(), terms.next()) {
+                (Some("钉钉"), Some("表格"), None) => Some("钉钉 表格"),
+                (Some("dingtalk"), Some("table"), None) => Some("dingtalk table"),
+                _ => None,
+            };
+            if let Some(alias) = alias {
+                return normalized_text
+                    .get_or_insert_with(|| text.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .contains(alias);
+            }
+        }
+        !phrase.is_empty() && phrase.split_whitespace().all(|term| text.contains(term))
     })
 }
 
@@ -310,16 +331,26 @@ fn connector_guidance(
         .filter(|skill| skill.get("mcpServers").is_some())
         .filter_map(|skill| skill["connector_slug"].as_str())
         .collect();
+    let selected_endpoints: HashSet<_> = apps
+        .iter()
+        .filter(|app| selected_slugs.contains(app.config.slug.as_str()))
+        .filter_map(App::normalized_endpoint)
+        .collect();
     let pending: Vec<_> = apps
         .iter()
         .filter(|app| {
             !app.available
                 && !personal_slugs.contains(app.config.slug.as_str())
+                && (selected_slugs.contains(app.config.slug.as_str())
+                    || selected_endpoints.is_empty()
+                    || app
+                        .normalized_endpoint()
+                        .is_none_or(|endpoint| !selected_endpoints.contains(&endpoint)))
                 && (app.config.tool_loading_mode == "static"
                     || selected_slugs.contains(app.config.slug.as_str())
                     || message.contains(&app.config.slug.to_lowercase())
                     || message.contains(&app.config.name.to_lowercase())
-                    || keywords_match(message, &app.keywords))
+                    || keywords_match(message, app))
         })
         .collect();
     let in_use = apps.iter().any(|app| {
@@ -328,7 +359,7 @@ fn connector_guidance(
                 || selected_slugs.contains(app.config.slug.as_str())
                 || message.contains(&app.config.slug.to_lowercase())
                 || message.contains(&app.config.name.to_lowercase())
-                || keywords_match(message, &app.keywords))
+                || keywords_match(message, app))
     });
     if pending.is_empty() && !in_use {
         return None;

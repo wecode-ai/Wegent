@@ -60,14 +60,15 @@ function rhythmProtocol() {
   return { rpc, calls, issue, binding, settings, task, bindings, tasks }
 }
 
-test('collaboration experiment acceptance uses the existing core runner and owns its prerequisites', () => {
+test('collaboration experiment acceptance uses the existing cloud runner and owns its prerequisites', () => {
   const catalog = loadDesktopCheckpointCatalog()
   assert.equal(typeof createDesktopScenario, 'function')
   assert.deepEqual(
     catalog.PATH_TARGETS.get('wework/e2e/desktop/scenarios/collaboration-exp.scenario.mjs'),
-    ['core:collaboration-exp']
+    ['cloud:collaboration-exp']
   )
-  assert.ok(catalog.ci.core_shards.some(shard => shard.split(',').includes('collaboration-exp')))
+  assert.ok(catalog.ci.cloud_segments.includes('collaboration-exp'))
+  assert.ok(!catalog.ci.core_segments.includes('collaboration-exp'))
   for (const helper of [
     'collaboration-exp-assistant-entry',
     'collaboration-exp-rhythm',
@@ -76,7 +77,7 @@ test('collaboration experiment acceptance uses the existing core runner and owns
     'collaboration-exp-viewport-flows',
   ])
     assert.deepEqual(catalog.PATH_TARGETS.get(`wework/e2e/desktop/modules/${helper}.mjs`), [
-      'core:collaboration-exp',
+      'cloud:collaboration-exp',
     ])
   assert.equal(createDesktopScenario({}).requiresCloudEnvironment, true)
   assert.equal(createDesktopScenario({}).requiresRemoteExecutor, false)

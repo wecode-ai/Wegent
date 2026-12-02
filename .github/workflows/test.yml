@@ -509,6 +509,12 @@ jobs:
           PLUGIN_AUTH_REDIS_TEST_URL: redis://127.0.0.1:6379/15
         run: uv run pytest integration_checks/test_plugin_account_auth_mysql.py integration_checks/test_plugin_write_races_mysql.py integration_checks/test_plugin_connection_requests_mysql.py integration_checks/test_plugin_policy_bootstrap_mysql.py integration_checks/test_plugin_batch_reads_mysql.py integration_checks/test_streaming_block_index_redis.py -n 0
 
+      - name: Verify atomic subtask reads with InnoDB
+        working-directory: backend
+        env:
+          SUBTASK_TEST_MYSQL_URL: mysql+pymysql://root:plugin_auth_test@127.0.0.1:3306/plugin_auth_test
+        run: uv run pytest integration_checks/test_subtask_reads_mysql.py -n 0
+
       - name: Verify MCP OAuth refresh and authorization races with InnoDB and Redis
         working-directory: backend
         env:
@@ -589,6 +595,24 @@ jobs:
         working-directory: ./executor
         run: cargo test --all-features
 
+      - name: Verify packaged personal coordination over the native pipes
+        run: |
+          fixture="$RUNNER_TEMP/personal-coordination"
+          mkdir -p "$fixture/wework"
+          npm install --prefix "$fixture/wework" --ignore-scripts --no-save --package-lock=false pnpm@11.7.0 tar@7.5.20
+          export PATH="$fixture/wework/node_modules/.bin:$PATH"
+          cp -R wework/harness-runtime wework/scripts "$fixture/wework/"
+          ln -s "$PWD/wework/dsh" "$fixture/wework/dsh"
+          export WEWORK_HARNESS_RUNTIME_CACHE_ROOT="$fixture/runtime-cache"
+          node "$fixture/wework/scripts/prepare-harness-runtime.mjs" --materialize
+          node "$fixture/wework/scripts/package-connection-runtime.mjs" \
+            "$WEWORK_HARNESS_RUNTIME_CACHE_ROOT/harness-runtime-dev" "$(command -v node)" \
+            "$fixture/connection-runtime"
+          cd executor
+          ln -s "$CARGO_TARGET_DIR/debug/wegent-executor" "$fixture/executor"
+          WEGENT_TEST_COORDINATION_EXECUTOR="$fixture/executor" \
+            cargo test -p wegent-executor --all-features --lib packaged_worker_routes -- --ignored --nocapture
+
       - name: Verify event Goal activation with the managed native Codex binary
         run: bash .github/scripts/verify-native-event-goal.sh
 
@@ -665,6 +689,13 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/executor-target
         run: cargo test --all-features --lib runtime_work::local_connector_auth::tests
+
+      - name: Verify health responds during Windows plugin recovery
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        working-directory: ./executor
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/executor-target
+        run: cargo test --all-features --lib app::windows_plugin_recovery_tests::named_pipe_health_responds_while_plugin_recovery_is_pending -- --exact
 
       - name: Run native file platform regressions
         if: ${{ !cancelled() }}

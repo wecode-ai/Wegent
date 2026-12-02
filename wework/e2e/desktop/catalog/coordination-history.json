@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 38500,
   "ci": {
     "core": { "order": 40500, "shard": 3, "position": 11500 }

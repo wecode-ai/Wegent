@@ -1,12 +1,28 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 2847,
+      "max": 4271
+    },
+    "mysqlRowsExamined": {
+      "expected": 560,
+      "max": 840
+    },
+    "redisCommands": {
+      "expected": 32300,
+      "max": 48450
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 31000,
   "scenario": "./scenarios/stand-in-email.scenario.mjs",
   "scenarioOnly": true,
   "paths": [".github/scripts/install-e2e-apt-packages.sh"],
   "ci": {
-    "core": {
+    "cloud": {
       "order": 38000,
-      "shard": 3,
+      "shard": 8,
       "position": 9000
     }
   }

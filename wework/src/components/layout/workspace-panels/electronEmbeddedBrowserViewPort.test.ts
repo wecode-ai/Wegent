@@ -66,3 +66,26 @@ test('retains native ownership while coalescing metadata binds and cancels relea
   expect(port.getOwnership()).toBeNull()
   expect(native.isConnected).toBe(false)
 })
+
+test('initializes hidden background webviews with a desktop viewport before first visible layout', async () => {
+  const placeholder = document.createElement('div')
+  document.body.append(placeholder)
+  vi.spyOn(placeholder, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 0, 0))
+  const port = createElectronEmbeddedBrowserViewPort()
+  const release = port.bind(placeholder, {
+    active: false,
+    interactionBlocked: true,
+    label: 'hidden-background-task',
+  })
+  const native = document.querySelector<HTMLElement>(
+    '[data-testid="workspace-browser-electron-webview"]'
+  )!
+  expect(native.style.visibility).toBe('hidden')
+  expect(native.style.pointerEvents).toBe('none')
+  expect(native.style.width).toBe('1280px')
+  expect(native.style.height).toBe('800px')
+  release()
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(native.isConnected).toBe(false)
+})

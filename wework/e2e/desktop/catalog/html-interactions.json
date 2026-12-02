@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 181600,
   "scenario": "./scenarios/html-interactions.scenario.mjs",
   "scenarioOnly": true,

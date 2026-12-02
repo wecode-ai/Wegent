@@ -914,6 +914,22 @@ impl RuntimeWorkRpcHandler {
             agent["execution_policy"] = json!({"mode":"fixed","environment_id":self.device_id});
             agent["model_policy"] = json!({"mode":"user_select"});
         }
+        let mut resolved_config;
+        let config = if let Some(name) = config["taskModelName"].as_str() {
+            resolved_config = config.clone();
+            resolved_config["model"] = super::dispatch::boxed_rpc(|| {
+                self.resolve_assistant_task_model(
+                    user,
+                    name,
+                    config["taskModelProvider"].as_str(),
+                    agent["runtime"].as_str().unwrap_or("codex"),
+                )
+            })
+            .await?;
+            &resolved_config
+        } else {
+            config
+        };
         super::dispatch::boxed_rpc(|| {
             self.prepare_stand_in_execution_with_agent(payload, config, agent)
         })
@@ -1022,12 +1038,20 @@ impl RuntimeWorkRpcHandler {
             Some("connection_work" | "dingtalk_work" | "stand_in_schedule")
         ) {
             if let Some(user) = config["userId"].as_i64() {
+                let (identity, _) =
+                    super::stand_in_task_results::automatic_result_target(user, &payload["origin"]);
+                let target = self.store.identity_conversation_target(&identity);
+                let pending = self.local_task_link(&target).is_none();
                 payload["executionRequest"]["standInReportTo"] = json!({
-                    "userId":user,"taskId":super::stand_in_conversations::conversation_task_id(user,None)
+                    "userId":user,"taskId":if pending { identity } else { target },
+                    "resolveIdentityConversation":pending
                 });
             }
         }
-        if config["handlingPolicy"]["askBeforeAct"] == true && payload["runtime"] != "claude_code" {
+        if config["handlingPolicy"]["askBeforeAct"] == true
+            && payload["runtime"] != "claude_code"
+            && !super::super::util::private_stand_in_chat(&payload["origin"])
+        {
             payload["executionRequest"]["runtime_permission_profile"] = json!(":read-only");
         }
         if config

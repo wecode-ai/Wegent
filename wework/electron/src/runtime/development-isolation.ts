@@ -27,6 +27,11 @@ const INHERITED_KEYS = [
   'WEGENT_EXECUTOR_LOG_FILE',
 ]
 
+function isEnabledFlag(value: string | undefined): boolean {
+  const normalized = value?.trim().toLowerCase()
+  return normalized === '1' || normalized === 'true'
+}
+
 export function isolateDevelopmentEnvironment(
   environment: NodeJS.ProcessEnv,
   options: DevelopmentIsolationOptions
@@ -51,12 +56,17 @@ export function isolateDevelopmentEnvironment(
   assertContained(base, userData)
   const runtime = join(userData, 'runtime-data')
   const developmentRoot = join(options.homeDirectory, '.wegent', 'development')
-  const workbench = join(developmentRoot, 'workbench')
+  const isolateWorkbench = isEnabledFlag(environment.WEWORK_DEV_ISOLATE_WORKBENCH)
+  const workbench = isolateWorkbench
+    ? join(developmentRoot, 'worktrees', id, 'workbench')
+    : join(developmentRoot, 'workbench')
   const desktop = join(workbench, 'wework', 'default')
   const executor = desktop
   const codex = join(desktop, 'codex')
   const claude = join(desktop, 'claude')
-  const workspace = join(developmentRoot, 'workspace')
+  const workspace = isolateWorkbench
+    ? join(developmentRoot, 'worktrees', id, 'workspace')
+    : join(developmentRoot, 'workspace')
   const paths = {
     WEWORK_USER_DATA_DIR: userData,
     WEGENT_EXECUTOR_HOME: executor,

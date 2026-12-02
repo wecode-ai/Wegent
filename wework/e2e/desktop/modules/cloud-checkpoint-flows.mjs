@@ -811,6 +811,7 @@ async function verifyCloudCheckpoint({
         composerSelector,
         control,
         projectRowSelector,
+        projectUiId,
         setPhase,
         workspacePath,
       })

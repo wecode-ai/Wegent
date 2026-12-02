@@ -17,6 +17,15 @@ use crate::AppState;
 
 pub(super) async fn prepare(app: &AppState) -> Result<usize> {
     let rows:Vec<Execution>=app.mysql.fetch_all(format!("SELECT {COLUMNS} FROM loop_item_executions WHERE status='queued' AND JSON_TYPE(JSON_EXTRACT(CASE WHEN JSON_VALID(execution_payload) THEN execution_payload ELSE '{{}}' END,'$.runtime_selection.assignment_request'))='OBJECT' ORDER BY id"),()).await?;
+    prepare_rows(app, rows).await
+}
+
+pub(super) async fn prepare_one(app: &AppState, row: Execution) -> Result<()> {
+    prepare_rows(app, vec![row]).await?;
+    Ok(())
+}
+
+async fn prepare_rows(app: &AppState, rows: Vec<Execution>) -> Result<usize> {
     let mut prepared = 0;
     for row in rows {
         if prepared >= 100 {

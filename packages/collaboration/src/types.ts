@@ -136,6 +136,7 @@ export interface IssueCoordination {
 }
 
 export interface CollaborationIssue {
+  detail_loaded?: boolean;
   coordination?: IssueCoordination | null;
   resource_participants?: Array<{
     kind: "agent" | "group";

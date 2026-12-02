@@ -47,9 +47,18 @@ impl RuntimeWorkRpcHandler {
                     "Learning report belongs to another executor",
                 )
             })?;
-            return store
+            let mut report = store
                 .ghost_learning_report(user, &device, role)
-                .map_err(super::stand_in::settings_error);
+                .map_err(super::stand_in::settings_error)?;
+            if report["latest"].is_null() {
+                let cases = store
+                    .stand_in_training_cases(user, &device, role_id)
+                    .map_err(super::stand_in::settings_error)?;
+                report["independentCases"] = json!(
+                    super::stand_in_ghost_evaluation::independent_case_count(cases)
+                );
+            }
+            return Ok(report);
         }
         match (device, latest_revision) {
             (Some(device), true) => store.latest_applied_ghost(user, &device, role),
@@ -77,14 +86,12 @@ impl RuntimeWorkRpcHandler {
         let user = current.task_request["standInOwner"]["userId"]
             .as_i64()
             .ok_or_else(|| AppIpcError::new("permission_denied", "Missing memory review owner"))?;
-        if self.memory_review_has_pending_sources(
+        let local_work = self.memory_review_has_pending_sources(
             user,
             run.scheduled_for.timestamp_millis(),
             store,
-        )? {
-            return Ok(true);
-        }
-        self.connection_training_due(store, user, run)
+        )?;
+        self.connection_training_due(store, user, run, local_work)
     }
 
     pub(super) fn memory_review_has_pending_sources(

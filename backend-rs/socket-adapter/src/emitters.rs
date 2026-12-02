@@ -244,6 +244,16 @@ impl SocketEmitters {
         })
     }
 
+    /// Start receiving authorized Issue updates before the initial snapshot is read.
+    pub fn join_issue_chat(&self, socket_id: &str, room: &str) -> Option<()> {
+        let socket = self
+            .io
+            .of(crate::RUNTIME_NAMESPACE)?
+            .get_socket(socket_id.parse().ok()?)?;
+        socket.join(room.to_owned());
+        Some(())
+    }
+
     /// `get_participants`: an adapter RPC is delivered only by the process
     /// that has a recipient in the addressed executor room.
     pub fn has_local_runtime_recipient(&self, room: &str) -> bool {
@@ -285,12 +295,13 @@ impl SocketEmitters {
         // per-socket room for it, so the broadcast is delivered per recipient
         // and the excluded session is filtered by its socket id.
         let sockets = operators.to(room.to_owned()).sockets();
+        let room_members = sockets.len();
         let sockets = if namespace == crate::RUNTIME_NAMESPACE {
             self.authorize_issue_recipients(room, sockets).await
         } else {
             sockets
         };
-        fanout(&sockets, |socket| {
+        let result = fanout(&sockets, |socket| {
             if skip_sid.is_some_and(|sid| socket.id.to_string() == sid) {
                 return None;
             }
@@ -300,7 +311,23 @@ impl SocketEmitters {
                     socket_id = %socket.id, "Socket.IO local event delivery failed");
             }
             Some(delivered.is_ok())
-        })
+        });
+        if let Some(message) = args
+            .0
+            .first()
+            .filter(|message| message["metadata"]["externalInvocation"].as_bool() == Some(true))
+        {
+            tracing::info!(
+                message_id = %message["messageId"],
+                revision = %message["metadata"]["externalReplyRevision"],
+                room_members,
+                authorized_members = sockets.len(),
+                delivered = result.0,
+                failed = result.1,
+                "External agent reply room delivery"
+            );
+        }
+        result
     }
 
     /// `_broadcast_device_online`'s local delivery.

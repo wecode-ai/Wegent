@@ -69,6 +69,7 @@ export interface StandInIdentity extends Partial<
   enabled: boolean
   teamRef?: string | null
   selfLearningEnabled?: boolean
+  reviewModel?: Pick<WorkspaceStandInSettings, 'model' | 'modelOptions'>
   prompt: string
   preferences: string
   dingTalkConnectionMode?: 'confirmed'

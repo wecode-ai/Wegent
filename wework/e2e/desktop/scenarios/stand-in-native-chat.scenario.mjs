@@ -327,7 +327,8 @@ export function createDesktopScenario(options) {
           true,
           'The assistant turn is running with the model held'
         )
-        const userMessage = `${CHAT} [data-testid="user-message-content"]`
+        const content = '[data-testid="user-message-content"]'
+        const userMessage = `${CHAT} ${content}`
         const thinking = `${WAITING} [data-testid="thinking-indicator"][role="status"]`
         const dots = `${thinking} > [aria-hidden="true"]`
         await control.command('waitFor', userMessage, {
@@ -407,7 +408,7 @@ export function createDesktopScenario(options) {
         assert.notEqual(
           await control.command(
             'getComputedStyleValue',
-            `${userMessage}[data-search-region-id=${JSON.stringify(userMessageId)}]`,
+            `${CHAT} div:has(> ${content}[data-search-region-id=${JSON.stringify(userMessageId)}])`,
             { value: 'background-color' }
           ),
           TRANSPARENT_BACKGROUND,
@@ -419,6 +420,8 @@ export function createDesktopScenario(options) {
         if (notificationResponse && !notificationResponse.writableEnded) notificationResponse.end()
         await control.command('focusMainWindow', 'body')
       }
+      active = false
+      await sessions.verifyArchiveRecovery(control)
     },
     diagnostics() {
       return {

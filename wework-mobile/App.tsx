@@ -13,6 +13,9 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
 import { useWegentAuth } from '@/auth/useWegentAuth'
 import type { WegentAuthState } from '@/auth/useWegentAuth'
 import { ConversationListScreen } from '@/components/ConversationListScreen'
+import { MobileWorkbenchTabs } from '@/components/MobileWorkbenchTabs'
+import { WorkbenchAppsScreen } from '@/components/WorkbenchTabPages'
+import { MobileAssistantWorkspace } from '@/components/MobileAssistantWorkspace'
 import { ConversationScreen } from '@/components/ConversationScreen'
 import { ModelPickerScreen } from '@/components/ModelPickerDialog'
 import { ProjectDialog } from '@/components/ProjectDialog'
@@ -39,6 +42,12 @@ import { conversationPinTarget } from '@/domain/conversationActions'
 import { NativeErrorAlert } from '@/components/errors/NativeErrorAlert'
 import { PrivacyPolicyScreen } from '@/components/PrivacyPolicyScreen'
 import { beginMobileDiagnostic } from '@/services/mobileDiagnostics'
+import { mobileTelemetry } from '@/telemetry/mobileTelemetry'
+import { parseMobileScreen } from '@/telemetry/events'
+import { mobileStartupElapsedMs } from '@/telemetry/startup'
+import { useMobileTelemetryRuntime } from '@/telemetry/useMobileTelemetry'
+import { useMobileTaskTelemetry } from '@/telemetry/useMobileTaskTelemetry'
+import { TelemetryConsentDialog } from '@/components/TelemetryConsentDialog'
 
 type RuntimeStackParamList = {
   conversationList: undefined
@@ -62,7 +71,11 @@ const mountDiagnostic = beginMobileDiagnostic('app-mount')
 
 export default function App() {
   useMobileDiagnostics()
-  useEffect(() => mountDiagnostic.complete(), [])
+  const telemetry = useMobileTelemetryRuntime()
+  useEffect(() => {
+    mountDiagnostic.complete()
+    mobileTelemetry.recordStartup(mobileStartupElapsedMs())
+  }, [])
   const auth = useWegentAuth()
   const colorScheme = useColorScheme()
   const theme = colorScheme === 'dark' ? darkTheme : lightTheme
@@ -73,6 +86,12 @@ export default function App() {
         <PaperProvider theme={theme}>
           <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
           <RuntimeApplication auth={auth} />
+          {telemetry.ready && telemetry.available && !telemetry.asked && (
+            <TelemetryConsentDialog
+              snapshot={telemetry}
+              onChoose={enabled => mobileTelemetry.choose(enabled)}
+            />
+          )}
         </PaperProvider>
       </KeyboardProvider>
     </SafeAreaProvider>
@@ -89,6 +108,11 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
     userId,
     local.runtime ? { runtime: local.runtime, models: phoneLocalModels } : undefined
   )
+  useMobileTaskTelemetry({
+    work: runtime.work,
+    taskRunningByKey: runtime.taskRunningByKey,
+    devices: runtime.devices,
+  })
   const refreshLocal = useCallback(async () => {
     await runtime.loadLocalModels()
   }, [runtime.loadLocalModels])
@@ -149,72 +173,108 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
         backendSession={config ? `${config.apiBaseUrl}\0${userId}` : null}
         target={runtime.fileTarget}
       >
-        <NavigationContainer>
+        <NavigationContainer
+          onStateChange={state => {
+            const route = state?.routes[state.index]
+            const screen = parseMobileScreen(route?.name)
+            if (screen) mobileTelemetry.recordScreen(screen)
+          }}
+        >
           <RuntimeStack.Navigator
             screenOptions={{ headerShown: false, keyboardHandlingEnabled: true }}
           >
             <RuntimeStack.Screen name="conversationList" options={{ animation: 'none' }}>
               {({ navigation }) => (
-                <ConversationListScreen
-                  onArchives={() => navigation.navigate('archives')}
-                  projectActions={{
-                    onPin: runtime.setProjectPinned,
-                    onRename: runtime.renameProject,
-                    onRemove: runtime.removeProject,
-                    onArchive: async project => {
-                      for (const workspace of project.deviceWorkspaces)
-                        for (const task of workspace.tasks)
-                          await runtime.archiveConversation(taskAddress(workspace, task))
-                    },
-                  }}
-                  conversationActions={item => {
-                    const target = conversationPinTarget(runtime.work, item.address)
-                    return {
-                      threadId: target?.threadId ?? item.address.threadId ?? null,
-                      canPin: Boolean(target),
-                      pinned: target?.pinned ?? false,
-                      onPin: () => runtime.setConversationPinned(item.address, !target?.pinned),
-                      onRename: title => runtime.renameConversation(item.address, title),
-                      onArchive: () => runtime.archiveConversation(item.address),
-                      onSettings: () => openSettings(navigation),
-                    }
-                  }}
-                  userLabel={userLabel}
-                  failures={runtime.failures}
-                  onRetryFailure={runtime.retryFailure}
-                  showDeviceFilters={runtime.cloudConnected}
-                  allDevicesSelected={runtime.allDevicesSelected}
-                  conversations={runtime.conversations}
-                  currentAddress={runtime.currentAddress}
-                  devices={runtime.devices}
-                  loading={runtime.loading}
-                  snapshotReady={runtime.listSnapshotReady}
-                  onNewConversation={workspace => {
-                    pendingComposerFocus.current = enterConversation()
-                    runtime.startNewConversation(workspace)
-                    navigation.navigate('conversation')
-                  }}
-                  onNewProject={() => {
-                    Keyboard.dismiss()
-                    setProjectVisible(true)
-                  }}
-                  onSearch={setSearch}
-                  onRefresh={runtime.refresh}
-                  onRefreshDevices={runtime.refreshDevices}
-                  onSelectAllDevices={runtime.selectAllDevices}
-                  onSelectConversation={item => {
-                    enterConversation()
-                    void runtime.openConversation(item)
-                    navigation.navigate('conversation')
-                  }}
-                  onSelectDevice={deviceId => {
-                    runtime.selectDevice(deviceId)
-                  }}
-                  onSettings={() => openSettings(navigation)}
-                  search={search}
-                  refreshing={runtime.refreshing}
-                  selectedDeviceId={runtime.selectedDeviceId}
-                  workspaces={workspaces}
+                <MobileWorkbenchTabs
+                  renderAssistant={bottomDockOffset => (
+                    <MobileAssistantWorkspace
+                      key={config ? `${config.apiBaseUrl}\0${userId}` : 'local'}
+                      accountScope={config ? `${config.apiBaseUrl}\0${userId}` : 'local'}
+                      userId={userId}
+                      runtime={runtime}
+                      bottomDockOffset={bottomDockOffset}
+                      onModelPicker={() => navigation.navigate('modelPicker')}
+                      onOpenTask={item => {
+                        enterConversation()
+                        void runtime.openConversation(item)
+                        navigation.navigate('conversation')
+                      }}
+                    />
+                  )}
+                  renderApps={bottomDockOffset => (
+                    <WorkbenchAppsScreen
+                      bottomDockOffset={bottomDockOffset}
+                      failures={runtime.failures}
+                      onRetryFailure={runtime.retryFailure}
+                      onSettings={() => openSettings(navigation)}
+                      userLabel={userLabel}
+                    />
+                  )}
+                  renderHome={(active, bottomDockOffset) => (
+                    <ConversationListScreen
+                      active={active}
+                      bottomDockOffset={bottomDockOffset}
+                      onArchives={() => navigation.navigate('archives')}
+                      projectActions={{
+                        onPin: runtime.setProjectPinned,
+                        onRename: runtime.renameProject,
+                        onRemove: runtime.removeProject,
+                        onArchive: async project => {
+                          for (const workspace of project.deviceWorkspaces)
+                            for (const task of workspace.tasks)
+                              await runtime.archiveConversation(taskAddress(workspace, task))
+                        },
+                      }}
+                      conversationActions={item => {
+                        const target = conversationPinTarget(runtime.work, item.address)
+                        return {
+                          threadId: target?.threadId ?? item.address.threadId ?? null,
+                          canPin: Boolean(target),
+                          pinned: target?.pinned ?? false,
+                          onPin: () => runtime.setConversationPinned(item.address, !target?.pinned),
+                          onRename: title => runtime.renameConversation(item.address, title),
+                          onArchive: () => runtime.archiveConversation(item.address),
+                          onSettings: () => openSettings(navigation),
+                        }
+                      }}
+                      userLabel={userLabel}
+                      failures={runtime.failures}
+                      onRetryFailure={runtime.retryFailure}
+                      showDeviceFilters={runtime.cloudConnected}
+                      allDevicesSelected={runtime.allDevicesSelected}
+                      conversations={runtime.conversations}
+                      currentAddress={runtime.currentAddress}
+                      devices={runtime.devices}
+                      loading={runtime.loading}
+                      snapshotReady={runtime.listSnapshotReady}
+                      onNewConversation={workspace => {
+                        pendingComposerFocus.current = enterConversation()
+                        runtime.startNewConversation(workspace)
+                        navigation.navigate('conversation')
+                      }}
+                      onNewProject={() => {
+                        Keyboard.dismiss()
+                        setProjectVisible(true)
+                      }}
+                      onSearch={setSearch}
+                      onRefresh={runtime.refresh}
+                      onRefreshDevices={runtime.refreshDevices}
+                      onSelectAllDevices={runtime.selectAllDevices}
+                      onSelectConversation={item => {
+                        enterConversation()
+                        void runtime.openConversation(item)
+                        navigation.navigate('conversation')
+                      }}
+                      onSelectDevice={deviceId => {
+                        runtime.selectDevice(deviceId)
+                      }}
+                      onSettings={() => openSettings(navigation)}
+                      search={search}
+                      refreshing={runtime.refreshing}
+                      selectedDeviceId={runtime.selectedDeviceId}
+                      workspaces={workspaces}
+                    />
+                  )}
                 />
               )}
             </RuntimeStack.Screen>
