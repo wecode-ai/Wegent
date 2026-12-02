@@ -143,6 +143,39 @@ test.describe('Provider-native binding state and contracts', () => {
     expect(extractTaskAnswer(retryTask)).toBe(DINGTALK_D1)
   })
 
+  test('shows Connector OAuth when a configured personal DingTalk MCP exposes no tools', async ({
+    page,
+    request,
+  }) => {
+    const prompt = '构建一个测试用的钉钉文档'
+    await configureDingTalkService(
+      request,
+      resources.token,
+      'docs',
+      true,
+      '/unavailable-personal-mcp'
+    )
+    await scenario(request, prompt, [{ responseContent: 'The model must not write this reply.' }])
+
+    const task = await sendCurrentTask(page, request, prompt)
+    const action = page.getByRole('link', { name: '授权钉钉文档', exact: true })
+    const href = 'wegent://modal/connector-oauth?slug=dingtalk_docs'
+    expect(extractTaskAnswer(task)).toContain(href)
+    expect(await getScenarioModelBodies(request, prompt)).toHaveLength(0)
+    await expect(action).toHaveAttribute('href', href, { timeout: 5_000 })
+    await expect(page.getByTestId('continue-connector-request')).toBeVisible({ timeout: 5_000 })
+
+    await page.getByTestId('continue-connector-request').click()
+    await expect(
+      page.getByText(/请先完成所需连接器的授权|Authorize the requested connectors/)
+    ).toBeVisible({ timeout: 5_000 })
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(action).toHaveAttribute('href', href, { timeout: 5_000 })
+    await expect(page.getByTestId('continue-connector-request')).toBeVisible({ timeout: 5_000 })
+    await action.click()
+    await expect(page.getByTestId('connector-oauth-authorize')).toBeEnabled({ timeout: 5_000 })
+  })
+
   test('E2E-A2-029 opens ConnectorApp authorization from historical DingTalk links', async ({
     page,
     request,

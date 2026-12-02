@@ -4,7 +4,7 @@
 
 'use client'
 
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTaskSession } from '@/features/tasks/session/TaskSession'
 import type {
   TaskDetail,
@@ -43,6 +43,8 @@ import ExportSelectModal, {
 } from '../share/ExportSelectModal'
 import { taskApis } from '@/apis/tasks'
 import { subtaskApis } from '@/apis/subtasks'
+import { adminApis } from '@/apis/admin'
+import { connectorAuthSlugs } from '@/lib/connectorAuthMarkers'
 import { TaskMembersPanel } from '../group-chat'
 import { useUser } from '@/features/common/UserContext'
 import { SendToCollaborationDialog } from '@/features/collaboration/SendToCollaborationDialog'
@@ -76,6 +78,7 @@ import type {
   KnowledgeDocument,
 } from '@/types/knowledge'
 import { getDocumentProtection } from '@/apis/knowledge'
+import type { SendWithModelOptions } from '../chat/useChatStreamHandlers'
 
 type SendMessageOptions = {
   interactiveFormAnswer?: InteractiveFormAnswerPayload
@@ -227,6 +230,7 @@ function StreamingMessageBubble({
 
 interface MessagesAreaProps {
   selectedTeam?: Team | null
+  selectedModel?: Model | null
   selectedRepo?: GitRepoInfo | null
   selectedBranch?: GitBranch | null
   onShareButtonRender?: (button: React.ReactNode) => void
@@ -236,8 +240,9 @@ interface MessagesAreaProps {
   onSendMessageWithModel?: (
     content: string,
     model: Model,
-    existingContexts?: import('@/types/api').SubtaskContextBrief[]
-  ) => void
+    existingContexts?: import('@/types/api').SubtaskContextBrief[],
+    options?: SendWithModelOptions
+  ) => void | Promise<void>
   isGroupChat?: boolean
   onRetry?: (message: Message) => boolean | void | Promise<boolean | void>
   onRetryWithModel?: (
@@ -281,6 +286,7 @@ interface MessagesAreaProps {
 
 function MessagesArea({
   selectedTeam,
+  selectedModel,
   selectedRepo,
   selectedBranch,
   onContentChange,
@@ -329,6 +335,16 @@ function MessagesArea({
     isGroupChat,
     pendingTaskId,
   })
+  const continuationTarget = useRef<string | null>(null)
+  const taskId = selectedTaskDetail?.id
+  const lastSubtaskId = messages.at(-1)?.subtaskId
+  useLayoutEffect(() => {
+    continuationTarget.current =
+      taskId && lastSubtaskId && !isStreaming ? `${taskId}:${lastSubtaskId}` : null
+    return () => {
+      continuationTarget.current = null
+    }
+  }, [isStreaming, lastSubtaskId, taskId])
 
   // Task share modal state
   const [showShareModal, setShowShareModal] = useState(false)
@@ -993,6 +1009,52 @@ function MessagesArea({
     ]
   )
 
+  const continueConnectorRequest = useCallback(
+    async (index: number) => {
+      const original = messages[index - 1]
+      const blocked = messages[index]
+      const target = `${taskId}:${blocked?.subtaskId}`
+      const slugs = connectorAuthSlugs(blocked?.content ?? '')
+      if (
+        !selectedModel ||
+        original?.type !== 'user' ||
+        !slugs.length ||
+        continuationTarget.current !== target
+      )
+        return
+
+      try {
+        const apps = await adminApis.getUserConnectorApps()
+        if (continuationTarget.current !== target) return
+        const ready = new Set(
+          apps
+            .filter(
+              app =>
+                app.connection.status === 'connected' ||
+                (app.connection.status === 'expired' && app.can_refresh)
+            )
+            .map(app => app.slug)
+        )
+        if (slugs.some(slug => !ready.has(slug))) {
+          toast({ title: t('chat:actions.connector_authorization_pending') })
+          return
+        }
+      } catch {
+        if (continuationTarget.current === target) {
+          toast({
+            variant: 'destructive',
+            title: t('common:integrations.connector_apps.load_failed'),
+          })
+        }
+        return
+      }
+      await onSendMessageWithModel?.(original.content, selectedModel, original.contexts, {
+        preserveDraft: true,
+      })
+    },
+    [messages, onSendMessageWithModel, selectedModel, t, taskId, toast]
+  )
+
   // Memoize share and export buttons
   const shareButton = useMemo(() => {
     if (!selectedTaskDetail?.id || messages.length === 0) {
@@ -1474,6 +1536,11 @@ function MessagesArea({
                   enableTaskMentions={enableTaskMentions}
                   isLastAiMessage={isLastAiMessage}
                   onRegenerate={!isGroupChat ? handleRegenerate : undefined}
+                  onContinueConnectorRequest={
+                    !isGroupChat && !isStreaming && selectedModel && onSendMessageWithModel
+                      ? continueConnectorRequest
+                      : undefined
+                  }
                   isRegenerating={isRegenerating}
                   onUseAsReference={onUseAsReference}
                   onReEdit={onReEdit}

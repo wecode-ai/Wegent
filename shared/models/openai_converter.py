@@ -252,6 +252,8 @@ class OpenAIRequestConverter:
             "legacy_session_fallback": request.legacy_session_fallback,
             "collaboration_model": request.collaboration_model,
         }
+        if request.connector_authorization:
+            metadata["connector_authorization"] = request.connector_authorization
         openai_request["metadata"] = metadata
 
         # Add model_config as a separate field for chat_shell to use
@@ -391,6 +393,7 @@ class OpenAIRequestConverter:
             ),
             kb_meta_prompt=metadata.get("kb_meta_prompt", "") or "",
             task_data=metadata.get("task_data"),
+            connector_authorization=metadata.get("connector_authorization") or [],
             interactive_form_answer=metadata.get("interactive_form_answer"),
             attachments=metadata.get("attachments", []),
             auth_token=metadata.get("auth_token", ""),

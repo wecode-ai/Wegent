@@ -2,9 +2,23 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { connectorAuthSlug, stripConnectorAuthMarkers } from '@/lib/connectorAuthMarkers'
+import {
+  connectorAuthSlug,
+  connectorAuthSlugs,
+  stripConnectorAuthMarkers,
+} from '@/lib/connectorAuthMarkers'
 
 describe('stripConnectorAuthMarkers', () => {
+  test('collects every connector required to resume a blocked turn', () => {
+    const text = [
+      'connector_auth_required connectorSlug=docs',
+      'connector_auth_required connectorSlug=sheet',
+      'connector_auth_required connectorSlug=docs',
+    ].join('\n')
+    expect(connectorAuthSlugs(text)).toEqual(['docs', 'sheet'])
+    expect(connectorAuthSlug(text)).toBe('docs')
+  })
+
   test('removes trailing markers printed on the last line', () => {
     expect(
       stripConnectorAuthMarkers(

@@ -48,14 +48,15 @@ function markerLines(text: string): MarkerLine[] {
 }
 
 /** Classify display removal and authorization links through the same context. */
-function authorizationMarkers(text: string): { content: string; slug: string | null } {
-  if (!AUTH_MARKER.test(text)) return { content: text, slug: null }
+function authorizationMarkers(text: string): { content: string; slugs: string[] } {
+  if (!AUTH_MARKER.test(text)) return { content: text, slugs: [] }
   const lines = markerLines(text)
   const removed = new Set<number>()
   const replacements = new Map<number, string>()
-  let slug: string | null = null
+  const slugs = new Set<string>()
   const captureSlug = (marker: string) => {
-    slug ??= marker.match(SLUG)?.[1] ?? null
+    const slug = marker.match(SLUG)?.[1]
+    if (slug) slugs.add(slug)
   }
   for (const [index, line] of lines.entries()) {
     if (!AUTH_MARKER.test(line.visible)) continue
@@ -85,14 +86,14 @@ function authorizationMarkers(text: string): { content: string; slug: string | n
       captureSlug(following.visible)
     }
   }
-  if (!removed.size && !replacements.size) return { content: text, slug: null }
+  if (!removed.size && !replacements.size) return { content: text, slugs: [] }
   const kept = lines.flatMap((line, index) =>
     removed.has(index) ? [] : [replacements.get(index) ?? line.original]
   )
   if (removed.has(lines.length - 1)) {
     while (kept.at(-1)?.trim() === '') kept.pop()
   }
-  return { content: kept.join('\n'), slug }
+  return { content: kept.join('\n'), slugs: [...slugs] }
 }
 
 export function stripConnectorAuthMarkers(text: string): string {
@@ -101,5 +102,9 @@ export function stripConnectorAuthMarkers(text: string): string {
 
 /** Return only a slug belonging to an actual authorization marker. */
 export function connectorAuthSlug(text: string): string | null {
-  return authorizationMarkers(text).slug
+  return connectorAuthSlugs(text)[0] ?? null
+}
+
+export function connectorAuthSlugs(text: string): string[] {
+  return authorizationMarkers(text).slugs
 }

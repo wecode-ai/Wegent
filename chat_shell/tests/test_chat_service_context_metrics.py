@@ -4,7 +4,56 @@
 
 """Tests for final context-metrics message source resolution in ChatService."""
 
-from chat_shell.services.chat_service import _resolve_final_context_metric_messages
+from types import SimpleNamespace
+
+from chat_shell.services.chat_service import (
+    _connector_authorization_message,
+    _resolve_final_context_metric_messages,
+)
+from chat_shell.services.context import ChatContextResult
+from shared.models.execution import ExecutionRequest
+
+
+def test_connector_action_survives_failed_personal_tool_discovery():
+    request = ExecutionRequest(
+        prompt="构建一个测试用的钉钉文档",
+        connector_authorization=[
+            {
+                "slug": "dingtalk_docs",
+                "name": "钉钉文档",
+                "preflight": True,
+                "provider_skills": ["dingtalk-docs"],
+                "personal_skills": ["dingtalk-docs"],
+            }
+        ],
+    )
+    registered_tools = []
+    context = ChatContextResult(
+        extra_tools=[
+            SimpleNamespace(
+                name="load_skill", get_skill_tools=lambda _name: registered_tools
+            )
+        ],
+    )
+
+    assert "[授权钉钉文档](wegent://modal/connector-oauth?slug=dingtalk_docs)" in (
+        _connector_authorization_message(request, context)
+    )
+    request.connector_authorization[0]["preflight"] = False
+    assert _connector_authorization_message(request, context) == ""
+    assert _connector_authorization_message(
+        request, context, loaded_skills=["dingtalk-docs"]
+    )
+
+    registered_tools.append(
+        SimpleNamespace(_wegent_mcp_server_label="dingtalk-docs_dingtalk_docs")
+    )
+    assert (
+        _connector_authorization_message(
+            request, context, loaded_skills=["dingtalk-docs"]
+        )
+        == ""
+    )
 
 
 def test_prefers_final_live_state_messages_when_available():

@@ -207,6 +207,8 @@ pub struct ExecutionRequest {
     pub skill_refs: Value,
     pub preload_skill_refs: Value,
     pub mcp_servers: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub connector_authorization: Vec<ConnectorAuthorization>,
     pub knowledge_base_ids: Option<Value>,
     pub document_ids: Option<Value>,
     pub knowledge_base_scopes: Vec<Value>,
@@ -279,6 +281,15 @@ pub struct ExecutionRequest {
     pub device_skills: Vec<Value>,
 }
 
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct ConnectorAuthorization {
+    pub slug: String,
+    pub name: String,
+    pub preflight: bool,
+    pub provider_skills: Vec<String>,
+    pub personal_skills: Vec<String>,
+}
+
 impl Default for ExecutionRequest {
     fn default() -> Self {
         Self {
@@ -316,6 +327,7 @@ impl Default for ExecutionRequest {
             skill_refs: Value::Object(Map::new()),
             preload_skill_refs: Value::Object(Map::new()),
             mcp_servers: Vec::new(),
+            connector_authorization: Vec::new(),
             knowledge_base_ids: None,
             document_ids: None,
             knowledge_base_scopes: Vec::new(),
@@ -715,6 +727,12 @@ pub fn assemble(request: &ExecutionRequest, stream: bool, background: bool) -> D
         serde_json::json!(request.kb_meta_prompt),
     );
     metadata.insert("task_data".into(), serde_json::json!(request.task_data));
+    if !request.connector_authorization.is_empty() {
+        metadata.insert(
+            "connector_authorization".into(),
+            serde_json::json!(request.connector_authorization),
+        );
+    }
     metadata.insert(
         "interactive_form_answer".into(),
         serde_json::json!(request.interactive_form_answer),

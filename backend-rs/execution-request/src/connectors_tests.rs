@@ -41,6 +41,90 @@ fn request(shell: &str) -> ExecutionRequest {
 }
 
 #[test]
+fn chat_document_action_carries_connector_authorization_even_with_personal_config() {
+    let mut docs = App {
+        config: row_to_app(&row(
+            "dingtalk_docs",
+            json!({"name": "钉钉文档", "toolLoadingMode": "lazy", "authType": "oauth2"}),
+        )),
+        keywords: vec!["钉钉文档".into()],
+        ..app("dingtalk_docs", "lazy", false)
+    };
+
+    for (prompt, available, blocked) in [
+        ("构建一个测试用的钉钉文档", false, true),
+        ("构建一个测试用的钉钉文档", true, false),
+        ("介绍一下钉钉文档", false, false),
+        ("怎么创建钉钉文档？", false, false),
+        ("生成一份关于钉钉文档的培训提纲", false, false),
+        ("读取附件，然后创建一个钉钉文档", false, false),
+    ] {
+        docs.available = available;
+        let mut request = request("Chat");
+        request.prompt = json!(prompt);
+        request.skill_configs = vec![json!({
+            "name": "dingtalk-docs", "connector_slug": "dingtalk_docs",
+            "mcpServers": {"dingtalk_docs": {"url": "https://personal.invalid"}}
+        })];
+        assemble(&mut request, std::slice::from_ref(&docs), false);
+
+        if !available {
+            let [authorization] = request.connector_authorization.as_slice() else {
+                panic!("expected one authorization for {prompt}");
+            };
+            assert_eq!(authorization.slug, "dingtalk_docs");
+            assert_eq!(authorization.preflight, blocked);
+            assert_eq!(authorization.personal_skills, ["dingtalk-docs"]);
+            assert_eq!(
+                request.preload_skills.contains(&json!("dingtalk-docs")),
+                blocked
+            );
+        } else {
+            assert!(request.connector_authorization.is_empty(), "{prompt}");
+        }
+    }
+}
+
+#[test]
+fn chat_authorization_does_not_borrow_grants_from_another_publication() {
+    let publication = |slug: &str, available| App {
+        config: row_to_app(&row(
+            slug,
+            json!({"name": "Shared Docs", "mcpUrl": "https://example.com/mcp", "authType": "oauth2"}),
+        )),
+        ..app(slug, "lazy", available)
+    };
+    let apps = [
+        publication("review_docs", false),
+        publication("author_docs", true),
+        publication("docs", false),
+    ];
+
+    let mut explicit = request("Chat");
+    explicit.prompt = json!("Read from review_docs");
+    assemble(&mut explicit, &apps, false);
+    assert_eq!(
+        explicit
+            .connector_authorization
+            .iter()
+            .filter(|authorization| authorization.preflight)
+            .map(|authorization| authorization.slug.as_str())
+            .collect::<Vec<_>>(),
+        ["review_docs"]
+    );
+
+    let mut ambiguous = request("Chat");
+    ambiguous.prompt = json!("Read from Shared Docs");
+    assemble(&mut ambiguous, &apps, false);
+    assert!(
+        ambiguous
+            .connector_authorization
+            .iter()
+            .all(|authorization| !authorization.preflight)
+    );
+}
+
+#[test]
 fn chat_mounts_static_and_defers_lazy_without_keywords() {
     let mut request = request("Chat");
     request.system_prompt = "Existing agent instructions.".into();

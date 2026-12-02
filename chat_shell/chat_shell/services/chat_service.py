@@ -20,8 +20,10 @@ Uses unified ResponsesAPIEmitter from shared module for event emission.
 
 import asyncio
 import logging
+import re
 from abc import ABC, abstractmethod
 from typing import Any, AsyncIterator
+from urllib.parse import quote
 
 from chat_shell.compression.context_metrics import (
     PHASE_BUILD_MESSAGES,
@@ -29,7 +31,7 @@ from chat_shell.compression.context_metrics import (
     ContextMetricsTracker,
 )
 from chat_shell.core.config import settings
-from chat_shell.services.context import ChatContext
+from chat_shell.services.context import ChatContext, ChatContextResult
 from chat_shell.services.guidance import GuidanceConsumer, create_guidance_queue_client
 from chat_shell.services.storage.session import session_manager
 from chat_shell.services.streaming.core import (
@@ -45,6 +47,61 @@ from shared.models.execution import EventType, ExecutionEvent, ExecutionRequest
 from shared.telemetry.decorators import add_span_event, trace_async
 
 logger = logging.getLogger(__name__)
+
+
+def _connector_authorization_message(
+    request: ExecutionRequest,
+    context: ChatContextResult,
+    *,
+    loaded_skills: list[str] | None = None,
+    existing_answer: str = "",
+) -> str:
+    if not request.connector_authorization:
+        return ""
+    prompt = request.prompt
+    text = (
+        prompt
+        if isinstance(prompt, str)
+        else " ".join(
+            item.get("text", "")
+            for item in prompt
+            if item.get("type") in {"text", "input_text"}
+        )
+    )
+    chinese = re.search(r"[\u4e00-\u9fff]", text) is not None
+    links, markers = [], []
+    selected_skills = set(loaded_skills or ())
+    for action in request.connector_authorization:
+        if not isinstance(action, dict):
+            continue
+        if loaded_skills is None:
+            if action.get("preflight") is not True:
+                continue
+        elif selected_skills.isdisjoint(action.get("provider_skills", ())):
+            continue
+        slug, name = action.get("slug"), action.get("name")
+        if not isinstance(name, str) or not isinstance(slug, str):
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]+", slug) or any(
+            context.has_personal_mcp_tools(skill)
+            for skill in action.get("personal_skills", [])
+        ):
+            continue
+        name = re.sub(r"([^\w\s-])", r"\\\1", " ".join(name.split()))
+        label = f"授权{name}" if chinese else f"Authorize {name}"
+        href = f"wegent://modal/connector-oauth?slug={quote(slug)}"
+        if f"]({href})" in existing_answer:
+            continue
+        links.append(f"- [{label}]({href})")
+        markers.append(f"connector_auth_required connectorSlug={slug}")
+    if not links:
+        return ""
+    introduction = (
+        "本次请求需要先授权以下连接器。"
+        if chinese
+        else "This request needs authorization for the following connectors."
+    )
+    return "\n\n".join((introduction, "\n".join(links), "\n".join(markers)))
 
 
 def _resolve_final_context_metric_messages(
@@ -286,6 +343,14 @@ class ChatService(ChatInterface):
                 "[CHAT_SERVICE_PERF] context.prepare: %.2fms",
                 (time.perf_counter() - t0) * 1000,
             )
+            authorization_message = _connector_authorization_message(
+                request, ctx_result
+            )
+            if authorization_message:
+                state.termination_reason = "connector_auth_required"
+                if await core.process_token(authorization_message):
+                    await core.finalize()
+                return
 
             # Create chat agent
             add_span_event("creating_chat_agent")
@@ -562,6 +627,15 @@ class ChatService(ChatInterface):
             await guidance_consumer.expire_pending()
             await on_tool_event.wait_pending()
             if not core.is_cancelled():
+                authorization_message = _connector_authorization_message(
+                    request,
+                    ctx_result,
+                    loaded_skills=state.loaded_skills,
+                    existing_answer=state.full_response,
+                )
+                if authorization_message and not state.is_silent_exit:
+                    if not await core.process_token(f"\n\n{authorization_message}"):
+                        return
                 if context_metrics_tracker is not None:
                     final_messages = _resolve_final_context_metric_messages(
                         initial_messages=messages,

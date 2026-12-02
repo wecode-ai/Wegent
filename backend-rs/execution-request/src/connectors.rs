@@ -9,6 +9,7 @@ use wegent_connector_apps::{ConnectorApp, ExecutionApp as App, ExecutionApps, ex
 
 use super::dispatch::ExecutionRequest;
 use wegent_http_compat::FastApiError;
+use wegent_protocol::dispatch::ConnectorAuthorization;
 
 pub(super) async fn attach(
     mysql: &MysqlService,
@@ -53,6 +54,23 @@ fn assemble(request: &mut ExecutionRequest, apps: &[App], has_local_device: bool
         .map(str::to_owned)
         .collect();
     let explicit = update_provider_skills(request, apps, &selected, has_local_device);
+    if chat && request.enable_tools && !request.is_group_chat && !request.stateless {
+        let authorizations = requested_authorizations(request, apps, &message);
+        let mut preloaded = request
+            .preload_skills
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect::<HashSet<_>>();
+        for authorization in authorizations.iter().filter(|app| app.preflight) {
+            for skill in &authorization.personal_skills {
+                if preloaded.insert(skill.clone()) {
+                    request.preload_skills.push(json!(skill));
+                }
+            }
+        }
+        request.connector_authorization = authorizations;
+    }
     let available: Vec<_> = apps.iter().filter(|app| app.available).collect();
     if chat || !has_local_device {
         if available
@@ -313,6 +331,152 @@ fn keywords_match(text: &str, app: &App) -> bool {
         }
         !phrase.is_empty() && phrase.split_whitespace().all(|term| text.contains(term))
     })
+}
+
+fn requested_authorizations(
+    request: &ExecutionRequest,
+    apps: &[App],
+    message: &str,
+) -> Vec<ConnectorAuthorization> {
+    let direct_target = directly_requested_connector(apps, message);
+    let mut providers = std::collections::HashMap::<_, Vec<_>>::new();
+    for skill in &request.skill_configs {
+        if let (Some(slug), Some(name)) = (skill["connector_slug"].as_str(), skill["name"].as_str())
+        {
+            let personal = skill["mcpServers"]
+                .as_object()
+                .is_some_and(|servers| !servers.is_empty());
+            providers.entry(slug).or_default().push((name, personal));
+        }
+    }
+    apps.iter()
+        .filter(|app| app.needs_authorization())
+        .filter_map(|app| {
+            let skills = providers
+                .remove(app.config.slug.as_str())
+                .unwrap_or_default();
+            let mentioned = [&app.config.slug, &app.config.name]
+                .iter()
+                .any(|target| message.contains(&target.to_lowercase()));
+            (mentioned || keywords_match(message, app) || !skills.is_empty())
+                .then_some((app, skills))
+        })
+        .map(|(app, skills)| ConnectorAuthorization {
+            slug: app.config.slug.clone(),
+            name: app.config.name.clone(),
+            preflight: direct_target == Some(app.config.slug.as_str()),
+            personal_skills: skills
+                .iter()
+                .filter(|(_, personal)| *personal)
+                .map(|(name, _)| (*name).to_owned())
+                .collect(),
+            provider_skills: skills
+                .into_iter()
+                .map(|(name, _)| name.to_owned())
+                .collect(),
+        })
+        .collect()
+}
+
+fn directly_requested_connector<'a>(apps: &'a [App], message: &str) -> Option<&'a str> {
+    // Grants belong to catalog entries. Equal upstream URLs don't make two
+    // publications interchangeable, and an ambiguous display name can't
+    // select either one before the model resolves the request.
+    // Match full names before slugs that might be words inside those names.
+    for use_slug in [false, true] {
+        let mut candidates = apps.iter().filter(|app| {
+            let identity = if use_slug {
+                &app.config.slug
+            } else {
+                &app.config.name
+            };
+            let identity = identity.to_lowercase();
+            message.match_indices(&identity).any(|(offset, _)| {
+                (!use_slug || standalone_slug(message, offset, identity.len()))
+                    && requests_connector_action(message, offset)
+            })
+        });
+        if let Some(candidate) = candidates.next() {
+            return candidates
+                .next()
+                .is_none()
+                .then_some(candidate.config.slug.as_str());
+        }
+    }
+    None
+}
+
+fn standalone_slug(message: &str, start: usize, length: usize) -> bool {
+    let is_slug_character = |byte: &u8| byte.is_ascii_alphanumeric() || b"_.:-".contains(byte);
+    let bytes = message.as_bytes();
+    !start
+        .checked_sub(1)
+        .and_then(|offset| bytes.get(offset))
+        .is_some_and(is_slug_character)
+        && !bytes.get(start + length).is_some_and(is_slug_character)
+}
+
+fn requests_connector_action(message: &str, target_offset: usize) -> bool {
+    // An incidental mention or a compound turn must not block unrelated work.
+    // Ambiguous requests can still get a system link after the agent selects the skill.
+    if message.contains(['\n', '；', ';'])
+        || ["然后", "并且", "同时", "顺便", " and then ", " then "]
+            .iter()
+            .any(|separator| message.contains(separator))
+    {
+        return false;
+    }
+    let mut command = message[..target_offset].trim_start();
+    if ["关于", "如何", "怎么", "使用说明", " about ", " how to "]
+        .iter()
+        .any(|reference| command.contains(reference))
+    {
+        return false;
+    }
+    for prefix in ["请", "帮我", "给我", "can you ", "please "] {
+        if let Some(rest) = command.strip_prefix(prefix) {
+            command = rest.trim_start();
+        }
+    }
+    if [
+        "创建",
+        "新建",
+        "构建",
+        "生成",
+        "写入",
+        "更新",
+        "删除",
+        "读取",
+        "列出",
+        "查询",
+        "同步",
+        "导入",
+        "发消息",
+        "发送",
+        "授权",
+    ]
+    .iter()
+    .any(|verb| command.starts_with(verb))
+    {
+        return true;
+    }
+    matches!(
+        command.split(|c: char| !c.is_alphanumeric()).next(),
+        Some(
+            "create"
+                | "build"
+                | "write"
+                | "update"
+                | "delete"
+                | "read"
+                | "list"
+                | "search"
+                | "send"
+                | "sync"
+                | "import"
+                | "authorize"
+        )
+    )
 }
 
 fn connector_guidance(
