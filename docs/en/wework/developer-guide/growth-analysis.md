@@ -68,4 +68,10 @@ FROM (
 )
 ```
 
-For each proposal report the opportunity, affected population, funnel loss, alternative explanations, experiment population, primary outcome and guardrails. Segment by platform, version and first-observed week. Show absolute counts and rates and flag small samples. Use a concurrent control to estimate causal effects. Member invitation events cover sender actions. Recipient activation, acquisition channel, revenue and actual use of delivered material still lack linked evidence.
+For each proposal report the opportunity, affected population, funnel loss, alternative explanations, experiment population, primary outcome and guardrails. Segment by platform, version and first-observed week. Show absolute counts and rates and flag small samples. Use a concurrent control to estimate causal effects. Member invitation events cover sender actions. Recipient activation, acquisition channel, revenue and business acceptance of deliveries still lack linked evidence.
+
+## First-turn entry and delivery content reuse
+
+Desktop new-task submission, launch, acceptance and launch failure events share `entry_point`. The declared execution origin takes precedence (`project_chat`, `board_comment`, `board_task`, `issue_dispatch`, or `project_automation`). Other launches record their creation entry (`composer`, `temporary_chat`, or `project_task`). Group submissions by entry and use distinct `launch_id` values as the denominator. Join successful `conversation_first_turn_settled` outcomes within 24 hours on the same ID. Use mature cohorts, keep missing outcomes separate, and group older builds with missing entries separately.
+
+When a recipient other than the author successfully copies a code block or table using its copy control in a desktop delivery detail, `delivery_content_copied` records only `delivery_correlation_id` and `output_kind` (`code_block` or `table`). Count distinct deliveries copied within seven days of their first recipient view, divided by distinct viewed deliveries with a full observation window. Plain-text and attachment-only deliveries are included in that denominator. This measures one observable reuse action. Business acceptance requires a separate measure.

@@ -707,6 +707,7 @@ test('pairs model preparation cancellation with the new conversation submission'
     ])
     const [submitted, failed] = launchEvents.map(({ properties }) => properties)
     expect(submitted).toEqual({
+      entry_point: 'composer',
       launch_id: expect.any(String),
       execution_target: 'local',
       mode: 'default',

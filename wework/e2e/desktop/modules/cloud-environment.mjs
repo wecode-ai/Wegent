@@ -1054,6 +1054,7 @@ class RealCloudEnvironment {
       modelServerUrl: this.modelServerUrl,
       codexHome: this.remoteCodexHome,
       appEnvironment: this.remoteExecutorEnv,
+      dockerEnvironment: this.remoteDockerExecutorEnv,
     })
     this.remoteExecutor = await this.spawnExecutor(
       this.remoteExecutorEnv,

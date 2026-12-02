@@ -69,6 +69,7 @@ export function createDesktopScenario({
   let backendUrl
   let cloudEnvironment
   let authToken
+  let deviceKey
   let socket
   let requests = 0
   let agentRequests = 0
@@ -78,10 +79,10 @@ export function createDesktopScenario({
   let project
   let workspace
   let remote
-  const request = async (path, body) => {
+  const request = async (path, body, token = authToken) => {
     const response = await fetch(`${backendUrl}/api${path}`, {
       method: body ? 'POST' : 'GET',
-      headers: { Authorization: `Bearer ${authToken}`, 'content-type': 'application/json' },
+      headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(uiTimeoutMs),
     })
@@ -147,6 +148,12 @@ export function createDesktopScenario({
       authToken = cloud.authToken
       await request('/admin/setup-complete', {})
       user = await request('/users/me')
+      const credential = await request('/api-keys', { name: MARKER })
+      assert.ok(
+        credential.key?.startsWith('wg-'),
+        'Cloud Issue fixture requires a personal API key'
+      )
+      deviceKey = credential.key
       workspace = await request('/v1/workspaces', { name: `${MARKER}-空间` })
       project = await request('/v1/cloud-projects', {
         workspace_id: workspace.id,
@@ -158,6 +165,9 @@ export function createDesktopScenario({
       actionConfirmation = createCloudActionConfirmation(
         join(cloud.runtimeWorkspaceRoot, 'cloud-stand-in-confirmation')
       )
+    },
+    prepareRemoteEnvironment({ dockerEnvironment }) {
+      dockerEnvironment.WEGENT_AUTH_TOKEN = deviceKey
     },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
@@ -218,6 +228,11 @@ export function createDesktopScenario({
           'Real remote Executor is offline'
         )
         const catalog = await rpc('runtime.runner.catalog', {})
+        const projects = await request('/v1/cloud-projects', undefined, deviceKey)
+        assert.ok(
+          projects.items.some(row => String(row.id) === String(project.id)),
+          'The cloud Executor could not discover an authorized project'
+        )
         const model = catalog.models.find(row => row.runtime === 'codex' && row.is_default)
         assert.ok(model, 'Remote Executor has no native default Codex model')
         const localProject = await requestExecutor(
@@ -393,7 +408,17 @@ export function createDesktopScenario({
           },
           uiTimeoutMs
         )
+        const { cursor } = await request('/v1/stand-in-issue-events', undefined, deviceKey)
         const issue = await createIssue('云端设备自动接手')
+        const feed = await request(
+          `/v1/stand-in-issue-events?after=${cursor}`,
+          undefined,
+          deviceKey
+        )
+        assert.ok(
+          feed.events.some(event => event.payload.itemId === issue.id),
+          'The cloud Executor credential could not read its new Issue assignment'
+        )
         const bound = await until(
           () => bindings(issue),
           rows => rows[0],
@@ -401,6 +426,15 @@ export function createDesktopScenario({
           'Remote task was not bound'
         )
         assert.equal(bound.device_id, REMOTE_DOCKER_DEVICE_ID)
+        const collaborators = await request(
+          `/v1/loop-items/${issue.id}/collaborators`,
+          undefined,
+          deviceKey
+        )
+        assert.ok(
+          collaborators.some(row => row.user_id === user.id),
+          'The cloud Executor could not read Issue participation'
+        )
         await until(
           () => rpc('runtime.tasks.list', { preferCached: true }),
           result =>
