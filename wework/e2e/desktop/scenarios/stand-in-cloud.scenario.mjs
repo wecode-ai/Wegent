@@ -154,6 +154,11 @@ export function createDesktopScenario({
         task_provider: 'local',
       })
     },
+    setCloudEnvironment(cloud) {
+      actionConfirmation = createCloudActionConfirmation(
+        join(cloud.runtimeWorkspaceRoot, 'cloud-stand-in-confirmation')
+      )
+    },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
@@ -658,9 +663,6 @@ export function createDesktopScenario({
         )
         assert.equal(agentRequests, requestsBeforeArchive, 'The archived assignment ran again')
         assignmentDelivery = { local, cloud }
-        actionConfirmation = createCloudActionConfirmation(
-          join(cloudEnvironment.runtimeWorkspaceRoot, 'cloud-stand-in-confirmation')
-        )
         await actionConfirmation.verify({
           control,
           rpc: cloudRpc,
