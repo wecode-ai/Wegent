@@ -17,6 +17,12 @@ fn main() {
             .find(|pair| pair[0] == flag)
             .map(|pair| pair[1])
     };
+    if words.starts_with(&["chat", "+messages-list-direct"])
+        && root.join("direct-transport-offline").exists()
+    {
+        println!(r#"{{"success":false,"code":"request_failed"}}"#);
+        process::exit(1);
+    }
     if argument("--conversation-ids") == Some("group-catch-up") {
         if let Some(old_start) = fs::read_to_string(root.join("group-catch-up-start"))
             .ok()

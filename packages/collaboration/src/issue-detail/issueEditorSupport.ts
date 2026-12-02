@@ -62,6 +62,7 @@ export interface SharedIssueDetailExtensionContext {
 }
 export interface SharedIssueDetailExtensions {
   onSaveError?(error: unknown): void
+  onDeliveryDetailViewed?(correlationId: string): void
   normalizeDescription?(value: string): string
   normalizePastedFiles?(files: File[]): Promise<File[]>
   dueDateInputType?: 'date' | 'datetime-local'

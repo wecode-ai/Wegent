@@ -28,6 +28,7 @@ function ScrollableMessagePaneContent({
   renderVisualization,
   showProcessingStatus,
   messages,
+  timelineItem,
   renderGapAfterMessage,
   turns,
   loading = false,
@@ -241,7 +242,7 @@ function ScrollableMessagePaneContent({
             contentClassName
           )}
         >
-          {messages.length === 0 && !(isWaitingForAssistant && waitingIndicatorStyle === 'dots') ? (
+          {messages.length === 0 && !timelineItem && !(isWaitingForAssistant && waitingIndicatorStyle === 'dots') ? (
             loading ? (
               <div
                 data-testid="chat-loading-state"
@@ -282,6 +283,7 @@ function ScrollableMessagePaneContent({
                 />
               )}
               <MessageList
+                timelineItem={timelineItem}
                 userMessageServices={userMessageServices}
                 virtualize={virtualize}
                 useContentVisibility={useContentVisibility}

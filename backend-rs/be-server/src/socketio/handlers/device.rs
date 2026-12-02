@@ -300,6 +300,11 @@ plugin_auth!(
     transfer_abort,
     plugin_account_auth::TRANSFER_ABORT
 );
+plugin_auth!(
+    "plugin.auth.accounts",
+    accounts,
+    plugin_account_auth::ACCOUNTS
+);
 plugin_auth!("plugin.auth.execute", execute, plugin_account_auth::EXECUTE);
 plugin_auth!(
     "plugin.auth.oauth.begin",

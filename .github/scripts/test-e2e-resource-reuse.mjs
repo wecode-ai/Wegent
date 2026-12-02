@@ -4,8 +4,10 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -252,6 +254,43 @@ test("Platform E2E preparation overlaps builds and consumes successful same-run 
   assert.equal(parsed.status, 0, parsed.stderr);
   const jobs = JSON.parse(parsed.stdout);
   const executor = jobs["executor-e2e-tests"];
+  const rows = executor.strategy.matrix.include;
+  const deviceRows = rows.filter((row) => row.suite === "device");
+  assert.equal(rows.length, 3);
+  assert.equal(deviceRows.length, 2);
+  assert.equal(new Set(rows.map((row) => row.name)).size, rows.length);
+  assert(deviceRows.every((row) => row.project === "executor-device-chromium"));
+  const specs = spawnSync("git", ["ls-files", "frontend/e2e/tests"], {
+    encoding: "utf8",
+  });
+  assert.equal(specs.status, 0, specs.stderr);
+  for (const spec of specs.stdout.split("\n").filter((path) => path.endsWith(".spec.ts"))) {
+    assert.equal(
+      deviceRows.filter((row) => new RegExp(row.spec).test(spec)).length,
+      1,
+      spec,
+    );
+  }
+  for (const name of [
+    "Run Executor Manager resilience E2E tests",
+    "Verify retired artifact revision against real MySQL",
+    "Run Responses device cancellation E2E",
+    "Run cloud model gateway Goal recovery E2E",
+  ]) {
+    const condition = executor.steps.find((step) => step.name === name).if;
+    assert.equal(
+      rows.filter((matrix) => runInNewContext(condition, { matrix })).length,
+      1,
+      name,
+    );
+  }
+  const compaction = executor.steps.find(
+    (step) => step.name === "Start Claude Code Compaction Executor",
+  );
+  assert.deepEqual(
+    rows.filter((matrix) => runInNewContext(compaction.if, { matrix })),
+    deviceRows,
+  );
   assert.deepEqual(executor.needs, [
     "build-executor-e2e-runtime",
     "prepare-platform-e2e-image",
@@ -310,10 +349,147 @@ test("Platform E2E preparation overlaps builds and consumes successful same-run 
       backend["timeout-minutes"] * 60,
     );
   }
+  const platform = jobs["e2e-tests"];
+  const attachments = platform.steps.find(
+    (step) => step.name === "Download Backend Rust attachment E2E binaries",
+  );
+  const attachmentTests = platform.steps.find(
+    (step) => step.name === "Run attachment storage E2E on shared services",
+  );
+  const enabled = (step, matrix) => runInNewContext(step.if, { matrix });
+  assert.deepEqual(
+    platform.strategy.matrix.include
+      .filter((matrix) => enabled(attachments, matrix))
+      .map((matrix) => matrix.shardIndex),
+    [2, 3],
+  );
+  assert.equal(attachments.if, attachmentTests.if);
+  assert(
+    platform.steps.indexOf(attachments) < platform.steps.indexOf(attachmentTests),
+  );
+  assert.equal(attachments.env.ACTIONS_ARTIFACT_JOB, backend.name);
+  assert.equal(
+    attachments.env.ACTIONS_ARTIFACT_HEAD_SHA,
+    download.env.ACTIONS_ARTIFACT_HEAD_SHA,
+  );
+  assert(!executor.steps.some((step) => step.name === attachments.name));
   assert(
     jobs["platform-e2e-summary"].needs.includes("build-backend-rs-e2e-runtime"),
   );
   assert(jobs["platform-e2e-summary"].needs.includes("build-frontend-e2e"));
+});
+
+test("Executor E2E downloads all required runtime artifacts before restoring the image", (t) => {
+  const parsed = spawnSync(
+    "ruby",
+    [
+      "-ryaml",
+      "-rjson",
+      "-e",
+      "puts JSON.generate(YAML.load_file(ARGV[0])['jobs']['executor-e2e-tests']['steps'])",
+      ".github/workflows/e2e-tests.yml",
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(parsed.status, 0, parsed.stderr);
+  const steps = JSON.parse(parsed.stdout);
+  const download = steps.find(
+    (step) => step.name === "Download Backend Rust E2E runtime",
+  );
+  const restore = steps.find(
+    (step) => step.name === "Restore fork Executor E2E runtime",
+  );
+  const verify = steps.find(
+    (step) =>
+      step.name ===
+      "Verify Executor E2E image against the same-head binary manifest",
+  );
+  assert.ok(steps.indexOf(download) < steps.indexOf(restore));
+  assert.ok(steps.indexOf(restore) < steps.indexOf(verify));
+  assert.ok(
+    steps.indexOf(verify) <
+      steps.findIndex((step) => step.name === "Start backend server"),
+  );
+
+  const root = mkdtempSync(join(tmpdir(), "executor-runtime-downloads-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [fork, failed, expected] of [
+    ["true", "", 0],
+    ["false", "", 0],
+    ["true", "executor-e2e-runtime-part-2", 9],
+    ["true", "backend-rs-e2e-runtime", 9],
+  ]) {
+    const directory = mkdtempSync(join(root, "case-"));
+    const scripts = join(directory, ".github/scripts");
+    mkdirSync(scripts, { recursive: true });
+    const script = join(scripts, "download-actions-artifact.sh");
+    writeFileSync(
+      script,
+      `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == backend-rs-e2e-runtime ]]; then
+  test "$ACTIONS_ARTIFACT_JOB" = 'Build Backend Rust E2E Runtime'
+  test "$ACTIONS_ARTIFACT_HEAD_SHA" = 'same-head'
+  test "$ACTIONS_ARTIFACT_WAIT_SECONDS" = 1500
+else
+  test -z "$ACTIONS_ARTIFACT_JOB"
+  test -z "$ACTIONS_ARTIFACT_HEAD_SHA"
+  test "$ACTIONS_ARTIFACT_WAIT_SECONDS" = 0
+fi
+touch "started-$1"
+deadline=$((SECONDS + 5))
+while [[ $(find . -maxdepth 1 -name 'started-*' | wc -l) -lt "$EXPECTED_DOWNLOADS" ]]; do
+  if ((SECONDS >= deadline)); then exit 8; fi
+  sleep 0.05
+done
+if [[ "$1" == backend-rs-e2e-runtime ]]; then
+  mkdir -p "$2"
+  printf 'fixture' > "$2/wegent-backend-rs"
+fi
+touch "completed-$1"
+if [[ "$1" == "$FAILED_ARTIFACT" ]]; then exit 9; fi
+`,
+    );
+    chmodSync(script, 0o755);
+    const result = spawnSync(
+      "bash",
+      ["-e", "-o", "pipefail", "-c", download.run],
+      {
+        cwd: directory,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          ACTIONS_ARTIFACT_JOB: download.env.ACTIONS_ARTIFACT_JOB,
+          ACTIONS_ARTIFACT_HEAD_SHA: "same-head",
+          ACTIONS_ARTIFACT_WAIT_SECONDS:
+            download.env.ACTIONS_ARTIFACT_WAIT_SECONDS,
+          USE_EXECUTOR_ARTIFACT: fork,
+          EXPECTED_DOWNLOADS: fork === "true" ? "5" : "1",
+          FAILED_ARTIFACT: failed,
+        },
+      },
+    );
+    assert.equal(result.status, expected, result.stderr);
+    const artifacts = [
+      "backend-rs-e2e-runtime",
+      ...(fork === "true"
+        ? [0, 1, 2, 3].map((part) => `executor-e2e-runtime-part-${part}`)
+        : []),
+    ];
+    assert.deepEqual(
+      readdirSync(directory)
+        .filter((name) => name.startsWith("completed-"))
+        .sort(),
+      artifacts.map((artifact) => `completed-${artifact}`).sort(),
+    );
+    assert.equal(
+      Boolean(
+        statSync(join(directory, ".ci-artifacts/wegent-backend-rs")).mode &
+        0o111,
+      ),
+      expected === 0,
+    );
+  }
 });
 
 test("Backend deduplication requires a successful same-head guard and appends its coverage", () => {
@@ -757,7 +933,7 @@ test("platform sharding uses eight runners and preserves every provider shard", 
     matrix.include
       .filter((row) => row.dingtalkOAuth)
       .map((row) => row.shardIndex),
-    [2],
+    [5],
   );
   const preparation = steps.find(
     (step) => step.name === "Prepare isolated DingTalk HTTPS download fixture",

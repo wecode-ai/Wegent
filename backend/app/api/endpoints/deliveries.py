@@ -179,6 +179,12 @@ def _selected_event_automation_id(
 
 
 def _delivery_response(db: Session, delivery: Delivery) -> DeliveryResponse:
+    metadata = delivery.metadata_json
+    correlation_id = (
+        metadata.get("delivery_correlation_id")
+        if delivery.status == "delivered" and isinstance(metadata, dict)
+        else None
+    )
     return DeliveryResponse.model_validate(
         {
             "id": delivery.id,
@@ -191,6 +197,9 @@ def _delivery_response(db: Session, delivery: Delivery) -> DeliveryResponse:
             "status": delivery.status,
             "created_at": delivery.created_at,
             "delivered_at": delivery.delivered_at,
+            "delivery_correlation_id": (
+                correlation_id if isinstance(correlation_id, str) else None
+            ),
             "assets": delivery_service.list_assets(db, delivery.id),
             "fulfillments": delivery_service.fulfillment_values(delivery),
         }

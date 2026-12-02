@@ -685,6 +685,20 @@ GitHub Actions 的 Executor E2E job 会在恢复 Python、Node.js 和 Playwright
 
 并发内存场景同样仅支持 macOS。它会创建并同时保持 10 个 Responses 流，采集 Wework 主进程、Electron renderer/GPU/network、Executor 和 Codex app-server 的进程组 physical footprint，并将证据写入 `concurrent-memory.json`。相对于稳定基线，峰值和活跃稳定平台的增长都不得超过 320 MiB，稳定采样窗口内的波动不得超过 64 MiB；可分别通过 `WEWORK_E2E_CONCURRENT_MEMORY_MAX_PEAK_GROWTH_KIB`、`WEWORK_E2E_CONCURRENT_MEMORY_MAX_SETTLED_GROWTH_KIB` 和 `WEWORK_E2E_CONCURRENT_MEMORY_MAX_SETTLED_SAMPLE_RANGE_KIB` 调整。场景还会在首尾任务之间切换，并等待各自的 prompt 内容重新出现。
 
+### 使用真实模型验证桌面会话
+
+在本机有图形界面的终端执行：
+
+```bash
+pnpm --filter wework e2e:desktop --segment model-compatibility --real-model MODEL_ID
+```
+
+将 `MODEL_ID` 替换为模型选择器使用的模型 ID。命令启动隔离的 Wework 实例，使用当前设备已保存的 ChatGPT 登录、自定义模型配置或 Wegent 云端连接。主实例可以关闭。macOS 首次可能提示测试应用访问钥匙串。选择「始终允许」后，同一份测试应用后续运行会复用授权。应用签名发生变化时，macOS 可能重新询问。
+
+测试使用隔离工作区和随机值，验证对话、续轮、MCP 工具调用、Skill、文件编辑、手动上下文压缩后的记忆和图片理解。所选服务会收到测试提示词和合成测试素材，并可能消耗额度。重复传入 `--real-model MODEL_ID` 可以一次验证多个模型。
+
+终端报告每项检查的结果、输入、缓存输入、输出和推理 token，以及缓存命中率。每轮命中率为缓存输入 token 除以输入 token，模型汇总按所有已计量轮次的输入 token 加权。运行时将缺失的缓存明细记为零。未取得用量的轮次会在报告中列出，模型汇总包含已计量的轮次数。命令汇总报告后清理临时结果目录。macOS 上签名验证通过的测试应用保留在缓存中。省略 `--real-model` 即可运行 CI 使用的 mock 模型版本。
+
 ## Responses API Mock
 
 `wework/e2e/utils/mock-response-api-server.mjs` 提供真实 HTTP 服务，用于验证本地模型能力探针请求：

@@ -4,6 +4,7 @@ import type { McpAppConversationServices } from '@/api/mcpApps'
 import { McpAppsProvider, McpAppSlot } from '@/features/mcp-apps/McpAppsProvider'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
+  type ToolInteractionServices,
   ToolInteractionServicesProvider,
   useToolInteractionServices,
 } from '@wegent/collaboration/conversation'
@@ -16,7 +17,7 @@ import {
 } from '@/lib/device-workspace-path'
 import { readWorkspaceFileBytes } from '@/lib/workspace-file-bytes'
 import { navigateTo } from '@/lib/navigation'
-import { track } from '@/telemetry/client'
+import { trackBusinessEvent } from '@/telemetry/businessEvents'
 import { DesktopConversationTranslation } from './DesktopConversationTranslation'
 import { useDesktopMarkdownServices } from './useDesktopMarkdownServices'
 import { useWorkspaceFileReader } from './WorkspaceFileReaderContext'
@@ -38,19 +39,18 @@ const IMAGE_MIME_TYPES: Record<string, string> = {
   webp: 'image/webp',
 }
 
-const services = {
-  openProxySettings: () => navigateTo('/settings/personal/proxy'),
-  onOutputAction: (action: 'copy' | 'open_file') =>
-    track('ai_output_action_completed', { action, source: 'chat' }),
-}
+const openProxySettings = () => navigateTo('/settings/personal/proxy')
+
 export function DesktopToolServices({
   children,
   imageTarget,
   mcpApp,
+  trackAssistantMessageCopy = false,
 }: {
   children: ReactNode
   imageTarget?: ToolImageTarget | null
   mcpApp?: McpAppConversationServices
+  trackAssistantMessageCopy?: boolean
 }) {
   const { t } = useTranslation('common')
   const inheritedServices = useToolInteractionServices()
@@ -59,9 +59,17 @@ export function DesktopToolServices({
   const deviceId = imageTarget?.deviceId
   const workspacePath = imageTarget?.workspacePath
   const toolServices = useMemo(() => {
-    const base = {
+    const base: ToolInteractionServices = {
       ...inheritedServices,
-      ...services,
+      openProxySettings,
+      onOutputAction: (action, outputKind) => {
+        if (outputKind && !trackAssistantMessageCopy) return
+        trackBusinessEvent('ai_output_action_completed', {
+          action,
+          source: 'chat',
+          ...(outputKind && { output_kind: outputKind }),
+        })
+      },
       requestUserInputSource: mcpApp?.address ?? inheritedServices.requestUserInputSource,
       renderMcpApp: mcpApp
         ? (block: ToolBlock, turnId?: string) => (
@@ -93,7 +101,14 @@ export function DesktopToolServices({
         })
       },
     }
-  }, [deviceId, workspacePath, readWorkspaceFileChunk, mcpApp, inheritedServices])
+  }, [
+    deviceId,
+    workspacePath,
+    readWorkspaceFileChunk,
+    mcpApp,
+    inheritedServices,
+    trackAssistantMessageCopy,
+  ])
   const sendMessage = mcpApp?.sendMessage
   const messageAdmission = useRef<McpAppConversationServices | undefined>(undefined)
   useLayoutEffect(() => {

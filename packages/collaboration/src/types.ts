@@ -608,6 +608,7 @@ export type IssueCreateDialogOptions = Pick<
 >;
 
 export interface CollaborationHostAdapter {
+  onInvitedIssueViewed?(): void;
   settingsPages?: ComponentType<ProjectSettingsPagesProps>;
   capabilities: CollaborationCapabilities;
   defaultAssistant?: CollaborationDefaultAssistant;

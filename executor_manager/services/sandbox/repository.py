@@ -42,6 +42,10 @@ from executor_manager.models.sandbox import (
     Sandbox,
     SandboxStatus,
 )
+from executor_manager.services.sandbox.binding_scripts import (
+    RENEW_DOCKER_BINDING,
+    REVOKE_BINDING,
+)
 from shared.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -304,18 +308,23 @@ class SandboxRepository(metaclass=SingletonMeta):
             logger.error(f"[SandboxRepository] Failed to save sandbox: {e}")
             return False
 
-    def load_sandbox(self, sandbox_id: str) -> Optional[Sandbox]:
+    def load_sandbox(
+        self, sandbox_id: str, *, require_definitive_result: bool = False
+    ) -> Optional[Sandbox]:
         """Load sandbox by sandbox_id from session Hash.
 
         Note: sandbox_id is actually the task_id (as string)
 
         Args:
             sandbox_id: Sandbox ID (which is task_id as string)
+            require_definitive_result: Propagate lookup failures during cleanup.
 
         Returns:
             Sandbox if found, None otherwise
         """
         if self.redis_client is None:
+            if require_definitive_result:
+                raise RuntimeError("Sandbox storage is unavailable")
             return None
 
         try:
@@ -364,6 +373,8 @@ class SandboxRepository(metaclass=SingletonMeta):
 
             return sandbox
         except Exception as e:
+            if require_definitive_result:
+                raise
             logger.error(
                 f"[SandboxRepository] Failed to load sandbox: {e}", exc_info=True
             )
@@ -437,11 +448,14 @@ class SandboxRepository(metaclass=SingletonMeta):
             )
             return None
 
-    def delete_sandbox(self, sandbox_id: str) -> bool:
-        """Delete sandbox data from Redis.
+    def delete_sandbox(
+        self, sandbox_id: str, *, expected_container_id: str = ""
+    ) -> bool:
+        """Delete sandbox data from Redis after confirming runtime removal.
 
         Args:
             sandbox_id: Sandbox ID (task_id as string)
+            expected_container_id: Immutable ID confirmed by runtime cleanup, if available
 
         Returns:
             True if successful, False otherwise
@@ -451,20 +465,32 @@ class SandboxRepository(metaclass=SingletonMeta):
 
         try:
             task_id = int(sandbox_id)
-
-            # Load sandbox first to get e2b_sandbox_id for index cleanup
-            sandbox = self.load_sandbox(sandbox_id)
-            if sandbox:
-                e2b_sandbox_id = sandbox.metadata.get("e2b_sandbox_id")
-                if e2b_sandbox_id:
-                    self._delete_e2b_index(e2b_sandbox_id)
-
-            # Remove from both the scoped index and any legacy membership.
-            self._remove_sandbox_from_active_indexes(str(task_id))
-
-            # Delete entire session Hash
             hash_key = f"{SESSION_HASH_PREFIX}{task_id}"
+
+            # Keep the session available for retry if lookup or revocation fails.
+            record = self.redis_client.hget(hash_key, SANDBOX_FIELD_NAME)
+            e2b_sandbox_id = None
+            if record is not None:
+                sandbox = json.loads(record)
+                container_name = sandbox.get("container_name")
+                if container_name and not self.delete_executor_binding(
+                    task_id,
+                    expected_executor_name=container_name,
+                    expected_container_id=expected_container_id,
+                    sandbox=True,
+                ):
+                    return False
+                e2b_sandbox_id = (sandbox.get("metadata") or {}).get("e2b_sandbox_id")
+            elif self.get_sandbox_activity_score(str(task_id)) is not None:
+                # The scoped index still identifies this deployment's orphan.
+                if not self.delete_executor_binding(task_id, sandbox=True):
+                    return False
+
+            # Until the session is deleted, E2B requests and GC must still find it.
             self.redis_client.delete(hash_key)
+            if e2b_sandbox_id:
+                self._delete_e2b_index(e2b_sandbox_id)
+            self._remove_sandbox_from_active_indexes(str(task_id))
 
             logger.debug(
                 f"[SandboxRepository] Cleaned Redis for sandbox: sandbox_id={sandbox_id}"
@@ -525,18 +551,24 @@ class SandboxRepository(metaclass=SingletonMeta):
             )
             return False
 
-    def get_active_sandbox_ids(self) -> List[str]:
+    def get_active_sandbox_ids(
+        self, *, require_definitive_result: bool = False
+    ) -> List[str]:
         """Get all active sandbox IDs from ZSet.
 
         Returns:
             List of sandbox IDs (task_id strings)
         """
         if self.redis_client is None:
+            if require_definitive_result:
+                raise RuntimeError("Sandbox storage is unavailable")
             return []
 
         try:
             return self.redis_client.zrange(self._active_sandboxes_zset, 0, -1)
         except Exception as e:
+            if require_definitive_result:
+                raise
             logger.error(f"[SandboxRepository] Failed to get active sandboxes: {e}")
             return []
 
@@ -585,6 +617,12 @@ class SandboxRepository(metaclass=SingletonMeta):
         except Exception as e:
             logger.error(f"[SandboxRepository] Failed to get expired sandboxes: {e}")
             return []
+
+    def get_sandbox_activity_score(self, sandbox_id: str) -> Optional[float]:
+        """Read the same activity index that selects expiry candidates."""
+        if self.redis_client is None:
+            raise RuntimeError("Sandbox storage is unavailable")
+        return self.redis_client.zscore(self._active_sandboxes_zset, sandbox_id)
 
     def remove_from_active_set(self, sandbox_id: str) -> bool:
         """Remove a sandbox from the active sandboxes ZSet.
@@ -838,11 +876,30 @@ class SandboxRepository(metaclass=SingletonMeta):
     # Executor Binding Operations
     # =========================================================================
 
+    @staticmethod
+    def _executor_binding_key(task_id: int, sandbox: bool) -> str:
+        prefix = "sandbox_executor" if sandbox else "task_executor"
+        return f"{prefix}:{task_id}"
+
+    @staticmethod
+    def _docker_callback_owner(
+        executor_name: str, token: str, container_id: str
+    ) -> str:
+        return json.dumps(
+            {
+                "executor_name": executor_name,
+                "container_id": container_id,
+                "callback_token_digest": hashlib.sha256(token.encode()).hexdigest(),
+            }
+        )
+
     def save_executor_binding(
         self,
         task_id: int,
         executor_name: str,
         ttl: Optional[int] = None,
+        *,
+        sandbox: bool = False,
         **extra_fields,
     ) -> bool:
         """Save executor binding for task continuity.
@@ -851,6 +908,7 @@ class SandboxRepository(metaclass=SingletonMeta):
             task_id: Task ID
             executor_name: Executor container name
             ttl: TTL in seconds (defaults to config value)
+            sandbox: Store the binding in the sandbox scope.
             **extra_fields: Additional fields to store
 
         Returns:
@@ -860,7 +918,7 @@ class SandboxRepository(metaclass=SingletonMeta):
             return False
 
         try:
-            binding_key = f"task_executor:{task_id}"
+            binding_key = self._executor_binding_key(task_id, sandbox)
             binding_value = {
                 "executor_name": executor_name,
                 "task_id": task_id,
@@ -871,7 +929,19 @@ class SandboxRepository(metaclass=SingletonMeta):
             if ttl is None:
                 ttl = self._config.executor.executor_binding_ttl
 
-            self.redis_client.setex(binding_key, ttl, json.dumps(binding_value))
+            token = extra_fields.get("callback_token")
+            container_id = extra_fields.get("container_id")
+            owner_key = f"{binding_key}:owner"
+            with self.redis_client.pipeline() as pipe:
+                pipe.setex(binding_key, ttl, json.dumps(binding_value))
+                if token and container_id:
+                    pipe.set(
+                        owner_key,
+                        self._docker_callback_owner(executor_name, token, container_id),
+                    )
+                else:
+                    pipe.delete(owner_key)
+                pipe.execute()
             logger.info(
                 f"[SandboxRepository] Stored executor binding: "
                 f"task_id={task_id} -> executor={executor_name}, "
@@ -879,7 +949,7 @@ class SandboxRepository(metaclass=SingletonMeta):
             )
             return True
         except Exception as e:
-            logger.error(f"[SandboxRepository] Failed to save executor binding: {e}")
+            logger.error("Failed to save executor binding: %s", type(e).__name__)
             return False
 
     def load_executor_binding(self, task_id: int) -> Optional[str]:
@@ -894,39 +964,174 @@ class SandboxRepository(metaclass=SingletonMeta):
         binding = self.load_executor_binding_full(task_id)
         return binding.get("executor_name") if binding else None
 
-    def load_executor_binding_full(self, task_id: int) -> Optional[Dict[str, Any]]:
+    async def renew_docker_callback_bindings(
+        self, bindings: list[tuple[int, str, str, str, bool]]
+    ) -> None:
+        """Refresh a batch of leases without replacing a different owner."""
+        client = await self._get_async_client()
+        if client is None:
+            return
+
+        try:
+            async with client.pipeline(transaction=False) as pipe:
+                ttl = self._config.executor.executor_binding_ttl
+                for task_id, name, token, container_id, sandbox in bindings:
+                    binding = {
+                        "executor_name": name,
+                        "task_id": task_id,
+                        "created_at": time.time(),
+                        "callback_token": token,
+                        "container_id": container_id,
+                    }
+                    key = self._executor_binding_key(task_id, sandbox)
+                    pipe.eval(
+                        RENEW_DOCKER_BINDING,
+                        2,
+                        key,
+                        f"{key}:owner",
+                        ttl,
+                        json.dumps(binding),
+                        name,
+                        token,
+                        container_id,
+                        self._docker_callback_owner(name, token, container_id),
+                    )
+                results = await pipe.execute(raise_on_error=False)
+            failures = sum(isinstance(result, redis.RedisError) for result in results)
+            if failures:
+                logger.warning("Redis rejected %s Docker callback renewals", failures)
+        except (redis.RedisError, ValueError) as error:
+            logger.warning(
+                "Could not renew Docker callback bindings: %s",
+                type(error).__name__,
+            )
+
+    def load_executor_callback_token(
+        self,
+        task_id: int,
+        *,
+        expected_executor_name: Optional[str] = None,
+        sandbox: bool = False,
+    ) -> Optional[str]:
+        """Load the callback credential issued for one task runtime.
+
+        Args:
+            task_id: Task ID
+            expected_executor_name: Restrict lookup to the runtime being reused.
+            sandbox: Read the isolated sandbox lease for the task.
+
+        Returns:
+            Callback credential if found, None otherwise
+        """
+        binding = self.load_executor_binding_full(task_id, sandbox=sandbox)
+        if not binding or (
+            expected_executor_name is not None
+            and binding.get("executor_name") != expected_executor_name
+        ):
+            return None
+        return binding.get("callback_token")
+
+    def load_executor_binding_full(
+        self,
+        task_id: int,
+        *,
+        sandbox: bool = False,
+        include_expired_owner: bool = False,
+    ) -> Optional[Dict[str, Any]]:
         """Load full executor binding info for task continuity.
 
         Args:
             task_id: Task ID
+            sandbox: Read the isolated sandbox binding for the task.
+            include_expired_owner: Require a definitive result for runtime cleanup.
 
         Returns:
             Binding dict with executor_name, sandbox_claim_name, etc. if found
         """
         if self.redis_client is None:
+            if include_expired_owner:
+                raise redis.RedisError("Executor binding storage is unavailable")
             return None
 
         try:
-            binding_key = f"task_executor:{task_id}"
+            binding_key = self._executor_binding_key(task_id, sandbox)
             binding_json = self.redis_client.get(binding_key)
+            if not binding_json and include_expired_owner:
+                binding_json = self.redis_client.get(f"{binding_key}:owner")
 
-            if binding_json:
-                return json.loads(binding_json)
-            return None
+            if not binding_json:
+                return None
+            binding = json.loads(binding_json)
+            return None if binding.get("revoked") else binding
         except Exception as e:
+            if include_expired_owner:
+                raise
             logger.warning(f"[SandboxRepository] Failed to load executor binding: {e}")
             return None
 
-    def delete_executor_binding(self, task_id: int) -> bool:
+    def delete_executor_binding(
+        self,
+        task_id: int,
+        *,
+        expected_executor_name: str = "",
+        expected_callback_token: str = "",
+        expected_container_id: str = "",
+        expect_missing: bool = False,
+        sandbox: bool = False,
+    ) -> bool:
         """Delete a task-to-executor binding after runtime cleanup."""
+        return (
+            self.revoke_executor_binding(
+                task_id,
+                expected_executor_name=expected_executor_name,
+                expected_callback_token=expected_callback_token,
+                expected_container_id=expected_container_id,
+                expect_missing=expect_missing,
+                sandbox=sandbox,
+            )
+            is True
+        )
+
+    def revoke_executor_binding(
+        self,
+        task_id: int,
+        *,
+        expected_executor_name: str = "",
+        expected_callback_token: str = "",
+        expected_container_id: str = "",
+        expect_missing: bool = False,
+        sandbox: bool = False,
+        lease_owner: tuple[str, str] | None = None,
+    ) -> Optional[bool]:
+        """Return True for revoked, False for a different owner, or None on storage failure."""
         if self.redis_client is None:
-            return False
+            return None
 
         try:
-            binding_key = f"task_executor:{task_id}"
-            self.redis_client.delete(binding_key)
+            binding_key = self._executor_binding_key(task_id, sandbox)
+            keys = [binding_key, f"{binding_key}:owner"]
+            lease_token = ""
+            if lease_owner is not None:
+                lock_name, lease_token = lease_owner
+                keys.append(f"{LOCK_KEY_PREFIX}{lock_name}")
+            # An inventory pass may have inspected the container before deletion.
+            # Retain no credential and prevent that pass from restoring the lease.
+            revoked = self.redis_client.eval(
+                REVOKE_BINDING,
+                len(keys),
+                *keys,
+                max(300, self._config.executor.executor_binding_ttl),
+                expected_executor_name,
+                expected_callback_token,
+                expected_container_id,
+                "1" if expect_missing else "0",
+                hashlib.sha256(expected_callback_token.encode()).hexdigest(),
+                lease_token,
+            )
+            if not revoked:
+                return False
             logger.info(
-                "[SandboxRepository] Deleted executor binding: task_id=%s",
+                "[SandboxRepository] Revoked executor binding: task_id=%s",
                 task_id,
             )
             return True
@@ -934,9 +1139,9 @@ class SandboxRepository(metaclass=SingletonMeta):
             logger.warning(
                 "[SandboxRepository] Failed to delete executor binding for task %s: %s",
                 task_id,
-                e,
+                type(e).__name__,
             )
-            return False
+            return None
 
     # =========================================================================
     # E2B Sandbox ID Index Operations

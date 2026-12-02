@@ -47,60 +47,70 @@ impl RuntimeWorkRpcHandler {
         let mut models = Vec::new();
         let mut runtimes = Vec::new();
         let mut errors = Vec::new();
-        match self
-            .list_codex_models(json!({"includeHidden": false}))
-            .await
-        {
-            Ok(catalog) => {
-                runtimes.push("codex");
-                for model in catalog
-                    .get("data")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    let Some(id) = model
-                        .get("model")
-                        .or_else(|| model.get("id"))
-                        .and_then(Value::as_str)
-                    else {
-                        continue;
-                    };
-                    let Some(provider) = model.get("providerId").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    if model.get("hidden").and_then(Value::as_bool) == Some(true) {
-                        continue;
-                    }
-                    let mut entry = json!({
-                        "runtime": "codex", "provider": provider, "model_id": id,
-                        "local_model_id": id,
-                        "label": model.get("displayName").and_then(Value::as_str).unwrap_or(id),
-                        "account_label": model.get("providerName").and_then(Value::as_str).unwrap_or(provider),
-                        "is_default": model.get("isDefault").and_then(Value::as_bool).unwrap_or(false),
-                    });
-                    if let Some(effort) =
-                        model.get("defaultReasoningEffort").and_then(Value::as_str)
-                    {
-                        entry["default_reasoning_effort"] = json!(effort);
-                    }
-                    if let Some(efforts) = model
-                        .get("supportedReasoningEfforts")
+        if !self.codex_app_server.binary_available().await {
+            errors.push("codex_catalog_unavailable");
+        } else {
+            match self
+                .list_codex_models(json!({"includeHidden": false}))
+                .await
+            {
+                Ok(catalog) => {
+                    runtimes.push("codex");
+                    for model in catalog
+                        .get("data")
                         .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
                     {
-                        entry["supported_reasoning_efforts"] = json!(efforts
-                            .iter()
-                            .filter_map(|effort| {
-                                effort
-                                    .as_str()
-                                    .or_else(|| effort["reasoningEffort"].as_str())
-                            })
-                            .collect::<Vec<_>>());
+                        let Some(id) = model
+                            .get("model")
+                            .or_else(|| model.get("id"))
+                            .and_then(Value::as_str)
+                        else {
+                            continue;
+                        };
+                        let Some(provider) = model.get("providerId").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        if model.get("hidden").and_then(Value::as_bool) == Some(true) {
+                            continue;
+                        }
+                        let mut entry = json!({
+                            "runtime": "codex", "provider": provider, "model_id": id,
+                            "local_model_id": id,
+                            "label": model.get("displayName").and_then(Value::as_str).unwrap_or(id),
+                            "account_label": model.get("providerName").and_then(Value::as_str).unwrap_or(provider),
+                            "is_default": model.get("isDefault").and_then(Value::as_bool).unwrap_or(false),
+                        });
+                        if let Some(effort) =
+                            model.get("defaultReasoningEffort").and_then(Value::as_str)
+                        {
+                            entry["default_reasoning_effort"] = json!(effort);
+                        }
+                        if let Some(efforts) = model
+                            .get("supportedReasoningEfforts")
+                            .and_then(Value::as_array)
+                        {
+                            entry["supported_reasoning_efforts"] = json!(efforts
+                                .iter()
+                                .filter_map(|effort| {
+                                    effort
+                                        .as_str()
+                                        .or_else(|| effort["reasoningEffort"].as_str())
+                                })
+                                .collect::<Vec<_>>());
+                        }
+                        models.push(entry);
                     }
-                    models.push(entry);
+                }
+                Err(_) => {
+                    errors.push("codex_catalog_unavailable");
+                    // Installed harnesses can serve cloud models without a native account.
+                    if std::path::Path::new(self.codex_app_server.binary()).is_file() {
+                        runtimes.push("codex");
+                    }
                 }
             }
-            Err(_) => errors.push("codex_catalog_unavailable"),
         }
         // Installed harnesses can serve cloud models without a native account.
         if std::path::Path::new(&wegent_runtime_config::executables::resolve_claude_binary())
@@ -656,5 +666,48 @@ mod tests {
             assert_eq!(error.code, "claude_catalog_invalid");
             assert!(!error.message.contains(endpoint));
         }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // Isolate CODEX_BINARY_PATH lookup.
+    async fn runner_catalog_includes_codex_runtime_when_binary_exists_even_if_model_list_fails() {
+        let _lock = crate::test_env::lock();
+        let dir = tempfile::tempdir().unwrap();
+        let codex_home = dir.path().join("codex");
+        let _codex_home =
+            crate::test_env::ScalarEnv::set("WEGENT_CODEX_HOME", codex_home.to_str().unwrap());
+        let failing_codex = dir.path().join("codex-bin");
+        fs::write(&failing_codex, "#!/bin/sh\nexit 1\n").unwrap();
+        let _codex_path =
+            crate::test_env::ScalarEnv::set("CODEX_BINARY_PATH", failing_codex.to_str().unwrap());
+        let _claude_home = crate::test_env::ScalarEnv::set(
+            "WEGENT_CLAUDE_HOME",
+            dir.path().join("claude").to_str().unwrap(),
+        );
+        let handler = RuntimeWorkRpcHandler::new("cloud-device", failing_codex.to_str().unwrap());
+        let catalog = handler.runner_catalog().await.unwrap();
+        assert!(catalog["errors"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("codex_catalog_unavailable")));
+        assert!(catalog["runtimes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("codex")));
+
+        let missing_home = dir.path().join("missing-codex-home");
+        let _missing_home =
+            crate::test_env::ScalarEnv::set("WEGENT_CODEX_HOME", missing_home.to_str().unwrap());
+        let missing_codex = dir.path().join("missing-codex");
+        let _missing_path =
+            crate::test_env::ScalarEnv::set("CODEX_BINARY_PATH", missing_codex.to_str().unwrap());
+        let missing_handler =
+            RuntimeWorkRpcHandler::new("cloud-device", missing_codex.to_str().unwrap());
+        let missing_catalog = missing_handler.runner_catalog().await.unwrap();
+        assert!(!missing_catalog["runtimes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("codex")));
+        assert!(!missing_home.exists());
     }
 }

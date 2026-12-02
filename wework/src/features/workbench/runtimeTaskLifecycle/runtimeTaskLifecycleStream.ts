@@ -19,7 +19,10 @@ import {
   runtimeConversationKey,
 } from '../runtimeConversationCache'
 import { subscribeSystemResume } from '@/desktop/systemResume'
-import type { RuntimeTaskLifecycleStore } from './RuntimeTaskLifecycleStore'
+import {
+  RUNTIME_SETTLEMENT_TRANSCRIPT_PAGE_SIZE,
+  type RuntimeTaskLifecycleStore,
+} from './RuntimeTaskLifecycleStore'
 import { isRuntimePaneTranscriptConfirmedIdle } from './projection'
 import type { RuntimeGoal, RuntimeTaskAddress } from '@/types/api'
 import type { RequestUserInputPayload } from '@/components/chat/RequestUserInputCard'
@@ -43,7 +46,6 @@ function pendingRequestUserInputBlockPayload(payload: {
 }
 
 type ReconciliationReason = 'event_lagged' | 'runtime_replaced' | 'system_resume' | 'retry'
-const RECOVERY_PAGE_SIZE = 5
 const RECOVERY_CONCURRENCY = 2
 const RECOVERY_RETRY_DELAY_MS = 1_000
 const RECOVERY_MAX_RETRY_DELAY_MS = 30_000
@@ -206,7 +208,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
           address,
           {
             authorityScope: store.notificationScope,
-            limit: RECOVERY_PAGE_SIZE,
+            limit: RUNTIME_SETTLEMENT_TRANSCRIPT_PAGE_SIZE,
             signal: reads.signal,
             ...(queriedClientUserMessageIds.length
               ? { reconcileClientUserMessageIds: queriedClientUserMessageIds }
@@ -360,6 +362,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       const address = matchingLifecycleAddress(store, payload)
       if (!address) return null
       const terminalTurnId = payload.subtaskId?.trim() || null
+      if (terminalTurnId) store.settleFirstTurn(address, terminalTurnId, outcome)
       const currentTurnId = store.getTask(address)?.turn.id
       const terminalTurnIsPrior = Boolean(
         terminalTurnId &&
@@ -433,7 +436,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
           address,
           {
             authorityScope: store.notificationScope,
-            limit: RECOVERY_PAGE_SIZE,
+            limit: RUNTIME_SETTLEMENT_TRANSCRIPT_PAGE_SIZE,
             signal: reads.signal,
           }
         )
@@ -509,6 +512,10 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
           if (current?.turn.active) return
           const terminalTurnId = task?.executionState?.latestTurnId ?? activeTurnId
           if (!terminalTurnId) return
+          const turnOutcome = task?.executionState?.outcome
+          if (turnOutcome && task?.executionState?.latestTurnId === terminalTurnId) {
+            store.settleFirstTurn(address, terminalTurnId, turnOutcome)
+          }
           const outcome = task?.executionState?.outcome ?? task?.executionState?.executionOutcome
           if (outcome) {
             await reconcileTerminalTranscript(address, outcome, terminalTurnId, true)
@@ -568,7 +575,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
         if (!address) return
         store.batch(() => {
           if (payload.task) store.syncRuntimeTask(address, payload.task)
-          store.turnStarted(address, payload.subtaskId?.trim() || null)
+          store.turnStarted(address, payload.subtaskId?.trim() || null, payload.clientUserMessageId)
         })
         watchActiveTurnSettlement(address)
       },

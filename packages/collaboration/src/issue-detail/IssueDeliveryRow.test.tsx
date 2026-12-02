@@ -4,8 +4,10 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createCollaborationTranslator } from '../i18n'
 import { IssueDeliveryRow } from './IssueDeliveryRow'
+import { IssueDetailDeliveryView } from './IssueDetailDeliveryView'
 import { IssueDeliveries } from './IssueExecutionLists'
 import type { SharedIssueDetailDeliveryDetail } from './createSharedIssueDetailPort'
+import type { IssueDetailModel } from './useSharedIssueDetailModel'
 
 const translate = createCollaborationTranslator('zh-CN')
 const delivery: SharedIssueDetailDeliveryDetail = {
@@ -41,6 +43,58 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+it('reports visible recipient details once and excludes the sender', () => {
+  const onDeliveryDetailViewed = vi.fn()
+  const correlationId = '5ffd7ead-a9b6-4c02-a81f-59b06dfe5610'
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  const observe = vi.fn()
+  let intersection: IntersectionObserverCallback | undefined
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        intersection = callback
+      }
+      observe = observe
+      disconnect() {}
+    }
+  )
+  const model = {
+    props: { currentUserId: 8 },
+    item: { id: 'issue-1', title: 'Delivery issue' },
+    selectedDelivery: { ...delivery, delivery_correlation_id: correlationId },
+    extensions: { onDeliveryDetailViewed },
+    t: translate,
+  } as IssueDetailModel
+  act(() => root.render(<IssueDetailDeliveryView model={model} />))
+  expect(observe).not.toHaveBeenCalled()
+  const viewerModel = { ...model, props: { ...model.props, currentUserId: 9 } }
+  act(() => root.render(<IssueDetailDeliveryView model={viewerModel} />))
+  expect(observe).toHaveBeenCalledOnce()
+  const intersect = (intersectionRatio: number) =>
+    act(() =>
+      intersection?.(
+        [{ isIntersecting: true, intersectionRatio } as IntersectionObserverEntry],
+        {} as IntersectionObserver
+      )
+    )
+  intersect(1)
+  expect(onDeliveryDetailViewed).not.toHaveBeenCalled()
+  visibility.mockReturnValue('visible')
+  intersect(0)
+  act(() => document.dispatchEvent(new Event('visibilitychange')))
+  expect(onDeliveryDetailViewed).not.toHaveBeenCalled()
+  act(() =>
+    root.render(<IssueDetailDeliveryView model={{ ...viewerModel, selectedDelivery: delivery }} />)
+  )
+  intersect(1)
+  intersect(1)
+  act(() => document.dispatchEvent(new Event('visibilitychange')))
+  expect(onDeliveryDetailViewed).toHaveBeenCalledExactlyOnceWith(correlationId)
 })
 
 it('distinguishes multiple batches by contents, files, authors and time', async () => {
