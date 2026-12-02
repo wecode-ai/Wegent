@@ -471,6 +471,13 @@ impl RuntimeWorkRpcHandler {
             && payload["initialGoal"].is_null()
             && payload["initialSupervisor"].is_null()
             && runtime_task_id(&payload).is_some()
+            && payload
+                .get("executionRequest")
+                .or_else(|| payload.get("execution_request"))
+                .is_some_and(|request| {
+                    request["automation_info"].is_null()
+                        && request["user_id"].as_i64().is_some_and(|user| user >= 0)
+                })
         {
             if let Some(message_id) = payload["clientUserMessageId"]
                 .as_str()
