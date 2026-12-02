@@ -4,6 +4,7 @@ import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createCloudProjectFixture } from './cloud-checkpoint-flows.mjs'
 import { readCloudProjectTask } from './cloud-attachment-flow.mjs'
+import { clickWithNativeMouse } from './issue-conversation-drawers.mjs'
 import { ensurePlanMode } from './conversation-navigation.mjs'
 import { modelRequestTexts, readPreparedQuestionAttachmentPath } from './model-tool-output.mjs'
 import { waitForRestoredTranscript } from './transcript-restoration.mjs'
@@ -164,13 +165,37 @@ async function verifySocketAnswer(control, timeoutMs) {
   await control.command('waitFor', CARD, { text: PROMPT, timeoutMs })
   const input = `${CARD} [data-testid="request-user-input-custom-brief"]`
   const draft = 'Review the brief\nPreserve both lines'
-  await control.command('fill', input, { value: draft })
+  await control.command('fill', input, { value: 'Review the brief' })
+  await control.command('press', input, { key: 'Shift+Enter' })
+  await control.command('pasteText', input, { value: 'Preserve both lines' })
+  assert.equal(await control.command('getValue', input), draft)
   await control.command('click', `${CARD} [data-testid="request-user-input-discuss"]`)
   const dialog = '[aria-hidden="false"] > [data-testid="question-discussion-dialog"]'
   const sideComposer = `${dialog} [data-testid="question-discussion-conversation"] [data-testid="chat-message-input"]`
   await control.command('waitFor', sideComposer, { text: PROMPT, visible: true, timeoutMs })
   const discussionDraft = 'Discuss the cloud brief before sending the attachment'
   await control.command('fill', sideComposer, { value: discussionDraft })
+  await control.command('press', 'body', {
+    key: process.platform === 'darwin' ? 'Meta+t' : 'Control+t',
+  })
+  await control.command('waitFor', '[data-testid="workspace-browser-url-input"]', {
+    visible: true,
+    timeoutMs,
+  })
+  await control.command('waitFor', dialog, { visible: false, timeoutMs })
+  const tabContainer =
+    process.platform === 'win32'
+      ? ACTIVE_WORKBENCH_SELECTOR
+      : '[data-testid="titlebar-right-panel"]'
+  await control.command(
+    'click',
+    tabContainer + ' [role="tab"][data-testid^="right-workspace-discussion-tab-"]'
+  )
+  await control.command('waitFor', sideComposer, {
+    text: discussionDraft,
+    visible: true,
+    timeoutMs,
+  })
   const toggle = '[data-testid="toggle-right-workspace-panel-button"]'
   await control.command('clickWhenEnabled', toggle)
   await control.command('waitFor', dialog, { visible: false, timeoutMs })
@@ -183,7 +208,18 @@ async function verifySocketAnswer(control, timeoutMs) {
   assert.equal(await control.command('getValue', sideComposer), discussionDraft)
   await control.command('click', `${dialog} [data-testid="question-discussion-close"]`)
   await control.command('waitFor', dialog, { visible: false, timeoutMs })
+  await control.command('click', '[data-testid="workspace-tab-add"]')
+  await control.command('click', '[data-testid="workspace-tab-add-pending-interactions"]')
+  const page =
+    '[data-workspace-tab-content][aria-hidden="false"] [data-testid="runtime-interactions-page"]'
+  const item = page + ' [data-testid="interaction-list-item"]'
+  await control.command('waitFor', item, { text: PROMPT, visible: true, timeoutMs })
+  await control.command('click', item, { text: PROMPT })
+  await control.command('clickWhenEnabled', page + ' [data-testid="interaction-open-original"]')
+  await control.command('waitFor', CARD, { text: PROMPT, visible: true, timeoutMs })
   assert.equal(await control.command('getValue', input), draft)
+  await clickWithNativeMouse(control, input, timeoutMs)
+  await control.command('waitFor', input + ':focus-within', { visible: true, timeoutMs })
   await control.command('pasteFile', input, {
     filename: FILE,
     mimeType: 'text/plain',
