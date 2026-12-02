@@ -302,24 +302,7 @@ impl RuntimeWorkRpcHandler {
         {
             return Ok(false);
         }
-        turn.request.prompt = json!("");
-        for key in [
-            "client_user_message_id",
-            "clientUserMessageId",
-            "resource_event_keys",
-            "runtime_generated_user_message",
-            "additionalContext",
-            "additional_context",
-        ] {
-            turn.request.extra.remove(key);
-        }
-        turn.request.new_session = false;
-        turn.send_payload = None;
-        turn.direct_thread_id = None;
-        turn.fork_thread_id = None;
-        turn.fork_thread_path = None;
-        turn.resume_thread_id = Some(recovery.thread_id.clone());
-        turn.initial_thread_goal = None;
+        turn.prepare_native_continuation(recovery.thread_id.clone());
         set_wait(&mut turn, &wait);
         let task = turn.local_task_id.clone();
         self.park_quota_turn_locked(turn, Some(execution_id))

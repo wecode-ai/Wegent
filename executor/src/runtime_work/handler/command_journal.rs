@@ -43,6 +43,14 @@ pub(super) struct RuntimeCommand {
 
 pub(super) type CommandJournal = std::collections::BTreeMap<String, RuntimeCommand>;
 
+#[path = "interrupted_command_recovery.rs"]
+mod interrupted_recovery;
+#[cfg(test)]
+use interrupted_recovery::interrupted_native_binding;
+pub(super) use interrupted_recovery::{
+    restore_interrupted_turns, CONTINUATION_BINDING, INTERRUPTED_TURN,
+};
+
 fn command_id(turn: &SpawnTurnRequest) -> Result<Option<String>, AppIpcError> {
     let Some(value) = turn.request.extra.get("runtime_command_id") else {
         return Ok(None);
@@ -215,7 +223,7 @@ impl RuntimeCommand {
         if self
             .native
             .as_ref()
-            .is_some_and(|(recorded, _, _)| Some(*recorded) != generation)
+            .is_some_and(|(recorded, _, _)| *recorded != 0 && Some(*recorded) != generation)
         {
             return false;
         }
@@ -699,10 +707,9 @@ impl RuntimeWorkRpcHandler {
                             None
                         }
                         Some(command)
-                            if command
-                                .native
-                                .as_ref()
-                                .is_some_and(|(recorded, _, _)| *recorded != generation) =>
+                            if command.native.as_ref().is_some_and(|(recorded, _, _)| {
+                                *recorded != 0 && *recorded != generation
+                            }) =>
                         {
                             return
                         }
@@ -742,6 +749,8 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
+        // Native completion may already have admitted the next queued turn.
+        // Its admission receipt, rather than its lifecycle phase, owns the new reservation.
         self.finish_owned_scheduled_turn_locked(task, reservation_owner, operation)
             .await;
     }

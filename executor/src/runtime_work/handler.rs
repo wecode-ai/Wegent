@@ -1020,6 +1020,7 @@ impl RuntimeWorkRpcHandler {
                     .unwrap_or(false);
             command.state != command_journal::CommandState::RecoveryRequired || known_native
         });
+        command_journal::restore_interrupted_turns(&store, &mut persisted_turns);
         let active_goal_turns = persisted_turns.active_goal_turns.clone();
         let command_journal = persisted_turns.commands;
         for turn in persisted_turns.active_goal_turns.values_mut() {

@@ -72,9 +72,36 @@ fn record_preparation_failure(
     link.runtime_handle["lastErrorCode"] = json!(error.code);
 }
 
+impl SpawnTurnRequest {
+    pub(super) fn prepare_native_continuation(&mut self, thread_id: String) {
+        self.request.prompt = json!("");
+        for key in [
+            "client_user_message_id",
+            "clientUserMessageId",
+            "resource_event_keys",
+            "runtime_generated_user_message",
+            "additionalContext",
+            "additional_context",
+            command_journal::INTERRUPTED_TURN,
+        ] {
+            self.request.extra.remove(key);
+        }
+        self.request.new_session = false;
+        self.send_payload = None;
+        self.direct_thread_id = None;
+        self.fork_thread_id = None;
+        self.fork_thread_path = None;
+        self.resume_thread_id = Some(thread_id);
+        self.initial_thread_goal = None;
+    }
+}
+
 fn initial_turn_presentation(request: &ExecutionRequest) -> Option<(String, Option<String>)> {
-    // A recovered Goal continues autonomously; it does not submit the persisted user message again.
+    // Native continuations have no new user input to present.
     if request.extra.contains_key(quota_recovery::MARKER)
+        || request
+            .extra
+            .contains_key(command_journal::INTERRUPTED_TURN)
         || request
             .extra
             .get(RESUME_GOAL_ONLY_MARKER)
@@ -277,6 +304,10 @@ pub(super) fn remove_worktree_turns_after_restart(
     let initial_count = turns.len();
     turns.retain(|turn| {
         if turn.request.extra.contains_key(quota_recovery::MARKER)
+            || turn
+                .request
+                .extra
+                .contains_key(command_journal::INTERRUPTED_TURN)
             || turn
                 .request
                 .extra
@@ -2335,6 +2366,11 @@ impl RuntimeWorkRpcHandler {
                                     recover_usage_limits: true,
                                     quota_resume: quota_recovery::wait(&recovery_turn)
                                         .map(|wait| wait.recovery),
+                                    interrupted_turn: request
+                                        .extra
+                                        .get(command_journal::INTERRUPTED_TURN)
+                                        .and_then(Value::as_str)
+                                        .map(ToOwned::to_owned),
                                     defer_interactive_forms: false,
                                     direct_thread_id,
                                     fork_thread_id,
@@ -2397,6 +2433,17 @@ impl RuntimeWorkRpcHandler {
                         }
                         Err(error) if error == CODEX_APP_SERVER_TURN_CANCELLED => {
                             command_journal::CommandState::Cancelled
+                        }
+                        Err(_)
+                            if request
+                                .extra
+                                .contains_key(command_journal::INTERRUPTED_TURN)
+                                && hook_turn
+                                    .lock()
+                                    .expect("hook turn context poisoned")
+                                    .is_none() =>
+                        {
+                            command_journal::CommandState::RecoveryRequired
                         }
                         Err(_) => command_journal::CommandState::Failed,
                     });
@@ -3001,6 +3048,16 @@ impl RuntimeWorkRpcHandler {
             Ok(turn) => {
                 let status = settlement.status;
                 let thread_id = turn.thread_id.clone();
+                if active_turn.is_none()
+                    && request
+                        .extra
+                        .contains_key(command_journal::INTERRUPTED_TURN)
+                {
+                    // A terminal native turn found during recovery produces no new lifecycle events.
+                    self.store.update_task(local_task_id, |link| {
+                        super::execution_control::settle_local_execution_link(link, None, status);
+                    });
+                }
                 if !self.finish_local_task(
                     local_task_id,
                     execution_id,

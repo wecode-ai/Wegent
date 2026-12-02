@@ -75,6 +75,34 @@ fn admitted_turn_history_cannot_synthesize_interruption_before_native_start() {
 }
 
 #[test]
+fn notification_before_callback_keeps_the_interrupted_continuation_binding() {
+    let (handler, root, mut request) = setup("interrupted-continuation-notification-first");
+    request
+        .extra
+        .insert("runtime_command_id".into(), json!("command"));
+    request.extra.insert(
+        command_journal::INTERRUPTED_TURN.into(),
+        json!("prior-turn"),
+    );
+    handler.store.update_task("task-1", |link| {
+        link.goal_status = None;
+        store_runtime_execution_request(&mut link.runtime_handle, &request);
+    });
+    let execution = start_test_execution(&handler, "task-1");
+    handler.apply_native_lifecycle("task-1", &request, &notification("turn/started", "turn-1"));
+    handler.bind_native_turn_start("task-1", &request, execution, "thread-1", "turn-1");
+    handler.bind_native_turn_start("task-1", &request, execution, "thread-1", "stale-turn");
+    let restored = RuntimeWorkStore::new(handler.store.index_path().to_path_buf());
+    assert_eq!(
+        restored.read_task("task-1", |link| {
+            link.runtime_handle["executionRequest"][command_journal::CONTINUATION_BINDING].clone()
+        }),
+        Some(json!({"threadId": "thread-1", "turnId": "turn-1"}))
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn started_turn_history_stays_running_before_its_transcript_buffer_is_created() {
     let (handler, root, request) = setup("native-start-history-publication");
     handler.apply_native_lifecycle("task-1", &request, &notification("turn/started", "turn-1"));
