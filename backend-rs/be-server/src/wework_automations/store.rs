@@ -7,7 +7,7 @@ use brz_mysql::{FromMysqlRow, Json, MysqlError, MysqlResult, MysqlTransaction};
 use chrono::{NaiveDateTime, Utc};
 use serde_json::{Value, json};
 
-use super::model::{Definition, Schedule};
+use super::model::{Definition, Schedule, Target};
 use crate::device_identity::{DeviceKindRow, lock_device_owner, resolve_owned_device_alias_on};
 use crate::{AppState, http_compat::FastApiError};
 
@@ -61,10 +61,10 @@ impl Arrangement {
         })
     }
 
-    pub fn response(&self, online: bool) -> Value {
+    pub fn response(&self, online: bool, deleted: bool) -> Value {
         json!({
             "id":self.name,"version":self.version,"definition":self.json.0["spec"],
-            "bindingStatus": if self.device_active != Some(true) {
+            "bindingStatus": if deleted || self.device_active != Some(true) {
                 "needs_binding"
             } else if online {
                 "ready"
@@ -168,6 +168,24 @@ pub(super) fn sandbox(device: &DeviceKindRow) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
+pub(super) async fn deletion_state(
+    app: &AppState,
+    owner: i64,
+    device: &DeviceKindRow,
+) -> MysqlResult<Option<String>> {
+    let Some(sandbox) = sandbox(device) else {
+        return Ok(None);
+    };
+    let row: Option<(String,)> = app
+        .mysql
+        .fetch_optional(
+            "SELECT state FROM wework_automation_device_deletions WHERE user_id=? AND sandbox_id=?",
+            (owner, sandbox),
+        )
+        .await?;
+    Ok(row.map(|(state,)| state))
+}
+
 pub(super) async fn is_deleting(
     tx: &mut impl MysqlTransaction,
     owner: i64,
@@ -201,6 +219,38 @@ async fn target(
         return Ok(None);
     }
     Ok(Some(device))
+}
+
+pub(super) async fn workspace<M: brz_mysql::Mysql>(
+    mysql: &M,
+    owner: i64,
+    device: &DeviceKindRow,
+    target: &Target,
+) -> MysqlResult<Option<String>> {
+    let Some(project_id) = target.project_id else {
+        return Ok(target.workspace_path.clone());
+    };
+    let Some(route) = crate::device_identity::identity_from_device(device) else {
+        return Ok(None);
+    };
+    let Some(workspace_id) = target.device_workspace_id else {
+        let active: Option<(i64,)> = mysql
+            .fetch_optional(
+                "SELECT CAST(id AS SIGNED) FROM projects WHERE id=? AND user_id=? AND is_active",
+                (project_id, owner),
+            )
+            .await?;
+        return Ok(active.and_then(|_| target.workspace_path.clone()));
+    };
+    let row: Option<(String,)> = mysql.fetch_optional(
+        "SELECT JSON_UNQUOTE(JSON_EXTRACT(w.json,'$.spec.workspacePath')) FROM kinds w \
+         JOIN projects p ON p.id=? AND p.user_id=w.user_id AND p.is_active \
+         WHERE w.id=? AND w.user_id=? AND w.kind='DeviceWorkspace' AND w.namespace='runtime-work' AND w.is_active \
+         AND JSON_EXTRACT(w.json,'$.spec.projectId')=p.id \
+         AND BINARY JSON_UNQUOTE(JSON_EXTRACT(w.json,'$.spec.deviceId')) IN (BINARY ?,BINARY ?)",
+        (project_id, workspace_id, owner, device.name.as_str(), route.runtime_device_id.as_str()),
+    ).await?;
+    Ok(row.map(|(path,)| path))
 }
 
 fn resource(name: &str, definition: &Definition, origin: Option<&Imported>) -> Json<Value> {
@@ -428,8 +478,11 @@ pub(super) struct Due {
 pub(super) async fn due(app: &AppState, now: NaiveDateTime) -> MysqlResult<Vec<Due>> {
     app.mysql
         .fetch_all(
-            "SELECT automation_id,user_id FROM wework_automation_schedules WHERE next_run_at<=? \
-         ORDER BY next_run_at,automation_id LIMIT 50",
+            "SELECT s.automation_id,s.user_id FROM wework_automation_schedules s \
+             JOIN kinds d ON d.id=s.device_record_id AND d.user_id=s.user_id \
+             WHERE s.next_run_at<=? AND NOT EXISTS (SELECT 1 FROM wework_automation_device_deletions f \
+               WHERE f.user_id=s.user_id AND f.sandbox_id=JSON_UNQUOTE(JSON_EXTRACT(d.json,'$.spec.cloudConfig.sandboxId'))) \
+             ORDER BY s.next_run_at,s.automation_id LIMIT 50",
             (now,),
         )
         .await

@@ -151,7 +151,7 @@ function automationProjectTarget(
   const workspaceTarget =
     workspace.id == null
       ? { workspacePath: workspace.workspacePath }
-      : { deviceWorkspaceId: workspace.id }
+      : { deviceWorkspaceId: workspace.id, workspacePath: workspace.workspacePath }
   if (backendProjectId != null) {
     return { projectId: backendProjectId, ...workspaceTarget }
   }

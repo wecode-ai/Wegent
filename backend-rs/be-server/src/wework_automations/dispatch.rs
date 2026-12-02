@@ -11,7 +11,7 @@ use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 
 use super::{
-    model::Execution,
+    model::{Execution, Schedule},
     store::{self, Run},
 };
 use crate::{
@@ -56,6 +56,7 @@ async fn scan(app: &AppState, context: &JobContext) -> Result<Value> {
 }
 
 async fn scan_inner(app: &AppState, context: &JobContext) -> Result<Value> {
+    super::migration::reconcile_deletions(app).await?;
     let now = Utc::now().naive_utc();
     for candidate in store::due(app, now).await? {
         if context.cancellation.is_cancelled() {
@@ -65,6 +66,13 @@ async fn scan_inner(app: &AppState, context: &JobContext) -> Result<Value> {
             continue;
         };
         let ready = match store::bound_device(app, row.user_id, row.device_record_id).await? {
+            Some(device)
+                if store::deletion_state(app, row.user_id, &device)
+                    .await?
+                    .is_some() =>
+            {
+                continue;
+            }
             Some(device) => online(app, row.user_id, &device).await,
             None => false,
         };
@@ -113,6 +121,16 @@ async fn check_run(app: &AppState, id: i64) -> Result<()> {
     let Some(device) = store::bound_device(app, run.user_id, run.device_record_id).await? else {
         return status(app, &run, "needs_attention", Some("device_removed"), false).await;
     };
+    match store::deletion_state(app, run.user_id, &device)
+        .await?
+        .as_deref()
+    {
+        Some("deleting") => return recheck(app, &run).await,
+        Some("deleted") => {
+            return status(app, &run, "needs_attention", Some("device_removed"), false).await;
+        }
+        _ => {}
+    }
     let Some(route) = identity_from_device(&device) else {
         return status(
             app,
@@ -125,12 +143,7 @@ async fn check_run(app: &AppState, id: i64) -> Result<()> {
     };
     if run.status == "pending" {
         if !online(app, run.user_id, &device).await {
-            let state = if run.trigger_type == "manual" {
-                "needs_attention"
-            } else {
-                "skipped"
-            };
-            return status(app, &run, state, Some("device_offline"), false).await;
+            return offline_pending(app, &run).await;
         }
         return start(app, &run, &device).await;
     }
@@ -175,6 +188,24 @@ async fn check_run(app: &AppState, id: i64) -> Result<()> {
     Ok(())
 }
 
+async fn offline_pending(app: &AppState, run: &Run) -> Result<()> {
+    let Some(arrangement) = store::by_id(app, run.automation_id, run.user_id).await? else {
+        return status(app, run, "cancelled", Some("arrangement_deleted"), false).await;
+    };
+    if arrangement.version != run.definition_version {
+        return status(app, run, "cancelled", Some("configuration_changed"), false).await;
+    }
+    let definition = arrangement
+        .definition()
+        .map_err(|_| anyhow::anyhow!("invalid automation definition"))?;
+    let (state, reason) = match (run.trigger_type.as_str(), definition.schedule) {
+        ("manual", _) => ("needs_attention", "device_offline"),
+        (_, Schedule::OneTime { .. }) => ("needs_attention", "missed_one_time"),
+        _ => ("skipped", "device_offline"),
+    };
+    status(app, run, state, Some(reason), false).await
+}
+
 async fn start(app: &AppState, run: &Run, device: &DeviceKindRow) -> Result<()> {
     let Some(arrangement) = store::by_id(app, run.automation_id, run.user_id).await? else {
         return status(app, run, "cancelled", Some("arrangement_deleted"), false).await;
@@ -192,6 +223,17 @@ async fn start(app: &AppState, run: &Run, device: &DeviceKindRow) -> Result<()> 
         .await?;
     let task_id = definition.execution.task_id(run.id);
     let target = definition.execution.target();
+    let workspace_path = store::workspace(&app.mysql, run.user_id, device, target).await?;
+    if target.project_id.is_some() && workspace_path.is_none() {
+        return status(
+            app,
+            run,
+            "needs_attention",
+            Some("project_workspace_unavailable"),
+            false,
+        )
+        .await;
+    }
     let selection = target.model.as_ref().map(super::model::Model::selection);
     let mut execution_request =
         match crate::background_jobs::project::runtime_rpc::direct_execution(
@@ -244,10 +286,10 @@ async fn start(app: &AppState, run: &Run, device: &DeviceKindRow) -> Result<()> 
         "intent":{
             "schemaVersion":2,"userId":run.user_id,"taskId":task_id,"deviceId":route.runtime_device_id,
             "runtime":"codex","title":definition.name,"message":definition.prompt,
-            "workspacePath":target.workspace_path,"runtimeProjectKey":target.runtime_project_key,
+            "workspacePath":workspace_path,"runtimeProjectKey":target.runtime_project_key,
             "modelSelection":selection,"inheritModelConfiguration":true,"executionRequest":execution_request,
             "standaloneChatWorkspace": matches!(definition.execution, Execution::Independent { .. })
-                && target.workspace_path.is_none() && target.runtime_project_key.is_none(),
+                && workspace_path.is_none() && target.runtime_project_key.is_none() && target.project_id.is_none(),
             "initialGoal":target.initial_goal.then(|| json!({"objective":definition.prompt})),
         }
     });
@@ -282,7 +324,7 @@ async fn start(app: &AppState, run: &Run, device: &DeviceKindRow) -> Result<()> 
         }
         Err(_) => {
             // A transport error does not establish whether the executor accepted the command.
-            // The next scan reads its journal and never issues a second native command.
+            // The next scan checks the journal before replaying the same command ID.
         }
     }
     Ok(())
@@ -309,15 +351,15 @@ pub(super) async fn admit(
         if route.runtime_device_id != runtime_device_id || route.runtime_instance_id != run.runtime_instance_id {
             return Ok(false);
         }
-        let result = tx.execute(
-            "UPDATE wework_automation_runs r JOIN wework_automation_schedules s ON s.automation_id=r.automation_id \
+        // Retain dispatching until the Executor's journal confirms the command exists.
+        let allowed: Option<Check> = tx.fetch_optional(
+            "SELECT r.id FROM wework_automation_runs r JOIN wework_automation_schedules s ON s.automation_id=r.automation_id \
              JOIN kinds k ON k.id=r.automation_id AND k.is_active AND k.kind='WeworkAutomation' AND k.namespace='default' \
-             SET r.status='running',r.updated_at=UTC_TIMESTAMP(6) \
              WHERE r.id=? AND r.user_id=? AND r.admission_token=? AND r.status='dispatching' \
              AND s.version=r.definition_version AND s.device_record_id=r.device_record_id",
             (id, owner, token),
         ).await?;
-        Ok(result.rows_affected == 1)
+        Ok(allowed.is_some())
     }).await.map_err(store::storage_error)
 }
 
@@ -346,10 +388,15 @@ async fn apply_receipt(app: &AppState, run: &Run, receipt: &Value) -> Result<boo
         Some("awaiting_user" | "recovery_required") => {
             ("needs_attention", Some("runtime_requires_attention"))
         }
-        _ => {
-            recheck(app, run).await?;
+        Some("queued" | "dispatching" | "started") => {
+            if run.status == "dispatching" {
+                status(app, run, "running", None, true).await?;
+            } else {
+                recheck(app, run).await?;
+            }
             return Ok(true);
         }
+        _ => return Ok(false),
     };
     status(app, run, state, reason, false).await?;
     Ok(true)

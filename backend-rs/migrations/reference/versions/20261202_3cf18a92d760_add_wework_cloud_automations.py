@@ -56,7 +56,9 @@ def upgrade() -> None:
     sandbox_id VARCHAR(191) COLLATE utf8mb4_bin NOT NULL,
     state VARCHAR(16) NOT NULL,
     created_at DATETIME(6) NOT NULL,
-    PRIMARY KEY (user_id, sandbox_id)
+    check_after DATETIME(6) NULL,
+    PRIMARY KEY (user_id, sandbox_id),
+    KEY ix_wework_automation_delete_check (check_after)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"""
     )
 

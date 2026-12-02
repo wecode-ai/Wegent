@@ -78,6 +78,10 @@ pub(super) struct Target {
     #[serde(default)]
     pub workspace_path: Option<String>,
     #[serde(default)]
+    pub project_id: Option<i64>,
+    #[serde(default)]
+    pub device_workspace_id: Option<i64>,
+    #[serde(default)]
     pub runtime_project_key: Option<String>,
     #[serde(default)]
     pub source_task_id: Option<String>,
@@ -165,6 +169,10 @@ impl Definition {
             || self.description.len() > 16_384
             || target.device_id.trim().is_empty()
             || target.device_id.len() > 255
+            || target.project_id.is_some_and(|id| id <= 0)
+            || target
+                .device_workspace_id
+                .is_some_and(|id| id <= 0 || target.project_id.is_none())
             || target
                 .workspace_path
                 .as_ref()

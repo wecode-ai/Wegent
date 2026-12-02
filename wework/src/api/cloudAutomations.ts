@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { HttpClient } from '@/api/http'
+import { parseRuntimeRemoteProjectStateId } from '@/lib/runtime-project-identity'
 import type { RuntimeTaskAddress, RuntimeTaskCreateRequest } from '@/types/api'
 import type { Automation, AutomationMutation, AutomationRun } from '@/types/automation'
 
@@ -22,6 +23,8 @@ interface CloudDefinition {
     target: {
       deviceId: string
       workspacePath?: string | null
+      projectId?: number | null
+      deviceWorkspaceId?: number | null
       runtimeProjectKey?: string | null
       initialGoal?: boolean
       model?: {
@@ -60,6 +63,9 @@ function definition(data: AutomationMutation): CloudDefinition {
   const deviceId = request.deviceId?.trim()
   if (!deviceId) throw new Error('Automation target device is required')
   const targetAddress = data.continuationPayload?.address as RuntimeTaskAddress | undefined
+  const runtimeProject = request.runtimeProjectKey
+    ? parseRuntimeRemoteProjectStateId(request.runtimeProjectKey)
+    : null
   const options = request.modelOptions
   const owner = Number(options?.weworkCloudModelResourceUserId)
   return {
@@ -78,7 +84,12 @@ function definition(data: AutomationMutation): CloudDefinition {
       target: {
         deviceId,
         workspacePath: request.workspacePath,
-        runtimeProjectKey: request.runtimeProjectKey,
+        projectId: request.projectId,
+        deviceWorkspaceId: request.projectId == null ? undefined : request.deviceWorkspaceId,
+        runtimeProjectKey:
+          runtimeProject?.hostId === deviceId
+            ? runtimeProject.projectKey
+            : request.runtimeProjectKey,
         initialGoal: Boolean(request.initialGoal || data.continuationPayload?.initialGoal),
         model: request.modelId
           ? {
@@ -107,6 +118,8 @@ function toAutomation(row: CloudArrangement): Automation {
     title: fields.name,
     message: fields.prompt,
     workspacePath: target.workspacePath ?? undefined,
+    projectId: target.projectId ?? undefined,
+    deviceWorkspaceId: target.deviceWorkspaceId ?? undefined,
     runtimeProjectKey: target.runtimeProjectKey ?? undefined,
     ...(target.initialGoal ? { initialGoal: { objective: fields.prompt } } : {}),
     ...(model

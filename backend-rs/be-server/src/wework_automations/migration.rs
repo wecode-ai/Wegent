@@ -205,8 +205,9 @@ pub(crate) async fn begin_device_deletion(
 ) -> Result<(), FastApiError> {
     app.mysql.with_transaction(async |tx| {
         lock_device_owner(tx, owner).await?;
-        tx.execute("INSERT INTO wework_automation_device_deletions (user_id,sandbox_id,state,created_at) \
-            VALUES (?,?,'deleting',UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE state=IF(state='deleted','deleted','deleting')",
+        tx.execute("INSERT INTO wework_automation_device_deletions (user_id,sandbox_id,state,created_at,check_after) \
+            VALUES (?,?,'deleting',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)+INTERVAL 2 MINUTE) \
+            ON DUPLICATE KEY UPDATE check_after=IF(state='deleting',VALUES(check_after),NULL)",
             (owner,sandbox)).await?;
         Ok(())
     }).await.map_err(store::storage_error)
@@ -219,7 +220,7 @@ pub(crate) async fn finish_device_deletion(
 ) -> Result<(), FastApiError> {
     app.mysql.with_transaction(async |tx| {
         lock_device_owner(tx, owner).await?;
-        tx.execute("UPDATE wework_automation_device_deletions SET state='deleted' WHERE user_id=? AND sandbox_id=?",
+        tx.execute("UPDATE wework_automation_device_deletions SET state='deleted',check_after=NULL WHERE user_id=? AND sandbox_id=?",
             (owner,sandbox)).await?;
         const DEVICE_MATCH: &str = "d.user_id=? AND d.kind='Device' AND d.namespace='default' \
             AND JSON_UNQUOTE(JSON_EXTRACT(d.json,'$.spec.cloudConfig.sandboxId'))=?";
@@ -231,6 +232,58 @@ pub(crate) async fn finish_device_deletion(
             (owner,sandbox)).await?;
         Ok(())
     }).await.map_err(store::storage_error)
+}
+
+pub(super) async fn reconcile_deletions(app: &AppState) -> anyhow::Result<()> {
+    let (Some(provider), Some(redis)) = (&app.cloud_device_destroyer, &app.redis) else {
+        return Ok(());
+    };
+    #[derive(brz_mysql::FromMysqlRow)]
+    struct Check {
+        user_id: i64,
+        sandbox_id: String,
+    }
+    let checks: Vec<Check> = app
+        .mysql
+        .fetch_all(
+            "SELECT user_id,sandbox_id FROM wework_automation_device_deletions \
+         WHERE check_after<=UTC_TIMESTAMP(6) ORDER BY check_after LIMIT 4",
+            (),
+        )
+        .await?;
+    for check in checks {
+        app.mysql.execute(
+            "UPDATE wework_automation_device_deletions SET check_after=UTC_TIMESTAMP(6)+INTERVAL 2 MINUTE \
+             WHERE user_id=? AND sandbox_id=? AND state='deleting'",
+            (check.user_id, check.sandbox_id.as_str()),
+        ).await?;
+        if !matches!(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                provider.is_absent(&check.sandbox_id)
+            )
+            .await,
+            Ok(Ok(true))
+        ) {
+            continue;
+        }
+        if let Err(error) = crate::cloud_device_deletion::complete_deleted_sandbox(
+            app,
+            redis,
+            check.user_id,
+            0,
+            &check.sandbox_id,
+        )
+        .await
+        {
+            tracing::warn!(
+                user_id = check.user_id,
+                status = error.status().as_u16(),
+                "cloud sandbox deletion cleanup will retry"
+            );
+        }
+    }
+    Ok(())
 }
 
 pub(super) async fn finish_deleted_device(

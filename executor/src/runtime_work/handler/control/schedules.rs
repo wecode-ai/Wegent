@@ -7,6 +7,19 @@ impl RuntimeWorkRpcHandler {
         operation: &str,
         args: Value,
     ) -> Result<Value, AppIpcError> {
+        if self
+            .cloud_connection_observations
+            .load(std::sync::atomic::Ordering::Acquire)
+            && !self.automation_store.cloud_schedules_transferred()
+        {
+            let device_id = self.cloud_device_id()?;
+            self.runtime_http(
+                reqwest::Method::POST,
+                &format!("/v1/wework-automations/devices/{device_id}/migrate"),
+                None,
+            )
+            .await?;
+        }
         if self.automation_store.cloud_schedules_transferred() {
             return self.cloud_control_schedule(context, operation, args).await;
         }
@@ -167,7 +180,7 @@ impl RuntimeWorkRpcHandler {
                         &format!("{path}?version={version}"),
                         None,
                     )
-                    .await
+                    .await;
             }
             "update_automation" => {
                 let mut definition = current["automation"]["definition"].clone();
@@ -187,7 +200,7 @@ impl RuntimeWorkRpcHandler {
                 return Err(AppIpcError::new(
                     "not_found",
                     "Unknown automation operation",
-                ))
+                ));
             }
         };
         Ok(json!({"automation":cloud_control_summary(&response["automation"])}))

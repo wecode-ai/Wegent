@@ -1654,19 +1654,23 @@ export function createHybridWorkbenchServices(
     return savedAutomationsRequest
   }
 
-  const migrateDeviceAutomations = (deviceId: string, items: Automation[]) => {
-    if (
-      migratedDevices.has(deviceId) ||
-      migrateRequests.has(deviceId) ||
-      !items.some(item => !item.taskRequest?.standInOwner && !item.taskRequest?.standInCalendar)
-    )
-      return
+  const isLegacyPersonalAutomation = (item: Automation) =>
+    !item.taskRequest?.standInOwner && !item.taskRequest?.standInCalendar
+
+  const migrateDeviceAutomations = (deviceId: string) => {
+    if (migratedDevices.has(deviceId) || migrateRequests.has(deviceId)) return
     migrateRequests.add(deviceId)
     void serverAutomations
       .migrate(deviceId)
       .then(async () => {
-        migratedDevices.add(deviceId)
         await refreshSavedAutomations()
+        migratedDevices.add(deviceId)
+        const items = rememberedCloudAutomations.get(deviceId) ?? []
+        rememberedCloudAutomations.set(
+          deviceId,
+          items.filter(item => !isLegacyPersonalAutomation(item))
+        )
+        notifyWorkbenchAutomationsChanged()
       })
       .catch(error => {
         console.warn('[Wework] Could not transfer previous device arrangements', {
@@ -1685,10 +1689,13 @@ export function createHybridWorkbenchServices(
         .listAutomations()
         .then(response => {
           const previous = rememberedCloudAutomations.get(deviceId) ?? []
-          rememberAutomationRoutes(deviceId, response.items)
-          rememberedCloudAutomations.set(deviceId, response.items)
-          migrateDeviceAutomations(deviceId, response.items)
-          if (!sameAutomationVersions(previous, response.items)) {
+          const items = migratedDevices.has(deviceId)
+            ? response.items.filter(item => !isLegacyPersonalAutomation(item))
+            : response.items
+          rememberAutomationRoutes(deviceId, items)
+          rememberedCloudAutomations.set(deviceId, items)
+          migrateDeviceAutomations(deviceId)
+          if (!sameAutomationVersions(previous, items)) {
             notifyWorkbenchAutomationsChanged()
           }
         })

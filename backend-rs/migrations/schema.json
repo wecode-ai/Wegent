@@ -483,7 +483,7 @@
     {
       "table": "wework_automation_device_deletions",
       "statements": [
-        "CREATE TABLE wework_automation_device_deletions (\n    user_id BIGINT NOT NULL,\n    sandbox_id VARCHAR(191) COLLATE utf8mb4_bin NOT NULL,\n    state VARCHAR(16) NOT NULL,\n    created_at DATETIME(6) NOT NULL,\n    PRIMARY KEY (user_id, sandbox_id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+        "CREATE TABLE wework_automation_device_deletions (\n    user_id BIGINT NOT NULL,\n    sandbox_id VARCHAR(191) COLLATE utf8mb4_bin NOT NULL,\n    state VARCHAR(16) NOT NULL,\n    created_at DATETIME(6) NOT NULL,\n    check_after DATETIME(6) NULL,\n    PRIMARY KEY (user_id, sandbox_id),\n    KEY ix_wework_automation_delete_check (check_after)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
       ]
     }
   ]

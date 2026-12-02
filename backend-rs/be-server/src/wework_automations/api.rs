@@ -66,14 +66,22 @@ struct PrepareDeletion {
 }
 
 async fn view(app: &AppState, row: &Arrangement) -> Result<Value, FastApiError> {
-    let online = match store::bound_device(app, row.user_id, row.device_record_id)
+    let (online, deleted) = match store::bound_device(app, row.user_id, row.device_record_id)
         .await
         .map_err(store::storage_error)?
     {
-        Some(device) => dispatch::online(app, row.user_id, &device).await,
-        None => false,
+        Some(device) => match store::deletion_state(app, row.user_id, &device)
+            .await
+            .map_err(store::storage_error)?
+            .as_deref()
+        {
+            Some("deleted") => (false, true),
+            Some("deleting") => (false, false),
+            _ => (dispatch::online(app, row.user_id, &device).await, false),
+        },
+        None => (false, true),
     };
-    Ok(row.response(online))
+    Ok(row.response(online, deleted))
 }
 
 #[brz_http_server::get("/api/v1/wework-automations", api_log = false)]

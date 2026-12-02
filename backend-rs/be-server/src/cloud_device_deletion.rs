@@ -53,7 +53,16 @@ pub(crate) async fn delete_cloud_device(
         }
         return Err(error);
     }
-    crate::wework_automations::finish_device_deletion(state, user_id, sandbox).await?;
+    complete_deleted_sandbox(state, redis, user_id, record_id, sandbox).await
+}
+
+pub(crate) async fn complete_deleted_sandbox<R: Redis>(
+    state: &AppState,
+    redis: &R,
+    user_id: i64,
+    record_id: i64,
+    sandbox: &str,
+) -> Result<(), FastApiError> {
     let lock = IdentityLock::acquire(redis, user_id)
         .await
         .map_err(|error| {
@@ -78,7 +87,8 @@ pub(crate) async fn delete_cloud_device(
     outcome.map_err(|_| {
         tracing::warn!(record_id, "cloud device registration cleanup timed out");
         status_unavailable()
-    })?
+    })??;
+    crate::wework_automations::finish_device_deletion(state, user_id, sandbox).await
 }
 
 async fn remove_cloud_records<R: Redis>(

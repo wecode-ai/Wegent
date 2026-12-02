@@ -93,7 +93,14 @@ def verify(engine, url):
             )
         command.stamp(config, "f3a7c9e1b2d4")
         tables = set(inspect(engine).get_table_names())
+        command.upgrade(config, "c83a91d6e427")
+        assert set(inspect(engine).get_table_names()) == tables
         command.upgrade(config, "head")
+        tables |= {
+            "wework_automation_schedules",
+            "wework_automation_runs",
+            "wework_automation_device_deletions",
+        }
         assert set(inspect(engine).get_table_names()) == tables
         assert "plugin_local_sync_operations" not in tables
         assert "plugin_sync_outbox" not in tables

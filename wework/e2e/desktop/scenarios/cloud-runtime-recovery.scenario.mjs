@@ -1,6 +1,5 @@
 import { assertFeedbackModelSnapshot } from '../modules/task-feedback-model-identity.mjs'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createDesktopScenario as createCloudModelRecovery } from './cloud-model-recovery.scenario.mjs'
@@ -24,9 +23,9 @@ import { waitForTranscriptState } from '../modules/transcript-restoration.mjs'
 import { createRuntimeNotificationReconnect } from '../modules/runtime-notification-reconnect.mjs'
 import { createRuntimeImQuestions } from '../modules/runtime-im-questions.mjs'
 import { createCloudQuestionAttachments } from '../modules/cloud-question-attachments.mjs'
+import { createCloudArrangementVerification } from '../modules/cloud-arrangement-verification.mjs'
 
 const PROMPT = 'WEWORK_E2E_CLOUD_STREAM_RECOVERY'
-const ARRANGEMENT = 'WEWORK_E2E_ACCOUNT_OWNED_ARRANGEMENT'
 const PARTIAL = 'CLOUD_STREAM_PARTIAL'
 const COMPLETED = `${PARTIAL}_COMPLETED_WHILE_DISCONNECTED`
 const ASSISTANT = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`
@@ -44,12 +43,13 @@ export function createDesktopScenario(options) {
   const notifications = createRuntimeNotificationReconnect(options)
   const questions = createRuntimeImQuestions(options)
   const questionFiles = createCloudQuestionAttachments(options)
+  const arrangement = createCloudArrangementVerification(options)
   const appEnvironment = { ...existing.appEnvironment }
   let cloud
   let proxy
   let active = false
+  let verifyingArrangement = false
   let finishModel
-  let arrangementModelCalls = 0
 
   return {
     ...existing,
@@ -76,7 +76,8 @@ export function createDesktopScenario(options) {
     async handleHttp(request, response, url) {
       if (await questions.handleHttp(request, response, url)) return true
       if (await notifications.handleHttp(request, response, url)) return true
-      if (!active) return existing.handleHttp?.(request, response, url) ?? false
+      if (!active && !verifyingArrangement)
+        return existing.handleHttp?.(request, response, url) ?? false
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(request)
@@ -93,13 +94,7 @@ export function createDesktopScenario(options) {
         )
         return true
       }
-      if (JSON.stringify(body).includes(ARRANGEMENT)) {
-        arrangementModelCalls++
-        const stream = streamingTextEvents('scheduled-arrangement', 'Done', 'final_answer')
-        response.writeHead(200, { 'content-type': 'text/event-stream' })
-        response.end(createSse([...stream.start, ...stream.finish]))
-        return true
-      }
+      if (arrangement.respond(body, response)) return true
       if (!JSON.stringify(body).includes(PROMPT)) return false
       assert.equal(finishModel, undefined, 'The held cloud model request was duplicated')
       const stream = streamingTextEvents('cloud-stream-recovery', COMPLETED, 'final_answer')
@@ -224,68 +219,11 @@ export function createDesktopScenario(options) {
       await notifications.verify(cloud, control)
       await questions.verify(cloud, control)
 
-      const endpoint = '/api/v1/wework-automations'
-      const api = (path, method = 'GET', body) =>
-        fetchJson(`${cloud.backendUrl}${path}`, {
-          method,
-          ...(body ? { body: JSON.stringify(body) } : {}),
-          headers: {
-            Authorization: `Bearer ${cloud.authToken}`,
-            'Content-Type': 'application/json',
-          },
-        })
-      const { automation } = await api(endpoint, 'POST', {
-        name: ARRANGEMENT,
-        prompt: ARRANGEMENT,
-        schedule: { type: 'interval', value: 1, unit: 'days' },
-        timezone: 'Asia/Shanghai',
-        enabled: true,
-        notificationPolicy: 'never',
-        execution: {
-          mode: 'independent',
-          target: {
-            deviceId: CLOUD_DEVICE_ID,
-            model: {
-              name: CLOUD_PUBLIC_MODEL_NAME,
-              modelType: 'public',
-              namespace: CLOUD_PUBLIC_MODEL_OPTIONS.weworkCloudModelNamespace,
-              resourceUserId: Number(CLOUD_PUBLIC_MODEL_OPTIONS.weworkCloudModelResourceUserId),
-            },
-          },
-        },
-      })
-      const item = `${endpoint}/${automation.id}`
-      active = true
+      verifyingArrangement = true
       try {
-        const requestId = randomUUID()
-        const first = await api(`${item}/runs`, 'POST', { requestId })
-        const retry = await api(`${item}/runs`, 'POST', { requestId })
-        assert.equal(
-          retry.run.id,
-          first.run.id,
-          'The same manual request must reuse its occurrence'
-        )
-        await control.command('navigate', 'body', { value: '/automations' })
-        await control.command('waitFor', `[data-testid="automation-open-${automation.id}"]`, {
-          timeoutMs: options.uiTimeoutMs,
-        })
-        const deadline = Date.now() + 25_000
-        while (arrangementModelCalls === 0 && Date.now() < deadline) {
-          await new Promise(resolve => setTimeout(resolve, 200))
-        }
-        assert.equal(
-          arrangementModelCalls,
-          1,
-          'The cloud arrangement must start exactly one model turn'
-        )
-        const history = await api(`${item}/runs`)
-        assert.deepEqual(
-          history.items.map(run => run.id),
-          [first.run.id]
-        )
+        await arrangement.verify(cloud, control)
       } finally {
-        active = false
-        await api(`${item}?version=${automation.version}`, 'DELETE')
+        verifyingArrangement = false
       }
     },
     async cleanup() {
