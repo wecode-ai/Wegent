@@ -152,6 +152,28 @@ fn chat_authorization_does_not_borrow_grants_from_another_publication() {
 }
 
 #[test]
+fn chat_authorizes_the_published_alias_when_the_builtin_slug_is_requested() {
+    let alias = App {
+        config: row_to_app(&row(
+            "published-ai-table",
+            json!({"name": "Example tables", "toolLoadingMode": "lazy", "authType": "oauth2"}),
+        )),
+        provider_slug: Some("dingtalk_aitable"),
+        ..app("published-ai-table", "lazy", false)
+    };
+    let mut request = request("Chat");
+    request.prompt = json!("Read from dingtalk_aitable.");
+
+    assemble(&mut request, &[alias], false);
+
+    let [authorization] = request.connector_authorization.as_slice() else {
+        panic!("expected the published connector to require authorization");
+    };
+    assert_eq!(authorization.slug, "published-ai-table");
+    assert!(authorization.preflight);
+}
+
+#[test]
 fn chat_mounts_static_and_defers_lazy_without_keywords() {
     let mut request = request("Chat");
     request.system_prompt = "Existing agent instructions.".into();

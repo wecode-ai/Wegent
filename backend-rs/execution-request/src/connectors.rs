@@ -352,19 +352,20 @@ fn requested_authorizations(
     apps.iter()
         .filter(|app| app.needs_authorization())
         .filter_map(|app| {
+            let preflight = direct_target == Some(app.config.slug.as_str());
             let skills = providers
                 .remove(app.config.slug.as_str())
                 .unwrap_or_default();
             let mentioned = [&app.config.slug, &app.config.name]
                 .iter()
                 .any(|target| message.contains(&target.to_lowercase()));
-            (mentioned || keywords_match(message, app) || !skills.is_empty())
-                .then_some((app, skills))
+            (preflight || mentioned || keywords_match(message, app) || !skills.is_empty())
+                .then_some((app, preflight, skills))
         })
-        .map(|(app, skills)| ConnectorAuthorization {
+        .map(|(app, preflight, skills)| ConnectorAuthorization {
             slug: app.config.slug.clone(),
             name: app.config.name.clone(),
-            preflight: direct_target == Some(app.config.slug.as_str()),
+            preflight,
             personal_skills: skills
                 .iter()
                 .filter(|(_, personal)| *personal)
@@ -411,9 +412,19 @@ fn directly_requested_connector<'a>(apps: &'a [App], message: &str) -> Option<&'
         *end = farthest_end;
     }
     // Prefer exact slugs before interpreting a trailing period as punctuation.
-    for allow_trailing_period in [false, true] {
+    for (allow_trailing_period, use_provider_slug) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
         let mut candidates = apps.iter().filter(|app| {
-            let slug = app.config.slug.to_lowercase();
+            let slug = if use_provider_slug {
+                let Some(alias) = app.provider_slug else {
+                    return false;
+                };
+                alias
+            } else {
+                &app.config.slug
+            }
+            .to_lowercase();
             message.match_indices(&slug).any(|(start, _)| {
                 let before_end =
                     name_mentions.partition_point(|(offset, _)| *offset < start + slug.len());
