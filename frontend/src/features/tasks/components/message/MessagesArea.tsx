@@ -1058,7 +1058,27 @@ function MessagesArea({
         }
         return
       }
-      await onSendMessageWithModel?.(original.content, selectedModel, original.contexts, {
+      let contexts = original.contexts
+      if (original.attachments?.length) {
+        const attachmentIds = new Set(
+          contexts?.filter(context => context.context_type === 'attachment').map(({ id }) => id)
+        )
+        contexts = [...(contexts ?? [])]
+        for (const attachment of original.attachments) {
+          if (attachmentIds.has(attachment.id)) continue
+          attachmentIds.add(attachment.id)
+          contexts.push({
+            id: attachment.id,
+            context_type: 'attachment',
+            name: attachment.filename,
+            status: attachment.status,
+            file_extension: attachment.file_extension,
+            file_size: attachment.file_size,
+            mime_type: attachment.mime_type,
+          })
+        }
+      }
+      await onSendMessageWithModel?.(original.content, selectedModel, contexts, {
         preserveDraft: true,
       })
     },

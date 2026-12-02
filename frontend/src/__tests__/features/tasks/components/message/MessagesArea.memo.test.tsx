@@ -352,6 +352,26 @@ describe('MessagesArea memoization', () => {
       .mockResolvedValue([connectedApp])
     const task = { id: 707, title: 'Task 707', status: 'COMPLETED' }
     mockTaskSession.selectedTaskDetail = task
+    const storedAttachment = {
+      id: 24,
+      filename: 'original.txt',
+      file_size: 120,
+      mime_type: 'text/plain',
+      status: 'ready' as const,
+      file_extension: 'txt',
+      created_at: '2026-01-01T00:00:00Z',
+    }
+    const existingContext = {
+      id: 25,
+      context_type: 'attachment' as const,
+      name: 'new-format.txt',
+      status: 'ready' as const,
+    }
+    mockMessages[0] = {
+      ...mockMessages[0],
+      attachments: [storedAttachment, { ...storedAttachment, id: 25 }],
+      contexts: [existingContext],
+    }
     mockMessages[1] = {
       ...mockMessages[1],
       content: 'connector_auth_required connectorSlug=docs',
@@ -384,9 +404,15 @@ describe('MessagesArea memoization', () => {
       expect(onSendMessageWithModel).not.toHaveBeenCalled()
 
       await continueLastMessage()
-      expect(onSendMessageWithModel).toHaveBeenCalledWith('hello', selectedModel, undefined, {
-        preserveDraft: true,
-      })
+      expect(onSendMessageWithModel).toHaveBeenCalledWith(
+        'hello',
+        selectedModel,
+        [
+          existingContext,
+          expect.objectContaining({ id: 24, context_type: 'attachment', name: 'original.txt' }),
+        ],
+        { preserveDraft: true }
+      )
 
       const nextQuestion: DisplayMessage = {
         id: 'user-new',
