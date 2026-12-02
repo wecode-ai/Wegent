@@ -681,7 +681,7 @@ export function createDesktopScenario({
   let finished = false
   let start
   let pids
-  let readRendererMetrics
+  let readSingleTaskRendererMetrics
   let singleTaskStartMetrics
   let markSingleTask
   const singleModelRequest = Promise.withResolvers()
@@ -852,7 +852,7 @@ export function createDesktopScenario({
       started = true
       singleModelRequest.resolve()
       if (markSingleTask) await markSingleTask('single-task-start')
-      singleTaskStartMetrics = await readRendererMetrics?.()
+      singleTaskStartMetrics = await readSingleTaskRendererMetrics?.()
       start = await cpuSnapshot(pids)
       await emitStream(response, 'wework-benchmark-response', {
         beforeCompletion: singleStreamCompletion.promise,
@@ -1046,6 +1046,22 @@ export function createDesktopScenario({
           recording = true
           if (threadTiming) markSingleTask = mark
         }
+        await mark('idle-start')
+        const idleStart = await cpuSnapshot(pids)
+        for (let i = 0; i < idleSamples; i++) {
+          await sampleHeap('idle')
+          await delay(sampleIntervalMs)
+        }
+        const idleEnd = await cpuSnapshot(pids)
+        await mark('idle-end')
+        const idleMaintenanceEnd = await readStartupMaintenance(control, readCatalogActivity)
+        if (measureProcesses) await sampleProcesses('idle')
+        assert.ok(
+          await evaluate("PerformanceObserver.supportedEntryTypes.includes('longtask')"),
+          'The renderer does not support long-task timing'
+        )
+        await evaluate(`(${installTurnUpdateProbe.toString()})()`)
+        probingTurnUpdates = true
         if (enforceBudgets) {
           await command('Performance.enable', { timeDomain: 'timeTicks' })
           const { metrics } = await command('Performance.getMetrics')
@@ -1056,13 +1072,13 @@ export function createDesktopScenario({
           )
           // The failure-only capture owns V8 profiling, which consumes renderer CPU.
           // Keep endpoint diagnostics outside the process CPU measurement window.
-          readRendererMetrics = async () => {
+          readSingleTaskRendererMetrics = async () => {
             const system = { availableParallelism: availableParallelism(), loadAverage: loadavg() }
             try {
               const { metrics } = await withTimeout(
                 command('Performance.getMetrics'),
                 2000,
-                'The renderer did not report CPU diagnostics'
+                'The renderer did not report single-task CPU diagnostics'
               )
               return {
                 system,
@@ -1073,25 +1089,6 @@ export function createDesktopScenario({
             }
           }
         }
-
-        await mark('idle-start')
-        const idleStartMetrics = await readRendererMetrics?.()
-        const idleStart = await cpuSnapshot(pids)
-        for (let i = 0; i < idleSamples; i++) {
-          await sampleHeap('idle')
-          await delay(sampleIntervalMs)
-        }
-        const idleEnd = await cpuSnapshot(pids)
-        const idleEndMetrics = await readRendererMetrics?.()
-        await mark('idle-end')
-        const idleMaintenanceEnd = await readStartupMaintenance(control, readCatalogActivity)
-        if (measureProcesses) await sampleProcesses('idle')
-        assert.ok(
-          await evaluate("PerformanceObserver.supportedEntryTypes.includes('longtask')"),
-          'The renderer does not support long-task timing'
-        )
-        await evaluate(`(${installTurnUpdateProbe.toString()})()`)
-        probingTurnUpdates = true
 
         const controller = new AbortController()
         const collect = async () => {
@@ -1129,7 +1126,7 @@ export function createDesktopScenario({
             const end = await cpuSnapshot(pids)
             controller.abort()
             if (markSingleTask) await markSingleTask('single-task-end')
-            const endMetrics = await readRendererMetrics?.()
+            const endMetrics = await readSingleTaskRendererMetrics?.()
             return { end, endMetrics }
           } finally {
             singleStreamCompletion.resolve()
@@ -1215,10 +1212,7 @@ export function createDesktopScenario({
           measurements,
           startupMaintenance,
           idleMaintenanceEnd,
-          idleWindow: {
-            start: { ...idleStart, ...idleStartMetrics },
-            end: { ...idleEnd, ...idleEndMetrics },
-          },
+          idleWindow: { start: idleStart, end: idleEnd },
           singleTaskWindow: {
             start: { ...start, ...singleTaskStartMetrics },
             end: { ...end, ...endMetrics },

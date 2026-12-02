@@ -14,11 +14,9 @@ function Conversation({
   onFirstLayout,
   onBatchLayout,
   onRepeatLayout,
-  onResizeYield,
 }: {
   cachedSize?: number
   onRepeatLayout?: () => void
-  onResizeYield?: () => void
   onFirstLayout: (size?: number) => void
   onBatchLayout: (
     rowCount: number,
@@ -72,11 +70,7 @@ function Conversation({
     if (!list || !rows.length || requestedBatch.current) return
     requestedBatch.current = true
     const attached = () => Array.from(list.querySelectorAll<HTMLElement>(rowSelector))
-    measureRows(attached(), settled => {
-      if (!settled) {
-        onResizeYield?.()
-        return
-      }
+    measureRows(attached(), () => {
       const measuredRows = attached()
       // A queued native observation from a different width may arrive after
       // the resize batch. It must resolve to the current DOM height.
@@ -102,7 +96,7 @@ function Conversation({
         certifiedSize.current
       )
     })
-  }, [measureRows, onBatchLayout, onResizeYield, rows, virtualizer])
+  }, [measureRows, onBatchLayout, rows, virtualizer])
   return (
     <div ref={scrollElementRef} data-viewport>
       <div ref={listRef}>
@@ -116,9 +110,7 @@ function Conversation({
           onClick={() =>
             measureRows(
               Array.from(listRef.current!.querySelectorAll<HTMLElement>(rowSelector)),
-              settled => {
-                if (settled) onRepeatLayout()
-              }
+              onRepeatLayout
             )
           }
         >
@@ -163,13 +155,10 @@ test.each([
       return new DOMRect(0, 0, 640, this.matches(rowSelector) ? rowHeight : this.clientHeight)
     })
     try {
-      let time = 0
-      const clock =
-        repeatAfterMs && vi.spyOn(performance, 'now').mockImplementation(() => (time += 8))
+      const clock = repeatAfterMs && vi.spyOn(performance, 'now').mockReturnValue(100)
       const onRepeatLayout = repeatAfterMs ? vi.fn() : undefined
       const onFirstLayout = vi.fn()
       const onBatchLayout = vi.fn()
-      const onResizeYield = vi.fn(() => expect(onBatchLayout).not.toHaveBeenCalled())
       await act(async () =>
         root.render(
           <Conversation
@@ -177,7 +166,6 @@ test.each([
             onFirstLayout={onFirstLayout}
             onBatchLayout={onBatchLayout}
             onRepeatLayout={onRepeatLayout}
-            onResizeYield={onResizeYield}
           />
         )
       )
@@ -195,8 +183,7 @@ test.each([
       )
 
       if (repeatAfterMs && clock && onRepeatLayout) {
-        expect(onResizeYield).toHaveBeenCalled()
-        clock.mockReturnValue(time + repeatAfterMs)
+        clock.mockReturnValue(100 + repeatAfterMs)
         // Keep any requested frame pending so only microtasks can complete this batch.
         vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
         await act(async () => {

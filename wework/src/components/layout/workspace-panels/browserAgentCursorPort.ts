@@ -64,7 +64,6 @@ export function createBrowserAgentCursorPort() {
         })
       }
       diagnostic('bind', { visible: cursor?.visible, hasOwnership: ownership !== null })
-      let arrivalPending = false
       if (currentLabel !== label) {
         currentLabel = label
         acknowledgedSequence = 0
@@ -76,7 +75,6 @@ export function createBrowserAgentCursorPort() {
         if (lease !== binding) return
         diagnostic('unbind', {
           animationPending: animationFrame !== null,
-          arrivalPending,
         })
         lease = null
         stop()
@@ -89,27 +87,15 @@ export function createBrowserAgentCursorPort() {
         clearRipples()
         return cleanup
       }
-      const scheduleArrival = () => {
-        if (cursor.moveSequence <= acknowledgedSequence) {
-          diagnostic('already-acknowledged', { acknowledgedSequence })
-          return
-        }
-        const scheduledAt = performance.now()
-        arrivalPending = true
-        diagnostic('arrival-scheduled')
-        // Finish the current DOM commit without competing for another timer turn.
-        queueMicrotask(() => {
-          arrivalPending = false
-          if (!isCurrent()) return
-          diagnostic('arrival-fired', { elapsedMs: performance.now() - scheduledAt })
-          acknowledgedSequence = cursor.moveSequence
-          void notifyEmbeddedBrowserAgentCursorArrived(label, cursor.moveSequence)
-            .then(() => diagnostic('acknowledged', { elapsedMs: performance.now() - scheduledAt }))
-            .catch(error => {
-              diagnostic('acknowledgement-failed')
-              console.error('Failed to acknowledge embedded browser agent cursor:', error)
-            })
-        })
+      const acknowledgeArrival = () => {
+        if (!isCurrent() || cursor.moveSequence <= acknowledgedSequence) return
+        acknowledgedSequence = cursor.moveSequence
+        void notifyEmbeddedBrowserAgentCursorArrived(label, cursor.moveSequence)
+          .then(() => diagnostic('acknowledged'))
+          .catch(error => {
+            diagnostic('acknowledgement-failed')
+            console.error('Failed to acknowledge embedded browser agent cursor:', error)
+          })
       }
       const point: CursorPoint = {
         x: Math.max(0, cursor.x * scale),
@@ -154,15 +140,11 @@ export function createBrowserAgentCursorPort() {
       element.dataset.visible = 'true'
       element.style.opacity = '1'
 
-      const finishMovement = () => {
-        animationFrame = null
+      if (!shouldMove || !previous) {
         currentPoint = point
         renderCursor(element, motionElement, point, 0, 1)
-        scheduleArrival()
+        acknowledgeArrival()
         triggerArrivalFeedback()
-      }
-      if (!shouldMove || !previous) {
-        finishMovement()
         return cleanup
       }
 
@@ -170,13 +152,10 @@ export function createBrowserAgentCursorPort() {
       const control = curved ? curveControlPoint(previous, point, element.parentElement) : null
       const responseSeconds = curved ? Math.min(0.28, 0.21 + distance / 6_000) : 0.19
       const maxDurationMs = responseSeconds * CURSOR_SPRING_MAX_DURATION_MULTIPLIER
-      // IPC delivery and renderer commits can consume the entire motion budget.
-      const eventAgeMs = Math.max(0, Date.now() - cursor.createdAtUnixMs)
-      if (eventAgeMs >= maxDurationMs) {
-        finishMovement()
-        return cleanup
-      }
-      const startedAt = performance.now() - eventAgeMs
+      // Include host-to-renderer delivery time in the motion timeline. A queued
+      // move may already have reached its destination when the overlay binds.
+      const now = performance.now()
+      const startedAt = now - Math.max(0, Date.now() - cursor.createdAtUnixMs)
       const animate = (now: number) => {
         if (!isCurrent()) return
         const elapsedMs = Math.max(0, now - startedAt)
@@ -198,12 +177,16 @@ export function createBrowserAgentCursorPort() {
         currentPoint = nextPoint
         renderCursor(element, motionElement, nextPoint, rotation, 1 - motionAmount * 0.12)
         if (progress >= CURSOR_ARRIVAL_PROGRESS_THRESHOLD || elapsedMs >= maxDurationMs) {
-          finishMovement()
+          animationFrame = null
+          currentPoint = point
+          renderCursor(element, motionElement, point, 0, 1)
+          acknowledgeArrival()
+          triggerArrivalFeedback()
           return
         }
         animationFrame = window.requestAnimationFrame(animate)
       }
-      animationFrame = window.requestAnimationFrame(animate)
+      animate(now)
 
       return cleanup
     },

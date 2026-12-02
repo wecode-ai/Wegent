@@ -5,6 +5,7 @@ import * as Clipboard from 'expo-clipboard'
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useRef,
   useState,
@@ -26,6 +27,7 @@ import { hasAppendedUserMessage } from '@/domain/messageListScroll'
 import { buildThinkingPreview } from '@/domain/messagePresentation'
 import { pendingMobileUserInput } from '@/domain/requestUserInput'
 import type { Attachment, ChatFileChangesSummary, ChatMessage } from '@/types/runtime'
+import { OutputCopyContext } from '@/telemetry/outputCopyContext'
 import { AssistantMarkdown } from './AssistantMarkdown'
 import { ErrorNotice } from './errors/ErrorNotice'
 import { MessageContextMenu, type MessageMenuAnchor } from './MessageContextMenu'
@@ -277,6 +279,7 @@ const Message = memo(
     pendingInputKeys: ReadonlySet<string>
   } & RequestUserInputHandlers) {
     const theme = useTheme()
+    const recordOutputCopy = useContext(OutputCopyContext)
 
     if (message.role === 'user') {
       return (
@@ -320,7 +323,14 @@ const Message = memo(
           onRequestUserInputSkip={onRequestUserInputSkip}
         />
         {message.content ? (
-          <AssistantMarkdown streaming={message.status === 'streaming'}>
+          <AssistantMarkdown
+            streaming={message.status === 'streaming'}
+            onOutputCopied={
+              message.role === 'assistant' && message.status === 'completed'
+                ? recordOutputCopy
+                : undefined
+            }
+          >
             {message.content}
           </AssistantMarkdown>
         ) : null}

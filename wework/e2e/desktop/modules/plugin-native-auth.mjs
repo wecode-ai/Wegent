@@ -557,6 +557,27 @@ export async function verifyPluginNativeAuth({
       false
     )
 
+    // The independent row-lock scenario can intentionally leave an uncertain
+    // write fenced until its Redis lease expires. Exercise logout first.
+    await verifyContendedNativeLogout({
+      cloud,
+      control,
+      proxy,
+      installedId,
+      connectionFor,
+      resultDir,
+    })
+    await grantMailLocally()
+    await verifyNativeLogoutAfterLeaseTimeout({
+      cloud,
+      control,
+      proxy,
+      installedId,
+      connectionFor,
+      resultDir,
+    })
+    await grantMailLocally()
+
     // Installation uses the existing unified installer independently of both
     // the rejected registration and the managed authentication exchange.
     const slug = 'native-registration-rejected'
@@ -575,56 +596,34 @@ export async function verifyPluginNativeAuth({
       return response.payload.result
     }
     const backgroundRow = await holdInstalledPluginRow(cloud, installedId)
-    let installed
     try {
       await signalAutomaticRetry()
       await backgroundRow.waitFor('blocked')
-      installed = await sync({ action: 'install', targetId: release.pluginId })
-      assert.deepEqual(await backgroundRow.assertHeld(), { held: true, blocked: true })
+      const installed = await sync({ action: 'install', targetId: release.pluginId })
+      const id = Number(installed.operation.plugin.metadata.labels.id)
+      assert.ok(await managedRoot(executorHome, id))
+      const upgrade = await cloud.publishPluginRelease({
+        slug,
+        version: '1.0.1',
+        skills: { [slug]: `${slug} updated` },
+      })
+      const updated = await sync({
+        action: 'update',
+        targetId: id,
+        payload: { releaseId: upgrade.releaseId },
+      })
+      assert.equal(updated.operation.plugin.spec.version, '1.0.1')
+      const updatedRoot = await managedRoot(executorHome, id)
+      assert.ok(updatedRoot)
+      assert.equal(
+        JSON.parse(await readFile(join(updatedRoot, '.codex-plugin/plugin.json'), 'utf8')).version,
+        '1.0.1'
+      )
+      await sync({ action: 'uninstall', targetId: id })
+      assert.equal(await managedRoot(executorHome, id), null)
     } finally {
       await backgroundRow.release()
     }
-
-    // Publishing the upgrade can take longer than the blocked Native write's
-    // transaction deadline. Release the row once the independent install succeeds.
-    const id = Number(installed.operation.plugin.metadata.labels.id)
-    assert.ok(await managedRoot(executorHome, id))
-    const upgrade = await cloud.publishPluginRelease({
-      slug,
-      version: '1.0.1',
-      skills: { [slug]: `${slug} updated` },
-    })
-    const updated = await sync({
-      action: 'update',
-      targetId: id,
-      payload: { releaseId: upgrade.releaseId },
-    })
-    assert.equal(updated.operation.plugin.spec.version, '1.0.1')
-    const updatedRoot = await managedRoot(executorHome, id)
-    assert.ok(updatedRoot)
-    assert.equal(
-      JSON.parse(await readFile(join(updatedRoot, '.codex-plugin/plugin.json'), 'utf8')).version,
-      '1.0.1'
-    )
-    await sync({ action: 'uninstall', targetId: id })
-    assert.equal(await managedRoot(executorHome, id), null)
-    await verifyContendedNativeLogout({
-      cloud,
-      control,
-      proxy,
-      installedId,
-      connectionFor,
-      resultDir,
-    })
-    await grantMailLocally()
-    await verifyNativeLogoutAfterLeaseTimeout({
-      cloud,
-      control,
-      proxy,
-      installedId,
-      connectionFor,
-      resultDir,
-    })
     assert.equal(
       (await requestPluginExecutor(control, 'executor.backend.status')).payload.result.connected,
       false

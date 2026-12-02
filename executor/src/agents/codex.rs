@@ -475,6 +475,14 @@ impl CodexAppServerClient {
         self.home.is_some()
     }
 
+    pub(crate) fn binary(&self) -> &str {
+        &self.binary
+    }
+
+    pub(crate) async fn binary_available(&self) -> bool {
+        Path::new(&self.binary).is_file() || self.state.lock().await.process.is_some()
+    }
+
     fn process_environment(
         &self,
         runtime: &BTreeMap<String, String>,
@@ -1779,6 +1787,7 @@ struct CodexNotificationHub {
     mcp_recovery: Arc<mcp_recovery::McpRecovery>,
     pending_server_interactions: Arc<StdMutex<HashMap<String, PendingServerInteraction>>>,
     thread_activity_changed: Arc<tokio::sync::Notify>,
+    closed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl CodexNotificationHub {
@@ -1805,7 +1814,12 @@ impl CodexNotificationHub {
             mcp_recovery: Arc::new(mcp_recovery::McpRecovery::default()),
             pending_server_interactions: Arc::default(),
             thread_activity_changed,
+            closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::Acquire)
     }
 
     fn subscribe_all(&self) -> broadcast::Receiver<CodexNotification> {
@@ -1952,7 +1966,7 @@ impl CodexAppServerProcess {
     }
 
     fn has_exited(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(Some(_)))
+        matches!(self.child.try_wait(), Ok(Some(_))) || self.notifications.is_closed()
     }
 }
 
@@ -2417,6 +2431,9 @@ fn log_codex_mcp_startup_status(message: &Value, process_generation: u64) {
 }
 
 async fn notify_shared_process_closed(notifications: &CodexNotificationHub, message: &str) {
+    notifications
+        .closed
+        .store(true, std::sync::atomic::Ordering::Release);
     notifications
         .pending_server_interactions
         .lock()
