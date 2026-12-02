@@ -1,3 +1,5 @@
+import { createCloudActionConfirmation } from '../modules/stand-in-cloud-action-confirmation.mjs'
+import { join } from 'node:path'
 import { verifyArchivedStandInNotification } from '../modules/stand-in-archived-notification.mjs'
 import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import {
@@ -71,6 +73,7 @@ export function createDesktopScenario({
   let requests = 0
   let agentRequests = 0
   let assignmentDelivery
+  let actionConfirmation
   let user
   let project
   let workspace
@@ -163,16 +166,19 @@ export function createDesktopScenario({
         !['prewarm', 'compaction'].includes(codexRequestKind(body))
       )
         agentRequests += 1
+      const actionEvents = actionConfirmation?.respond(body)
       const id = `${MARKER}-${Date.now()}`
       response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
       response.end(
         createSse([
           responseCreated(id),
-          assistantMessage(
-            latestModelInputText(body).includes(NOTIFICATION_FOLLOW_UP)
-              ? NOTIFICATION_REPLY
-              : '任务已核对，请检查结果。'
-          ),
+          ...(actionEvents ?? [
+            assistantMessage(
+              latestModelInputText(body).includes(NOTIFICATION_FOLLOW_UP)
+                ? NOTIFICATION_REPLY
+                : '任务已核对，请检查结果。'
+            ),
+          ]),
           responseCompleted(id),
         ])
       )
@@ -652,6 +658,18 @@ export function createDesktopScenario({
         )
         assert.equal(agentRequests, requestsBeforeArchive, 'The archived assignment ran again')
         assignmentDelivery = { local, cloud }
+        actionConfirmation = createCloudActionConfirmation(
+          join(cloudEnvironment.runtimeWorkspaceRoot, 'cloud-stand-in-confirmation')
+        )
+        await actionConfirmation.verify({
+          control,
+          rpc: cloudRpc,
+          userId: user.id,
+          deviceId: cloud.deviceId,
+          projectId: String(project.id),
+          uiTimeoutMs,
+          modelResponseTimeoutMs,
+        })
       } finally {
         socket.disconnect()
       }
