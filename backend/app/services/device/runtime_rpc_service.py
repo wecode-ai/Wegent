@@ -219,6 +219,15 @@ class RuntimeRpcService:
     ) -> dict[str, Any]:
         """Call `runtime:rpc` on an online local executor and return its result."""
 
+        if method in (
+            "runtime.automations.execute_cloud",
+            "runtime.automations.transfer_cloud",
+        ):
+            raise RuntimeRpcError(
+                "Cloud arrangement lifecycle is managed by the backend",
+                code="permission_denied",
+            )
+
         normalized_timeout = self._normalize_timeout(timeout_seconds)
         try:
             route = await runtime_route_resolver.resolve(

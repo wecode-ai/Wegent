@@ -1,5 +1,5 @@
 {
-  "revision": "c83a91d6e427",
+  "revision": "3cf18a92d760",
   "tables": [
     {
       "table": "background_executions",
@@ -466,6 +466,24 @@
         "CREATE INDEX ix_wiki_contents_generation_id ON wiki_contents (generation_id)",
         "CREATE INDEX ix_wiki_contents_id ON wiki_contents (id)",
         "CREATE INDEX ix_wiki_contents_type ON wiki_contents (type)"
+      ]
+    },
+    {
+      "table": "wework_automation_schedules",
+      "statements": [
+        "CREATE TABLE wework_automation_schedules (\n    automation_id BIGINT NOT NULL PRIMARY KEY,\n    user_id BIGINT NOT NULL,\n    device_record_id BIGINT NOT NULL,\n    version BIGINT NOT NULL DEFAULT 1,\n    next_run_at DATETIME(6) NULL,\n    last_run_at DATETIME(6) NULL,\n    imported_device_id BIGINT NULL,\n    imported_automation_id VARCHAR(128) COLLATE utf8mb4_bin NULL,\n    UNIQUE KEY uq_wework_automation_import (user_id, imported_device_id, imported_automation_id),\n    KEY ix_wework_automation_user (user_id, automation_id),\n    KEY ix_wework_automation_due (next_run_at, automation_id),\n    KEY ix_wework_automation_device (device_record_id, user_id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+      ]
+    },
+    {
+      "table": "wework_automation_runs",
+      "statements": [
+        "CREATE TABLE wework_automation_runs (\n    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,\n    automation_id BIGINT NOT NULL,\n    user_id BIGINT NOT NULL,\n    device_record_id BIGINT NOT NULL,\n    device_id VARCHAR(255) NOT NULL,\n    definition_version BIGINT NOT NULL,\n    request_key VARCHAR(191) COLLATE utf8mb4_bin NOT NULL,\n    trigger_type VARCHAR(16) NOT NULL,\n    scheduled_for DATETIME(6) NOT NULL,\n    task_id VARCHAR(255) NULL,\n    runtime_instance_id VARCHAR(255) NULL,\n    admission_token CHAR(36) COLLATE ascii_bin NULL,\n    status VARCHAR(24) NOT NULL,\n    reason VARCHAR(255) NULL,\n    created_at DATETIME(6) NOT NULL,\n    updated_at DATETIME(6) NOT NULL,\n    check_after DATETIME(6) NULL,\n    UNIQUE KEY uq_wework_automation_run (automation_id, request_key),\n    KEY ix_wework_automation_history (automation_id, id),\n    KEY ix_wework_automation_check (check_after, id),\n    KEY ix_wework_automation_device_runs (device_record_id, status)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+      ]
+    },
+    {
+      "table": "wework_automation_device_deletions",
+      "statements": [
+        "CREATE TABLE wework_automation_device_deletions (\n    user_id BIGINT NOT NULL,\n    sandbox_id VARCHAR(191) COLLATE utf8mb4_bin NOT NULL,\n    state VARCHAR(16) NOT NULL,\n    created_at DATETIME(6) NOT NULL,\n    PRIMARY KEY (user_id, sandbox_id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
       ]
     }
   ]

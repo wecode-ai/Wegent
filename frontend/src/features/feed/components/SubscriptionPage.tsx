@@ -20,6 +20,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import type { Subscription } from '@/types/subscription'
 import { loadEditableSubscription } from './subscription-form/load-editable-subscription'
 import { createLatestRequestGuard } from '@/utils/latest-request-guard'
+import { WeworkAutomationList } from './WeworkAutomationList'
 
 const SubscriptionTimeline = dynamic(
   () => import('./SubscriptionTimeline').then(module => module.SubscriptionTimeline),
@@ -59,7 +60,12 @@ export type FeedTabValue = 'all' | 'discover' | 'market' | 'mine'
 /**
  * Sub-tab type for "mine" tab
  */
-type MineSubTabValue = 'my_created' | 'my_following' | 'shared_to_me' | 'my_rentals'
+type MineSubTabValue =
+  | 'my_created'
+  | 'my_following'
+  | 'shared_to_me'
+  | 'my_rentals'
+  | 'wework_automations'
 
 function SubscriptionPageContent() {
   const { t } = useTranslation('feed')
@@ -332,6 +338,9 @@ function SubscriptionPageContent() {
                   >
                     {t('tabs_my_rentals')}
                   </TabsTrigger>
+                  <TabsTrigger value="wework_automations" data-testid="wework-automations-tab">
+                    {t('wework_automations')}
+                  </TabsTrigger>
                 </TabsList>
               </Tabs>
             </div>
@@ -347,6 +356,7 @@ function SubscriptionPageContent() {
               {mineSubTab === 'my_following' && <FollowingSubscriptionList followType="direct" />}
               {mineSubTab === 'shared_to_me' && <FollowingSubscriptionList followType="invited" />}
               {mineSubTab === 'my_rentals' && <RentalSubscriptionList />}
+              {mineSubTab === 'wework_automations' && <WeworkAutomationList />}
             </div>
           </div>
         )}

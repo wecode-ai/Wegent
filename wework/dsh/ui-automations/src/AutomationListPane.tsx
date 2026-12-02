@@ -426,9 +426,13 @@ function AutomationRow({
             <span className="truncate text-sm font-medium">{automation.name}</span>
             <span className="shrink-0 rounded-md bg-muted px-2 py-0.5 text-xs text-text-secondary">
               {t(
-                automation.enabled
-                  ? 'todo.automation_filter_active'
-                  : 'todo.automation_filter_paused'
+                automation.bindingStatus === 'needs_binding'
+                  ? 'todo.automation_status_needs_binding'
+                  : automation.bindingStatus === 'offline'
+                    ? 'todo.automation_status_offline'
+                    : automation.enabled
+                      ? 'todo.automation_filter_active'
+                      : 'todo.automation_filter_paused'
               )}
             </span>
           </span>
@@ -438,7 +442,7 @@ function AutomationRow({
           >
             {formatScheduleSummary(automation.schedule, locale, t)}
           </span>
-          {automation.enabled && (
+          {automation.enabled && automation.bindingStatus !== 'needs_binding' && (
             <span className="mt-1 block text-xs text-text-tertiary">
               {t('todo.automation_next_run_at', {
                 time: formatNextRun(automation, locale) ?? t('todo.automation_waiting_schedule'),

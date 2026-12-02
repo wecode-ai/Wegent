@@ -1,5 +1,6 @@
 import { assertFeedbackModelSnapshot } from '../modules/task-feedback-model-identity.mjs'
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createDesktopScenario as createCloudModelRecovery } from './cloud-model-recovery.scenario.mjs'
@@ -25,6 +26,7 @@ import { createRuntimeImQuestions } from '../modules/runtime-im-questions.mjs'
 import { createCloudQuestionAttachments } from '../modules/cloud-question-attachments.mjs'
 
 const PROMPT = 'WEWORK_E2E_CLOUD_STREAM_RECOVERY'
+const ARRANGEMENT = 'WEWORK_E2E_ACCOUNT_OWNED_ARRANGEMENT'
 const PARTIAL = 'CLOUD_STREAM_PARTIAL'
 const COMPLETED = `${PARTIAL}_COMPLETED_WHILE_DISCONNECTED`
 const ASSISTANT = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`
@@ -47,6 +49,7 @@ export function createDesktopScenario(options) {
   let proxy
   let active = false
   let finishModel
+  let arrangementModelCalls = 0
 
   return {
     ...existing,
@@ -88,6 +91,13 @@ export function createDesktopScenario(options) {
             responseCompleted('cloud-question'),
           ])
         )
+        return true
+      }
+      if (JSON.stringify(body).includes(ARRANGEMENT)) {
+        arrangementModelCalls++
+        const stream = streamingTextEvents('scheduled-arrangement', 'Done', 'final_answer')
+        response.writeHead(200, { 'content-type': 'text/event-stream' })
+        response.end(createSse([...stream.start, ...stream.finish]))
         return true
       }
       if (!JSON.stringify(body).includes(PROMPT)) return false
@@ -213,6 +223,70 @@ export function createDesktopScenario(options) {
       }
       await notifications.verify(cloud, control)
       await questions.verify(cloud, control)
+
+      const endpoint = '/api/v1/wework-automations'
+      const api = (path, method = 'GET', body) =>
+        fetchJson(`${cloud.backendUrl}${path}`, {
+          method,
+          ...(body ? { body: JSON.stringify(body) } : {}),
+          headers: {
+            Authorization: `Bearer ${cloud.authToken}`,
+            'Content-Type': 'application/json',
+          },
+        })
+      const { automation } = await api(endpoint, 'POST', {
+        name: ARRANGEMENT,
+        prompt: ARRANGEMENT,
+        schedule: { type: 'interval', value: 1, unit: 'days' },
+        timezone: 'Asia/Shanghai',
+        enabled: true,
+        notificationPolicy: 'never',
+        execution: {
+          mode: 'independent',
+          target: {
+            deviceId: CLOUD_DEVICE_ID,
+            model: {
+              name: CLOUD_PUBLIC_MODEL_NAME,
+              modelType: 'public',
+              namespace: CLOUD_PUBLIC_MODEL_OPTIONS.weworkCloudModelNamespace,
+              resourceUserId: Number(CLOUD_PUBLIC_MODEL_OPTIONS.weworkCloudModelResourceUserId),
+            },
+          },
+        },
+      })
+      const item = `${endpoint}/${automation.id}`
+      active = true
+      try {
+        const requestId = randomUUID()
+        const first = await api(`${item}/runs`, 'POST', { requestId })
+        const retry = await api(`${item}/runs`, 'POST', { requestId })
+        assert.equal(
+          retry.run.id,
+          first.run.id,
+          'The same manual request must reuse its occurrence'
+        )
+        await control.command('navigate', 'body', { value: '/automations' })
+        await control.command('waitFor', `[data-testid="automation-open-${automation.id}"]`, {
+          timeoutMs: options.uiTimeoutMs,
+        })
+        const deadline = Date.now() + 25_000
+        while (arrangementModelCalls === 0 && Date.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 200))
+        }
+        assert.equal(
+          arrangementModelCalls,
+          1,
+          'The cloud arrangement must start exactly one model turn'
+        )
+        const history = await api(`${item}/runs`)
+        assert.deepEqual(
+          history.items.map(run => run.id),
+          [first.run.id]
+        )
+      } finally {
+        active = false
+        await api(`${item}?version=${automation.version}`, 'DELETE')
+      }
     },
     async cleanup() {
       const errors = []

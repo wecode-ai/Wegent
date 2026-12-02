@@ -181,7 +181,7 @@ mod tests {
     fn checked_in_graph_preserves_all_legacy_revisions() {
         let graph = Graph::load().unwrap();
         assert_eq!(graph.revisions.len(), 67);
-        assert_eq!(graph.head, "c83a91d6e427");
+        assert_eq!(graph.head, "3cf18a92d760");
         assert_eq!(
             graph
                 .revisions

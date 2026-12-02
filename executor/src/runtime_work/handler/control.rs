@@ -548,7 +548,7 @@ fn backend_error_detail(body: &str) -> String {
     text.chars().take(1000).collect()
 }
 
-fn restricted_execution(link: &RuntimeTaskLink) -> bool {
+pub(super) fn restricted_execution(link: &RuntimeTaskLink) -> bool {
     workbench_control::restricted_origin(link.runtime_handle.get("origin"))
 }
 
@@ -586,7 +586,7 @@ fn control_target_restriction(device: &str, task: &str, origin: Option<&Value>) 
     )
 }
 
-fn cloud_bound(link: &RuntimeTaskLink) -> bool {
+pub(super) fn cloud_bound(link: &RuntimeTaskLink) -> bool {
     if link.runtime_handle["origin"]["projectStore"] == "local"
         || link.runtime_handle["origin"]["project_store"] == "local"
     {

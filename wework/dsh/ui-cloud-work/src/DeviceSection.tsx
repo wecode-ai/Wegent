@@ -1,3 +1,4 @@
+import { ApiError } from '@/api/http'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { RemoteTerminal } from '@/components/layout/workspace-panels/RemoteTerminal'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
@@ -144,12 +145,19 @@ function ConfirmDeleteDeviceDialog({
   loading,
   onCancel,
   onConfirm,
+  impact,
+  backupUnverified,
+  failed,
 }: {
   device: DeviceInfo
   loading: boolean
   onCancel: () => void
   onConfirm: () => void
+  impact: { arrangements: number; activeRuns: number } | null
+  backupUnverified: boolean
+  failed: boolean
 }) {
+  const { t } = useTranslation('common')
   const isCloud = isCloudDevice(device)
   const isRemote = isRemoteDevice(device)
   const displayName = deviceDisplayName(device)
@@ -180,6 +188,24 @@ function ConfirmDeleteDeviceDialog({
           <div className="min-w-0 flex-1">
             <h2 className="text-sm font-semibold text-text-primary">{title}</h2>
             <p className="mt-1.5 text-xs leading-5 text-text-secondary">{description}</p>
+            {impact && (
+              <p
+                data-testid="cloud-device-automation-impact"
+                className="mt-1.5 text-xs text-text-secondary"
+              >
+                {t('workbench.cloud_device_automation_deletion_impact', impact)}
+              </p>
+            )}
+            {backupUnverified && (
+              <p role="alert" className="mt-1.5 text-xs text-error">
+                {t('workbench.cloud_device_automation_backup_unverified')}
+              </p>
+            )}
+            {failed && (
+              <p role="alert" className="mt-1.5 text-xs text-error">
+                {t('workbench.cloud_device_deletion_failed')}
+              </p>
+            )}
           </div>
         </div>
         <div className="mt-5 flex justify-end gap-2">
@@ -202,7 +228,7 @@ function ConfirmDeleteDeviceDialog({
             className="inline-flex h-8 items-center gap-1.5 rounded-md bg-destructive px-3 text-sm font-medium text-destructive-contrast hover:bg-destructive/90 disabled:cursor-not-allowed disabled:opacity-50 wework:bg-red-600 wework:text-white wework:hover:bg-red-700"
           >
             {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            确认删除
+            {backupUnverified ? t('workbench.cloud_device_delete_without_backup') : '确认删除'}
           </ControlButton>
         </div>
       </div>
@@ -367,6 +393,13 @@ function DeviceCard({
   const [renameError, setRenameError] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [deletionImpact, setDeletionImpact] = useState<{
+    arrangements: number
+    activeRuns: number
+  } | null>(null)
+  const [backupUnverified, setBackupUnverified] = useState(false)
+  const [deleteFailed, setDeleteFailed] = useState(false)
+
   const [connectionInfoOpen, setConnectionInfoOpen] = useState(false)
   const [terminalSession, setTerminalSession] = useState<DeviceSessionResponse | null>(null)
   const [sessionError, setSessionError] = useState<string | null>(null)
@@ -511,19 +544,44 @@ function DeviceCard({
     }
   }
 
+  const requestDeleteDevice = () => {
+    setDeletionImpact(null)
+    setDeleteFailed(false)
+    setBackupUnverified(false)
+    setConfirmDelete(true)
+    if (isCloudDevice(device)) {
+      void createSettingsDeviceApi(cloudConnection)
+        .getCloudDeviceAutomationImpact(device.device_id)
+        .then(setDeletionImpact)
+        .catch(error => console.warn('Could not read cloud arrangement impact:', error))
+    }
+  }
+
   const handleDeleteDevice = async () => {
+    setDeleteFailed(false)
     setDeleting(true)
     try {
       const deviceApi = createSettingsDeviceApi(cloudConnection)
       if (isCloudDevice(device)) {
-        await deviceApi.deleteCloudDevice(device.device_id)
+        await deviceApi.deleteCloudDevice(device.device_id, backupUnverified)
       } else {
         await deviceApi.deleteDevice(device.device_id)
       }
       setConfirmDelete(false)
       onChanged()
-    } catch (e) {
-      console.error('Failed to delete cloud device:', e)
+    } catch (error) {
+      const detail = error instanceof ApiError ? error.detail : null
+      if (
+        detail &&
+        typeof detail === 'object' &&
+        'code' in detail &&
+        detail.code === 'cloud_automation_backup_unverified'
+      ) {
+        setBackupUnverified(true)
+      } else {
+        setDeleteFailed(true)
+        console.error('Failed to delete device:', error)
+      }
     } finally {
       setDeleting(false)
     }
@@ -702,7 +760,7 @@ function DeviceCard({
                     label: t('workbench.connection_delete_action'),
                     icon: Trash2,
                     danger: true,
-                    onSelect: () => setConfirmDelete(true),
+                    onSelect: requestDeleteDevice,
                   },
                 ]}
               />
@@ -712,7 +770,7 @@ function DeviceCard({
                 testId={`connection-delete-button-${device.device_id}`}
                 icon={Trash2}
                 label="删除设备"
-                onClick={() => setConfirmDelete(true)}
+                onClick={requestDeleteDevice}
                 disabled={deleting}
               />
             )}
@@ -817,6 +875,9 @@ function DeviceCard({
         <ConfirmDeleteDeviceDialog
           device={device}
           loading={deleting}
+          impact={deletionImpact}
+          backupUnverified={backupUnverified}
+          failed={deleteFailed}
           onCancel={() => setConfirmDelete(false)}
           onConfirm={handleDeleteDevice}
         />

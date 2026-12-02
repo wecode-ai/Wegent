@@ -34,6 +34,7 @@ pub(crate) async fn delete_cloud_device(
     user_id: i64,
     record_id: i64,
     spec: &Value,
+    allow_unverified: bool,
 ) -> Result<(), FastApiError> {
     let provider = state.cloud_device_destroyer.as_ref().ok_or_else(|| {
         FastApiError::detail(
@@ -43,7 +44,16 @@ pub(crate) async fn delete_cloud_device(
     })?;
     let sandbox = sandbox_id(spec)?;
     let redis = state.redis.as_ref().ok_or_else(status_unavailable)?;
-    provider.destroy(record_id, sandbox).await?;
+    crate::wework_automations::prepare_admin_deletion(state, user_id, record_id, allow_unverified)
+        .await?;
+    crate::wework_automations::begin_device_deletion(state, user_id, sandbox).await?;
+    if let Err(error) = provider.destroy(record_id, sandbox).await {
+        if matches!(error.status().as_u16(), 400 | 401 | 403 | 422) {
+            crate::wework_automations::abort_device_deletion(state, user_id, sandbox).await?;
+        }
+        return Err(error);
+    }
+    crate::wework_automations::finish_device_deletion(state, user_id, sandbox).await?;
     let lock = IdentityLock::acquire(redis, user_id)
         .await
         .map_err(|error| {
@@ -152,7 +162,9 @@ mod tests {
         let state = crate::app_test_support::app(mysql);
         let spec = json!({"cloudConfig": {"sandboxId": "sandbox-2"}});
 
-        let error = delete_cloud_device(&state, 7, 42, &spec).await.unwrap_err();
+        let error = delete_cloud_device(&state, 7, 42, &spec, false)
+            .await
+            .unwrap_err();
 
         assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
     }

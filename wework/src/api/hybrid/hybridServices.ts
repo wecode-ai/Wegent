@@ -33,6 +33,7 @@ import { createBackendWorkbenchServices } from '@/api/backend/backendServices'
 import { runtimeExecutionSnapshot } from '@wegent/chat-core/runtime-execution-snapshot'
 import { logRuntimeExecutionProjection } from './runtimeExecutionProjectionDiagnostics'
 import { ApiError, createHttpClient } from '@/api/http'
+import { createCloudAutomations } from '@/api/cloudAutomations'
 import { createPluginApi } from '@/api/plugins'
 import {
   createCloudRuntimeIpcClient,
@@ -480,6 +481,18 @@ export function createHybridWorkbenchServices(
   >()
   const cloudAutomationApis = new Map<string, NonNullable<WorkbenchServices['automationApi']>>()
   const rememberedCloudAutomations = new Map<string, Automation[]>()
+  const serverAutomations = createCloudAutomations(
+    createHttpClient({
+      baseUrl: options.apiBaseUrl,
+      getToken: () => options.token,
+      redirectOnUnauthorized: false,
+    })
+  )
+  let savedAutomations = new Map<string, Automation>()
+  let savedAutomationsRequest: Promise<void> | null = null
+  const migratedDevices = new Set<string>()
+  const migrateRequests = new Set<string>()
+
   const cloudAutomationRequests = new Map<string, Promise<void>>()
   const automationDevices = new Map<string, string>()
   const localDeviceIds = new Set<string>([LOCAL_DEVICE_ID])
@@ -1622,6 +1635,48 @@ export function createHybridWorkbenchServices(
       current.filter(automation => automation.id !== automationId)
     )
   }
+  const refreshSavedAutomations = () => {
+    savedAutomationsRequest ??= serverAutomations
+      .list()
+      .then(items => {
+        const changed =
+          !sameAutomationVersions([...savedAutomations.values()], items) ||
+          items.some(item => savedAutomations.get(item.id)?.bindingStatus !== item.bindingStatus)
+        savedAutomations = new Map(items.map(item => [item.id, item]))
+        if (changed) notifyWorkbenchAutomationsChanged()
+      })
+      .catch(error => {
+        console.warn('[Wework] Could not refresh saved cloud arrangements', error)
+      })
+      .finally(() => {
+        savedAutomationsRequest = null
+      })
+    return savedAutomationsRequest
+  }
+
+  const migrateDeviceAutomations = (deviceId: string, items: Automation[]) => {
+    if (
+      migratedDevices.has(deviceId) ||
+      migrateRequests.has(deviceId) ||
+      !items.some(item => !item.taskRequest?.standInOwner && !item.taskRequest?.standInCalendar)
+    )
+      return
+    migrateRequests.add(deviceId)
+    void serverAutomations
+      .migrate(deviceId)
+      .then(async () => {
+        migratedDevices.add(deviceId)
+        await refreshSavedAutomations()
+      })
+      .catch(error => {
+        console.warn('[Wework] Could not transfer previous device arrangements', {
+          deviceId,
+          error,
+        })
+      })
+      .finally(() => migrateRequests.delete(deviceId))
+  }
+
   const refreshCloudAutomationsInBackground = () => {
     eligibleCloudAutomationDevices(rememberedCloudDevices).forEach(device => {
       const deviceId = device.device_id
@@ -1632,6 +1687,7 @@ export function createHybridWorkbenchServices(
           const previous = rememberedCloudAutomations.get(deviceId) ?? []
           rememberAutomationRoutes(deviceId, response.items)
           rememberedCloudAutomations.set(deviceId, response.items)
+          migrateDeviceAutomations(deviceId, response.items)
           if (!sameAutomationVersions(previous, response.items)) {
             notifyWorkbenchAutomationsChanged()
           }
@@ -1666,11 +1722,25 @@ export function createHybridWorkbenchServices(
       const localResponse = await localServices.automationApi!.listAutomations()
       rememberAutomationRoutes(LOCAL_DEVICE_ID, localResponse.items)
       refreshCloudAutomationsInBackground()
+      await refreshSavedAutomations()
+      const replaced = new Set(
+        [...savedAutomations.values()].map(item =>
+          JSON.stringify([item.legacyDeviceId, item.legacyId])
+        )
+      )
+      const legacy = [...rememberedCloudAutomations.entries()].flatMap(([deviceId, items]) =>
+        items.filter(item => !replaced.has(JSON.stringify([deviceId, item.id])))
+      )
       return {
-        items: [...localResponse.items, ...Array.from(rememberedCloudAutomations.values()).flat()],
+        items: [...localResponse.items, ...savedAutomations.values(), ...legacy],
       }
     },
     async getAutomation(automationId) {
+      if (savedAutomations.has(automationId)) {
+        const response = await serverAutomations.get(automationId)
+        savedAutomations.set(automationId, response.automation)
+        return response
+      }
       const deviceId = await automationDeviceId(automationId)
       const response = await automationApiForDevice(deviceId).getAutomation(automationId)
       rememberAutomationRoutes(deviceId, [response.automation])
@@ -1678,12 +1748,35 @@ export function createHybridWorkbenchServices(
     },
     async createAutomation(data) {
       const deviceId = automationMutationDeviceId(data)
+      if (
+        !isLocalDeviceId(deviceId) &&
+        !data.taskRequest.standInOwner &&
+        !data.taskRequest.standInCalendar
+      ) {
+        const response = await serverAutomations.create(data)
+        savedAutomations.set(response.automation.id, response.automation)
+        return response
+      }
       const response = await automationApiForDevice(deviceId).createAutomation(data)
       rememberAutomationRoutes(deviceId, [response.automation])
       writeCloudAutomation(deviceId, response.automation)
       return response
     },
     async updateAutomation(automationId, data) {
+      const saved = savedAutomations.get(automationId)
+      if (saved) {
+        const rebind =
+          saved.bindingStatus === 'needs_binding' ||
+          saved.taskRequest?.deviceId !== data.taskRequest.deviceId
+        const response = await serverAutomations.update(
+          automationId,
+          data.version ?? saved.version,
+          data,
+          rebind
+        )
+        savedAutomations.set(automationId, response.automation)
+        return response
+      }
       const deviceId = automationDevices.get(automationId) ?? automationMutationDeviceId(data)
       const response = await automationApiForDevice(deviceId).updateAutomation(automationId, data)
       rememberAutomationRoutes(deviceId, [response.automation])
@@ -1691,6 +1784,12 @@ export function createHybridWorkbenchServices(
       return response
     },
     async deleteAutomation(automationId) {
+      const saved = savedAutomations.get(automationId)
+      if (saved) {
+        const response = await serverAutomations.delete(automationId, saved.version)
+        savedAutomations.delete(automationId)
+        return response
+      }
       const deviceId = await automationDeviceId(automationId)
       const response = await automationApiForDevice(deviceId).deleteAutomation(automationId)
       automationDevices.delete(automationId)
@@ -1698,6 +1797,12 @@ export function createHybridWorkbenchServices(
       return response
     },
     async toggleAutomation(automationId, enabled) {
+      const saved = savedAutomations.get(automationId)
+      if (saved) {
+        const response = await serverAutomations.toggle(automationId, saved.version, enabled)
+        savedAutomations.set(automationId, response.automation)
+        return response
+      }
       const deviceId = await automationDeviceId(automationId)
       const response = await automationApiForDevice(deviceId).toggleAutomation(
         automationId,
@@ -1708,11 +1813,13 @@ export function createHybridWorkbenchServices(
       return response
     },
     async runAutomationNow(automationId) {
+      if (savedAutomations.has(automationId)) return serverAutomations.run(automationId)
       const deviceId = await automationDeviceId(automationId)
       return automationApiForDevice(deviceId).runAutomationNow(automationId)
     },
     async listAutomationRuns(automationId) {
       if (automationId) {
+        if (savedAutomations.has(automationId)) return serverAutomations.runs(automationId)
         const deviceId = await automationDeviceId(automationId)
         return automationApiForDevice(deviceId).listAutomationRuns(automationId)
       }

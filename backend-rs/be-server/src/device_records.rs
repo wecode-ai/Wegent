@@ -182,11 +182,18 @@ async fn delete_device_by_record(
     delete_device_record(state, i64::from(user.id), record_id, false).await
 }
 
+#[derive(serde::Deserialize)]
+struct AdminDeviceDeletion {
+    #[serde(default)]
+    allow_unverified_automations: bool,
+}
+
 #[brz_http_server::delete("/api/admin/device-monitor/devices/records/:record_id")]
 async fn delete_admin_device_record(
     #[inject(state)] state: &AppState,
     record_id: i64,
     #[auth] admin: AdminUser,
+    query: brz_http_server::Query<AdminDeviceDeletion>,
 ) -> Result<DeviceRecordRemoved, FastApiError> {
     let device: AdminDeviceRecord = state
         .mysql
@@ -209,7 +216,14 @@ async fn delete_admin_device_record(
         _ => "unknown",
     };
     let message = if device_type == CLOUD_DEVICE_TYPE {
-        delete_cloud_device(state, user_id, record_id, spec).await?;
+        delete_cloud_device(
+            state,
+            user_id,
+            record_id,
+            spec,
+            query.allow_unverified_automations,
+        )
+        .await?;
         "Cloud device deleted"
     } else {
         delete_device_record(state, user_id, record_id, true)

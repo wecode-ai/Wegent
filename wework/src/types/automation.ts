@@ -22,6 +22,9 @@ export interface Automation {
   id: string
   version: number
   source: AutomationSource
+  bindingStatus?: 'ready' | 'offline' | 'needs_binding'
+  legacyId?: string
+  legacyDeviceId?: string
   name: string
   description: string
   prompt: string

@@ -46,6 +46,8 @@ struct AutomationState {
     restored_active_run_ids: HashSet<String>,
     #[serde(skip)]
     interrupted_run_ids: HashSet<String>,
+    cloud_transferred: bool,
+    cloud_transfer_enabled: HashMap<String, bool>,
     stand_in_onboarding: HashMap<i64, Value>,
     stand_in_memory_initialized: std::collections::HashSet<i64>,
 }
@@ -230,7 +232,64 @@ pub enum AutomationRunStatus {
     Cancelled,
 }
 
+fn is_personal_schedule(automation: &Automation) -> bool {
+    !automation.task_request["standInOwner"].is_object()
+        && !automation.task_request["standInCalendar"].is_object()
+}
+
 impl AutomationStore {
+    pub fn transfer_cloud_schedules(
+        &self,
+    ) -> Result<Vec<(Automation, Vec<AutomationRun>)>, String> {
+        let mut state = self.lock_state()?;
+        if !state.cloud_transferred {
+            let original = state.clone();
+            state.cloud_transferred = true;
+            let mut enabled = HashMap::new();
+            for item in state
+                .automations
+                .values_mut()
+                .filter(|item| is_personal_schedule(item))
+            {
+                enabled.insert(item.id.clone(), item.enabled);
+                item.enabled = false;
+            }
+            state.cloud_transfer_enabled = enabled;
+            if let Err(error) = self.write_state(&state) {
+                *state = original;
+                return Err(error);
+            }
+        }
+        let mut histories: HashMap<&str, Vec<AutomationRun>> = HashMap::new();
+        for run in &state.runs {
+            histories
+                .entry(&run.automation_id)
+                .or_default()
+                .push(run.clone());
+        }
+        Ok(state
+            .automations
+            .values()
+            .filter(|item| is_personal_schedule(item))
+            .map(|item| {
+                let mut original = item.clone();
+                original.enabled = state
+                    .cloud_transfer_enabled
+                    .get(&item.id)
+                    .copied()
+                    .unwrap_or(item.enabled);
+                (
+                    original,
+                    histories.remove(item.id.as_str()).unwrap_or_default(),
+                )
+            })
+            .collect())
+    }
+
+    pub fn cloud_schedules_transferred(&self) -> bool {
+        self.state.lock().is_ok_and(|state| state.cloud_transferred)
+    }
+
     pub fn new(path: PathBuf) -> Self {
         let state = shared_state(&path);
         Self { path, state }
@@ -269,6 +328,9 @@ impl AutomationStore {
             None
         };
         let mut state = self.lock_state()?;
+        if state.cloud_transferred && is_personal_schedule(&automation) {
+            return Err("Cloud schedules belong to the server".into());
+        }
         if state.automations.contains_key(&automation.id) {
             return Err("automation already exists".to_owned());
         }
@@ -293,6 +355,9 @@ impl AutomationStore {
             .get(&automation.id)
             .cloned()
             .ok_or_else(|| "automation not found".to_owned())?;
+        if state.cloud_transferred && is_personal_schedule(&existing) {
+            return Err("Cloud schedules belong to the server".into());
+        }
         if existing.version != automation.version {
             return Err("automation version conflict".to_owned());
         }
@@ -321,6 +386,14 @@ impl AutomationStore {
 
     pub fn delete(&self, automation_id: &str) -> Result<bool, String> {
         let mut state = self.lock_state()?;
+        if state.cloud_transferred
+            && state
+                .automations
+                .get(automation_id)
+                .is_some_and(is_personal_schedule)
+        {
+            return Err("Cloud schedules belong to the server".into());
+        }
         let removed = state.automations.remove(automation_id).is_some();
         if removed {
             self.write_state(&state)?;
@@ -348,7 +421,8 @@ impl AutomationStore {
                 continue;
             };
             let automation = existing;
-            if !automation.enabled {
+            if !automation.enabled || (state.cloud_transferred && is_personal_schedule(&automation))
+            {
                 continue;
             }
             let Some(scheduled_for) = automation.next_run_at else {
@@ -456,6 +530,9 @@ impl AutomationStore {
             .ok_or_else(|| "automation not found".to_owned())?;
         let now = Utc::now();
         let mut state = self.lock_state()?;
+        if state.cloud_transferred && is_personal_schedule(&automation) {
+            return Err("Cloud schedules belong to the server".into());
+        }
         self.persist_interrupted_runs(&mut state)?;
         let active = state.runs.iter().any(|run| {
             run.automation_id == automation_id
@@ -515,6 +592,15 @@ impl AutomationStore {
         run: &AutomationRun,
         now: DateTime<Utc>,
     ) -> Result<bool, String> {
+        if is_personal_schedule(automation) && self.cloud_schedules_transferred() {
+            self.update_run(&run.id, |run| {
+                if run.status == AutomationRunStatus::Pending {
+                    run.status = AutomationRunStatus::Skipped;
+                    run.error = Some("Cloud schedule transferred".into());
+                }
+            })?;
+            return Ok(false);
+        }
         if run.trigger == "manual" {
             return Ok(true);
         }

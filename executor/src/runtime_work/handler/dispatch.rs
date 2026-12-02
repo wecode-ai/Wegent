@@ -404,6 +404,12 @@ impl RuntimeWorkRpcHandler {
             "runtime.tasks.queue.reorder" => {
                 boxed_rpc(move || async move { self.reorder_queued_task(payload).await })
             }
+            "runtime.automations.execute_cloud" => {
+                boxed_rpc(move || async move { self.execute_cloud_automation(payload).await })
+            }
+            "runtime.automations.transfer_cloud" => {
+                boxed_rpc(move || async move { self.transfer_cloud_automations(payload).await })
+            }
             "runtime.automations.list" => {
                 boxed_rpc(move || async move { self.list_automations().await })
             }
