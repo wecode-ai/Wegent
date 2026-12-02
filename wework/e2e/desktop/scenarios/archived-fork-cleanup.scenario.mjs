@@ -165,8 +165,11 @@ export function createDesktopScenario({
       )
 
       await control.command('navigate', 'body', { value: '/settings/archived-conversations' })
-      const parentSuffix = `${chain[0].deviceId}-${chain[0].taskId}`.replace(/[^a-zA-Z0-9_-]/g, '-')
-      const parentDelete = `[data-testid="archived-delete-button-${parentSuffix}"]`
+      const deleteSelectors = chain.map(task => {
+        const suffix = `${task.deviceId}-${task.taskId}`.replace(/[^a-zA-Z0-9_-]/g, '-')
+        return `[data-testid="archived-delete-button-${suffix}"]`
+      })
+      const [parentDelete] = deleteSelectors
       await control.command('waitFor', parentDelete)
       await control.command('click', parentDelete)
       await control.command(
@@ -248,8 +251,14 @@ export function createDesktopScenario({
         visible: false,
         timeoutMs: uiTimeoutMs,
       })
+      // Reopening settings can render cached rows before the cloud archive refresh completes.
+      const chainDelete = deleteSelectors.join(', ')
+      await control.command('waitFor', chainDelete, {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
       assert.equal(
-        Number(await control.command('getElementCount', parentDelete)),
+        Number(await control.command('getElementCount', chainDelete)),
         0,
         'The complete fork chain must be removed after batch cleanup'
       )
