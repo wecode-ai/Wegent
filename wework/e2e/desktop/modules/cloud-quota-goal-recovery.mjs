@@ -154,7 +154,10 @@ export async function queueCloudQuotaGoals({
         TIMEOUT
       )
       assert.equal(completed.threadId, goal.threadId)
-      assert.ok(plan.calls[1].at >= initial.resumeAt)
+      assert.ok(
+        plan.calls[1].at >= initial.runtimeHandle.quotaWait.resumeAt,
+        'Cloud Goal recovery ran before the usage window reset'
+      )
       for (const call of plan.calls) assert.equal(call.body.model, modelId)
       const { goal: finalGoal } = await request('runtime.tasks.goal.get', { address })
       assert.equal(finalGoal.status, 'complete')

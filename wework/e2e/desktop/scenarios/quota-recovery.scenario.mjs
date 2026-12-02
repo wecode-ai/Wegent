@@ -151,8 +151,9 @@ export function createDesktopScenario({ workspacePath }) {
           'The subscription error did not enter durable quota waiting',
           RECOVERY_TIMEOUT_MS
         )
+        const { resumeAt } = waiting.runtimeHandle.quotaWait
         assert.equal(
-          waiting.resumeAt,
+          resumeAt,
           expectedResetAt * 1000,
           `The first queued quota deadline for ${taskId} differs from its initial limit response`
         )
@@ -163,7 +164,7 @@ export function createDesktopScenario({ workspacePath }) {
           taskId,
           marker,
           executionRequest,
-          resumeAt: waiting.resumeAt,
+          resumeAt,
           address: { deviceId: created.deviceId, taskId },
         }
       }
