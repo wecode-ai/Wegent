@@ -3,6 +3,11 @@ use brz_mysql::Json;
 use wegent_backend_test_support::mysql_rows::{MysqlRows, Row, Value as SqlValue};
 use wegent_connector_apps::test_support::{KindRow, deferred_tools, row_to_app};
 
+fn assemble(request: &mut ExecutionRequest, apps: &[App], has_local_device: bool) {
+    let message = prompt_text(&request.prompt);
+    super::assemble(request, apps, &message, has_local_device);
+}
+
 fn row(slug: &str, spec: Value) -> KindRow {
     KindRow {
         kinds_id: 1,
@@ -155,6 +160,26 @@ fn chat_authorization_does_not_borrow_grants_from_another_publication() {
             "{prompt}",
         );
     }
+}
+
+#[test]
+fn chat_preflights_the_user_message_when_an_attachment_wraps_the_prompt() {
+    let connector = App {
+        config: row_to_app(&row("review_docs", json!({"authType": "oauth2"}))),
+        ..app("review_docs", "lazy", false)
+    };
+    let message = "Read from review_docs";
+    let mut request = request("Chat");
+    request.prompt = json!([
+        {"type": "input_text", "text": "<attachment>Document content\nSecond line</attachment>"},
+        {"type": "input_text", "text": message}
+    ]);
+    super::assemble(&mut request, &[connector], message, false);
+    let [authorization] = request.connector_authorization.as_slice() else {
+        panic!("expected connector authorization");
+    };
+    assert_eq!(authorization.slug, "review_docs");
+    assert!(authorization.preflight);
 }
 
 #[test]
@@ -722,7 +747,10 @@ async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_pro
         "name": "dingtalk-ai-table", "connector_slug": "dingtalk_aitable"
     })];
     request.user_selected_skills = vec![json!("dingtalk-ai-table")];
-    attach(&fixture.mysql, &mut request, false).await.unwrap();
+    let message = prompt_text(&request.prompt);
+    attach(&fixture.mysql, &mut request, &message, false)
+        .await
+        .unwrap();
     assert_eq!(request.mcp_servers.len(), 1);
     assert_eq!(request.mcp_servers[0]["auth"]["X-Connector-App"], "allowed");
     assert_eq!(

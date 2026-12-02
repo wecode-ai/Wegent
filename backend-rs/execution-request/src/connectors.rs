@@ -14,6 +14,7 @@ use wegent_protocol::dispatch::ConnectorAuthorization;
 pub(super) async fn attach(
     mysql: &MysqlService,
     request: &mut ExecutionRequest,
+    user_message: &str,
     has_local_device: bool,
 ) -> Result<(), FastApiError> {
     let shell = request.bot[0]["shell_type"].as_str().unwrap_or("Chat");
@@ -28,7 +29,7 @@ pub(super) async fn attach(
         ExecutionApps::InactiveCaller => return Err(FastApiError::internal()),
         ExecutionApps::Visible(apps) => apps,
     };
-    assemble(request, &apps, has_local_device);
+    assemble(request, &apps, user_message, has_local_device);
     tracing::info!(
         user_id = request.user_id,
         visible_apps = apps.len(),
@@ -39,7 +40,12 @@ pub(super) async fn attach(
     Ok(())
 }
 
-fn assemble(request: &mut ExecutionRequest, apps: &[App], has_local_device: bool) {
+fn assemble(
+    request: &mut ExecutionRequest,
+    apps: &[App],
+    user_message: &str,
+    has_local_device: bool,
+) {
     let shell = request.bot[0]["shell_type"]
         .as_str()
         .unwrap_or("Chat")
@@ -55,7 +61,7 @@ fn assemble(request: &mut ExecutionRequest, apps: &[App], has_local_device: bool
         .collect();
     let explicit = update_provider_skills(request, apps, &selected, has_local_device);
     if chat && request.enable_tools && !request.is_group_chat && !request.stateless {
-        let authorizations = requested_authorizations(request, apps, &message);
+        let authorizations = requested_authorizations(request, apps, &user_message.to_lowercase());
         let mut preloaded = request
             .preload_skills
             .iter()

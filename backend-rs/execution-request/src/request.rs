@@ -1197,7 +1197,8 @@ async fn build_request_with_runtime(
     .await?;
     let has_local_device = execution_device_id(input.task_json, &request.workspace).is_some();
     if !connections.project_group {
-        super::connectors::attach(state.mysql, &mut request, has_local_device).await?;
+        super::connectors::attach(state.mysql, &mut request, input.message, has_local_device)
+            .await?;
     }
     // Compile only after late Skill resolution and connector authorization
     // have established the final tool surface. Otherwise stale personal MCP
