@@ -1,4 +1,3 @@
-import { waitForSingleProjectByTitle } from './project-identity-flows.mjs'
 import { createDesktopScenario as createSubagentInterruption } from '../scenarios/streaming-subagent-interruption.scenario.mjs'
 import { waitForRestoredTranscript } from './transcript-restoration.mjs'
 import { resumeBrowserTaskHistory } from '../scenarios/browser-history-resume-regression.mjs'
@@ -202,14 +201,37 @@ export async function createCloudProjectFixture(
     'The cloud checkpoint folder picker did not retain the workspace path'
   )
   await control.command('clickWhenEnabled', '[data-testid="confirm-device-folder-picker-button"]')
-  const { projectId: projectUiId } = await waitForSingleProjectByTitle(
+  await control.command('waitFor', '[data-testid="standalone-folder-project-dialog"]', {
+    visible: false,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  const selected = await waitForWorkbenchDebugState(
     control,
-    basename(workspacePath),
-    'The cloud checkpoint project was not shown in the sidebar',
-    WORKBENCH_READY_TIMEOUT_MS,
-    COMPOSER_READY_STABILITY_MS * 2
+    ({ workbench }) => {
+      const project = workbench?.currentProject
+      return (
+        project?.id != null &&
+        project.config?.execution?.deviceId === CLOUD_DEVICE_ID &&
+        project.config?.workspace?.localPath?.replace(/\/+$/, '') ===
+          workspacePath.replace(/\/+$/, '') &&
+        workbench.currentRuntimeTask === null
+      )
+    },
+    `The cloud checkpoint project was not selected for ${CLOUD_DEVICE_ID}:${workspacePath}`,
+    WORKBENCH_READY_TIMEOUT_MS
   )
+  const projectUiId = String(selected.workbench.currentProject.id)
   const projectRowSelector = `[data-testid="project-row-${projectUiId}"]`
+  const projectTitle = await control.command(
+    'waitFor',
+    `${projectRowSelector} [data-testid="project-title-${projectUiId}"]`,
+    {
+      text: basename(workspacePath),
+      stableMs: COMPOSER_READY_STABILITY_MS * 2,
+      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+    }
+  )
+  assert.equal(projectTitle, basename(workspacePath), 'The cloud checkpoint project title changed')
   await openCloudProjectConversation(control, projectRowSelector, modelId, modelLabel)
   return {
     composerSelector: ACTIVE_COMPOSER_SELECTOR,
