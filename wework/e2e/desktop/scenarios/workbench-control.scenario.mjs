@@ -138,7 +138,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     ],
     [
       'list_conversations',
-      () => ({ limit: 100 }),
+      () => ({ count: 100 }),
       value => assert.ok(findValue(value, item => item.conversation_id === sourceId)),
     ],
     [
@@ -213,7 +213,12 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     [
       'list_devices',
       () => ({}),
-      value => assert.ok(findValue(value, item => Array.isArray(item.items))),
+      value => {
+        const result = findValue(value, item => Array.isArray(item.items))
+        assert.ok(result?.items.length)
+        assert.ok(result.items.every(item => item.status === 'online'))
+        assert.equal(result.total, result.items.length)
+      },
     ],
     [
       'list_projects',
@@ -318,7 +323,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     ],
     [
       'search_conversations',
-      () => ({ query: CLOUD_TITLE, scope: 'current_device' }),
+      () => ({ query: CLOUD_TITLE, match_by: 'name', scope: 'current_device' }),
       value => {
         assert.ok(findValue(value, item => item.conversation_id === cloudCreatedId))
         const coverage = findValue(value, item => item.scope === 'owning_device')
@@ -327,7 +332,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     ],
     [
       'list_conversations',
-      () => ({ limit: 100, scope: 'current_device' }),
+      () => ({ count: 100, scope: 'current_device' }),
       value => {
         assert.ok(findValue(value, item => item.conversation_id === cloudCreatedId))
         const coverage = findValue(value, item => item.scope === 'owning_device')
@@ -367,7 +372,25 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       ],
       [
         'search_conversations',
-        () => ({ device_id: deviceId, query: UNIFIED_HISTORY, limit: 100 }),
+        () => ({ device_id: deviceId, query: UNIFIED_HISTORY, match_by: 'name' }),
+        value => {
+          const page = findValue(
+            value,
+            item => Array.isArray(item.items) && item.coverage?.scope === 'device'
+          )
+          assert.ok(page)
+          assert.equal(page.coverage.authorized_index_complete, true)
+          assert.deepEqual(page.items, [])
+        },
+      ],
+      [
+        'search_conversations',
+        () => ({
+          device_id: deviceId,
+          query: UNIFIED_HISTORY,
+          match_by: 'content',
+          count: 100,
+        }),
         value => {
           const page = findValue(
             value,
@@ -422,7 +445,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       ],
       [
         'read_conversation',
-        () => ({ conversation_id: remoteIds.at(-1), limit: 100 }),
+        () => ({ conversation_id: remoteIds.at(-1), count: 100 }),
         value => {
           assert.ok(JSON.stringify(value).includes(`${REMOTE_FOLLOW_UP} ${deviceId}`))
           assert.ok(JSON.stringify(value).includes('WEWORK_CONTROL_REMOTE_RESUMED'))
@@ -452,7 +475,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     ],
     [
       'read_conversation',
-      () => ({ conversation_id: scopedConversationId, limit: 100 }),
+      () => ({ conversation_id: scopedConversationId, count: 100 }),
       value => {
         assert.ok(JSON.stringify(value).includes(SCOPED_FOLLOW_UP))
         assert.ok(JSON.stringify(value).includes('WEWORK_CONTROL_SCOPED_RESUMED'))
@@ -460,7 +483,12 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     ],
     [
       'search_conversations',
-      () => ({ query: UNIFIED_HISTORY, limit: 100, include_archived: true }),
+      () => ({
+        query: UNIFIED_HISTORY,
+        match_by: 'content',
+        count: 100,
+        include_archived: true,
+      }),
       value => {
         const page = findValue(
           value,
@@ -472,9 +500,8 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         }
         for (const [id, desktopTask] of desktopTasks) {
           const conversation = page.items.find(item => item.conversation_id === id)
-          assert.equal(conversation.taskId, desktopTask.taskId)
-          assert.equal(conversation.title, desktopTask.title)
-          assert.equal(conversation.workspacePath, desktopTask.workspacePath)
+          assert.equal(conversation.name, desktopTask.title)
+          assert.equal(conversation.workspace_path, desktopTask.workspacePath)
         }
         assert.equal(page.coverage.authorized_index_complete, true)
         for (const source of ['cloud_history', CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID]) {
@@ -488,7 +515,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     ],
     ...[() => storedCloudId, () => remoteIds[0], () => remoteIds[1]].map(id => [
       'read_conversation',
-      () => ({ conversation_id: id(), limit: 100 }),
+      () => ({ conversation_id: id(), count: 100 }),
       value => assert.ok(JSON.stringify(value).includes(UNIFIED_HISTORY)),
     ])
   )

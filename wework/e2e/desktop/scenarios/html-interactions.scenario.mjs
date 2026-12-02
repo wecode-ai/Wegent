@@ -82,11 +82,14 @@ const resultsHtml = `<section id="generated-conversations">
       const status = root.querySelector('output')
       async function load() {
         try {
-          const result = await window.wework.callTool('list_conversations', {scope:'current_device',include_archived:true})
+          const result = await window.wework.callTool('list_conversations', {scope:'current_device',archived:true})
+          const restoredId = window.wework.state?.restoredId
+          const ids = result.items.map(item => item.conversation_id)
+          if (restoredId && !ids.includes(restoredId)) ids.push(restoredId)
+          const details = await Promise.all(ids.map(conversation_id => window.wework.callTool('get_conversation', {conversation_id})))
           const list = root.querySelector('ul')
           list.replaceChildren()
-          for (const item of result.items) {
-            if (item.status !== 'archived' && item.conversation_id !== window.wework.state?.restoredId) continue
+          for (const item of details) {
             const row = document.createElement('li')
             const title = document.createElement('span')
             title.textContent = item.title
@@ -377,7 +380,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
           prompt: resultsPrompt,
           id: 'generated-results',
           html: resultsHtml,
-          tools: ['list_conversations', 'unarchive_conversation'],
+          tools: ['get_conversation', 'list_conversations', 'unarchive_conversation'],
         }
         await send(active.prompt)
         const resultsCallId = await findCall()
@@ -398,6 +401,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
           method: 'tools/list',
         })
         assert.deepEqual(bindings.tools.map(tool => tool.name).sort(), [
+          'get_conversation',
           'list_conversations',
           'unarchive_conversation',
         ])

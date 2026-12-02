@@ -128,7 +128,7 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|item| item["title"] == "Selectable candidate"),
+                    .any(|item| item["name"] == "Selectable candidate"),
                 "{listed}"
             );
             let fetched = tool(&runtime, &context, "get_conversation", address.clone()).await;
