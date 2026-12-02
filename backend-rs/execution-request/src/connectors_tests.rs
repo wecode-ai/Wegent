@@ -124,6 +124,16 @@ fn chat_authorization_does_not_borrow_grants_from_another_publication() {
             None,
         ),
         (
+            "Write a report using local files, not `review_docs`",
+            apps.as_slice(),
+            None,
+        ),
+        (
+            "Write a report using review_docs",
+            apps.as_slice(),
+            Some("review_docs"),
+        ),
+        (
             "Read from Shared Docs review_docs",
             apps.as_slice(),
             Some("review_docs"),

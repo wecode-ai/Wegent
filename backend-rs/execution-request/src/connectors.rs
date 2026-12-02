@@ -492,6 +492,17 @@ fn requests_connector_action(message: &str, target_offset: usize) -> bool {
         return false;
     }
     let mut command = message[..target_offset].trim_start();
+    let connector_prefix = command.trim_end_matches(|character: char| {
+        character.is_whitespace() || matches!(character, '`' | '"' | '\'' | '(' | '[')
+    });
+    if connector_prefix.ends_with("而非")
+        || connector_prefix
+            .rsplit(|character: char| !(character.is_alphanumeric() || character == '_'))
+            .next()
+            == Some("not")
+    {
+        return false;
+    }
     if [
         "关于",
         "如何",
