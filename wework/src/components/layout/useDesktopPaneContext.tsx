@@ -29,10 +29,7 @@ import { useWorkbenchPaneSession } from './useWorkbenchPaneSession'
 import { truncateRuntimeTaskTitle } from '@/features/workbench/workbenchRuntimeHelpers'
 import { useWorkbenchPaneEnvironment } from './useWorkbenchPaneEnvironment'
 import { useWorkbenchProjectWorkControls } from './useWorkbenchProjectWorkControls'
-import {
-  useRegisteredFeedbackDialogContext,
-  type FeedbackDialogRequest,
-} from '@/features/feedback/feedbackDialogStore'
+import { useActivePaneDiagnostics, type ActivePaneDiagnostics } from './activePaneDiagnostics'
 import { usePluginTrialPromptRefinement } from '@/features/plugins/usePluginTrialPromptRefinement'
 import { useWorkbenchCloudProjectContext } from './useWorkbenchCloudProjectContext'
 import { runtimeTaskModelControlOverrides } from '@/features/workbench/runtimeTaskModelControls'
@@ -257,11 +254,10 @@ export function useDesktopPaneContext({
     contextView.getSnapshot
   )
   const currentRuntimeConversationSource = contextSnapshot.currentRuntimeConversationSource
-  const feedbackDialogRequest: FeedbackDialogRequest = {
+  const paneDiagnostics: ActivePaneDiagnostics = {
     hasActiveTask: Boolean(currentRuntimeTask),
     deviceId: currentRuntimeTask?.deviceId ?? null,
     taskId: currentRuntimeTask?.taskId ?? null,
-    feedbackApi: services?.feedbackApi,
     conversationReference: currentRuntimeConversationSource
       ? createConversationMentionReference(
           runtimeTaskSummary?.title ?? workbenchTitle ?? currentRuntimeConversationSource.taskId,
@@ -314,7 +310,7 @@ export function useDesktopPaneContext({
       }
     },
   }
-  useRegisteredFeedbackDialogContext(workbenchVisible && paneActive, feedbackDialogRequest)
+  useActivePaneDiagnostics(workbenchVisible && paneActive, paneDiagnostics)
   const workItemContextAvailable = Boolean(
     currentProjectSpaceRuntimeTask && boundCloudProject && boundCloudItem && boundProjectSpaceApi
   )

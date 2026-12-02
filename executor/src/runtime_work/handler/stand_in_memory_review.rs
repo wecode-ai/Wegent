@@ -47,9 +47,18 @@ impl RuntimeWorkRpcHandler {
                     "Learning report belongs to another executor",
                 )
             })?;
-            return store
+            let mut report = store
                 .ghost_learning_report(user, &device, role)
-                .map_err(super::stand_in::settings_error);
+                .map_err(super::stand_in::settings_error)?;
+            if report["latest"].is_null() {
+                let cases = store
+                    .stand_in_training_cases(user, &device, role_id)
+                    .map_err(super::stand_in::settings_error)?;
+                report["independentCases"] = json!(
+                    super::stand_in_ghost_evaluation::independent_case_count(cases)
+                );
+            }
+            return Ok(report);
         }
         match (device, latest_revision) {
             (Some(device), true) => store.latest_applied_ghost(user, &device, role),

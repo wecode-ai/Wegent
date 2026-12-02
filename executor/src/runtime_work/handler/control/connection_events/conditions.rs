@@ -3,9 +3,9 @@ use super::*;
 
 pub(super) fn resolve(args: &Value) -> Result<Value, AppIpcError> {
     let Some(preset) = args.get("git_wait") else {
-        if args.get("head_sha").is_some() {
+        if args.get("head_sha").is_some() || args.get("settled_ci_sha").is_some() {
             return Err(invalid(
-                "head_sha requires git_wait; use a pointer in custom match",
+                "SHA options require git_wait; use a pointer in custom match",
             ));
         }
         return Ok(args.get("match").cloned().unwrap_or(json!({})));
@@ -18,6 +18,19 @@ pub(super) fn resolve(args: &Value) -> Result<Value, AppIpcError> {
         .filter(|s| matches!(*s, "merge" | "checks" | "run"))
         .ok_or_else(|| invalid("Choose git_wait: merge, checks or run"))?;
     let (topic, number, github) = selection(&args["source"], preset)?;
+    let settled_ci_sha = args
+        .get("settled_ci_sha")
+        .map(|sha| {
+            sha.as_str()
+                .filter(|s| {
+                    preset == "merge" && s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+                .map(str::to_ascii_lowercase)
+                .ok_or_else(|| {
+                    invalid("settled_ci_sha requires a merge wait and exact 40-character SHA")
+                })
+        })
+        .transpose()?;
     let mut filter = json!({"/topicId":topic});
     if preset != "run" {
         filter["/external/eventType"] = json!("tracked.status");
@@ -81,22 +94,48 @@ pub(super) fn resolve(args: &Value) -> Result<Value, AppIpcError> {
                 ]
             });
         }
-        if github && preset == "merge" {
+        if preset == "merge" {
             filter
                 .as_object_mut()
                 .unwrap()
                 .remove("/external/eventType");
             let alternatives = alternatives.as_array_mut().unwrap();
+            let (success_pointer, success_value, head_pointer) = if github {
+                (
+                    "/external/payload/statusCheckRollup/state",
+                    "SUCCESS",
+                    "/external/payload/headRefOid",
+                )
+            } else {
+                (
+                    "/external/payload/head_pipeline/status",
+                    "success",
+                    "/external/payload/sha",
+                )
+            };
             for alternative in alternatives.iter_mut() {
                 alternative["/external/eventType"] = json!("tracked.status");
+                if alternative[success_pointer] == success_value {
+                    if let Some(sha) = &settled_ci_sha {
+                        alternative["$not"] = json!({head_pointer:sha});
+                    }
+                }
             }
-            alternatives.extend(
-                ["failure", "timed_out", "action_required", "startup_failure"].map(|conclusion| {
-                    json!({"/external/eventType":"tracked.checks",
+            if github {
+                alternatives.extend(
+                    ["failure", "timed_out", "action_required", "startup_failure"].map(
+                        |conclusion| {
+                            json!({"/external/eventType":"tracked.checks",
                         "/external/payload/status":"completed",
                         "/external/payload/conclusion":conclusion})
-                }),
-            );
+                        },
+                    ),
+                );
+            }
+            alternatives.push(json!({"/external/eventType":"tracked.review_feedback"}));
+            if settled_ci_sha.is_some() {
+                alternatives.push(json!({"/external/eventType":"tracked.status",success_pointer:success_value,"/external/payload/ciSuccessTransition":true}));
+            }
         }
         filter["$any"] = alternatives;
     }
@@ -146,15 +185,41 @@ fn merge_filter_for_intent(filter: &Value, intent: &Value) -> Value {
         fields.remove("/external/payload/headRefOid");
         fields.remove("/external/payload/sha");
     }
-    if intent["source"]["providerId"] != "@wegent/dsh-connection-git/github" {
-        return filter;
-    }
+    let github = intent["source"]["providerId"] == "@wegent/dsh-connection-git/github";
 
     // Match only the exact historical merge predicates when replacing old waits.
     let Some(alternatives) = intent["match"]["$any"].as_array() else {
         return filter;
     };
-    let status: Vec<_> = alternatives
+    let mut current = intent["match"].clone();
+    let mut candidate = filter.clone();
+    for predicate in [&mut current, &mut candidate] {
+        if let Some(branches) = predicate.get_mut("$any").and_then(Value::as_array_mut) {
+            branches.retain(|branch| branch["/external/payload/ciSuccessTransition"] != true);
+            for branch in branches {
+                if branch["/external/eventType"] == "tracked.status"
+                    && (branch["/external/payload/statusCheckRollup/state"] == "SUCCESS"
+                        || branch["/external/payload/head_pipeline/status"] == "success")
+                {
+                    branch.as_object_mut().unwrap().remove("$not");
+                }
+            }
+        }
+    }
+    if current == candidate {
+        return intent["match"].clone();
+    }
+    let previous_alternatives: Vec<_> = alternatives
+        .iter()
+        .filter(|alternative| alternative["/external/eventType"] != "tracked.review_feedback")
+        .filter(|alternative| alternative["/external/payload/ciSuccessTransition"] != true)
+        .map(|alternative| {
+            let mut alternative = alternative.clone();
+            alternative.as_object_mut().unwrap().remove("$not");
+            alternative
+        })
+        .collect();
+    let status: Vec<_> = previous_alternatives
         .iter()
         .filter(|alternative| alternative["/external/eventType"] == "tracked.status")
         .map(|alternative| {
@@ -168,16 +233,18 @@ fn merge_filter_for_intent(filter: &Value, intent: &Value) -> Value {
         .filter(|alternative| conflict_alternative(alternative))
         .cloned()
         .collect();
-    let checks: Vec<_> = alternatives
+    let checks: Vec<_> = previous_alternatives
         .iter()
         .filter(|alternative| !conflict_alternative(alternative))
         .cloned()
         .collect();
     let topic = &intent["match"]["/topicId"];
     if filter == json!({"/topicId":topic,"/external/eventType":"tracked.status","$any":status})
-        || filter
-            == json!({"/topicId":topic,"/external/eventType":"tracked.status","$any":conflicts})
-        || filter == json!({"/topicId":topic,"$any":checks})
+        || (github
+            && (filter == json!({"/topicId":topic,"$any":previous_alternatives})
+                || filter
+                    == json!({"/topicId":topic,"/external/eventType":"tracked.status","$any":conflicts})
+                || filter == json!({"/topicId":topic,"$any":checks})))
     {
         return intent["match"].clone();
     }
@@ -308,6 +375,26 @@ mod tests {
         ));
     }
     #[test]
+    fn github_review_wait_skips_only_the_confirmed_success() {
+        let mut args = input("merge");
+        args["settled_ci_sha"] = args["head_sha"].clone();
+        let filter = resolve(&args).unwrap();
+        validate_filter(&filter).unwrap();
+        assert!(!matches_event(&filter, &event("SUCCESS", "MERGEABLE")));
+        let mut rerun = event("SUCCESS", "MERGEABLE");
+        rerun["external"]["payload"]["ciSuccessTransition"] = json!(true);
+        assert!(matches_event(&filter, &rerun));
+        assert!(matches_event(&filter, &event("SUCCESS", "CONFLICTING")));
+        assert!(matches_event(&filter, &event("FAILURE", "MERGEABLE")));
+        let mut new_head = event("SUCCESS", "MERGEABLE");
+        new_head["external"]["payload"]["headRefOid"] = json!("a".repeat(40));
+        assert!(matches_event(&filter, &new_head));
+        let mut review = event("SUCCESS", "MERGEABLE");
+        review["external"]["eventType"] = json!("tracked.review_feedback");
+        assert!(matches_event(&filter, &review));
+        assert!(!matches_event(&resolve(&input("checks")).unwrap(), &review));
+    }
+    #[test]
     fn workflow_wait_covers_every_terminal_conclusion() {
         let mut args = input("run");
         args["source"]["monitoredObjects"][0]["entityKind"] = json!("workflow_run");
@@ -373,6 +460,18 @@ mod tests {
             "external":{"eventType":"tracked.status","payload":{"sha":args["head_sha"],
                 "head_pipeline":{"status":"running"},"has_conflicts":true}}});
         assert!(matches_event(&filter, &e));
+        let mut review_args = args.clone();
+        review_args["settled_ci_sha"] = args["head_sha"].clone();
+        let review = resolve(&review_args).unwrap();
+        validate_filter(&review).unwrap();
+        let mut passing = e.clone();
+        passing["external"]["payload"]["has_conflicts"] = json!(false);
+        passing["external"]["payload"]["head_pipeline"]["status"] = json!("success");
+        assert!(!matches_event(&review, &passing));
+        passing["external"]["payload"]["ciSuccessTransition"] = json!(true);
+        assert!(matches_event(&review, &passing));
+        passing["external"]["eventType"] = json!("tracked.review_feedback");
+        assert!(matches_event(&review, &passing));
         args["git_wait"] = json!("checks");
         assert!(!matches_event(&resolve(&args).unwrap(), &e));
         e["external"]["payload"]["has_conflicts"] = json!(false);

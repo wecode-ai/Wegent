@@ -56,6 +56,7 @@ During the initial task load, the desktop sidebar shows **Loading tasks…** bel
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Search                           | Click the magnifying glass, enter keywords, select with arrow keys and Enter or click a result; close with X                                                                                                                                                                                                                                                                                                                                                              |
 | Show more / Show less            | Expand a project, then use **Show more** at the bottom of its task list to reveal up to 10 more tasks per click, or **Show less** to return to the default list. **Show more** appears only while eligible tasks remain hidden; **Show less** appears after the visible limit is expanded beyond the initial five. Running and queued tasks remain visible outside the five-task limit, and pinned tasks also remain visible. Neither action changes task execution state |
+| Running projects                 | When any task in a project starts running, a neutral running indicator appears beside the project name, with a count when multiple tasks are running. The indicator stays visible while the project is collapsed, and starting a task does not change whether the project is expanded |
 | Priority / collapse read / board | Use the task-view dropdown to choose an action, then click the main icon to execute it; expand read conversations from the menu after collapsing them                                                                                                                                                                                                                                                                                                                     |
 | Queued executions                | Hover for up/down actions; use the right-click menu to move to the front. Force-start requests immediate execution, so consider resource usage                                                                                                                                                                                                                                                                                                                            |
 | Pin, unread and archive          | Use the task-row actions to pin/unpin, mark read/unread or archive; restore from Archived tasks in settings                                                                                                                                                                                                                                                                                                                                                               |
@@ -117,7 +118,7 @@ PR status in the interface shares connector collection with conversation subscri
 
 In the **Codex conversation composer**, describe an operation such as “Create a task for today at 18:00”. The AI can generate an interactive interface inside the message for that scenario, prefill known values and let you complete missing fields in its form. Submitting calls real tools and displays their results in place. New schedules inherit the current conversation’s model, workspace and execution settings; Wework must remain running on the owning device.
 
-<!-- ui-source: src/features/automations/AutomationsPage.tsx -->
+<!-- ui-source: dsh/ui-automations/src/AutomationsPage.tsx -->
 
 1. Open **left sidebar → Scheduled**, search existing schedules or create one.
 2. Enter a name and instructions. Choose a new task per run or an existing pinned task; enable a persistent goal only when intended and specify it.
@@ -274,7 +275,7 @@ In Codex tasks using official OAuth, official GPT and third-party models share t
 
 ## Control a running task
 
-The sidebar keeps running tasks visible with their running indicators. Collapsing or expanding a project or its history list does not change execution state. When you continue a conversation, completion from an earlier turn does not end the new running turn; its indicator clears when the current turn ends.
+When a task starts running, its project row shows an aggregate running indicator, with a count when multiple tasks are running. The indicator stays visible while the project is collapsed, and starting a task leaves the project's expanded state unchanged. Expanding or collapsing the task-history list does not change execution state. When you continue a conversation, completion from an earlier turn does not end the new running turn; its indicator clears when the current turn ends.
 
 Context compaction is shown as complete only after its turn succeeds. Plugin synchronization and idle-only process restarts wait during compaction, and a failed or interrupted compaction is not shown as successful.
 A response timeout does not mean compaction has stopped. A live compaction retains its activity protection until its native turn ends; use Pause to interrupt it.
@@ -294,6 +295,7 @@ If a command's exit result arrives after the response stops, its tool entry stil
 
 <a id="question-answers"></a>
 While a subagent is running, an empty task composer shows the Stop button. Enter a draft to show the Send button and send a follow-up message.
+When you reopen a stopped reply, Wework checks the child thread’s execution history. An interrupted subagent shows **Interrupted**. Select it to read the output saved before the interruption.
 
 ### Answer AI questions
 

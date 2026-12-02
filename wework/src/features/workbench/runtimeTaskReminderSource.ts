@@ -51,6 +51,20 @@ export function projectRuntimeTaskReminders(
   }
 }
 
+const reminderItemIndexes = new WeakMap<
+  RuntimeTaskReminderItem[],
+  Map<string, RuntimeTaskReminderItem>
+>()
+
+function reminderItemsByKey(items: RuntimeTaskReminderItem[]) {
+  let index = reminderItemIndexes.get(items)
+  if (!index) {
+    index = new Map(items.map(item => [item.key, item]))
+    reminderItemIndexes.set(items, index)
+  }
+  return index
+}
+
 function notificationIdentity(item: RuntimeTaskReminderItem): string {
   return `${item.task.taskId}\0${item.address.workspacePath ?? item.workspace.workspacePath ?? ''}`
 }
@@ -148,15 +162,15 @@ export function createRuntimeTaskReminderSource(store: RuntimeTaskLifecycleStore
         const newlyUnread = [...lifecycle.unreadTaskKeys].filter(
           key => !previousUnread.has(key) && store.isNewlyUnread(key)
         )
-        previousUnread = new Set(lifecycle.unreadTaskKeys)
+        previousUnread = lifecycle.unreadTaskKeys
         for (const key of awaitingMetadata.keys())
           if (!lifecycle.unreadTaskKeys.has(key)) awaitingMetadata.delete(key)
         const focused = isMainWindowFocused()
         if (focused) awaitingMetadata.clear()
         const candidates = new Set([...newlyUnread, ...awaitingMetadata.keys()])
         const byKey =
-          notified.size || candidates.size
-            ? new Map(current.items.map(item => [item.key, item]))
+          notified.size || candidates.size || lifecycle.unreadTaskKeys.size
+            ? reminderItemsByKey(current.items)
             : undefined
         if (notified.size)
           for (const key of lifecycle.runningTaskKeys) {
@@ -190,9 +204,10 @@ export function createRuntimeTaskReminderSource(store: RuntimeTaskLifecycleStore
             deliver(item)
           }
         if (lifecycle.unreadTaskKeys.size)
-          for (const item of current.items) {
+          for (const key of lifecycle.unreadTaskKeys) {
+            const item = byKey?.get(key)
             if (
-              lifecycle.unreadTaskKeys.has(item.key) &&
+              item &&
               !standInOrigin(item) &&
               !current.notificationPreferences[runtimeTaskNotificationCategory(item)].in_app
             )
@@ -201,9 +216,10 @@ export function createRuntimeTaskReminderSource(store: RuntimeTaskLifecycleStore
         const unreadKeys = store.getSnapshot().unreadTaskKeys
         const visibleUnread = new Set<string>()
         if (unreadKeys.size)
-          for (const item of current.listedItems) {
+          for (const key of unreadKeys) {
+            const item = reminderItemsByKey(current.listedItems).get(key)
             if (
-              unreadKeys.has(item.key) &&
+              item &&
               !isStandInIdentity(item) &&
               !suppressesCompletionReminder(item) &&
               (current.notificationPreferences[runtimeTaskNotificationCategory(item)].in_app ||

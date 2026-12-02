@@ -5,6 +5,7 @@ sidebar_position: 7
 # 设备与云端工作
 
 <!-- ui-source: src/components/settings/ConnectionsSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-cloud-work/src/ConnectionsDeviceSettingsPage.tsx -->
 
 设备列表读取失败时会显示错误和“重试”入口；刷新失败会保留当前连接已读取的设备，切换云端账号后不会沿用上一账号的列表。
 

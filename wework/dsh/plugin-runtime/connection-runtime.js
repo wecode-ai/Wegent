@@ -1,6 +1,6 @@
 import { ConnectionError, ConnectionRegistry, dependencySources } from './connections.js'
 import { connectionTools } from './connection-tools.js'
-import { collectObservation } from './connection-observations.js'
+import { collectObservation, collectionOptions } from './connection-observations.js'
 import { EventBus } from './event-bus.js'
 
 function queryKey(value) {
@@ -67,7 +67,7 @@ export function createConnectionRuntime({ dependencies, request, satisfies, befo
       const query = {
         source: input.source,
         checkpoint: input.checkpoint ?? null,
-        force: input.force === true,
+        ...collectionOptions(input),
       }
       return events.request(providerId, query, signal)
     },

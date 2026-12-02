@@ -78,6 +78,10 @@ export function validateRegistry(registry) {
       throw new Error('failureStages must not be empty')
     }
     for (const stage of operation.failureStages) assertSnakeCase(stage, 'failure stage')
+    if (operation.failureCodes !== undefined) {
+      assertArray(operation.failureCodes, 'failureCodes')
+      for (const code of operation.failureCodes) assertSnakeCase(code, 'failure code')
+    }
     for (const outcome of ['succeeded', 'failed']) {
       const eventName = operationEventName(registry.domain, operation.action, outcome)
       assertUnique(eventNames, eventName, 'duplicate event name')
@@ -135,6 +139,9 @@ export function buildCatalog(registry) {
           properties: [
             ...operation.publicProperties,
             { name: 'failure_stage', type: 'enum', values: operation.failureStages },
+            ...(operation.failureCodes
+              ? [{ name: 'error_code', type: 'enum', values: operation.failureCodes }]
+              : []),
           ],
           title: operation.name,
         },

@@ -134,7 +134,7 @@ export const hydrationByConversation = new Map<
 export const queuedMessagesByConversation = new Map<string, RuntimePaneQueuedMessage[]>()
 export const queuedMessagesPausedByConversation = new Map<string, boolean>()
 export const interruptedGuidanceIdsByConversation = new Map<string, Set<string>>()
-export const pendingStreamingNotifications = new Map<string, () => void>()
+const pendingStreamingNotifications = new Map<string, () => void>()
 const terminalConversationEvictionTimers = new Map<
   string,
   ReturnType<typeof globalThis.setTimeout>
@@ -361,6 +361,19 @@ export function subscribeRuntimeConversation(
     if (retainingListeners?.size === 0) retainingListenersByConversation.delete(currentKey)
     scheduleTerminalConversationEviction(currentKey)
   }
+}
+
+export function scheduleStreamingConversationNotification(key: string): void {
+  if (!listenersByConversation.has(key) || pendingStreamingNotifications.has(key)) return
+
+  const flush = () => {
+    pendingStreamingNotifications.delete(key)
+    notifyRuntimeConversation(key, undefined, true)
+  }
+  // Leave time for queued native events before another expensive transcript layout.
+  // Completion and interactive actions cancel this timer and publish immediately.
+  const timer = globalThis.setTimeout(flush, 100)
+  pendingStreamingNotifications.set(key, () => globalThis.clearTimeout(timer))
 }
 
 export function notifyRuntimeConversation(

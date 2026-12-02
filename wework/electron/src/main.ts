@@ -330,6 +330,12 @@ function commandLineValue(argv: string[], name: string): string | null {
 }
 
 const configuredUserDataPath = process.env.WEWORK_USER_DATA_DIR?.trim()
+const realModelProfile =
+  process.env.VITE_WEWORK_E2E === 'true' &&
+  process.env.WEWORK_E2E_CONTROL_URL &&
+  configuredUserDataPath
+    ? process.env.WEWORK_E2E_REAL_MODEL_PROFILE?.trim()
+    : undefined
 const userDataPath = packagedApplication
   ? resolveWorkbenchUserData({
       environment: process.env,
@@ -1477,7 +1483,10 @@ async function openProcessExplorerWindow(): Promise<void> {
     await window.loadURL(target.toString(), {
       extraHeaders: 'X-Wework-Window-Label: process-explorer',
     })
-    await waitForRendererSelector(window.webContents, '[data-testid="process-explorer-window"]')
+    await waitForRendererSelector(
+      window.webContents,
+      '[data-testid="process-explorer-window"], [data-testid="standalone-route-unavailable"]'
+    )
     window.show()
     window.focus()
   } catch (error) {
@@ -2514,10 +2523,12 @@ async function configureDesktopRuntime(): Promise<void> {
     feedbackUrl: environment.VITE_WEWORK_FEEDBACK_URL,
   })
   const secureStorage = new SecureValueStore(app.getPath('userData'))
+  const modelDataDirectory = realModelProfile || app.getPath('userData')
   const modelConfiguration = new ModelConfigurationStore(
-    join(protectedCredentialDirectory(app.getPath('userData')), 'model-connections'),
-    secureStorage,
-    join(app.getPath('userData'), 'model-connections')
+    join(protectedCredentialDirectory(modelDataDirectory), 'model-connections'),
+    realModelProfile ? new SecureValueStore(realModelProfile, undefined, true) : secureStorage,
+    realModelProfile ? undefined : join(modelDataDirectory, 'model-connections'),
+    Boolean(realModelProfile)
   )
   cloudModelRuntime = new CloudModelRuntime(
     () => readCloudConnection(rendererStorage!),
@@ -3239,6 +3250,20 @@ if (hasSingleInstanceLock) {
         dockVisible = false
       }
       preferences = new PreferencesStore(app.getPath('userData'))
+      if (realModelProfile) {
+        const saved = new PreferencesStore(realModelProfile)
+        const { cloudConnection, localCodexSubscriptionEnabled } = await saved.read()
+        await saved.close()
+        const profile = cloudConnection as Record<string, unknown> | undefined
+        await preferences.update({
+          ...(profile?.credentialMode === 'desktop_refresh'
+            ? { cloudConnection: { ...profile, token: undefined, tokenExpiresAt: undefined } }
+            : {}),
+          ...(typeof localCodexSubscriptionEnabled === 'boolean'
+            ? { localCodexSubscriptionEnabled }
+            : {}),
+        })
+      }
       const preferenceStore = preferences
       mainWindowState = new MainWindowStateController(preferences, error =>
         console.error('[window-state] Failed to save main window geometry', error)
@@ -3277,7 +3302,12 @@ if (hasSingleInstanceLock) {
           console.error('[popout-window] global shortcut failed', error)
         )
       }
-      cloudCredentials = new CloudCredentialService(app.getPath('userData'))
+      cloudCredentials = new CloudCredentialService(
+        realModelProfile || app.getPath('userData'),
+        undefined,
+        undefined,
+        Boolean(realModelProfile)
+      )
       startupRecovery = new StartupRecoveryService({
         rendererStorage,
         preferences,
