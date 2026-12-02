@@ -1,0 +1,90 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+use super::*;
+
+pub(super) fn remove_existing_worktree(
+    record: &mut ManagedWorktree,
+    path: &Path,
+    preserve_snapshot: bool,
+    snapshot_dir: &Path,
+) -> Result<(), String> {
+    if is_orphaned_worktree_residue(record, path) {
+        if preserve_snapshot {
+            return Err(worktree_target_conflict(format!(
+                "Cannot snapshot {} without a linked Git worktree",
+                path.display()
+            )));
+        }
+        return measure_stage(&record.worktree_id, "delete_orphaned_residue", || {
+            fs::remove_dir_all(path)
+                .map_err(|error| format!("Failed to remove {}: {error}", path.display()))
+        });
+    }
+    measure_stage(&record.worktree_id, "delete_validate", || {
+        validate_record_worktree_identity(record, path)
+    })?;
+    if preserve_snapshot {
+        let snapshot = measure_stage(&record.worktree_id, "delete_snapshot", || {
+            snapshot_worktree(path, snapshot_dir)
+        })?;
+        record.snapshot_ref = Some(snapshot.reference);
+        record.snapshot_commit = Some(snapshot.commit);
+        record.snapshot_at = Some(now_ms());
+        record.git_common_dir = Some(snapshot.git_common_dir);
+    }
+    measure_stage(&record.worktree_id, "delete_remove_git_worktree", || {
+        remove_git_worktree(path)
+    })
+}
+
+fn is_orphaned_worktree_residue(record: &ManagedWorktree, path: &Path) -> bool {
+    let marker = path.join(".git");
+    match fs::symlink_metadata(&marker) {
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound && path.is_dir(),
+        Ok(metadata) if !metadata.is_file() => return false,
+        _ => {}
+    }
+    let Some(common_dir) = record
+        .git_common_dir
+        .as_deref()
+        .map(Path::new)
+        .filter(|p| p.is_dir())
+    else {
+        return false;
+    };
+    let Ok(contents) = fs::read_to_string(&marker) else {
+        return false;
+    };
+    let Some(target) = contents
+        .trim_end_matches(['\r', '\n'])
+        .strip_prefix("gitdir: ")
+    else {
+        return false;
+    };
+    let registration = path.join(target);
+    let registrations = common_dir.join("worktrees");
+    if registration.file_name().is_none()
+        || !registration.parent().is_some_and(|parent| {
+            canonical_or_normalized(parent) == canonical_or_normalized(&registrations)
+        })
+    {
+        return false;
+    }
+
+    // Git can reuse a pruned registration name. Its gitdir backlink identifies
+    // the current checkout even when rev-parse succeeds in the stale checkout.
+    match fs::symlink_metadata(&registration) {
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        Ok(metadata) if metadata.is_dir() => fs::read_to_string(registration.join("gitdir"))
+            .ok()
+            .and_then(|backlink| {
+                fs::canonicalize(registration.join(backlink.trim_end_matches(['\r', '\n']))).ok()
+            })
+            .filter(|registered| registered.ends_with(".git") && registered.is_file())
+            .zip(fs::canonicalize(marker).ok())
+            .is_some_and(|(registered, actual)| registered != actual),
+        _ => false,
+    }
+}
