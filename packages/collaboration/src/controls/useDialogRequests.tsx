@@ -55,10 +55,12 @@ export function useDialogRequests(translate: (key: string, fallback: string) => 
     setQueue(current => current.filter(item => item !== request))
   }
   const request = queue[0]
+  if (!request) return { confirm, prompt, dialogs: <div className="contents" ref={attach} /> }
+
   const cancelLabel = translate('common.cancel', '取消')
   const confirmLabel = translate('common.confirm', '确认')
   const dialogs =
-    request?.kind === 'confirm' ? (
+    request.kind === 'confirm' ? (
       <ConfirmationDialog
         key={request.id}
         title={confirmLabel}
@@ -74,7 +76,7 @@ export function useDialogRequests(translate: (key: string, fallback: string) => 
         onClose={() => settle(request, false)}
         onConfirm={async () => settle(request, true)}
       />
-    ) : request?.kind === 'prompt' ? (
+    ) : (
       <TextInputDialog
         key={request.id}
         open
@@ -91,6 +93,14 @@ export function useDialogRequests(translate: (key: string, fallback: string) => 
         onClose={() => settle(request, null)}
         onSubmit={value => settle(request, value)}
       />
-    ) : null
-  return { confirm, prompt, dialogs: <div className="contents" ref={attach}>{dialogs}</div> }
+    )
+  return {
+    confirm,
+    prompt,
+    dialogs: (
+      <div className="contents" ref={attach}>
+        {dialogs}
+      </div>
+    ),
+  }
 }
