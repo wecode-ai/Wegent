@@ -15,6 +15,7 @@ import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import type { AttachmentImageServices } from '../issue-detail/AttachmentImageView'
 import { AssistantMarkdown, type AssistantMarkdownProps } from '../markdown/AssistantMarkdown'
 import { Button as ControlButton } from '../markdown/Button'
+import { MarkdownOutputActionContext } from '../markdown/MarkdownServices'
 import type { MarkdownFileOpenOptions as WorkspaceFileOpenOptions } from '../markdown/MarkdownServices'
 import { AssistantErrorCard } from './AssistantErrorCard'
 import type { AssistantPlanOpenRequest } from './AssistantPlanCard'
@@ -312,6 +313,16 @@ function AssistantMessageContent({
         />
       ))
     : null
+  const renderMessageContent = (content: string) => (
+    <MarkdownOutputActionContext.Provider value={interactions.onOutputAction}>
+      <AssistantMarkdown
+        content={content}
+        isStreaming={isStreaming}
+        onOpenFile={onOpenWorkspaceFile}
+        renderVisualization={renderMessageVisualization}
+      />
+    </MarkdownOutputActionContext.Provider>
+  )
   const orderedRuntimeTimeline = hasProcessingAfterContent
     ? orderedRuntimeSegments.map((segment, segmentIndex) => {
         if (segment.kind === 'content') {
@@ -323,12 +334,7 @@ function AssistantMessageContent({
               data-testid="assistant-message-content"
               data-search-region-id={segment.id}
             >
-              <AssistantMarkdown
-                content={segment.content}
-                isStreaming={isStreaming}
-                onOpenFile={onOpenWorkspaceFile}
-                renderVisualization={renderMessageVisualization}
-              />
+              {renderMessageContent(segment.content)}
             </div>
           )
         }
@@ -484,12 +490,7 @@ function AssistantMessageContent({
               data-testid="assistant-message-content"
               data-search-region-id={renderProjection.finalRegion.id}
             >
-              <AssistantMarkdown
-                content={visibleContent}
-                isStreaming={isStreaming}
-                onOpenFile={onOpenWorkspaceFile}
-                renderVisualization={renderMessageVisualization}
-              />
+              {renderMessageContent(visibleContent)}
             </div>
           ) : null}
           {canShowFinalArtifacts && hasVisibleContent && webSearchSources.length > 0 && (

@@ -1,3 +1,4 @@
+import { reportInvitedIssueViewed } from '@/telemetry/businessEvents'
 import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -578,6 +579,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
           normalizePastedFiles={normalizeClipboardImageFiles}
           host={{
             settingsPages: DesktopProjectSettingsPages,
+            onInvitedIssueViewed: reportInvitedIssueViewed,
             convertLocalProjectToCloud: project => {
               migration.select(project)
               if (!cloudConnection.isConnected) setCloudLoginIntent('general')
