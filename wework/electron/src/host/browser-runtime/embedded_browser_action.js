@@ -4,23 +4,52 @@
   const warnings = []
   const agent = ensureAgentRuntime()
   const action = input.action
+  const deadlineEpochMs =
+    typeof input.deadlineEpochMs === 'number' && Number.isFinite(input.deadlineEpochMs)
+      ? input.deadlineEpochMs
+      : null
+  const expiredFailure = () =>
+    failure(
+      action,
+      {
+        ok: false,
+        error: errorObject(
+          'action_expired',
+          'Browser action deadline elapsed before execution.',
+          'inspect'
+        ),
+      },
+      startedAt,
+      warnings
+    )
+  const isExpired = () => deadlineEpochMs !== null && Date.now() > deadlineEpochMs
 
   try {
+    if (isExpired()) return expiredFailure()
     const target = resolveTarget(input)
     if (!target.ok) return failure(action, target, startedAt, warnings)
 
-    const before = observePage(target.element)
     if (!target.summary?.coordinateTarget) {
       target.element.scrollIntoView?.({ block: 'center', inline: 'center', behavior: 'instant' })
     }
 
     const preflight = inspectPreflight(target.element, action)
     warnings.push(...preflight.warnings)
-    if (!preflight.ok) return failure(action, preflight, startedAt, warnings, target, before)
+    if (!preflight.ok) {
+      return failure(action, preflight, startedAt, warnings, target, observePage(target.element))
+    }
 
     const risk = classifyActionRisk(action, target.element, input.text || '', preflight.summary)
     if (risk.risk === 'high' && !input.options?.riskApproved) {
-      return approvalRequired(action, risk, startedAt, warnings, target, before, preflight)
+      return approvalRequired(
+        action,
+        risk,
+        startedAt,
+        warnings,
+        target,
+        observePage(target.element),
+        preflight
+      )
     }
 
     if (input.previewOnly) {
@@ -38,7 +67,11 @@
       }
     }
 
+    const before = observePage(target.element)
+    if (isExpired()) return expiredFailure()
+
     const execution = executeAction(action, target.element, input.text || '')
+    agent.lastActionAt = performance.now()
     warnings.push(...execution.warnings)
     if (!execution.ok) return failure(action, execution, startedAt, warnings, target, before)
 
@@ -194,16 +227,33 @@
           'inspect'
         )
       }
+      let selected = matches[0]
       if (matches.length > 1) {
+        const visibleMatch = matches.find(match => isElementVisible(match))
+        if (visibleMatch) selected = visibleMatch
         warnings.push(
-          warning('ambiguous_selector', `Selector matched ${matches.length} elements; using first.`)
+          warning(
+            'ambiguous_selector',
+            visibleMatch && visibleMatch !== matches[0]
+              ? `Selector matched ${matches.length} elements; using first visible.`
+              : `Selector matched ${matches.length} elements; using first.`
+          )
         )
       }
       return {
         ok: true,
-        element: matches[0],
+        element: selected,
         summary: { selector },
       }
+    }
+
+    const semanticRole = typeof request.role === 'string' ? request.role.trim() : ''
+    const semanticName = typeof request.name === 'string' ? normalizeWhitespace(request.name) : ''
+    const exactMatch = request.exact === true
+    const hasWantedName =
+      typeof request.name === 'string' && (exactMatch || semanticName.length > 0)
+    if (semanticRole || semanticName) {
+      return resolveSemanticTarget(semanticRole, semanticName, exactMatch, hasWantedName)
     }
 
     if (Number.isFinite(Number(request.x)) && Number.isFinite(Number(request.y))) {
@@ -472,7 +522,11 @@
         )
       }
       element.dispatchEvent(new MouseEventCtor('mouseup', mouseInit))
-      element.click()
+      if (typeof element.click === 'function') {
+        element.click()
+      } else {
+        element.dispatchEvent(new MouseEventCtor('click', mouseInit))
+      }
       return {
         ok: true,
         warnings: [
@@ -794,6 +848,9 @@
   function observePage(element) {
     const doc = element?.ownerDocument || document
     const active = doc.activeElement
+    const bodyTextHash = hashText(doc.body?.innerText || '')
+    const pageBodyTextHash =
+      doc === document ? bodyTextHash : hashText(document.body?.innerText || '')
     return {
       url: location.href,
       title: doc.title || '',
@@ -801,8 +858,8 @@
       documentToken: documentTokenFor(doc),
       domRevision: Number(agent.domRevision || 0),
       viewportRevision: Number(agent.viewportRevision || 0),
-      bodyTextHash: hashText(doc.body?.innerText || ''),
-      pageBodyTextHash: hashText(document.body?.innerText || ''),
+      bodyTextHash,
+      pageBodyTextHash,
       focused: active ? summarizeElement(active) : undefined,
       targetValue: element && element.isConnected ? valueFor(element) : undefined,
       targetChecked:
@@ -1051,6 +1108,9 @@
       request: {
         action,
         selector: input.selector || undefined,
+        role: input.role || undefined,
+        name: input.name || undefined,
+        exact: input.exact === true ? true : undefined,
         index,
         ref: input.ref || undefined,
         inspectId: input.inspectId || undefined,
@@ -1130,7 +1190,22 @@
 
   function isClickActionable(element) {
     const role = inferRole(element)
-    if (['button', 'link', 'checkbox', 'radio', 'combobox', 'menuitem', 'tab'].includes(role)) {
+    if (
+      [
+        'button',
+        'link',
+        'checkbox',
+        'radio',
+        'switch',
+        'combobox',
+        'menuitem',
+        'menuitemcheckbox',
+        'menuitemradio',
+        'option',
+        'tab',
+        'treeitem',
+      ].includes(role)
+    ) {
       return true
     }
     const style = element.ownerDocument.defaultView.getComputedStyle(element)
@@ -1309,17 +1384,32 @@
     return aliases[key] || key
   }
 
-  function visibilityFor(element, geometry) {
+  function isElementVisible(element, rect = element.getBoundingClientRect()) {
     const view = element.ownerDocument.defaultView || window
     const style = view.getComputedStyle(element)
-    const hasBox = geometry.rect.width > 0 && geometry.rect.height > 0
-    const visible =
-      hasBox &&
-      style.display !== 'none' &&
-      style.visibility !== 'hidden' &&
-      style.visibility !== 'collapse' &&
-      Number(style.opacity || '1') > 0.01 &&
-      !element.hidden
+    const hasBox = rect.width > 0 && rect.height > 0
+    if (
+      !hasBox ||
+      style.display === 'none' ||
+      style.visibility === 'hidden' ||
+      style.visibility === 'collapse' ||
+      Number(style.opacity || '1') <= 0.01 ||
+      element.hidden
+    ) {
+      return false
+    }
+    let ancestor = element.parentElement
+    for (let depth = 0; ancestor && depth < 32; depth += 1) {
+      if (ancestor.hidden) return false
+      const ancestorStyle = view.getComputedStyle(ancestor)
+      if (Number(ancestorStyle.opacity || '1') <= 0.01) return false
+      ancestor = ancestor.parentElement
+    }
+    return true
+  }
+
+  function visibilityFor(element, geometry) {
+    const visible = isElementVisible(element, geometry.rect)
     const rect = geometry.viewportRect
     const inViewport =
       rect.x + rect.width >= 0 &&
@@ -1545,7 +1635,9 @@
     if (explicit) return explicit.trim().split(/\s+/)[0]
     const tag = element.tagName?.toLowerCase()
     const type = inputType(element)
-    if (tag === 'a' && element.hasAttribute('href')) return 'link'
+    if (tag === 'a' && (element.hasAttribute('href') || element.hasAttribute('xlink:href'))) {
+      return 'link'
+    }
     if (tag === 'button') return 'button'
     if (tag === 'textarea') return 'textbox'
     if (tag === 'select') return 'combobox'
@@ -1553,6 +1645,8 @@
       if (['button', 'submit', 'reset', 'image'].includes(type)) return 'button'
       if (type === 'checkbox') return 'checkbox'
       if (type === 'radio') return 'radio'
+      if (type === 'range') return 'slider'
+      if (type === 'search' && !element.hasAttribute('list')) return 'searchbox'
       return 'textbox'
     }
     if (element.isContentEditable) return 'textbox'
@@ -1560,12 +1654,264 @@
     return 'generic'
   }
 
+  function isSemanticSkipTag(tag) {
+    return (
+      tag === 'script' ||
+      tag === 'style' ||
+      tag === 'noscript' ||
+      tag === 'template' ||
+      tag === 'head' ||
+      tag === 'meta' ||
+      tag === 'link' ||
+      tag === 'defs'
+    )
+  }
+
+  function matchesSemanticRole(actualRole, wantedRole) {
+    const actual = actualRole.toLowerCase()
+    if (actual === wantedRole) return true
+    if (wantedRole === 'textbox' && actual === 'searchbox') return true
+    return false
+  }
+
+  function isActionSuitableForSemantic(element, role) {
+    if (action === 'fill' || action === 'type') return isEditable(element)
+    if (action === 'select') {
+      return element.tagName?.toLowerCase() === 'select' || role === 'combobox'
+    }
+    if (action === 'setChecked') {
+      return (
+        ['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio'].includes(role) ||
+        element.tagName?.toLowerCase() === 'input'
+      )
+    }
+    return isClickActionable(element) || isEditable(element)
+  }
+
+  function semanticNameScore(candidateName, wantedNameLower, exact, hasWantedName) {
+    if (!hasWantedName) return 0
+    const normalized = candidateName.toLowerCase()
+    if (normalized === wantedNameLower) return 0
+    if (exact) return -1
+    if (!wantedNameLower) return 0
+    if (!normalized) return -1
+    if (normalized.startsWith(wantedNameLower)) return 1
+    if (normalized.includes(wantedNameLower)) return 2
+    return -1
+  }
+
+  function isBetterSemanticCandidate(candidate, best) {
+    if (!best) return true
+    if (candidate.tier !== best.tier) return candidate.tier < best.tier
+    const prioritizeActionable = action === 'fill' || action === 'type'
+    if (prioritizeActionable && candidate.nonActionable !== best.nonActionable) {
+      return candidate.nonActionable < best.nonActionable
+    }
+    if (candidate.offscreen !== best.offscreen) return candidate.offscreen < best.offscreen
+    if (!prioritizeActionable && candidate.nonActionable !== best.nonActionable) {
+      return candidate.nonActionable < best.nonActionable
+    }
+    if (best.element.contains?.(candidate.element) && best.element !== candidate.element) {
+      return true
+    }
+    return candidate.nameLength < best.nameLength
+  }
+
+  function sameSemanticRank(candidate, best) {
+    return (
+      candidate.tier === best.tier &&
+      candidate.offscreen === best.offscreen &&
+      candidate.nonActionable === best.nonActionable
+    )
+  }
+
+  function isInViewportWithFrameClipping(node, localRect) {
+    if (node.ownerDocument === document) {
+      return (
+        localRect.x + localRect.width >= 0 &&
+        localRect.y + localRect.height >= 0 &&
+        localRect.x <= window.innerWidth &&
+        localRect.y <= window.innerHeight
+      )
+    }
+    let left = localRect.x
+    let top = localRect.y
+    let right = localRect.x + localRect.width
+    let bottom = localRect.y + localRect.height
+    const frames = frameChainFor(node)
+    for (let i = frames.length - 1; i >= 0; i -= 1) {
+      const frame = frames[i]
+      const frameRect = frame.getBoundingClientRect()
+      const metrics = frameContentMetrics(frame, frameRect)
+      const contentWidth = metrics.width
+      const contentHeight = metrics.height
+      if (contentWidth <= 0 || contentHeight <= 0) return false
+      left = Math.max(left, 0)
+      top = Math.max(top, 0)
+      right = Math.min(right, contentWidth)
+      bottom = Math.min(bottom, contentHeight)
+      if (right < left || bottom < top) return false
+      left = frameRect.x + metrics.scaleX * (metrics.left + left)
+      top = frameRect.y + metrics.scaleY * (metrics.top + top)
+      right = frameRect.x + metrics.scaleX * (metrics.left + right)
+      bottom = frameRect.y + metrics.scaleY * (metrics.top + bottom)
+    }
+    return right >= 0 && bottom >= 0 && left <= window.innerWidth && top <= window.innerHeight
+  }
+
+  function resolveSemanticTarget(wantedRoleRaw, wantedName, exact, hasWantedName) {
+    const wantedRole = wantedRoleRaw.toLowerCase()
+    const wantedNameLower = wantedName.toLowerCase()
+    const stack = [document.body || document.documentElement].filter(Boolean)
+    let best = null
+    let bestTieCount = 0
+    let tiedNames = []
+    let hiddenMatches = 0
+
+    while (stack.length > 0) {
+      const node = stack.pop()
+      if (!node || node.nodeType !== 1) continue
+      const tag = node.tagName?.toLowerCase() || ''
+      if (isSemanticSkipTag(tag)) continue
+
+      if (node.shadowRoot?.children?.length) {
+        for (let i = node.shadowRoot.children.length - 1; i >= 0; i -= 1) {
+          stack.push(node.shadowRoot.children[i])
+        }
+      }
+      if (tag === 'iframe' || tag === 'frame') {
+        try {
+          const frameRoot = node.contentDocument?.body || node.contentDocument?.documentElement
+          if (frameRoot) stack.push(frameRoot)
+        } catch {
+          // Cross-origin frame cannot be traversed.
+        }
+      }
+      if (node.children?.length) {
+        for (let i = node.children.length - 1; i >= 0; i -= 1) {
+          stack.push(node.children[i])
+        }
+      }
+
+      const role = inferRole(node)
+      if (wantedRole && !matchesSemanticRole(role, wantedRole)) continue
+      const actionable = isActionSuitableForSemantic(node, role)
+      if (!wantedRole && !actionable) {
+        const isLeafLike = !node.children || node.children.length === 0
+        if (!isLeafLike || !wantedNameLower) continue
+      }
+
+      const candidateName = normalizeWhitespace(accessibleName(node, role))
+      const tier = semanticNameScore(candidateName, wantedNameLower, exact, hasWantedName)
+      if (tier < 0) continue
+
+      const rect = node.getBoundingClientRect()
+      if (!isElementVisible(node, rect)) {
+        hiddenMatches += 1
+        continue
+      }
+      const inViewport = isInViewportWithFrameClipping(node, rect)
+      const candidate = {
+        element: node,
+        role,
+        name: candidateName,
+        tier,
+        offscreen: inViewport ? 0 : 1,
+        nonActionable: actionable ? 0 : 1,
+        nameLength: candidateName.length,
+      }
+      if (best && sameSemanticRank(candidate, best)) {
+        if (best.element.contains?.(candidate.element) && best.element !== candidate.element) {
+          best = candidate
+          if (bestTieCount === 1) tiedNames = [candidate.name]
+          continue
+        }
+        bestTieCount += 1
+        if (tiedNames.length < 3) tiedNames.push(candidate.name)
+      } else if (isBetterSemanticCandidate(candidate, best)) {
+        best = candidate
+        bestTieCount = 1
+        tiedNames = [candidate.name]
+      }
+    }
+
+    const descriptor = [
+      wantedRoleRaw ? `role="${wantedRoleRaw}"` : '',
+      hasWantedName ? `name="${wantedName}"` : '',
+      exact ? 'exact=true' : '',
+    ]
+      .filter(Boolean)
+      .join(' ')
+
+    if (!best) {
+      if (hiddenMatches > 0) {
+        return errorResult(
+          'element_not_visible',
+          `Matched ${hiddenMatches} hidden element(s) for ${descriptor}, but none were visible.`,
+          'inspect'
+        )
+      }
+      return errorResult(
+        'element_not_found',
+        `No visible element matched ${descriptor}.`,
+        'inspect'
+      )
+    }
+
+    if (bestTieCount > 1) {
+      const sampleNames = tiedNames.map(value => JSON.stringify(value)).join(', ')
+      return errorResult(
+        'ambiguous_target',
+        `Matched ${bestTieCount} visible elements for ${descriptor} (${sampleNames}). Provide a unique target or run browser_inspect.`,
+        'inspect'
+      )
+    }
+
+    return {
+      ok: true,
+      element: best.element,
+      summary: {
+        role: best.role,
+        name: best.name,
+        semanticTarget: {
+          role: wantedRoleRaw || undefined,
+          name: hasWantedName ? wantedName : undefined,
+          exact: exact || undefined,
+        },
+      },
+    }
+  }
+
   function accessibleName(element, role) {
-    for (const attr of ['aria-label', 'alt', 'title', 'placeholder']) {
+    const labelledBy = element.getAttribute?.('aria-labelledby')
+    if (labelledBy) {
+      const root = element.getRootNode?.()
+      const doc = element.ownerDocument
+      const labelText = labelledBy
+        .split(/\s+/)
+        .map(id => {
+          const labelled = root?.getElementById?.(id) ?? doc?.getElementById?.(id)
+          return labelled?.innerText || labelled?.textContent || ''
+        })
+        .join(' ')
+      if (normalizeWhitespace(labelText)) return normalizeWhitespace(labelText)
+    }
+    for (const attr of ['aria-label', 'alt', 'title']) {
       const value = element.getAttribute?.(attr)
       if (normalizeWhitespace(value)) return normalizeWhitespace(value)
     }
-    if (['textbox', 'checkbox', 'radio', 'combobox'].includes(role)) {
+    if (
+      [
+        'textbox',
+        'searchbox',
+        'spinbutton',
+        'slider',
+        'checkbox',
+        'radio',
+        'switch',
+        'combobox',
+      ].includes(role)
+    ) {
       const id = element.id
       if (id) {
         const label = element.ownerDocument.querySelector(`label[for="${cssEscape(id)}"]`)
@@ -1580,6 +1926,8 @@
       ) {
         return normalizeWhitespace(wrappingLabel.innerText || wrappingLabel.textContent)
       }
+      const placeholder = element.getAttribute?.('placeholder')
+      if (normalizeWhitespace(placeholder)) return normalizeWhitespace(placeholder)
     }
     return normalizeWhitespace(element.innerText || element.textContent || '')
   }

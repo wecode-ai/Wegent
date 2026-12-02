@@ -7,7 +7,10 @@ export interface ToolInteractionServices {
   requestUserInputSource?: RuntimeTaskAddress;
   renderMcpApp?: (block: ToolBlock, turnId?: string) => ReactNode;
   openProxySettings?: () => void;
-  onOutputAction?: (action: "copy" | "open_file") => void;
+  onOutputAction?: (
+    action: "copy" | "open_file",
+    outputKind?: "assistant_message",
+  ) => void;
   readImageFile?: (path: string) => Promise<Blob>;
 }
 const Context = createContext<ToolInteractionServices>({});

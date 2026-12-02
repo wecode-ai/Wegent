@@ -1190,6 +1190,7 @@ export function TemporaryChatPanel({
       }
     >
       <ScrollableMessageArea
+        trackAssistantMessageCopy={Boolean(address) && !isAssistantView}
         showProcessingStatus={!hideProcessing}
         onFillSelectionToAnswer={onFillSelectionToAnswer}
         messageTarget={messageTarget}

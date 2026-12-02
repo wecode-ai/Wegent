@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 import {
   CHECKPOINT_RESOURCES,
+  CHECKPOINT_RESOURCE_BUDGETS,
   SCENARIO_ONLY_CHECKPOINTS,
   DESKTOP_CHECKPOINTS,
   DESKTOP_CHECKPOINT_GROUPS,
@@ -375,18 +376,35 @@ async function runParallelCheckpoints(checkpoints) {
   const sharedRuntimeDirectory = await mkdtemp(join(tmpdir(), 'wework-e2e-shared-'))
   try {
     const baseEnvironment = await sharedBuildEnvironment(process.env, checkpoints)
-    const sharedHarnessRuntime = checkpoints.every(checkpoint =>
-      UPGRADE_DIAGNOSTIC_CHECKPOINTS.includes(checkpoint)
-    )
-      ? null
-      : baseEnvironment.WEWORK_E2E_HARNESS_RUNTIME_ROOT?.trim() ||
-        (await prepareSharedHarnessRuntime(
-          baseEnvironment.WEWORK_E2E_APP_BIN,
-          sharedRuntimeDirectory
-        ))
+    const prepareBackend =
+      process.platform === 'linux' &&
+      baseEnvironment.CI === 'true' &&
+      ['core', 'cloud'].includes(baseEnvironment.WEWORK_E2E_PARALLEL_SCOPE) &&
+      checkpoints.filter(checkpoint => CHECKPOINT_RESOURCE_BUDGETS.get(checkpoint) !== 'local')
+        .length > 1
+    const prepared = await Promise.allSettled([
+      checkpoints.every(checkpoint => UPGRADE_DIAGNOSTIC_CHECKPOINTS.includes(checkpoint))
+        ? null
+        : baseEnvironment.WEWORK_E2E_HARNESS_RUNTIME_ROOT?.trim() ||
+          prepareSharedHarnessRuntime(baseEnvironment.WEWORK_E2E_APP_BIN, sharedRuntimeDirectory),
+      prepareBackend
+        ? runDesktopBuild({
+            command: 'uv',
+            args: ['sync', '--project', resolve(weworkDir, '..', 'backend'), '--locked'],
+            environment: baseEnvironment,
+            label: 'Shared Backend Python environment',
+            logPath: join(sharedRuntimeDirectory, 'backend-python.log'),
+          })
+        : null,
+    ])
+    for (const result of prepared) {
+      if (result.status === 'rejected') throw result.reason
+    }
+    const sharedHarnessRuntime = prepared[0].value
     const sharedEnv = {
       ...baseEnvironment,
       ...(sharedHarnessRuntime ? { WEWORK_E2E_HARNESS_RUNTIME_ROOT: sharedHarnessRuntime } : {}),
+      ...(prepareBackend ? { WEWORK_E2E_BACKEND_DEPENDENCIES_READY: 'true' } : {}),
       WEWORK_E2E_PORT_REGISTRY_DIR: sharedRuntimeDirectory,
     }
     const failures = []
