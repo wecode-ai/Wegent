@@ -20,6 +20,13 @@ jest.mock('@/hooks/useTranslation', () => ({ useTranslation: () => ({ t: mockT }
 jest.mock('@/apis/client', () => ({
   __esModule: true,
   default: { getCacheScope: () => mockScope },
+  ApiError: class ApiError extends Error {
+    status: number
+    constructor(message: string, status = 500) {
+      super(message)
+      this.status = status
+    }
+  },
 }))
 
 jest.mock('@/apis/knowledge-base', () => ({
@@ -186,6 +193,43 @@ describe('relationship navigation and scoped requests', () => {
     act(() => result.current.selectGroup('shared'))
     expect(result.current.filterGroupId).toBeNull()
     expect(result.current.groups.find(group => group.id === 'group-gamma')?.kbCount).toBe(0)
+  })
+  it('clears a revoked catalog-only selection when a refresh revalidates it', async () => {
+    const { ApiError } = jest.requireMock('@/apis/client')
+    mockGetAllGrouped.mockResolvedValue(dataset())
+    const { result } = renderHook(() => useKnowledgeSidebar())
+    await waitFor(() => expect(result.current.hasLoaded).toBe(true))
+    jest.mocked(getKnowledgeBase).mockResolvedValueOnce({ id: 9 } as never)
+    await act(async () => result.current.selectKb({ id: 9, name: 'Catalog only' } as never, true))
+    expect(result.current.selectedKb?.id).toBe(9)
+
+    // A transient failure keeps the selection; a confirmed denial clears it.
+    jest.mocked(getKnowledgeBase).mockRejectedValueOnce(new ApiError('offline', 500))
+    await act(async () => result.current.refreshAll())
+    expect(result.current.selectedKb?.id).toBe(9)
+    jest.mocked(getKnowledgeBase).mockRejectedValueOnce(new ApiError('gone', 404))
+    await act(async () => result.current.refreshAll())
+    expect(result.current.selectedKb).toBeNull()
+    expect(result.current.selectedKbId).toBeNull()
+  })
+  it('names the space of a library shared from a group the user has not joined', async () => {
+    const data = dataset()
+    data.personal.shared_with_me.push(
+      row(5, { namespace: 'unjoined', group_id: 'unjoined', group_name: 'Unjoined' })
+    )
+    mockGetAllGrouped.mockResolvedValue(data)
+    const { result } = renderHook(() => useKnowledgeSidebar())
+    await waitFor(() => expect(result.current.hasLoaded).toBe(true))
+    const grouped = result.current.allKnowledgeBasesWithGroupInfo.find(kb => kb.id === 5)
+    expect(grouped).toBeDefined()
+    expect(grouped?.namespace_level ?? null).toBeNull()
+    const supplied = {
+      ...grouped!,
+      namespace_level: 'group' as const,
+      namespace_display_name: 'Unjoined Space',
+    }
+    expect(result.current.getKbGroupInfo(supplied).groupName).toBe('Unjoined Space')
+    expect(result.current.getKbGroupInfo(supplied).groupType).toBe('group')
   })
   it('applies the advanced switch consistently to identity and relationship counts', async () => {
     const data = dataset()

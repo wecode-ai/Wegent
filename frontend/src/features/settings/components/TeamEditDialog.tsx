@@ -1705,6 +1705,13 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
             {knowledgeBinding.status === 'failed' && (
               <KnowledgeBindingValidationError validation={knowledgeBinding} />
             )}
+            {useSimpleEditor &&
+              knowledgeBinding.status === 'ready' &&
+              knowledgeBinding.blocksSave && (
+                <div role="alert" className="text-sm text-error">
+                  {t('knowledge:picker.invalidBinding')}
+                </div>
+              )}
             <Button variant="outline" onClick={onClose}>
               {t('common:actions.cancel')}
             </Button>

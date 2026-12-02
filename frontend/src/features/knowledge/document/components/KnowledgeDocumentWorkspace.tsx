@@ -166,6 +166,11 @@ function KnowledgeDocumentSession({
   useEffect(() => {
     setCodeWikiView('wiki')
   }, [selectedKbId])
+
+  // A row action belongs to the resource that was selected when it started.
+  useEffect(() => {
+    rowActionRequest.current += 1
+  }, [selectedKbId, currentView])
   const sourceViews = useKnowledgeSourceViews()
   const namespaceRoles = useNamespaceRoleState()
   const namespaceRoleMap = namespaceRoles.roleMap
