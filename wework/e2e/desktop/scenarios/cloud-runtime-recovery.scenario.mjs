@@ -77,12 +77,9 @@ export function createDesktopScenario(options) {
       cloud = value
       existing.setCloudEnvironment(value)
     },
-    async prepareRemoteExecutor(executorBinary) {
-      const prepare = await existing.prepareRemoteExecutor?.(executorBinary)
-      return async environment => {
-        await prepare?.(environment)
-        environment.appEnvironment.WEGENT_CODEX_STREAM_DEBUG = '1'
-      }
+    async prepareRemoteEnvironment(environment) {
+      await existing.prepareRemoteEnvironment?.(environment)
+      environment.appEnvironment.WEGENT_CODEX_STREAM_DEBUG = '1'
     },
     async handleHttp(request, response, url) {
       if (await questions.handleHttp(request, response, url)) return true

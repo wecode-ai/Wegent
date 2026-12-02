@@ -104,6 +104,19 @@ beforeEach(() => {
   state.disconnected = false
 })
 
+test('enables cloud stream diagnostics without replacing the executor executable', async () => {
+  const scenario = createDesktopScenario({ modelResponseTimeoutMs: 1000, uiTimeoutMs: 1000 })
+  const binary = '/fixture/wegent-executor'
+  const executable = scenario.prepareRemoteExecutor
+    ? await scenario.prepareRemoteExecutor(binary)
+    : binary
+  const appEnvironment = {}
+  await scenario.prepareRemoteEnvironment?.({ appEnvironment })
+
+  assert.equal(executable, binary)
+  assert.equal(appEnvironment.WEGENT_CODEX_STREAM_DEBUG, '1')
+})
+
 test('cleanup releases every owner and preserves each cleanup failure', async () => {
   const scenario = createDesktopScenario({ modelResponseTimeoutMs: 1000, uiTimeoutMs: 1000 })
   await scenario.prepareCloud({ backendUrl: 'http://backend' })
