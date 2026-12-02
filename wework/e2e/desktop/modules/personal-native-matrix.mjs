@@ -273,12 +273,14 @@ export function personalNativeMatrix({
         cells.push({ ...definition, teamRef, boundBots })
       }
     }
-    const settings = await rpc('runtime.stand_in.personal.get', { userId })
-    await rpc('runtime.stand_in.personal.save', {
-      userId,
-      settings: { ...settings, teams: [...(settings.teams ?? []), adoption.root] },
+    const adopted = await adoption.adopt(cells, async team => {
+      const settings = await rpc('runtime.stand_in.personal.get', { userId })
+      const others = (settings.teams ?? []).filter(row => row.id !== team.id)
+      await rpc('runtime.stand_in.personal.save', {
+        userId,
+        settings: { ...settings, teams: [...others, team] },
+      })
     })
-    const adopted = await adoption.adopt(cells)
     await control.command('navigate', 'body', {
       value: '/stand-in?view=messages',
     })

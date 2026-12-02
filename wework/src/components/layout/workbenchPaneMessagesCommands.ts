@@ -1,3 +1,4 @@
+import { track } from '@/telemetry/client'
 import {
   logRuntimeQueueStage,
   runtimeMessagePresentationDiagnostic,
@@ -442,6 +443,7 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
       setError('未找到可重试的失败消息')
       return false
     }
+    track('failed_message_retry_requested', { surface: 'workbench' })
     debugRuntimePaneMessageFlow('retry-failed-message', {
       address: runtimeAddressDebug(currentRuntimeTask),
       failedMessageId: message.id,

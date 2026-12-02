@@ -1,3 +1,4 @@
+import { track } from '@/telemetry/client'
 import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
 import { sendTemporaryConversationMessage } from './temporaryChatConversationSend'
 import { sendTemporaryChatMessage } from './temporaryChatSend'
@@ -784,6 +785,7 @@ export function TemporaryChatPanel({
     )
       return false
     if (modelControls && !canSendWithCurrentModel()) return false
+    track('failed_message_retry_requested', { surface: 'side_chat' })
     sessionCommands.setRetryPending(true)
     setError(null)
     try {
