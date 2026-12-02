@@ -69,12 +69,14 @@ async function registeredSelection(element: HTMLElement) {
   return owned.length === 1 ? owned[0].candidate : undefined
 }
 
-function selectionValue(element: HTMLElement, ref: string): unknown {
+async function selectionValue(element: HTMLElement, ref: string): Promise<unknown> {
   if (element instanceof HTMLSelectElement) return element.value
   const declared =
     element.getAttribute('data-value') ?? element.firstElementChild?.getAttribute('data-value')
   if (declared != null) return declared
-  return selectionAgent.snapshot().find(candidate => candidate.ref === ref)?.value
+  // Page snapshots can omit closed controls on a busy workbench.
+  const found = await selectionAgent.query({ within: ref })
+  return 'error' in found ? undefined : found.find(candidate => candidate.ref === ref)?.value
 }
 
 export async function desktopControlSelectionValue(
@@ -83,7 +85,7 @@ export async function desktopControlSelectionValue(
   if (element instanceof HTMLSelectElement) return element.value
   const target = await registeredSelection(element)
   if (!target) return undefined
-  const value = selectionValue(element, target.ref)
+  const value = await selectionValue(element, target.ref)
   if (typeof value === 'string') return value
   if (value === null) return ''
   throw new Error('Selection target does not expose a scalar value')
@@ -95,45 +97,18 @@ async function waitForSelection(
   expected: string,
   timeoutMs: number
 ) {
-  if (selectionValue(element, ref) === expected) return
-  await new Promise<void>((resolve, reject) => {
-    let finished = false
-    let frame = 0
-    const finish = (error?: Error) => {
-      if (finished) return
-      finished = true
-      clearTimeout(timer)
-      cancelAnimationFrame(frame)
-      observer.disconnect()
-      if (error) reject(error)
-      else resolve()
+  const deadline = performance.now() + timeoutMs
+  let actual = await selectionValue(element, ref)
+  while (!element.isConnected || actual !== expected) {
+    const remaining = deadline - performance.now()
+    if (remaining <= 0) {
+      throw new Error(
+        `Selection was not accepted: expected "${expected}", actual "${String(actual)}"`
+      )
     }
-    const check = () => {
-      if (finished) return
-      if (element.isConnected && selectionValue(element, ref) === expected) finish()
-      else {
-        cancelAnimationFrame(frame)
-        frame = requestAnimationFrame(check)
-      }
-    }
-    const observer = new MutationObserver(check)
-    const timer = setTimeout(
-      () =>
-        finish(
-          new Error(
-            `Selection was not accepted: expected "${expected}", actual "${String(selectionValue(element, ref))}"`
-          )
-        ),
-      timeoutMs
-    )
-    observer.observe(document.documentElement, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      characterData: true,
-    })
-    check()
-  })
+    await waitForDomChange(element.ownerDocument.documentElement, Math.min(16, remaining))
+    actual = await selectionValue(element, ref)
+  }
 }
 
 export async function selectDesktopControlChoice(
@@ -204,7 +179,7 @@ export async function selectDesktopControlChoice(
       : null
     const diagnostics = includeOptionsOnError
       ? `; select=${JSON.stringify({
-          selectedValue: selectionValue(element, target.ref),
+          selectedValue: await selectionValue(element, target.ref),
           options:
             available && !('error' in available)
               ? available[0]?.items?.map(item => ({ value: item.value, label: item.label }))

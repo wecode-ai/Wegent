@@ -134,6 +134,7 @@ describe('selectDesktopControlOption', () => {
 })
 
 import '../../../packages/collaboration/src/test/setup'
+import { Button } from '@ui-sdk/react/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@ui-sdk/react/select'
 import { SelectField } from '@wegent/collaboration/controls/SelectField'
 import * as SelectParts from '@wegent/collaboration/controls/SelectParts'
@@ -143,7 +144,8 @@ import { desktopControlSelectionValue, selectDesktopControlChoice } from './desk
 async function sdkFixture(
   kind: 'select' | 'combobox' | 'cancel' | 'reject' | 'raw',
   disabled = false,
-  disabledOption = false
+  disabledOption = false,
+  precedingControls = 0
 ) {
   const container = document.createElement('div')
   document.body.append(container)
@@ -164,6 +166,9 @@ async function sdkFixture(
     }
     return (
       <>
+        {Array.from({ length: precedingControls }, (_, index) => (
+          <Button key={index}>Action {index}</Button>
+        ))}
         {kind === 'cancel' || kind === 'raw' ? (
           <Select
             value={value}
@@ -235,6 +240,18 @@ for (const kind of ['select', 'combobox', 'raw'] as const) {
     }
   )
 }
+
+test('confirms a custom SDK select value beyond the page snapshot limit', async () => {
+  const fixture = await sdkFixture('raw', false, false, 105)
+  try {
+    expect(await selectDesktopControlChoice(fixture.element, 'second')).toBe('Second project')
+    expect(await desktopControlSelectionValue(fixture.element)).toBe('second')
+    expect(fixture.container.querySelector('output')?.textContent).toBe('second')
+  } finally {
+    await act(async () => fixture.root.unmount())
+    fixture.container.remove()
+  }
+})
 
 test('selects a cloud device by ID from the lazy grouped project picker', async () => {
   const container = document.createElement('div')
