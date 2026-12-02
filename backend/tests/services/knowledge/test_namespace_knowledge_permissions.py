@@ -249,24 +249,6 @@ def test_all_scope_does_not_duplicate_organization_knowledge_base(
     assert matching_ids == [knowledge_base_id]
 
 
-@pytest.fixture(autouse=True)
-def default_catalog_providers(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Describe the upstream defaults whatever a deployment registered."""
-    monkeypatch.setattr(
-        catalog_providers, "_access_resolver", catalog_providers.resolve_direct_access
-    )
-    monkeypatch.setattr(
-        catalog_providers,
-        "_binding_group_filter",
-        catalog_providers.filter_direct_access_binding_group,
-    )
-    monkeypatch.setattr(
-        catalog_providers,
-        "_level_classifier",
-        catalog_providers.classify_namespace_levels,
-    )
-
-
 @pytest.mark.unit
 def test_catalog_organization_count_is_independent_of_space_filter(
     test_db: Session,
