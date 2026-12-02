@@ -532,7 +532,14 @@ async function verifyPluginWorkspacePublication({ cloudEnvironment, control, wor
   await control.command('navigate', 'body', { value: '/plugins' })
   await control.command('clickWhenEnabled', '[data-testid="plugins-create-button"]')
   await control.command('clickWhenEnabled', '[data-testid="plugins-create-plugin-option"]')
-  await control.command('fill', '[data-testid="plugin-create-prompt-input"]', {
+  const promptInput =
+    '[data-testid="plugin-create-workspace"] [data-testid="plugin-create-prompt-input"]'
+  await control.command('waitFor', promptInput, {
+    visible: true,
+    enabled: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('fill', promptInput, {
     value: PLUGIN_CREATOR_PROMPT,
   })
   await control.command('clickWhenEnabled', '[data-testid="plugin-create-submit-button"]')
