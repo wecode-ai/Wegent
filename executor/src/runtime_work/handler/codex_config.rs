@@ -109,7 +109,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn list_codex_models(&self, payload: Value) -> Result<Value, AppIpcError> {
-        let _restart_guard = codex_app_server_restart_gate().write().await;
+        let _restart_guard = codex_app_server_restart_gate().read().await;
         self.read_codex_models(payload, None)
             .await
             .map(|(catalog, _)| catalog)

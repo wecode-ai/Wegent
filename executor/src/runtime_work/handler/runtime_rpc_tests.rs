@@ -248,7 +248,10 @@ fn slow_plugin_catalog_does_not_block_detail_but_fences_writes() {
         .block_on(async {
             let mut handler = RuntimeWorkRpcHandler::new("parallel-plugin-detail", "unused");
             let native = root.path().join("native");
-            install_native_history(&mut handler, &native, vec![], None);
+            super::native_history_test_support::install_native_model_discovery(
+                &mut handler,
+                &native,
+            );
             let expected = json!({"plugin":{"name":"fixture"}});
             fs::write(native.join("plugin_read.json"), expected.to_string()).unwrap();
             fs::write(native.join("plugin_list.defer"), "").unwrap();
@@ -258,12 +261,25 @@ fn slow_plugin_catalog_does_not_block_detail_but_fences_writes() {
                 json!({"method":"plugin/list","params":{"forceRefetch":true}}),
             ));
             assert!(futures_util::poll!(catalog.as_mut()).is_pending());
-            let detail = tokio::select! {
-                _ = catalog.as_mut() => panic!("The deferred catalog unexpectedly completed"),
-                detail = tokio::time::timeout(
-                    Duration::from_secs(2),
-                    handler.handle_codex_app_server_rpc(json!({"method":"plugin/read","params":{}})),
-                ) => detail,
+            let reads = {
+                let mut models =
+                    Box::pin(handler.list_codex_models(json!({"includeHidden": false})));
+                // Poll the background discovery first, as it can queue before a detail click.
+                let initial = futures_util::poll!(models.as_mut());
+                tokio::select! {
+                    _ = catalog.as_mut() => None,
+                    reads = tokio::time::timeout(Duration::from_secs(2), async {
+                        let models = async {
+                            match initial {
+                                std::task::Poll::Ready(result) => result,
+                                std::task::Poll::Pending => models.await,
+                            }
+                        };
+                        tokio::join!(models, handler.handle_codex_app_server_rpc(
+                            json!({"method":"plugin/read","params":{}})
+                        ))
+                    }) => Some(reads),
+                }
             };
             let mut write = Box::pin(handler.handle_codex_app_server_rpc(json!({
                 "method":"config/value/write",
@@ -280,12 +296,18 @@ fn slow_plugin_catalog_does_not_block_detail_but_fences_writes() {
                 .await
                 .unwrap();
 
-            assert!(write_waited, "Configuration writes bypassed an active catalog read");
-            assert_eq!(written.unwrap().unwrap(), json!({}));
-            assert_eq!(
-                detail.expect("Local plugin detail queued behind an unrelated remote catalog read").unwrap(),
-                expected
+            assert!(
+                write_waited,
+                "Configuration writes bypassed an active catalog read"
             );
+            assert_eq!(written.unwrap().unwrap(), json!({}));
+            let (models, detail) = reads
+                .expect("The deferred catalog unexpectedly completed")
+                .expect(
+                "Model discovery or local detail queued behind an unrelated remote catalog read",
+            );
+            assert_eq!(models.unwrap()["data"][0]["id"], "gpt-test");
+            assert_eq!(detail.unwrap(), expected);
         });
 }
 

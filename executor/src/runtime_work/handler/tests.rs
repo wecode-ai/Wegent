@@ -3710,7 +3710,7 @@ async fn codex_account_switch_waits_for_model_discovery() {
     let home = tempfile::tempdir().unwrap();
     let _home = ScalarEnv::set("WEGENT_CODEX_HOME", home.path().to_str().unwrap());
     let (handler, root) = isolated_runtime_work_handler("catalog-account-serialization");
-    let discovery_guard = codex_app_server_restart_gate().write().await;
+    let discovery_guard = codex_app_server_restart_gate().read().await;
     let switching = handler.switch_codex_account(json!({"accountId": "next-account"}));
     tokio::pin!(switching);
     let waiting = tokio::time::timeout(Duration::from_millis(100), &mut switching).await;
