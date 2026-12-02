@@ -1,3 +1,5 @@
+import { resumeBrowserTaskHistory } from '../scenarios/browser-history-resume-regression.mjs'
+import { waitForCompletedOwnerTaskThread } from './runtime-task-evidence.mjs'
 import { createDesktopScenario as createGoalStateSync } from '../scenarios/goal-state-sync.scenario.mjs'
 import { createGuidanceStory } from '../scenarios/native-guidance.scenario.mjs'
 import { createDesktopScenario as createArchivedForkCleanup } from '../scenarios/archived-fork-cleanup.scenario.mjs'
@@ -873,7 +875,8 @@ async function verifyCloudCheckpoint({
       text: FRESH_CHAT_COMPLETION_TEXT,
       timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
     })
-    const { taskId } = await readCloudProjectTask(control, cloudEnvironment, workspacePath)
+    const address = await readCloudProjectTask(control, cloudEnvironment, workspacePath)
+    const { taskId } = address
     await openTaskBrowser(control)
     const label = 'workspace-browser-' + taskId.replace(/[^a-zA-Z0-9_-]/g, '-')
     await control.command(
@@ -884,6 +887,41 @@ async function verifyCloudCheckpoint({
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
       }
     )
+    setPhase('cloud-task-browser-cold-history')
+    const modelRequestCount = () => control.scenarioRequests.get('fresh_chat')?.length ?? 0
+    const requestsBefore = modelRequestCount()
+    assert.ok(requestsBefore > 0, 'The initial cloud browser task must reach the model')
+    await withCloudRuntimeRequest(cloudEnvironment, async request => {
+      const rpc = (method, params) => request(method, params, address.deviceId)
+      const readTask = async () => (await rpc('runtime.tasks.get', { address })).task
+      const threadId = await waitForCompletedOwnerTaskThread(
+        readTask,
+        taskId,
+        DEFAULT_STEP_TIMEOUT_MS
+      )
+      const transcript = await resumeBrowserTaskHistory({
+        rpc,
+        address,
+        threadId,
+        executorLogPath: cloudEnvironment.remoteExecutorLogPath,
+        // The Electron browser MCP bridge is owned by the desktop executor.
+        servers: ['wework_space'],
+        timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+      })
+      assert.ok(
+        transcript.messages.some(
+          message =>
+            message.role === 'assistant' && message.content.includes(FRESH_CHAT_COMPLETION_TEXT)
+        ),
+        'Cold cloud history must contain the original browser task reply'
+      )
+      const restored = await readTask()
+      assert.equal(restored.threadId, threadId)
+      assert.equal(restored.workspacePath, address.workspacePath)
+      assert.equal(restored.taskId, taskId)
+    })
+    assert.deepEqual(await readCloudProjectTask(control, cloudEnvironment, workspacePath), address)
+    assert.equal(modelRequestCount(), requestsBefore, 'Cold cloud history started a new model turn')
     setPhase('cloud-connected-local-browser')
     await createSingleRootLocalProject(control, workspacePath, 'embedded-browser-local-executor')
     await desktopScenario.verify(control)
