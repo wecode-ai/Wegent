@@ -10,33 +10,50 @@ interface BlurTarget {
   removeListener(event: 'blur', listener: () => void): unknown
 }
 
-/** Native activation is asynchronous; acknowledge E2E focus only after the host observes it. */
+const FOCUS_DEADLINE_MS = 5000
+const FOCUS_RETRY_MS = 250
+
+/**
+ * Native activation is asynchronous; acknowledge E2E focus only after the host
+ * observes it. Window managers can drop a request while a window is presented,
+ * so keep requesting activation until the same deadline enforces real focus.
+ */
 export function focusE2EWindow(target: FocusTarget, activate: () => void): Promise<void> {
   return new Promise((resolve, reject) => {
+    let settled = false
     const cleanup = () => {
+      settled = true
       clearTimeout(timeout)
+      clearInterval(retry)
       target.removeListener('focus', focused)
     }
     const focused = () => {
-      if (!target.isFocused()) return false
+      if (settled || !target.isFocused()) return false
       cleanup()
       resolve()
       return true
+    }
+    const request = () => {
+      if (settled) return
+      try {
+        activate()
+      } catch (error) {
+        cleanup()
+        reject(error)
+      }
     }
     const timeout = setTimeout(() => {
       // Native state can settle without another focus notification.
       if (focused()) return
       cleanup()
       reject(new Error('Native window activation did not acquire focus'))
-    }, 5000)
+    }, FOCUS_DEADLINE_MS)
     target.on('focus', focused)
-    try {
-      activate()
-      focused()
-    } catch (error) {
-      cleanup()
-      reject(error)
-    }
+    const retry = setInterval(() => {
+      if (!focused()) request()
+    }, FOCUS_RETRY_MS)
+    request()
+    focused()
   })
 }
 

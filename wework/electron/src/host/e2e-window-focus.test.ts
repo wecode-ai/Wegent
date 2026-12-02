@@ -30,12 +30,12 @@ test('observes acquired native focus at the deadline when no later event arrives
   await vi.advanceTimersByTimeAsync(1)
   await pending
   expect(finished).toHaveBeenCalledOnce()
-  expect(activate).toHaveBeenCalledOnce()
+  expect(activate.mock.calls.length).toBeGreaterThan(1)
   expect(target.listenerCount('focus')).toBe(0)
   expect(vi.getTimerCount()).toBe(0)
 })
 
-test('rejects a refused native activation without retrying or reporting success', async () => {
+test('rejects a native activation that still lacks focus at the deadline', async () => {
   vi.useFakeTimers()
   const target = Object.assign(new EventEmitter(), { isFocused: () => false })
   const activate = vi.fn()
@@ -43,8 +43,9 @@ test('rejects a refused native activation without retrying or reporting success'
   const rejected = expect(pending).rejects.toThrow('did not acquire focus')
   await vi.advanceTimersByTimeAsync(5000)
   await rejected
-  expect(activate).toHaveBeenCalledOnce()
+  expect(activate.mock.calls.length).toBeGreaterThan(1)
   expect(target.listenerCount('focus')).toBe(0)
+  expect(vi.getTimerCount()).toBe(0)
 })
 
 test('waits for actual native blur after the deactivation call returns', async () => {
