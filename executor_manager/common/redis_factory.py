@@ -210,6 +210,10 @@ class RedisClientFactory:
                     )
                 return client
 
+            except asyncio.CancelledError:
+                if client is not None:
+                    await cls._close_async_client(client)
+                raise
             except Exception as error:
                 last_error = error
                 if client is not None:
