@@ -14,6 +14,8 @@
 //! error clears it, and an unreadable credential is a
 //! configuration fault rather than a rejected grant.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use brz_http::{Client as HttpClient, StatusCode};
@@ -22,7 +24,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::connection::{ConnectorConnection, render_datetime};
+use super::connection::{self, ConnectorConnection, render_datetime};
 use super::db::{self, KindRow};
 use super::service::ConnectorApp;
 use crate::sensitive_data::{CryptoError, decrypt_sensitive_data, encrypt_sensitive_data};
@@ -35,6 +37,49 @@ const CONNECTION_NAMESPACE: &str = "system";
 
 /// The app slug that refreshes through the first-party GitHub OAuth app.
 const GITHUB_SLUG: &str = "github";
+
+type RefreshKey = (i64, String);
+
+/// Serialize token exchanges for the same grant within this backend process.
+/// The database's conditional writes still guard against concurrent grant changes.
+struct RefreshLock {
+    key: RefreshKey,
+    mutex: tokio::sync::Mutex<()>,
+}
+
+fn refresh_locks() -> &'static Mutex<HashMap<RefreshKey, Weak<RefreshLock>>> {
+    static LOCKS: OnceLock<Mutex<HashMap<RefreshKey, Weak<RefreshLock>>>> = OnceLock::new();
+    LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+impl RefreshLock {
+    fn for_grant(user_id: i64, slug: &str) -> Arc<Self> {
+        let key = (user_id, slug.to_string());
+        let mut locks = refresh_locks().lock().unwrap();
+        if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::new(Self {
+            key: key.clone(),
+            mutex: tokio::sync::Mutex::new(()),
+        });
+        locks.insert(key, Arc::downgrade(&lock));
+        lock
+    }
+}
+
+impl Drop for RefreshLock {
+    fn drop(&mut self) {
+        let mut locks = refresh_locks().lock().unwrap();
+        // A new caller can replace the weak entry before this destructor runs.
+        if locks
+            .get(&self.key)
+            .is_some_and(|lock| lock.strong_count() == 0)
+        {
+            locks.remove(&self.key);
+        }
+    }
+}
 
 /// One reason a stored grant could not be renewed.
 #[derive(Debug)]
@@ -189,11 +234,20 @@ pub(crate) async fn refresh_with<M>(
 where
     M: Mysql,
 {
+    let lock = RefreshLock::for_grant(user_id, &app.slug);
+    let _guard = lock.mutex.lock().await;
+    // Re-read after waiting: another request may have refreshed or revoked the
+    // grant. Never exchange a credential again just because the caller saw it expire.
     let row = db::find_connector_connection(mysql, &app.slug, user_id)
         .await
         .map_err(RefreshError::Database)?
         .ok_or(RefreshError::Unavailable)?;
     let previous = ConnectorConnection::from_row(&row);
+    match connection::response(Some(&previous)).status.as_str() {
+        "connected" => return Ok(previous),
+        "expired" => {}
+        _ => return Err(RefreshError::Unavailable),
+    }
     let refresh_token = previous.refresh_token().ok_or_else(|| {
         if previous.refresh_token_encrypted.is_some() {
             RefreshError::Crypto(CryptoError::Unreadable)
