@@ -30,15 +30,17 @@ pub(super) fn persist(
     ids: &[String],
     updated_item_id: Option<&str>,
 ) -> Result<(), TaskRuntimeError> {
-    let timestamp = now();
-    for (position, id) in ids.iter().enumerate() {
-        connection.execute(
-            "UPDATE loop_items SET sort_order = ?1, updated_at = ?2,
-                 version = version + CASE WHEN id = ?4 THEN 0 ELSE 1 END
-             WHERE id = ?3 AND sort_order != ?1",
-            params![position as i64, timestamp, id, updated_item_id],
-        )?;
-    }
+    connection.execute(
+        "UPDATE loop_items SET sort_order = ranks.key, updated_at = ?2,
+             version = version + CASE WHEN loop_items.id = ?3 THEN 0 ELSE 1 END
+         FROM json_each(?1) AS ranks
+         WHERE loop_items.id = ranks.value AND sort_order != ranks.key",
+        params![
+            serde_json::to_string(ids).expect("string IDs serialize"),
+            now(),
+            updated_item_id
+        ],
+    )?;
     Ok(())
 }
 
@@ -152,6 +154,47 @@ mod tests {
                 reopened.get_task(&project.id, id).unwrap().sort_order,
                 rank as i64
             );
+        }
+    }
+
+    #[test]
+    fn board_operations_have_bounded_sqlite_io() {
+        use super::super::sqlite_budget::check;
+        for size in [2, 64] {
+            let (_dir, store, project) = fixture();
+            for _ in 0..size {
+                create(&store, &project, "pending");
+            }
+            let items = check(&store, "list tasks", 4, 0, || {
+                store.list_tasks(&project.id).unwrap()
+            });
+            assert_eq!(items.len(), size);
+            let reversed: Vec<_> = items.into_iter().rev().map(|item| item.id).collect();
+            let result = check(&store, "reorder tasks", 6, 1, || {
+                store
+                    .reorder_tasks(
+                        &project.id,
+                        TaskReorder {
+                            parent_id: None,
+                            status: None,
+                            item_ids: reversed.clone(),
+                        },
+                    )
+                    .unwrap()
+            });
+            assert_eq!(
+                result.into_iter().map(|item| item.id).collect::<Vec<_>>(),
+                reversed
+            );
+            assert_eq!(ids(&store, &project), reversed);
+            for id in &reversed {
+                store.archive_task(&project.id, id).unwrap();
+            }
+            let archive = check(&store, "archived tasks", 3, 0, || {
+                store.list_archived_tasks(&project.id, 0, size).unwrap()
+            });
+            assert_eq!(archive.items.len(), size);
+            assert!(archive.next_cursor.is_none());
         }
     }
 

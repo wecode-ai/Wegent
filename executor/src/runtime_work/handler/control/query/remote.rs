@@ -141,17 +141,19 @@ impl RuntimeWorkRpcHandler {
         device: &str,
         args: &Value,
     ) -> Result<Value, AppIpcError> {
-        let (tasks, mut reasons) =
-            device_tasks(reader, device, args["include_archived"] == true).await?;
+        let (tasks, mut reasons) = device_tasks(reader, device, requests_archived(args)).await?;
         let mut matching = Vec::new();
         let mut checks = stream::iter(tasks.into_iter().map(|mut task| async move {
             if !matches_filters(&task, args)? { return Ok(None); }
             if let Some(query) = args["query"].as_str() {
-                if text_match(task["title"].as_str().unwrap_or_default(), query).is_none()
-                    && text_match(task["workspacePath"].as_str().unwrap_or_default(), query).is_none() {
-                    let result = reader.request(device, "runtime.tasks.transcript.search", json!({"taskId":task["taskId"], "workspacePath":task["workspacePath"],"query":query,"limit":1})).await?;
-                    if result["totalMatches"].as_u64().ok_or_else(invalid_response)? == 0 { return Ok(None); }
-                    task["match"] = result["matches"].as_array().and_then(|items| items.first()).cloned().unwrap_or(Value::Null);
+                if args["match_by"] == "content" {
+                    self.authorize_remote_view(context, device, &task).await?;
+                    let result = reader.request(device, "runtime.tasks.transcript.search",
+                        json!({"taskId":task["taskId"],"workspacePath":task["workspacePath"],"query":query,"limit":1})).await?;
+                    let Some(locator) = transcript_match(&result) else { return Ok(None) };
+                    task["match"] = locator;
+                } else if !matches_name(&task, query) {
+                    return Ok(None);
                 }
             }
             Ok::<_,AppIpcError>(Some(task))
@@ -170,7 +172,13 @@ impl RuntimeWorkRpcHandler {
             let mut page = page(matching.clone(), &query_args)?;
             let items = page["items"].as_array().cloned().unwrap_or_default();
             let kept = self
-                .control_filter_remote_views(context, device, items, &mut reasons)
+                .control_filter_remote_views(
+                    context,
+                    device,
+                    items,
+                    &mut reasons,
+                    reader.remaining(),
+                )
                 .await;
             page["items"] = json!(kept);
             if page["items"]
@@ -183,7 +191,7 @@ impl RuntimeWorkRpcHandler {
             let Some(cursor) = page["next_cursor"].as_str() else {
                 break page;
             };
-            query_args["after"] = json!(cursor);
+            query_args["cursor"] = json!(cursor);
         };
         result["coverage"] =
             json!({"authorized_index_complete":reasons.is_empty(),"unavailable_reasons":reasons});
@@ -206,7 +214,10 @@ pub(super) async fn device_tasks(
     for workspace in workspaces {
         for task in workspace["tasks"].as_array().ok_or_else(invalid_response)? {
             let mut view = native_view(device, task.clone())?;
-            view["project_key"] = workspace["projectKey"].clone();
+            if workspace["projectKey"].is_string() {
+                view["project_key"] = workspace["projectKey"].clone();
+            }
+            view["project_name"] = workspace["projectName"].clone();
             tasks.push(view);
         }
     }
@@ -331,6 +342,6 @@ pub(in crate::runtime_work::handler::control) fn native_view(
 }
 
 pub(super) fn history_request(args: &Value, task: &str) -> Value {
-    json!({"taskId":task,"limit":args.get("limit").cloned().unwrap_or(json!(50)),
-        "beforeCursor":args["before_cursor"],"afterCursor":args["after_cursor"]})
+    json!({"taskId":task,"limit":args.get("count").cloned().unwrap_or(json!(50)),
+        "beforeCursor":args["cursor"]})
 }

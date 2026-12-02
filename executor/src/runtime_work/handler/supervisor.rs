@@ -178,7 +178,10 @@ impl RuntimeWorkRpcHandler {
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
-                for link in handler.local_task_links(false) {
+                for link in handler
+                    .store
+                    .list_filtered_task_summaries(false, |task| task.supervisor.is_some())
+                {
                     if supervisor_needs_scheduled_check(
                         &link,
                         handler.is_busy_local_task(&link.local_task_id),

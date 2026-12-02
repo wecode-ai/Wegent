@@ -46,8 +46,12 @@ impl RuntimeWorkRpcHandler {
         &self,
         context: &ControlContext,
     ) -> Result<Value, AppIpcError> {
-        let response = self
-            .control_http(context, reqwest::Method::GET, "/devices", None)
+        let response = ReadBudget::catalog()
+            .read(
+                &self.device_id,
+                "devices.list",
+                self.control_http(context, reqwest::Method::GET, "/devices", None),
+            )
             .await?;
         let items = response["items"]
             .as_array()
@@ -113,6 +117,50 @@ impl RuntimeWorkRpcHandler {
                 ))
         });
         Ok(json!({"items":items,"total":items.len()}))
+    }
+
+    pub(super) async fn control_list_devices_filtered(
+        &self,
+        context: &ControlContext,
+        args: &Value,
+    ) -> Result<Value, AppIpcError> {
+        let mut result = self.control_list_devices(context).await?;
+        let items = result["items"]
+            .as_array_mut()
+            .expect("validated device catalog");
+        items.retain(|device| {
+            args["status"].as_array().map_or_else(
+                || device["status"] == "online",
+                |states| states.contains(&device["status"]),
+            ) && args["device_type"]
+                .as_str()
+                .is_none_or(|value| device["device_type"] == value)
+                && args["name"]
+                    .as_str()
+                    .is_none_or(|value| device["name"] == value)
+        });
+        result["total"] = json!(items.len());
+        Ok(result)
+    }
+
+    pub(super) async fn control_list_device_projects(
+        &self,
+        context: &ControlContext,
+        args: &Value,
+    ) -> Result<Value, AppIpcError> {
+        let device = args["device_id"].as_str().unwrap_or(&self.device_id);
+        let catalog = if device == self.device_id {
+            self.control_list_projects(&json!({}), false)?
+        } else {
+            let budget = ReadBudget::catalog();
+            let reader = self.control_runtime_reader(context, budget).await?;
+            let result = reader
+                .request(device, "runtime.runner.catalog", json!({"codeProjects":{}}))
+                .await;
+            reader.close().await;
+            result?
+        };
+        project_page(catalog, args)
     }
 
     pub(super) async fn control_device_models(
@@ -419,6 +467,71 @@ fn is_online(value: &Value) -> bool {
 
 fn invalid_response(message: &str) -> AppIpcError {
     AppIpcError::new("invalid_response", message)
+}
+
+fn project_page(catalog: Value, args: &Value) -> Result<Value, AppIpcError> {
+    let mut items = catalog["items"]
+        .as_array()
+        .ok_or_else(|| invalid_response("Invalid code project catalog"))?
+        .iter()
+        .map(|row| {
+            let id = row["key"]
+                .as_str()
+                .ok_or_else(|| invalid_response("Invalid code project ID"))?;
+            let name = row["name"]
+                .as_str()
+                .ok_or_else(|| invalid_response("Invalid code project name"))?;
+            let path = row["workspace_path"]
+                .as_str()
+                .ok_or_else(|| invalid_response("Invalid code project path"))?;
+            Ok((name, path, id))
+        })
+        .collect::<Result<Vec<_>, AppIpcError>>()?;
+    if let Some(query) = args["query"].as_str() {
+        let query = query.to_lowercase();
+        items.retain(|(name, path, _)| {
+            let value = if args["match_by"] == "path" {
+                path
+            } else {
+                name
+            };
+            value.to_lowercase().contains(&query)
+        });
+    }
+    items.sort_unstable();
+    items.dedup();
+    if let Some(cursor) = args["cursor"].as_str() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        let boundary: (String, String, String) = URL_SAFE_NO_PAD
+            .decode(cursor)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .ok_or_else(|| AppIpcError::new("bad_request", "Invalid project cursor"))?;
+        items.retain(|item| {
+            *item
+                > (
+                    boundary.0.as_str(),
+                    boundary.1.as_str(),
+                    boundary.2.as_str(),
+                )
+        });
+    }
+    let count = args["count"].as_u64().unwrap_or(20) as usize;
+    let more = items.len() > count;
+    items.truncate(count);
+    let next_cursor = if more {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        items.last().map(|item| {
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(item).expect("project cursor key"))
+        })
+    } else {
+        None
+    };
+    let items: Vec<_> = items
+        .into_iter()
+        .map(|(name, path, id)| json!({"project_id":id,"name":name,"workspace_path":path}))
+        .collect();
+    Ok(json!({"items":items,"next_cursor":next_cursor}))
 }
 
 #[cfg(test)]
