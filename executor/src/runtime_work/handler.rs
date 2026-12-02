@@ -983,7 +983,23 @@ impl RuntimeWorkRpcHandler {
                 command.state = command_journal::CommandState::RecoveryRequired;
             }
         }
+        // The shared task index also records Goal changes made by a rolled-back executor.
+        // An isolated queue can therefore retain a recovery request after its Goal was paused.
+        let goal_is_inactive = |task: &str| {
+            store.read_loaded_task(task, |link| {
+                link.goal_status
+                    .as_deref()
+                    .is_some_and(|status| status != "active")
+            }) == Some(true)
+        };
+        persisted_turns.queued_turns.retain(|turn| {
+            turn.request.extra.get(RESUME_GOAL_ONLY_MARKER) != Some(&Value::Bool(true))
+                || !goal_is_inactive(&turn.local_task_id)
+        });
         persisted_turns.active_goal_turns.retain(|task, turn| {
+            if goal_is_inactive(task) {
+                return false;
+            }
             let Some(id) = turn
                 .request
                 .extra
