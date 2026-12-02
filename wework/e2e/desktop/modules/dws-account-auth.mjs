@@ -200,27 +200,26 @@ export async function verifyDwsCloudAccount({
   await invoke(command, 'plugin_auth_account_selection_required')
   const cloudRuntime = await connectCloudRuntimeRpc(cloud, timeoutMs)
   try {
-    const catalog = await waitForValue(
-      () => cloudRuntime.call('runtime.connections.catalog', {}),
-      value => {
-        const provider = value?.items?.find(
-          item => item.id === '@wegent/dsh-connection-dingtalk/dingtalk'
-        )
-        return (
-          provider?.availability?.status === 'identity_required' &&
-          provider.availability.candidates?.length === 2
-        )
-      },
+    const providerId = '@wegent/dsh-connection-dingtalk/dingtalk'
+    const readiness = await waitForValue(
+      () => cloudRuntime.call('runtime.connections.readiness', { providerId }),
+      value => value?.status === 'identity_required' && value.candidates?.length === 2,
       timeoutMs,
-      'Cloud DingTalk connection catalog did not enumerate both granted accounts'
+      'Cloud DingTalk connection readiness did not enumerate both granted accounts'
     )
-    const dingtalkProvider = catalog.items.find(
-      item => item.id === '@wegent/dsh-connection-dingtalk/dingtalk'
-    )
-    assert.deepEqual(
-      dingtalkProvider.availability.candidates.map(candidate => candidate.profile).sort(),
-      ['synthetic-corp:other-user', 'synthetic-corp:synthetic-user']
-    )
+    assert.deepEqual(readiness.candidates.map(candidate => candidate.profile).sort(), [
+      'synthetic-corp:other-user',
+      'synthetic-corp:synthetic-user',
+    ])
+    const explicitReadiness = await cloudRuntime.call('runtime.connections.readiness', {
+      providerId,
+      profile: 'synthetic-corp:other-user',
+    })
+    assert.equal(explicitReadiness.status, 'ready')
+    assert.equal(explicitReadiness.identity?.profile, 'synthetic-corp:other-user')
+    const catalog = await cloudRuntime.call('runtime.connections.catalog', {})
+    const dingtalkProvider = catalog.items.find(item => item.id === providerId)
+    assert.ok(dingtalkProvider, 'Cloud DingTalk connection provider must exist in catalog')
     const dependency = dingtalkProvider.dependencies.find(item => item.alias === 'dingtalk')
     assert.ok(
       dependency?.resolved,

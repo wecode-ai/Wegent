@@ -172,15 +172,15 @@ export async function verifyCloudDeviceKeySyncAndColdStart({
       status =>
         status?.configured === true &&
         typeof status.expiresAtMs === 'number' &&
-        status.apps?.some(app => app.slug === connectorSlug && app.authorizationRequired === true),
+        status.apps?.some(app => app.slug === connectorSlug),
       'Cold-start cloud executor did not synchronize connector apps with its wg- device key',
       uiTimeoutMs
     )
     const skillPath = join(coldCodexHome, 'skills', `wegent-connector-${connectorSlug}`, 'SKILL.md')
     const skillContent = await readFile(skillPath, 'utf8')
     assert.ok(
-      skillContent.includes(connectorSlug),
-      'Materialized connector skill must exist on disk'
+      skillContent.includes(connectorSlug) && skillContent.includes('connector_auth_required'),
+      'Materialized unauthorized OAuth connector skill must exist on disk'
     )
 
     const renewedStatus = await until(
@@ -189,7 +189,7 @@ export async function verifyCloudDeviceKeySyncAndColdStart({
         status?.configured === true &&
         typeof status.expiresAtMs === 'number' &&
         status.expiresAtMs > initialStatus.expiresAtMs &&
-        status.apps?.some(app => app.slug === connectorSlug && app.authorizationRequired === true),
+        status.apps?.some(app => app.slug === connectorSlug),
       'Cold-start cloud executor did not proactively renew its connector token',
       uiTimeoutMs
     )
@@ -209,18 +209,22 @@ export async function verifyCloudDeviceKeySyncAndColdStart({
     )
 
     const requestsBefore = observedColdStartRequests()
-    await coldRpc('runtime.stand_in.conversation', {
+    const conversation = await coldRpc('runtime.stand_in.conversation', {
       userId,
       message: COLD_START_CLOUD_PROMPT,
     })
-    const taskId = `stand-in-chat-${userId}-primary`
+    const taskId = conversation.taskId
+    assert.ok(
+      typeof taskId === 'string' && taskId.length > 0,
+      'Cold-start stand-in conversation must return a taskId'
+    )
     await until(
       () => coldRpc('runtime.tasks.get', { taskId }),
       value => value.task?.status === 'done' && value.task.running !== true,
       'Cold-start cloud executor did not finish the cloud-model fallback turn',
       modelResponseTimeoutMs
     )
-    const transcript = await coldRpc('runtime.tasks.transcript', { taskId, refresh: true })
+    const transcript = await coldRpc('runtime.tasks.transcript', { taskId, limit: 20 })
     assert.ok(
       transcript.messages?.some(
         row => row.role === 'assistant' && row.content.includes(COLD_START_CLOUD_COMPLETE)
