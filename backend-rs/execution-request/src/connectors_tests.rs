@@ -58,6 +58,7 @@ fn chat_document_action_carries_connector_authorization_even_with_personal_confi
         ("怎么创建钉钉文档？", false, false),
         ("生成一份关于钉钉文档的培训提纲", false, false),
         ("读取附件，然后创建一个钉钉文档", false, false),
+        ("生成一份测试报告，不要使用钉钉文档", false, false),
     ] {
         docs.available = available;
         let mut request = request("Chat");
@@ -112,6 +113,11 @@ fn chat_authorization_does_not_borrow_grants_from_another_publication() {
             Some("review_docs"),
         ),
         ("Read from Shared Docs", apps.as_slice(), None),
+        (
+            "Write a report without using review_docs",
+            apps.as_slice(),
+            None,
+        ),
         (
             "Read from Shared Docs review_docs",
             apps.as_slice(),

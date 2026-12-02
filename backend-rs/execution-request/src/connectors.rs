@@ -488,9 +488,23 @@ fn requests_connector_action(message: &str, target_offset: usize) -> bool {
         return false;
     }
     let mut command = message[..target_offset].trim_start();
-    if ["关于", "如何", "怎么", "使用说明", " about ", " how to "]
-        .iter()
-        .any(|reference| command.contains(reference))
+    if [
+        "关于",
+        "如何",
+        "怎么",
+        "使用说明",
+        "不要使用",
+        "不要用",
+        "不使用",
+        "不调用",
+        "不用",
+        " about ",
+        " how to ",
+        " without using ",
+        " without calling ",
+    ]
+    .iter()
+    .any(|reference| command.contains(reference))
     {
         return false;
     }
