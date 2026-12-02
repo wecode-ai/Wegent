@@ -15,13 +15,13 @@ Usage:
 import logging
 from typing import Any
 
-from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models import BaseChatModel
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_openai import ChatOpenAI
 
 from shared.telemetry.decorators import add_span_event, trace_sync
 
+from .anthropic_chat import AnthropicChatModel
 from .openai_reasoning import ChatOpenAIWithReasoning
 from .providers import PROVIDER_ALIASES, detect_provider
 
@@ -157,7 +157,7 @@ class LangChainModelFactory:
             },
         },
         "anthropic": {
-            "class": ChatAnthropic,
+            "class": AnthropicChatModel,
             "params": lambda cfg, kw: {
                 "model": cfg["model_id"],
                 # Anthropic client requires api_key. If missing but using custom base_url (proxy),

@@ -12,6 +12,8 @@ into create_from_config.
 from unittest.mock import MagicMock, patch
 
 import pytest
+from anthropic.types import RawMessageDeltaEvent
+from anthropic.types.beta import BetaRawMessageDeltaEvent
 from langchain_anthropic import ChatAnthropic
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_openai import ChatOpenAI
@@ -330,6 +332,42 @@ class TestCreateFromConfigThinkConfig:
         assert model.extra_body == {"thinking": {"type": "enabled"}}
 
     # -- Anthropic with thinking --
+
+    @pytest.mark.parametrize(
+        "metadata_type", ["dict", "sdk_model", "missing", "empty", "null"]
+    )
+    def test_anthropic_stream_preserves_context_management(self, metadata_type: str):
+        model = LangChainModelFactory.create_from_config(
+            self._base_config(provider="anthropic", model_id="claude-3-sonnet")
+        )
+        metadata = {"applied_edits": [], "provider_extension": {"revision": 1}}
+        payload = {
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+            "usage": {"output_tokens": 3},
+        }
+        if metadata_type in {"dict", "sdk_model"}:
+            payload["context_management"] = metadata
+        elif metadata_type == "empty":
+            payload["context_management"] = {}
+        elif metadata_type == "null":
+            payload["context_management"] = None
+        event_type = (
+            BetaRawMessageDeltaEvent
+            if metadata_type == "sdk_model"
+            else RawMessageDeltaEvent
+        )
+
+        chunk, _ = model._make_message_chunk_from_anthropic_event(
+            event_type.model_validate(payload), coerce_content_to_string=True
+        )
+
+        assert chunk.response_metadata["stop_reason"] == "end_turn"
+        assert chunk.usage_metadata["output_tokens"] == 3
+        if metadata_type in {"dict", "sdk_model"}:
+            assert chunk.response_metadata["context_management"] == metadata
+        else:
+            assert "context_management" not in chunk.response_metadata
 
     @patch("chat_shell.models.factory.add_span_event")
     @patch("chat_shell.models.factory.trace_sync", lambda **kw: lambda fn: fn)
