@@ -219,7 +219,7 @@ export function createDesktopScenario({ uiTimeoutMs, workbenchReadyTimeoutMs }) 
       await control.command('click', '[data-testid="stand-in-close"]')
 
       // Retire the Viewer-only assignment before the assistant regains execution permission.
-      await request(ownerToken, `/v1/loop-items/${executionProbe.id}`, 'DELETE')
+      await request(ownerToken, `/v1/loop-items/${executionProbe.id}`, 'DELETE', undefined, 204)
 
       // Restricted projects stop ordinary inheritance, and restoring it restores access.
       await setRole('Developer')

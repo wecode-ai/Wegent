@@ -58,10 +58,6 @@ export function createDesktopScenario(options) {
   return {
     ...existing,
     appEnvironment,
-    backendEnv: {
-      ...existing.backendEnv,
-      RUST_LOG: `${process.env.RUST_LOG ?? 'info'},brz_socket_io::business=debug`,
-    },
     // Cloud resources use this Codex capability identity independently of their
     // public resource name and upstream model ID.
     cloudModelCatalogOverrides: [

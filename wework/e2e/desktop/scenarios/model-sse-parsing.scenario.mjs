@@ -187,7 +187,7 @@ export function createDesktopScenario({
     if (cloudModels) {
       // Guidance splits the turn. The completed reply follows the guidance,
       // while the subagent activity belongs to the preceding message.
-      const environment = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="environment-info-button"]`
+      const environment = '[data-testid="environment-info-button"]'
       await control.command('waitFor', environment, { visible: true, timeoutMs: uiTimeoutMs })
       if (
         (await control.command('getAttribute', environment, { value: 'aria-expanded' })) === 'false'
