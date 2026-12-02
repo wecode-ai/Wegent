@@ -59,32 +59,58 @@ async function collectBranch(ctx, platform, source, checkpoint) {
     profile: source.profile,
     repository: source.name,
   }
+  if (platform === 'github') {
+    const { data } = await ctx.git.read({
+      ...scope,
+      operation: 'github_branch_status',
+      repositoryId: source.id,
+      branch: source.branch,
+    })
+    const nextCheckpoint = { ...checkpoint, nextCheckAt: Date.now() + 15_000 }
+    if (data === null) return { events: [], nextCheckpoint, resourceStates: [], hasMore: false }
+    const url = canonicalTopic(
+      platform,
+      scope.instance,
+      data?.repository?.nameWithOwner,
+      'change_request',
+      data?.number
+    )
+    if (
+      !url ||
+      data.url !== url ||
+      data.headRefName !== source.branch ||
+      String(data.headRepository?.databaseId) !== source.id
+    )
+      throw invalid('Observed change request identity or branch changed during collection')
+    return {
+      events: [],
+      nextCheckpoint,
+      resourceStates: [changeRequestState(platform, url, data, data.headRefOid)],
+      hasMore: false,
+    }
+  }
   const repository = await ctx.git.read({ ...scope, operation: 'repository' })
   if (String(repository.data?.id) !== source.id) throw invalid('Repository identity changed')
-  const github = platform === 'github'
-  const path = github
-    ? 'pulls?state=all&sort=updated&direction=desc&per_page=100'
-    : 'merge_requests?scope=all&state=all&order_by=updated_at&sort=desc&per_page=100'
+  const path = 'merge_requests?scope=all&state=all&order_by=updated_at&sort=desc&per_page=100'
   const response = await ctx.git.read({ ...scope, operation: 'api', path })
   if (!Array.isArray(response.data)) throw invalid('Invalid change request list')
-  const number = row => (github ? row.number : row.iid)
   const match = response.data
-    .filter(row => (github ? row.head?.ref : row.source_branch) === source.branch)
+    .filter(row => row.source_branch === source.branch)
     .sort(
       (a, b) =>
         Number(['open', 'opened'].includes(b.state)) -
-          Number(['open', 'opened'].includes(a.state)) || number(b) - number(a)
+          Number(['open', 'opened'].includes(a.state)) || b.iid - a.iid
     )[0]
   const nextCheckpoint = { ...checkpoint, nextCheckAt: Date.now() + 15_000 }
   if (!match) return { events: [], nextCheckpoint, resourceStates: [], hasMore: false }
   const result = await ctx.git.read({
     ...scope,
     entityKind: 'change_request',
-    number: number(match),
-    operation: github ? 'change_request_status' : 'object',
+    number: match.iid,
+    operation: 'object',
   })
   const data = result.data
-  const url = canonicalTopic(platform, scope.instance, source.name, 'change_request', number(match))
+  const url = canonicalTopic(platform, scope.instance, source.name, 'change_request', match.iid)
   if (
     (data.url ?? data.web_url) !== url ||
     (data.headRefName ?? data.source_branch) !== source.branch
@@ -129,7 +155,20 @@ export function createProvider(platform) {
         throw invalid('Choose an exact repository for monitoring')
       if (branch && selection) throw invalid('Choose one change request monitoring scope')
       try {
-        const identity = await ctx.git.read({ operation: 'identity', instance: query.instance })
+        const branchRepository =
+          branch && platform === 'github'
+            ? await ctx.git.read({
+                operation: 'repository',
+                instance: query.instance,
+                repository: query.repository,
+              })
+            : undefined
+        const identity = branchRepository
+          ? {
+              profile: branchRepository.profile,
+              instance: parseProfile(branchRepository.profile).instance,
+            }
+          : await ctx.git.read({ operation: 'identity', instance: query.instance })
         const profile = required(identity, 'profile')
         if (input.kind === 'personal')
           return {
@@ -149,12 +188,14 @@ export function createProvider(platform) {
         if (query.repository !== undefined) {
           if (typeof query.repository !== 'string' || !query.repository.trim())
             throw invalid('Choose an exact repository')
-          const response = await ctx.git.read({
-            operation: 'repository',
-            profile,
-            instance: identity.instance,
-            repository: query.repository,
-          })
+          const response =
+            branchRepository ??
+            (await ctx.git.read({
+              operation: 'repository',
+              profile,
+              instance: identity.instance,
+              repository: query.repository,
+            }))
           const row = response.data
           const name = required(row, platform === 'github' ? 'full_name' : 'path_with_namespace')
           if (
@@ -307,7 +348,17 @@ export function createProvider(platform) {
         ...(boundary ? { partition: boundary.partition, activationBoundary: boundary } : {}),
       }
     },
-    async collect(ctx, { source, checkpoint, committedCheckpoint = checkpoint, force = false }) {
+    async collect(
+      ctx,
+      {
+        source,
+        checkpoint,
+        committedCheckpoint = checkpoint,
+        force = false,
+        includeReviewFeedback = false,
+        reviewFeedbackSince,
+      }
+    ) {
       if (source.branch !== undefined) {
         if (!force && checkpoint.nextCheckAt > Date.now())
           return { events: [], nextCheckpoint: checkpoint, hasMore: false }
@@ -319,7 +370,27 @@ export function createProvider(platform) {
           canonicalTopic,
           parseProfile,
         })
-      if (!force && checkpoint.nextCheckAt && Date.now() < checkpoint.nextCheckAt)
+      if (!includeReviewFeedback && checkpoint.reviewFeedback) {
+        checkpoint = structuredClone(checkpoint)
+        delete checkpoint.reviewFeedback
+        for (const state of Object.values(checkpoint.resourceStates ?? {}))
+          delete state.reviewFeedbackErrorCode
+        checkpoint.nextCheckAt = Math.min(
+          checkpoint.statusDueAt ?? Date.now(),
+          checkpoint.nextStatusChecksAt ?? Infinity
+        )
+      }
+      const reviewActivationChanged =
+        includeReviewFeedback &&
+        (!checkpoint.reviewFeedback ||
+          Date.parse(reviewFeedbackSince ?? source.enabledAfter) >
+            Date.parse(checkpoint.reviewFeedback.activationAfter))
+      if (
+        !force &&
+        checkpoint.nextCheckAt &&
+        Date.now() < checkpoint.nextCheckAt &&
+        !reviewActivationChanged
+      )
         return { events: [], nextCheckpoint: checkpoint, hasMore: false }
       if (selection) {
         const next = structuredClone(checkpoint)
@@ -347,7 +418,12 @@ export function createProvider(platform) {
           selection.monitoredObjects.length === 1 &&
           selection.monitoredObjects[0].entityKind === 'change_request'
         )
-          return collectTracked(ctx, platform, source, next, { statusWait: true, force })
+          return collectTracked(ctx, platform, source, next, {
+            statusWait: true,
+            force,
+            includeReviewFeedback,
+            reviewFeedbackSince,
+          })
         if ((next.trackIndex ?? 0) === 0 && (next.trackStep ?? 0) === 0 && (next.page ?? 1) === 1) {
           const repository = await ctx.git.read({
             ...parseProfile(source.profile),

@@ -170,7 +170,7 @@ export function StandInPopover({
         title={t(enabled ? 'standIn.enabled' : 'standIn.title')}
         className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg px-3 text-sm text-text-secondary hover:bg-muted"
       >
-        <StandInIcon enabled={enabled} />
+        <StandInIcon enabled={enabled} className="size-5 shrink-0 -translate-y-0.5" />
         <span>{t('standIn.title')}</span>
         <BetaBadge testId="stand-in-project-beta" />
         {enabled && (

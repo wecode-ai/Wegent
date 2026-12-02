@@ -15,7 +15,7 @@ mod continuation;
 use continuation::role_dependencies;
 mod remote;
 
-const MAX_ROLE_TASKS: usize = 16;
+pub(super) const MAX_ROLE_TASKS: usize = 16;
 
 pub(super) fn denied() -> AppIpcError {
     AppIpcError::new(
@@ -527,29 +527,32 @@ pub(super) fn actor_role_directory(
         else {
             return Vec::new();
         };
-        // Team-local locators fill gaps in the account's delegation directory.
-        // The destination still verifies its current owner and saved role before launching.
-        let known: HashSet<_> = roles
-            .iter()
-            .filter_map(|role| role["id"].as_str().map(str::to_owned))
-            .collect();
-        roles.extend(
-            team.member_routes
-                .iter()
-                .filter(|(id, route)| {
-                    !known.contains(*id) && route.execution_device_id != settings["executionDeviceId"]
-                })
-                .map(|(id, route)| {
-                    json!({"id":id,"name":route.name,"enabled":true,"executionDeviceId":route.execution_device_id})
-                }),
-        );
+        // An explicit member device belongs to this team. The destination
+        // independently verifies the current owner, role and enabled state.
+        let mut routes = team.member_routes;
         roles.retain_mut(|role| {
-            let Some(duty) = role["id"].as_str().and_then(|id| team.members.get(id)) else {
+            let Some(id) = role["id"].as_str() else {
                 return false;
             };
+            let Some(duty) = team.members.get(id) else {
+                return false;
+            };
+            if let Some(route) = routes.get(id) {
+                if role["executionDeviceId"] != route.execution_device_id {
+                    return false;
+                }
+                routes.remove(id);
+            }
             role["teamDuty"] = json!(duty);
             true
         });
+        roles.extend(routes.into_iter().filter_map(|(id, route)| {
+            let duty = team.members.get(&id)?;
+            (route.execution_device_id != settings["executionDeviceId"]).then(|| {
+                json!({"id":id,"name":route.name,"enabled":true,
+                    "executionDeviceId":route.execution_device_id,"teamDuty":duty})
+            })
+        }));
     }
     roles
 }
@@ -655,7 +658,16 @@ pub(super) fn validate_remote_intent<'a>(
     let root = required(branch, "root")?;
     let ancestors = branch["ancestors"].as_array().ok_or_else(denied)?;
     let roles = branch["roles"].as_array().ok_or_else(denied)?;
-    if id != role_task_id(root, source, request)
+    let expected = if role == "@primary" {
+        let user = intent["userId"].as_i64().ok_or_else(denied)?;
+        super::stand_in_tasks::primary_task_id(user, source, request)
+    } else {
+        if intent.get("execution").is_some() {
+            return Err(denied());
+        }
+        role_task_id(root, source, request)
+    };
+    if id != expected
         || root.len() != 64
         || !root.bytes().all(|byte| byte.is_ascii_hexdigit())
         || ancestors.last().and_then(Value::as_str) != Some(source)
@@ -692,7 +704,7 @@ fn delegation_root(actor: &RuntimeTaskLink) -> Result<String, AppIpcError> {
     ))
 }
 
-fn delegation_metadata(
+pub(super) fn delegation_metadata(
     actor: &RuntimeTaskLink,
     actor_role: &str,
     role: &str,
@@ -768,13 +780,14 @@ mod tests {
             runtime_handle: json!({"origin":{"type":"stand_in_identity","conversationScope":format!("team:{id}")}}),
             ..Default::default()
         };
-        let mut settings = json!({"executionDeviceId":"local","roles":[{"id":"outside"}],
+        let mut settings = json!({"executionDeviceId":"local","roles":[{"id":"outside"},{"id":"data","executionDeviceId":"local","enabled":true}],
             "teams":[{"id":id,"name":"Reports","leadId":"@primary","members":{"@primary":"","data":"weekly metrics"},
             "memberRoutes":{"data":{"executionDeviceId":"remote","name":"Data"}}}]});
         let directory = actor_role_directory(&actor, &settings, &Value::Null);
         assert_eq!(directory.len(), 1);
         assert_eq!(directory[0]["id"], "data");
         assert_eq!(directory[0]["teamDuty"], "weekly metrics");
+        assert_eq!(directory[0]["executionDeviceId"], "remote");
         settings["teams"][0]["members"] = json!({"@primary":""});
         assert!(actor_role_directory(&actor, &settings, &Value::Null).is_empty());
     }

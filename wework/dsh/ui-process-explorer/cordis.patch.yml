@@ -1,0 +1,3 @@
+- insert:
+    - id: wework-ui-process-explorer
+      name: '@wegent/dsh-ui-process-explorer'

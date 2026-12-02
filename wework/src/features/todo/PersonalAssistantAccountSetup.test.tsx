@@ -11,7 +11,7 @@ import { newStandInRole, type PersonalStandInSettings } from '@/api/personalStan
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { DeviceInfo } from '@/types/api'
 import type { CloudWorkCheckStatus } from '@/types/workbench'
-import { createAssistantSourcesModel } from '@/features/collaboration-exp/assistant/assistantSourcesModel'
+import { createAssistantSourcesModel } from '../../../dsh/ui-collaboration-exp/src/assistant/assistantSourcesModel'
 import { PersonalAssistantAccountSetup } from './PersonalAssistantAccountSetup'
 import {
   collectPersonalAssistantDefinitionBackups,

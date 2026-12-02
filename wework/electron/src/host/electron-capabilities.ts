@@ -541,15 +541,23 @@ export function createElectronCapabilityRouter(
     attachments.finish(stringParam(params, 'uploadId'))
   )
   router.register('attachment.abort', params => attachments.abort(stringParam(params, 'uploadId')))
-  router.register('browser.open', params =>
-    browser.open({
+  router.register('browser.open', params => {
+    const observer =
+      params.viewportObserver === undefined ? undefined : recordParam(params, 'viewportObserver')
+    return browser.open({
       label: stringParam(params, 'label'),
       url: stringParam(params, 'url'),
       bounds: browserBoundsParam(params),
       visible: booleanParam(params, 'visible') ?? true,
       navigateExisting: booleanParam(params, 'navigateExisting') ?? true,
+      ...(observer && {
+        viewportObserver: {
+          id: stringParam(observer, 'id'),
+          windowLabel: stringParam(observer, 'windowLabel'),
+        },
+      }),
     })
-  )
+  })
   router.register('browser.openExternal', params =>
     openInExternalBrowser(stringParam(params, 'url'))
   )
@@ -576,6 +584,21 @@ export function createElectronCapabilityRouter(
         : null
     )
   })
+  router.register('browser.completeViewportResize', params =>
+    browser.completeViewportResize(
+      stringParam(params, 'label'),
+      stringParam(params, 'id'),
+      optionalStringParam(params, 'error')
+    )
+  )
+  router.register('browser.setViewportObserver', params =>
+    browser.setViewportObserver(
+      stringParam(params, 'label'),
+      stringParam(params, 'observerId'),
+      stringParam(params, 'windowLabel'),
+      requiredBooleanParam(params, 'observed')
+    )
+  )
   router.register('browser.navigate', params =>
     browser.navigate(stringParam(params, 'label'), stringParam(params, 'url'))
   )

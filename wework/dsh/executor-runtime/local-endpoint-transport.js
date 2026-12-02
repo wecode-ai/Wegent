@@ -174,7 +174,7 @@ function delay(durationMs) {
   })
 }
 
-function decodeResponse(message) {
+export function decodeResponse(message) {
   const result = message?.type === 'response' ? message.result : null
   if (
     !result ||

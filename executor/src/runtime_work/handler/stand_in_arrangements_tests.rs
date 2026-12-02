@@ -637,7 +637,9 @@ async fn memory_review_accepts_paused_intake_but_other_arrangements_do_not() {
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
     store.materialize_implicit_primary(7, "device").unwrap();
     handler.ensure_memory_review_arrangements().unwrap();
-    let entry = handler.automation_store.list().pop().unwrap();
+    let mut entry = handler.automation_store.list().pop().unwrap();
+    entry.prompt = "This review covers visible conversation text only.".into();
+    let entry = handler.automation_store.update(entry).unwrap();
     let mut settings = store.personal_stand_in(7, "device").unwrap();
     settings["primary"]["enabled"] = json!(false);
     store.save_personal_stand_in(7, "device", settings).unwrap();
@@ -647,6 +649,13 @@ async fn memory_review_accepts_paused_intake_but_other_arrangements_do_not() {
         .unwrap();
     assert_eq!(prepared["origin"]["memoryReview"], true);
     assert_eq!(prepared["modelSelection"]["modelName"], "review-default");
+    let policy = &prepared["executionRequest"]["additionalContext"]["wework.stand-in-review"];
+    assert_eq!(policy["kind"], "application");
+    assert_eq!(policy["runtimePolicy"], true);
+    let instructions = policy["value"].as_str().unwrap();
+    assert!(instructions.contains("including authorized connections"));
+    assert!(instructions.contains("save_training_case"));
+    assert!(instructions.contains("next_memory_page"));
     let catalog = handler.runner_catalog().await.unwrap();
     let model = &catalog["models"][0];
     assert_eq!(model["default_reasoning_effort"], "low");
@@ -726,6 +735,29 @@ async fn memory_review_accepts_paused_intake_but_other_arrangements_do_not() {
         assert_eq!(direct_error.code, "model_reasoning_unavailable");
         assert_eq!(store.personal_stand_in(7, "device").unwrap(), saved);
     }
+    let mut settings = store.personal_stand_in(7, "device").unwrap();
+    let review_model = json!({"runtime":"codex","provider":"openai","model_id":"review-alternate"});
+    let reported = json!({"data":[{"id":"review-default","model":"review-default","isDefault":true},{
+        "id":"review-alternate","model":"review-alternate","defaultReasoningEffort":"low",
+        "supportedReasoningEfforts":[{"reasoningEffort":"high","description":"High"}]
+    }]});
+    fs::write(root.path().join("model_list.json"), reported.to_string()).unwrap();
+    settings["primary"]["reviewModel"] =
+        json!({"model":review_model,"modelOptions":{"reasoning":"high"}});
+    let saved = store.save_personal_stand_in(7, "device", settings).unwrap();
+    let (review, _) = handler
+        .prepare_stand_in_schedule(&entry, json!({"message":entry.prompt}))
+        .await
+        .unwrap();
+    assert_eq!(review["modelSelection"]["modelName"], "review-alternate");
+    assert_eq!(review["modelSelection"]["options"]["reasoning"], "high");
+    assert!(saved["primary"]["model"].is_null());
+    let mut settings = saved;
+    settings["primary"]
+        .as_object_mut()
+        .unwrap()
+        .remove("reviewModel");
+    store.save_personal_stand_in(7, "device", settings).unwrap();
     let mut model_list = json!({"data":[{
         "id":"review-default","model":"review-default","isDefault":true,
         "defaultReasoningEffort":"low","supportedReasoningEfforts":[]

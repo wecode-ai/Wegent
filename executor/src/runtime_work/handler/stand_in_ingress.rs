@@ -303,7 +303,7 @@ impl RuntimeWorkRpcHandler {
         Ok(next)
     }
 
-    async fn collect_connection_page(
+    pub(super) async fn collect_connection_page(
         &self,
         store: &LocalTaskStore,
         user: i64,
@@ -620,8 +620,18 @@ fn save_collection_result(
                     .saturating_add(1)
                     .min(10);
                 next["failures"] = json!(failures);
-                let retry_after_ms = if is_dingtalk_group_timeout(source, &next["error"]["code"]) {
+                let group_timeout = is_dingtalk_group_timeout(source, &next["error"]["code"]);
+                if group_timeout {
                     recover_dingtalk_group_checkpoint(source, &mut next, now);
+                }
+                let direct_read = source_provider(source)
+                    == crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER
+                    && source["kind"] == "direct"
+                    && matches!(
+                        error.code.as_str(),
+                        "connection_cli_request_unavailable" | "request_timeout"
+                    );
+                let retry_after_ms = if group_timeout || direct_read {
                     30_000
                 } else {
                     (30_000_i64 << failures.saturating_sub(1).min(7)).min(3_600_000)
@@ -720,8 +730,13 @@ pub(super) fn source_accepts_message(source: &Value, message: &Value) -> bool {
         .as_str()
         .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok())
         .is_some_and(|enabled| {
-            message_time(&message["at"])
-                .is_ok_and(|received| received >= enabled.timestamp_millis())
+            message_time(&message["at"]).is_ok_and(|received| {
+                wegent_protocol::connection_events::matches_activation_time(
+                    message,
+                    enabled.timestamp_millis(),
+                    received,
+                )
+            })
         })
 }
 

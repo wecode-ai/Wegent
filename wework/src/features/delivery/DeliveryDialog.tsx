@@ -4,7 +4,8 @@ import { readSelectedDeliveryFiles, type SelectedDeliveryFile } from '@/desktop/
 import type { LocalWorkItem } from '@/features/todo/todoModel'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
-import { track } from '@/telemetry/client'
+import { trackBusinessEvent } from '@/telemetry/businessEvents'
+import type { DeliveryFailureStage } from '@/telemetry/events'
 import type { Attachment, RuntimeTaskAddress } from '@/types/api'
 import type { WorkbenchMessage } from '@/types/workbench'
 import { Checkbox } from '@wegent/collaboration/controls/Checkbox'
@@ -75,8 +76,10 @@ export function DeliveryDialog({
   const [selectedMessages, setSelectedMessages] = useState<number[]>([])
   const [selectedAttachmentKeys, setSelectedAttachmentKeys] = useState<string[]>([])
   const [files, setFiles] = useState<SelectedDeliveryFile[]>([])
-  const [submitting, setSubmitting] = useState(false)
-  const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null)
+  const [submission, setSubmission] = useState<
+    'preparing' | { done: number; total: number } | null
+  >(null)
+  const submitting = submission !== null
   const [error, setError] = useState<string | null>(null)
   const activeDialogRef = useRef<HTMLDivElement>(null)
   const selectedCount = chatScope === 'conversation' ? messages.length : selectedMessages.length
@@ -131,29 +134,41 @@ export function DeliveryDialog({
 
   async function submit() {
     if (submitting) return
-    setSubmitting(true)
+    setSubmission('preparing')
     setError(null)
+    const totalAssets = files.length + localSelectedAttachments.length
+    const chat =
+      chatScope !== 'none' && chatMessages.length > 0
+        ? { scope: chatScope, messages: chatMessages }
+        : undefined
+    const deliveryProperties = {
+      delivery_attempt_id: crypto.randomUUID(),
+      asset_count:
+        totalAssets === 0 ? '0' : totalAssets === 1 ? '1' : totalAssets <= 5 ? '2-5' : '6+',
+      includes_chat: chat !== undefined,
+    } as const
+    trackBusinessEvent('delivery_submit_requested', deliveryProperties)
+    let stage: DeliveryFailureStage = 'bind'
     let draftId: string | null = null
     try {
       await (runtimeTaskTitle
         ? deliveryApi.bindTask(item.id, runtimeTask, runtimeTaskTitle)
         : deliveryApi.bindTask(item.id, runtimeTask))
+      stage = 'draft'
       const delivery = await deliveryApi.createDelivery(item.id, {
         title: title.trim(),
         markdown,
-        ...(chatScope !== 'none' && chatMessages.length > 0
-          ? { chat: { scope: chatScope, messages: chatMessages } }
-          : {}),
+        ...(chat && { chat }),
         source_task: runtimeTask,
       })
       draftId = delivery.id
-      const totalAssets = files.length + localSelectedAttachments.length
-      setUploadProgress({ done: 0, total: totalAssets })
+      stage = 'assets'
+      setSubmission({ done: 0, total: totalAssets })
       const usedPaths = new Set(files.map(entry => entry.relativePath))
       for (const [index, entry] of files.entries()) {
         await deliveryApi.addAsset(delivery.id, entry.file, entry.relativePath)
         usedPaths.add(entry.relativePath)
-        setUploadProgress({ done: index + 1, total: totalAssets })
+        setSubmission({ done: index + 1, total: totalAssets })
       }
       for (const [index, option] of localSelectedAttachments.entries()) {
         const localPath = option.attachment.local_path!
@@ -169,16 +184,22 @@ export function DeliveryDialog({
         )
         usedPaths.add(relativePath)
         await deliveryApi.addAsset(delivery.id, attachmentEntry.file, relativePath)
-        setUploadProgress({ done: files.length + index + 1, total: totalAssets })
+        setSubmission({ done: files.length + index + 1, total: totalAssets })
       }
-      await deliveryApi.finalizeDelivery(delivery.id)
-      track('delivery_completed', {
-        asset_count:
-          totalAssets === 0 ? '0' : totalAssets === 1 ? '1' : totalAssets <= 5 ? '2-5' : '6+',
-        includes_chat: chatMessages.length > 0,
+      stage = 'finalize'
+      const finalized = await deliveryApi.finalizeDelivery(delivery.id)
+      trackBusinessEvent('delivery_completed', {
+        ...deliveryProperties,
+        ...(finalized.delivery_correlation_id && {
+          delivery_correlation_id: finalized.delivery_correlation_id,
+        }),
       })
     } catch (submitError) {
-      track('operation_failed', { operation: 'delivery' })
+      trackBusinessEvent('operation_failed', {
+        operation: 'delivery',
+        failure_stage: stage,
+        delivery_attempt_id: deliveryProperties.delivery_attempt_id,
+      })
       if (draftId) {
         try {
           await deliveryApi.discardDraft(draftId)
@@ -193,8 +214,7 @@ export function DeliveryDialog({
       )
       return
     } finally {
-      setSubmitting(false)
-      setUploadProgress(null)
+      setSubmission(null)
     }
     onDelivered()
   }
@@ -447,8 +467,8 @@ export function DeliveryDialog({
             className="ml-2 flex h-8 items-center gap-1.5 rounded-md bg-text-primary px-3 text-sm font-medium text-background disabled:opacity-50"
           >
             {submitting ? (
-              uploadProgress && uploadProgress.total > 0 ? (
-                `正在上传 ${uploadProgress.done}/${uploadProgress.total}…`
+              submission !== 'preparing' && submission.total > 0 ? (
+                `正在上传 ${submission.done}/${submission.total}…`
               ) : (
                 t('delivery.uploading', '正在交付…')
               )

@@ -195,6 +195,7 @@ export interface StandInLearningDimension {
 }
 
 export interface StandInLearningReport {
+  independentCases?: number
   iterations: number
   latest: {
     status: 'pending' | 'accepted' | 'rejected' | 'reverted' | 'obsolete' | 'unchanged'
@@ -628,10 +629,11 @@ export interface StandInExecutorApi {
   readTask(
     deviceId: string,
     taskId: string,
-    options?: { resolveActiveProvider?: boolean }
+    options?: { resolveActiveProvider?: boolean; resolveIdentityConversation?: boolean }
   ): Promise<{
     success: boolean
     deviceId?: string
+    conversationTaskId?: string
     task?: RuntimeTaskSummary
     code?: string
     error?: string
@@ -1081,7 +1083,7 @@ export function createStandInExecutorApi(
       try {
         return await request<Awaited<ReturnType<StandInExecutorApi['readTask']>>>(
           'runtime.tasks.get',
-          { taskId, ...(options?.resolveActiveProvider ? { resolveActiveProvider: true } : {}) },
+          { taskId, ...options },
           deviceId
         )
       } catch (error) {

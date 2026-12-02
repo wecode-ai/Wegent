@@ -129,7 +129,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
   const observed = []
   const steps = [
     [
-      'get_current_context',
+      'get_control_context',
       () => ({}),
       value =>
         assert.ok(
@@ -211,10 +211,14 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     ],
     ['delete_automation', () => ({ automation_id: automationId })],
     [
-      'get_conversation_creation_options',
+      'list_devices',
       () => ({}),
-      value =>
-        assert.ok(findValue(value, item => item.properties?.options?.properties?.initialGoal)),
+      value => assert.ok(findValue(value, item => Array.isArray(item.items))),
+    ],
+    [
+      'list_projects',
+      () => ({}),
+      value => assert.ok(findValue(value, item => Array.isArray(item.items))),
     ],
     [
       'create_conversation',
@@ -252,7 +256,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       () => ({
         message: CLOUD_CREATED,
         title: CLOUD_TITLE,
-        project_space: { space_id: String(cloudProject.id), store: 'cloud' },
+        project_space: { space_id: String(cloudProject.id), store: 'backend' },
         options: { attachmentIds: [attachment.id] },
       }),
       async value => {
@@ -636,7 +640,9 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         failure = error
         progress.emit('change')
         response.writeHead(500)
-        response.end('Workbench control checkpoint failed')
+        response.end(
+          `Workbench control checkpoint failed at stage ${stage} (${steps[stage]?.[0] ?? 'complete'}): ${error instanceof Error ? error.message : String(error)}`
+        )
       }
       return true
     },

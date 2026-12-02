@@ -1,3 +1,4 @@
+import { parseRedisUsage } from '../resource-usage.mjs'
 import { writeCodexConfig, setMatrixUpstreamProtocol } from './desktop-build-flows.mjs'
 import { remoteDeviceE2EExtension } from '../remote-device-extension.mjs'
 import { createPreparationObserver } from './preparation-progress.mjs'
@@ -125,6 +126,7 @@ async function startMysqlServer(logPath) {
     '--bind-address=127.0.0.1',
     `--port=${port}`,
     '--mysqlx=0',
+    '--performance-schema=ON',
     '--skip-log-bin',
     '--max-connections=64',
     '--innodb-buffer-pool-size=64M',
@@ -652,6 +654,58 @@ class RealCloudEnvironment {
     this.pythonBackend = null
   }
 
+  resourceSamples = 0
+
+  async snapshotResourceUsage() {
+    const [rows, info] = await Promise.all([
+      mysqlRequest({
+        ...this.mysqlConnectionOptions,
+        operation: 'query',
+        // MySQL bug 35239372 exposes discarded digest slots through this index.
+        sql: `SELECT DIGEST AS digest, DIGEST_TEXT AS statementPattern, COUNT_STAR AS statements,
+                     SUM_ROWS_EXAMINED AS rowsExamined, FIRST_SEEN AS firstSeen, LAST_SEEN AS lastSeen
+              FROM performance_schema.events_statements_summary_by_digest IGNORE INDEX (SCHEMA_NAME)
+              WHERE SCHEMA_NAME = %s AND DIGEST IS NOT NULL
+              UNION ALL
+              SELECT NULL, NULL, VARIABLE_VALUE, 0, NULL, NULL
+              FROM performance_schema.global_status
+              WHERE VARIABLE_NAME = 'Performance_schema_digest_lost'
+                AND EXISTS (SELECT 1 FROM performance_schema.setup_consumers
+                            WHERE NAME = 'statements_digest' AND ENABLED = 'YES')`,
+        params: [this.databaseName],
+      }),
+      commandOutputAsync(redisCliBinary(), [
+        '-h',
+        '127.0.0.1',
+        '-p',
+        String(this.redisPort),
+        'INFO',
+        'all',
+      ]),
+    ])
+    const status = rows.find(row => row.digest === null)
+    if (!status || this.mysql.exitCode !== null || this.mysql.signalCode !== null) {
+      throw new Error('MySQL statement digest instrumentation is unavailable')
+    }
+    return {
+      mysql: {
+        processId: this.mysql.pid,
+        lost: Number(status.statements),
+        digests: rows
+          .filter(row => row.digest !== null)
+          .map(row => ({
+            digest: row.digest,
+            statementPattern: row.statementPattern,
+            firstSeen: row.firstSeen,
+            lastSeen: row.lastSeen,
+            statements: Number(row.statements),
+            rowsExamined: Number(row.rowsExamined),
+          })),
+      },
+      redis: parseRedisUsage(info, ++this.resourceSamples),
+    }
+  }
+
   async queryDatabase(sql, params = []) {
     return mysqlRequest({
       ...this.mysqlConnectionOptions,
@@ -760,7 +814,14 @@ class RealCloudEnvironment {
     }
   }
 
-  async publishPluginRelease({ slug, version, packageRoot: providedRoot, prebuilt, skills = {} }) {
+  async publishPluginRelease({
+    slug,
+    version,
+    packageRoot: providedRoot,
+    prebuilt,
+    skills = {},
+    visibility = 'workspace',
+  }) {
     const packageRoot =
       providedRoot ?? join(resultDir, 'plugin-auto-update-fixtures', `${slug}-${version}`)
     if (!providedRoot && !prebuilt) {
@@ -801,7 +862,7 @@ class RealCloudEnvironment {
         '--slug',
         slug,
         '--visibility',
-        'workspace',
+        visibility,
         '--created-by-user-id',
         '1',
         '--publisher',
@@ -926,7 +987,7 @@ class RealCloudEnvironment {
     return environment
   }
 
-  async startRemoteExecutor(executorBinary) {
+  async startRemoteExecutor(executorBinary, prepareEnvironment) {
     this.executorBinary = executorBinary
     const remoteHome = join(resultDir, 'cloud-executor-home')
     const remoteDockerHome = join(resultDir, 'remote-docker-executor-home')
@@ -981,6 +1042,10 @@ class RealCloudEnvironment {
       this.remoteDockerExecutorEnv.WEGENT_EXECUTOR_VERSION = CLOUD_DEVICE_LIFECYCLE_SIBLING_VERSION
       await this.provisionLifecycleSandbox()
     }
+    await prepareEnvironment?.({
+      codexHome: this.remoteCodexHome,
+      appEnvironment: this.remoteExecutorEnv,
+    })
     this.remoteExecutor = await this.spawnExecutor(
       this.remoteExecutorEnv,
       this.remoteExecutorLogPath
@@ -1310,7 +1375,7 @@ class RealCloudEnvironment {
       matching = (await this.devices()).filter(
         device =>
           device.device_type === 'app' &&
-          device.device_id === appDevice.device_id &&
+          device.app_device_id === appDevice.app_device_id &&
           device.status === 'online'
       )
       if (matching.length === 2) break
@@ -1327,7 +1392,11 @@ class RealCloudEnvironment {
       'The real app Executors did not receive independent record-scoped routes'
     )
     assert.equal(new Set(matching.map(device => device.runtime_instance_id)).size, 2)
-    assert.ok(matching.every(device => device.app_device_id === appDevice.app_device_id))
+    assert.ok(matching.some(device => device.device_id === appDevice.device_id))
+    assert.ok(
+      matching.some(device => device.device_id.startsWith(`${appDevice.device_id}-`)),
+      'The second installation must receive a derived Kind name'
+    )
     return appDevice
   }
 

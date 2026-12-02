@@ -767,6 +767,12 @@ fn role_from_conversation(conversation: &str) -> Option<String> {
     if !conversation.starts_with("stand-in-chat-") {
         return None;
     }
+    let conversation = conversation
+        .rsplit_once("-session-")
+        .filter(|(_, suffix)| {
+            suffix.len() == 64 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+        .map_or(conversation, |(base, _)| base);
     if conversation.ends_with("-primary") || conversation.ends_with("-primary-collaboration") {
         return Some("@primary".into());
     }

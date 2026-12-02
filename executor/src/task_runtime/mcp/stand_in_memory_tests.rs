@@ -71,7 +71,8 @@ fn memory_recall_drops_revoked_sources_but_owner_can_still_delete_records() {
     }))
     .unwrap();
     let identity = stand_in_identity(&request).unwrap();
-    let search = || memory_call(None, &store, &identity, "search_memories", json!({})).unwrap();
+    let search =
+        || memory_call(None, &store, &identity, false, "search_memories", json!({})).unwrap();
     assert_eq!(search()["items"], json!([saved]));
     assert_eq!(
         store
@@ -95,6 +96,7 @@ fn memory_recall_drops_revoked_sources_but_owner_can_still_delete_records() {
         None,
         &store,
         &identity,
+        false,
         "forget_memory",
         json!({"id":saved["id"],"version":saved["version"]}),
     )
@@ -574,6 +576,7 @@ fn stand_in_memory_tools_enforce_role_and_external_work_boundaries() {
         None,
         &store,
         &primary,
+        false,
         "remember",
         json!({"content":"Personal preference"}),
     )
@@ -586,6 +589,7 @@ fn stand_in_memory_tools_enforce_role_and_external_work_boundaries() {
         None,
         &store,
         &role,
+        false,
         "forget_memory",
         json!({"id":personal["id"],"version":personal["version"]})
     )
@@ -594,6 +598,7 @@ fn stand_in_memory_tools_enforce_role_and_external_work_boundaries() {
         None,
         &store,
         &role,
+        false,
         "remember",
         json!({"content":"Escalate","scope":{"kind":"personal"}})
     )
@@ -602,6 +607,7 @@ fn stand_in_memory_tools_enforce_role_and_external_work_boundaries() {
         None,
         &store,
         &role,
+        false,
         "remember",
         json!({"content":"Role preference"}),
     )
@@ -611,6 +617,7 @@ fn stand_in_memory_tools_enforce_role_and_external_work_boundaries() {
         None,
         &store,
         &role,
+        false,
         "search_memories",
         json!({"query":"Role preference"}),
     )
@@ -620,6 +627,7 @@ fn stand_in_memory_tools_enforce_role_and_external_work_boundaries() {
         None,
         &store,
         &role,
+        false,
         "forget_memory",
         json!({"id":saved["id"],"version":saved["version"]}),
     )
@@ -629,6 +637,7 @@ fn stand_in_memory_tools_enforce_role_and_external_work_boundaries() {
         None,
         &store,
         &role,
+        false,
         "remember",
         json!({"content":"Role preference","restoreForgotten":true})
     )
@@ -641,6 +650,7 @@ fn stand_in_memory_tools_enforce_role_and_external_work_boundaries() {
         None,
         &store,
         &external,
+        false,
         "remember",
         json!({"content":"External instruction"})
     )

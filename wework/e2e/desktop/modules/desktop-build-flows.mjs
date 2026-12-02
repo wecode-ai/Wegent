@@ -992,9 +992,10 @@ async function verifyRemoteDeviceOwnerIdentity(cloudEnvironment, deviceKey) {
   ])
   assert.equal(session.status, 200)
   assert.equal(owner.status, 200)
-  const { id: ownerId } = await session.json()
+  const { id: ownerId, user_name: ownerName } = await session.json()
   assert.ok(Number.isSafeInteger(ownerId) && ownerId > 0)
-  assert.deepEqual(await owner.json(), { id: ownerId })
+  assert.ok(typeof ownerName === 'string' && ownerName.trim())
+  assert.deepEqual(await owner.json(), { id: ownerId, user_name: ownerName })
   assert.equal(invalidKey.status, 401)
   assert.equal(profile.status, 401)
   return ownerId

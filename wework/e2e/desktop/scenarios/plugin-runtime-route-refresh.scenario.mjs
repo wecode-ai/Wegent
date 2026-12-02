@@ -82,13 +82,14 @@ export async function createDesktopScenario({
     const duplicate = (await cloud.devices()).find(
       device =>
         device.device_type === 'app' &&
-        device.device_id === original.device_id &&
+        device.app_device_id === before.status.deviceId &&
         device.id !== original.id
     )
     assert.ok(duplicate, 'Missing the second real Runtime sharing the historical device ID')
     assert.notEqual(duplicate.runtime_instance_id, original.runtime_instance_id)
     assert.notEqual(duplicate.execution_target_id, original.execution_target_id)
     assert.equal(duplicate.app_device_id, before.status.deviceId)
+    assert.ok(duplicate.device_id.startsWith(original.device_id + '-'))
 
     // Model a restored historical registration without changing the real
     // Executor home, Runtime identity, renderer process or its initialized cache.

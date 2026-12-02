@@ -150,17 +150,25 @@ impl RuntimeWorkRpcHandler {
         expected: Option<&Value>,
     ) -> Result<Option<Value>, AppIpcError> {
         let IdentityConversationTarget { user, role, task } = target;
+        let identity = super::stand_in_conversations::conversation_task_id(user, role);
         let source = task
             .map(str::to_owned)
-            .unwrap_or_else(|| super::stand_in_conversations::conversation_task_id(user, role));
+            .unwrap_or_else(|| self.store.current_identity_conversation(&identity));
         let parent = self.local_task_link(&source);
+        let prospective =
+            parent.is_none() && source == self.store.identity_conversation_target(&identity);
+        if self.store.is_deleted_archived_task_id(&source)
+            || (parent.is_none()
+                && !prospective
+                && source != self.store.current_identity_conversation(&identity))
+        {
+            return Ok(None);
+        }
         let scope = parent
             .as_ref()
             .map(|parent| parent.runtime_handle["origin"]["conversationScope"].clone())
             .unwrap_or(Value::Null);
-        if super::stand_in_conversations::scoped_conversation_task_id(user, role, &scope)?.as_str()
-            != source
-        {
+        if !prospective && !self.matches_identity_conversation(user, role, &scope, &source) {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Conversation activity target does not match its identity",
@@ -195,7 +203,7 @@ impl RuntimeWorkRpcHandler {
             "userId":user,"roleId":role,"expectedOwnerRequest":expected,"message":message,"commandId":command,
             "options":options,
             "userMessagePresentation":{"content":preview,"source":{"source":"stand_in_activity"}}
-        }), true))
+        }), Some(&source)))
         .await
         .map(Some)
     }
@@ -237,11 +245,15 @@ impl RuntimeWorkRpcHandler {
             } else if saved["standInReportTo"]["userId"] == user {
                 let recorded = saved["standInReportTo"]["taskId"].as_str()?;
                 let (task, role) = automatic_result_target(user, origin);
-                if role.is_some() {
-                    // The work identity also routes older results with a saved primary target.
-                    (task, role)
+                let primary = super::stand_in_conversations::conversation_task_id(user, None);
+                if (role.is_some() && recorded == primary)
+                    || (saved["standInReportTo"]["resolveIdentityConversation"] == true
+                        && recorded == task)
+                {
+                    // Resolve uncreated conversations at delivery time, including legacy DingTalk reports.
+                    (self.store.identity_conversation_target(&task), role)
                 } else {
-                    (recorded.to_owned(), None)
+                    (recorded.to_owned(), role)
                 }
             } else {
                 return None;
@@ -319,16 +331,16 @@ impl RuntimeWorkRpcHandler {
             .as_ref()
             .map(|parent| parent.runtime_handle["origin"]["conversationScope"].clone())
             .unwrap_or(Value::Null);
+        let prospective_report = parent.is_none()
+            && saved["standInReportTo"]["userId"] == user
+            && source
+                == self.store.identity_conversation_target(
+                    &super::stand_in_conversations::conversation_task_id(user, recipient_role),
+                );
         if !role_task
             && !source_parent
-            && super::stand_in_conversations::scoped_conversation_task_id(
-                user,
-                recipient_role,
-                &scope,
-            )
-            .ok()
-            .as_deref()
-                != Some(source)
+            && !prospective_report
+            && !self.matches_identity_conversation(user, recipient_role, &scope, source)
         {
             return None;
         }
@@ -337,7 +349,9 @@ impl RuntimeWorkRpcHandler {
             && parent.as_ref().is_some_and(|parent| {
                 parent.status == "archived"
                     || parent.interaction_status.is_some()
-                    || parent.thread_id.is_none()
+                    || (parent.thread_id.is_none()
+                        && (parent.status != "failed"
+                            || saved["standInReportTo"]["userId"] != user))
                     || parent.runtime_handle["origin"]["type"] != "stand_in_identity"
                     || parent.runtime_handle["origin"]["userId"].as_i64() != Some(user)
                     || parent.runtime_handle["executionRequest"]["user_id"].as_i64() != Some(user)
@@ -1227,6 +1241,65 @@ mod tests {
         let delivery = handler.stand_in_result_delivery(&child).unwrap();
         assert_eq!(delivery["taskId"], primary);
         assert!(delivery["roleId"].is_null());
+    }
+
+    #[test]
+    fn automatic_report_can_target_the_next_identity_conversation() {
+        let root = tempfile::tempdir().unwrap();
+        let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        let identity = super::super::stand_in_conversations::conversation_task_id(7, None);
+        handler.upsert_local_task(RuntimeTaskLink {
+            local_task_id: identity.clone(),
+            thread_id: Some("archived-thread".into()),
+            status: "archived".into(),
+            runtime_handle: json!({"origin":{"type":"stand_in_identity","userId":7,"deviceId":"mac"},"executionRequest":{"user_id":7}}),
+            ..Default::default()
+        });
+        let target = handler.store.identity_conversation_target(&identity);
+        assert_ne!(target, identity);
+        let child = RuntimeTaskLink {
+            local_task_id: "scheduled-work".into(),
+            status: "done".into(),
+            completed_at: Some(123),
+            runtime_handle: json!({"origin":{"type":"stand_in_schedule","deviceId":"mac","userId":7},"executionRequest":{"user_id":7,"standInReportTo":{"userId":7,"taskId":identity,"resolveIdentityConversation":true}}}),
+            ..Default::default()
+        };
+        assert_eq!(
+            handler.stand_in_result_delivery(&child).unwrap()["taskId"],
+            target
+        );
+        assert_eq!(
+            handler.store.current_identity_conversation(&identity),
+            identity
+        );
+        handler
+            .store
+            .update_task(&identity, |link| link.status = "done".into());
+        assert_eq!(
+            handler.stand_in_result_delivery(&child).unwrap()["taskId"],
+            identity
+        );
+        handler
+            .store
+            .update_task(&identity, |link| link.status = "archived".into());
+        assert_eq!(
+            handler
+                .store
+                .reserve_identity_conversation(&identity)
+                .unwrap(),
+            target
+        );
+        handler.upsert_local_task(RuntimeTaskLink {
+            local_task_id: target.clone(),
+            status: "failed".into(),
+            runtime_handle: json!({"origin":{"type":"stand_in_identity","userId":7,"deviceId":"mac","conversationIdentityTaskId":identity},"executionRequest":{"user_id":7}}),
+            ..Default::default()
+        });
+        assert_eq!(
+            handler.stand_in_result_delivery(&child).unwrap()["taskId"],
+            target
+        );
     }
 
     #[test]

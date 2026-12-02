@@ -11,7 +11,6 @@ import { createAttachmentApi } from '@/api/attachments'
 import { createDeviceApi } from '@/api/devices'
 import { createDeliveryApi } from '@/api/deliveries'
 import { createExecutorClientFromApis, type ExecutorTransportKind } from '@/api/executorAccess'
-import { createFeedbackApi } from '@/api/feedback'
 import { createGitApi } from '@/api/git'
 import { createHttpClient } from '@/api/http'
 import { createImSessionApi } from '@/api/imSessions'
@@ -52,7 +51,6 @@ export const WEWORK_CLIENT_ORIGIN = 'wework'
 
 export interface BackendWorkbenchServicesOptions {
   apiBaseUrl: string
-  feedbackUrl: string
   socketBaseUrl: string
   socketPath: string
   getToken: () => string | null
@@ -66,7 +64,6 @@ export function createBackendWorkbenchServices(
 ): WorkbenchServices {
   const runtimeConfig = getRuntimeConfig()
   const apiBaseUrl = options.apiBaseUrl ?? runtimeConfig.apiBaseUrl
-  const feedbackUrl = options.feedbackUrl ?? runtimeConfig.feedbackUrl
   const socketBaseUrl = options.socketBaseUrl ?? runtimeConfig.socketBaseUrl
   const socketPath = options.socketPath ?? runtimeConfig.socketPath
   const resolveToken = options.getToken ?? getToken
@@ -209,7 +206,6 @@ export function createBackendWorkbenchServices(
     deliveryApi,
     sharedWorkspaceApi,
     workspaceRuntimePort,
-    feedbackApi: feedbackUrl ? createFeedbackApi() : undefined,
     projectSpaceApis: {
       cloud: deliveryApi,
       defaultLocation: 'cloud',

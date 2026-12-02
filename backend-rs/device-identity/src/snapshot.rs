@@ -4,7 +4,7 @@
 
 //! Request-local owned-device resolution with one database read.
 use super::{DeviceKindRow, canonical_device_id, record_id_from_route, resolve_device_alias};
-use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
+use brz_mysql::{FromMysqlRow, MysqlResult};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use wegent_backend_persistence::sql_support::StatementArg;
 
@@ -32,7 +32,17 @@ pub struct DeviceIdentitySnapshot {
 }
 
 impl DeviceIdentitySnapshot {
-    pub async fn load<M: Mysql>(mysql: &M, identities: Vec<(i64, String)>) -> MysqlResult<Self> {
+    pub async fn load<M: brz_mysql::Mysql>(
+        mysql: &M,
+        identities: Vec<(i64, String)>,
+    ) -> MysqlResult<Self> {
+        Self::load_on(&mut &*mysql, identities).await
+    }
+
+    pub async fn load_on<Q: wegent_backend_persistence::mysql_query::MysqlQuery>(
+        mysql: &mut Q,
+        identities: Vec<(i64, String)>,
+    ) -> MysqlResult<Self> {
         let mut scopes: BTreeMap<i64, Option<BTreeSet<i64>>> = BTreeMap::new();
         for (user, submitted) in identities {
             let submitted = submitted.trim();

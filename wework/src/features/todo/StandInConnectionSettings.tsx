@@ -2,9 +2,9 @@ import { STAND_IN_DINGTALK_PROVIDER, type StandInRole } from '@/api/personalStan
 import type { ConnectionProviderDescriptor, StandInExecutorApi } from '@/api/standIn'
 import { SettingsRow, SettingsSwitch } from '@/components/settings/settings-ui'
 import {
-  AutomationsPage,
+  EmbeddedAutomations,
   type AutomationNavigationHandle,
-} from '@/features/automations/AutomationsPage'
+} from '@/features/dsh-runtime/EmbeddedAutomations'
 import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
@@ -299,10 +299,9 @@ export function StandInConnectionSettings({
                           {t('standIn.workspace.connection_schedule_title')}
                         </h4>
                       )}
-                      <AutomationsPage
+                      <EmbeddedAutomations
                         ref={calendarRef}
                         onNavigate={onNavigate}
-                        embedded
                         standInOwner={scheduling}
                         standInDeviceId={deviceId}
                         onEditorChange={scheduleEditorChanged}

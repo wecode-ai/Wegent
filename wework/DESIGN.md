@@ -50,8 +50,29 @@ Use this decision order:
 5. A new local pattern only when the previous sources cannot express the need.
 
 Codex is the visual and interaction baseline. WCAG and native platform rules
-remain normative constraints; Apple HIG, Material, and Fluent are not alternate
-visual directions for Wework.
+remain normative constraints.
+
+### 1.1 Apple Human Interface Guidelines
+
+When designing or changing a Wework frontend feature, consult the relevant
+[Apple Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines/)
+topics and use them to resolve concrete questions about layout, navigation,
+controls, feedback, or accessibility. Apply the guidance to the feature's
+platform and workflow using Wework's Codex visual and interaction baseline. The
+decision order above governs how the guidance applies.
+
+- **Clarity.** Use readable text, descriptive labels, and a clear visual
+  hierarchy so people can recognize the current state and available actions.
+- **Content priority.** Give the user's work and primary action prominence.
+  Keep supporting controls secondary and show them where they are useful.
+- **Spatial hierarchy.** Use layout, layering, and purposeful transitions to
+  communicate where people are and how views, panels, and dialogs relate.
+- **Consistency and feedback.** Reuse familiar controls and interaction patterns.
+  Show progress, completion, and errors at the point of interaction. Offer a
+  recovery action when one is available.
+- **Accessibility.** Design for keyboard navigation, visible focus, screen
+  readers, readable text at larger sizes, and sufficient contrast. Pair color
+  with text, icons, or another indicator when conveying status.
 
 ## 2. Product character
 

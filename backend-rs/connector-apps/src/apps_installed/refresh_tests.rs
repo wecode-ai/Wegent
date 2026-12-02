@@ -2,8 +2,12 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tracing::instrument::WithSubscriber;
 
 use super::*;
 
@@ -32,7 +36,7 @@ async fn token_endpoint_unstructured_4xx_keeps_the_grant() {
         "HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
     )
     .await;
-    let error = request_tokens(&endpoint, &[("grant_type", "refresh_token")])
+    let error = request_tokens("documents", &endpoint, &[("grant_type", "refresh_token")])
         .await
         .unwrap_err();
     assert!(matches!(error, RefreshError::Provider(_)));
@@ -45,7 +49,7 @@ async fn token_endpoint_invalid_client_keeps_the_grant() {
         "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     )).await;
-    let error = request_tokens(&endpoint, &[("grant_type", "refresh_token")])
+    let error = request_tokens("documents", &endpoint, &[("grant_type", "refresh_token")])
         .await
         .unwrap_err();
     assert!(matches!(error, RefreshError::Provider(_)));
@@ -57,7 +61,7 @@ async fn token_endpoint_5xx_answers_keep_the_grant() {
         "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
     )
     .await;
-    let error = request_tokens(&endpoint, &[("grant_type", "refresh_token")])
+    let error = request_tokens("documents", &endpoint, &[("grant_type", "refresh_token")])
         .await
         .unwrap_err();
     assert!(matches!(error, RefreshError::Provider(_)));
@@ -69,7 +73,7 @@ async fn token_endpoint_rate_limits_keep_the_grant() {
         "HTTP/1.1 429 Too Many Requests\r\nretry-after: 1\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
     )
     .await;
-    let error = request_tokens(&endpoint, &[("grant_type", "refresh_token")])
+    let error = request_tokens("documents", &endpoint, &[("grant_type", "refresh_token")])
         .await
         .unwrap_err();
     assert!(matches!(error, RefreshError::Provider(_)));
@@ -77,14 +81,41 @@ async fn token_endpoint_rate_limits_keep_the_grant() {
 
 #[tokio::test]
 async fn a_rate_limited_grant_is_reused_for_a_successful_retry() {
-    let limited = serve_response(
-        "HTTP/1.1 429 Too Many Requests\r\nretry-after: 1\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
-    )
+    let body = r#"{"error":"invalid_grant","error_description":"private-throttle-body"}"#;
+    let limited = serve_owned_response(format!(
+        "HTTP/1.1 429 Too Many Requests\r\nretry-after: 1\r\nx-acs-request-id: private/request/id\r\nx-request-id: retry-42\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    ))
     .await;
-    let error = request_tokens(&limited, &[("grant_type", "refresh_token")])
+    let capture = RefreshLogCapture::default();
+    let error = capture
+        .capture(crate::with_request_id(
+            Some(crate::LogRequestId(Some("retry-client-42"))),
+            request_tokens(
+                "documents",
+                &limited,
+                &[("refresh_token", "original-refresh")],
+            ),
+        ))
         .await
         .unwrap_err();
     assert!(matches!(error, RefreshError::Provider(_)));
+    {
+        let events = capture.0.lock().unwrap();
+        let log = events
+            .iter()
+            .find(|event| event.contains("upstream_http_status=429"))
+            .expect("throttling emitted a structured event");
+        let fields = log.split_whitespace().collect::<Vec<_>>();
+        assert!(fields.contains(&"connector=\"documents\""));
+        assert!(fields.contains(&"request_id=\"retry-client-42\""));
+        assert!(fields.contains(&"upstream_request_id=\"retry-42\""));
+        assert!(!events.iter().any(|event| {
+            event.contains("private")
+                || event.contains("invalid_grant")
+                || event.contains("original-refresh")
+        }));
+    }
 
     let body =
         r#"{"access_token":"renewed-access","refresh_token":"renewed-refresh","expires_in":3600}"#;
@@ -93,7 +124,8 @@ async fn a_rate_limited_grant_is_reused_for_a_successful_retry() {
         body.len()
     ))
     .await;
-    let payload = request_tokens(
+    let grant = request_tokens(
+        "documents",
         &endpoint,
         &[
             ("grant_type", "refresh_token"),
@@ -102,7 +134,6 @@ async fn a_rate_limited_grant_is_reused_for_a_successful_retry() {
     )
     .await
     .expect("the original grant can refresh after throttling clears");
-    let grant = parse_grant(&payload).expect("the renewed grant decodes");
     assert_eq!(grant.access_token, "renewed-access");
     assert_eq!(grant.refresh_token.as_deref(), Some("renewed-refresh"));
 }
@@ -282,10 +313,13 @@ async fn github_exchanges_a_valid_grant_over_http() {
     };
     let request = token_request(&github_app(), &config).expect("GitHub is configured");
 
-    let payload = request_tokens(request.endpoint(&config), &request.form("ghr-old"))
-        .await
-        .expect("the GitHub endpoint issued a grant");
-    let grant = parse_grant(&payload).expect("the grant decodes");
+    let grant = request_tokens(
+        "github",
+        request.endpoint(&config),
+        &request.form("ghr-old"),
+    )
+    .await
+    .expect("the GitHub endpoint issued a grant");
 
     assert_eq!(grant.access_token, "gh-access");
     assert_eq!(grant.refresh_token.as_deref(), Some("gh-refresh-new"));
@@ -312,9 +346,13 @@ async fn github_reports_a_revoked_grant_as_rejected() {
     };
     let request = token_request(&github_app(), &config).expect("GitHub is configured");
 
-    let error = request_tokens(request.endpoint(&config), &request.form("ghr-old"))
-        .await
-        .unwrap_err();
+    let error = request_tokens(
+        "github",
+        request.endpoint(&config),
+        &request.form("ghr-old"),
+    )
+    .await
+    .unwrap_err();
 
     assert!(matches!(error, RefreshError::Rejected));
 }
@@ -546,13 +584,137 @@ fn grant_scopes_split_on_commas_and_whitespace() {
     );
 }
 
-/// A payload carrying `error` is the source's rejected grant.
-#[test]
-fn grant_with_error_member_is_rejected() {
-    assert!(matches!(
-        parse_grant(&json!({"error": "invalid_grant"})),
-        Err(RefreshError::Rejected)
-    ));
+#[derive(Clone, Default)]
+struct RefreshLogCapture(Arc<Mutex<Vec<String>>>);
+
+impl RefreshLogCapture {
+    async fn capture<F: Future>(&self, future: F) -> F::Output {
+        // Keep a second registered dispatcher so other tests cannot cache this
+        // callsite as disabled under their unscoped default.
+        let _inactive = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        future.with_subscriber(self.clone()).await
+    }
+}
+
+struct RefreshLogFields<'a>(&'a mut Vec<String>);
+
+impl tracing::field::Visit for RefreshLogFields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.push(format!("{}={value:?}", field.name()));
+    }
+}
+
+impl tracing::Subscriber for RefreshLogCapture {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut fields = Vec::new();
+        event.record(&mut RefreshLogFields(&mut fields));
+        self.0.lock().unwrap().push(fields.join(" "));
+    }
+}
+
+/// Check the observable log against HTTP and OAuth failures without leaking the
+/// request form, transport URL, or provider response.
+#[tokio::test]
+async fn unusable_success_responses_log_safe_diagnostics() {
+    for body in [
+        r#"{"error":"invalid_client","error_description":"private-provider-response"}"#,
+        r#"{"error":"private-malformed-response""#,
+    ] {
+        let endpoint = serve_owned_response(format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nx-acs-request-id: upstream-200\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        ))
+        .await;
+        let capture = RefreshLogCapture::default();
+        let result = capture
+            .capture(crate::with_request_id(
+                Some(crate::LogRequestId(Some("wegent-200"))),
+                request_tokens(
+                    "documents",
+                    &endpoint,
+                    &[("refresh_token", "private-token")],
+                ),
+            ))
+            .await;
+        assert!(matches!(result, Err(RefreshError::Provider(_))));
+        let events = capture.0.lock().unwrap();
+        let event = events
+            .iter()
+            .find(|event| event.contains("upstream_http_status=200"))
+            .expect("unusable response retains upstream metadata");
+        for field in [
+            "connector=\"documents\"",
+            "upstream_request_id=\"upstream-200\"",
+            "request_id=\"wegent-200\"",
+        ] {
+            assert!(
+                event.split_whitespace().any(|value| value == field),
+                "{event}"
+            );
+        }
+        assert!(events.iter().all(|event| !event.contains("private")));
+    }
+}
+
+#[tokio::test]
+async fn token_endpoint_rejects_grants_and_logs_safe_diagnostics() {
+    for (status, status_code, code) in [
+        ("200 OK", 200, "bad_refresh_token"),
+        ("400 Bad Request", 400, "invalid_grant"),
+    ] {
+        let body = json!({
+            "error": code,
+            "error_description": "private-provider-response",
+            "access_token": "private-response-token"
+        })
+        .to_string();
+        let endpoint = serve_owned_response(format!(
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\nx-acs-request-id: upstream-42\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        ))
+        .await;
+        let capture = RefreshLogCapture::default();
+        let result = capture
+            .capture(crate::with_request_id(
+                Some(crate::LogRequestId(Some("1234abcd"))),
+                request_tokens(
+                    "documents",
+                    &endpoint,
+                    &[("refresh_token", "private-request-token")],
+                ),
+            ))
+            .await;
+        assert!(matches!(result, Err(RefreshError::Rejected)));
+        let events = capture.0.lock().unwrap();
+        let log = events
+            .iter()
+            .find(|event| event.contains("oauth_error_code="))
+            .expect("the rejection emitted a structured event");
+        for field in [
+            "connector=\"documents\"".to_owned(),
+            format!("upstream_http_status={status_code}"),
+            format!("oauth_error_code=\"{code}\""),
+            "request_id=\"1234abcd\"".to_owned(),
+            "upstream_request_id=\"upstream-42\"".to_owned(),
+        ] {
+            assert!(log.split_whitespace().any(|entry| entry == field), "{log}");
+        }
+        assert!(!events.iter().any(|event| event.contains("private-")));
+        assert!(!log.contains(&endpoint));
+    }
 }
 
 /// A malformed response must not destroy a renewable grant.

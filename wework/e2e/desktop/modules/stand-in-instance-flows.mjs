@@ -80,3 +80,45 @@ export async function chooseStandInExecutionDevice(control, deviceId, timeoutMs,
   if (waitForSaved) await waitForSaved()
   await closeStandInSettingsAfterBinding(control, timeoutMs)
 }
+
+export async function verifyStandInDeviceTurn(
+  request,
+  taskId,
+  prompt,
+  completion,
+  owner,
+  timeoutMs
+) {
+  const transcript = await until(
+    () => request('runtime.tasks.transcript', { taskId, limit: 20, refresh: true }),
+    value => {
+      const user = value.messages?.find(
+        message => message.role === 'user' && message.content === prompt
+      )
+      return Boolean(
+        user?.turnId &&
+        value.messages.some(
+          message =>
+            message.role === 'assistant' &&
+            message.content?.includes(completion) &&
+            message.turnId === user.turnId
+        )
+      )
+    },
+    `${owner} must persist the new request and response in the same turn: ${prompt}`,
+    timeoutMs
+  )
+  const finished = await until(
+    () => request('runtime.tasks.get', { taskId }),
+    result => result.task?.status === 'done' && result.task.running === false,
+    `${owner} must finish the new turn: ${prompt}`,
+    timeoutMs
+  )
+  assert.equal(finished.success, true, finished.error)
+  assert.ok(transcript.threadId, `${owner} transcript must expose a native thread`)
+  assert.equal(finished.task.threadId, transcript.threadId)
+  const turnId = transcript.messages.find(
+    message => message.role === 'user' && message.content === prompt
+  ).turnId
+  return { turnId, threadId: transcript.threadId }
+}

@@ -55,6 +55,15 @@ def setup(monkeypatch, fake_im_session_cache):
         return_value={"deviceId": "owned-mac", "taskId": "stand-in-chat-7-primary"}
     )
     monkeypatch.setattr(service.runtime_rpc_service, "call", rpc)
+    resolve_current = service.resolve_current_conversation
+    monkeypatch.setattr(
+        service,
+        "resolve_current_conversation",
+        AsyncMock(
+            side_effect=lambda owner, target: f"stand-in-chat-{owner}-"
+            + (f'role-{target["roleId"]}' if target["roleId"] else "primary")
+        ),
+    )
     return SimpleNamespace(
         user=user,
         session=session,
@@ -62,6 +71,7 @@ def setup(monkeypatch, fake_im_session_cache):
         port=port,
         rpc=rpc,
         identity=identity,
+        resolve_current=resolve_current,
         db=Mock(),
     )
 
@@ -274,3 +284,59 @@ async def test_quoted_notification_is_context_without_changing_the_identity(setu
         "taskId": "old-task",
     }
     assert "modelSelection" not in payload["options"]
+
+
+async def test_new_conversation_binds_callback_and_dispatch_to_same_task(
+    setup, monkeypatch
+):
+    s = setup
+    monkeypatch.setattr(service, "resolve_current_conversation", s.resolve_current)
+    task_id = "stand-in-chat-7-primary-session-" + "a" * 64
+    s.rpc.side_effect = [{"conversationTaskId": task_id}, {"taskId": task_id}]
+    assert await service.send_stand_in_message(
+        s.db, s.user, s.session, s.context, s.port
+    )
+    lookup, dispatch = s.rpc.await_args_list
+    assert lookup.kwargs["payload"] == {
+        "userId": 7,
+        "roleId": None,
+        "resolveOnly": True,
+    }
+    options = dispatch.kwargs["payload"]["options"]
+    assert options["expectedConversationTaskId"] == task_id
+    assert s.context.extra_data["card_runtime_task"]["localTaskId"] == task_id
+    assert s.port._register_private_im_runtime_callback.await_args.kwargs[
+        "callback_key"
+    ] == (
+        runtime_local_task_callback_key(
+            "socket-mac", task_id, options["source"]["callback_id"]
+        )
+    )
+
+
+async def test_resolve_current_conversation_falls_back_for_legacy_executor(
+    setup, monkeypatch
+):
+    s = setup
+    monkeypatch.setattr(service, "resolve_current_conversation", s.resolve_current)
+    s.rpc.side_effect = [
+        RuntimeRpcError("message is required", code="bad_request"),
+        {"taskId": "stand-in-chat-7-primary"},
+    ]
+    assert await service.send_stand_in_message(
+        s.db, s.user, s.session, s.context, s.port
+    )
+    _, dispatch = s.rpc.await_args_list
+    options = dispatch.kwargs["payload"]["options"]
+    assert options["expectedConversationTaskId"] == "stand-in-chat-7-primary"
+    assert (
+        s.context.extra_data["card_runtime_task"]["localTaskId"]
+        == "stand-in-chat-7-primary"
+    )
+    assert s.port._register_private_im_runtime_callback.await_args.kwargs[
+        "callback_key"
+    ] == (
+        runtime_local_task_callback_key(
+            "socket-mac", "stand-in-chat-7-primary", options["source"]["callback_id"]
+        )
+    )

@@ -20,10 +20,10 @@ test('stand-in notifications runs in the foreground without competing for native
 test('private IM routing coverage retains the existing real-Backend checkpoint and CI path', () => {
   assert.equal(createDesktopScenario({}).requiresCloudEnvironment, true)
   const catalog = loadDesktopCheckpointCatalog()
-  assert.ok(catalog.ci.core_segments.includes('stand-in-notifications'))
+  assert.ok(catalog.ci.cloud_segments.includes('stand-in-notifications'))
   assert.deepEqual(
     catalog.PATH_TARGETS.get('wework/e2e/desktop/modules/stand-in-im-connections.mjs'),
-    ['core:stand-in-notifications']
+    ['cloud:stand-in-notifications']
   )
 })
 

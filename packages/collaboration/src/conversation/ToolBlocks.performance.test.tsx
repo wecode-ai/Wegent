@@ -69,6 +69,7 @@ function tool(status: ToolBlock['status'] = 'done'): ToolBlock {
 describe('processing clock render isolation', () => {
   it('keeps tool presentation stable while separate reasoning updates remain visible', () => {
     const project = vi.spyOn(presentation, 'getAssistantRenderProjection')
+    const showThinking = vi.spyOn(presentation, 'shouldShowAssistantThinkingIndicator')
     const images = { identity: () => '', load: vi.fn(), download: vi.fn() }
     const command = tool()
     const thinking = {
@@ -97,14 +98,17 @@ describe('processing clock render isolation', () => {
     }
     update(thinking.content)
     project.mockClear()
+    showThinking.mockClear()
 
     update('Checking the workspace and tests')
     expect(project).not.toHaveBeenCalled()
+    expect(showThinking).not.toHaveBeenCalled()
     expect(container.textContent).toContain('Checking the workspace and tests')
     expect(container.textContent).not.toContain('Searched code')
 
     update('Checking the workspace and tests', { ...command, toolInput: { command: 'ls' } })
     expect(project).toHaveBeenCalledTimes(1)
+    expect(showThinking).toHaveBeenCalledTimes(1)
     expect(container.textContent).toContain('Searched code')
   })
 

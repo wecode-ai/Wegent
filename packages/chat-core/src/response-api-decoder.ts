@@ -112,8 +112,10 @@ export function recordField(
   return asRecord(record[key]);
 }
 
-export function eventBase(payload: Record<string, unknown>) {
-  const data = eventResult(payload);
+export function eventBase(
+  payload: Record<string, unknown>,
+  data = eventResult(payload),
+) {
   return {
     taskId: idField(payload, "taskId") ?? idField(data, "taskId"),
     subtaskId: idField(payload, "subtaskId") ?? idField(data, "subtaskId"),
@@ -152,17 +154,17 @@ export function parseRecord(
   }
 }
 
-export function eventContent(payload: Record<string, unknown>): string {
-  const result = eventResult(payload);
-  return stringField(result, "delta") ?? "";
+export function eventContent(data: Record<string, unknown>): string {
+  return stringField(data, "delta") ?? "";
 }
 
 export function eventOffset(
   payload: Record<string, unknown>,
+  data: Record<string, unknown>,
 ): number | undefined {
   return (
     optionalNumberField(payload, "offset") ??
-    optionalNumberField(eventResult(payload), "offset")
+    optionalNumberField(data, "offset")
   );
 }
 
@@ -627,12 +629,18 @@ export function emitResponseBlockUpdated(
   data: Record<string, unknown>,
 ): void {
   const block = data.block;
-  if (typeof block === "object" && block !== null && !Array.isArray(block)) {
-    handlers.onBlockCreated?.({
+  if (
+    handlers.onBlockCreated &&
+    typeof block === "object" &&
+    block !== null &&
+    !Array.isArray(block)
+  ) {
+    handlers.onBlockCreated({
       ...base,
       block: block as ChatBlock,
     });
   }
+  if (!handlers.onBlockUpdated) return;
   const updates = recordField(data, "updates");
   const toolInput = parseRecord(updates.toolInput ?? updates.tool_input);
   const renderPayload = updates.renderPayload ?? updates.render_payload;
@@ -774,7 +782,7 @@ export function errorMessage(
     stringField(payload, "error") ??
     stringField(data, "message") ??
     stringField(errorRecord, "message") ??
-    eventContent(payload) ??
+    eventContent(data) ??
     "Response stream error"
   );
 }

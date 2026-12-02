@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 193515,
   "scenario": "./scenarios/initial-goal-image.scenario.mjs",
   "scenarioOnly": true,

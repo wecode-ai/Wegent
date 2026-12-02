@@ -986,6 +986,16 @@ impl LocalTaskStore {
             {
                 return Err(TaskRuntimeError::Invalid("invalid primary stand-in".into()));
             }
+            if let Some(review) = primary.get("reviewModel") {
+                if !review.is_object()
+                    || (!review["model"].is_null() && review["model"]["runtime"] != "codex")
+                {
+                    return Err(TaskRuntimeError::Invalid(
+                        "invalid memory review model".into(),
+                    ));
+                }
+                super::stand_in::validate_execution_settings(review)?;
+            }
             validate_task_permissions(primary)?;
             validate_connections(primary)?;
         }

@@ -9,11 +9,20 @@ impl RuntimeWorkRpcHandler {
     pub(super) fn get_task(&self, payload: &Value) -> Result<Value, AppIpcError> {
         let task_id = runtime_task_id(payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+        let resolve_identity = payload["resolveIdentityConversation"] == true;
+        let task_id = if resolve_identity {
+            self.store.identity_conversation_target(&task_id)
+        } else {
+            task_id
+        };
         let link = self
             .store
             .get_task_summary(&task_id)
             .filter(|link| !self.archived_link_is_deleted(link));
         let Some(mut link) = link else {
+            if resolve_identity {
+                return Ok(json!({"success": true, "task": null, "conversationTaskId": task_id}));
+            }
             return Ok(json!({
                 "success": false,
                 "code": "task_not_found",
@@ -56,12 +65,15 @@ impl RuntimeWorkRpcHandler {
                         | "modelSelection"
                         | "model_selection"
                         | "origin"
+                        | "cloudProjectId"
+                        | "cloud_project_id"
                         | "changeRequests"
                         | "queuePosition"
                         | "modelProviderRouting"
                         | "quotaWait"
                         | "connectionEventSubscriptions"
                         | "startupFailure"
+                        | "standInIdentityHistorical"
                         | super::stand_in_task_permissions::TASK_PERMISSIONS
                 )
             });
