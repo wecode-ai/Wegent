@@ -5,6 +5,49 @@ const nativeCpuFrameCategories = new Map([
   ['(garbage collector)', 'gc'],
 ])
 
+const rendererMetricNames = [
+  'Timestamp',
+  'ScriptDuration',
+  'LayoutDuration',
+  'RecalcStyleDuration',
+  'TaskDuration',
+  'TaskOtherDuration',
+  'ThreadTime',
+  'ProcessTime',
+  'JSHeapUsedSize',
+  'JSHeapTotalSize',
+  'Nodes',
+  'Documents',
+  'Frames',
+  'JSEventListeners',
+  'LayoutCount',
+  'RecalcStyleCount',
+]
+
+export function formatRendererMetricWindow(start, end) {
+  const snapshot = value =>
+    Object.fromEntries(
+      rendererMetricNames.map(name => [
+        name,
+        Number.isFinite(value?.renderer?.[name]) ? value.renderer[name] : 'unknown',
+      ])
+    )
+  const before = snapshot(start)
+  const after = snapshot(end)
+  return {
+    start: before,
+    end: after,
+    delta: Object.fromEntries(
+      rendererMetricNames.map(name => [
+        name,
+        typeof before[name] === 'number' && typeof after[name] === 'number'
+          ? after[name] - before[name]
+          : 'unknown',
+      ])
+    ),
+  }
+}
+
 function rendererCpuFrame(frame = {}, rendererOrigin) {
   let asset
   try {

@@ -6,7 +6,10 @@ import {
   installTurnUpdateProbe,
   peakTenSecondCpu,
 } from './profile-renderer.mjs'
-import { readRendererCatalogActivity } from './renderer-profile-diagnostics.mjs'
+import {
+  formatRendererMetricWindow,
+  readRendererCatalogActivity,
+} from './renderer-profile-diagnostics.mjs'
 
 test('exports only allowlisted renderer trace timing and preserves missing thread duration', () => {
   const primary = { pid: 10, tid: 2 }
@@ -157,6 +160,34 @@ test('retains CPU counters and only packaged renderer asset locations', () => {
   })
   expect(JSON.stringify(result)).not.toContain('private')
   expect(JSON.stringify(result)).not.toContain('127.0.0.1')
+
+  const metrics = formatRendererMetricWindow(
+    {
+      renderer: {
+        ScriptDuration: 1,
+        LayoutDuration: NaN,
+        JSHeapUsedSize: 300,
+        Nodes: 20,
+        privateField: 'private-metric',
+      },
+    },
+    { renderer: { ScriptDuration: 1.25, LayoutDuration: 0.1, JSHeapUsedSize: 200 } }
+  )
+  expect(metrics.start.ScriptDuration).toBe(1)
+  expect(metrics.end.ScriptDuration).toBe(1.25)
+  expect(metrics.delta.ScriptDuration).toBe(0.25)
+  expect(metrics.delta.JSHeapUsedSize).toBe(-100)
+  expect(metrics.start.LayoutDuration).toBe('unknown')
+  expect(metrics.delta.LayoutDuration).toBe('unknown')
+  expect(metrics.end.Nodes).toBe('unknown')
+  expect(metrics.delta.Nodes).toBe('unknown')
+  expect(metrics.start.Documents).toBe('unknown')
+  expect(JSON.stringify(metrics)).not.toContain('private')
+  expect(formatRendererMetricWindow(undefined, { rendererMetricsUnavailable: true })).toEqual({
+    start: expect.objectContaining({ ScriptDuration: 'unknown' }),
+    end: expect.objectContaining({ ScriptDuration: 'unknown' }),
+    delta: expect.objectContaining({ ScriptDuration: 'unknown' }),
+  })
 })
 
 test('reads E2E counters without scanning retained marks or importing renderer helpers', () => {
