@@ -184,7 +184,7 @@ impl RuntimeWorkRpcHandler {
         role: &Value,
         issue: Option<(&str, &str)>,
     ) -> bool {
-        if self.cloud_account_has_stop_intent_here(account) || self.stand_in_role_runs_here(role) {
+        if self.cloud_account_has_stop_intent_here(account) {
             return false;
         }
         let role_id = role["id"].as_str().unwrap_or_default();

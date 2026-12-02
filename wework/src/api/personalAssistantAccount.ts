@@ -110,7 +110,7 @@ export function createPersonalAssistantAccountApi(client: HttpClient) {
     )
     return next
   }
-  return {
+  const api = {
     async get(signal?: AbortSignal) {
       return readAssistantAccount(
         await client.get<AccountResponse>('/v1/personal-assistant', { signal })
@@ -124,7 +124,7 @@ export function createPersonalAssistantAccountApi(client: HttpClient) {
           })
         )
         if (!assistant) throw new Error('Personal assistant initialization returned no definition')
-        publishPersonalAssistantAccount(assistant)
+        publishPersonalAssistantAccount(assistant, api)
         return assistant
       })
     },
@@ -142,7 +142,7 @@ export function createPersonalAssistantAccountApi(client: HttpClient) {
           })
         )
         if (!assistant) throw new Error('Personal assistant definition was not returned')
-        publishPersonalAssistantAccount(assistant)
+        publishPersonalAssistantAccount(assistant, api)
         return assistant
       })
     },
@@ -165,14 +165,15 @@ export function createPersonalAssistantAccountApi(client: HttpClient) {
           },
         })
         if (!assistant) throw new Error('Personal assistant stop state was not returned')
-        publishPersonalAssistantAccount(assistant)
+        publishPersonalAssistantAccount(assistant, api)
         return assistant
       })
     },
   }
+  return api
 }
 
-type AccountListener = (account: PersonalAssistantAccount) => void
+type AccountListener = (account: PersonalAssistantAccount, source?: object) => void
 const accountListeners = new Set<AccountListener>()
 
 export function subscribePersonalAssistantAccount(listener: AccountListener) {
@@ -182,6 +183,9 @@ export function subscribePersonalAssistantAccount(listener: AccountListener) {
   }
 }
 
-export function publishPersonalAssistantAccount(account: PersonalAssistantAccount) {
-  for (const listener of accountListeners) listener(account)
+export function publishPersonalAssistantAccount(
+  account: PersonalAssistantAccount,
+  source?: object
+) {
+  for (const listener of accountListeners) listener(account, source)
 }

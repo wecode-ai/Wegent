@@ -387,6 +387,15 @@ describe('stand-in project badge store', () => {
     unsubscribe()
 
     expect(patchCalls).toHaveLength(2)
+    expect(patchCalls[1]).toEqual({
+      stopIntent: {
+        deviceId: 'remote-exec',
+        operation: 'mark',
+        requestId: 'stop-1',
+        expectedRequestId: null,
+        expectedVersion: undefined,
+      },
+    })
     expect(published).toHaveLength(2)
     expect(published[1]?.stopIntents).toEqual([{ deviceId: 'remote-exec', requestId: 'stop-1' }])
   })

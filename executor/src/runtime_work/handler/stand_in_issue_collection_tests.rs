@@ -429,6 +429,34 @@ async fn redirected_secondary_role_keeps_polling_for_existing_bound_issue_only()
         .unwrap();
     assert!(new_issue_configs.is_empty());
 
+    // Even when local executionDeviceId is stale ("mac") after cloud placement moved the role
+    // to remote-exec, continuation remains allowed for the existing bound Issue only.
+    let mut stale_local = settings.clone();
+    stale_local["roles"][0]["executionDeviceId"] = json!("mac");
+    let stale_existing = handler
+        .cloud_issue_intake_configs(
+            std::slice::from_ref(&stale_local),
+            52,
+            "proj-1",
+            "ISSUE-1",
+            IssueIntakeTrigger::Mention,
+        )
+        .await
+        .unwrap();
+    assert_eq!(stale_existing.len(), 1);
+    assert_eq!(stale_existing[0]["id"], "reviewer");
+    let stale_new = handler
+        .cloud_issue_intake_configs(
+            std::slice::from_ref(&stale_local),
+            52,
+            "proj-1",
+            "ISSUE-2",
+            IssueIntakeTrigger::Mention,
+        )
+        .await
+        .unwrap();
+    assert!(stale_new.is_empty());
+
     // Stop intent suppresses continuation polling immediately.
     *assistant_state.lock().unwrap() = json!({
         "assistant": {
