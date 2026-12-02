@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { requestExecutor } from './executor-rpc.mjs'
 import { storyUntil } from './stand-in-source-story-evidence.mjs'
+import { verifyDirectCollectionBackoff } from './stand-in-direct-backoff.mjs'
 import { seedCollectionTimeout } from './stand-in-collection-timeout.mjs'
 import { verifyCollectionLockRecovery } from './stand-in-collection-lock.mjs'
 import { verifyStandInGroupCatchUp } from './stand-in-group-catch-up.mjs'
@@ -292,7 +293,14 @@ export function createDirectRecoveryVerification(options) {
           [source('direct').id, source('group').id],
           options.modelResponseTimeoutMs
         )
-        await publish(1)
+        await verifyDirectCollectionBackoff(
+          database,
+          USER,
+          source('direct'),
+          root,
+          options.uiTimeoutMs,
+          () => publish(1)
+        )
         const work = await storyUntil(
           () => rpc(control, 'runtime.stand_in.work.list', { userId: USER }),
           value => value.items.filter(item => item.source?.providerId === PROVIDER).length === 2,

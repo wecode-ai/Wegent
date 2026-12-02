@@ -174,6 +174,7 @@ export function createTrainingModel() {
         typeof body.input === 'string'
           ? body.input
           : modelMessageText((body.input ?? []).filter(item => item.role === 'user').at(-1))
+      if (input.includes('stand-in-patch')) return [assistantMessage('No recorded cases yet.')]
       for (const [prefix, type] of [
         ['Propose one narrow revision', 'propose'],
         ['Replay one historical decision', 'replay'],

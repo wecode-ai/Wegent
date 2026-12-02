@@ -24,7 +24,7 @@ import { createLocalProjectAutomationApi } from './localProjectAutomations'
 import {
   cancellableTextGeneration,
   textGenerationRequest,
-} from '@/features/reply-predictions/textGenerationCancellation'
+} from '@/api/runtime/textGenerationCancellation'
 import {
   createRuntimeComposerApi,
   decodeRuntimeSkills,

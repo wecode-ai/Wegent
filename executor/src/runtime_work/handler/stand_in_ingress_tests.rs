@@ -72,7 +72,7 @@ fn generic_cli_legacy_failure_recovers_original_checkpoint_with_bounded_backoff(
         assert_eq!(state["version"], version);
         assert_eq!(state["error"]["providerCode"], "request_failed");
         assert_eq!(state["failures"], attempt);
-        let delay = (30_000_i64 << (attempt - 1).min(7)).min(3_600_000);
+        let delay = 30_000;
         assert!(state["retryAt"].as_i64().unwrap() >= before + delay);
         assert!(
             state["retryAt"].as_i64().unwrap() <= chrono::Utc::now().timestamp_millis() + delay

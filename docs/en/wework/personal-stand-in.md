@@ -52,7 +52,7 @@ When creating an assistant, create a Team or select an existing one. An assistan
 
 ## Organize assistant teams
 
-Open **My assistants → Teams → Create team**, enter a name, choose a lead and members, and add team duties as needed. A specialist can join multiple teams, with duties configured separately for each team. Use the primary assistant or a specialist on the current device as lead. Other members can run on their configured devices.
+Open **My assistants → Teams → Create team**, enter a name, choose a lead and members, and add team duties as needed. A specialist can join multiple teams, with duties configured separately for each team. Use the primary assistant or a specialist on the current device as lead. Other members can run on their configured devices. When a member is available on multiple devices, the team sends its assignments to the device selected for that member in this team.
 
 Open a saved team from **Teams** to give it work. The lead delegates based on the team roster and duties, and results return to the team conversation. Each team conversation has its own history. Changing the lead opens a conversation under the new lead.
 
@@ -356,7 +356,7 @@ Reading a notification, dismissing a reminder, or marking it read does not resol
 
 Use **Stop stand-in** and confirm, following the path in [Execution devices and legacy recovery](#instance-binding-and-stopping). Source and startup failures remain visible for retry after fixing authentication, model selection, or connection settings. Message cursors, deduplication records, and associations persist across executor restarts.
 
-Source collection failures never permanently stop intake or require saving the connection again. The Executor retains the error and original cursor, then tries again on the next polling cycle; timeouts or transport failures with an explicit backoff resume after that delay. Sources previously stopped by database locks, configuration changes, invalid responses, or other collection errors also resume. Every attempt still checks the current account and permissions: unresolved authentication, permission, or response errors remain visible and never grant unauthorized reads. Success clears the error and advances the cursor, while existing message records prevent duplicates. Automatic recovery applies only to collection, never replaying sends or other actions.
+Source collection failures never permanently stop intake or require saving the connection again. The Executor retains the error and original cursor, then tries again on the next polling cycle; timeouts or transport failures with an explicit backoff resume after that delay. For DingTalk direct messages, a transient request failure or read timeout makes the source eligible for another read after 30 seconds. The Executor honors any longer delay the connector requests. Sources previously stopped by database locks, configuration changes, invalid responses, or other collection errors also resume. Every attempt still checks the current account and permissions: unresolved authentication, permission, or response errors remain visible and never grant unauthorized reads. Success clears the error and advances the cursor, while existing message records prevent duplicates. Automatic recovery applies only to collection, never replaying sends or other actions.
 
 ## Issue human handoffs
 

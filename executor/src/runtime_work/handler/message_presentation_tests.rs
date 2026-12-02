@@ -699,7 +699,10 @@ fn transcript_does_not_apply_provider_ranges_after_restoring_attachment_content(
 
     assert_eq!(messages[0]["content"], original);
     assert!(messages[0].get("presentationReferences").is_none());
-    assert_eq!(messages[0]["attachments"][0]["filename"], "abc.pdf");
+    let attachment = &messages[0]["attachments"][0];
+    assert_eq!(attachment["filename"], "abc.pdf");
+    assert_eq!(attachment["mime_type"], "application/octet-stream");
+    assert_eq!(attachment["file_extension"], ".pdf");
 }
 
 #[tokio::test]

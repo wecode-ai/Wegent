@@ -1,3 +1,4 @@
+import { track } from '@/telemetry/client'
 import { runtimeTasksShareOwner } from '@/lib/workbench-device'
 import type { ComposerCloudMentionCandidate } from '@/components/chat/composer/composerMentionCandidates'
 import {
@@ -633,8 +634,10 @@ export function createWorkbenchCloudProjectContextSource(
         snapshot.deliveryItem.runtimeRefs.some(
           ref => runtimeTaskKey(ref) === runtimeTaskKey(task()!)
         )
-      )
+      ) {
+        if (!snapshot.deliveryDialogOpen) track('delivery_dialog_opened', {})
         publish({ deliveryDialogOpen: true })
+      }
     },
     closeDeliveryDialog() {
       publish({ deliveryDialogOpen: false })

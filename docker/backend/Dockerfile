@@ -24,6 +24,7 @@ COPY --exclude=be-server/src --exclude=be-server/examples --exclude=be-server/te
     --exclude=config --exclude=docs --exclude=init_data --exclude=migrations/reference --exclude=scripts backend-rs/ ./
 COPY shared/rust /app/shared/rust
 COPY shared/assets/calendars /app/shared/assets/calendars
+COPY shared/data/builtin-connector-apps.json /app/shared/data/builtin-connector-apps.json
 RUN mkdir -p be-server/src \
     && printf 'pub fn placeholder() {}\n' > be-server/src/lib.rs \
     && printf 'fn main() {}\n' > be-server/src/main.rs \
@@ -32,7 +33,6 @@ RUN mkdir -p be-server/src \
 FROM rust-builder-deps AS rust-builder
 COPY shared/assets/codex-models /app/shared/assets/codex-models
 COPY backend-rs/be-server/src ./be-server/src
-COPY shared/data/builtin-connector-apps.json /app/shared/data/builtin-connector-apps.json
 RUN find be-server/src -type f -exec touch {} + \
     && if [ -n "${CARGO_PROFILE_RELEASE_OPT_LEVEL:-}" ]; then \
         set -- --config 'profile.release.package.wegent-backend-rs.opt-level=0'; \

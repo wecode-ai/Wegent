@@ -320,6 +320,7 @@ export function DesktopWorkbenchConversationView({
               onClick={focusComposerFromConversationClick}
             >
               <DesktopTranscript
+                trackAssistantMessageCopy={hasTask}
                 mcpApp={mcpAppConversationServices}
                 searchActive={paneActive && paneVisible && workbenchVisible}
                 imageTarget={remoteImageTarget}

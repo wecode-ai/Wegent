@@ -345,11 +345,11 @@ wework_desktop_other_e2e_matrix={"include":[]}' \
 done
 
 for personal_version_implementation_path in \
-  wework/src/components/plugins/PluginVersionSubmitDrawer.tsx \
-  wework/src/components/plugins/pluginVersionSubmission.ts \
-  wework/src/components/plugins/hooks/usePluginDetailSelection.ts \
-  wework/src/components/plugins/hooks/usePluginDetailSelection.test.ts \
-  wework/src/components/plugins/hooks/usePluginVersionSubmission.tsx; do
+  wework/dsh/ui-plugin-center/src/PluginVersionSubmitDrawer.tsx \
+  wework/dsh/ui-plugin-center/src/pluginVersionSubmission.ts \
+  wework/dsh/ui-plugin-center/src/hooks/usePluginDetailSelection.ts \
+  wework/dsh/ui-plugin-center/src/hooks/usePluginDetailSelection.test.ts \
+  wework/dsh/ui-plugin-center/src/hooks/usePluginVersionSubmission.tsx; do
   assert_desktop_case "Personal plugin version implementation retains lifecycle and publication coverage: $personal_version_implementation_path" \
     'wework_desktop_e2e=true
 wework_desktop_core_e2e=true
