@@ -6,6 +6,7 @@ import { createDesktopScenario as createMcpApps } from '../scenarios/mcp-apps.sc
 import { createLoadedCompactionProfileVerification } from '../scenarios/loaded-compaction-profile.mjs'
 import { createInterruptedCompactionScenario } from '../scenarios/interrupted-context-compaction.mjs'
 import { createDesktopScenario as createOverloadRecovery } from '../scenarios/model-overload-recovery.scenario.mjs'
+import { createDesktopScenario as createSubagentCommandApproval } from '../scenarios/subagent-command-approval.scenario.mjs'
 import { createDesktopScenario as createInboxCommandApproval } from '../scenarios/inbox-command-approval.scenario.mjs'
 import { createRateLimitStory } from '../scenarios/executor-retry-status.scenario.mjs'
 import { createDesktopScenario as createSseScenario } from '../scenarios/model-sse-parsing.scenario.mjs'
@@ -1128,6 +1129,13 @@ async function verifyCloudCheckpoint({
       await control.command('clickWhenEnabled', newChatSelector)
       await selectE2EModel(control)
       await verifyRiskyCommandApproval(control, workspacePath, verifyTaskOwner)
+      setPhase('cloud-subagent-command-approval')
+      const childApproval = createSubagentCommandApproval({
+        workspacePath,
+        newChatSelector,
+        readCloudTask: verifySubmittedTask,
+      })
+      await withScenario(childApproval, () => childApproval.verify(control))
       return
     }
     case 'conversation-state': {
