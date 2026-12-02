@@ -1,3 +1,4 @@
+import { createDesktopScenario as createListConfirmation } from './stand-in-list-confirmation.scenario.mjs'
 import { verifyCloudMemoryLifecycle } from '../modules/stand-in-cloud-memory.mjs'
 import { respondToProfileMemoryTurn } from '../modules/stand-in-memory-context.mjs'
 import { verifyCloudRoleArchive } from '../modules/stand-in-cloud-archive.mjs'
@@ -932,6 +933,21 @@ export function createDesktopScenario({
         },
         modelResponseTimeoutMs,
       })
+      const confirmation = createListConfirmation({
+        workspacePath,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+        captureScreenshot,
+        cloudRole: { id: role.id, userId: USER, deviceId: CLOUD_DEVICE_ID, rpc: remoteRpc },
+      })
+      confirmation.setCloudEnvironment(cloud)
+      activeModelStory = confirmation
+      try {
+        await confirmation.verify(control)
+      } finally {
+        activeModelStory = undefined
+      }
+      await control.command('navigate', 'body', { value: '/stand-in' })
       assert.equal(await readPrimaryDevice(), CLOUD_DEVICE_ID)
       assert.deepEqual(await readStandInBinding(control, uiTimeoutMs), staleBinding)
       await stop(control)

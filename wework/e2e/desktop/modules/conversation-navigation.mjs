@@ -980,11 +980,11 @@ async function verifyAttachmentOnlyGuidance({
   })
   if (usesUploadedAttachments) {
     await control.command('clickWhenEnabled', attachment)
-    await control.command(
-      'waitFor',
-      '[data-testid="composer-attachment-preview-panel"] [data-testid="workspace-file-preview"]',
-      { text: fileContent, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
-    )
+    await control.command('waitFor', '[data-code]', {
+      target: '[data-testid="composer-attachment-preview-panel"]',
+      text: fileContent,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
     await control.command('click', '[data-testid="right-workspace-file-tab-close-button"]')
   }
 }

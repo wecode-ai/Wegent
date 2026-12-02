@@ -1,3 +1,5 @@
+import { verifySubagentParentGuidance } from '../modules/subagent-parent-guidance.mjs'
+import { withTimeout } from '../modules/wait.mjs'
 import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -128,6 +130,8 @@ export function createDesktopScenario({
   const observed = []
   const completed = new Set()
   const pendingStreams = new Map()
+  const cloudChildStarted = Promise.withResolvers()
+  const cloudChildRelease = Promise.withResolvers()
   const subagents = { active: false, spawned: false, child: false, done: false, waits: 0 }
   async function verifyConversationStories(control) {
     modelControl = control
@@ -140,12 +144,29 @@ export function createDesktopScenario({
       const anthropic = cloudModels.find(model => model.protocol === 'anthropic')
       await selectE2EModel(control, anthropic.optionIds, anthropic.labels)
     }
+    let guidedTask
     subagents.active = true
     await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: SUBAGENT_PROMPT })
     await control.command(
       'clickWhenEnabled',
       `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
     )
+    if (cloudModels) {
+      try {
+        await withTimeout(
+          cloudChildStarted.promise,
+          modelResponseTimeoutMs,
+          'The cloud subagent did not reach the model'
+        )
+        await control.command('waitFor', '[data-testid="subagent-activity-chip"]', {
+          timeoutMs: uiTimeoutMs,
+        })
+        guidedTask = await verifyTask()
+        await verifySubagentParentGuidance(control)
+      } finally {
+        cloudChildRelease.resolve()
+      }
+    }
     await control.command(
       'waitFor',
       `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
@@ -190,7 +211,8 @@ export function createDesktopScenario({
     )
     await control.command('click', '[data-testid="right-workspace-subagents-tab-close-button"]')
     subagents.active = false
-    await verifyTask?.()
+    const completedTask = await verifyTask?.()
+    if (guidedTask) assert.deepEqual(completedTask, guidedTask)
     if (cloudModels) {
       await control.command('setAppPreferences', 'body', {
         value: JSON.stringify({ replyPredictionsEnabled: true }),
@@ -345,6 +367,10 @@ export function createDesktopScenario({
             ),
             'The child task must reach the Anthropic system field'
           )
+          if (cloudModels) {
+            cloudChildStarted.resolve()
+            await cloudChildRelease.promise
+          }
           subagents.child = true
           modelControl.writeAnthropicMessage(response, SUBAGENT_RESULT)
         } else if (!subagents.spawned) {
