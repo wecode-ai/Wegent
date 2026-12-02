@@ -34,6 +34,16 @@ describe('stripConnectorAuthMarkers', () => {
     )
   })
 
+  test('an image target or escaped link does not count as an authorization action', () => {
+    const target = 'wegent://modal/connector-oauth?slug=docs'
+    const examples = `![image](${target})\n\n\\[escaped](${target})`
+    const text = `${examples}\n\nconnector_auth_required connectorSlug=docs`
+
+    expect(renderConnectorAuthLinks(text, 'Authorize')).toBe(
+      `${examples}\n\n[Authorize](${target})`
+    )
+  })
+
   test('removes trailing markers printed on the last line', () => {
     expect(
       stripConnectorAuthMarkers(

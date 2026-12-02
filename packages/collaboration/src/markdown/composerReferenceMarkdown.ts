@@ -18,8 +18,18 @@ interface HtmlLiteralNode extends SourceRange {
 
 /** Collects syntax that must retain its original bytes during preprocessing. */
 export function collectMarkdownLiteralRanges(source: string): SourceRange[] {
+  return inspectMarkdown(source).literalRanges
+}
+
+/** Returns anchor destinations outside code and raw HTML containers. */
+export function collectMarkdownLinkUrls(source: string): string[] {
+  return inspectMarkdown(source, true).linkUrls
+}
+
+function inspectMarkdown(source: string, collectLinks = false) {
   const ranges: SourceRange[] = []
   const htmlNodes: HtmlLiteralNode[] = []
+  const links: Array<{ start: number; url: string }> = []
   const visit = (node: Nodes) => {
     const start = node.position?.start.offset
     const end = node.position?.end.offset
@@ -27,6 +37,9 @@ export function collectMarkdownLiteralRanges(source: string): SourceRange[] {
       ranges.push({ start, end })
       if (node.type === 'html') htmlNodes.push({ start, end, value: node.value })
       return
+    }
+    if (collectLinks && node.type === 'link' && start !== undefined) {
+      links.push({ start, url: node.url })
     }
     if ('children' in node) node.children.forEach(visit)
   }
@@ -70,7 +83,12 @@ export function collectMarkdownLiteralRanges(source: string): SourceRange[] {
       merged.push({ ...range })
     }
   }
-  return merged
+  let literalIndex = 0
+  const linkUrls = links.flatMap(({ start, url }) => {
+    while (merged[literalIndex]?.end <= start) literalIndex += 1
+    return merged[literalIndex]?.start <= start ? [] : [url]
+  })
+  return { literalRanges: merged, linkUrls }
 }
 
 /**
