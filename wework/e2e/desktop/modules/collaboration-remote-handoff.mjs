@@ -174,6 +174,12 @@ export function createRemoteHandoff({
       const surface = scoped(`issue-human-request-${question.id}`)
       const assignee = surface + ' ' + id(`issue-human-request-assignee-${question.id}`)
       const assign = async recipientId => {
+        // The assignment sends the version held by the renderer. Wait for it to
+        // observe the model's blocking update, which has already advanced that version.
+        await control.command('waitFor', surface, {
+          text: '相关步骤等待回答，其他工作继续',
+          timeoutMs: uiTimeoutMs,
+        })
         await control.command('waitFor', assignee + ':not(:disabled)', { timeoutMs: uiTimeoutMs })
         await control.command('select', assignee, { value: String(recipientId) })
         return waitForValue(
