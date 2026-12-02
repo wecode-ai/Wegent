@@ -704,12 +704,21 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         rpc =>
           rpc(
             'runtime.projects.upsert_local',
-            { projectKey: 'control-eredis', name: 'eredis', roots: [remoteProjectPath], runtime: 'codex' },
+            {
+              projectKey: 'control-eredis',
+              name: 'eredis',
+              roots: [remoteProjectPath],
+              runtime: 'codex',
+            },
             REMOTE_DOCKER_DEVICE_ID
           )
       )
       assert.equal(saved.accepted, true)
-      remoteProject = { project_id: saved.projectKey, name: 'eredis', workspace_path: saved.roots[0] }
+      remoteProject = {
+        project_id: saved.projectKey,
+        name: 'eredis',
+        workspace_path: saved.roots[0],
+      }
       active = true
       const issue = await request(`/api/v1/cloud-projects/${cloudProject.id}/loop-items`, {
         title: 'Scoped continuation',
