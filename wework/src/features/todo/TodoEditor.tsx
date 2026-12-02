@@ -296,6 +296,11 @@ export function TodoEditor(props: TodoEditorProps) {
 
   const extensions: SharedIssueDetailExtensions = {
     onDeliveryDetailViewed: reportDeliveryDetailViewed,
+    onDeliveryContentCopied: (correlationId, kind) =>
+      trackBusinessEvent('delivery_content_copied', {
+        delivery_correlation_id: correlationId,
+        output_kind: kind,
+      }),
     normalizeDescription: normalizeTaskDescription,
     isExecutionActive: item => isLoopItemExecutionActive(item as CloudLoopItem),
     openAttachment: openIssueAttachment,
