@@ -461,7 +461,24 @@ impl RuntimeWorkRpcHandler {
         }))
     }
 
-    pub(super) async fn create_task(&self, payload: Value) -> Result<Value, AppIpcError> {
+    pub(super) async fn create_task(&self, mut payload: Value) -> Result<Value, AppIpcError> {
+        // The ordinary workbench starts with a client message ID. Keep that
+        // identity in the command journal so the native turn can survive restart.
+        if payload.get("commandId").is_none()
+            && payload["runtime"] == "codex"
+            && (payload["origin"].is_null() || payload["origin"]["type"] == "project_chat")
+            && payload["ephemeral"] != true
+            && payload["initialGoal"].is_null()
+            && payload["initialSupervisor"].is_null()
+            && runtime_task_id(&payload).is_some()
+        {
+            if let Some(message_id) = payload["clientUserMessageId"]
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 256 && id.trim() == *id)
+            {
+                payload["commandId"] = json!(message_id);
+            }
+        }
         self.create_task_with_initial_permissions(payload, TaskStartInput::Other, None, None)
             .await
     }

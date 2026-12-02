@@ -1563,12 +1563,23 @@ class RealCloudEnvironment {
     )
   }
 
-  async restartCloudExecutor({ beforeSpawn, version } = {}) {
+  async restartCloudExecutor({ beforeSpawn, version, shutdown } = {}) {
     assert.ok(this.remoteExecutorEnv, 'The cloud Executor environment is not initialized')
     const previousDevice = await this.device(CLOUD_DEVICE_ID)
     const previousInstanceId = previousDevice?.runtime_instance_id
     const previousLog = await readFile(this.remoteExecutorLogPath, 'utf8').catch(() => '')
-    await stopProcessGroup(this.remoteExecutor)
+    if (shutdown === 'graceful') {
+      await stopProcess(this.remoteExecutor)
+      assert.equal(this.remoteExecutor.exitCode, 0, 'The cloud Executor did not shut down cleanly')
+    }
+    await stopProcessGroup(this.remoteExecutor, { forceStop: shutdown === 'forced' })
+    if (shutdown === 'forced') {
+      assert.equal(
+        this.remoteExecutor.signalCode,
+        'SIGKILL',
+        'The cloud Executor was not force-stopped'
+      )
+    }
     await this.waitForDeviceStatus(CLOUD_DEVICE_ID, 'offline', this.remoteExecutorLogPath)
     await beforeSpawn?.()
     this.remoteExecutor = await this.spawnExecutor(

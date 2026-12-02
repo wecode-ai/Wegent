@@ -1,6 +1,7 @@
 import { createOfficialPredictionStory } from './reply-prediction-official.scenario.mjs'
 import assert from 'node:assert/strict'
 import { createCloudConfigModelService } from '../modules/cloud-config-model-service.mjs'
+import { verifyCloudInterruptedTaskRecovery } from '../modules/cloud-interrupted-task-recovery.mjs'
 import { queueCloudQuotaGoals } from '../modules/cloud-quota-goal-recovery.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import {
@@ -474,6 +475,17 @@ export function createDesktopScenario({ workspacePath }) {
         await prediction.verify(control)
       } finally {
         prediction = undefined
+      }
+      // The recovery story uses POSIX Executor exit signals.
+      if (process.platform !== 'win32') {
+        await verifyCloudInterruptedTaskRecovery({
+          cloud,
+          control,
+          model,
+          modelId: MODEL,
+          project: cloudGoals.predictionProject,
+          userId: owner.id,
+        })
       }
     },
   }
