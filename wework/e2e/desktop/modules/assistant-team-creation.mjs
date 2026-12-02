@@ -22,8 +22,13 @@ export async function verifyAssistantTeamCreation(control, rpc, settings, captur
     const previous = new Set((await read()).map(role => role.id))
     await click('stand-in-create-role')
     await click('stand-in-welcome-create-form')
-    if (teamId)
+    if (teamId) {
+      await control.command('waitFor', select('stand-in-prompt'), {
+        visible: true,
+        timeoutMs: 5000,
+      })
       await fill('stand-in-prompt', 'Discard this new-Team draft when referencing a Team.')
+    }
     await click('stand-in-create-team')
     await click('stand-in-create-team-option-' + (teamId ?? 'new'))
     await fill('stand-in-role-name', name)
