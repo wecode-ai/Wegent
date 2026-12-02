@@ -53,6 +53,8 @@ In a separate window, right-click a tab and choose **Move to main window** to re
 
 The Task page and auxiliary product pages such as Plugins and Cloud Work share the same full-bleed desktop content container below the title bar. Switching pages within a tab therefore keeps the left sidebar's position and chrome stable instead of shifting with the page type. Pages may still render their own internal chrome inside this container.
 
+Desktop Tasks, Collaboration and Needs your input share the left-sidebar width preference. Drag the right edge of the sidebar or tab to the divider and use the Left and Right Arrow keys to resize; Home and End reach the current minimum and maximum. Narrow windows reserve space for content and restore the preferred width when wider. Use the configured shortcut (Command+B by default on macOS) to collapse or expand the sidebar on the current page; each page provides its own sidebar controls. At desktop widths (1024px and above), the cloud Agent tab uses the same split-pane appearance and width range. Resize its sidebar by dragging or using the keyboard. The embedded webpage stores its own width preference.
+
 <a id="board-automations"></a>
 
 ## Configure board automations
@@ -146,6 +148,8 @@ New tasks appear immediately at the top of their project's task list. Tasks with
 <!-- ui-source: src/features/notifications/RuntimeInteractionsPage.tsx -->
 
 Open **top tab bar → + → Needs your input**, or choose **Needs your input** from the title-bar notification bell. The tab collects structured questions from task conversations, projects and your stand-in, plus ordinary Issues currently awaiting you in native local and cloud projects. Its left list groups entries under **Tasks, Projects, and Stand-in**, newest recorded time first within each group. Empty groups are hidden. Each question appears once; project questions initiated by your stand-in belong to Stand-in, and an Issue with a question entry is not repeated as ordinary work.
+
+In a wide window, drag the right edge of the pending list or use the arrow keys after focusing the divider to resize it. Drag the divider to the left to hide the list and select **Expand sidebar** in the content area to restore it. In narrow windows, **Back to list** switches between the list and details.
 
 List entries and detail headers show a timestamp: the request time for pending questions and the recorded handling time for handled entries. Today's entries show hours and minutes; other dates show month and day, including the year for a different year. Hover over the timestamp for the complete date and time in your local timezone. Missing or invalid timestamps are omitted.
 

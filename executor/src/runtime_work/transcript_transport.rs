@@ -8,7 +8,6 @@ use std::{
     fs::{self, File},
     io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -122,34 +121,6 @@ impl TranscriptDecoder {
 const CHUNK_BYTES: usize = 360 * 1024;
 const STRING_BYTES: usize = 1024;
 const SNAPSHOT_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
-const TRANSFER_CLEANUP_INTERVAL: Duration = Duration::from_secs(5 * 60);
-
-#[derive(Default)]
-pub(super) struct TransferCleanup {
-    last_started: Mutex<Option<Instant>>,
-}
-
-impl TransferCleanup {
-    pub(super) fn run_if_due(&self, runtime_directory: &Path, now: Instant) {
-        // Keep the guard for the sweep so concurrent reads can skip it.
-        let Ok(mut last_started) = self.last_started.try_lock() else {
-            return;
-        };
-        if last_started
-            .is_some_and(|last| now.saturating_duration_since(last) < TRANSFER_CLEANUP_INTERVAL)
-        {
-            return;
-        }
-        *last_started = Some(now);
-        if let Err(error) = remove_expired_transfers(runtime_directory) {
-            crate::logging::log_executor_event(
-                "runtime transcript transfer cleanup failed",
-                &[("error", error.message)],
-            );
-        }
-    }
-}
-
 pub(super) fn requested(payload: &Value) -> Result<bool, AppIpcError> {
     match payload.get("transcriptProtocolVersion") {
         None => Ok(false),
@@ -243,10 +214,19 @@ impl<R: Read> Read for CheckedReader<'_, R> {
 }
 
 fn publish_snapshot(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), AppIpcError> {
-    fs::create_dir_all(directory).map_err(transport_error)?;
-    let directory = directory.canonicalize().map_err(transport_error)?;
+    // Once the temporary file exists a concurrent sweep cannot remove its directory.
+    let (directory, mut file) = loop {
+        fs::create_dir_all(directory).map_err(transport_error)?;
+        match directory
+            .canonicalize()
+            .and_then(|path| tempfile::NamedTempFile::new_in(&path).map(|file| (path, file)))
+        {
+            Ok(pair) => break pair,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(transport_error(error)),
+        }
+    };
     remove_expired_snapshots(&directory)?;
-    let mut file = tempfile::NamedTempFile::new_in(&directory).map_err(transport_error)?;
     file.write_all(bytes).map_err(transport_error)?;
     if let Err(error) = file.persist_noclobber(directory.join(name)) {
         if error.error.kind() != std::io::ErrorKind::AlreadyExists {
@@ -545,7 +525,12 @@ fn expired(metadata: &fs::Metadata) -> bool {
 }
 
 fn remove_expired_snapshots(directory: &Path) -> Result<(), AppIpcError> {
-    for entry in fs::read_dir(directory).map_err(transport_error)? {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(transport_error(error)),
+    };
+    for entry in entries {
         let entry = entry.map_err(transport_error)?;
         if !entry
             .path()
@@ -560,7 +545,7 @@ fn remove_expired_snapshots(directory: &Path) -> Result<(), AppIpcError> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(transport_error(error)),
         };
-        if expired(&metadata) {
+        if metadata.is_file() && expired(&metadata) {
             match fs::remove_file(entry.path()) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -571,8 +556,15 @@ fn remove_expired_snapshots(directory: &Path) -> Result<(), AppIpcError> {
     Ok(())
 }
 
-fn remove_expired_transfers(runtime_directory: &Path) -> Result<(), AppIpcError> {
-    let entries = match fs::read_dir(runtime_directory.join("transcript-transfers")) {
+pub(super) fn remove_expired_transfers(runtime_directory: &Path) -> Result<(), AppIpcError> {
+    let root = runtime_directory.join("transcript-transfers");
+    match fs::symlink_metadata(&root) {
+        Ok(meta) if !meta.is_dir() => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(transport_error(error)),
+        _ => {}
+    }
+    let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(transport_error(error)),
@@ -580,7 +572,17 @@ fn remove_expired_transfers(runtime_directory: &Path) -> Result<(), AppIpcError>
     for entry in entries {
         let entry = entry.map_err(transport_error)?;
         if entry.file_type().map_err(transport_error)?.is_dir() {
-            remove_expired_snapshots(&entry.path())?;
+            let scope = entry.path();
+            remove_expired_snapshots(&scope)?;
+            match fs::remove_dir(scope) {
+                Ok(()) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
+                    ) => {}
+                Err(error) => return Err(transport_error(error)),
+            }
         }
     }
     Ok(())

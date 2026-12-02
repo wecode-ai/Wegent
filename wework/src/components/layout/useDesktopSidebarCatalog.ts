@@ -229,15 +229,15 @@ export function useDesktopSidebarCatalog({
     () => getRuntimeChatSidebarTaskItems(chatWorkspaces),
     [chatWorkspaces]
   )
-  const visibleChatTaskItems = useMemo(
-    () =>
-      showOfflineDeviceItems
-        ? chatTaskItems
-        : getRuntimeChatSidebarTaskItems(
-            chatWorkspaces.filter(workspace => !isRuntimeWorkspaceOffline(workspace, devices))
-          ),
-    [chatTaskItems, chatWorkspaces, devices, showOfflineDeviceItems]
-  )
+  const visibleChatTaskItems = useMemo(() => {
+    if (showOfflineDeviceItems) return chatTaskItems
+    const online = chatWorkspaces.filter(
+      workspace => !isRuntimeWorkspaceOffline(workspace, devices)
+    )
+    return online.length === chatWorkspaces.length
+      ? chatTaskItems
+      : getRuntimeChatSidebarTaskItems(online)
+  }, [chatTaskItems, chatWorkspaces, devices, showOfflineDeviceItems])
   const chatTaskItemsWithPinState = useMemo(
     () =>
       visibleChatTaskItems.map(item => {

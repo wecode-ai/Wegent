@@ -3219,6 +3219,32 @@ describe('WorkbenchProvider runtime tasks', () => {
     localExecutorMocks.subscribeLocalExecutorEvents.mockResolvedValue(vi.fn())
   })
 
+  test('passes the desktop layout preference to the cloud agent page with its login redirect', () => {
+    render(
+      <WorkspaceTabSurface
+        active
+        cloudWebUrl="https://example.com/login/oidc?access_token=test-token"
+        lifecycleStore={new RuntimeTaskLifecycleStore('agent-tab')}
+        services={createWorkbenchServices()}
+        tab={{
+          id: 'agent',
+          kind: 'agent',
+          title: 'Agent',
+          contentRoute: '/app/wegent/resource-library?type=agent',
+          fixed: true,
+        }}
+        user={{ id: 1, user_name: 'alice', email: 'a@b.c' }}
+      />
+    )
+    const frame = screen.getByTestId('app-iframe-wegent')
+    const url = new URL(frame.getAttribute('data-src')!)
+    expect(url.pathname).toBe('/login/oidc')
+    expect(url.searchParams.get('access_token')).toBe('test-token')
+    expect(url.searchParams.get('redirect')).toBe('/resource-library?type=agent')
+    expect(url.searchParams.get('wework_embed')).toBe('1')
+    expect(frame).not.toHaveClass('app-view-surface')
+  })
+
   test('keeps the task tab mounted and refreshes work only on a change event', async () => {
     let onChanged: ChatStreamHandlers['onRuntimeWorkChanged']
     const runtimeWorkApi = createRuntimeWorkApiMock()

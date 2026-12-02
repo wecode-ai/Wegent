@@ -1,5 +1,6 @@
 import { selectExecutionMode } from '../modules/cloud-worktree-flows.mjs'
 import assert from 'node:assert/strict'
+import { seedHistoryRetention } from '../modules/history-retention.mjs'
 import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { createSse, streamingTextEvents } from '../modules/response-protocol.mjs'
@@ -61,6 +62,8 @@ async function latestTurnId(rpc, task) {
 }
 
 export function createDesktopScenario({
+  executorHome,
+  codexSqliteHome,
   workspacePath,
   uiTimeoutMs,
   modelResponseTimeoutMs,
@@ -114,6 +117,7 @@ export function createDesktopScenario({
       const threadId = await waitForCompletedOwnerTaskThread(readTask, selected.taskId, uiTimeoutMs)
       const rootTask = await waitForTask(readTask, selected.taskId, uiTimeoutMs)
       assert.equal(rootTask.workspacePath, workspacePath)
+      const retention = await seedHistoryRetention(executorHome, codexSqliteHome, threadId)
       const chain = [
         {
           deviceId: selected.deviceId,
@@ -205,6 +209,7 @@ export function createDesktopScenario({
       await control.command('startRuntimeCleanupRecorder', 'body', {
         value: JSON.stringify({ taskIds }),
       })
+      await retention.verifyExpired()
       const deleted = await rpc('runtime.archived_conversations.delete_bulk', {
         items: chain.map(taskAddress),
       })
@@ -226,6 +231,7 @@ export function createDesktopScenario({
           `Runtime cleanup failed for ${task.taskId}: ${JSON.stringify(result)}`
         )
       }
+      await retention.verifyDeleted()
       for (const task of chain) {
         await assert.rejects(
           () =>

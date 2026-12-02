@@ -15,6 +15,7 @@ mod codex;
 #[cfg(test)]
 pub(crate) use codex::turn_context_for_test;
 pub(crate) use codex::{codex_error_type, codex_guidance_input, CodexTurnConnection};
+pub(crate) use codex::{existing_rollout_path, is_rollout_path, read_rollout_header};
 pub(crate) use codex::{
     managed_mcp_keeps_native_policy, prepare_provider_migration, provider_state_is_current,
     redact_diagnostic_text,

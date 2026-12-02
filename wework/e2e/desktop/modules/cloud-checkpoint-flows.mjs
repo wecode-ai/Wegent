@@ -27,7 +27,7 @@ import { verifyCreatorAuthenticationToolkit } from './plugin-flows.mjs'
 import { assertMovedProject, moveTaskToProject } from './task-project-move.mjs'
 import { createTemporaryChatFilePreview } from './temporary-chat-file-preview.mjs'
 import { verifyProjectMenuAttachment } from '../scenarios/temporary-chat.scenario.mjs'
-import { basename } from 'node:path'
+import { basename, dirname } from 'node:path'
 
 import { verifyShortConversationLayout } from './conversation-layout.mjs'
 
@@ -998,6 +998,8 @@ async function verifyCloudCheckpoint({
         await withCloudRuntimeRequest(cloudEnvironment, async request => {
           const rpc = (method, params) => request(method, params, CLOUD_DEVICE_ID)
           const options = {
+            executorHome: dirname(cloudEnvironment.remoteCodexHome),
+            codexSqliteHome: cloudEnvironment.remoteCodexHome,
             workspacePath,
             uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
             modelResponseTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
