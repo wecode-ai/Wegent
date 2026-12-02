@@ -33,7 +33,10 @@ interface ProcessLifecycle {
   stopOwnedProcessTree: (
     child: ChildProcess,
     snapshot: unknown,
-    options?: { readIdentity: (pid: number) => NativeIdentity | null }
+    options?: {
+      readIdentity?: (pid: number) => NativeIdentity | null
+      isGroupAlive?: (pgid: number) => boolean
+    }
   ) => Promise<void>
   windowsTaskkillArguments: (processId: number) => string[]
   waitForOwnedProcessExit: (
@@ -334,15 +337,11 @@ describe('desktop process lifecycle', () => {
       const { stopOwnedProcessTree } = await loadProcessLifecycle()
       const fixture = await sqliteProcesses(false)
       const group = -fixture.application.pid!
-      const nativeKill = process.kill.bind(process)
-      let probes = 0
-      const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
-        if (pid === group && signal === 0 && ++probes === 1) return true
-        return nativeKill(pid, signal)
-      })
+      const isGroupAlive = vi.fn().mockReturnValueOnce(true).mockReturnValue(false)
+      const kill = vi.spyOn(process, 'kill')
       try {
-        await stopOwnedProcessTree(fixture.application, fixture.snapshot)
-        expect(probes).toBeGreaterThanOrEqual(2)
+        await stopOwnedProcessTree(fixture.application, fixture.snapshot, { isGroupAlive })
+        expect(isGroupAlive.mock.calls).toEqual([[-group], [-group]])
         expect(kill).not.toHaveBeenCalledWith(group, 'SIGTERM')
         expect(kill).not.toHaveBeenCalledWith(group, 'SIGKILL')
       } finally {
