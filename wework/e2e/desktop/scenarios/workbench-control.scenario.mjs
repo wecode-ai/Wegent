@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { normalize } from 'node:path'
+import { mkdtemp } from 'node:fs/promises'
+import { join, normalize } from 'node:path'
 
 import { verifyLocalExecutorUsesCloudSocketUrl } from '../modules/cloud-environment.mjs'
+import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { modelRequestTexts } from '../modules/model-tool-output.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
@@ -82,6 +84,8 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     findValue,
   })
   let active = false
+  let remoteProject
+  let projectLookupStarted
   let localControl
   let sourceId
   let sourceTaskId
@@ -218,6 +222,20 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         assert.ok(result?.items.length)
         assert.ok(result.items.every(item => item.status === 'online'))
         assert.equal(result.total, result.items.length)
+      },
+    ],
+    [
+      'search_projects',
+      () => {
+        projectLookupStarted ??= performance.now()
+        return { device_id: REMOTE_DOCKER_DEVICE_ID, query: 'eredis', match_by: 'name' }
+      },
+      value => {
+        const result = findValue(value, item => Array.isArray(item.items))
+        assert.deepEqual(result?.items, [remoteProject])
+        assert.equal(result.next_cursor, null)
+        const elapsedMs = Math.round(performance.now() - projectLookupStarted)
+        assert.ok(elapsedMs < 10_000, `Remote eredis project lookup took ${elapsedMs}ms`)
       },
     ],
     [
@@ -680,6 +698,18 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       const { workspacePath } = cloudEnvironment
       assert.ok(typeof workspacePath === 'string' && workspacePath.length > 0)
       await collaboration.verify(control, workspacePath)
+      const remoteProjectPath = await mkdtemp(join(workspacePath, 'control-eredis-'))
+      const saved = await withCloudRuntimeRequest(
+        { backendUrl: cloudEnvironment.socketUrl, authToken: cloudEnvironment.authToken },
+        rpc =>
+          rpc(
+            'runtime.projects.upsert_local',
+            { projectKey: 'control-eredis', name: 'eredis', roots: [remoteProjectPath], runtime: 'codex' },
+            REMOTE_DOCKER_DEVICE_ID
+          )
+      )
+      assert.equal(saved.accepted, true)
+      remoteProject = { project_id: saved.projectKey, name: 'eredis', workspace_path: saved.roots[0] }
       active = true
       const issue = await request(`/api/v1/cloud-projects/${cloudProject.id}/loop-items`, {
         title: 'Scoped continuation',
