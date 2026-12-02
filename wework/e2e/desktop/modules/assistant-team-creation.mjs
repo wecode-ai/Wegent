@@ -7,7 +7,11 @@ export async function verifyAssistantTeamCreation(control, rpc, settings, captur
   const projectId = 'default-work-items'
   const select = id => `[data-testid="${id}"]`
   const click = id => control.command('clickWhenEnabled', select(id), { timeoutMs: 5000 })
-  const fill = (id, value) => control.command('fill', select(id), { value })
+  const fill = async (id, value) => {
+    const selector = select(id)
+    await control.command('waitFor', selector, { visible: true, timeoutMs: 5000 })
+    await control.command('fill', selector, { value })
+  }
   const closed = () =>
     control.command('waitFor', select('stand-in-profile-panel'), {
       visible: false,
