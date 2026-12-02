@@ -230,7 +230,9 @@ export function createDesktopScenario({
     assert.equal(await control.command('getElementCount', backup), '0')
     assert.equal(await control.command('getElementCount', testId('stand-in-migration-expand')), '0')
     assert.equal(await control.command('getElementCount', testId('stand-in-migration')), '0')
-    await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+    await control.command('clickWhenEnabled', testId('stand-in-primary-open'), {
+      timeoutMs: uiTimeoutMs,
+    })
     await openStandInSettings(control)
     await control.command('waitFor', backup, { timeoutMs: uiTimeoutMs })
     await control.command('clickWhenEnabled', testId('stand-in-primary-profile-close'))
@@ -266,7 +268,9 @@ export function createDesktopScenario({
     )
     await control.command('waitFor', migration, { visible: false, timeoutMs: uiTimeoutMs })
     await control.command('waitFor', testId('stand-in-overview'), { timeoutMs: uiTimeoutMs })
-    await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+    await control.command('clickWhenEnabled', testId('stand-in-primary-open'), {
+      timeoutMs: uiTimeoutMs,
+    })
     await control.command('waitFor', testId('stand-in-conversation'), { timeoutMs: uiTimeoutMs })
     const saved = (await readAssistant()).assistant
     assert.deepEqual(
@@ -587,7 +591,9 @@ export function createDesktopScenario({
           visible: false,
           timeoutMs: uiTimeoutMs,
         })
-        await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+        await control.command('clickWhenEnabled', testId('stand-in-primary-open'), {
+          timeoutMs: uiTimeoutMs,
+        })
         await openExecutionSettings()
         await control.command('waitFor', `${executionDevice}:not(:disabled)`, {
           timeoutMs: uiTimeoutMs,
@@ -595,7 +601,9 @@ export function createDesktopScenario({
         assert.equal(await control.command('getValue', executionDevice), deviceId)
       }
       assert.equal(await control.command('getElementCount', executionDevice), '0')
-      await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+      await control.command('clickWhenEnabled', testId('stand-in-primary-open'), {
+        timeoutMs: uiTimeoutMs,
+      })
       await verifyCloudDingTalkConnection(control, uiTimeoutMs)
       await openExecutionSettings()
       await control.command('clickWhenEnabled', executionDevice)
@@ -618,7 +626,9 @@ export function createDesktopScenario({
       await control.command('waitFor', testId('stand-in-overview'), {
         timeoutMs: workbenchReadyTimeoutMs,
       })
-      await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+      await control.command('clickWhenEnabled', testId('stand-in-primary-open'), {
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('waitFor', testId('stand-in-conversation'))
       await sendChat(control, testId('stand-in-conversation'), LOCAL_PROMPT)
       await control.command('waitFor', testId('stand-in-conversation'), {
