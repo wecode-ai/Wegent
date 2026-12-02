@@ -252,6 +252,45 @@ test("Platform E2E preparation overlaps builds and consumes successful same-run 
   assert.equal(parsed.status, 0, parsed.stderr);
   const jobs = JSON.parse(parsed.stdout);
   const executor = jobs["executor-e2e-tests"];
+  const rows = executor.strategy.matrix.include;
+  const deviceRows = rows.filter((row) => row.suite === "device");
+  assert.equal(rows.length, 3);
+  assert.equal(deviceRows.length, 2);
+  assert.equal(new Set(rows.map((row) => row.name)).size, rows.length);
+  assert(deviceRows.every((row) => row.project === "executor-device-chromium"));
+  const specs = spawnSync("git", ["ls-files", "frontend/e2e/tests"], {
+    encoding: "utf8",
+  });
+  assert.equal(specs.status, 0, specs.stderr);
+  for (const spec of specs.stdout
+    .split("\n")
+    .filter((path) => path.endsWith(".spec.ts"))) {
+    assert.equal(
+      deviceRows.filter((row) => new RegExp(row.spec).test(spec)).length,
+      1,
+      spec,
+    );
+  }
+  for (const name of [
+    "Run Executor Manager resilience E2E tests",
+    "Verify retired artifact revision against real MySQL",
+    "Run Responses device cancellation E2E",
+    "Run cloud model gateway Goal recovery E2E",
+  ]) {
+    const condition = executor.steps.find((step) => step.name === name).if;
+    assert.equal(
+      rows.filter((matrix) => runInNewContext(condition, { matrix })).length,
+      1,
+      name,
+    );
+  }
+  const compaction = executor.steps.find(
+    (step) => step.name === "Start Claude Code Compaction Executor",
+  );
+  assert.deepEqual(
+    rows.filter((matrix) => runInNewContext(compaction.if, { matrix })),
+    deviceRows,
+  );
   assert.deepEqual(executor.needs, [
     "build-executor-e2e-runtime",
     "prepare-platform-e2e-image",
@@ -757,7 +796,7 @@ test("platform sharding uses eight runners and preserves every provider shard", 
     matrix.include
       .filter((row) => row.dingtalkOAuth)
       .map((row) => row.shardIndex),
-    [2],
+    [5],
   );
   const preparation = steps.find(
     (step) => step.name === "Prepare isolated DingTalk HTTPS download fixture",
