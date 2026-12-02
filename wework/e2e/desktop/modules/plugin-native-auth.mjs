@@ -557,6 +557,27 @@ export async function verifyPluginNativeAuth({
       false
     )
 
+    // The independent row-lock scenario can intentionally leave an uncertain
+    // write fenced until its Redis lease expires. Exercise logout first.
+    await verifyContendedNativeLogout({
+      cloud,
+      control,
+      proxy,
+      installedId,
+      connectionFor,
+      resultDir,
+    })
+    await grantMailLocally()
+    await verifyNativeLogoutAfterLeaseTimeout({
+      cloud,
+      control,
+      proxy,
+      installedId,
+      connectionFor,
+      resultDir,
+    })
+    await grantMailLocally()
+
     // Installation uses the existing unified installer independently of both
     // the rejected registration and the managed authentication exchange.
     const slug = 'native-registration-rejected'
@@ -603,23 +624,6 @@ export async function verifyPluginNativeAuth({
     } finally {
       await backgroundRow.release()
     }
-    await verifyContendedNativeLogout({
-      cloud,
-      control,
-      proxy,
-      installedId,
-      connectionFor,
-      resultDir,
-    })
-    await grantMailLocally()
-    await verifyNativeLogoutAfterLeaseTimeout({
-      cloud,
-      control,
-      proxy,
-      installedId,
-      connectionFor,
-      resultDir,
-    })
     assert.equal(
       (await requestPluginExecutor(control, 'executor.backend.status')).payload.result.connected,
       false

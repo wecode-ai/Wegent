@@ -55,10 +55,14 @@ pub(crate) fn connection_auth_target(
             "Installed plugin manifest identity does not match",
         ));
     }
-    let matches: Vec<&Value> = manifest["connectors"]
+    let connectors: Vec<&Value> = manifest["connectors"]
         .as_array()
         .into_iter()
         .flatten()
+        .collect();
+    let local_matches: Vec<&Value> = connectors
+        .iter()
+        .copied()
         .filter(|connector| {
             connector["localAuth"].is_object()
                 && if let Some(tool) = declaration["toolId"].as_str() {
@@ -68,6 +72,24 @@ pub(crate) fn connection_auth_target(
                 }
         })
         .collect();
+    let matches = if !local_matches.is_empty() {
+        local_matches
+    } else {
+        let declared_slug = declaration["connectorSlug"]
+            .as_str()
+            .filter(|slug| !slug.is_empty());
+        let dingtalk_dws =
+            plugin_key == "dingtalk" && declaration["toolId"].as_str() == Some("dws");
+        connectors
+            .into_iter()
+            .filter(|connector| {
+                connector["accountAuth"].is_object()
+                    && !connector["localAuth"].is_object()
+                    && (declared_slug.is_some_and(|slug| connector["slug"].as_str() == Some(slug))
+                        || (dingtalk_dws && connector["slug"].as_str() == Some("dingtalk")))
+            })
+            .collect()
+    };
     if matches.len() != 1 {
         return Err(AppIpcError::new(
             "connection_tool_unavailable",
@@ -78,7 +100,9 @@ pub(crate) fn connection_auth_target(
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AppIpcError::new("local_auth_invalid", "Missing connector identity"))?;
-    parse_local_auth_spec(&manifest, Some(slug))?;
+    if matches[0]["localAuth"].is_object() {
+        parse_local_auth_spec(&manifest, Some(slug))?;
+    }
     Ok(json!({"pluginKey":plugin_key,"connectorSlug":slug}))
 }
 
@@ -88,16 +112,14 @@ pub(crate) async fn run_declared_plugin_tool(
     tool_id: &str,
     args: &[String],
 ) -> Result<Value, AppIpcError> {
-    prepare_declared_plugin_tool(plugin_key, tool_id)
-        .await?
-        .run(args)
-        .await
+    let (root, connector_slug) = resolve_declared_plugin_target(plugin_key, tool_id).await?;
+    run_connection_tool(&root, plugin_key, &connector_slug, args).await
 }
 
-pub(crate) fn prepare_declared_plugin_tool<'a>(
+fn resolve_declared_plugin_target<'a>(
     plugin_key: &'a str,
     tool_id: &'a str,
-) -> futures_util::future::BoxFuture<'a, Result<PreparedPluginTool, AppIpcError>> {
+) -> futures_util::future::BoxFuture<'a, Result<(PathBuf, String), AppIpcError>> {
     // Erase the MCP-handler/app-server startup future cycle without changing execution.
     Box::pin(async move {
         let client =
@@ -121,8 +143,9 @@ pub(crate) fn prepare_declared_plugin_tool<'a>(
         let target = connection_auth_target(&root, plugin_key, &json!({"toolId":tool_id}))?;
         let connector_slug = target["connectorSlug"]
             .as_str()
-            .ok_or_else(|| AppIpcError::new("local_auth_invalid", "Missing connector identity"))?;
-        prepare_connection_tool(&root, plugin_key, connector_slug).await
+            .ok_or_else(|| AppIpcError::new("local_auth_invalid", "Missing connector identity"))?
+            .to_owned();
+        Ok((root, connector_slug))
     })
 }
 
@@ -132,17 +155,6 @@ pub(crate) async fn run_connection_tool(
     connector_slug: &str,
     args: &[String],
 ) -> Result<Value, AppIpcError> {
-    prepare_connection_tool(root, plugin_key, connector_slug)
-        .await?
-        .run(args)
-        .await
-}
-
-async fn prepare_connection_tool(
-    root: &Path,
-    plugin_key: &str,
-    connector_slug: &str,
-) -> Result<PreparedPluginTool, AppIpcError> {
     let manifest = read_plugin_manifest(root)?;
     if manifest["name"].as_str() != Some(plugin_key) {
         return Err(AppIpcError::new(
@@ -150,7 +162,26 @@ async fn prepare_connection_tool(
             "Installed plugin manifest identity does not match",
         ));
     }
-    let spec = parse_local_auth_spec(&manifest, Some(connector_slug))?;
+    if plugin_key == "dingtalk" {
+        if let Some(result) =
+            super::dingtalk_account_auth::try_run(root, &manifest, connector_slug, args).await
+        {
+            return result;
+        }
+    }
+    prepare_connection_tool_from_manifest(root, &manifest, plugin_key, connector_slug)
+        .await?
+        .run(args)
+        .await
+}
+
+pub(super) async fn prepare_connection_tool_from_manifest(
+    root: &Path,
+    manifest: &Value,
+    plugin_key: &str,
+    connector_slug: &str,
+) -> Result<PreparedPluginTool, AppIpcError> {
+    let spec = parse_local_auth_spec(manifest, Some(connector_slug))?;
     let tool = resolve_auth_tool(spec.tool.as_ref(), false)
         .await?
         .ok_or_else(|| {
@@ -448,7 +479,7 @@ async fn read_tool_stdout(
     Ok(bytes)
 }
 
-fn parse_connection_tool_output(
+pub(super) fn parse_connection_tool_output(
     bytes: &[u8],
     success: bool,
     plugin_key: &str,

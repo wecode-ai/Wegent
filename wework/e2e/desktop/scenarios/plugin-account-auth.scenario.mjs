@@ -14,6 +14,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { verifyDwsCloudAccount } from '../modules/dws-account-auth.mjs'
+import { prepareCloudConnectionExecutor } from '../modules/stand-in-cloud-dingtalk.mjs'
 import { accountCommandResult } from '../modules/account-auth-command.mjs'
 import {
   shellCommandResponse,
@@ -201,6 +202,9 @@ export async function createDesktopScenario({
     requiresCloudEnvironment: true,
     requiresNativeCloudAuthorization: checkpoint === 'plugin-account-auth-password',
     requiresPackagedHarnessRuntime: checkpoint === 'plugin-account-auth-password',
+    ...(checkpoint === 'plugin-account-auth-dws'
+      ? { prepareRemoteExecutor: binary => prepareCloudConnectionExecutor(binary, resultDir) }
+      : {}),
     async prepareCloud({ backendUrl }) {
       if (checkpoint === 'plugin-account-auth-password') {
         nativeProxy = await new TransportFaultProxy(backendUrl).start()

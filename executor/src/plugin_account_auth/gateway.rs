@@ -215,6 +215,36 @@ impl<T: super::PluginAuthTransport> NativeAuthGateway<T> {
         Ok(())
     }
 
+    pub async fn accounts(
+        &self,
+        installed_plugin_id: u64,
+        connector_slug: &str,
+    ) -> Result<Vec<String>, AuthError> {
+        let response = self
+            .call(
+                "plugin.auth.accounts",
+                json!({
+                    "installed_plugin_id": installed_plugin_id,
+                    "connector_slug": connector_slug,
+                }),
+            )
+            .await?;
+        let items = response["account_ids"]
+            .as_array()
+            .filter(|items| items.len() <= 256)
+            .ok_or(AuthError("plugin_auth_invalid_response"))?;
+        let mut account_ids = std::collections::BTreeSet::new();
+        for item in items {
+            let value = item
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty() && value.len() <= 256)
+                .ok_or(AuthError("plugin_auth_invalid_response"))?;
+            account_ids.insert(value.to_owned());
+        }
+        Ok(account_ids.into_iter().collect())
+    }
+
     pub async fn execution(
         &self,
         request: &ExecutionRequest,

@@ -1,6 +1,6 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useRef, useState } from 'react'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import {
   newStandInPrimaryRole,
   STAND_IN_DINGTALK_PROVIDER,
@@ -105,4 +105,113 @@ test('adds or edits one DingTalk scope at a time without changing another accoun
   fireEvent.click(screen.getByRole('button', { name: 'Back' }))
   fireEvent.click(screen.getByTestId('stand-in-dingtalk-open-all-scope-remove'))
   expect(draft.connections).toEqual([sources[1]])
+})
+
+test('prefers profile over sha256 accountId and exposes refresh for unauthorized remote devices', () => {
+  const { services } = personalStandInFixture()
+  const api = services.standInApi!
+  const role: StandInRole = { ...newStandInPrimaryRole('cloud-1'), connections: [] }
+  const hash = 'a'.repeat(64)
+  const { rerender } = render(
+    <StandInSourceConnections
+      role={role}
+      provider={{
+        id: STAND_IN_DINGTALK_PROVIDER,
+        displayName: 'DingTalk',
+        resourceKinds: ['group', 'direct'],
+        allResourceKinds: ['group', 'direct'],
+        dependencies: [],
+        availability: {
+          status: 'ready',
+          profile: 'corp1:user1',
+          accountId: hash,
+        },
+      }}
+      deviceId="cloud-1"
+      localDeviceId="local"
+      disabled={false}
+      api={api}
+      onChange={() => {}}
+    />
+  )
+  expect(screen.getByText('corp1:user1')).toBeInTheDocument()
+  expect(screen.queryByText(hash)).not.toBeInTheDocument()
+
+  const onReady = vi.fn()
+  rerender(
+    <StandInSourceConnections
+      role={role}
+      provider={{
+        id: STAND_IN_DINGTALK_PROVIDER,
+        displayName: 'DingTalk',
+        resourceKinds: ['group', 'direct'],
+        allResourceKinds: ['group', 'direct'],
+        dependencies: [],
+        authTarget: { pluginKey: 'dingtalk', connectorSlug: 'dingtalk' },
+        availability: { status: 'auth_required' },
+      }}
+      deviceId="cloud-1"
+      localDeviceId="local"
+      disabled={false}
+      api={api}
+      onChange={() => {}}
+      onReady={onReady}
+    />
+  )
+  expect(screen.getByTestId('stand-in-dingtalk-authorization')).toBeInTheDocument()
+  expect(screen.queryByTestId('stand-in-dingtalk-connect')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByTestId('stand-in-dingtalk-refresh'))
+  expect(onReady).toHaveBeenCalledTimes(1)
+})
+
+test('remote refresh clears a stored connector_auth_required error and restores the connection view', async () => {
+  const { services } = personalStandInFixture()
+  const api = {
+    ...services.standInApi!,
+    searchConnectionResources: vi.fn().mockRejectedValueOnce(
+      Object.assign(new Error('Authorize the account'), {
+        code: 'connector_auth_required',
+      })
+    ),
+  }
+  const role: StandInRole = { ...newStandInPrimaryRole('cloud-1'), connections: [] }
+  const onReady = vi.fn()
+  render(
+    <StandInSourceConnections
+      role={role}
+      provider={{
+        id: STAND_IN_DINGTALK_PROVIDER,
+        displayName: 'DingTalk',
+        resourceKinds: ['group', 'direct'],
+        allResourceKinds: ['group', 'direct'],
+        dependencies: [],
+        authTarget: { pluginKey: 'dingtalk', connectorSlug: 'dingtalk-access' },
+        availability: {
+          status: 'ready',
+          profile: 'corp1:user1',
+        },
+      }}
+      deviceId="cloud-1"
+      localDeviceId="local"
+      disabled={false}
+      api={api}
+      onChange={() => {}}
+      onReady={onReady}
+    />
+  )
+
+  fireEvent.click(screen.getByTestId('stand-in-dingtalk-add-scope'))
+  fireEvent.click(screen.getByTestId('stand-in-dingtalk-kind-group'))
+  fireEvent.click(screen.getByTestId('stand-in-dingtalk-choose-selected'))
+  fireEvent.change(screen.getByTestId('stand-in-dingtalk-query'), { target: { value: 'ops' } })
+  fireEvent.click(screen.getByTestId('stand-in-dingtalk-search'))
+
+  await waitFor(() =>
+    expect(screen.getByTestId('stand-in-dingtalk-authorization')).toBeInTheDocument()
+  )
+  fireEvent.click(screen.getByTestId('stand-in-dingtalk-refresh'))
+
+  expect(onReady).toHaveBeenCalledTimes(1)
+  expect(screen.queryByTestId('stand-in-dingtalk-authorization')).not.toBeInTheDocument()
+  expect(screen.getByTestId('stand-in-dingtalk-connections')).toBeInTheDocument()
 })
