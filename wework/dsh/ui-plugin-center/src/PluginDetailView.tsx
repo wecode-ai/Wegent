@@ -185,6 +185,8 @@ export function PluginDetailView({
   const [selectedSkill, setSelectedSkill] = useState<DetailComponentItem | null>(null)
 
   const raw = plugin.raw
+  const configurationReadFailed =
+    raw.spec.components.configuration?.errorCode === 'plugin_configuration_read_failed'
   const bundled = builtin ?? isBundledInstalledPlugin(raw)
   const isInstalled = usableOnThisDevice ?? raw.spec.installState === 'installed'
   const hasMaterializedOutdatedRelease =
@@ -670,13 +672,20 @@ export function PluginDetailView({
                       {raw.spec.components.configuration.title ||
                         t('workbench.plugin_configuration_default')}
                     </h3>
-                    {raw.spec.components.configuration.errorCode ===
-                    'plugin_configuration_invalid' ? (
+                    {raw.spec.components.configuration.errorCode ? (
                       <p
                         className="text-xs leading-4 text-destructive"
-                        data-testid="plugin-configuration-invalid"
+                        data-testid={
+                          configurationReadFailed
+                            ? 'plugin-configuration-read-error'
+                            : 'plugin-configuration-invalid'
+                        }
                       >
-                        {t('workbench.plugin_configuration_invalid')}
+                        {t(
+                          configurationReadFailed
+                            ? 'workbench.plugin_configuration_read_failed'
+                            : 'workbench.plugin_configuration_invalid'
+                        )}
                       </p>
                     ) : raw.spec.components.configuration.description ? (
                       <p className="text-xs leading-4 text-text-secondary">
@@ -689,14 +698,24 @@ export function PluginDetailView({
                     size="sm"
                     type="button"
                     className="min-h-11 md:min-h-8"
-                    data-testid="plugin-configuration-open"
-                    disabled={!isInstalled || configurationBusy || !onOpenConfiguration}
-                    aria-busy={configurationBusy}
-                    onClick={onOpenConfiguration}
+                    data-testid={
+                      configurationReadFailed
+                        ? 'plugin-configuration-load-retry'
+                        : 'plugin-configuration-open'
+                    }
+                    disabled={
+                      configurationReadFailed
+                        ? detailLoading || !onRetryAction
+                        : !isInstalled || configurationBusy || !onOpenConfiguration
+                    }
+                    aria-busy={configurationReadFailed ? detailLoading : configurationBusy}
+                    onClick={configurationReadFailed ? onRetryAction : onOpenConfiguration}
                   >
-                    {configurationBusy
-                      ? t('workbench.plugin_configuration_opening')
-                      : t('workbench.plugin_configuration_default')}
+                    {configurationReadFailed
+                      ? t('common.retry', '重试')
+                      : configurationBusy
+                        ? t('workbench.plugin_configuration_opening')
+                        : t('workbench.plugin_configuration_default')}
                   </Button>
                 </div>
               </section>

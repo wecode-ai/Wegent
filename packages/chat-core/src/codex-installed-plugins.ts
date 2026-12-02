@@ -197,8 +197,9 @@ export function pluginComponents(detail?: CodexPluginDetail | null): InstalledPl
     components.configuration = {
       title: detail.configuration.title ?? null,
       description: detail.configuration.description ?? null,
-      ...(detail.configuration.errorCode === 'plugin_configuration_invalid'
-        ? { errorCode: 'plugin_configuration_invalid' as const }
+      ...(detail.configuration.errorCode === 'plugin_configuration_invalid' ||
+      detail.configuration.errorCode === 'plugin_configuration_read_failed'
+        ? { errorCode: detail.configuration.errorCode }
         : {}),
     }
   }

@@ -48,8 +48,9 @@ export function slimPluginComponentsForCache(
           configuration: {
             title: source.configuration.title ?? null,
             description: source.configuration.description ?? null,
-            ...(source.configuration.errorCode === 'plugin_configuration_invalid'
-              ? { errorCode: 'plugin_configuration_invalid' as const }
+            ...(source.configuration.errorCode === 'plugin_configuration_invalid' ||
+            source.configuration.errorCode === 'plugin_configuration_read_failed'
+              ? { errorCode: source.configuration.errorCode }
               : {}),
           },
         }

@@ -560,7 +560,8 @@ describe('local plugin source isolation', () => {
       const api = createLocalCodexPluginApi()
       const params = { mergeAllMarketplaces: true as const, refresh: true }
       const original = mocks.request.getMockImplementation()!
-      let manifestFails = false
+      let manifestFails = true
+      let nativeSkill = 'detail-skill'
       mocks.request.mockImplementation((method, args) => {
         if (
           method === 'codex.app_server_request' &&
@@ -577,7 +578,7 @@ describe('local plugin source isolation', () => {
           return {
             plugin: {
               summary: { name: 'personal-tool' },
-              skills: [{ name: 'detail-skill', path: 'skills/detail' }],
+              skills: [{ name: nativeSkill, path: 'skills/detail' }],
             },
           }
         if (method === 'executor.plugins.manifest.read') {
@@ -591,9 +592,16 @@ describe('local plugin source isolation', () => {
         return original(method, args)
       })
       const initial = await api.readState(params)
-      await api.readInstalledPluginDetail(
-        initial.installedPlugins.find(item => item.spec.source.marketplace === 'wework-personal')!
-      )
+      const summary = initial.installedPlugins.find(
+        item => item.spec.source.marketplace === 'wework-personal'
+      )!
+      const incomplete = await api.readInstalledPluginDetail(summary)
+      expect(incomplete.spec.components.skills.map(skill => skill.name)).toContain(nativeSkill)
+      expect(incomplete.spec.components.configuration).toMatchObject({
+        errorCode: 'plugin_configuration_read_failed',
+      })
+      manifestFails = false
+      await api.readInstalledPluginDetail(summary)
       const current = peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })!
       const local = consumeSnapshot(current, ['personal-tool', 'personal-tool', 'managed-tool'])
       const detailed = local.items.find(item => item.spec.source.marketplace === 'wework-personal')!
@@ -608,10 +616,12 @@ describe('local plugin source isolation', () => {
           .components.skills
       ).toEqual([])
       manifestFails = true
-      await expect(
-        api.readInstalledPluginDetail(detailed, { refresh: true })
-      ).rejects.toMatchObject({
-        name: 'LocalPluginManifestReadError',
+      nativeSkill = 'refreshed-detail-skill'
+      const partial = await api.readInstalledPluginDetail(detailed, { refresh: true })
+      expect(partial.spec.components.skills.map(skill => skill.name)).toContain(nativeSkill)
+      expect(partial.spec.components.configuration).toMatchObject({
+        ...detailed.spec.components.configuration,
+        errorCode: 'plugin_configuration_read_failed',
       })
       expect(
         peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })?.installedPlugins.find(
@@ -619,10 +629,9 @@ describe('local plugin source isolation', () => {
         )?.spec.components.configuration
       ).toEqual(detailed.spec.components.configuration)
       manifestFails = false
-      expect(
-        (await api.readInstalledPluginDetail(detailed, { refresh: true })).spec.components
-          .configuration
-      ).toEqual(detailed.spec.components.configuration)
+      expect((await api.readInstalledPluginDetail(detailed)).spec.components.configuration).toEqual(
+        detailed.spec.components.configuration
+      )
       failures.add('plugin/installed')
       const failed = await api.listInstalledPlugins({ refresh: true })
       expect(
@@ -633,7 +642,7 @@ describe('local plugin source isolation', () => {
         failed.items
           .find(item => item.spec.source.marketplace === 'wework-personal')
           ?.spec.components.skills.map(skill => skill.name)
-      ).toContain('detail-skill')
+      ).toContain(nativeSkill)
     }
   )
 

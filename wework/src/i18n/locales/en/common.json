@@ -2960,6 +2960,7 @@
     "plugin_configuration_failed": "Could not open plugin configuration. Check that the plugin is installed on this device, then try again.",
     "plugin_configuration_expired": "Plugin configuration timed out. Open the default configuration again.",
     "plugin_configuration_invalid": "This plugin’s configuration declaration is damaged. Check the plugin package or reinstall it.",
+    "plugin_configuration_read_failed": "Unable to read this plugin’s configuration. Please retry.",
     "plugin_manage_connection": "Manage connection",
     "plugin_disconnect_connection": "Log out",
     "plugin_connect_login": "Log in",

@@ -88,7 +88,7 @@ node scripts/settings.mjs start
 }
 ```
 
-`{{...}}` 仅替换整个值，保持 JSON 类型，不执行代码。上下文包括 `model`、`prompt`、`operation`、`images`（data URL 数组）、`image`（首张）、`mask`、`options` 和各默认/调用参数；支持对象字段点路径，缺失值会省略。响应 `items` 指向图片数组，`b64` / `url` 是每条结果内的字段路径；同时存在时优先保存 base64。`auth: "none"` 可用于明确无需认证的网关。API 请求禁止跨地址重定向；服务地址使用 HTTPS，本机回环调试允许 HTTP。图片下载支持签名 URL，不携带 API 认证头，不跟随重定向；HTTP 下载仅允许已配置服务的同源回环地址，供应商返回的 URL 不能访问其他本机服务。
+`{{...}}` 仅替换整个值，保持 JSON 类型，不执行代码。上下文包括 `model`、`prompt`、`operation`、`images`（data URL 数组）、`image`（首张）、`mask`、`options` 和各默认/调用参数；支持对象字段点路径，缺失值会省略。响应 `items` 指向图片数组，`b64` / `url` 是每条结果内的字段路径；同时存在时优先保存 base64。`auth: "none"` 可用于明确无需认证的网关。API 请求禁止跨地址重定向；服务地址使用 HTTPS，本机回环调试允许 HTTP。图片下载支持签名 URL，不携带 API 认证头，不跟随重定向；HTTP 下载仅允许已配置服务的同源回环地址，供应商返回的 HTTP URL 不能访问其他本机服务。
 
 新增协议时，在 `mcp/providers.mjs` 实现请求构建和响应归一化，并在 `mcp/config.mjs` 注册适配器。共用的传输、取消、输出保存和 MCP 工具保持不变。公司适配应保留在私有配置或私有适配器中，不把公司认证、地址和员工身份写入通用版。
 

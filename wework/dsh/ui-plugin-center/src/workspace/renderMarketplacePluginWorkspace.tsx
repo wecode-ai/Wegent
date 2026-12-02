@@ -335,7 +335,9 @@ export function renderMarketplacePluginWorkspace({
             pluginDetailActionErrorMessage(pluginDetailActionError, selectedMarketplacePlugin.id)
           }
           onRetryAction={
-            marketplaceDetailLoadError
+            marketplaceDetailLoadError ||
+            detailPlugin.raw.spec.components.configuration?.errorCode ===
+              'plugin_configuration_read_failed'
               ? () => setMarketplaceDetailRevision(revision => revision + 1)
               : undefined
           }

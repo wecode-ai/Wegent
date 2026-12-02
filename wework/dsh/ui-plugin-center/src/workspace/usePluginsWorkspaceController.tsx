@@ -16,7 +16,6 @@ import { usePluginWorkspacePublishing } from './usePluginWorkspacePublishing'
 import { usePluginWorkspaceConnectors } from './usePluginWorkspaceConnectors'
 import { usePluginWorkspaceConfiguration } from './usePluginWorkspaceConfiguration'
 import type { PluginDetailActionError } from './pluginDetailActionError'
-import { LocalPluginManifestReadError } from '@/api/local/codexPluginDetails'
 import { usePluginWorkspaceInstallation } from './usePluginWorkspaceInstallation'
 import { usePluginWorkspaceDeletion } from './usePluginWorkspaceDeletion'
 import { usePluginInstalledOperations } from './usePluginInstalledOperations'
@@ -525,10 +524,7 @@ export function usePluginsWorkspaceController({
     (pluginId, error) =>
       setPluginDetailActionError({
         pluginId,
-        message:
-          error instanceof LocalPluginManifestReadError
-            ? t('workbench.plugins_detail_load_failed', '插件详情加载失败，请重试。')
-            : getErrorMessage(error, 'Unable to load plugin details'),
+        message: getErrorMessage(error, 'Unable to load plugin details'),
         source: 'detail-read',
       }),
     JSON.stringify([reconciliationRevision, marketplaceDetailRevision]),
