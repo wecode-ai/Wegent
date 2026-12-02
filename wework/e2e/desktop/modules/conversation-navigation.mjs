@@ -322,7 +322,9 @@ async function verifyQueuedFollowUpNavigation({
     `${projectRowSelector} [data-testid="project-new-conversation-button"]`,
     { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
   )
-  await control.command('waitFor', composerSelector, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  await control.command('waitFor', '[data-testid="desktop-empty-composer-frame"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   await waitForSnapshot(
     control,
     snapshot => !snapshot.testIds.includes('conversation-queue-panel'),
@@ -1664,6 +1666,12 @@ async function verifyPausedQueueLifecycle(options) {
     await control.command(
       'clickWhenEnabled',
       `[data-testid="runtime-local-task-row-${backgroundTask.taskId}"]`
+    )
+    await waitForWorkbenchDebugState(
+      control,
+      snapshot => (snapshot.pane?.currentRuntimeTask ?? snapshot.workbench?.currentRuntimeTask)
+        ?.taskId === backgroundTask.taskId,
+      'The drained cloud task did not become active after reopening'
     )
     const restored = await options.verifySubmittedTask()
     assert.equal(
