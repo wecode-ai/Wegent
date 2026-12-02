@@ -2112,6 +2112,23 @@ async function startupDiagnosticsText(): Promise<string> {
 }
 
 function installIpc(): void {
+  ipcMain.handle('clipboard:write-text', (event, text: unknown) => {
+    if (!dshWindowLabels.has(event.sender.id) || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error('Clipboard write requires a Wework main frame')
+    }
+    if (typeof text !== 'string') throw new Error('Clipboard text must be a string')
+    const startedAt = performance.now()
+    try {
+      clipboard.writeText(text)
+      return Math.round(performance.now() - startedAt)
+    } catch (error) {
+      console.warn('[clipboard-write] Native write failed', {
+        elapsedMs: Math.round(performance.now() - startedAt),
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+      })
+      throw error
+    }
+  })
   ipcMain.handle('window:get-workbench-activity', event => {
     if (!dshWindowLabels.has(event.sender.id) || event.senderFrame !== event.sender.mainFrame)
       throw new Error('Workbench activity requires a Wework main frame')

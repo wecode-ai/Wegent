@@ -5,9 +5,10 @@ import {
   ScrollAreaThumb,
   ScrollAreaViewport,
 } from '../controls/ScrollArea'
-import { ArrowRightToLine, Copy, CopyCheck, TextWrap } from 'lucide-react'
+import { ArrowRightToLine, CircleAlert, Copy, CopyCheck, TextWrap } from 'lucide-react'
 import type { CSSProperties, HTMLProps, ReactNode } from 'react'
-import { memo, useState } from 'react'
+import { memo, useRef, useState } from 'react'
+import { useDeadlineExpired } from '../clock'
 import { Button as ControlButton } from './Button'
 import { codeThemeCSS } from './codeTheme'
 import { useMarkdownServices } from './MarkdownServices'
@@ -68,7 +69,14 @@ export function MarkdownCodeBlock({
   sourceLine,
 }: MarkdownCodeBlockProps) {
   const { copyText, onCopy, translate: t, theme } = useMarkdownServices()
-  const [copied, setCopied] = useState(false)
+  const [copyFeedback, setCopyFeedback] = useState<{
+    status: 'idle' | 'copied' | 'failed'
+    until?: number
+  }>({ status: 'idle' })
+  const copyRequest = useRef(0)
+  const copyExpired = useDeadlineExpired(copyFeedback.until)
+  const copyStatus = copyExpired ? 'idle' : copyFeedback.status
+  const copyLabel = t(copyStatus === 'idle' ? 'code.copy' : `code.${copyStatus}`)
   const text = String(children).replace(/\n$/, '')
   const language = normalizeLanguage(lang)
   const canToggleWrap = language === 'markdown'
@@ -89,10 +97,17 @@ export function MarkdownCodeBlock({
     highlightedCode && text.startsWith(highlightedCode.code) ? highlightedCode : null
 
   const handleCopy = async () => {
-    await copyText(text)
+    const request = ++copyRequest.current
+    try {
+      await copyText(text)
+    } catch {
+      if (request === copyRequest.current) setCopyFeedback({ status: 'failed' })
+      return
+    }
+    if (request === copyRequest.current) {
+      setCopyFeedback({ status: 'copied', until: Date.now() + 1500 })
+    }
     onCopy?.()
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 1500)
   }
 
   const toggleWrapLines = () => {
@@ -147,16 +162,24 @@ export function MarkdownCodeBlock({
             type="button"
             onClick={() => void handleCopy()}
             className={CODE_ACTION_BUTTON_CLASS}
-            aria-label={t('code.copy')}
-            title={t('code.copy')}
+            aria-label={copyLabel}
+            title={copyLabel}
             data-testid="markdown-code-copy-button"
           >
-            {copied ? (
+            {copyStatus === 'copied' ? (
               <CopyCheck className="h-3.5 w-3.5" data-testid="markdown-code-copy-success-icon" />
+            ) : copyStatus === 'failed' ? (
+              <CircleAlert
+                className="h-3.5 w-3.5 text-destructive"
+                data-testid="markdown-code-copy-failure-icon"
+              />
             ) : (
               <Copy className="h-3.5 w-3.5" data-testid="markdown-code-copy-icon" />
             )}
           </ControlButton>
+          <span role="status" className="sr-only">
+            {copyStatus === 'idle' ? '' : copyLabel}
+          </span>
         </div>
       </div>
       <MarkdownCodeScrollArea

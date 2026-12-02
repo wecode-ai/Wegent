@@ -1575,6 +1575,7 @@
     "environment_device_unknown": "Unknown device",
     "environment_workspace_path": "Path",
     "environment_copied": "Copied",
+    "environment_copy_failed": "Copy failed, try again",
     "environment_branch_empty": "No branch",
     "environment_branch_select": "Select branch",
     "environment_commit": "Commit",
