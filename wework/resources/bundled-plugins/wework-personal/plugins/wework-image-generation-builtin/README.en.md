@@ -1,0 +1,85 @@
+# Image generation
+
+A default bundled Skill and stdio MCP plugin for generating and editing images with OpenAI Images, Seedream, and configured synchronous JSON gateways. Wework provides a generic plugin configuration action; provider protocols, defaults, forms, and persistence belong to the plugin.
+
+The bundled package ID is `wework-image-generation-builtin`; its display name remains Image generation. Its separate identity avoids merging with or replacing a previously imported `wework-image-generation` plugin. The local settings directory remains unchanged.
+
+## Installation and local configuration
+
+Requires Node.js 18 or newer. Open the **Image generation** plugin details, find **Plugin configuration**, and click **Default configuration**. The same button can reopen settings after configuration. A local browser page lets you save provider profiles, their model, Base URL, API key, and default image parameters. Select a default profile once; ordinary requests can then describe the desired image without choosing a model or entering credentials in chat.
+
+The root `wework.configuration.json` declares the configuration command and metadata. Wework places its independent configuration section after application authorization and before included capabilities. This plugin declares no login source. For local debugging, run this command from the plugin directory:
+
+```sh
+node scripts/settings.mjs start
+```
+
+The settings file normally lives at `~/.config/wework-image-generation/config.json`. `WEWORK_IMAGE_CONFIG` selects another local file. Configuration precedence is:
+
+1. An existing selected local file supplies the complete configuration; it is not merged with packaged profiles.
+2. Without a local file, `config/defaults.json` supplies the public template. A private distribution can replace this JSON without modifying the generic implementation.
+3. If `WEWORK_IMAGE_CONFIG` explicitly selects a missing file, generation stops with `configuration_required`. Settings may display the template to initialize that file, but generation does not silently switch to a public service.
+
+MCP reloads local configuration for each call. The bundled public profiles use OpenAI `https://api.openai.com/v1` with `gpt-image-2.6-flare`, and Volcano Ark `https://ark.cn-beijing.volces.com/api/v3` with `doubao-seedream-5-0-pro-260628`. Service access, model availability, and billing require your own provider account. API access is separate from ChatGPT subscription authentication.
+
+The browser setup stores API keys in separate private local files referenced through `api_key_file`. `api_key_env` is also supported, but a desktop application may not inherit terminal environment variables. New POSIX configuration directories and credential files use modes 0700 and 0600; Windows uses the account directory's system ACL. These files are local credentials, not a system keychain or host account synchronization. Uninstalling retains local settings and credentials. Never paste keys into a prompt or include private configuration in the plugin package.
+
+The settings page supports Bearer keys or explicit custom-header/no-Bearer authentication. Advanced fields edit `headers` and `header_env`; saved header values are never returned to the page. Blank fields retain them, entered JSON replaces them, and `{}` clears them. Private gateway addresses and identity headers remain local.
+
+Like `smart-app-builder`, the plugin uses the bundled marketplace `INSTALLED_BY_DEFAULT` policy and remains disableable and uninstallable. Its configuration section requires a Wework version implementing the generic action; importing the plugin cannot change an older installed host UI.
+
+## Providers and tools
+
+`image_generation_config` reports configured profiles and local credential readiness without making a paid model request or returning credentials. Readiness does not prove model entitlement, balance, or live provider compatibility.
+
+`generate_image` takes `prompt`, optional `provider`, `options`, and `output_directory`. `edit_image` additionally requires ordered absolute local `images` paths and optionally accepts an absolute local `mask` path. Originals remain unchanged. The selected profile owns the model and connection settings. Per-call `options` override its `defaults`; connection settings and source image paths do not belong in `options`.
+
+- `openai-images`: JSON `/images/generations`; multipart `/images/edits` with ordered `image[]` files and an optional mask. `edit_encoding: "json"` uses `images[].image_url` and an optional `mask.image_url`. `response_format` is not forced. Compatible gateways can configure `base_url`, `model`, `paths.generate`, `paths.edit`, `headers`, and `header_env`.
+- `seedream`: generation and reference-image editing use `/images/generations`. Reference images become an `image` string or ordered array. Masks are rejected before generation. `n > 1` becomes `sequential_image_generation: "auto"` with `sequential_image_generation_options.max_images`; the model determines the actual count. Explicit `n: 1` disables a configured automatic group mode, and does not add group fields to a profile that has none. Group support, dimensions, and output format depend on the selected model.
+- `json`: a configured request/response mapping supports other synchronous JSON services. A profile can implement generation, editing, or both. An unconfigured operation fails explicitly. Asynchronous task polling and proprietary request signing need an additional plugin adapter.
+
+Protocol details follow the [OpenAI Images edit reference](https://developers.openai.com/api/reference/resources/images/methods/edit) and [Volcano Ark image API](https://docs.volcengine.com/docs/ark/image-generation-api). Provider-specific parameters are passed through; unsupported model parameters may be rejected by that service.
+
+## JSON gateway mapping
+
+This is a synthetic public configuration example, without a company endpoint or credential:
+
+```json
+{
+  "adapter": "json",
+  "base_url": "https://images.example.com/api",
+  "model": "your-image-model",
+  "api_key_env": "PRIVATE_IMAGE_KEY",
+  "mapping": {
+    "generate": {
+      "path": "/render",
+      "body": { "engine": "{{model}}", "text": "{{prompt}}", "settings": "{{options}}" }
+    },
+    "edit": {
+      "path": "/render",
+      "body": { "engine": "{{model}}", "text": "{{prompt}}", "references": "{{images}}" }
+    },
+    "response": { "items": "result.images", "b64": "bytes", "url": "download" }
+  }
+}
+```
+
+References replace an entire string value and preserve its JSON type. They never evaluate code. Context includes `model`, `prompt`, `operation`, `images` as data URLs, `image` as the first reference, `mask`, `options`, and individual option fields. Dot paths use owned object properties. Missing optional values are omitted. Response field paths address each item; successful items remain available when another item contains an error.
+
+`header_env` maps header names to local environment variable names. `auth: "none"` supports a deliberately unauthenticated service or authentication supplied through configured headers. Keep private endpoints and authentication in local configuration or a private distribution. Service URLs require HTTPS, with HTTP permitted for loopback development. API requests and image downloads do not follow redirects. Signed download URLs are supported, and downloads never receive provider authentication headers.
+
+## Files, cancellation, and verification
+
+Results contain text metadata and saved absolute image paths. The Skill displays each saved image once in the final Markdown response. Output uses `output_directory`, the configured top-level directory, or `~/Pictures/WeWork`; names are random and files are created exclusively with mode 0600.
+
+The plugin checks PNG, JPEG, WebP, and GIF format signatures, with a 50 MiB limit per image. This is not a complete image decoder. Streaming output and SVG results are unsupported; explicit SVG output requests to built-in adapters fail before a paid request. Each provider can set `timeout_seconds` (default 180).
+
+Cancellation, timeout, failed downloads, and lost responses do not automatically resubmit generation. Successfully saved files remain in partial results. Result metadata distinguishes `not_started`, `unknown`, and `completed` generation state. Partial processing errors include a fixed first-failure category without exposing a signed URL or upstream response. Inspect saved images and the generation state before deciding whether to submit another paid request.
+
+Protocol integration tests use real Node MCP processes, local files, a loopback model HTTP test service, and the real local settings server. Model services are simulated. These checks do not establish live provider entitlement, real external model compatibility, or installed Wework acceptance.
+
+```sh
+node --test tests/runtime.test.mjs scripts/settings.test.mjs
+```
+
+The plugin is licensed under Apache-2.0. See [LICENSE](LICENSE) and [plugin-risk.json](plugin-risk.json) for the license and declared access.

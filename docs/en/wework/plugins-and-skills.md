@@ -31,6 +31,7 @@ An installed plugin can still require account authorization. Open its details an
 | Find and install           | Left sidebar → Plugins → search/filter source → details → Install              | Review trust confirmation for unofficial plugins; cancel leaves them uninstalled                                 |
 | Try a task                 | Details → example task / start conversation → review composer → send           | Filling the composer is not sending or authorizing                                                               |
 | Authorize an app           | Details → App authorizations → matching app → native login → return and verify | Authorization is app-, account- and execution-device-specific                                                    |
+| Configure a plugin         | Details → Plugin configuration → Default configuration                         | Available for installed plugins that declare this entry; each click opens the plugin's own settings              |
 | Enable, disable, uninstall | Plugin management list → plugin action                                         | Disable retains installation; uninstall is not deletion of created content                                       |
 | Import ZIP                 | Plugins → Create → Import plugin → choose ZIP → review → confirm               | Standard format and trust rules apply                                                                            |
 | Share, edit or delete      | Personal plugin details → Share or … menu                                      | Depends on ownership, publication state and version support; preserve implementation-status qualifications below |
@@ -41,6 +42,18 @@ For inconsistent installation state, use management's refresh/repair entry and i
 Open **left sidebar → Plugins** to inspect installed plugins and manage their capabilities. Review a plugin's tools and permissions before enabling it for a workspace.
 
 When installing an unofficial plugin from Enterprise, Personal, or an external marketplace, including public community submissions, the confirmation dialog warns that it may execute code, access local files, or send data to external services. Public visibility does not establish official provenance. Only continue if you trust its source. Focus starts on **Cancel**, and Escape closes the dialog. Trying an uninstalled unofficial plugin also requires confirmation before installation and placing the example in a new conversation. OpenAI official and Wework official plugins retain their existing installation flow. Personal ZIP imports show the same source warning in the preview dialog.
+
+<a id="plugin-configuration"></a>
+
+### Plugin configuration and image generation
+
+Open **Left sidebar → Plugins → plugin details → Plugin configuration → Default configuration** to use a plugin's own settings. Only plugins declaring this entry show the section, and installation is required before opening it. The section appears after App authorizations and before Included capabilities, with the plugin's title and description. The button is temporarily disabled while the command runs; after completion, cancellation, or failure, it can be opened again. Errors appear in that plugin's details while other plugins remain usable.
+
+Plugin configuration and app authorization are independent: configuration manages providers and defaults, while authorization connects external accounts. A configuration-only plugin may have no App authorizations section.
+
+The bundled **Image generation** plugin (`wework-image-generation-builtin`) is installed by default. Its Default configuration opens a local page for the image service, endpoint, default model, API key, and image parameters. After saving, ordinary requests can describe an image or an edit without selecting a model. It supports OpenAI Images, Seedream, and configured synchronous JSON gateways. Provider accounts determine model access and billing; a configuration check does not call or verify a real model.
+
+Configuration and credentials stay on the device and should not be entered in chat. Settings changes do not require reinstalling the plugin. For edits, provide local originals; results are saved as new files and each image is displayed once in the reply. Maintainers supply private company endpoints and authentication through private configuration; the public bundled package contains public-service examples only.
 
 ## Conversation picker and app authorization
 

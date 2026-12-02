@@ -1,0 +1,6 @@
+{
+  "title": "图片服务默认配置",
+  "description": "设置图片供应商、默认模型、接口地址、API Key 和图片参数。配置保留在本机。",
+  "command": ["scripts/settings.sh", "start"],
+  "timeoutSeconds": 300
+}

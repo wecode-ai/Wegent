@@ -35,6 +35,12 @@
       "description": "Wework host workflows loaded on demand.",
       "source": "./plugins/wework-runtime",
       "version": "0.1.6"
+    },
+    {
+      "name": "wework-image-generation-builtin",
+      "description": "Generate and edit images using configurable OpenAI Images, Seedream and JSON gateway providers.",
+      "source": "./plugins/wework-image-generation-builtin",
+      "version": "0.2.0"
     }
   ]
 }

@@ -6,7 +6,15 @@ import { useTranslation } from '@/hooks/useTranslation'
 import type { PluginPublicationRequestItem } from '@/types/api'
 import { Switch } from '@wegent/collaboration/controls/Switch'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { ArrowRight, ArrowUpCircle, ExternalLink, MessageCircle, Plus, Share2 } from 'lucide-react'
+import {
+  ArrowRight,
+  ArrowUpCircle,
+  ExternalLink,
+  MessageCircle,
+  Plus,
+  Settings2,
+  Share2,
+} from 'lucide-react'
 import { useState } from 'react'
 import { BundledPluginUpdateNotice } from './BundledPluginUpdateNotice'
 import { SkillDetailDialog } from './plugin-dialogs/SkillDetailDialog'
@@ -60,6 +68,8 @@ interface PluginDetailViewProps {
   onManageConnector?: (slug: string) => void
   connectorAuthBySlug?: Record<string, 'connected' | 'disconnected'>
   connectorAuthBusySlug?: string | null
+  onOpenConfiguration?: () => void
+  configurationBusy?: boolean
   accessRole?: 'catalog' | 'owner' | 'recipient'
   pluginVisibility?: 'personal' | 'workspace' | 'public' | null
   shareGrantUserCount?: number
@@ -132,6 +142,8 @@ export function PluginDetailView({
   onManageConnector,
   connectorAuthBySlug,
   connectorAuthBusySlug,
+  onOpenConfiguration,
+  configurationBusy = false,
   accessRole,
   pluginVisibility = null,
   shareGrantUserCount = 0,
@@ -633,6 +645,52 @@ export function PluginDetailView({
               busySlug={connectorAuthBusySlug}
               onManage={onManageConnector}
             />
+
+            {raw.spec.components.configuration && (
+              <section className="mt-7 space-y-3" data-testid="plugin-configuration-section">
+                <h2 className="text-base font-medium leading-5 text-text-primary">
+                  {t('workbench.plugin_configuration_title')}
+                </h2>
+                <div className="grid grid-cols-[38px_minmax(0,1fr)_auto] items-center gap-3 rounded-xl border border-border/30 px-4 py-3">
+                  <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-surface text-text-secondary">
+                    <Settings2 className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-medium">
+                      {raw.spec.components.configuration.title ||
+                        t('workbench.plugin_configuration_default')}
+                    </h3>
+                    {raw.spec.components.configuration.errorCode ===
+                    'plugin_configuration_invalid' ? (
+                      <p
+                        className="text-xs leading-4 text-destructive"
+                        data-testid="plugin-configuration-invalid"
+                      >
+                        {t('workbench.plugin_configuration_invalid')}
+                      </p>
+                    ) : raw.spec.components.configuration.description ? (
+                      <p className="text-xs leading-4 text-text-secondary">
+                        {raw.spec.components.configuration.description}
+                      </p>
+                    ) : null}
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    type="button"
+                    className="min-h-11 md:min-h-8"
+                    data-testid="plugin-configuration-open"
+                    disabled={!isInstalled || configurationBusy || !onOpenConfiguration}
+                    aria-busy={configurationBusy}
+                    onClick={onOpenConfiguration}
+                  >
+                    {configurationBusy
+                      ? t('workbench.plugin_configuration_opening')
+                      : t('workbench.plugin_configuration_default')}
+                  </Button>
+                </div>
+              </section>
+            )}
 
             {capabilityItems.length > 0 && (
               <section className="mt-7 space-y-3" data-testid="plugin-detail-capabilities">

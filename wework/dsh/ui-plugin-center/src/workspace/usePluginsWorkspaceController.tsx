@@ -14,6 +14,7 @@ import { createPluginMarketplaceViewport } from './pluginMarketplaceViewport'
 import { usePluginConnectorHealth, pluginConnectorActionError } from './pluginConnectorHealthState'
 import { usePluginWorkspacePublishing } from './usePluginWorkspacePublishing'
 import { usePluginWorkspaceConnectors } from './usePluginWorkspaceConnectors'
+import { usePluginWorkspaceConfiguration } from './usePluginWorkspaceConfiguration'
 import { usePluginWorkspaceInstallation } from './usePluginWorkspaceInstallation'
 import { usePluginWorkspaceDeletion } from './usePluginWorkspaceDeletion'
 import { usePluginInstalledOperations } from './usePluginInstalledOperations'
@@ -576,6 +577,15 @@ export function usePluginsWorkspaceController({
     setActionError: setPluginDetailActionError,
     captureScope: catalog.captureScope,
   })
+  const { openConfiguration } = usePluginWorkspaceConfiguration({
+    operations,
+    catalog,
+    t,
+    setPluginDetailActionError,
+    detailPlugin,
+    detailId: healthDetailId,
+    isDetailCurrent: connectorHealth.isCurrent,
+  })
   const { states: localConnectorAuthBySlug, error: connectorHealthError } = connectorHealthSnapshot
   const { togglePluginComponent, changePluginAutoUpdatePolicy, uninstallInstalledPlugin } =
     usePluginInstalledOperations({
@@ -888,6 +898,8 @@ export function usePluginsWorkspaceController({
     managePluginConnector,
     localConnectorAuthBySlug,
     connectorActionSlug,
+    openConfiguration,
+    isConfigurationBusy: operations.isConfigurationBusy,
     selectedMarketplacePlugin,
     detailPlugin,
     selectedMarketplacePluginDetail,

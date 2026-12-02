@@ -91,6 +91,9 @@ const PYTHON_AUTH_REQUEST_TIMEOUT_SECONDS: u64 =
 
 fn app_ipc_request_timeout_seconds(method: Option<&str>) -> u64 {
     match method {
+        Some("executor.plugins.configuration.open") => {
+            crate::plugin_configuration::REQUEST_TIMEOUT_SECONDS
+        }
         Some(
             "executor.plugin_auth.migrate" | "executor.plugin_auth.run" | "runtime.connections.cli",
         ) => PYTHON_AUTH_REQUEST_TIMEOUT_SECONDS,
@@ -178,6 +181,7 @@ const APP_IPC_RENDERER_METHODS: &[&str] = &[
     "executor.plugins.personal.rollback_copy",
     "executor.plugins.store.list",
     "executor.plugins.manifest.read",
+    "executor.plugins.configuration.open",
     "executor.plugins.image.read",
     "executor.plugins.example.save",
     "external_attachments.*",
@@ -812,6 +816,10 @@ impl AppIpcServer {
                 .map_err(|error| AppIpcError::new("plugin_store_list_failed", error))?;
             return serde_json::to_value(listed)
                 .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
+        }
+
+        if method == "executor.plugins.configuration.open" {
+            return crate::plugin_configuration::open(params).await;
         }
 
         if method == "executor.plugins.manifest.read" {

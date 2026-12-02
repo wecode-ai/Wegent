@@ -547,52 +547,75 @@ describe('local plugin source isolation', () => {
     consumeSnapshot(state, ['managed-tool', 'personal-tool'])
   })
 
-  test('keeps detailed components in the source records consumed by the shared inventory', async () => {
-    const api = createLocalCodexPluginApi()
-    const params = { mergeAllMarketplaces: true as const, refresh: true }
-    const original = mocks.request.getMockImplementation()!
-    mocks.request.mockImplementation((method, args) => {
-      if (
-        method === 'codex.app_server_request' &&
-        args.method === 'plugin/installed' &&
-        !failures.has('plugin/installed')
+  test.each([false, true])(
+    'keeps detailed components with invalid configuration=%s',
+    async invalid => {
+      const configuration = invalid
+        ? { errorCode: 'plugin_configuration_invalid' }
+        : {
+            title: 'Local settings',
+            description: 'Manage this plugin',
+            command: ['scripts/settings.sh', 'start'],
+          }
+      const api = createLocalCodexPluginApi()
+      const params = { mergeAllMarketplaces: true as const, refresh: true }
+      const original = mocks.request.getMockImplementation()!
+      mocks.request.mockImplementation((method, args) => {
+        if (
+          method === 'codex.app_server_request' &&
+          args.method === 'plugin/installed' &&
+          !failures.has('plugin/installed')
+        )
+          return {
+            marketplaces: [
+              marketplace,
+              { ...marketplace, name: 'openai-curated-remote', path: '/remote' },
+            ],
+          }
+        if (method === 'codex.app_server_request' && args.method === 'plugin/read')
+          return {
+            plugin: {
+              summary: { name: 'personal-tool' },
+              skills: [{ name: 'detail-skill', path: 'skills/detail' }],
+            },
+          }
+        if (method === 'executor.plugins.manifest.read')
+          return {
+            connectors: [],
+            configuration,
+          }
+        return original(method, args)
+      })
+      const initial = await api.readState(params)
+      await api.readInstalledPluginDetail(
+        initial.installedPlugins.find(item => item.spec.source.marketplace === 'wework-personal')!
       )
-        return {
-          marketplaces: [
-            marketplace,
-            { ...marketplace, name: 'openai-curated-remote', path: '/remote' },
-          ],
-        }
-      if (method === 'codex.app_server_request' && args.method === 'plugin/read')
-        return {
-          plugin: {
-            summary: { name: 'personal-tool' },
-            skills: [{ name: 'detail-skill', path: 'skills/detail' }],
-          },
-        }
-      if (method === 'executor.plugins.manifest.read') return { connectors: [] }
-      return original(method, args)
-    })
-    const initial = await api.readState(params)
-    await api.readInstalledPluginDetail(
-      initial.installedPlugins.find(item => item.spec.source.marketplace === 'wework-personal')!
-    )
-    const current = peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })!
-    const local = consumeSnapshot(current, ['personal-tool', 'personal-tool', 'managed-tool'])
-    const detailed = local.items.find(item => item.spec.source.marketplace === 'wework-personal')!
-    expect(detailed.spec.components.skills.map(skill => skill.name)).toContain('detail-skill')
-    expect(
-      local.items.find(item => item.spec.source.marketplace === 'openai-curated-remote')?.spec
-        .components.skills
-    ).toEqual([])
-    failures.add('plugin/installed')
-    const failed = await api.listInstalledPlugins({ refresh: true })
-    expect(
-      failed.items
-        .find(item => item.spec.source.marketplace === 'wework-personal')
-        ?.spec.components.skills.map(skill => skill.name)
-    ).toContain('detail-skill')
-  })
+      const current = peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })!
+      const local = consumeSnapshot(current, ['personal-tool', 'personal-tool', 'managed-tool'])
+      const detailed = local.items.find(item => item.spec.source.marketplace === 'wework-personal')!
+      expect(detailed.spec.components.skills.map(skill => skill.name)).toContain('detail-skill')
+      expect(detailed.spec.components.configuration).toEqual({
+        title: invalid ? null : 'Local settings',
+        description: invalid ? null : 'Manage this plugin',
+        ...(invalid ? { errorCode: 'plugin_configuration_invalid' } : {}),
+      })
+      expect(
+        local.items.find(item => item.spec.source.marketplace === 'openai-curated-remote')?.spec
+          .components.skills
+      ).toEqual([])
+      failures.add('plugin/installed')
+      const failed = await api.listInstalledPlugins({ refresh: true })
+      expect(
+        failed.items.find(item => item.spec.source.marketplace === 'wework-personal')?.spec
+          .components.configuration
+      ).toEqual(detailed.spec.components.configuration)
+      expect(
+        failed.items
+          .find(item => item.spec.source.marketplace === 'wework-personal')
+          ?.spec.components.skills.map(skill => skill.name)
+      ).toContain('detail-skill')
+    }
+  )
 
   test.each([
     ['plugin/installed', ['managed-tool', 'personal-tool']],

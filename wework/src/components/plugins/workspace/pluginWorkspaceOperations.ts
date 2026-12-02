@@ -19,6 +19,7 @@ export function createPluginWorkspaceOperations(key: string) {
     connectorActionSlug: string | null
     connectorAuthRevision: number
     pendingLocalConnectorAuth: PendingLocalAuth | null
+    configurationRevision: number
   } = {
     installingMarketplacePluginIds: new Set(),
     uninstallingPluginIds: new Set(),
@@ -26,8 +27,10 @@ export function createPluginWorkspaceOperations(key: string) {
     connectorActionSlug: null,
     connectorAuthRevision: 0,
     pendingLocalConnectorAuth: null,
+    configurationRevision: 0,
   }
   const preparing = new Set<string | number>()
+  const configurations = new Map<string, symbol>()
   const observers = new Set<() => void>()
   let generation = 0
   const publish = (patch: Partial<typeof snapshot>) => {
@@ -45,12 +48,14 @@ export function createPluginWorkspaceOperations(key: string) {
           if (!observers.size) {
             generation += 1
             preparing.clear()
+            configurations.clear()
             snapshot.pendingLocalConnectorAuth?.reject(new Error('Plugin scope changed'))
             publish({
               installingMarketplacePluginIds: new Set(),
               uninstallingPluginIds: new Set(),
               updatingPluginPolicyIds: new Set(),
               connectorActionSlug: null,
+              configurationRevision: snapshot.configurationRevision + 1,
             })
           }
         })
@@ -110,6 +115,19 @@ export function createPluginWorkspaceOperations(key: string) {
         connectorAuthRevision: snapshot.connectorAuthRevision + 1,
       })
     },
+    beginConfiguration(pluginKey: string) {
+      if (configurations.has(pluginKey)) return null
+      const token = Symbol(pluginKey)
+      configurations.set(pluginKey, token)
+      publish({ configurationRevision: snapshot.configurationRevision + 1 })
+      return token
+    },
+    finishConfiguration(pluginKey: string, token: symbol) {
+      if (configurations.get(pluginKey) !== token) return
+      configurations.delete(pluginKey)
+      publish({ configurationRevision: snapshot.configurationRevision + 1 })
+    },
+    isConfigurationBusy: (pluginKey: string) => configurations.has(pluginKey),
     promptLocalAuth(input: Omit<PendingLocalAuth, 'resolve' | 'reject'>) {
       return new Promise<void>((resolve, reject) => {
         snapshot.pendingLocalConnectorAuth?.reject(new Error('Connector authorization superseded'))

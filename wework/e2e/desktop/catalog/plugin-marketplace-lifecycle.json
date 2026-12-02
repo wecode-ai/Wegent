@@ -7,6 +7,7 @@
     }
   },
   "paths": [
+    "wework/e2e/desktop/modules/plugin-configuration.mjs",
     "wework/e2e/desktop/modules/plugin-git-marketplace-versions.mjs",
     "executor/src/runtime_work/handler/plugin_marketplace.rs"
   ]

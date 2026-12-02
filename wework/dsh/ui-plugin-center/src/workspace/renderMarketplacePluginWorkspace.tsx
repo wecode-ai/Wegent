@@ -11,6 +11,7 @@ import {
   marketplaceItemHasPausedPluginAutoUpdate,
 } from '@/features/plugins/pluginAutoUpdate'
 import { PluginDetailView } from '../PluginDetailView'
+import { pluginConfigurationKey } from './usePluginWorkspaceConfiguration'
 import { isCloudManagedInstalledPlugin } from '@/components/plugins/installedPluginMerge'
 import { resolvePluginOwnerActions } from '../pluginOwnerActions'
 import {
@@ -82,6 +83,8 @@ export function renderMarketplacePluginWorkspace({
   requestUninstallPlugin,
   marketplaceUninstallId,
   managePluginConnector,
+  openConfiguration,
+  isConfigurationBusy,
   localConnectorAuthBySlug,
   connectorActionSlug,
   pluginShareDialog,
@@ -422,6 +425,12 @@ export function renderMarketplacePluginWorkspace({
             installMarketplacePlugin(detailedMarketplacePlugin, prompt)
           }}
           onManageConnector={slug => void managePluginConnector(slug, detailPlugin)}
+          onOpenConfiguration={
+            detailPlugin ? () => void openConfiguration(detailPlugin) : undefined
+          }
+          configurationBusy={
+            detailPlugin ? isConfigurationBusy(pluginConfigurationKey(detailPlugin)) : false
+          }
           connectorAuthBySlug={localConnectorAuthBySlug}
           connectorAuthBusySlug={connectorActionSlug}
         />

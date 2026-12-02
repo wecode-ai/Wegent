@@ -46,6 +46,11 @@ export interface InstalledPluginComponents {
   monitors: PluginPathComponent[]
   bins: PluginPathComponent[]
   settings?: Record<string, unknown> | null
+  configuration?: {
+    title?: string | null
+    description?: string | null
+    errorCode?: 'plugin_configuration_invalid' | null
+  } | null
   workbench?: WorkbenchPluginComponent | null
 }
 

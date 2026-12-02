@@ -2119,19 +2119,27 @@ async function loadPluginDetail(
   if (!localMarketplace) return response.plugin
 
   try {
-    const manifest = await requestLocalExecutor<{ connectors?: CodexPluginConnector[] }>(
-      'executor.plugins.manifest.read',
-      {
-        marketplacePath: marketplace.path,
-        pluginName,
-      }
-    )
+    const manifest = await requestLocalExecutor<{
+      connectors?: CodexPluginConnector[]
+      configuration?: CodexPluginDetail['configuration']
+    }>('executor.plugins.manifest.read', {
+      marketplacePath: marketplace.path,
+      pluginName,
+    })
     const connectors = manifest?.connectors
-    if (!Array.isArray(connectors)) return response.plugin
     return {
       ...response.plugin,
       // The package owns host-specific fields that plugin/read may not preserve.
-      connectors,
+      ...(Array.isArray(connectors) ? { connectors } : {}),
+      configuration: manifest?.configuration
+        ? {
+            title: manifest.configuration.title ?? null,
+            description: manifest.configuration.description ?? null,
+            ...(manifest.configuration.errorCode === 'plugin_configuration_invalid'
+              ? { errorCode: 'plugin_configuration_invalid' as const }
+              : {}),
+          }
+        : null,
     }
   } catch (error) {
     console.warn('[Wework plugins] failed to read local plugin manifest', {

@@ -19,6 +19,7 @@ import {
   tryPluginInChat,
 } from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
 import type { PluginsWorkspaceViewContext } from './pluginWorkspaceViewContext'
+import { pluginConfigurationKey } from './usePluginWorkspaceConfiguration'
 import {
   isLocalPersonalPlugin,
   syncPersonalPluginToCurrentAccount,
@@ -58,6 +59,8 @@ export function renderInstalledPluginWorkspace({
   changePluginAutoUpdatePolicy,
   requestUninstallPlugin,
   managePluginConnector,
+  openConfiguration,
+  isConfigurationBusy,
   localConnectorAuthBySlug,
   connectorActionSlug,
   pluginShareDialog,
@@ -262,6 +265,8 @@ export function renderInstalledPluginWorkspace({
           }
           onUninstall={() => requestUninstallPlugin(selectedPlugin.id, selectedPlugin.name)}
           onManageConnector={slug => void managePluginConnector(slug, selectedPlugin)}
+          onOpenConfiguration={() => void openConfiguration(selectedPlugin)}
+          configurationBusy={isConfigurationBusy(pluginConfigurationKey(selectedPlugin))}
           connectorAuthBySlug={localConnectorAuthBySlug}
           connectorAuthBusySlug={connectorActionSlug}
         />

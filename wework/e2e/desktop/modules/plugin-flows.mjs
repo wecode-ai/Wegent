@@ -21,6 +21,10 @@ import { telemetryEvents } from './response-protocol.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { verifyGitMarketplaceVersions } from './plugin-git-marketplace-versions.mjs'
 import {
+  preparePluginConfigurationFixture,
+  verifyPluginConfiguration,
+} from './plugin-configuration.mjs'
+import {
   PLUGIN_REMOTE_CATALOG_TIMEOUT_MS,
   withHeldComposerAppCatalog,
 } from './composer-network-isolation.mjs'
@@ -1008,6 +1012,10 @@ async function verifyMarketplacePluginLifecycle({
   marketplacePath,
   workspacePath,
 }) {
+  const configurationFixture = await preparePluginConfigurationFixture(
+    marketplacePath,
+    executorHome
+  )
   let bootstrap = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
   if (!bootstrap.workbench?.currentProject?.id) {
     await control.command('waitFor', '[data-testid="projects-create-button"]', {
@@ -1473,6 +1481,12 @@ async function verifyMarketplacePluginLifecycle({
     false,
     'Marketplace manage opened the management list instead of the plugin detail'
   )
+  await verifyPluginConfiguration({
+    control,
+    fixture: configurationFixture,
+    codexHome,
+    authMarker: join(executorHome, CONNECTOR_AUTH_MARKER_NAME),
+  })
   const detailActionMenuSelector =
     '[data-testid^="plugin-detail-actions-"]:not([data-testid="plugin-detail-actions-bar"])'
   const detailPrimaryActionSelector = '[data-testid^="plugin-detail-toggle-"]'
