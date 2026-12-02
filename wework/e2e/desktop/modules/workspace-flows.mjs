@@ -1767,21 +1767,24 @@ export {
   waitForAttribute,
 }
 
-export async function assertProjectRunningStatus(
-  control,
-  projectId,
-  { expanded, runningCount, timeoutMs }
-) {
+export async function assertProjectRunningStatus(control, projectId, { expanded, timeoutMs }) {
   const projectButton =
     '[data-testid="project-row-' + projectId + '"] [data-testid="project-item-button"]'
   await control.command('waitFor', projectButton + '[aria-expanded="' + expanded + '"]', {
     timeoutMs,
   })
   const runningStatus = '[data-testid="project-running-status-' + projectId + '"]'
-  await control.command('waitFor', runningStatus, { timeoutMs })
-  const label = await control.command('getAttribute', runningStatus, { value: 'aria-label' })
-  assert.ok(
-    label.includes(String(runningCount)),
-    'Project aggregate status did not include ' + runningCount + ' running tasks: ' + label
-  )
+  await control.command('waitFor', runningStatus, { visible: !expanded, timeoutMs })
+  if (!expanded) {
+    assert.equal(
+      await control.command('getElementCount', runningStatus + ' svg'),
+      '1',
+      'The collapsed project should show one running spinner'
+    )
+    assert.equal(
+      await control.command('getText', runningStatus),
+      '',
+      'The collapsed project should show no running task count'
+    )
+  }
 }

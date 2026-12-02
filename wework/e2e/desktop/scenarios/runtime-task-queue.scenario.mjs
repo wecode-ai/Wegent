@@ -409,20 +409,17 @@ export function createDesktopScenario({
         '[data-testid="project-row-' + createdProjectId + '"] [data-testid="project-item-button"]'
       await assertProjectRunningStatus(control, createdProjectId, {
         expanded: true,
-        runningCount: 1,
         timeoutMs: uiTimeoutMs,
       })
       await control.command('click', projectButtonSelector)
       await assertProjectRunningStatus(control, createdProjectId, {
         expanded: false,
-        runningCount: 1,
         timeoutMs: uiTimeoutMs,
       })
       await captureScreenshot(control, 'runtime-queue-project-01-collapsed-running.png', 'body')
       await control.command('click', projectButtonSelector)
       await assertProjectRunningStatus(control, createdProjectId, {
         expanded: true,
-        runningCount: 1,
         timeoutMs: uiTimeoutMs,
       })
 
@@ -578,7 +575,16 @@ export function createDesktopScenario({
       )
       await assertProjectRunningStatus(control, createdProjectId, {
         expanded: true,
-        runningCount: 2,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('click', projectButtonSelector)
+      await assertProjectRunningStatus(control, createdProjectId, {
+        expanded: false,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('click', projectButtonSelector)
+      await assertProjectRunningStatus(control, createdProjectId, {
+        expanded: true,
         timeoutMs: uiTimeoutMs,
       })
       await prepareScreenshot(control)

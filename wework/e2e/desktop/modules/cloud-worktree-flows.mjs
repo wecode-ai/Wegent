@@ -610,7 +610,6 @@ async function verifyCloudQueuePriority(context, waitingTask) {
     await position(waitingTask, '1')
     await assertProjectRunningStatus(control, context.projectUiId, {
       expanded: true,
-      runningCount: 2,
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
     control.releaseScenarioResponse(WORKTREE_RESTART_SCENARIO)
@@ -650,14 +649,12 @@ async function verifyQueuedCancel(context) {
     for (const expanded of [true, false]) {
       await assertProjectRunningStatus(context.control, context.projectUiId, {
         expanded,
-        runningCount: 1,
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
       })
       await context.control.command('click', projectButton)
     }
     await assertProjectRunningStatus(context.control, context.projectUiId, {
       expanded: true,
-      runningCount: 1,
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
 
