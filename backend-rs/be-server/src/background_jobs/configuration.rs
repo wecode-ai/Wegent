@@ -8,14 +8,18 @@ pub(crate) fn client_from_env() -> anyhow::Result<BackgroundJobsClient> {
     let web_enabled = wegent_knowledge_jobs::web_auto_update_enabled();
     let configuration = application_defaults(configuration, explicit_allowlist, web_enabled);
     if web_enabled && configuration.enabled() && explicit_allowlist {
-        for job in [
-            wegent_knowledge_jobs::WEB_SCAN,
-            wegent_knowledge_jobs::STALE_SCAN,
-        ] {
-            anyhow::ensure!(
-                configuration.allows(job),
-                "WEB_AUTO_UPDATE_SCHEDULE_ENABLED requires {job} in WEGENT_RS_JOB_ALLOWLIST"
-            );
+        // Only the scheduling process registers the scan schedules. A worker-only
+        // process may run just the cleanup jobs while another process owns the scans.
+        if configuration.scheduler_enabled {
+            for job in [
+                wegent_knowledge_jobs::WEB_SCAN,
+                wegent_knowledge_jobs::STALE_SCAN,
+            ] {
+                anyhow::ensure!(
+                    configuration.allows(job),
+                    "WEB_AUTO_UPDATE_SCHEDULE_ENABLED requires {job} in WEGENT_RS_JOB_ALLOWLIST"
+                );
+            }
         }
         anyhow::ensure!(
             configuration.allows(wegent_knowledge_jobs::WEB_CLEANUP)
@@ -131,7 +135,7 @@ mod tests {
                 );
                 assert_eq!(
                     client.is_enabled(wegent_knowledge_jobs::WEB_CLEANUP),
-                    case == "web_cleanup"
+                    matches!(case.as_str(), "web_cleanup" | "worker_only")
                 );
             }
             return;
@@ -143,17 +147,18 @@ mod tests {
         .join(",");
         let combined = format!("{required},{}", wegent_knowledge_jobs::ORPHAN_CLEANUP);
         let web_only = format!("{required},{}", wegent_knowledge_jobs::WEB_CLEANUP);
-        for (case, allowlist) in [
-            ("disabled", "device_heartbeat_monitor"),
-            ("missing", &required),
-            ("combined_cleanup", &combined),
-            ("web_cleanup", &web_only),
+        for (case, allowlist, scheduler_enabled) in [
+            ("disabled", "device_heartbeat_monitor", "true"),
+            ("missing", required.as_str(), "true"),
+            ("combined_cleanup", combined.as_str(), "true"),
+            ("web_cleanup", web_only.as_str(), "true"),
+            ("worker_only", wegent_knowledge_jobs::WEB_CLEANUP, "false"),
         ] {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "background_jobs::configuration::tests::explicit_web_configuration_validates_dependencies_at_startup", "--nocapture"])
                 .env("WEB_CONFIGURATION_TEST_CASE", case)
                 .env("WEGENT_BACKEND_RS_ENV_FILE", "/nonexistent-web-config-test.env")
-                .env("SCHEDULED_TASKS_ENABLED", "true")
+                .env("SCHEDULED_TASKS_ENABLED", scheduler_enabled)
                 .env("EMBEDDED_CELERY_ENABLED", "true")
                 .env("WEB_AUTO_UPDATE_SCHEDULE_ENABLED", if case == "disabled" { "false" } else { "true" })
                 .env("WEGENT_RS_JOB_ALLOWLIST", allowlist)
