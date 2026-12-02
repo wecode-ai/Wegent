@@ -346,7 +346,12 @@ export function TaskIssueShare({
           shareDraft={{
             ...draft,
             projectPreference: sourceProjectKey
-              ? taskShareProjectPreference(cloud.apiBaseUrl, cloud.user.id, sourceProjectKey)
+              ? taskShareProjectPreference(
+                  cloud.apiBaseUrl,
+                  cloud.user.id,
+                  address.deviceId,
+                  sourceProjectKey
+                )
               : undefined,
           }}
           onOpenChildTask={issue => {

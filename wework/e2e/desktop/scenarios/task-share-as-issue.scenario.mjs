@@ -189,6 +189,64 @@ export function createDesktopScenario({
     await wait(control, `${activePane} ${selector('message-assistant')}`, { text: reply })
     const reopened = await readCloudProjectTask(control, cloudEnvironment, remoteWorkspace)
     assert.equal(reopened.taskId, address.taskId)
+    await verifyRemoteSharePreference(control, address)
+  }
+
+  async function verifyRemoteSharePreference(control, source) {
+    const picker = selector('independent-issue-project')
+    const dialog = selector('independent-issue-dialog')
+    const share = `${activePane} ${selector('task-share-as-issue')}`
+    const openShare = async expectedTarget => {
+      await click(control, share)
+      await wait(control, dialog, { visible: true })
+      await wait(control, `${picker}:enabled[data-value="${expectedTarget}"]`)
+    }
+    const closeShare = async changed => {
+      await click(control, selector('independent-issue-close'))
+      if (changed) await click(control, selector('independent-issue-discard-confirm'))
+      await wait(control, dialog, { visible: false })
+    }
+
+    await openShare('')
+    await selectProject(control, project)
+    await closeShare(true)
+
+    const otherWorkspace = join(workspacePath, 'remote-share-other-source')
+    await mkdir(otherWorkspace, { recursive: true })
+    const { composerSelector } = await createCloudProjectFixture(control, otherWorkspace)
+    await control.command('fill', composerSelector, { value: remotePrompt })
+    await click(control, `${activePane} ${selector('send-message-button')}`)
+    await wait(control, `${activePane} ${selector('message-assistant')}`, {
+      text: reply,
+      timeoutMs: modelResponseTimeoutMs,
+    })
+    const other = await readCloudProjectTask(control, cloudEnvironment, otherWorkspace)
+    assert.equal(other.deviceId, source.deviceId)
+    assert.notEqual(other.taskId, source.taskId)
+    await openShare('')
+    await selectProject(control, restrictedProject)
+    await closeShare(true)
+
+    await reloadMainWindow(control)
+    for (const [address, workspace, target] of [
+      [source, remoteWorkspace, project],
+      [other, otherWorkspace, restrictedProject],
+    ]) {
+      await click(control, selector(`runtime-local-task-row-${address.taskId}`))
+      await waitForWorkbenchDebugState(
+        control,
+        ({ workbench }) =>
+          workbench?.currentRuntimeTask?.taskId === address.taskId &&
+          workbench.currentRuntimeTask.deviceId === address.deviceId,
+        'The original cloud source task must open before checking its share target',
+        uiTimeoutMs
+      )
+      const restored = await readCloudProjectTask(control, cloudEnvironment, workspace)
+      assert.equal(restored.taskId, address.taskId)
+      assert.equal(restored.deviceId, address.deviceId)
+      await openShare(target.id)
+      await closeShare(false)
+    }
   }
 
   return {
