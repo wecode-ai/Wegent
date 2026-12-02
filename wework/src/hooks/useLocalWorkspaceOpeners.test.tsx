@@ -62,12 +62,14 @@ test('shares a pending native catalog between active views and publishes explici
     </>
   )
   expect(load).toHaveBeenCalledOnce()
+  expect(load).toHaveBeenLastCalledWith(false)
   await act(async () => finish(editors))
   expect(screen.getByTestId('first')).toHaveTextContent('VS Code')
   expect(screen.getByTestId('second')).toHaveTextContent('VS Code')
   fireEvent.click(screen.getByTestId('first-refresh'))
   await waitFor(() => expect(screen.getByTestId('second')).toHaveTextContent('Updated Code'))
   expect(load).toHaveBeenCalledTimes(2)
+  expect(load).toHaveBeenLastCalledWith(true)
   unmount()
 })
 
@@ -97,6 +99,7 @@ test('passively refreshes the catalog when the application regains focus', async
   act(() => window.dispatchEvent(new Event('focus')))
 
   await waitFor(() => expect(load).toHaveBeenCalledTimes(beforeFocus + 1))
+  expect(load).toHaveBeenLastCalledWith(true)
   unmount()
 })
 

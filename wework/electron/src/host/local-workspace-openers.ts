@@ -457,8 +457,12 @@ const rexWorkspaceSessionPromises = new Map<string, Promise<RexWorkspaceSession>
 
 export async function listLocalWorkspaceOpeners(
   dataDirectory?: string,
-  loadIcon?: LocalWorkspaceOpenerIconLoader
+  loadIcon?: LocalWorkspaceOpenerIconLoader,
+  options: { refreshWindowsShortcuts?: boolean } = {}
 ): Promise<LocalWorkspaceOpenerAvailability[]> {
+  if (process.platform === 'win32' && options.refreshWindowsShortcuts) {
+    windowsShortcutTargets = null
+  }
   const executables = dataDirectory ? await readWindowsExecutableOverrides(dataDirectory) : {}
 
   if (process.platform === 'darwin') {

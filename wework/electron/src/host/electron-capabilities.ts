@@ -1513,8 +1513,10 @@ export function createElectronCapabilityRouter(
   router.register('shell.showItemInFolder', params =>
     shell.showItemInFolder(stringParam(params, 'path'))
   )
-  router.register('workspace.listOpeners', () =>
-    listLocalWorkspaceOpeners(app.getPath('userData'), loadWorkspaceOpenerIcon)
+  router.register('workspace.listOpeners', params =>
+    listLocalWorkspaceOpeners(app.getPath('userData'), loadWorkspaceOpenerIcon, {
+      refreshWindowsShortcuts: booleanParam(params, 'refreshWindowsShortcuts') ?? false,
+    })
   )
   registerWorkspaceFileActions(router, () => requiredWindow(window))
   router.register('workspace.openFile', async params => {

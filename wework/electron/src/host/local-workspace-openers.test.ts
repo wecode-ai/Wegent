@@ -414,6 +414,40 @@ describe('local workspace openers', () => {
     }
   })
 
+  test('refreshes cached Windows shortcut discovery only when requested', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    let shortcutScans = 0
+    execFileMock.mockImplementation((...args: unknown[]) => {
+      const file = String(args[0])
+      const callback = args.at(-1)
+      if (typeof callback !== 'function') return undefined
+      if (file === 'pwsh.exe') {
+        shortcutScans += 1
+        callback(null, '', '')
+        return undefined
+      }
+      callback(new Error('Not found'), '', '')
+      return undefined
+    })
+    try {
+      await listLocalWorkspaceOpeners(undefined, undefined, {
+        refreshWindowsShortcuts: true,
+      })
+      expect(shortcutScans).toBe(1)
+
+      await listLocalWorkspaceOpeners()
+      expect(shortcutScans).toBe(1)
+
+      await listLocalWorkspaceOpeners(undefined, undefined, {
+        refreshWindowsShortcuts: true,
+      })
+      expect(shortcutScans).toBe(2)
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform)
+    }
+  })
+
   test('persists, detects and launches a custom Windows executable', async () => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')
     const dataDirectory = await mkdtemp(join(tmpdir(), 'wework-custom-opener-'))

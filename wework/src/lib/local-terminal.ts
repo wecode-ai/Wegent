@@ -521,14 +521,18 @@ export interface LocalWorkspaceOpenerAvailability {
 
 let workspaceOpenersRequest: Promise<LocalWorkspaceOpenerAvailability[]> | null = null
 
-export async function listLocalWorkspaceOpeners(): Promise<LocalWorkspaceOpenerAvailability[]> {
+export async function listLocalWorkspaceOpeners(
+  refreshWindowsShortcuts = false
+): Promise<LocalWorkspaceOpenerAvailability[]> {
   if (!isLocalTerminalAvailable()) {
     return []
   }
 
+  if (refreshWindowsShortcuts) workspaceOpenersRequest = null
   if (!workspaceOpenersRequest) {
     const request = invokeDesktopHost<LocalWorkspaceOpenerAvailability[]>(
-      'workspace.listOpeners'
+      'workspace.listOpeners',
+      refreshWindowsShortcuts ? { refreshWindowsShortcuts } : undefined
     ).finally(() => {
       if (workspaceOpenersRequest === request) workspaceOpenersRequest = null
     })
