@@ -1671,36 +1671,45 @@ describe('EmbeddedBrowserBridge', () => {
       })
       expect(performance.now() - approvalTimeoutStartedAt).toBeLessThan(1_500)
 
-      // Batch click without explicit per-step timeout caps cursor arrival wait at 1500ms, not 30s.
-      browser.waitForAgentCursorArrival.mockClear()
-      browser.evaluate
-        .mockResolvedValueOnce({
-          ok: true,
-          previewOnly: true,
-          target: { rect: { x: 20, y: 20, width: 60, height: 30 } },
+      // An unbudgeted click keeps its short default; an explicit batch deadline covers arrival.
+      for (const timeoutMs of [undefined, 8_000]) {
+        browser.waitForAgentCursorArrival.mockClear()
+        browser.evaluate
+          .mockResolvedValueOnce({
+            ok: true,
+            previewOnly: true,
+            target: { rect: { x: 20, y: 20, width: 60, height: 30 } },
+          })
+          .mockResolvedValueOnce({ ok: true, action: 'click' })
+        const batchClickResponse = await fetch(`http://${identity.address}/browser`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${identity.token}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            action: 'batch',
+            timeoutMs,
+            steps: [{ action: 'click', index: 1 }],
+          }),
         })
-        .mockResolvedValueOnce({ ok: true, action: 'click' })
-      const batchClickResponse = await fetch(`http://${identity.address}/browser`, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${identity.token}`,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          action: 'batch',
-          timeoutMs: 30_000,
-          steps: [{ action: 'click', index: 1 }],
-        }),
-      })
-      await expect(batchClickResponse.json()).resolves.toMatchObject({
-        ok: true,
-        data: { ok: true, kind: 'browser.batch', completedSteps: 1, totalSteps: 1 },
-      })
-      expect(browser.waitForAgentCursorArrival).toHaveBeenCalledWith(
-        'workspace-browser',
-        expect.any(Number),
-        1_500
-      )
+        await expect(batchClickResponse.json()).resolves.toMatchObject({
+          ok: true,
+          data: { ok: true, kind: 'browser.batch', completedSteps: 1, totalSteps: 1 },
+        })
+        expect(browser.waitForAgentCursorArrival).toHaveBeenCalledWith(
+          'workspace-browser',
+          expect.any(Number),
+          expect.any(Number)
+        )
+
+        const budget = browser.waitForAgentCursorArrival.mock.calls[0]?.[2]
+        if (timeoutMs === undefined) expect(budget).toBe(1_500)
+        else {
+          expect(budget).toBeGreaterThan(1_500)
+          expect(budget).toBeLessThanOrEqual(timeoutMs)
+        }
+      }
 
       // Batch retries a dynamic semantic target after a prior mutation and respects autoSettle: false.
       browser.evaluate.mockReset()

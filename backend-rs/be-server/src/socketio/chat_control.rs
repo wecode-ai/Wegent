@@ -27,7 +27,7 @@ use crate::socketio::chat_session::ChatSession;
 use crate::socketio::device_lifecycle::publish_room_event;
 use crate::socketio::runtime::{EXECUTOR_NAMESPACE, SocketRuntime};
 use crate::state::AppState;
-use crate::task_store::task_update_timestamp;
+use crate::task_store::{subtask_column_index, task_update_timestamp};
 
 use super::chat_support::{access_denied, error_ack, expired, internal_error};
 use wegent_execution_runtime::stream_state::{cancel_key, is_cancelled, request_cancellation};
@@ -488,6 +488,14 @@ impl GuidePayload {
                 .map(str::to_string),
         })
     }
+
+    fn matches_subtask(&self, row: &MysqlRow) -> bool {
+        // The store labels columns with the table name. Read by projection position.
+        let task = subtask_column_index("task_id").expect("subtask projection includes task_id");
+        let team = subtask_column_index("team_id").expect("subtask projection includes team_id");
+        row.get_at::<i64>(task).ok() == Some(self.task_id)
+            && row.get_at::<i64>(team).ok() == Some(self.team_id)
+    }
 }
 
 /// `ChatGuideAck` (`guidance_id`, `error`).
@@ -550,11 +558,7 @@ async fn guide_authorize(
             tracing::error!(%error, "chat:guide subtask read failed");
             internal_error()
         })?;
-    let matching = subtask.is_some_and(|row| {
-        row.get::<i64>("task_id").ok().flatten() == Some(payload.task_id)
-            && row.get::<i64>("team_id").ok().flatten() == Some(payload.team_id)
-    });
-    if !matching {
+    if !subtask.is_some_and(|row| payload.matches_subtask(&row)) {
         return Ok(Err(guide_ack(None, Some("Subtask not found"))));
     }
     Ok(Ok(()))
@@ -722,6 +726,40 @@ fn uuid_hex() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn guidance_checks_subtask_ownership_with_qualified_column_labels() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value as SqlValue};
+        use crate::task_store::subtask_by_id_statement;
+
+        let fixture = MysqlRows::start(|_| {
+            let mut row = vec![("unused", SqlValue::Null); 23];
+            row[2] = ("subtasks_task_id", SqlValue::I64(10));
+            row[3] = ("subtasks_team_id", SqlValue::I32(7));
+            row
+        })
+        .await;
+        let row: MysqlRow = fixture
+            .mysql
+            .fetch_optional(subtask_by_id_statement("subtasks"), (20_i64,))
+            .await
+            .unwrap()
+            .unwrap();
+        let mut payload = GuidePayload::parse(&json!({
+            "task_id": 10,
+            "subtask_id": 20,
+            "team_id": 7,
+            "message": "Use three lines."
+        }))
+        .unwrap();
+
+        assert!(payload.matches_subtask(&row));
+        payload.task_id = 11;
+        assert!(!payload.matches_subtask(&row));
+        payload.task_id = 10;
+        payload.team_id = 8;
+        assert!(!payload.matches_subtask(&row));
+    }
 
     #[test]
     fn guidance_ack_keeps_both_keys() {

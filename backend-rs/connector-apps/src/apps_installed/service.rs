@@ -201,6 +201,51 @@ pub fn row_to_app(row: &KindRow) -> ConnectorApp {
     }
 }
 
+/// Minimal user identity read by connector visibility, grant lookup, and
+/// upstream user-context forwarding.
+pub(crate) trait AppUser {
+    fn user_id(&self) -> i64;
+    fn user_name(&self) -> &str;
+    fn role(&self) -> &str;
+}
+
+impl AppUser for UserRow {
+    fn user_id(&self) -> i64 {
+        self.users_id
+    }
+
+    fn user_name(&self) -> &str {
+        &self.users_user_name
+    }
+
+    fn role(&self) -> &str {
+        &self.users_role
+    }
+}
+
+impl AppUser for crate::auth::UserRow {
+    fn user_id(&self) -> i64 {
+        i64::from(self.id)
+    }
+
+    fn user_name(&self) -> &str {
+        &self.user_name
+    }
+
+    fn role(&self) -> &str {
+        &self.role
+    }
+}
+
+fn visible_apps<'a, U: AppUser + ?Sized>(
+    apps: &'a [ConnectorApp],
+    user: &U,
+) -> Vec<&'a ConnectorApp> {
+    apps.iter()
+        .filter(|app| is_visible_for_role(app, user.role()))
+        .collect()
+}
+
 /// `list_visible_apps`: enabled apps visible to the user's role.
 ///
 /// Shared with the connector-runtime tool listing, which applies the same
@@ -209,11 +254,11 @@ pub(crate) fn list_visible_apps<'a>(
     apps: &'a [ConnectorApp],
     user: &UserRow,
 ) -> Vec<&'a ConnectorApp> {
-    apps.iter().filter(|app| is_visible(app, user)).collect()
+    visible_apps(apps, user)
 }
 
 pub(crate) fn is_visible(app: &ConnectorApp, user: &UserRow) -> bool {
-    is_visible_for_role(app, &user.users_role)
+    is_visible_for_role(app, user.role())
 }
 
 pub(crate) fn is_visible_for_role(app: &ConnectorApp, role: &str) -> bool {
@@ -254,9 +299,21 @@ pub(crate) async fn connected_apps<'a, M>(
 where
     M: Mysql,
 {
+    connected_apps_for(mysql, apps, user).await
+}
+
+async fn connected_apps_for<'a, M, U>(
+    mysql: &M,
+    apps: &'a [ConnectorApp],
+    user: &U,
+) -> MysqlResult<Vec<&'a ConnectorApp>>
+where
+    M: Mysql,
+    U: AppUser + Sync + ?Sized,
+{
     let mut connected = Vec::new();
-    for app in list_visible_apps(apps, user) {
-        if app_connected(mysql, app, user.users_id).await? {
+    for app in visible_apps(apps, user) {
+        if app_connected(mysql, app, user.user_id()).await? {
             connected.push(app);
         }
     }
@@ -319,10 +376,22 @@ pub(crate) async fn session_headers<M>(
 where
     M: Mysql,
 {
+    session_headers_for(mysql, app, user).await
+}
+
+async fn session_headers_for<M, U>(
+    mysql: &M,
+    app: &ConnectorApp,
+    user: &U,
+) -> Result<(Vec<(String, String)>, Option<String>), SessionError>
+where
+    M: Mysql,
+    U: AppUser + Sync + ?Sized,
+{
     let mut attempted_access = None;
     let mut headers = provider_headers(app)?;
     if app.auth_type != "none" {
-        let row = db::find_connector_connection(mysql, &app.slug, user.users_id)
+        let row = db::find_connector_connection(mysql, &app.slug, user.user_id())
             .await
             .map_err(SessionError::Database)?;
         let mut connection = row.as_ref().map(ConnectorConnection::from_row);
@@ -344,7 +413,7 @@ where
             .as_ref()
             .is_some_and(|stored| connection::response(Some(stored)).status == "expired")
         {
-            match super::refresh::refresh(mysql, app, user.users_id).await {
+            match super::refresh::refresh(mysql, app, user.user_id()).await {
                 Ok(refreshed) => connection = Some(refreshed),
                 Err(error) => {
                     tracing::warn!(
@@ -386,9 +455,9 @@ where
     insert_header(
         &mut headers,
         "X-Wegent-Username",
-        user.users_user_name.clone(),
+        user.user_name().to_string(),
     );
-    insert_header(&mut headers, "X-Wegent-User-Id", user.users_id.to_string());
+    insert_header(&mut headers, "X-Wegent-User-Id", user.user_id().to_string());
     Ok((headers, attempted_access))
 }
 
@@ -437,18 +506,19 @@ fn insert_header(headers: &mut Vec<(String, String)>, name: &str, value: String)
 /// discovery fails are skipped with a warning, exactly like the source's
 /// `except HTTPException` branch. The connection lookup itself runs inside
 /// `_connected_apps`, outside that catch, so its failures propagate.
-async fn list_tools<M>(
+async fn list_tools<M, U>(
     mysql: &M,
     apps: &[ConnectorApp],
-    user: &UserRow,
+    user: &U,
 ) -> MysqlResult<HashMap<String, Vec<ConnectorTool>>>
 where
     M: Mysql,
+    U: AppUser + Sync + ?Sized,
 {
     // A present empty entry means discovery succeeded without any tools.
     // An absent entry means unavailable, where an existing cache is useful.
     let mut tools = HashMap::new();
-    for app in connected_apps(mysql, apps, user).await? {
+    for app in connected_apps_for(mysql, apps, user).await? {
         let mut app_tools = Vec::new();
         if app.transport == "http" {
             // `_http_tools`: inline `httpTools` definitions, filtered by the
@@ -484,9 +554,9 @@ where
         let row = if app.auth_type == "none" {
             None
         } else {
-            db::find_connector_connection(mysql, &app.slug, user.users_id).await?
+            db::find_connector_connection(mysql, &app.slug, user.user_id()).await?
         };
-        let (headers, attempted_access) = match session_headers(mysql, app, user).await {
+        let (headers, attempted_access) = match session_headers_for(mysql, app, user).await {
             Ok(headers) => headers,
             // `_upstream_tools` wraps configuration failures in its 502
             // `HTTPException`, which `list_tools` skips.
@@ -537,14 +607,15 @@ where
 }
 
 /// Build the response for `installed_apps`.
-pub async fn installed_apps<M>(
+pub(crate) async fn installed_apps<M, U>(
     mysql: &M,
     apps: &[ConnectorApp],
-    user: &UserRow,
+    user: &U,
     compact: bool,
 ) -> MysqlResult<InstalledResponse>
 where
     M: Mysql,
+    U: AppUser + Sync + ?Sized,
 {
     // `_tool_summaries_by_app` runs discovery before the projection loop.
     // Desktop synchronization must not contact lazy upstreams before an
@@ -576,13 +647,13 @@ where
     // the source) and keeps apps whose connection view is "connected" or
     // "expired"; expired apps stay visible with their cached tool summaries
     // so users can see the integration exists and re-authorize it.
-    let visible = list_visible_apps(apps, user);
+    let visible = visible_apps(apps, user);
     let mut items = Vec::new();
     for app in visible {
         let stored = if app.auth_type == "none" {
             None
         } else {
-            db::find_connector_connection(mysql, &app.slug, user.users_id)
+            db::find_connector_connection(mysql, &app.slug, user.user_id())
                 .await?
                 .as_ref()
                 .map(ConnectorConnection::from_row)

@@ -751,6 +751,7 @@ async function change(
 }
 
 function PlatformHarness({
+  onInvitedIssueViewed,
   accountScope = 'backend:account-7',
   templateStore,
   projectTemplateRequest,
@@ -780,6 +781,7 @@ function PlatformHarness({
   loadProjectCollaborationGroupGenerationModels,
   capabilities = { automation: false, dingtalkAitable: false },
 }: {
+  onInvitedIssueViewed?(): void
   accountScope?: string
   templateStore?: CollaborationPlatformHostAdapter['templateStore']
   projectTemplateRequest?: CollaborationPlatformHostAdapter['projectTemplateRequest']
@@ -811,6 +813,7 @@ function PlatformHarness({
 }) {
   const [location, setLocation] = useState(start)
   const host: CollaborationPlatformHostAdapter = {
+    onInvitedIssueViewed,
     accountScope,
     templateStore,
     projectTemplateRequest,
@@ -5720,6 +5723,22 @@ describe('CollaborationPlatformApp real component flow', () => {
   it.each(['pending', 'denied'])(
     'opens an invited Issue while project navigation is %s',
     async mode => {
+      const onInvitedIssueViewed = vi.fn()
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+      const intersections = new Map<Element, IntersectionObserverCallback>()
+      vi.stubGlobal(
+        'IntersectionObserver',
+        class {
+          constructor(private callback: IntersectionObserverCallback) {}
+          observe(element: Element) {
+            intersections.set(element, this.callback)
+          }
+          unobserve(element: Element) {
+            intersections.delete(element)
+          }
+          disconnect() {}
+        }
+      )
       const invited = { ...issue, invited_only: true, can_edit: true }
       const { api } = createApi({
         initialWorkspaces: [],
@@ -5737,6 +5756,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       await render(
         <PlatformHarness
           api={api}
+          onInvitedIssueViewed={onInvitedIssueViewed}
           start={{
             ...initialLocation,
             workspaceId: workspace.id,
@@ -5748,6 +5768,15 @@ describe('CollaborationPlatformApp real component flow', () => {
       expect(byTestId('cloud-todo-add-collaborator').hasAttribute('disabled')).toBe(false)
       expect(byTestId('collaboration-issue-comment')).toBeTruthy()
       expect(api.issues.get).toHaveBeenCalledWith(issue.id)
+      const panel = byTestId('collaboration-root')
+      const intersect = intersections.get(panel)
+      expect(intersect).toBeDefined()
+      expect(onInvitedIssueViewed).not.toHaveBeenCalled()
+      const entry = { isIntersecting: true, intersectionRatio: 1 } as IntersectionObserverEntry
+      intersect!([entry], {} as IntersectionObserver)
+      intersect!([entry], {} as IntersectionObserver)
+      expect(onInvitedIssueViewed).toHaveBeenCalledExactlyOnceWith()
+      visibility.mockRestore()
       expect(api.executions.list).not.toHaveBeenCalled()
     }
   )

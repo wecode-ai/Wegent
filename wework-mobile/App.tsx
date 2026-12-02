@@ -42,6 +42,7 @@ import { conversationPinTarget } from '@/domain/conversationActions'
 import { NativeErrorAlert } from '@/components/errors/NativeErrorAlert'
 import { PrivacyPolicyScreen } from '@/components/PrivacyPolicyScreen'
 import { beginMobileDiagnostic } from '@/services/mobileDiagnostics'
+import { OutputCopyContext, type RecordOutputCopy } from '@/telemetry/outputCopyContext'
 import { mobileTelemetry } from '@/telemetry/mobileTelemetry'
 import { parseMobileScreen } from '@/telemetry/events'
 import { mobileStartupElapsedMs } from '@/telemetry/startup'
@@ -69,6 +70,9 @@ type RuntimeStackParamList = {
 const RuntimeStack = createNativeStackNavigator<RuntimeStackParamList>()
 const mountDiagnostic = beginMobileDiagnostic('app-mount')
 
+const recordOutputCopy: RecordOutputCopy = outputKind =>
+  mobileTelemetry.track('mobile_ai_output_copied', { output_kind: outputKind })
+
 export default function App() {
   useMobileDiagnostics()
   const telemetry = useMobileTelemetryRuntime()
@@ -85,7 +89,9 @@ export default function App() {
       <KeyboardProvider>
         <PaperProvider theme={theme}>
           <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
-          <RuntimeApplication auth={auth} />
+          <OutputCopyContext.Provider value={recordOutputCopy}>
+            <RuntimeApplication auth={auth} />
+          </OutputCopyContext.Provider>
           {telemetry.ready && telemetry.available && !telemetry.asked && (
             <TelemetryConsentDialog
               snapshot={telemetry}
