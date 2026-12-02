@@ -850,7 +850,7 @@ Replace `MODEL_ID` with the model ID used by the model picker. The command start
 
 The test uses an isolated workspace and random values to verify conversation, follow-ups, MCP tool calls, skills, file editing, context recall after manual compaction, and image understanding. The selected service receives the test prompts and synthetic fixtures and may charge against its quota. Repeat `--real-model MODEL_ID` to verify multiple models in one run.
 
-The terminal reports each check, input, cached input, output, and reasoning tokens, and the cache hit rate. The per-turn rate divides cached input tokens by input tokens. The model summary weights all measured turns by input tokens. The runtime records missing cache details as zero. The report lists turns without usage data and counts measured turns in the model summary. The test instance data is removed on exit. Omit `--real-model` to run the mock-model version used by CI.
+The terminal reports each check, input, cached input, output, and reasoning tokens, and the cache hit rate. The per-turn rate divides cached input tokens by input tokens. The model summary weights all measured turns by input tokens. The runtime records missing cache details as zero. The report lists turns without usage data and counts measured turns in the model summary. The runner removes its temporary result directory after printing the report. On macOS it keeps the signature-verified test application in its cache. Omit `--real-model` to run the mock-model version used by CI.
 
 ## Responses API Mock
 

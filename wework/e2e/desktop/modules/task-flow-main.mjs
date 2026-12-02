@@ -1120,7 +1120,7 @@ async function main() {
   const runsProjectPluginE2E = DESKTOP_SEGMENT === 'project-ai-settings'
   await mkdir(resultDir, { recursive: true })
   await markDesktopE2EResultActive(resultDir, { ownerProcessId: process.pid })
-  console.log(`[desktop-e2e] result directory: ${resultDir}`)
+  console.log(`[desktop-e2e] ${realModel ? 'temporary ' : ''}result directory: ${resultDir}`)
   const workspacePath = join(resultDir, 'workspace')
   const secondaryProjectPath = join(resultDir, 'Codex', 'secondary-project-root')
   const composerProjectPath = join(resultDir, 'composer-project')
@@ -1926,7 +1926,11 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         `${JSON.stringify(control.modelRequests, null, 2)}\n`,
         'utf8'
       )
-      console.log(`Wework desktop extension scenario E2E passed. Evidence: ${resultDir}`)
+      console.log(
+        realModel
+          ? 'Wework desktop real-model scenario E2E passed.'
+          : `Wework desktop extension scenario E2E passed. Evidence: ${resultDir}`
+      )
       return
     }
 

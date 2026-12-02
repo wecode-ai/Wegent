@@ -9,8 +9,14 @@ export async function savedModelAppBinary(binaryPath) {
   if (process.platform !== 'darwin') return binaryPath
 
   const source = resolve(binaryPath, '..', '..', '..')
-  const resources = await readFile(join(source, 'Contents', '_CodeSignature', 'CodeResources'))
-  const signature = createHash('sha256').update(resources).digest('hex')
+  const [resources, executable] = await Promise.all([
+    readFile(join(source, 'Contents', '_CodeSignature', 'CodeResources')),
+    readFile(binaryPath),
+  ])
+  const signature = createHash('sha256')
+    .update(createHash('sha256').update(resources).digest())
+    .update(executable)
+    .digest('hex')
   const cache = join(homedir(), '.wegent', 'cache', 'wework-model-verification', signature)
   const destination = join(cache, 'WeWork.app')
   const binary = join(destination, 'Contents', 'MacOS', basename(binaryPath))

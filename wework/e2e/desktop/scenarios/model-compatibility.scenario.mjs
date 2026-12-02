@@ -50,7 +50,10 @@ async function waitForLiveReply(control, previousMessageId, timeoutMs) {
   )
   return {
     taskId: pane.currentRuntimeTask.taskId,
-    reply: await control.command('getText', ASSISTANT),
+    reply: await control.command(
+      'getText',
+      `${ASSISTANT}[data-message-id=${JSON.stringify(pane.messageSummary.lastMessage.id)}] [data-testid="assistant-message-content"]`
+    ),
   }
 }
 
@@ -132,7 +135,7 @@ export function createDesktopScenario({
         'clickWhenEnabled',
         `${row} [data-testid="project-new-conversation-button"]`
       )
-      if (realModel) await selectE2EModel(control, realModel, [])
+      if (realModel) await selectE2EModel(control, realModel, [], '', null)
       else await selectE2EModel(control)
       const send = async (prompt, expected, attach) => {
         await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: prompt })

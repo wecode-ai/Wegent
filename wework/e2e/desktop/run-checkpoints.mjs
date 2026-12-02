@@ -110,7 +110,9 @@ function runTaskFlow(args, env, label) {
       const text = chunk.toString()
       destination.write(text)
       outputTail = `${outputTail}${text}`.slice(-12_000)
-      const resultDirMatch = outputTail.match(/\[desktop-e2e] result directory: ([^\r\n]+)/)
+      const resultDirMatch = outputTail.match(
+        /\[desktop-e2e] (?:temporary )?result directory: ([^\r\n]+)/
+      )
       if (resultDirMatch) resultDir = resultDirMatch[1].trim()
       if (captureStderr) stderrTail = `${stderrTail}${text}`.slice(-12_000)
     }

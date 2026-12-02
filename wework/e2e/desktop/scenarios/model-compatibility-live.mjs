@@ -123,30 +123,30 @@ export function createLiveModelCompatibility({
     async verifyProtocols(control, send, timeoutMs) {
       const turn = (name, prompt, expected, budget = TEXT_TURN_BUDGET, verify) =>
         check(name, async row => {
-          await verifyTurn(row, send, prompt, expected, budget)
-          await verify?.().catch(error => {
+          const result = await verifyTurn(row, send, prompt, expected, budget)
+          await verify?.(result).catch(error => {
             row.failure ??= error.message
           })
         })
 
       await turn(
         'mcp',
-        'Call the compatibility MCP tool probe_environment and repeat its full MCP_RECEIPT line.',
+        'Call mcp__compatibility__probe_environment once with no arguments. Discover only this tool if needed. Reply with its full MCP_RECEIPT line.',
         'MCP_RECEIPT:',
         TOOL_TURN_BUDGET,
-        async () => {
+        async ({ reply }) => {
           assert.equal(mcp.receipts.length, 1, 'The MCP tool must be called exactly once')
-          await control.command('waitFor', '[data-testid="message-assistant"]', {
-            text: `MCP_RECEIPT:${mcp.receipts[0].receipt}`,
-            timeoutMs: uiTimeoutMs,
-          })
+          assert.ok(
+            reply.includes(`MCP_RECEIPT:${mcp.receipts[0].receipt}`),
+            'The reply must contain the tool receipt'
+          )
         }
       )
       await turn('skill', `Use $${SKILL} and follow its instructions.`, skillCode, TOOL_TURN_BUDGET)
       const editCode = `EDIT-${code}`
       await turn(
         'edit-file',
-        `Replace the entire content of compatibility.txt with ${editCode} and a trailing newline. Use the file editing tool. Reply with ${editCode} after editing.`,
+        `Use apply_patch to replace the single line Before in compatibility.txt with ${editCode}, preserving the trailing newline. Discover only apply_patch if needed. Reply with ${editCode} after editing.`,
         editCode,
         TOOL_TURN_BUDGET,
         async () => {
