@@ -514,6 +514,26 @@ export function createDesktopScenario({
           { label: 'cloud', rpc: cloudRpc, deviceId: CLOUD_DEVICE_ID },
           context
         )
+        const cloudIssue = await request(`/v1/loop-items/${cloud.issueId}`)
+        const detailTitle = `${CONTENT} [data-testid="cloud-todo-detail-title"]`
+        await selectCollaborationProjectView(control, CONTENT, 'board')
+        await control.command('clickWhenEnabled', `${CONTENT} [data-testid="cloud-todo-card-${cloud.issueId}"]`, {
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', detailTitle, { visible: true, timeoutMs: uiTimeoutMs })
+        assert.equal(await control.command('getValue', detailTitle), cloudIssue.title)
+        await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+        await chooseStandInExecutionDevice(control, CLOUD_DEVICE_ID, uiTimeoutMs, () =>
+          assertStandInAccountDevice(user.id, CLOUD_DEVICE_ID, uiTimeoutMs, cloudEnvironment)
+        )
+        await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-board"]')
+        await control.command('waitFor', detailTitle, { visible: true, timeoutMs: uiTimeoutMs })
+        assert.equal(await control.command('getValue', detailTitle), cloudIssue.title)
+        assert.deepEqual(
+          (await bindings(cloudIssue)).map(row => [row.device_id, row.task_id]),
+          [[CLOUD_DEVICE_ID, cloud.taskId]],
+          'Returning from the assistant must preserve the original cloud Issue execution'
+        )
         assignmentDelivery = { local, cloud }
       } finally {
         socket.disconnect()
