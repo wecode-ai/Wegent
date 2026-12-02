@@ -83,6 +83,7 @@ interface BrowserEntry {
   bounds: BrowserBounds
   visible: boolean
   requestedUrl: string | null
+  requestedUrlOwner?: symbol
   previewDisplayUrl: string | null
   previewSourceUrl: string | null
   deviceMetrics: BrowserDeviceMetricsController
@@ -90,6 +91,8 @@ interface BrowserEntry {
   historyVisit: { id: string | null } | null
   historyGeneration: number
   navigationRevision: number
+  activeNavigationToken: number
+  managedNavigationOwner: { token: number; sawStart: boolean } | null
   initialNavigation: boolean
   navigationCompletion: Promise<void>
   pendingLocalNavigation?: symbol
@@ -520,6 +523,8 @@ export class EmbeddedBrowserManager {
       historyVisit: null,
       historyGeneration: this.historyGeneration,
       navigationRevision: 0,
+      activeNavigationToken: 0,
+      managedNavigationOwner: null,
       initialNavigation: true,
       navigationCompletion: Promise.resolve(),
       scripts: new BrowserScriptEvaluator(contents),
@@ -606,6 +611,7 @@ export class EmbeddedBrowserManager {
       entry.navigationError = null
       if (url !== entry.previewDisplayUrl) {
         entry.requestedUrl = url
+        entry.requestedUrlOwner = undefined
         entry.previewDisplayUrl = null
         entry.previewSourceUrl = null
       }
@@ -619,13 +625,21 @@ export class EmbeddedBrowserManager {
       if (!isMainFrame || code === NAVIGATION_ABORTED_ERROR_CODE) return
       this.recordNavigationFailure(entry, code, message, validatedURL || entry.requestedUrl)
     })
-    contents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => {
+    contents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
       if (isMainFrame) {
         entry.navigationRevision += 1
         this.agentApprovals.cancelLabel(entry.label)
         entry.navigationError = null
         entry.historyVisit = null
         entry.historyGeneration = this.historyGeneration
+        if (!isInPlace) {
+          if (entry.managedNavigationOwner && !entry.managedNavigationOwner.sawStart) {
+            entry.managedNavigationOwner.sawStart = true
+          } else {
+            entry.managedNavigationOwner = null
+            entry.activeNavigationToken += 1
+          }
+        }
       }
     })
     contents.on('did-finish-load', () => {
@@ -647,6 +661,7 @@ export class EmbeddedBrowserManager {
     if (input.navigateExisting && entry.contents.getURL() !== input.url) {
       const url = validBrowserUrl(input.url)
       entry.requestedUrl = url
+      entry.requestedUrlOwner = undefined
       await this.load(entry, url)
     }
     return this.state(entry.label)
@@ -658,11 +673,41 @@ export class EmbeddedBrowserManager {
     entry.visible = visible
   }
 
-  async navigate(label: string, url: string): Promise<void> {
+  guestIdentity(label: string): number | null {
+    const entry = this.entries.get(requiredLabel(label))
+    if (!entry || entry.contents.isDestroyed()) return null
+    return entry.contents.id
+  }
+
+  navigationToken(label: string): number | null {
+    const entry = this.entries.get(requiredLabel(label))
+    if (!entry || entry.contents.isDestroyed()) return null
+    return entry.activeNavigationToken
+  }
+
+  async navigate(
+    label: string,
+    url: string,
+    options?: { signal?: AbortSignal; deadlineEpochMs?: number }
+  ): Promise<void> {
     const entry = this.required(label)
     const normalizedUrl = validBrowserUrl(url)
+    if (options?.signal?.aborted) throw new Error('Browser operation cancelled')
+    if (options?.deadlineEpochMs !== undefined && performance.now() >= options.deadlineEpochMs) {
+      throw new Error('Timed out waiting for embedded browser navigation')
+    }
+    const callOwner = Symbol('navigate-requested-url')
     entry.requestedUrl = normalizedUrl
-    await this.load(entry, normalizedUrl)
+    entry.requestedUrlOwner = callOwner
+    try {
+      await this.load(entry, normalizedUrl, options)
+    } catch (error) {
+      if (entry.requestedUrlOwner === callOwner) {
+        entry.requestedUrl = this.currentVisibleUrl(entry)
+        entry.requestedUrlOwner = undefined
+      }
+      throw error
+    }
     // Browser lifecycle events are not guaranteed to reach the renderer when
     // a preserved panel is hidden and shown again. Publish the authoritative
     // post-navigation state so bridge-driven navigation always updates its UI.
@@ -696,6 +741,98 @@ export class EmbeddedBrowserManager {
 
   reload(label: string): void {
     this.required(label).contents.reload()
+  }
+
+  async reloadAndWait(label: string, timeoutMs = 10_000, signal?: AbortSignal): Promise<void> {
+    const entry = this.required(label)
+    const contents = entry.contents
+    if (signal?.aborted) throw new Error('Browser operation cancelled')
+    if (contents.isDestroyed()) throw new Error('Browser closed during reload')
+    const token = ++entry.activeNavigationToken
+    entry.managedNavigationOwner = { token, sawStart: false }
+    await new Promise<void>((resolve, reject) => {
+      let settled = false
+      const cleanup = () => {
+        clearTimeout(timer)
+        contents.removeListener('did-start-navigation', onDidStartNavigation)
+        contents.removeListener('did-finish-load', onFinish)
+        contents.removeListener('did-fail-load', onFail)
+        contents.removeListener('did-fail-provisional-load', onFail)
+        contents.removeListener('destroyed', onDestroyed)
+        signal?.removeEventListener('abort', onAbort)
+        if (entry.managedNavigationOwner?.token === token) {
+          entry.managedNavigationOwner = null
+        }
+      }
+      const finish = (error?: Error) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        if (error) reject(error)
+        else resolve()
+      }
+      const onDidStartNavigation = (
+        _event: unknown,
+        _url: string,
+        isInPlace: boolean,
+        isMainFrame: boolean
+      ) => {
+        if (!isMainFrame || isInPlace) return
+        if (entry.activeNavigationToken !== token) {
+          finish(new Error('Embedded browser reload was superseded by another navigation'))
+        }
+      }
+      const onFinish = () => {
+        if (entry.activeNavigationToken !== token) {
+          finish(new Error('Embedded browser reload was superseded by another navigation'))
+          return
+        }
+        finish()
+      }
+      const onFail = (
+        _event: unknown,
+        code: number,
+        message: string,
+        _url: string,
+        isMainFrame: boolean
+      ) => {
+        if (!isMainFrame) return
+        if (code === NAVIGATION_ABORTED_ERROR_CODE) {
+          finish(new Error('Embedded browser reload was superseded or aborted'))
+          return
+        }
+        finish(new Error(message || `Reload failed with error code ${code}`))
+      }
+      const onDestroyed = () => finish(new Error('Browser closed during reload'))
+      const onAbort = () => {
+        if (entry.activeNavigationToken === token && !contents.isDestroyed()) {
+          contents.stop()
+        }
+        finish(new Error('Browser operation cancelled'))
+      }
+      const timer = setTimeout(() => {
+        if (entry.activeNavigationToken === token && !contents.isDestroyed()) {
+          contents.stop()
+        }
+        finish(new Error('Timed out waiting for embedded browser reload'))
+      }, timeoutMs)
+
+      contents.on('did-start-navigation', onDidStartNavigation)
+      contents.on('did-finish-load', onFinish)
+      contents.on('did-fail-load', onFail)
+      contents.on('did-fail-provisional-load', onFail)
+      contents.on('destroyed', onDestroyed)
+      signal?.addEventListener('abort', onAbort, { once: true })
+      contents.reload()
+    })
+  }
+
+  stopNavigation(label: string, expectedToken?: number, expectedGuestId?: number): void {
+    const entry = this.entries.get(requiredLabel(label))
+    if (!entry || entry.contents.isDestroyed()) return
+    if (expectedGuestId !== undefined && entry.contents.id !== expectedGuestId) return
+    if (expectedToken !== undefined && entry.activeNavigationToken !== expectedToken) return
+    entry.contents.stop()
   }
 
   goBack(label: string): void {
@@ -848,6 +985,12 @@ export class EmbeddedBrowserManager {
     // Hidden guests can execute Electron's script while leaving its isolated-world
     // reply Promise pending. Return the main-world result through Chromium instead.
     return this.required(label).scripts.evaluate(expression, options)
+  }
+
+  async withDebuggerSession<T>(label: string, operation: () => Promise<T>): Promise<T> {
+    const entry = this.entries.get(requiredLabel(label))
+    if (!entry || entry.contents.isDestroyed()) return operation()
+    return withDebuggerSession(entry.contents, () => operation())
   }
 
   async inspectUploadTarget(
@@ -1236,9 +1379,11 @@ export class EmbeddedBrowserManager {
   waitForAgentCursorArrival(
     label: string,
     moveSequence: number,
-    timeoutMs = 2_500
+    timeoutMs = 1_500
   ): Promise<boolean> {
     const normalizedLabel = requiredLabel(label)
+    const entry = this.entries.get(normalizedLabel)
+    if (entry && !entry.visible) return Promise.resolve(true)
     if ((this.agentCursorArrivals.get(normalizedLabel) ?? 0) >= moveSequence) {
       return Promise.resolve(true)
     }
@@ -1528,12 +1673,32 @@ export class EmbeddedBrowserManager {
     this.emit('page-state', this.state(entry.label) as unknown as Record<string, unknown>)
   }
 
-  private load(entry: BrowserEntry, url: string): Promise<void> {
-    entry.navigationCompletion = this.loadPage(entry, url)
-    return entry.navigationCompletion
+  private load(
+    entry: BrowserEntry,
+    url: string,
+    options?: { signal?: AbortSignal; deadlineEpochMs?: number }
+  ): Promise<void> {
+    const token = ++entry.activeNavigationToken
+    const completion = this.loadPage(entry, url, token, options)
+    // Keep entry.navigationCompletion non-rejecting for waitForNavigation callers
+    // while still propagating cancellation/timeout errors to navigate() callers.
+    entry.navigationCompletion = completion.catch(() => undefined)
+    return completion
   }
 
-  private async loadPage(entry: BrowserEntry, url: string): Promise<void> {
+  private async loadPage(
+    entry: BrowserEntry,
+    url: string,
+    token: number,
+    options?: { signal?: AbortSignal; deadlineEpochMs?: number }
+  ): Promise<void> {
+    const assertBeforeLoad = () => {
+      if (options?.signal?.aborted) throw new Error('Browser operation cancelled')
+      if (options?.deadlineEpochMs !== undefined && performance.now() >= options.deadlineEpochMs) {
+        throw new Error('Timed out waiting for embedded browser navigation')
+      }
+    }
+    const superseded = () => entry.activeNavigationToken !== token || entry.contents.isDestroyed()
     const localFile = url.startsWith('file:')
     if (localFile) {
       console.info('[embedded-browser-local-navigation]', {
@@ -1541,10 +1706,18 @@ export class EmbeddedBrowserManager {
         stage: 'preparing',
       })
     }
+    let onAbort: (() => void) | null = null
     try {
+      assertBeforeLoad()
       const navigation = await prepareLocalFileNavigation(url)
+      assertBeforeLoad()
+      if (superseded()) {
+        if (options) throw new Error('Embedded browser navigation was superseded')
+        return
+      }
       if (navigation.kind === 'blocked') {
         entry.requestedUrl = this.currentVisibleUrl(entry)
+        entry.requestedUrlOwner = undefined
         this.emit('local-file-preview', {
           label: entry.label,
           nativeLabel: entry.nativeLabel,
@@ -1552,14 +1725,31 @@ export class EmbeddedBrowserManager {
         })
         return
       }
-      entry.previewDisplayUrl = navigation.kind === 'preview' ? navigation.displayUrl : null
-      entry.previewSourceUrl = navigation.kind === 'preview' ? navigation.sourceUrl : null
       if (entry.contents.session === session.fromPartition(EMBEDDED_BROWSER_PARTITION)) {
         await copyDshBrowserAuthentication(
           session.defaultSession,
           entry.contents.session,
           navigation.displayUrl
         )
+      }
+      assertBeforeLoad()
+      if (superseded()) {
+        if (options) throw new Error('Embedded browser navigation was superseded')
+        return
+      }
+      const previousPreviewDisplayUrl = entry.previewDisplayUrl
+      const previousPreviewSourceUrl = entry.previewSourceUrl
+      entry.previewDisplayUrl = navigation.kind === 'preview' ? navigation.displayUrl : null
+      entry.previewSourceUrl = navigation.kind === 'preview' ? navigation.sourceUrl : null
+      const restorePreviewMappingIfStillCurrent = () => {
+        if (
+          entry.activeNavigationToken === token &&
+          previousPreviewDisplayUrl !== null &&
+          entry.contents.getURL() === previousPreviewDisplayUrl
+        ) {
+          entry.previewDisplayUrl = previousPreviewDisplayUrl
+          entry.previewSourceUrl = previousPreviewSourceUrl
+        }
       }
       if (localFile) {
         console.info('[embedded-browser-local-navigation]', {
@@ -1568,7 +1758,21 @@ export class EmbeddedBrowserManager {
           preview: navigation.kind === 'preview',
         })
       }
-      await entry.contents.loadURL(navigation.displayUrl)
+      entry.managedNavigationOwner = { token, sawStart: false }
+      if (options?.signal) {
+        onAbort = () => {
+          if (entry.activeNavigationToken === token && !entry.contents.isDestroyed()) {
+            entry.contents.stop()
+          }
+        }
+        options.signal.addEventListener('abort', onAbort, { once: true })
+      }
+      try {
+        await entry.contents.loadURL(navigation.displayUrl)
+      } catch (loadError) {
+        restorePreviewMappingIfStillCurrent()
+        throw loadError
+      }
       if (localFile) {
         console.info('[embedded-browser-local-navigation]', {
           contentsId: entry.contents.id,
@@ -1576,14 +1780,48 @@ export class EmbeddedBrowserManager {
         })
       }
     } catch (error) {
+      if (
+        options &&
+        error instanceof Error &&
+        (error.message === 'Browser operation cancelled' ||
+          error.message === 'Timed out waiting for embedded browser navigation' ||
+          error.message === 'Embedded browser navigation was superseded')
+      ) {
+        throw error
+      }
       if (!entry.navigationError) {
         const message = error instanceof Error ? error.message : String(error)
         const code = Number(message.match(/\((-?\d+)\)/)?.[1] ?? -2)
         // loadURL rejects with ERR_ABORTED when a newer navigation supersedes
-        // this one. The winning navigation reports its own outcome, so an
-        // aborted load must not leave a sticky failure on the entry.
-        if (code === NAVIGATION_ABORTED_ERROR_CODE) return
+        // this one or when this caller cancelled its own load. Propagate
+        // caller-initiated cancellation so navigate() rolls back requestedUrl
+        // without recording a sticky navigation failure.
+        if (options?.signal?.aborted) {
+          throw new Error('Browser operation cancelled', { cause: error })
+        }
+        if (
+          options?.deadlineEpochMs !== undefined &&
+          performance.now() >= options.deadlineEpochMs
+        ) {
+          throw new Error('Timed out waiting for embedded browser navigation', { cause: error })
+        }
+        if (entry.activeNavigationToken !== token) {
+          if (options) {
+            throw new Error('Embedded browser navigation was superseded', { cause: error })
+          }
+          return
+        }
+        if (code === NAVIGATION_ABORTED_ERROR_CODE) {
+          return
+        }
         this.recordNavigationFailure(entry, code, message, url)
+      }
+    } finally {
+      if (onAbort && options?.signal) {
+        options.signal.removeEventListener('abort', onAbort)
+      }
+      if (entry.managedNavigationOwner?.token === token) {
+        entry.managedNavigationOwner = null
       }
     }
   }
@@ -1717,7 +1955,7 @@ async function waitForState(
   const deadline = Date.now() + timeoutMs
   while (Date.now() <= deadline) {
     if (await predicate()) return
-    await new Promise(resolve => setTimeout(resolve, 50))
+    await new Promise(resolve => setTimeout(resolve, 20))
   }
   throw new Error(message)
 }

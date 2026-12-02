@@ -10,7 +10,7 @@
   // Evaluate the untrusted predicate outside the catch below, under the engine's
   // read-only guard. The host distinguishes ordinary JS exceptions from a safety rejection.
   const expressionMatched = guarded ? Boolean(input.evaluateExpression()) : undefined
-  const quietMs = clampNumber(input.quietMs || input.options?.quietMs, 0, 5000, 250)
+  const quietMs = clampNumber(input.quietMs || input.options?.quietMs, 0, 5000, 120)
   const condition = normalizeCondition(input, expressionMatched)
   const waitId = String(input.waitId || JSON.stringify(condition))
   if (input.probeMode === 'prepare') {
@@ -38,10 +38,11 @@
   }
 
   try {
-    const observed = observe(condition)
+    const observed = observe(condition, false)
     const matched = evaluateCondition(condition, observed, waitState.initial, quietMs)
     if (matched.ok) {
       if (!guarded) completeWaitState()
+      observed.textSample = trimText(document.body?.innerText || '', 500)
       return {
         ok: true,
         kind: 'browser.wait',
@@ -138,7 +139,23 @@
       !Array.isArray(request.options.condition)
         ? request.options.condition
         : {}
+    // Keep the fresh literal object without spread/Object.assign: V8's
+    // throwOnSideEffect read-only guard rejects CopyDataProperties.
     const condition = optionCondition
+    if (
+      typeof condition.selector === 'string' &&
+      condition.selector &&
+      !condition.selectorAttached &&
+      !condition.selectorVisible
+    ) {
+      condition.selectorAttached = condition.selector
+    }
+    if (typeof condition.text === 'string' && condition.text && !condition.textVisible) {
+      condition.textVisible = condition.text
+    }
+    if (typeof condition.url === 'string' && condition.url && !condition.urlIncludes) {
+      condition.urlIncludes = condition.url
+    }
     if (request.selector && !condition.selectorAttached && !condition.selectorVisible) {
       condition.selectorAttached = request.selector
     }
@@ -163,17 +180,21 @@
     return condition
   }
 
-  function observe(currentCondition) {
+  function observe(currentCondition, includeTextSample = false) {
     const target = resolveConditionTarget(currentCondition)
+    const lastDomActivityAt =
+      input.options?.sinceLastAction === true
+        ? Math.max(Number(agent.lastDomMutationAt || 0), Number(agent.lastActionAt || 0))
+        : Number(agent.lastDomMutationAt || 0)
     return {
       url: location.href,
       title: document.title || '',
       readyState: document.readyState,
       domRevision: Number(agent.domRevision || 0),
       viewportRevision: Number(agent.viewportRevision || 0),
-      domQuietMs: Math.max(0, performance.now() - Number(agent.lastDomMutationAt || 0)),
+      domQuietMs: Math.max(0, performance.now() - lastDomActivityAt),
       viewportQuietMs: Math.max(0, performance.now() - Number(agent.lastViewportMutationAt || 0)),
-      textSample: trimText(document.body?.innerText || '', 500),
+      textSample: includeTextSample ? trimText(document.body?.innerText || '', 500) : '',
       target: target.summary,
     }
   }
