@@ -32,6 +32,7 @@ from app.api.endpoints.issue_assignment_actions import (
 from app.core.config import settings
 from app.core.security import (
     get_current_user,
+    get_current_user_flexible_for_executor,
     get_current_user_jwt_apikey_tasktoken,
     get_current_user_optional,
 )
@@ -247,7 +248,7 @@ def list_my_work(
 def list_loop_item_collaborators(
     item_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_flexible_for_executor),
 ) -> list[LoopItemCollaboratorResponse]:
     collaborators = loop_item_service.list_collaborators(db, item_id, current_user.id)
     return [
@@ -1297,7 +1298,7 @@ def bind_loop_item_task(
     item_id: str,
     values: LoopItemTaskBind,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_flexible_for_executor),
 ) -> LoopItemTaskBindingResponse:
     external_loop_item_provider.ensure_shadow(db, item_id, current_user.id)
     binding = loop_item_service.bind_task(db, item_id, values, current_user.id)

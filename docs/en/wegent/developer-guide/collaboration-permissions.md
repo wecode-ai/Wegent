@@ -539,6 +539,14 @@ conversation identity. `test_stand_in_issue_replies.py` and Executor
 CI's stand-in Issue-conversation scenario covers real execution with duplicate
 desktop aliases.
 
+Project Issue intake authenticates the current account with an Executor's
+personal API key or a desktop login JWT. Project discovery, inbox events,
+collaborator reads and task binding continue to check current project access,
+recipient identity, Issue access and execution permission, and binding device
+ownership. The CI `stand-in-cloud` scenario uses a backend-issued personal API
+key for the remote Executor from assignment intake through public reply. The
+permission contract tests cover Developer and Viewer decisions with both credentials.
+
 Cloud hosts and remote devices confirmed by the Backend device catalog use their
 exact registered identity for task metadata without a desktop-alias identity RPC.
 This path requires an exact match between the requested ID and catalog record;

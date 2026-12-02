@@ -11,7 +11,7 @@ use super::{
     ProjectListRow, WorkspaceContext, collaboration_access, members, project_access_point_statement,
 };
 use crate::ProjectState;
-use crate::auth::SessionUser;
+use crate::auth::{RuntimeAccount, SessionUser};
 use crate::http_compat::FastApiError;
 
 /// `_parent_contexts`: the parent `CollaborationWorkspace` of every listed
@@ -199,25 +199,13 @@ impl CloudProjectListQuery {
 #[brz_http_server::get("/api/v1/cloud-projects", group = project_coordination)]
 async fn list_cloud_projects(
     #[inject(state)] state: &ProjectState,
-    #[auth] current_user: SessionUser,
+    #[auth] current_user: RuntimeAccount,
     query: brz_http_server::Query<CloudProjectListQuery>,
 ) -> Result<collaboration_access::CollaborativeProjectList, FastApiError> {
-    cloud_projects(state, &current_user, &query).await
-}
-
-/// Handler body for `GET /api/v1/cloud-projects`.
-///
-/// Mirrors `app.api.endpoints.cloud_projects.list_cloud_projects` ->
-/// Resolve projects, effective roles, provenance and parent navigation in one read.
-async fn cloud_projects(
-    state: &ProjectState,
-    current_user: &SessionUser,
-    params: &CloudProjectListQuery,
-) -> Result<collaboration_access::CollaborativeProjectList, FastApiError> {
-    let workspace_id = params.validated()?;
+    let workspace_id = query.validated()?;
     let projects = collaboration_access::authorized_projects(
         &state.mysql,
-        current_user.0.id,
+        current_user.id,
         None,
         workspace_id,
     )
@@ -226,7 +214,7 @@ async fn cloud_projects(
 
     let items = projects
         .iter()
-        .map(|project| project.response(current_user.0.id, &current_user.0.user_name))
+        .map(|project| project.response(current_user.id, &current_user.user_name))
         .collect();
 
     Ok(collaboration_access::CollaborativeProjectList { items })
