@@ -112,7 +112,16 @@ const workspaceOpenerIconCache = new Map<string, Promise<string | null>>()
 function loadWorkspaceOpenerIcon(path: string): Promise<string | null> {
   const cached = workspaceOpenerIconCache.get(path)
   if (cached) return cached
-  const icon = loadPlatformWorkspaceOpenerIcon(path)
+  const icon = loadPlatformWorkspaceOpenerIcon(path).then(
+    value => {
+      if (!value) workspaceOpenerIconCache.delete(path)
+      return value
+    },
+    error => {
+      workspaceOpenerIconCache.delete(path)
+      throw error
+    }
+  )
   workspaceOpenerIconCache.set(path, icon)
   return icon
 }

@@ -280,6 +280,12 @@ describe('local workspace openers', () => {
             JSON.stringify({
               clients: [
                 {
+                  client_id: 'client:remote',
+                  connection_state: 'connected',
+                  info: { kind: 'app', platform: 'macos' },
+                  principal: { kind: 'peer', transport: 'tcp', display: 'other-mac' },
+                },
+                {
                   client_id: 'client:lost',
                   connection_state: 'lost',
                   info: { kind: 'app', platform: 'macos' },
@@ -288,6 +294,7 @@ describe('local workspace openers', () => {
                   client_id: 'client:app',
                   connection_state: 'connected',
                   info: { kind: 'app', platform: 'macos' },
+                  principal: { kind: 'peer', transport: 'unix', display: 'local' },
                 },
               ],
             }),
@@ -467,6 +474,62 @@ describe('local workspace openers', () => {
         detached: true,
         stdio: 'ignore',
       })
+    }
+  )
+
+  test.runIf(process.platform === 'darwin')(
+    'rejects an invalid Rex session listing instead of creating a session',
+    async () => {
+      const rexApp = '/Applications/Rex.app'
+      const rexCli = join(
+        homedir(),
+        'Library',
+        'Application Support',
+        'com.superlogical.rex',
+        'RexServer',
+        'Versions',
+        'Current',
+        'Rex Server.app',
+        'Contents',
+        'MacOS',
+        'rex'
+      )
+      accessMock.mockImplementation(async path => {
+        if (path === rexApp || path === rexCli) return
+        throw new Error('Path is not installed')
+      })
+      const newCalls: string[][] = []
+      execFileMock.mockImplementation((...args: unknown[]) => {
+        const file = String(args[0])
+        const commandArgs = Array.isArray(args[1]) ? args[1].map(String) : []
+        const rexArgs = commandArgs[0] === '-S' ? commandArgs.slice(2) : commandArgs
+        const callback = args.at(-1)
+        if (typeof callback !== 'function') return undefined
+        if (file === '/usr/bin/mdfind') {
+          callback(new Error('Spotlight result is unavailable'), '', '')
+          return undefined
+        }
+        if (file === rexCli && commandArgs[0] === 'whoami') {
+          callback(null, JSON.stringify({ endpoint: 'unix:///tmp/wework-rex.sock' }), '')
+          return undefined
+        }
+        if (file === rexCli && rexArgs[0] === 'ls') {
+          callback(null, JSON.stringify({}), '')
+          return undefined
+        }
+        if (file === rexCli && rexArgs[0] === 'new') {
+          newCalls.push(rexArgs)
+          callback(null, JSON.stringify({ session_id: 'session:test' }), '')
+          return undefined
+        }
+        callback(new Error('Not found'), '', '')
+        return undefined
+      })
+
+      await expect(openLocalWorkspace('rex', '/workspace/rex')).rejects.toThrow(
+        'Rex session listing did not include sessions'
+      )
+      expect(newCalls).toHaveLength(0)
     }
   )
 
@@ -659,13 +722,13 @@ describe('local workspace openers', () => {
       })
       expect(shortcutScans).toBe(2)
       expect(retained.find(opener => opener.id === 'zed')).toEqual(
-        expect.objectContaining({ available: true, shortcutError: 'Shortcut scan failed' })
+        expect.objectContaining({ available: true, shortcutError: 'shortcut_discovery_failed' })
       )
 
       const cached = await listLocalWorkspaceOpeners()
       expect(shortcutScans).toBe(2)
       expect(cached.find(opener => opener.id === 'zed')).toEqual(
-        expect.objectContaining({ available: true, shortcutError: 'Shortcut scan failed' })
+        expect.objectContaining({ available: true, shortcutError: 'shortcut_discovery_failed' })
       )
     } finally {
       if (platform) Object.defineProperty(process, 'platform', platform)
@@ -695,7 +758,7 @@ describe('local workspace openers', () => {
       const fresh = await importFreshOpeners()
       const openers = await fresh.listLocalWorkspaceOpeners()
       expect(openers.find(opener => opener.id === 'vscode')).toEqual(
-        expect.objectContaining({ available: true, shortcutError: 'Shortcut folder unavailable' })
+        expect.objectContaining({ available: true, shortcutError: 'shortcut_discovery_failed' })
       )
       expect(openers.find(opener => opener.id === 'file-manager')).toEqual(
         expect.objectContaining({ available: true })
@@ -835,6 +898,51 @@ describe('local workspace openers', () => {
         detached: true,
         stdio: 'ignore',
       })
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform)
+    }
+  })
+
+  test('keeps a newer refresh failure when an older scan succeeds later', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    const pendingScans: Array<(error: unknown, stdout?: string) => void> = []
+    execFileMock.mockImplementation((...args: unknown[]) => {
+      const file = String(args[0])
+      const callback = args.at(-1)
+      if (typeof callback !== 'function') return undefined
+      if (file === 'powershell.exe') {
+        pendingScans.push((error, stdout) => callback(error, stdout, ''))
+      } else {
+        callback(new Error('Not found'), '', '')
+      }
+      return undefined
+    })
+    accessMock.mockImplementation(async candidate => {
+      if (candidate === 'C:\\Old\\zed.exe') return
+      throw new Error('Path is not installed')
+    })
+    try {
+      const fresh = await importFreshOpeners()
+      const oldList = fresh.listLocalWorkspaceOpeners()
+      await vi.waitFor(() => expect(pendingScans).toHaveLength(1))
+      const refreshedList = fresh.listLocalWorkspaceOpeners(undefined, undefined, {
+        refreshWindowsShortcuts: true,
+      })
+      await vi.waitFor(() => expect(pendingScans).toHaveLength(2))
+
+      pendingScans[1](new Error('Refresh scan failed'))
+      pendingScans[0](null, 'zed.exe\tC:\\Old\\zed.exe\n')
+      await oldList
+      await refreshedList
+
+      const cached = await fresh.listLocalWorkspaceOpeners()
+      expect(cached.find(opener => opener.id === 'zed')).toEqual(
+        expect.objectContaining({
+          available: true,
+          shortcutError: 'shortcut_discovery_failed',
+        })
+      )
     } finally {
       if (platform) Object.defineProperty(process, 'platform', platform)
     }

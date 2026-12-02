@@ -1920,6 +1920,7 @@
     "workspace_openers_reset": "恢复默认",
     "workspace_openers_save_failed": "无法保存更改。",
     "workspace_openers_save_failed_hint": "请确认此设备允许 Wework 使用本地存储，然后重试。",
+    "workspace_openers_shortcut_discovery_failed": "Wework 无法读取 Windows 开始菜单快捷方式，部分已安装应用可能未显示。",
     "workspace_openers_move_up": "上移 {{name}}",
     "workspace_openers_move_down": "下移 {{name}}",
     "workspace_openers_show_action": "显示 {{name}}",

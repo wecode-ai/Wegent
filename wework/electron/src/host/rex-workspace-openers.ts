@@ -110,7 +110,9 @@ async function listRexSessions(
   const parsed: unknown = JSON.parse(stdout)
   const sessions =
     parsed && typeof parsed === 'object' && 'sessions' in parsed ? parsed.sessions : undefined
-  if (!Array.isArray(sessions)) return []
+  if (!Array.isArray(sessions)) {
+    throw new Error('Rex session listing did not include sessions')
+  }
   return sessions.flatMap(session => {
     if (!session || typeof session !== 'object') return []
     const sessionId = 'session_id' in session ? session.session_id : undefined
@@ -159,7 +161,7 @@ async function waitForRexAppClient(rexCli: string, server: string): Promise<stri
         throw new Error('Rex client listing did not include clients')
       }
       listedClients = true
-      const appClient = clients.find(
+      const appClients = clients.filter(
         client =>
           client &&
           typeof client === 'object' &&
@@ -174,6 +176,12 @@ async function waitForRexAppClient(rexCli: string, server: string): Promise<stri
           'client_id' in client &&
           typeof client.client_id === 'string'
       )
+      const localAppClient = appClients.find(isLocalRexClient)
+      const appClient =
+        localAppClient ??
+        (appClients.some(client => client && typeof client === 'object' && 'principal' in client)
+          ? undefined
+          : appClients[0])
       if (appClient && typeof appClient === 'object' && 'client_id' in appClient) {
         return String(appClient.client_id)
       }
@@ -188,6 +196,20 @@ async function waitForRexAppClient(rexCli: string, server: string): Promise<stri
     throw new Error(`Rex app client discovery failed: ${detail}`, { cause: discoveryError })
   }
   throw new Error('Rex app client is not connected')
+}
+
+function isLocalRexClient(client: unknown): boolean {
+  if (!client || typeof client !== 'object' || !('principal' in client)) return false
+  const principal = client.principal
+  if (!principal || typeof principal !== 'object') return false
+  if ('transport' in principal && principal.transport !== 'unix') return false
+  if ('uid' in principal) {
+    const uid = process.getuid?.()
+    if (typeof uid === 'number' && typeof principal.uid === 'number' && principal.uid !== uid) {
+      return false
+    }
+  }
+  return true
 }
 
 async function resolveRexServer(rexCli: string): Promise<string> {

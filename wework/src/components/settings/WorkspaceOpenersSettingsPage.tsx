@@ -1,5 +1,6 @@
 import { useLocalWorkspaceOpeners } from '@/hooks/useLocalWorkspaceOpeners'
 import { useTranslation } from '@/hooks/useTranslation'
+import { workspaceOpenerShortcutErrorMessage } from '@/lib/workspace-opener-errors'
 import { localWorkspaceOpenerLabel } from '@/lib/local-workspace-openers'
 import {
   orderWorkspaceOpeners,
@@ -47,7 +48,10 @@ export function WorkspaceOpenersSettingsPage() {
   const hasLoadedCatalog = snapshot.data !== undefined
   const refreshPending = snapshot.status === 'loading'
   const initialLoading = !hasLoadedCatalog && (refreshPending || !snapshot.settled)
-  const shortcutError = snapshot.data?.find(opener => opener.shortcutError)?.shortcutError
+  const shortcutError = workspaceOpenerShortcutErrorMessage(
+    snapshot.data?.find(opener => opener.shortcutError)?.shortcutError,
+    t
+  )
   const hasDisplayPreferences =
     displayPreferences.hidden.length > 0 || displayPreferences.displayOrder.length > 0
 
@@ -257,7 +261,7 @@ export function WorkspaceOpenersSettingsPage() {
       />
 
       {pendingSave && (
-        <SettingsGroup data-testid="workspace-openers-save-error">
+        <SettingsGroup role="alert" data-testid="workspace-openers-save-error">
           <SettingsRow
             label={
               <span className="text-destructive">

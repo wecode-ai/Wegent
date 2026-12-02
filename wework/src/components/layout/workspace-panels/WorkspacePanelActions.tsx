@@ -30,7 +30,10 @@ import { configuredWorkspacePath } from '@/lib/project-workspace'
 import { navigateTo } from '@/lib/navigation'
 import { cn } from '@/lib/utils'
 import { findWorkbenchDevice, getProjectDeviceId } from '@/lib/workbench-device'
-import { workspaceOpenerErrorMessage } from '@/lib/workspace-opener-errors'
+import {
+  workspaceOpenerErrorMessage,
+  workspaceOpenerShortcutErrorMessage,
+} from '@/lib/workspace-opener-errors'
 import {
   resolveWorkspaceOpener,
   setPreferredWorkspaceOpener,
@@ -123,7 +126,10 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
   const openerLoadError =
     openers.status === 'error'
       ? String(openers.error)
-      : openers.data?.find(opener => opener.shortcutError)?.shortcutError
+      : workspaceOpenerShortcutErrorMessage(
+          openers.data?.find(opener => opener.shortcutError)?.shortcutError,
+          t
+        )
   const handleChooseOther = async () => {
     const picked = await pickLocalWorkspaceOpenerExe()
     if (picked) {

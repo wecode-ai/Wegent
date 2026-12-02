@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'vitest'
-import { workspaceOpenerErrorMessage } from './workspace-opener-errors'
+import {
+  workspaceOpenerErrorMessage,
+  workspaceOpenerShortcutErrorMessage,
+} from './workspace-opener-errors'
 
 const translate = (key: string) => key
 
@@ -38,6 +41,24 @@ describe('workspace opener error messages', () => {
         translate
       )
     ).toBe('workbench.workspace_opener_target_missing')
+  })
+
+  test('keeps target-missing guidance when the path matches Rex CLI wording', () => {
+    expect(
+      workspaceOpenerErrorMessage(
+        new Error('Workspace target not found: /work/rex cli was not found/readme.md'),
+        'VS Code',
+        translate
+      )
+    ).toBe('workbench.workspace_opener_target_missing')
+  })
+
+  test('localizes the shortcut discovery status without exposing host detail', () => {
+    expect(workspaceOpenerShortcutErrorMessage('shortcut_discovery_failed', translate)).toBe(
+      'workbench.workspace_openers_shortcut_discovery_failed'
+    )
+    expect(workspaceOpenerShortcutErrorMessage(undefined, translate)).toBeUndefined()
+    expect(workspaceOpenerShortcutErrorMessage('raw host error', translate)).toBe('raw host error')
   })
 
   test('explains how to recover when Rex cannot activate its new session', () => {

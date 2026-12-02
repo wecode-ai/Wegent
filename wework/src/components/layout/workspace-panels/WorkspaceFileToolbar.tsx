@@ -10,7 +10,10 @@ import {
   type LocalWorkspaceOpenerId,
 } from '@/lib/local-workspace-openers'
 import { normalizeWorkspaceSeparators } from '@/lib/workspace-file-contract'
-import { workspaceOpenerErrorMessage } from '@/lib/workspace-opener-errors'
+import {
+  workspaceOpenerErrorMessage,
+  workspaceOpenerShortcutErrorMessage,
+} from '@/lib/workspace-opener-errors'
 import {
   resolveWorkspaceOpener,
   setPreferredWorkspaceOpener,
@@ -141,7 +144,10 @@ export function WorkspaceFileToolbar({
       ? []
       : null
   const shortcutError = local
-    ? openerSnapshot.data?.find(opener => opener.shortcutError)?.shortcutError
+    ? workspaceOpenerShortcutErrorMessage(
+        openerSnapshot.data?.find(opener => opener.shortcutError)?.shortcutError,
+        t
+      )
     : undefined
   const visibleShortcutError =
     dismissedShortcutError &&
@@ -222,7 +228,8 @@ export function WorkspaceFileToolbar({
         const failedOpener = openers?.find(item => item.id === opener)
         const label = failedOpener ? localWorkspaceOpenerLabel(failedOpener, t) : opener
         setActionError(workspaceOpenerErrorMessage(error, label, t))
-        void openerSnapshot.refresh()
+        const detail = error instanceof Error ? error.message : String(error)
+        if (!/workspace target not found/i.test(detail)) void openerSnapshot.refresh()
       }
     } else {
       await run(() => openLocalFile(filePath))

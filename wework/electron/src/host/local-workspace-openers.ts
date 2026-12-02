@@ -462,6 +462,9 @@ const WORKSPACE_OPENER_STORE = 'local-workspace-openers.json'
 let windowsShortcutTargets: Promise<Map<string, string>> | null = null
 let windowsShortcutRefresh: Promise<Map<string, string>> | null = null
 let windowsShortcutError: unknown
+let windowsShortcutScanSequence = 0
+let windowsShortcutSuccessScanSequence = 0
+let windowsShortcutErrorScanSequence = 0
 
 export async function listLocalWorkspaceOpeners(
   dataDirectory?: string,
@@ -526,7 +529,7 @@ export async function listLocalWorkspaceOpeners(
     const catalog = discovery?.error
       ? availability.map(opener => ({
           ...opener,
-          shortcutError: errorMessage(discovery.error),
+          shortcutError: 'shortcut_discovery_failed',
         }))
       : availability
     return withFileManager(catalog, await fileManagerAvailability(loadIcon))
@@ -560,19 +563,12 @@ export async function openLocalWorkspace(
   if (process.platform === 'win32') {
     const opener = WINDOWS_OPENERS.find(candidate => candidate.id === openerId)
     const executables = dataDirectory ? await readWindowsExecutableOverrides(dataDirectory) : {}
-    const builtInTerminal = openerId === 'cmd' || openerId === 'powershell'
     const shortcutDiscovery = createLazyWindowsShortcutDiscovery(false)
     const detectedCommand = opener
-      ? await resolveWindowsExecutable(
-          opener,
-          executables,
-          builtInTerminal
-            ? () => Promise.resolve(new Map())
-            : async () => {
-                const result = await shortcutDiscovery.start()
-                return result.targets
-              }
-        )
+      ? await resolveWindowsExecutable(opener, executables, async () => {
+          const result = await shortcutDiscovery.start()
+          return result.targets
+        })
       : null
     const command =
       detectedCommand ??
@@ -888,16 +884,15 @@ async function resolveWindowsShortcutDiscovery(
 }
 
 function loadWindowsShortcutTargets(): Promise<Map<string, string>> {
+  const scanSequence = ++windowsShortcutScanSequence
   const request = scanWindowsShortcutTargets().then(
     targets => {
-      if (windowsShortcutTargets === request) {
-        windowsShortcutTargets = Promise.resolve(targets)
-        windowsShortcutError = undefined
-      }
+      recordWindowsShortcutScanSuccess(scanSequence)
+      if (windowsShortcutTargets === request) windowsShortcutTargets = Promise.resolve(targets)
       return targets
     },
     error => {
-      if (windowsShortcutTargets === request) windowsShortcutError = error
+      recordWindowsShortcutScanFailure(scanSequence, error)
       throw error
     }
   )
@@ -905,17 +900,31 @@ function loadWindowsShortcutTargets(): Promise<Map<string, string>> {
   return request
 }
 
+function recordWindowsShortcutScanSuccess(scanSequence: number): void {
+  if (scanSequence < windowsShortcutSuccessScanSequence) return
+  windowsShortcutSuccessScanSequence = scanSequence
+  if (scanSequence > windowsShortcutErrorScanSequence) windowsShortcutError = undefined
+}
+
+function recordWindowsShortcutScanFailure(scanSequence: number, error: unknown): void {
+  if (scanSequence < windowsShortcutSuccessScanSequence) return
+  if (scanSequence < windowsShortcutErrorScanSequence) return
+  windowsShortcutError = error
+  windowsShortcutErrorScanSequence = scanSequence
+}
+
 function refreshWindowsShortcutTargets(): Promise<Map<string, string>> {
   if (windowsShortcutRefresh) return windowsShortcutRefresh
+  const scanSequence = ++windowsShortcutScanSequence
   const request = scanWindowsShortcutTargets()
     .then(
       targets => {
         windowsShortcutTargets = Promise.resolve(targets)
-        windowsShortcutError = undefined
+        recordWindowsShortcutScanSuccess(scanSequence)
         return targets
       },
       error => {
-        windowsShortcutError = error
+        recordWindowsShortcutScanFailure(scanSequence, error)
         throw error
       }
     )

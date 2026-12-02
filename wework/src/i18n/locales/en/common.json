@@ -1923,6 +1923,7 @@
     "workspace_openers_reset": "Reset",
     "workspace_openers_save_failed": "Changes could not be saved.",
     "workspace_openers_save_failed_hint": "Check that this device allows Wework to use local storage, then retry.",
+    "workspace_openers_shortcut_discovery_failed": "Wework could not read Windows Start Menu shortcuts, so some installed apps may be missing.",
     "workspace_openers_move_up": "Move {{name}} up",
     "workspace_openers_move_down": "Move {{name}} down",
     "workspace_openers_show_action": "Show {{name}}",

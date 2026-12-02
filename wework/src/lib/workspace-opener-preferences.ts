@@ -51,7 +51,15 @@ export function getWorkspaceOpenerDisplayPreferences(): WorkspaceOpenerDisplayPr
     return cachedDisplayPreferences
   }
   if (raw === cachedDisplayRaw) return cachedDisplayPreferences
-  const preferences = readPreferences()
+  let preferences: OpenerPreferences = {}
+  if (raw !== null) {
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object') preferences = parsed as OpenerPreferences
+    } catch {
+      preferences = {}
+    }
+  }
   cachedDisplayRaw = raw
   cachedDisplayPreferences = {
     displayOrder: stringArray(preferences.displayOrder),

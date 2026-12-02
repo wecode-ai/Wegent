@@ -574,10 +574,14 @@ export async function openLocalFileInWorkspaceApp(
   }
   const trimmedPath = path.trim()
   if (!trimmedPath) throw new Error('Local file path is empty')
-  const { getPreferredWorkspaceOpener, resolveWorkspaceOpener } =
-    await import('./workspace-opener-preferences')
+  const {
+    getPreferredWorkspaceOpener,
+    getWorkspaceOpenerDisplayPreferences,
+    resolveWorkspaceOpener,
+  } = await import('./workspace-opener-preferences')
+  const hidden = new Set(getWorkspaceOpenerDisplayPreferences().hidden)
   const available = (await listLocalWorkspaceOpeners())
-    .filter(item => item.available)
+    .filter(item => item.available && !hidden.has(item.id))
     .map(item => item.id)
   const opener = resolveWorkspaceOpener(available, getPreferredWorkspaceOpener(workspacePath))
   if (!opener) throw new Error('No available file opener')
