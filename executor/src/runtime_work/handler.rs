@@ -163,6 +163,7 @@ mod mcp_app_source;
 mod mcp_approval_context;
 mod mcp_apps;
 mod notifications;
+mod orphan_archives;
 mod personal_pipeline;
 mod personal_stand_in;
 mod platform_continuation;

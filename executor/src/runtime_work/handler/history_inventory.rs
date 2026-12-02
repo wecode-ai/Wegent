@@ -93,11 +93,18 @@ pub(super) fn history_batch(
             |row| row.get(0),
         )?;
         if !has_family {
+            let completed_at = terminal_timestamp(&file).unwrap_or_else(|error| {
+                log_executor_event(
+                    "Guardian tail unavailable",
+                    &[("error", error.to_string()), ("thread_id", id.clone())],
+                );
+                None
+            });
             batch.independent.push(Guardian {
                 id,
                 parent,
                 updated_at,
-                completed_at: terminal_timestamp(&file)?,
+                completed_at,
             });
         }
     }

@@ -900,6 +900,8 @@ impl RuntimeWorkRpcHandler {
 
 pub(super) fn codex_thread_is_already_deleted(error: &str, thread_id: &str) -> bool {
     error.contains(&format!("thread not found: {thread_id}"))
+        || (codex_error_is_missing_rollout(error, thread_id)
+            && super::orphan_archives::index_is_absent(thread_id).unwrap_or(false))
 }
 
 fn codex_thread_has_fork_history_reference(error: &str) -> bool {

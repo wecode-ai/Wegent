@@ -77,7 +77,7 @@ may still need recovery:
   `~/.wework/codex` and `~/.wework/apps/<namespace>/codex` without deleting
   installed marketplaces.
 
-The Executor maintains local history after startup, after permanent deletion and hourly. Paging snapshots in both `transcript-transfers/` directories expire after 24 hours. Archiving preserves the conversation and its Guardian review history. Permanently deleting the parent triggers collection of its Guardian threads. Independent Guardian history is collected after its last review has ended and aged past 30 days. Legacy rollout paths are repaired when a file in the current Home has matching session metadata.
+The Executor maintains local history after startup, after permanent deletion and hourly. Paging snapshots in both `transcript-transfers/` directories expire after 24 hours. Archiving preserves the conversation and its Guardian review history. Permanently deleting the parent triggers collection of its Guardian threads. Independent Guardian history is collected after its last review has ended and aged past 30 days. Legacy rollout paths are repaired when a file in the current Home has matching session metadata. Archived index entries are removed only when there is no rollout, local history, or task reference. The first-message and preview fields belong to the index and are removed with it.
 
 `workspace/worktrees/` contains task data rather than disposable cache. Its
 lifecycle is driven by archived tasks and the Worktree retention settings, with

@@ -69,17 +69,30 @@ impl RuntimeWorkRpcHandler {
         };
         let mut cursor = String::new();
         loop {
-            let home = home.to_owned();
+            let batch_home = home.to_owned();
             let db = state.join("state_5.sqlite");
             let legacy = legacy.clone();
             let batch = tokio::task::spawn_blocking(move || {
-                super::history_inventory::history_batch(&home, &db, legacy.as_deref(), &cursor)
+                super::history_inventory::history_batch(
+                    &batch_home,
+                    &db,
+                    legacy.as_deref(),
+                    &cursor,
+                )
             })
             .await
             .map_err(|err| err.to_string())?
             .map_err(|err| err.to_string())?;
             if batch.cursor.is_empty() {
-                return Ok(());
+                let home = home.to_owned();
+                let store = self.store.clone();
+                let tasks = self.task_store_path.clone();
+                return tokio::task::spawn_blocking(move || {
+                    super::orphan_archives::collect(&home, &state, &store, &tasks)
+                })
+                .await
+                .map_err(|err| err.to_string())?
+                .map_err(|err| err.to_string());
             }
             cursor = batch.cursor;
             for guardian in batch.independent {

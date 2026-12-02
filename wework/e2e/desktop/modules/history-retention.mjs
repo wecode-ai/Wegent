@@ -86,6 +86,41 @@ export async function seedHistoryRetention(executorHome, sqliteHome, parent) {
     const expired = await seed(null, 31, true)
     const recent = await seed(null, 29, true)
     const unfinished = await seed(null, 31, false)
+    const orphan = randomUUID()
+    const projected = randomUUID()
+    const bound = randomUUID()
+    const active = randomUUID()
+    db.prepare('ATTACH DATABASE ? AS history').run(join(sqliteHome, 'thread_history_1.sqlite'))
+    db.prepare('ATTACH DATABASE ? AS tasks').run(join(executorHome, 'data', 'tasks.sqlite'))
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const insert = db.prepare(`INSERT INTO threads
+        (id, rollout_path, archived, created_at, updated_at, source, model_provider, cwd,
+         title, sandbox_policy, approval_mode, first_user_message, preview)
+        SELECT ?, ?, ?, created_at, updated_at, source, model_provider, cwd, title,
+               sandbox_policy, approval_mode, 'first message', 'preview' FROM threads WHERE id=?`)
+      for (const id of [orphan, projected, bound, active]) {
+        insert.run(
+          id,
+          join(executorHome, 'codex', 'archived_sessions', `missing-${id}.jsonl`),
+          Number(id !== active),
+          parent
+        )
+      }
+      db.prepare('INSERT INTO history.thread_history_projection_state VALUES (?, 128, 1)').run(
+        projected
+      )
+      db.prepare(
+        `INSERT INTO tasks.loop_items
+        (id, resource_type, task_id, created_at, updated_at)
+        VALUES (?, 'task_binding', ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+      ).run(randomUUID(), bound)
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    const indexed = id => Boolean(db.prepare('SELECT 1 FROM threads WHERE id=?').get(id))
     const snapshots = []
     for (const root of ['data', 'runtime-work']) {
       const directory = join(executorHome, root, 'transcript-transfers', 'retention-fixture')
@@ -103,11 +138,13 @@ export async function seedHistoryRetention(executorHome, sqliteHome, parent) {
     return {
       async verifyExpired() {
         await waitForValue(
-          () => !exists(expired) && snapshots.every(({ old }) => !existsSync(old)),
+          () =>
+            !indexed(orphan) && !exists(expired) && snapshots.every(({ old }) => !existsSync(old)),
           Boolean,
-          'Expired Guardian and both expired snapshot roots must be collected',
+          'The empty archive, expired Guardian and both expired snapshots must be collected',
           20000
         )
+        for (const id of [projected, bound, active]) assert.ok(indexed(id), id)
         for (const item of [linked, recent, unfinished]) assert.ok(existsSync(item.path))
         for (const { fresh } of snapshots) assert.ok(existsSync(fresh))
       },
