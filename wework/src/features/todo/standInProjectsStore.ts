@@ -19,7 +19,9 @@ import {
 import { getStandInAccountStopIntent, localStopGeneration } from './standInLocalInstanceSource'
 
 interface AccountScope {
+  configuredPrimary: string | undefined
   primaryDeviceId: string | undefined
+  reachableDevices: Set<string>
   rolesByDevice: Map<string, Set<string>>
   definedRoleIds: Set<string>
   retiredRoleIds: Set<string>
@@ -47,46 +49,96 @@ export function isStandInProjectAutomatic(row: StandInProjectSettings): boolean 
   return row.enabled && row.handlingPolicy?.automatic !== false
 }
 
+function collectReachableDevices(
+  devices: DeviceInfo[],
+  localDeviceId: string,
+  account?: PersonalAssistantAccount
+): Set<string> {
+  const reachable = new Set<string>()
+  const add = (deviceId: string) => {
+    if (!deviceId) return
+    if (account && getStandInAccountStopIntent(account, deviceId, devices)) return
+    reachable.add(deviceId)
+  }
+  for (const device of devices) {
+    if (device.status !== 'online' && device.status !== 'busy') continue
+    add(device.device_type === 'local' && localDeviceId ? localDeviceId : device.device_id)
+  }
+  add(localDeviceId)
+  return reachable
+}
+
 function resolveAccountScope(
   account: PersonalAssistantAccount,
   localDeviceId: string,
-  devices: DeviceInfo[],
-  onlineIds: ReadonlySet<string>
+  devices: DeviceInfo[]
 ): AccountScope {
+  const reachableDevices = collectReachableDevices(devices, localDeviceId, account)
   const configuredPrimary = configuredPrimaryStandInDevice(account)
-  const isReachable = (deviceId: string) =>
-    (deviceId === localDeviceId || onlineIds.has(deviceId)) &&
-    !getStandInAccountStopIntent(account, deviceId, devices)
   const rawPrimary = resolveReachableStandInDevice(configuredPrimary, localDeviceId, devices)
-  const primaryDeviceId = rawPrimary && isReachable(rawPrimary) ? rawPrimary : undefined
+  const primaryDeviceId = rawPrimary && reachableDevices.has(rawPrimary) ? rawPrimary : undefined
   const retiredRoleIds = new Set(account.retiredRoleIds)
   const definedRoleIds = new Set(account.definitions.map(entry => entry.roleId))
   const rolesByDevice = new Map<string, Set<string>>()
+  const grantRole = (deviceId: string, roleId: string) => {
+    const roles = rolesByDevice.get(deviceId) ?? new Set<string>()
+    roles.add(roleId)
+    rolesByDevice.set(deviceId, roles)
+  }
   for (const definition of account.definitions) {
     if (definition.roleId !== '@primary' && retiredRoleIds.has(definition.roleId)) continue
     const candidate =
       definition.bot.spec?.execution_policy?.environment_id?.trim() || configuredPrimary
+    if (!candidate) {
+      for (const deviceId of reachableDevices) grantRole(deviceId, definition.roleId)
+      continue
+    }
     const resolved = resolveReachableStandInDevice(candidate, localDeviceId, devices)
-    if (!resolved || !isReachable(resolved)) continue
-    const roles = rolesByDevice.get(resolved) ?? new Set<string>()
-    roles.add(definition.roleId)
-    rolesByDevice.set(resolved, roles)
+    if (!resolved || !reachableDevices.has(resolved)) continue
+    grantRole(resolved, definition.roleId)
   }
-  return { primaryDeviceId, rolesByDevice, definedRoleIds, retiredRoleIds }
+  return {
+    configuredPrimary,
+    primaryDeviceId,
+    reachableDevices,
+    rolesByDevice,
+    definedRoleIds,
+    retiredRoleIds,
+  }
+}
+
+function rowRunsOnDevice(
+  row: StandInProjectSettings,
+  deviceId: string,
+  localDeviceId: string,
+  devices: DeviceInfo[]
+): boolean {
+  const configured = row.executionDeviceId?.trim()
+  if (!configured || configured === deviceId) return true
+  return resolveReachableStandInDevice(configured, localDeviceId, devices) === deviceId
 }
 
 function isRoleAuthorizedOnDevice(
   scope: AccountScope | null,
   deviceId: string,
-  row: StandInProjectSettings
+  row: StandInProjectSettings,
+  localDeviceId: string,
+  devices: DeviceInfo[]
 ): boolean {
+  if (!rowRunsOnDevice(row, deviceId, localDeviceId, devices)) return false
   if (!scope) return true
+  if (!scope.reachableDevices.has(deviceId)) return false
   const roleId = row.id ?? '@primary'
-  if (scope.retiredRoleIds.has(roleId)) return false
+  if (roleId !== '@primary' && scope.retiredRoleIds.has(roleId)) return false
+  if (roleId === '@primary') {
+    return scope.configuredPrimary ? scope.primaryDeviceId === deviceId : true
+  }
   if (scope.definedRoleIds.has(roleId)) {
     return scope.rolesByDevice.get(deviceId)?.has(roleId) ?? false
   }
-  return scope.primaryDeviceId === deviceId
+  // Non-retired secondary roles absent from cloud definitions are device-owned,
+  // matching executor's cloud_account_authorizes_role semantics.
+  return true
 }
 
 async function resolveFallbackLocalTarget(
@@ -121,11 +173,6 @@ async function resolveStandInProjectTargets(
   if (userId === LOCAL_USER.id) {
     return { targets: localDeviceId ? [localDeviceId] : [], accountScope: null }
   }
-  const onlineIds = new Set(
-    devices
-      .filter(device => device.status === 'online' || device.status === 'busy')
-      .map(device => device.device_id)
-  )
   if (services.personalAssistantAccountApi) {
     try {
       const account =
@@ -133,20 +180,14 @@ async function resolveStandInProjectTargets(
           ? accountOverride
           : await services.personalAssistantAccountApi.get()
       if (!account) return { targets: [], accountScope: null }
-      const accountScope = resolveAccountScope(account, localDeviceId, devices, onlineIds)
-      return { targets: [...accountScope.rolesByDevice.keys()], accountScope }
+      const accountScope = resolveAccountScope(account, localDeviceId, devices)
+      return { targets: [...accountScope.reachableDevices], accountScope }
     } catch {
       const targets = await resolveFallbackLocalTarget(services, localDeviceId, userId)
       return { targets, accountScope: null }
     }
   }
-  const targets = new Set<string>()
-  for (const device of devices) {
-    if (device.status !== 'online' && device.status !== 'busy') continue
-    targets.add(device.device_type === 'local' && localDeviceId ? localDeviceId : device.device_id)
-  }
-  if (localDeviceId) targets.add(localDeviceId)
-  return { targets: [...targets], accountScope: null }
+  return { targets: [...collectReachableDevices(devices, localDeviceId)], accountScope: null }
 }
 
 /** Device responses merge only saves made since that read began. */
@@ -195,12 +236,14 @@ export function createStandInProjectsStore(services: WorkbenchServices, userId: 
         !activeTargets.has(deviceId)
       )
         return
-      const authorized = rows.filter(row => isRoleAuthorizedOnDevice(accountScope, deviceId, row))
+      const authorized = rows.filter(row =>
+        isRoleAuthorizedOnDevice(accountScope, deviceId, row, localDeviceId, devices)
+      )
       const changed = [...changes.values()].filter(
         change =>
           change.mutation > startedAt &&
           change.deviceId === deviceId &&
-          isRoleAuthorizedOnDevice(accountScope, deviceId, change.value)
+          isRoleAuthorizedOnDevice(accountScope, deviceId, change.value, localDeviceId, devices)
       )
       const replacements = new Map(changed.map(change => [rowKey(change.value), change.value]))
       rowsByDevice.set(deviceId, [
@@ -236,7 +279,9 @@ export function createStandInProjectsStore(services: WorkbenchServices, userId: 
       activeTargets = nextTargets
       accountScope = resolved.accountScope
       for (const [deviceId, rows] of [...rowsByDevice.entries()]) {
-        const authorized = rows.filter(row => isRoleAuthorizedOnDevice(accountScope, deviceId, row))
+        const authorized = rows.filter(row =>
+          isRoleAuthorizedOnDevice(accountScope, deviceId, row, localDeviceId, devices)
+        )
         if (authorized.length !== rows.length) {
           if (authorized.length) rowsByDevice.set(deviceId, authorized)
           else rowsByDevice.delete(deviceId)
@@ -250,7 +295,11 @@ export function createStandInProjectsStore(services: WorkbenchServices, userId: 
     const unsubscribe = subscribeStandInSettings(value => {
       if (!current() || value.userId !== userId) return
       const targetDeviceId = findTargetDevice(value.executionDeviceId)
-      if (!targetDeviceId || !isRoleAuthorizedOnDevice(accountScope, targetDeviceId, value)) return
+      if (
+        !targetDeviceId ||
+        !isRoleAuthorizedOnDevice(accountScope, targetDeviceId, value, localDeviceId, devices)
+      )
+        return
       const scopedKey = `${targetDeviceId}:${rowKey(value)}`
       changes.set(scopedKey, { deviceId: targetDeviceId, value, mutation: ++mutation })
       const existing = rowsByDevice.get(targetDeviceId) ?? []

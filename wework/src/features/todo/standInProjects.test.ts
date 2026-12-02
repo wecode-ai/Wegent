@@ -147,15 +147,77 @@ describe('stand-in project badge store', () => {
     const store = createStandInProjectsStore(services, 7)
     const unsubscribe = store.subscribe(devices, () => {})
     await vi.waitFor(() => {
-      expect(list).toHaveBeenCalledTimes(1)
+      expect(list).toHaveBeenCalledTimes(2)
     })
 
+    expect(list).toHaveBeenCalledWith(7, 'electron-mac')
     expect(list).toHaveBeenCalledWith(7, 'remote-exec')
     const automatic = store
       .getSnapshot()
       .filter(row => row.userId === 7 && isStandInProjectAutomatic(row))
       .map(row => row.projectId)
     expect(automatic).toEqual(['auto-project'])
+    unsubscribe()
+  })
+
+  it('keeps badges for device-owned secondary roles on the old device after @primary moves', async () => {
+    const list = vi.fn(async (_userId: number, deviceId: string) => {
+      if (deviceId === 'electron-mac') {
+        return [
+          projectRow({
+            id: '@primary',
+            projectId: 'stale-primary-project',
+            executionDeviceId: 'electron-mac',
+          }),
+          projectRow({
+            id: 'cloud-moved-role',
+            projectId: 'cloud-moved-project',
+            executionDeviceId: 'electron-mac',
+          }),
+          projectRow({
+            id: 'redirected-local-role',
+            projectId: 'redirected-local-project',
+            executionDeviceId: 'remote-exec',
+          }),
+          projectRow({
+            id: 'legacy-secondary',
+            projectId: 'legacy-secondary-project',
+            executionDeviceId: 'electron-mac',
+          }),
+        ]
+      }
+      return []
+    })
+    const services = {
+      getLocalRuntimeSidebarIdentity: async () => ({ deviceId: 'electron-mac' }),
+      personalAssistantAccountApi: {
+        get: async () =>
+          makeAccount([
+            { roleId: '@primary', executionDeviceId: 'remote-exec' },
+            { roleId: 'cloud-moved-role', executionDeviceId: 'remote-exec' },
+          ]),
+      },
+      standInApi: { list },
+    } as unknown as WorkbenchServices
+
+    const store = createStandInProjectsStore(services, 7)
+    const unsubscribe = store.subscribe(devices, () => {})
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().map(row => row.projectId)).toEqual(['legacy-secondary-project'])
+    })
+
+    publishPersonalAssistantAccount(
+      makeAccount(
+        [
+          { roleId: '@primary', executionDeviceId: 'remote-exec' },
+          { roleId: 'cloud-moved-role', executionDeviceId: 'remote-exec' },
+        ],
+        { retiredRoleIds: ['legacy-secondary'] }
+      )
+    )
+    await vi.waitFor(() => {
+      expect(store.getSnapshot()).toEqual([])
+    })
     unsubscribe()
   })
 
