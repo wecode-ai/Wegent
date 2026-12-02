@@ -10,11 +10,18 @@ export async function verifyArchivedStandInNotification({
   taskId,
   userId,
   uiTimeoutMs,
+  assignmentNotice,
+  rpc = (method, payload) => requestExecutor(control, method, payload, uiTimeoutMs),
 }) {
-  const rpc = (method, payload) => requestExecutor(control, method, payload, uiTimeoutMs)
-  const inbox = await request('/v1/wework-notifications?category=collaboration')
-  const notice = inbox.items.find(row => row.payload.itemId === issueId)
-  assert.ok(notice, 'The archived execution must have its original assignment notification')
+  const notice =
+    assignmentNotice ??
+    (await request('/v1/wework-notifications?category=collaboration')).items.find(
+      row => row.payload.itemId === issueId
+    )
+  assert.ok(
+    notice?.payload.humanAssignmentId,
+    'The archived execution must have its original assignment notification'
+  )
   const assignments = [
     { projectId, itemId: issueId, humanAssignmentId: notice.payload.humanAssignmentId },
   ]

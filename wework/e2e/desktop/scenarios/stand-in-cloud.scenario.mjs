@@ -1,3 +1,4 @@
+import { verifyArchivedStandInNotification } from '../modules/stand-in-archived-notification.mjs'
 import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import {
   openProjectStandIn,
@@ -610,6 +611,24 @@ export function createDesktopScenario({
           [[cloud.deviceId, cloud.taskId]],
           'Following up after a notification must keep the original Issue binding'
         )
+        const requestsBeforeArchive = agentRequests
+        await verifyArchivedStandInNotification({
+          control,
+          request,
+          projectId: String(project.id),
+          issueId: cloudIssue.id,
+          taskId: cloud.taskId,
+          userId: user.id,
+          uiTimeoutMs,
+          assignmentNotice: notice,
+          rpc: cloudRpc,
+        })
+        assert.deepEqual(
+          (await bindings(cloudIssue)).map(row => [row.device_id, row.task_id]),
+          [[cloud.deviceId, cloud.taskId]],
+          'The archived notification must retain the original cloud Issue binding'
+        )
+        assert.equal(agentRequests, requestsBeforeArchive, 'The archived assignment ran again')
         assignmentDelivery = { local, cloud }
       } finally {
         socket.disconnect()
