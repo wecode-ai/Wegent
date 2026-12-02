@@ -344,17 +344,33 @@ fn archived_items_keep_the_selected_installation_route() {
 }
 
 #[test]
-fn proposal_reads_can_return_null_without_accepting_invalid_runtime_responses() {
+fn optional_reads_can_return_null_without_accepting_invalid_runtime_responses() {
     let proposal = "runtime.stand_in.proposal.get";
-    assert_eq!(
-        project_runtime_result(Value::Null, proposal, "runtime", "device").unwrap(),
-        Value::Null
-    );
-    for (result, method) in [(json!([]), proposal), (Value::Null, "runtime.tasks.get")] {
+    let mcp = mcp_app_ownership::METHOD;
+    let discover = json!({"method":"discover"});
+    let no_params = json!({});
+    let project = |result, method, params: &Value| {
+        project_runtime_result(
+            result,
+            method,
+            "runtime",
+            "device",
+            accepts_null_result(method, params),
+        )
+    };
+    for (method, params) in [(proposal, &no_params), (mcp, &discover)] {
+        assert_eq!(project(Value::Null, method, params).unwrap(), Value::Null);
         assert_eq!(
-            project_runtime_result(result, method, "runtime", "device")
-                .unwrap_err()
-                .code,
+            project(json!([]), method, params).unwrap_err().code,
+            "runtime_rpc_invalid_response"
+        );
+    }
+    for (method, params) in [
+        ("runtime.tasks.get", &no_params),
+        (mcp, &json!({"method":"initialize"})),
+    ] {
+        assert_eq!(
+            project(Value::Null, method, params).unwrap_err().code,
             "runtime_rpc_invalid_response"
         );
     }

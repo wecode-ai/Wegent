@@ -37,6 +37,7 @@ use crate::{
     runtime_instance_matches,
 };
 
+use super::mcp_app_ownership;
 use super::runtime_rpc_policy::{self, STAND_IN_ROLE_START_METHOD, TaskGrant};
 
 /// `DEFAULT_RUNTIME_RPC_TIMEOUT_SECONDS`.
@@ -318,6 +319,7 @@ pub async fn call(
     } else {
         None
     };
+    let accepts_null_result = accepts_null_result(method, &payload);
     let mut request = runtime_request_envelope(method, payload, user_id, &route.runtime_device_id)
         .map_err(|message| CallFailure::Rpc(rpc_error("bad_request", message)))?;
     if let Some(token) = personal_runtime_token {
@@ -358,6 +360,7 @@ pub async fn call(
         method,
         route.response_device_id(),
         &route.logical_device_id,
+        accepts_null_result,
     )
     .map_err(|error| CallFailure::Rpc(*error))
 }
@@ -377,14 +380,21 @@ fn stand_in_owner_payload(method: &str, user_id: i64, payload: &Value) -> bool {
     }
 }
 
+fn accepts_null_result(method: &str, payload: &Value) -> bool {
+    // Optional reads return null when there is no suggestion or no MCP App
+    // associated with the source invocation.
+    method == "runtime.stand_in.proposal.get"
+        || (method == mcp_app_ownership::METHOD && payload["method"] == "discover")
+}
+
 fn project_runtime_result(
     result: Value,
     method: &str,
     runtime_device_id: &str,
     logical_device_id: &str,
+    accepts_null_result: bool,
 ) -> Result<Value, Box<RuntimeRpcError>> {
-    // A proposal read returns null when the assistant has no pending suggestion.
-    if result.is_null() && method == "runtime.stand_in.proposal.get" {
+    if result.is_null() && accepts_null_result {
         return Ok(result);
     }
     let result = result.as_object().ok_or_else(|| {

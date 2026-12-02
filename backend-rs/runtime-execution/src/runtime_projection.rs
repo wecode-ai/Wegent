@@ -395,7 +395,6 @@ pub fn non_binding_runtime_event(event_name: &str) -> bool {
     event_name.starts_with("runtime.goal.")
         || event_name.starts_with("thread/")
         || event_name == "runtime.turn.updated"
-        || event_name == "response.subagent.activity"
 }
 
 /// `handle_runtime_event`: the execution aggregate's acceptance rules and
@@ -414,12 +413,10 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
     if non_binding_runtime_event(identity.event_name) {
         return Ok(None);
     }
-    let terminal = terminal_status(identity.event_name, identity.payload);
-    let seq = event_seq(identity.payload);
     // The socket projection calls `handle_runtime_event` with
     // `allow_unsequenced_terminal=False`, so any event without an event
     // sequence is rejected, terminal or not.
-    if seq.is_none() {
+    let Some(sequence) = event_seq(identity.payload) else {
         tracing::warn!(
             execution = row.id,
             task = identity.runtime_task_id,
@@ -427,16 +424,31 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
             "Rejected Runtime event without sequence"
         );
         return Ok(None);
-    }
-    if let Some(seq) = seq
-        && seq <= row.last_event_seq.unwrap_or(0)
-    {
+    };
+    if sequence <= row.last_event_seq.unwrap_or(0) {
         return Ok(None);
     }
     if row.is_terminal() {
         return Ok(None);
     }
+    if identity.event_name == "response.subagent.activity" {
+        // A child activity shares the task's sequence but cannot bind a parent turn.
+        let updated = transaction
+            .execute(
+                "UPDATE loop_item_executions SET last_event_seq=? \
+                 WHERE id=? AND version=? AND status IN ('running', 'claimed', 'cancel_requested') \
+                 AND last_event_seq < ?",
+                (sequence, row.id, row.version.unwrap_or(0), sequence),
+            )
+            .await?;
+        return Ok((updated.rows_affected == 1).then(|| ExecutionRow {
+            last_event_seq: Some(sequence),
+            ..row.clone()
+        }));
+    }
+    let seq = Some(sequence);
     let now = Utc::now().naive_utc();
+    let terminal = terminal_status(identity.event_name, identity.payload);
     let data = event_data(identity.payload);
     let (status, error, note, reason, observed_state) = match terminal {
         Some("completed") => (
@@ -497,7 +509,7 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
             } else {
                 None
             };
-            let updated = accept_observation(transaction, row, seq.unwrap_or(0), now).await?;
+            let updated = accept_observation(transaction, row, sequence, now).await?;
             if updated != 1 {
                 return Ok(None);
             }
