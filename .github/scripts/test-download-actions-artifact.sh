@@ -25,9 +25,14 @@ const artifactName = 'executor-e2e-binary'
 const archive = readFileSync(join(root, 'artifact.zip'))
 let discoveryRequests = 0
 const server = createServer((request, response) => {
-  const pathname = new URL(request.url, 'http://localhost').pathname
+  const { pathname, searchParams } = new URL(request.url, 'http://localhost')
   let body
   if (pathname.endsWith('/workflows/e2e-tests.yml/runs')) {
+    if (searchParams.has('head_sha') || searchParams.has('event')) {
+      response.writeHead(200, { 'Content-Type': 'application/json' })
+      response.end('{"workflow_runs":[]}')
+      return
+    }
     body = JSON.stringify({
       workflow_runs: [{ id: 42, head_sha: 'target', event: 'pull_request', status: 'completed' }],
     })
