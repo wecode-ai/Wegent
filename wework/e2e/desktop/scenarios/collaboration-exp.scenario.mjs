@@ -62,6 +62,7 @@ export const COLLABORATION_EXP_USER_STORIES = [
   'source-discussion-shows-only-the-proven-owned-native-turn',
   'ordinary-private-message-preserves-canonical-issue-status-and-shared-comments',
   'edited-conclusion-publishes-exactly-once-and-rechecks-current-permission',
+  'remote-task-conclusion-publishes-once-and-preserves-private-draft',
   'private-unsent-draft-and-query-survive-reload-and-native-restart',
   'disable-and-reenable-retain-experiment-data-and-old-collaboration',
 ]
@@ -167,6 +168,7 @@ export function createDesktopScenario({
   }
   return {
     requiresCloudEnvironment: true,
+    requiresRemoteExecutor: true,
     async prepareCloud(environment) {
       cloud = environment
       await request('/api/admin/setup-complete', {})
