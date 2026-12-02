@@ -838,7 +838,12 @@ async function verifyForegroundGuidanceScroll({
   await verifyGuidanceCorrection(control)
 
   await verifySubmittedTask?.()
-  await verifyAttachmentOnlyGuidance({ composerSelector, control, newChatSelector })
+  await verifyAttachmentOnlyGuidance({
+    composerSelector,
+    control,
+    newChatSelector,
+    usesUploadedAttachments: Boolean(verifySubmittedTask),
+  })
   await verifySubmittedTask?.()
 
   if (returnTaskRowTestId) {
@@ -925,7 +930,12 @@ async function runtimeUserMessageCount(control) {
   return snapshot.pane?.messageSummary?.byRole?.user ?? 0
 }
 
-async function verifyAttachmentOnlyGuidance({ composerSelector, control, newChatSelector }) {
+async function verifyAttachmentOnlyGuidance({
+  composerSelector,
+  control,
+  newChatSelector,
+  usesUploadedAttachments,
+}) {
   const scenario = 'guidance_attachment'
   const filename = 'guidance-file.txt'
   const fileContent = 'WEWORK_DESKTOP_E2E_GUIDANCE_FILE_CONTENT'
@@ -963,11 +973,20 @@ async function verifyAttachmentOnlyGuidance({ composerSelector, control, newChat
     text: GUIDANCE_SCROLL_COMPLETION_TEXT,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
-  await control.command(
-    'waitFor',
-    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-user"] [data-testid="message-text-attachment"]`,
-    { text: fileContent, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
-  )
+  const attachment = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-user"] [data-testid="message-text-attachment"]`
+  await control.command('waitFor', attachment, {
+    text: usesUploadedAttachments ? filename : fileContent,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  if (usesUploadedAttachments) {
+    await control.command('clickWhenEnabled', attachment)
+    await control.command(
+      'waitFor',
+      '[data-testid="composer-attachment-preview-panel"] [data-testid="workspace-file-preview"]',
+      { text: fileContent, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+    )
+    await control.command('click', '[data-testid="right-workspace-file-tab-close-button"]')
+  }
 }
 
 async function verifyTurnNavigationTracksVisibleTurnMessages(
