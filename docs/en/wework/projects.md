@@ -122,6 +122,8 @@ Record an issue directly at the top of **Collaboration → My work**; choose the
 
 ### Personal collaboration home
 
+In a wide desktop window, drag the edge between the left Collaboration navigation and the content area to resize the navigation. Switching to Tasks uses the same width. Tab to the divider, use the Left and Right Arrow keys to resize, or use Home and End to reach the current minimum and maximum. Narrower windows reserve space for the content and restore the preferred width when space becomes available. Drag the divider toward the left edge to hide the navigation, select **Expand sidebar** in the content area to restore it, or use the configured sidebar shortcut (Command+B by default on macOS) to toggle it.
+
 In a narrow window, select **Collaboration navigation** above the page to reveal the complete Issue, project and management navigation. Selecting a destination closes it; select the entry again or press Escape to return to the content. The navigation temporarily occupies the content area while drafts remain intact. The top workspace strip reveals its current tab after switching or resizing. Arrow keys, Home and End move tab focus; Enter or Space activates it.
 
 With no projects yet, the home starts with **Start with your first issue**. **New issue** opens the existing independent-Issue form without requiring a project. Independent Issues belong to the signed-in account; if disconnected, complete the existing sign-in flow first. Project association remains optional. To create or import a project, open **Projects → Personal group → Create project** in the sidebar; blank projects, local folders and existing projects remain available.

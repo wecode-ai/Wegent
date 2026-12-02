@@ -12,6 +12,9 @@ export const RESOURCE_EXCLUSIVE_CHECKPOINTS = new Set([
   // Its partial-inventory guard must run through the real system-idle scheduler.
   // Parallel Electron workloads keep CPU pressure above the production limit.
   'plugin-uninstall-lost-response',
+  // The final Native logout retry has a 2.7–3s dispatch window. Four concurrent
+  // desktop sessions exhausted that window on a saturated runner in run 46897860537.
+  'plugin-account-auth-password',
 ])
 
 export const LINUX_CORE_HISTORY_CHECKPOINT = 'running-conversation-history'

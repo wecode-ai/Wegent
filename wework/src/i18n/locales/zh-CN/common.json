@@ -1550,6 +1550,7 @@
     "expand_sidebar": "展开侧边栏",
     "toggle_sidebar": "切换边栏",
     "resize_sidebar": "调整侧边栏宽度",
+    "sidebar_width_pixels": "{{width}} 像素",
     "refresh_worklists": "刷新",
     "pull_to_refresh": "下拉刷新",
     "release_to_refresh": "松开刷新",

@@ -13,7 +13,7 @@ import { closeLocalTerminal } from '@/lib/local-terminal'
 import { isDesktopRuntime } from '@/lib/runtime-environment'
 import { cn } from '@/lib/utils'
 import { memo, useCallback, useMemo, useState, useSyncExternalStore } from 'react'
-import styles from './DesktopWorkbenchMain.module.css'
+import { DesktopWorkbenchFrame } from './DesktopWorkbenchFrame'
 import {
   DEFAULT_ENVIRONMENT_INFO_VISIBILITY,
   type DesktopWorkbenchMainProps,
@@ -340,15 +340,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
   if (!isDesktop) return mainContent
 
   return (
-    <div
-      className={cn(
-        'relative flex min-w-0 flex-1 flex-col overflow-hidden',
-        props.presentation !== 'popout' && styles.frame,
-        background.imagePath && (background.inMain || background.inTopBar)
-          ? 'bg-transparent'
-          : 'bg-background'
-      )}
-    >
+    <DesktopWorkbenchFrame popout={props.presentation === 'popout'}>
       {!splitMode && props.presentation !== 'popout' ? (
         <header
           id={WORKBENCH_MAIN_HEADER_PORTAL_ID}
@@ -360,6 +352,6 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
         />
       ) : null}
       {mainContent}
-    </div>
+    </DesktopWorkbenchFrame>
   )
 })
