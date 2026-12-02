@@ -412,7 +412,10 @@ test('database counters exclude the sampler and enforce declared limits', () => 
     redisCommands: { expected: 4, max: 4 },
   }
   assert.deepEqual(summarizeResourceBudget(budget, actual, true).exceeded, ['mysqlStatements'])
-  assert.throws(() => measureResourceUsage(after, before), /reset resource counter/)
+  assert.throws(
+    () => measureResourceUsage(after, before),
+    /reset resource counter: COUNT_STAR a \(before=3, after=2\)/
+  )
   assert.throws(
     () => measureResourceUsage(before, { ...after, redis: { ...after.redis, identity: 'new' } }),
     /service restarted/

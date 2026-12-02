@@ -2246,6 +2246,9 @@ export function createDesktopScenario({
       )
 
       const nestedDirectoryUrl = `${pathToFileURL(nestedDirectoryPath).href}/`
+      // The guest document can be ready while the desktop renderer is still
+      // processing navigation events. The bridge click needs its cursor reply.
+      await control.command('waitForDesktopHostEvents', 'body', { timeoutMs: uiTimeoutMs })
       const nestedNavigation = await bridgeCall({
         action: 'click',
         selector: `a[href="${nestedDirectoryUrl}"]`,
@@ -2266,6 +2269,7 @@ export function createDesktopScenario({
         'The browser address did not update to the nested directory'
       )
 
+      await control.command('waitForDesktopHostEvents', 'body', { timeoutMs: uiTimeoutMs })
       const parentNavigation = await bridgeCall({
         action: 'click',
         selector: `a[href="${pathToFileURL(localDirectoryPath).href}/"]`,
