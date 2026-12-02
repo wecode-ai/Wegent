@@ -1752,7 +1752,7 @@ async function selectE2EModel(
       )
     )
   }
-  await waitForE2EModelLabel(control, labels, modelSelectorButton)
+  if (labels.length > 0) await waitForE2EModelLabel(control, labels, modelSelectorButton)
   if (expectedProviderId) {
     assert.equal(
       await control.command('getAttribute', modelSelectorButton, {
