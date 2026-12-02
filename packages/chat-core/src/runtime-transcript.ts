@@ -1,4 +1,5 @@
 import type {
+  Attachment,
   RuntimeMessagePresentationReference,
   NormalizedRuntimeMessage,
   RuntimeTranscriptTurn,
@@ -9,6 +10,7 @@ import type {
   RuntimeConversationTurn,
   WorkbenchMessage,
 } from "./runtime-conversation";
+import { getFileExtension } from './attachment-response'
 import { stripCodexUiDirectives } from "./codex-directives";
 import { normalizeTurnFileChanges } from "./turn-file-changes";
 
@@ -19,6 +21,23 @@ import {
   isRecord,
 } from "./runtime-transcript-blocks";
 const RUNTIME_MESSAGE_CONTENT_TRUNCATION_THRESHOLD_CHARS = 200_000;
+
+function normalizeTranscriptAttachments(
+  attachments: NormalizedRuntimeMessage['attachments']
+): Attachment[] | undefined {
+  return attachments?.map(attachment => ({
+    ...attachment,
+    mime_type:
+      typeof attachment.mime_type === 'string' && attachment.mime_type.trim()
+        ? attachment.mime_type
+        : 'application/octet-stream',
+    file_extension:
+      typeof attachment.file_extension === 'string' && attachment.file_extension.trim()
+        ? attachment.file_extension
+        : getFileExtension(attachment.filename ?? ''),
+  }))
+}
+
 export function runtimeMessagesToWorkbenchMessages(
   messages: NormalizedRuntimeMessage[],
 ): WorkbenchMessage[] {
@@ -207,7 +226,7 @@ export function runtimeMessageToWorkbenchMessage(
       message.errorCode ?? message.errorType ?? message.error_type ?? undefined,
     errorInfo: message.errorInfo ?? message.error_info ?? undefined,
     source,
-    attachments: message.attachments,
+    attachments: normalizeTranscriptAttachments(message.attachments),
     runtimeGoalRequest: normalizeRuntimeGoalRequest(message),
     runtimeGuidance:
       message.runtimeGuidance ?? message.runtime_guidance ?? undefined,

@@ -559,7 +559,8 @@ fn spawn_isolated_case(name: &str) -> bool {
             "--test-threads=1",
         ])
         .env(CASE, name)
-        .env("WEGENT_EXECUTOR_HOME", config_root.path().join("home"))
+        // The test harness removes inherited executor Home overrides before main.
+        .env("WEGENT_WORKBENCH_HOME", config_root.path())
         .env("XDG_CONFIG_HOME", config_root.path())
         .env(
             "GIT_CONFIG_GLOBAL",

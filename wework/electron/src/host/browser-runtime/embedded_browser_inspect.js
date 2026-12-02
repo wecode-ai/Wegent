@@ -22,6 +22,44 @@
   options.maxValueChars = clampNumber(options.maxValueChars, 0, 500, defaults.maxValueChars)
   options.viewportMargin = clampNumber(options.viewportMargin, 0, 3000, defaults.viewportMargin)
 
+  const SKIP_SUBTREE_TAGS = new Set([
+    'script',
+    'style',
+    'template',
+    'noscript',
+    'head',
+    'meta',
+    'link',
+    'title',
+    'defs',
+    'lineargradient',
+    'radialgradient',
+    'clippath',
+    'mask',
+    'filter',
+    'pattern',
+    'metadata',
+    'desc',
+    'symbol',
+  ])
+  const INCLUDED_STRUCTURAL_ROLES = new Set([
+    'heading',
+    'banner',
+    'navigation',
+    'main',
+    'contentinfo',
+    'form',
+    'table',
+    'list',
+    'listitem',
+    'status',
+    'alert',
+    'log',
+    'text',
+    'iframe',
+    'fileUpload',
+  ])
+
   const agent = ensureAgent()
   cleanupRegistries(agent, now)
   const inspectId = `wk-inspect-${now}-${agent.inspectSequence++}`
@@ -88,7 +126,10 @@
     )
   }
 
-  const textPreview = redactText(document.body?.innerText || '').slice(0, options.maxTextChars)
+  const textPreview =
+    options.maxTextChars > 0 && options.includeTextPreview !== false
+      ? redactText(document.body?.innerText || '').slice(0, options.maxTextChars)
+      : ''
   const viewport = viewportInfo()
   if (viewport.visualViewport && viewport.visualViewport.scale !== 1) {
     warnings.push(
@@ -169,7 +210,11 @@
 
   function walkElement(element, doc, context) {
     if (nodes.length >= options.maxNodes * 2) return
-    const node = inspectElement(element, doc, context)
+    const tagName = (element.tagName || '').toLowerCase()
+    if (!tagName || SKIP_SUBTREE_TAGS.has(tagName)) return
+    if (!options.includeHidden && element.hidden) return
+
+    const node = inspectElement(element, doc, context, tagName)
     if (node && shouldIncludeNode(node)) {
       nodes.push(node)
     }
@@ -180,12 +225,12 @@
       }
     }
 
-    if (element.tagName?.toLowerCase() === 'iframe') {
+    if (tagName === 'iframe') {
       collectFrame(element, context)
     }
 
     if (options.includeTextBlocks && !isFormControl(element)) {
-      collectDirectText(element, doc, context)
+      collectDirectText(element, doc, context, tagName)
     }
 
     for (const child of Array.from(element.children || [])) {
@@ -258,22 +303,27 @@
     }
   }
 
-  function inspectElement(element, doc, context) {
-    const tagName = (element.tagName || '').toLowerCase()
-    if (!tagName || tagName === 'script' || tagName === 'style' || tagName === 'template') {
+  function inspectElement(element, doc, context, tagName = (element.tagName || '').toLowerCase()) {
+    if (!tagName || SKIP_SUBTREE_TAGS.has(tagName)) {
       return null
     }
     const role = inferRole(element)
+    const actionableRole = isActionableRole(role, element)
+    if (!actionableRole && (options.interactiveOnly || !INCLUDED_STRUCTURAL_ROLES.has(role))) {
+      return null
+    }
+    const rect = rectFor(element, context)
+    const visibility = visibilityFor(element, rect, doc, actionableRole)
+    if (!options.includeHidden && !visibility.visible) {
+      return null
+    }
     const states = statesFor(element, doc)
     const name = accessibleName(element, role, doc)
-    const rect = rectFor(element, context)
-    const visibility = visibilityFor(element, rect, doc)
     const href = hrefFor(element)
     const value = valueFor(element)
     const inputType =
       tagName === 'input' ? (element.getAttribute('type') || 'text').toLowerCase() : undefined
     const upload = uploadInfoFor(element, inputType)
-    const actionableRole = isActionableRole(role, element)
     const disabled = states.includes('disabled')
     const readonly = states.includes('readonly')
     const nodeWarnings = [...visibility.warnings]
@@ -296,7 +346,13 @@
       !(readonly && ['textbox', 'combobox'].includes(role))
 
     return {
-      rank: rankFor(role, visibility, actionable, doc.activeElement === element),
+      rank: rankFor(
+        role,
+        visibility,
+        actionable,
+        doc.activeElement === element,
+        disabled || readonly
+      ),
       index: -1,
       inspectId,
       frameId: context.frameId,
@@ -321,17 +377,18 @@
     }
   }
 
-  function collectDirectText(element, doc, context) {
+  function collectDirectText(element, doc, context, tagName = element.tagName?.toLowerCase()) {
     if (nodes.length >= options.maxNodes * 2) return
-    if (['button', 'a', 'label', 'option'].includes(element.tagName?.toLowerCase())) return
-    const text = Array.from(element.childNodes || [])
-      .filter(child => child.nodeType === Node.TEXT_NODE)
-      .map(child => normalizeWhitespace(child.textContent || ''))
-      .filter(Boolean)
-      .join(' ')
+    if (['button', 'a', 'label', 'option'].includes(tagName)) return
+    let text = ''
+    for (let child = element.firstChild; child; child = child.nextSibling) {
+      if (child.nodeType !== Node.TEXT_NODE) continue
+      const piece = normalizeWhitespace(child.textContent || '')
+      if (piece) text = text ? `${text} ${piece}` : piece
+    }
     if (text.length < 2) return
     const rect = rectFor(element, context)
-    const visibility = visibilityFor(element, rect, doc)
+    const visibility = visibilityFor(element, rect, doc, false)
     if (!visibility.visible || !visibility.inViewport) return
     nodes.push({
       rank: 90,
@@ -341,7 +398,7 @@
       role: 'text',
       name: trimText(text, options.maxNameChars),
       text: trimText(text, options.maxNameChars),
-      tagName: element.tagName.toLowerCase(),
+      tagName,
       states: [],
       rect,
       visible: visibility.visible,
@@ -357,23 +414,8 @@
     if (options.interactiveOnly) return node.actionable
     if (node.actionable) return true
     if (!options.includeHidden && !node.visible) return false
-    return [
-      'heading',
-      'banner',
-      'navigation',
-      'main',
-      'contentinfo',
-      'form',
-      'table',
-      'list',
-      'listitem',
-      'status',
-      'alert',
-      'log',
-      'text',
-      'iframe',
-      'fileUpload',
-    ].includes(node.role)
+    if (node.states?.includes('disabled') || node.states?.includes('readonly')) return true
+    return INCLUDED_STRUCTURAL_ROLES.has(node.role)
   }
 
   function inferRole(element) {
@@ -382,7 +424,8 @@
     const tag = element.tagName?.toLowerCase()
     const type = (element.getAttribute?.('type') || '').toLowerCase()
     if (/^h[1-6]$/.test(tag)) return 'heading'
-    if (tag === 'a' && element.hasAttribute('href')) return 'link'
+    if (tag === 'a' && (element.hasAttribute('href') || element.hasAttribute('xlink:href')))
+      return 'link'
     if (tag === 'button') return 'button'
     if (tag === 'textarea') return 'textbox'
     if (tag === 'select') return 'combobox'
@@ -452,8 +495,16 @@
 
   function statesFor(element, doc = element.ownerDocument) {
     const states = []
-    if (element.disabled || element.closest?.('fieldset[disabled]')) states.push('disabled')
-    if (element.readOnly) states.push('readonly')
+    if (
+      element.disabled ||
+      element.getAttribute?.('aria-disabled') === 'true' ||
+      element.closest?.('fieldset[disabled]')
+    ) {
+      states.push('disabled')
+    }
+    if (element.readOnly || element.getAttribute?.('aria-readonly') === 'true') {
+      states.push('readonly')
+    }
     if (element.checked) states.push('checked')
     if (element.selected) states.push('selected')
     if (element.open) states.push('open')
@@ -547,23 +598,53 @@
     })
   }
 
-  function visibilityFor(element, rect, doc) {
-    const style = doc.defaultView.getComputedStyle(element)
+  function visibilityFor(element, rect, doc, requireHitTest = true) {
     const hasBox = rect.width > 0 && rect.height > 0
+    if (!hasBox || element.hidden) {
+      return {
+        visible: false,
+        inViewport: false,
+        clipped: false,
+        occluded: false,
+        receivesPointerEvents: false,
+        rect,
+        visibleRatio: 0,
+        hitTest: { sampleCount: 0, hitCount: 0, centerHit: false },
+        warnings: [],
+      }
+    }
+    const inViewportMargin = intersectsViewport(rect, options.viewportMargin)
+    if (!inViewportMargin && !options.includeHidden) {
+      return {
+        visible: false,
+        inViewport: false,
+        clipped: false,
+        occluded: false,
+        receivesPointerEvents: true,
+        rect,
+        visibleRatio: 0,
+        hitTest: { sampleCount: 0, hitCount: 0, centerHit: false },
+        warnings: [],
+      }
+    }
+    const style = doc.defaultView.getComputedStyle(element)
     const hidden =
       style.display === 'none' ||
       style.visibility === 'hidden' ||
       style.visibility === 'collapse' ||
-      Number(style.opacity || '1') <= 0.01 ||
-      element.hidden
+      Number(style.opacity || '1') <= 0.01
     const inViewport = intersectsViewport(rect, 0)
-    const visible = hasBox && !hidden && intersectsViewport(rect, options.viewportMargin)
+    const visible = !hidden && inViewportMargin
     const visibleRatio = visibleAreaRatio(rect)
     const receivesPointerEvents = style.pointerEvents !== 'none'
-    const hitTest = hitTestFor(element, rect, doc, inViewport)
-    const occluded = visible && inViewport && hitTest.sampleCount > 0 && hitTest.hitCount === 0
+    const hitTest =
+      requireHitTest && visible && inViewport && receivesPointerEvents
+        ? hitTestFor(element, rect, doc, inViewport)
+        : { sampleCount: 0, hitCount: 0, centerHit: false }
+    const occluded =
+      requireHitTest && visible && inViewport && hitTest.sampleCount > 0 && hitTest.hitCount === 0
     const visibilityWarnings = []
-    if (visible && inViewport && !hitTest.centerHit && hitTest.hitCount > 0) {
+    if (requireHitTest && visible && inViewport && !hitTest.centerHit && hitTest.hitCount > 0) {
       visibilityWarnings.push(
         warning(
           'center_point_occluded',
@@ -571,7 +652,13 @@
         )
       )
     }
-    if (visible && inViewport && hitTest.sampleCount === 0) {
+    if (
+      requireHitTest &&
+      visible &&
+      inViewport &&
+      receivesPointerEvents &&
+      hitTest.sampleCount === 0
+    ) {
       visibilityWarnings.push(
         warning('hit_test_unavailable', 'DOM hit testing could not sample this element.')
       )
@@ -606,16 +693,28 @@
     let hitCount = 0
     let centerHit = false
     let topElementSummary
+    let checked = 0
     for (const [x, y, center] of samples) {
+      checked++
       const hit = deepestElementFromPoint(doc, x, y)
       if (!topElementSummary && hit) topElementSummary = summarizeElement(hit)
       if (isHitAccepted(element, hit) && ancestorFramesAccept(element, x, y)) {
         hitCount++
-        if (center) centerHit = true
+        if (center) {
+          centerHit = true
+          // The center point is reachable, so corner sampling cannot change
+          // occlusion or center-occlusion warnings.
+          return {
+            sampleCount: checked,
+            hitCount,
+            centerHit,
+            topElementSummary,
+          }
+        }
       }
     }
     return {
-      sampleCount: samples.length,
+      sampleCount: checked,
       hitCount,
       centerHit,
       topElementSummary,
@@ -666,12 +765,19 @@
         'button',
         'link',
         'textbox',
+        'searchbox',
+        'spinbutton',
         'checkbox',
         'radio',
+        'switch',
         'combobox',
         'slider',
         'menuitem',
+        'menuitemcheckbox',
+        'menuitemradio',
+        'option',
         'tab',
+        'treeitem',
       ].includes(role)
     ) {
       return true
@@ -679,9 +785,10 @@
     return Boolean(element.onclick || element.isContentEditable || element.tabIndex >= 0)
   }
 
-  function rankFor(role, visibility, actionable, focused) {
+  function rankFor(role, visibility, actionable, focused, nonInteractiveControl = false) {
     if (focused) return 0
     if (actionable && visibility.inViewport) return 10
+    if (nonInteractiveControl && visibility.inViewport) return 20
     if (['heading', 'main', 'navigation', 'banner', 'contentinfo', 'form'].includes(role)) return 30
     if (['status', 'alert', 'log'].includes(role)) return 50
     if (actionable) return 40
@@ -948,12 +1055,12 @@
   function safeUrl(value) {
     try {
       const parsed = new URL(value, location.href)
-      const queryKeys = Array.from(parsed.searchParams.keys())
-      parsed.search = queryKeys.length
-        ? `?${queryKeys.map(key => `${encodeURIComponent(key)}=`).join('&')}`
-        : ''
+      const queryPairs = Array.from(parsed.searchParams.entries()).map(([key, paramValue]) =>
+        paramValue ? `${encodeURIComponent(key)}=[redacted]` : `${encodeURIComponent(key)}=`
+      )
+      parsed.search = ''
       parsed.hash = ''
-      return parsed.href
+      return queryPairs.length ? `${parsed.href}?${queryPairs.join('&')}` : parsed.href
     } catch {
       return String(value || '').split('#')[0]
     }
