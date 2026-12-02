@@ -175,10 +175,7 @@ export function createCollaborationWorkspaceControllerCommands(
     const request = api.issues
       .markRead(issue.id, undefined, issue.content_revision)
       .then(issue => (ownerIsCurrent() ? confirmIssueRead(issue) : null))
-      .catch(() => {
-        reportError(messages.saveFailed)
-        return null
-      })
+      .catch(() => null)
       .finally(() => {
         pendingReadRequests.delete(issue.id)
       })
