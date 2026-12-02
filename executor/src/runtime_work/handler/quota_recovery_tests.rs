@@ -163,9 +163,11 @@ fn quota_wait_releases_capacity_and_preserves_the_original_request_on_disk() {
     assert_eq!(started.len(), 1);
     assert_eq!(started[0].local_task_id, "ready");
     assert_eq!(scheduler.queued_turns[0].local_task_id, "waiting");
-    assert!(!String::from_utf8(fs::read(path).unwrap())
+    let model = b"original-model";
+    assert!(!fs::read(path)
         .unwrap()
-        .contains("original-model"));
+        .windows(model.len())
+        .any(|bytes| bytes == model));
 }
 
 #[test]
