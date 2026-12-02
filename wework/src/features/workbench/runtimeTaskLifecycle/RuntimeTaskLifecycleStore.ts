@@ -7,6 +7,11 @@ import type {
   RuntimeWorkListResponse,
 } from '@/types/api'
 import type { RuntimePaneTranscript } from '@/types/workbench'
+import { ConversationFirstTurnTelemetry } from './conversationFirstTurnTelemetry'
+import {
+  runtimeConversationKey,
+  supersededTurnIdsByConversation,
+} from '../runtimeConversationCacheStore'
 import { RuntimeMessageReceipts } from './RuntimeMessageReceipts'
 import { readStoredTaskKeys, serializeTaskKeys } from './taskKeyStorage'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
@@ -59,6 +64,8 @@ const EMPTY_STORE_SNAPSHOT: RuntimeTaskLifecycleStoreSnapshot = {
   unreadTaskKeys: new Set(),
 }
 
+export const RUNTIME_SETTLEMENT_TRANSCRIPT_PAGE_SIZE = 5
+
 function sameTaskKeys(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
   if (left.size !== right.size) return false
   for (const key of left) if (!right.has(key)) return false
@@ -86,6 +93,7 @@ const RUNTIME_TASK_LIFECYCLE_READ_METHODS = new Set<PropertyKey>([
 export class RuntimeTaskLifecycleStore {
   readonly messageReceipts: RuntimeMessageReceipts
   readonly notificationScope: string
+  private readonly firstTurnTelemetry = new ConversationFirstTurnTelemetry()
   private readonly machines = new Map<string, RuntimeTaskMachine>()
   private readonly deviceAliases = new Map<string, string>()
   private readonly unreadStateByTask: Map<string, TaskUnreadState>
@@ -450,8 +458,36 @@ export class RuntimeTaskLifecycleStore {
     this.dispatch(address, { type: 'executor_settled' })
   }
 
-  turnStarted(address: RuntimeTaskAddress, turnId?: string | null): void {
+  turnStarted(
+    address: RuntimeTaskAddress,
+    turnId?: string | null,
+    clientUserMessageId?: string | null
+  ): void {
+    if (turnId && clientUserMessageId) {
+      this.firstTurnTelemetry.identify(
+        this.taskSubscriptionKey(address),
+        turnId,
+        clientUserMessageId
+      )
+    }
     this.dispatch(address, { type: 'turn_started', turnId })
+  }
+
+  beginFirstTurnTelemetry(address: RuntimeTaskAddress, messageId: string, launchId: string) {
+    const finish = this.firstTurnTelemetry.begin(
+      this.taskSubscriptionKey(address),
+      messageId,
+      launchId
+    )
+    return (resolved?: RuntimeTaskAddress) => finish(resolved && this.taskSubscriptionKey(resolved))
+  }
+
+  settleFirstTurn(
+    address: RuntimeTaskAddress,
+    turnId: string,
+    outcome: 'succeeded' | 'failed' | 'cancelled'
+  ): void {
+    this.firstTurnTelemetry.settle(this.taskSubscriptionKey(address), turnId, outcome)
   }
 
   turnSettled(
@@ -475,6 +511,20 @@ export class RuntimeTaskLifecycleStore {
     transcript: RuntimePaneTranscript,
     options: SyncTranscriptOptions = {}
   ): void {
+    const firstTurnKey = this.taskSubscriptionKey(address)
+    const messageId = this.firstTurnTelemetry.messageId(firstTurnKey)
+    if (messageId) {
+      // Recovery reads one five-turn page. Full history has the initial turn at
+      // its chronological start, so a longer snapshot needs the same bound.
+      const turn = transcript.turns
+        .slice(0, RUNTIME_SETTLEMENT_TRANSCRIPT_PAGE_SIZE)
+        .find(turn => turn.clientUserMessageId === messageId)
+      if (turn?.id && isTerminalTurnStatus(turn.status)) {
+        this.firstTurnTelemetry.settle(firstTurnKey, turn.id, terminalTurnOutcome(turn.status), {
+          supersededTurnIds: supersededTurnIdsByConversation.get(runtimeConversationKey(address)),
+        })
+      }
+    }
     if (this.getTask(address)?.task?.executionState) return
     logRuntimeTaskCreateStage('lifecycle-transcript-received', {
       taskId: address.taskId,
@@ -827,6 +877,7 @@ export class RuntimeTaskLifecycleStore {
   ): void {
     const previousState = previousMachine.getState()
     const nextKey = getRuntimeTaskLifecycleKey(nextAddress)
+    this.firstTurnTelemetry.rename(previousKey, nextKey)
     this.movePersistedTaskState(previousKey, nextKey)
     const nextMachine = this.ensureMachine(nextAddress)
     nextMachine.mergeTurnHistory(previousMachine)
