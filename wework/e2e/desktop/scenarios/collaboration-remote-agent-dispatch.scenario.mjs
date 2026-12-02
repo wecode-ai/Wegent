@@ -7,7 +7,10 @@ import assert from 'node:assert/strict'
 import { createDispatchIssueBoundaryRegression } from '../modules/dispatch-issue-boundary.mjs'
 
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
-import { verifyExecutionActivityOrder } from '../modules/issue-execution-activity-order.mjs'
+import {
+  sendIssueReply,
+  verifyExecutionActivityOrder,
+} from '../modules/issue-execution-activity-order.mjs'
 import { readProjectChatMessages } from '../modules/project-chat-snapshot.mjs'
 import { verifyUnconfiguredAssignment } from '../modules/unconfigured-issue-archive.mjs'
 import {
@@ -61,6 +64,8 @@ const MARKER = `REMOTE_AGENT_DISPATCH_${process.pid}`
 const COMPLETION = `${MARKER}_COMPLETED_BY_REMOTE_EXECUTOR`
 const CONTINUATION = `${MARKER}_CONTINUE_MANUAL_SESSION`
 const CONTINUATION_RESULT = `${MARKER}_MANUAL_CONTINUATION_COMPLETE`
+const QUEUED = `${MARKER}_SECOND_ISSUE_REPLY`
+const QUEUED_RESULT = `${MARKER}_SECOND_REPLY_DONE`
 const MANUAL_READ_CALL = `${MARKER}_MANUAL_READ_ISSUE`
 const MANUAL_READ_OK = `${MARKER}_BOARD_READ_OK`
 const ENVIRONMENT_MARKER = `${MARKER}_ENVIRONMENT_READY`
@@ -223,7 +228,8 @@ async function verifyManualSessionReply(
   cloud,
   issueId,
   timeoutMs,
-  captureScreenshot
+  captureScreenshot,
+  queue
 ) {
   const previousIds = await activityIds(control)
   const previousBindings = await request(`/api/v1/loop-items/${issueId}/tasks`)
@@ -273,7 +279,6 @@ async function verifyManualSessionReply(
   assert.ok(cardTestId?.startsWith('cloud-task-activity-card-'))
   const executionCardId = cardTestId.slice('cloud-task-activity-card-'.length)
   assert.equal(executionCardId, rootId, 'The execution must have its own activity card')
-  const beforeReply = await activityIds(control)
   await control.command(
     'click',
     scoped(`[data-testid="cloud-task-activity-reply-toggle-${executionCardId}"]`)
@@ -283,12 +288,37 @@ async function verifyManualSessionReply(
     value: CONTINUATION,
   })
   await control.command('clickWhenEnabled', `${composer} [data-testid="send-message-button"]`)
-  const replyId = await waitForValue(
-    () => activityIds(control),
-    ids => ids.find(id => !beforeReply.includes(id)),
-    'The manual session reply did not create an agent response',
+  try {
+    await waitForValue(
+      () => queue.turns,
+      turns => turns.length === 1,
+      'The first remote follow-up did not reach the model',
+      timeoutMs
+    )
+    await sendIssueReply(control, scoped, executionCardId, QUEUED, timeoutMs)
+    await waitForValue(
+      () => readProjectChatMessages(cloud, issueId, timeoutMs),
+      messages =>
+        messages.find(
+          message => message.sender.type === 'user' && message.content.trim() === QUEUED
+        ),
+      'The second Issue follow-up was not persisted while the first was running',
+      timeoutMs
+    )
+    assert.deepEqual(queue.turns, [CONTINUATION])
+  } finally {
+    queue.release.resolve()
+  }
+  const firstResponse = await waitForValue(
+    () => readProjectChatMessages(cloud, issueId, timeoutMs),
+    messages =>
+      messages.find(
+        message => message.status === 'completed' && message.content.trim() === CONTINUATION_RESULT
+      ),
+    'The first queued reply did not complete',
     timeoutMs
   )
+  const replyId = firstResponse.messageId
   const content = scoped(`[data-testid="task-activity-content-${replyId}"]`)
   await control.command(
     'waitFor',
@@ -302,7 +332,22 @@ async function verifyManualSessionReply(
     timeoutMs,
   })
   assert.equal(replyText.trim(), CONTINUATION_RESULT)
-  const replyMessages = await readProjectChatMessages(cloud, issueId, timeoutMs)
+  const replyMessages = await waitForValue(
+    () => readProjectChatMessages(cloud, issueId, timeoutMs),
+    messages =>
+      messages.some(
+        message => message.status === 'completed' && message.content.trim() === QUEUED_RESULT
+      ),
+    'The queued second reply did not complete on the remote task',
+    timeoutMs
+  )
+  const queuedResponse = replyMessages.find(message => message.content.trim() === QUEUED_RESULT)
+  const queuedPrompt = replyMessages.find(
+    message => message.sender.type === 'user' && message.content.trim() === QUEUED
+  )
+  assert.equal(queuedResponse.triggerMessageId, queuedPrompt.messageId)
+  assert.deepEqual(queuedResponse.runtimeAddress, manualResponse.runtimeAddress)
+  assert.deepEqual(queue.turns, [CONTINUATION, QUEUED])
   const continuedResponse = replyMessages.find(message => message.messageId === replyId)
   assert.equal(continuedResponse?.rootMessageId, userRoot.messageId)
   assert.deepEqual(continuedResponse.runtimeAddress, manualResponse.runtimeAddress)
@@ -311,18 +356,6 @@ async function verifyManualSessionReply(
     afterReply.map(binding => [binding.device_id, binding.task_id]).sort(),
     bindings.map(binding => [binding.device_id, binding.task_id]).sort(),
     'The reply created a new task instead of continuing the bound session'
-  )
-  await waitForValue(
-    () => readProjectChatMessages(cloud, issueId, timeoutMs),
-    messages =>
-      messages.some(
-        message =>
-          message.messageId === replyId &&
-          message.status === 'completed' &&
-          message.content.trim() === CONTINUATION_RESULT
-      ),
-    'The completed reply was not persisted before refreshing its Issue',
-    timeoutMs
   )
   const completedIssue = await waitForValue(
     () => request(`/api/v1/loop-items/${issueId}`),
@@ -605,9 +638,15 @@ export function createDesktopScenario({
   const modelStarted = new Promise(resolve => {
     resolveModelStarted = resolve
   })
+  const queue = { turns: [], release: Promise.withResolvers() }
   const completeModelTurn = async (response, responseId, serialized) => {
     resolveModelStarted()
     await modelRelease
+    if (serialized.includes(CONTINUATION)) {
+      queue.turns.push(CONTINUATION)
+      await queue.release.promise
+      queue.firstFinished = true
+    }
     writeEvents(response, responseId, [
       assistantMessage(serialized.includes(CONTINUATION) ? CONTINUATION_RESULT : COMPLETION),
     ])
@@ -668,6 +707,16 @@ export function createDesktopScenario({
         false,
         'Direct agent dispatch incorrectly entered the collaboration manager path'
       )
+      if (serialized.includes(QUEUED)) {
+        assert.equal(
+          queue.firstFinished,
+          true,
+          'The second follow-up ran while the first model response was held'
+        )
+        queue.turns.push(QUEUED)
+        writeEvents(response, responseId, [assistantMessage(QUEUED_RESULT)])
+        return true
+      }
       const toolNames = advertisedToolNames(body)
       if (requestAdvertisesProgrammaticExec(body) && modelRequests >= 3) {
         if (!requestContainsToolOutput(body, MANUAL_READ_CALL)) {
@@ -996,12 +1045,13 @@ export function createDesktopScenario({
         { backendUrl, authToken, projectId: project.id },
         issue.id,
         modelResponseTimeoutMs,
-        captureScreenshot
+        captureScreenshot,
+        queue
       )
       assert.equal(
         modelRequests - toolSearchRequests - dispatchBoundary.modelRequests,
-        5,
-        'Manual execution and its reply made unexpected model requests'
+        6,
+        'Manual execution and its replies made unexpected model requests'
       )
       const requestsAfterReply = modelRequests
       const issueClose = scoped('[data-testid="cloud-todo-detail-close"]')
