@@ -512,12 +512,10 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
 
     const observeTurnProgress = (payload: LifecycleEventPayload) => {
       if (!payload.deviceId || !payload.taskId || !payload.subtaskId) return
-      const address = { deviceId: payload.deviceId, taskId: payload.taskId }
-      const pending = settlementChecks.get(runtimeConversationKey(address))
-      // Only output from the watched turn proves that its terminal event is not overdue.
-      if (pending && store.getTask(address)?.turn.id === payload.subtaskId) {
-        pending.deadline = performance.now() + ACTIVE_TURN_SETTLEMENT_CHECK_MS
-      }
+      const task = store.getTask({ deviceId: payload.deviceId, taskId: payload.taskId })
+      if (!task?.turn.active || task.turn.id !== payload.subtaskId) return
+      const pending = settlementChecks.get(runtimeConversationKey(task.address))
+      if (pending) pending.deadline = performance.now() + ACTIVE_TURN_SETTLEMENT_CHECK_MS
     }
 
     // Restored active turns may not replay a start event after a renderer reload.
@@ -557,6 +555,9 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
         watchActiveTurnSettlement(address)
       },
       onChatChunk: observeTurnProgress,
+      onBlockUpdated: payload => {
+        if (payload.contentDelta || payload.toolOutputDelta) observeTurnProgress(payload)
+      },
       onBlockCreated: payload => {
         observeTurnProgress(payload)
         const request = pendingRequestUserInputBlockPayload(payload)
