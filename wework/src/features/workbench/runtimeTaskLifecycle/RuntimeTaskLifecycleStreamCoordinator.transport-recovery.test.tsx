@@ -159,6 +159,23 @@ test('recovers the completed assistant response from a task-list refresh without
   expect(getRuntimeConversationMessages(address).at(-1)?.content).toBe('已恢复的 AI 输出')
 })
 
+test('reads the transcript when an idle task snapshot advances to a completed follow-up', async () => {
+  const { store, runtime, mount } = setup()
+  store.syncRuntimeTask(address, nativeTask(false, '1'))
+  mount()
+
+  const work = runtimeWork(false)
+  work.chats[0]!.tasks = [nativeTask(false, '2', 'turn-2')]
+  await act(async () => store.syncRuntimeWork(work))
+
+  expect(store.getTask(address)?.turn.latestId).toBe('turn-2')
+  expect(runtime.getRuntimeTranscript).toHaveBeenCalledOnce()
+
+  work.chats[0]!.tasks = [nativeTask(false, '3', 'turn-2')]
+  await act(async () => store.syncRuntimeWork(work))
+  expect(runtime.getRuntimeTranscript).toHaveBeenCalledOnce()
+})
+
 test('keeps checking an active turn without loading its transcript early', async () => {
   vi.useFakeTimers()
   const { store, runtime, mount, startTurn } = setup()

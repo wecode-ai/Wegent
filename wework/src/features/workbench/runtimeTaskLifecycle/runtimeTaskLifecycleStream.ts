@@ -535,11 +535,13 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
             turnId,
             outcome,
           })
-        // A task-list refresh or a watchdog lookup can settle a turn before
-        // its response arrives. Read its canonical transcript at that transition.
+        // A task-list snapshot can report a completed turn before its start or
+        // response events arrive. Reconcile once when the authoritative turn advances.
         if (
-          previous?.turn.active &&
+          previous &&
           current &&
+          (previous.turn.active ||
+            (previous.turn.latestId !== turnId && store.getCurrentTask()?.key === current.key)) &&
           !current.turn.active &&
           turnId &&
           outcome &&
