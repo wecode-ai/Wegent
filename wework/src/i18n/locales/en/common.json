@@ -1551,6 +1551,7 @@
     "expand_sidebar": "Expand sidebar",
     "toggle_sidebar": "Toggle sidebar",
     "resize_sidebar": "Resize sidebar",
+    "sidebar_width_pixels": "{{width}} pixels",
     "refresh_worklists": "Refresh",
     "pull_to_refresh": "Pull to refresh",
     "release_to_refresh": "Release to refresh",

@@ -39,6 +39,62 @@ test.describe('Settings - Team Management', () => {
     await expectAgentResourcePage(page)
   })
 
+  test('uses the desktop split layout when embedded in Wework', async ({ page }) => {
+    const sidebar = page.getByTestId('task-sidebar')
+    const main = page.locator('.web-workbench-main')
+    const resize = page.getByTestId('wework-web-sidebar-resize')
+
+    await expect(sidebar).not.toHaveCSS('border-top-left-radius', '0px')
+    await expect(resize).toHaveCount(0)
+
+    await page.goto(`${AGENT_RESOURCES_URL}&wework_embed=1`)
+    await expectAgentResourcePage(page)
+    await expect(resize).toBeVisible({ timeout: 5000 })
+    await expect(sidebar).toHaveCSS('border-radius', '0px')
+    await expect(main).toHaveCSS('border-top-left-radius', '16px')
+    await expect(page.getByTestId('new-capability-button')).toBeVisible()
+    await expect(sidebar.getByTestId('new-agent-button')).toBeVisible()
+    await expect(sidebar.getByTestId('collapse-sidebar-button')).toBeVisible()
+
+    await resize.focus()
+    await resize.press('Home')
+    await expect(resize).toHaveAttribute('aria-valuenow', '240')
+    await resize.press('End')
+    await expect(sidebar).toHaveCSS('width', '520px')
+    const handleBounds = await resize.boundingBox()
+    expect(handleBounds).not.toBeNull()
+    if (!handleBounds) throw new Error('Sidebar resize handle has no bounds')
+    await page.mouse.move(handleBounds.x + 4, handleBounds.y + 20)
+    await page.mouse.down()
+    await page.mouse.move(340, handleBounds.y + 20)
+    await page.mouse.up()
+    await expect(resize).toHaveAttribute('aria-valuenow', '340')
+    await resize.press('End')
+    await expect(sidebar).toHaveCSS('width', '520px')
+    await expect(main).toHaveCSS('border-top-left-radius', '16px')
+    await expect
+      .poll(
+        async () => {
+          const sidebarBounds = await sidebar.boundingBox()
+          const mainBounds = await main.boundingBox()
+          return sidebarBounds && mainBounds
+            ? Math.abs(sidebarBounds.x + sidebarBounds.width - mainBounds.x)
+            : null
+        },
+        { timeout: 5000 }
+      )
+      .toBe(0)
+
+    await page.setViewportSize({ width: 1024, height: 720 })
+    await expect(resize).toHaveAttribute('aria-valuenow', '496')
+    await page.setViewportSize({ width: 1280, height: 720 })
+    await expect(resize).toHaveAttribute('aria-valuenow', '520')
+
+    await page.goto(AGENT_RESOURCES_URL)
+    await expectAgentResourcePage(page)
+    await expect(resize).toHaveAttribute('aria-valuenow', '520')
+  })
+
   test('should persist a custom executor and allow switching back to it when editing', async ({
     page,
     request,

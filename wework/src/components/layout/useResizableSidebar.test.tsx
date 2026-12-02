@@ -1,7 +1,95 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
+import { DesktopSidebarResizeHandle } from './DesktopSidebarResizeHandle'
 import { useResizableSidebar } from './useResizableSidebar'
+
+it('shares the resized width with retained and reopened sidebars', async () => {
+  const storageKey = 'wework.desktop.sidebar.width'
+  const previousWidth = localStorage.getItem(storageKey)
+  localStorage.setItem(storageKey, '260')
+  function Sidebar() {
+    const { sidebarWidth, handleResizeStart } = useResizableSidebar()
+    return (
+      <button type="button" onPointerDown={handleResizeStart}>
+        {sidebarWidth}
+      </button>
+    )
+  }
+  const view = render(<Sidebar />)
+  const retained = renderHook(useResizableSidebar)
+  try {
+    expect(retained.result.current.sidebarWidth).toBe(260)
+    fireEvent.pointerDown(view.getByRole('button'), { button: 0, pointerId: 1, clientX: 260 })
+    fireEvent.pointerMove(document, { pointerId: 1, clientX: 380 })
+    fireEvent.pointerUp(document, { pointerId: 1, clientX: 380 })
+    expect(view.getByRole('button').textContent).toBe('380')
+    expect(retained.result.current.sidebarWidth).toBe(380)
+    expect(localStorage.getItem(storageKey)).toBe('380')
+    retained.unmount()
+    view.unmount()
+    const reopened = renderHook(useResizableSidebar)
+    expect(reopened.result.current.sidebarWidth).toBe(380)
+    reopened.unmount()
+  } finally {
+    retained.unmount()
+    view.unmount()
+    if (previousWidth === null) localStorage.removeItem(storageKey)
+    else localStorage.setItem(storageKey, previousWidth)
+  }
+})
+
+it('supports keyboard resizing and restores the preferred width after a narrow viewport', () => {
+  const storageKey = 'wework.desktop.sidebar.width'
+  const previousWidth = localStorage.getItem(storageKey)
+  const previousViewport = window.innerWidth
+  const setViewport = (width: number) => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
+    window.dispatchEvent(new Event('resize'))
+  }
+  localStorage.setItem(storageKey, '420')
+  setViewport(1280)
+  function Sidebar() {
+    const { sidebarWidth, handleResizeStart } = useResizableSidebar()
+    return (
+      <aside id="test-sidebar" style={{ width: sidebarWidth }}>
+        <DesktopSidebarResizeHandle
+          testId="resize-handle"
+          sidebarId="test-sidebar"
+          width={sidebarWidth}
+          onResizeStart={handleResizeStart}
+        />
+      </aside>
+    )
+  }
+  const view = render(<Sidebar />)
+  try {
+    const handle = view.getByRole('separator')
+    expect(handle.getAttribute('aria-controls')).toBe('test-sidebar')
+    expect(handle.getAttribute('aria-valuenow')).toBe('420')
+    fireEvent.keyDown(handle, { key: 'ArrowRight' })
+    expect(handle.getAttribute('aria-valuenow')).toBe('436')
+    fireEvent.keyDown(handle, { key: 'Home' })
+    expect(handle.getAttribute('aria-valuenow')).toBe('240')
+    fireEvent.keyDown(handle, { key: 'End' })
+    expect(handle.getAttribute('aria-valuenow')).toBe('520')
+
+    act(() => setViewport(800))
+    expect(handle.getAttribute('aria-valuemax')).toBe('272')
+    expect(handle.getAttribute('aria-valuenow')).toBe('272')
+    fireEvent.keyDown(handle, { key: 'ArrowRight' })
+    expect(localStorage.getItem(storageKey)).toBe('520')
+    act(() => setViewport(1280))
+    expect(handle.getAttribute('aria-valuenow')).toBe('520')
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' })
+    expect(localStorage.getItem(storageKey)).toBe('504')
+  } finally {
+    view.unmount()
+    setViewport(previousViewport)
+    if (previousWidth === null) localStorage.removeItem(storageKey)
+    else localStorage.setItem(storageKey, previousWidth)
+  }
+})
 
 it('releases the embedded browser shield and pending SDK drag when its sidebar unmounts', async () => {
   const storageKey = 'wework.desktop.sidebar.width'

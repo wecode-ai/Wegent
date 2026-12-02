@@ -305,6 +305,36 @@ describe('TaskSidebar scroll structure', () => {
     }
   )
 
+  it('restores the embedded sidebar preference after a narrow window', () => {
+    const initialViewport = window.innerWidth
+    try {
+      document.documentElement.dataset.weworkEmbedded = 'true'
+      window.innerWidth = 1024
+      localStorage.setItem('wework.desktop.sidebar.width', '520')
+      localStorage.setItem('task-sidebar-width', '244')
+      render(
+        <ResizableSidebar>
+          <div>Navigation</div>
+        </ResizableSidebar>
+      )
+      const separator = screen.getByRole('separator')
+      expect(separator).toHaveAttribute('aria-valuenow', '496')
+      expect(localStorage.getItem('wework.desktop.sidebar.width')).toBe('520')
+      window.innerWidth = 1280
+      fireEvent(window, new Event('resize'))
+      expect(separator).toHaveAttribute('aria-valuenow', '520')
+      fireEvent.keyDown(separator, { key: 'ArrowLeft' })
+      expect(separator).toHaveAttribute('aria-valuenow', '504')
+      expect(localStorage.getItem('wework.desktop.sidebar.width')).toBe('504')
+      expect(localStorage.getItem('task-sidebar-width')).toBe('244')
+    } finally {
+      window.innerWidth = initialViewport
+      delete document.documentElement.dataset.weworkEmbedded
+      localStorage.removeItem('wework.desktop.sidebar.width')
+      localStorage.removeItem('task-sidebar-width')
+    }
+  })
+
   it('keeps search shortcuts available after collapsing the resizable sidebar', async () => {
     const sidebarProps = {
       isMobileSidebarOpen: false,

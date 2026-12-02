@@ -1,4 +1,5 @@
 import { WorkbenchErrorBoundary } from '@/components/common/WorkbenchErrorBoundary'
+import { DesktopWorkbenchSplitLayout } from '@/components/layout/DesktopWorkbenchSplitLayout'
 import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
@@ -405,15 +406,26 @@ export function RuntimeInteractionsPage({
   return (
     <main
       data-testid="runtime-interactions-page"
-      className="flex h-full min-h-0 min-w-0 flex-col bg-background text-text-primary"
+      className={cn(
+        'flex h-full min-h-0 min-w-0 flex-col text-text-primary',
+        twoPanes ? 'bg-transparent' : 'bg-background'
+      )}
     >
-      <div className="flex min-h-0 min-w-0 flex-1">
+      <DesktopWorkbenchSplitLayout
+        wide={twoPanes}
+        active={active}
+        className={cn('flex min-h-0 min-w-0 flex-1', twoPanes && 'relative overflow-hidden')}
+        sidebarTestId="interactions-sidebar-frame"
+        resizeTestId="interactions-sidebar-resize-handle"
+        expandTestId="interactions-expand-sidebar"
+        frameTestId="interactions-workbench-frame"
+      >
         <section
           ref={list}
           aria-label={t(history ? 'interactions.history' : 'interactions.pending')}
           className={cn(
-            'interaction-queue flex min-h-0 w-full shrink-0 flex-col bg-[rgb(var(--color-bg-subtle))]',
-            twoPanes && 'w-[clamp(17rem,27%,21rem)] border-r border-border',
+            'interaction-queue flex min-h-0 min-w-0 w-full shrink-0 flex-col',
+            twoPanes ? 'h-full' : 'bg-[rgb(var(--color-bg-subtle))]',
             !twoPanes && !showList && 'hidden'
           )}
         >
@@ -695,7 +707,7 @@ export function RuntimeInteractionsPage({
             </div>
           )}
         </section>
-      </div>
+      </DesktopWorkbenchSplitLayout>
     </main>
   )
 }

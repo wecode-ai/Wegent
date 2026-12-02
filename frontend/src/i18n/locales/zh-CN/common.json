@@ -210,6 +210,7 @@
     "light_mode": "浅色模式",
     "dark_mode": "深色模式",
     "collapse": "缩起侧边栏",
+    "resize": "调整侧边栏宽度",
     "expand": "展开侧边栏"
   },
   "theme": {
