@@ -449,9 +449,7 @@ impl RuntimeWorkRpcHandler {
             send = gate.lock() => send,
         };
         if !self.is_local_task_execution_accepting_notifications(&turn.local_task_id, execution) {
-            if self.finish_local_task_execution(&turn.local_task_id, execution) {
-                self.finish_quota_command(&turn).await;
-            }
+            self.finish_cancelled_quota_check(&turn, execution).await;
             return;
         }
         match checked {
@@ -501,9 +499,7 @@ impl RuntimeWorkRpcHandler {
         let task = turn.local_task_id.clone();
         if !self.is_local_task_execution_accepting_notifications(&task, execution) {
             drop(operation);
-            if self.finish_local_task_execution(&task, execution) {
-                self.finish_quota_command(&turn).await;
-            }
+            self.finish_cancelled_quota_check(&turn, execution).await;
             return;
         }
         if let Err(error) = self.park_quota_turn_locked(turn.clone(), None).await {
@@ -638,7 +634,41 @@ impl RuntimeWorkRpcHandler {
 
     async fn finish_cancelled_quota_check(&self, turn: &SpawnTurnRequest, execution: u64) {
         // Interrupts may own the send gate while waiting for stop acknowledgement.
-        // Reuse the execution-fenced completion path without acquiring that gate.
+        // Keep the execution visible until a command-free reservation is retired.
+        if let Some(key) = recheck_key(turn) {
+            if !self.is_current_local_task_execution(&turn.local_task_id, execution) {
+                return;
+            }
+            if let Err(error) = self.cancel_reserved_quota_recheck(key).await {
+                log_executor_event(
+                    "quota recovery dispatch cleanup failed",
+                    &[
+                        ("task_id", turn.local_task_id.clone()),
+                        ("code", error.code),
+                    ],
+                );
+                return;
+            }
+            {
+                let mut preparing = self
+                    .preparing_turns
+                    .lock()
+                    .expect("preparation map poisoned");
+                let active = self
+                    .active_local_executions
+                    .lock()
+                    .expect("active execution map poisoned");
+                if !active
+                    .get(&turn.local_task_id)
+                    .is_some_and(|control| control.execution_id == execution)
+                {
+                    return;
+                }
+                preparing.remove(&turn.local_task_id);
+            }
+            self.finish_local_task(&turn.local_task_id, execution, None, "cancelled");
+            return;
+        }
         if self.finish_local_task(&turn.local_task_id, execution, None, "cancelled") {
             self.finish_quota_command(turn).await;
         }
