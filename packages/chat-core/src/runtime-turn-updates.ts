@@ -1,7 +1,6 @@
 import {
   RUNTIME_RECONNECTING_TOOL_NAME,
   MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS,
-  processingBlocks,
 } from "./runtime-turn-helpers";
 import {
   mergeRuntimeConversationItem,
@@ -663,24 +662,43 @@ export function insertDelayedSubagentBlock(
   return nextItems;
 }
 
+export function latestRuntimeThinkingContent(
+  items: RuntimeConversationItem[],
+): string | undefined {
+  for (let index = items.length - 1; index >= 0; index--) {
+    const item = items[index];
+    if (
+      item.type === "block" &&
+      item.block.type === "thinking" &&
+      item.block.content.trim()
+    )
+      return item.block.content;
+  }
+  return undefined;
+}
+
 export function resolveRuntimeStreamingThinkingContent(
   turn: RuntimeConversationTurn,
   action: Extract<RuntimePaneMessageAction, { type: "assistant_chunk" }>,
   items: RuntimeConversationItem[],
 ): string | undefined {
-  return resolveStreamingThinkingContent({
-    previousContent: turn.streamingThinkingContent,
-    reasoningChunk: action.reasoningChunk,
-    content: action.content,
-    incomingBlocks: action.blocks,
-    blocks: processingBlocks(items),
-  });
+  return resolveStreamingThinkingContent(
+    {
+      previousContent: turn.streamingThinkingContent,
+      reasoningChunk: action.reasoningChunk,
+      content: action.content,
+      incomingBlocks: action.blocks,
+    },
+    () => latestRuntimeThinkingContent(items),
+  );
 }
 
 export function boundVisibleRuntimeProcessingBlocks(
   turn: RuntimeConversationTurn,
   items: RuntimeConversationItem[],
 ): Pick<RuntimeConversationTurn, "items" | "contentTruncated"> {
+  if (items.length <= MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS)
+    return { items, contentTruncated: turn.contentTruncated };
   const blockCount = items.reduce(
     (count, item) =>
       count + (item.type === "block" && item.position === undefined ? 1 : 0),
@@ -726,17 +744,19 @@ export function settleRuntimeReconnectingBlocks(
 ): RuntimeConversationItem[] {
   // A WebView refresh can miss the dedicated completion event. Any later turn
   // progress proves the connection recovered, so the transient block must settle.
+  let next = items;
   const completedAt = Date.now();
-  return items.map((item) => {
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index];
     if (
       item.type !== "block" ||
       !isRuntimeReconnectingBlock(item.block) ||
       item.block.status === "done" ||
       item.block.status === "error"
-    ) {
-      return item;
-    }
-    return {
+    )
+      continue;
+    if (next === items) next = items.slice();
+    next[index] = {
       ...item,
       block: {
         ...item.block,
@@ -744,7 +764,8 @@ export function settleRuntimeReconnectingBlocks(
         completedAt: item.block.completedAt ?? completedAt,
       },
     };
-  });
+  }
+  return next;
 }
 
 export function hasAssistantChunkProgress(
@@ -775,7 +796,9 @@ export function mergeProcessingBlockUpdate(
 }
 
 export function replaceAt<T>(items: T[], index: number, item: T): T[] {
-  return [...items.slice(0, index), item, ...items.slice(index + 1)];
+  const next = items.slice();
+  next[index] = item;
+  return next;
 }
 
 function findLastIndex<T>(
