@@ -31,6 +31,7 @@ import { useIssueProjectChat } from './useIssueProjectChat'
 import { useCallback, useMemo, useRef } from 'react'
 import { IssueActivityCard, IssueActivityMessage } from './IssueActivityPresentation'
 
+import { isExternalGitProject } from '../workspace-controller/workspaceControllerPaging'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type {
   CollaborationAgent,
@@ -126,15 +127,9 @@ export function IssueActivityPanel({
   const markActivityRead = useCallback(
     async (sequence: number) => {
       if (!api.issues) return
-      try {
-        const updated = await api.issues.markRead(issue.id, sequence, issue.content_revision)
-        onTaskRead(updated)
-      } catch (cause) {
-        onError()
-        throw cause
-      }
+      onTaskRead(await api.issues.markRead(issue.id, sequence, issue.content_revision))
     },
-    [api.issues, issue.id, issue.content_revision, onError, onTaskRead]
+    [api.issues, issue.id, issue.content_revision, onTaskRead]
   )
   const scroll = useIssueActivityScroll({
     messages: chat.messages,
@@ -143,7 +138,8 @@ export function IssueActivityPanel({
     readSequence: issue.activity_read_sequence ?? 0,
     unread: Boolean(issue.is_unread),
     unreadRevision: issue.is_unread ? (issue.content_revision ?? issue.version) : undefined,
-    onReadSequence: api.issues ? markActivityRead : undefined,
+    onReadSequence:
+      api.issues && !(project && isExternalGitProject(project)) ? markActivityRead : undefined,
     cardTestIdPrefix: 'collaboration-chat-card-',
   })
   const threads = useMemo(() => groupIssueTimelineThreads(chat.messages), [chat.messages])

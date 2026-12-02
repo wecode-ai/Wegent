@@ -12,7 +12,7 @@ import {
 } from '@playwright/test'
 import { REGULAR_USER, type TestUser } from '../../config/test-users'
 import { createApiClient } from '../../utils/api-client'
-import { webApi } from '../../utils/collaboration-test-support'
+import { waitForIssueDrawerToSettle, webApi } from '../../utils/collaboration-test-support'
 import { addProjectMember, createProjectFixture } from '../../utils/issue-dispatch-test-support'
 
 const API_BASE_URL = process.env.E2E_API_URL || 'http://localhost:8000'
@@ -122,6 +122,7 @@ test.describe('Issue Dispatch human assignment', () => {
     const fixture = await createProjectFixture(page, suffix, `Human dispatch ${suffix}`)
     const memberId = await addProjectMember(page, REGULAR_USER.username)
     await page.goto(`${fixture.projectPath}/issues/${encodeURIComponent(fixture.issueId)}`)
+    await waitForIssueDrawerToSettle(page)
     await captureEvidence(page, testInfo, '01-issue-before-dispatch')
 
     await page.getByTestId('cloud-todo-detail-assignee').click()
