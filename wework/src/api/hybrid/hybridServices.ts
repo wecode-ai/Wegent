@@ -490,6 +490,8 @@ export function createHybridWorkbenchServices(
   )
   let savedAutomations = new Map<string, Automation>()
   let savedAutomationsRequest: Promise<void> | null = null
+  let savedAutomationsRevision = 0
+  let cloudReadFailed = false
   const migratedDevices = new Set<string>()
   const migrateRequests = new Set<string>()
 
@@ -1636,20 +1638,29 @@ export function createHybridWorkbenchServices(
     )
   }
   const refreshSavedAutomations = () => {
+    const revision = savedAutomationsRevision
     savedAutomationsRequest ??= serverAutomations
       .list()
       .then(items => {
+        if (revision !== savedAutomationsRevision) return
         const changed =
+          cloudReadFailed ||
           !sameAutomationVersions([...savedAutomations.values()], items) ||
           items.some(item => savedAutomations.get(item.id)?.bindingStatus !== item.bindingStatus)
+        cloudReadFailed = false
         savedAutomations = new Map(items.map(item => [item.id, item]))
         if (changed) notifyWorkbenchAutomationsChanged()
       })
       .catch(error => {
         console.warn('[Wework] Could not refresh saved cloud arrangements', error)
+        if (!cloudReadFailed) {
+          cloudReadFailed = true
+          notifyWorkbenchAutomationsChanged()
+        }
       })
       .finally(() => {
         savedAutomationsRequest = null
+        if (revision !== savedAutomationsRevision) void refreshSavedAutomations()
       })
     return savedAutomationsRequest
   }
@@ -1729,7 +1740,7 @@ export function createHybridWorkbenchServices(
       const localResponse = await localServices.automationApi!.listAutomations()
       rememberAutomationRoutes(LOCAL_DEVICE_ID, localResponse.items)
       refreshCloudAutomationsInBackground()
-      await refreshSavedAutomations()
+      void refreshSavedAutomations()
       const replaced = new Set(
         [...savedAutomations.values()].map(item =>
           JSON.stringify([item.legacyDeviceId, item.legacyId])
@@ -1740,6 +1751,7 @@ export function createHybridWorkbenchServices(
       )
       return {
         items: [...localResponse.items, ...savedAutomations.values(), ...legacy],
+        ...(cloudReadFailed ? { cloudReadFailed: true } : {}),
       }
     },
     async getAutomation(automationId) {
@@ -1761,6 +1773,7 @@ export function createHybridWorkbenchServices(
         !data.taskRequest.standInCalendar
       ) {
         const response = await serverAutomations.create(data)
+        savedAutomationsRevision++
         savedAutomations.set(response.automation.id, response.automation)
         return response
       }
@@ -1781,6 +1794,7 @@ export function createHybridWorkbenchServices(
           data,
           rebind
         )
+        savedAutomationsRevision++
         savedAutomations.set(automationId, response.automation)
         return response
       }
@@ -1794,6 +1808,7 @@ export function createHybridWorkbenchServices(
       const saved = savedAutomations.get(automationId)
       if (saved) {
         const response = await serverAutomations.delete(automationId, saved.version)
+        savedAutomationsRevision++
         savedAutomations.delete(automationId)
         return response
       }
@@ -1807,6 +1822,7 @@ export function createHybridWorkbenchServices(
       const saved = savedAutomations.get(automationId)
       if (saved) {
         const response = await serverAutomations.toggle(automationId, saved.version, enabled)
+        savedAutomationsRevision++
         savedAutomations.set(automationId, response.automation)
         return response
       }

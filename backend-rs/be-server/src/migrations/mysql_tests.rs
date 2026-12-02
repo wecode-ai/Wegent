@@ -118,7 +118,14 @@ async fn verify(mysql: &MysqlService) -> Result<()> {
     upgrade(mysql).await?;
     check(mysql).await?;
     let tables: Vec<Name> = mysql.fetch_all("SELECT CAST(TABLE_NAME AS CHAR) AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", ()).await?;
-    assert_eq!(tables.len(), 50);
+    assert_eq!(tables.len(), 53);
+    for expected in [
+        "wework_automation_schedules",
+        "wework_automation_runs",
+        "wework_automation_device_deletions",
+    ] {
+        assert!(tables.iter().any(|table| table.name == expected));
+    }
     assert!(
         !tables
             .iter()

@@ -240,9 +240,21 @@ fn is_personal_schedule(automation: &Automation) -> bool {
 impl AutomationStore {
     pub fn transfer_cloud_schedules(
         &self,
+        versions: Option<&HashMap<String, u64>>,
     ) -> Result<Vec<(Automation, Vec<AutomationRun>)>, String> {
         let mut state = self.lock_state()?;
-        if !state.cloud_transferred {
+        if let Some(versions) = versions.filter(|_| !state.cloud_transferred) {
+            let current = state
+                .automations
+                .values()
+                .filter(|item| is_personal_schedule(item));
+            if !current
+                .clone()
+                .all(|item| versions.get(&item.id) == Some(&item.version))
+                || current.count() != versions.len()
+            {
+                return Err("The schedules changed during cloud transfer".to_owned());
+            }
             let original = state.clone();
             state.cloud_transferred = true;
             let mut enabled = HashMap::new();

@@ -14,6 +14,7 @@ interface PageState {
   runningId: string | null
   error: string | null
   draftError: string | null
+  cloudReadFailed: boolean
   dismissedReadErrors: unknown[]
 }
 interface Owner {
@@ -35,6 +36,7 @@ export function createAutomationPageSource(owner: Owner) {
     runningId: null,
     error: null,
     draftError: null,
+    cloudReadFailed: false,
     dismissedReadErrors: [],
   }
   const observers = new Set<{
@@ -72,6 +74,9 @@ export function createAutomationPageSource(owner: Owner) {
           code: 'automation_api_unavailable',
         })
       const response = await owner.api.listAutomations()
+      if (observers.size && state.cloudReadFailed !== Boolean(response.cloudReadFailed)) {
+        patch({ cloudReadFailed: Boolean(response.cloudReadFailed) })
+      }
       return response.items.filter(item => {
         const calendar = Boolean(item.taskRequest?.standInCalendar)
         if (owner.userId === undefined) return !calendar

@@ -368,23 +368,18 @@ pub(super) async fn update(
     if target_changed && !matches!(change, Change::Rebind) {
         return Err(conflict("Change the execution device using rebind"));
     }
-    let next =
-        if !rescheduled && old.enabled && definition.enabled && !matches!(change, Change::Rebind) {
-            current.next_run_at
-        } else {
-            let once_finished = !rescheduled
-                && current.last_run_at.is_some()
-                && matches!(old.schedule, Schedule::OneTime { .. });
-            next_if_enabled(&definition, now, once_finished)?
-        };
-    let device_required =
-        matches!(change, Change::Rebind) || matches!(change, Change::Toggle) && definition.enabled;
+    let keep_due =
+        !rescheduled && old.enabled && definition.enabled && !matches!(change, Change::Rebind);
+    let next = next_if_enabled(&definition, now, false)?;
+    let device_required = matches!(change, Change::Rebind) || !old.enabled && definition.enabled;
     let updated = app.mysql.with_transaction(async |tx| {
         lock_device_owner(tx, current.user_id).await?;
-        let row = lock_arrangement(tx, current.user_id, current.id).await?;
-        if row.as_ref().is_none_or(|row| row.version != expected || row.version != current.version) {
+        let Some(row) = lock_arrangement(tx, current.user_id, current.id).await? else { return Ok(false) };
+        if row.version != expected || row.version != current.version {
             return Ok(false);
         }
+        let once_finished = !rescheduled && row.last_run_at.is_some() && matches!(old.schedule, Schedule::OneTime { .. });
+        let next = if keep_due { row.next_run_at } else if once_finished { None } else { next };
         let record_id = if device_required {
             let Some(device) = target(tx, current.user_id, &definition.execution.target().device_id).await? else {
                 return Ok(false);
@@ -480,7 +475,9 @@ pub(super) async fn due(app: &AppState, now: NaiveDateTime) -> MysqlResult<Vec<D
         .fetch_all(
             "SELECT s.automation_id,s.user_id FROM wework_automation_schedules s \
              JOIN kinds d ON d.id=s.device_record_id AND d.user_id=s.user_id \
-             WHERE s.next_run_at<=? AND NOT EXISTS (SELECT 1 FROM wework_automation_device_deletions f \
+             WHERE s.next_run_at<=? AND (s.last_run_at IS NULL OR s.last_run_at<s.next_run_at \
+               OR s.last_run_at<=UTC_TIMESTAMP(6)-INTERVAL 5 MINUTE) \
+             AND NOT EXISTS (SELECT 1 FROM wework_automation_device_deletions f \
                WHERE f.user_id=s.user_id AND f.sandbox_id=JSON_UNQUOTE(JSON_EXTRACT(d.json,'$.spec.cloudConfig.sandboxId'))) \
              ORDER BY s.next_run_at,s.automation_id LIMIT 50",
             (now,),
@@ -542,6 +539,13 @@ pub(super) async fn manual(
             let Some(current) = lock_arrangement(tx, row.user_id, row.id).await? else {
                 return Ok(None);
             };
+            let existing: Option<(i64,)> = tx.fetch_optional(
+                "SELECT id FROM wework_automation_runs WHERE automation_id=? AND user_id=? AND request_key=?",
+                (row.id, row.user_id, key.as_str()),
+            ).await?;
+            if let Some((id,)) = existing {
+                return Ok(Some(id));
+            }
             if current.version != row.version {
                 return Ok(None);
             }
@@ -592,7 +596,8 @@ pub(super) async fn scheduled(
     let next = definition.schedule.next(now, &definition.timezone, true);
     let (status, reason) = match (ready, at + chrono::Duration::minutes(1) < now, &next, once) {
         (_, _, Err(_), _) => ("needs_attention", Some("schedule_unavailable")),
-        (false, _, _, true) | (_, true, _, true) => ("needs_attention", Some("missed_one_time")),
+        (_, true, _, true) => ("needs_attention", Some("missed_one_time")),
+        (false, _, _, true) => ("needs_attention", Some("device_unavailable")),
         (false, _, _, false) => ("skipped", Some("device_unavailable")),
         (_, true, _, false) => ("skipped", Some("missed_occurrence")),
         _ => ("pending", None),
@@ -607,7 +612,7 @@ pub(super) async fn scheduled(
             trigger:"scheduled",key:&key,scheduled_for:at,time:now,status,reason,
         }).await?;
         tx.execute("UPDATE wework_automation_schedules SET next_run_at=?,last_run_at=? WHERE automation_id=?",
-            (next.ok().flatten(), now, row.id)).await?;
+            (next.unwrap_or(Some(at)), now, row.id)).await?;
         Ok(())
     }).await.map_err(storage_error)
 }

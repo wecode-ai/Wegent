@@ -78,6 +78,11 @@ from app.models.task import TaskResource
 # All models should import Base directly from app.db.base
 # Import User last as it may have relationships to other models
 from app.models.user import User
+from app.models.wework_automation import (
+    wework_automation_device_deletions,
+    wework_automation_runs,
+    wework_automation_schedules,
+)
 from app.models.wework_notification import WeworkNotification
 from app.models.wework_transcript import (
     WeworkTranscript,
@@ -96,6 +101,9 @@ from app.models.work_queue import (
 from app.schemas.namespace import GroupRole
 
 __all__ = [
+    "wework_automation_schedules",
+    "wework_automation_runs",
+    "wework_automation_device_deletions",
     "WeworkNotification",
     "DingtalkSyncedNode",
     "CloudProject",

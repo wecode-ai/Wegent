@@ -146,6 +146,8 @@ function ConfirmDeleteDeviceDialog({
   onCancel,
   onConfirm,
   impact,
+  impactFailed,
+  retryImpact,
   backupUnverified,
   failed,
 }: {
@@ -154,6 +156,8 @@ function ConfirmDeleteDeviceDialog({
   onCancel: () => void
   onConfirm: () => void
   impact: { arrangements: number; activeRuns: number } | null
+  impactFailed: boolean
+  retryImpact: () => void
   backupUnverified: boolean
   failed: boolean
 }) {
@@ -195,6 +199,20 @@ function ConfirmDeleteDeviceDialog({
               >
                 {t('workbench.cloud_device_automation_deletion_impact', impact)}
               </p>
+            )}
+            {impactFailed && (
+              <div role="alert" className="mt-1.5 text-xs text-error">
+                {t('workbench.cloud_device_automation_impact_failed')}
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid="retry-cloud-device-automation-impact"
+                  onClick={retryImpact}
+                  className="ml-2 underline"
+                >
+                  {t('standIn.reload')}
+                </ControlButton>
+              </div>
             )}
             {backupUnverified && (
               <p role="alert" className="mt-1.5 text-xs text-error">
@@ -397,6 +415,7 @@ function DeviceCard({
     arrangements: number
     activeRuns: number
   } | null>(null)
+  const [impactFailed, setImpactFailed] = useState(false)
   const [backupUnverified, setBackupUnverified] = useState(false)
   const [deleteFailed, setDeleteFailed] = useState(false)
 
@@ -544,17 +563,20 @@ function DeviceCard({
     }
   }
 
+  const loadDeletionImpact = () => {
+    setImpactFailed(false)
+    void createSettingsDeviceApi(cloudConnection)
+      .getCloudDeviceAutomationImpact(device.device_id)
+      .then(setDeletionImpact)
+      .catch(() => setImpactFailed(true))
+  }
+
   const requestDeleteDevice = () => {
     setDeletionImpact(null)
     setDeleteFailed(false)
     setBackupUnverified(false)
     setConfirmDelete(true)
-    if (isCloudDevice(device)) {
-      void createSettingsDeviceApi(cloudConnection)
-        .getCloudDeviceAutomationImpact(device.device_id)
-        .then(setDeletionImpact)
-        .catch(error => console.warn('Could not read cloud arrangement impact:', error))
-    }
+    if (isCloudDevice(device)) loadDeletionImpact()
   }
 
   const handleDeleteDevice = async () => {
@@ -876,6 +898,8 @@ function DeviceCard({
           device={device}
           loading={deleting}
           impact={deletionImpact}
+          impactFailed={impactFailed}
+          retryImpact={loadDeletionImpact}
           backupUnverified={backupUnverified}
           failed={deleteFailed}
           onCancel={() => setConfirmDelete(false)}

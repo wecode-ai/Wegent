@@ -76,6 +76,7 @@ export interface AutomationMutation {
 
 export interface AutomationListResponse {
   items: Automation[]
+  cloudReadFailed?: boolean
 }
 
 export interface AutomationRunListResponse {

@@ -6,6 +6,39 @@ use super::*;
 use crate::runtime_work::automations::{Automation, ConversationMode};
 
 impl RuntimeWorkRpcHandler {
+    pub(super) async fn validate_cloud_automation_target(
+        &self,
+        payload: Value,
+    ) -> Result<Value, AppIpcError> {
+        self.verify_runtime_user(&payload).await?;
+        if let Some(task_id) = payload["taskId"].as_str() {
+            self.cloud_schedule_source(task_id, &payload)?;
+        }
+        if let Some(path) = payload["workspacePath"].as_str() {
+            if !std::path::Path::new(path).is_dir() {
+                return Err(invalid("The scheduled workspace is unavailable"));
+            }
+        }
+        if let Some(key) = payload["runtimeProjectKey"].as_str() {
+            let index = CodexGlobalProjectIndex::load();
+            let project = index
+                .project_for_key(key)
+                .ok_or_else(|| invalid("The code project is unavailable"))?;
+            if let Some(path) = payload["workspacePath"].as_str() {
+                if !project
+                    .roots
+                    .iter()
+                    .any(|root| std::path::Path::new(path).starts_with(root))
+                {
+                    return Err(invalid(
+                        "The workspace is outside the scheduled code project",
+                    ));
+                }
+            }
+        }
+        Ok(json!({"valid":true}))
+    }
+
     pub(super) async fn execute_cloud_automation(
         &self,
         payload: Value,
@@ -95,26 +128,24 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         self.verify_runtime_user(&payload).await?;
-        let before = self.automation_store.list();
-        for item in &before {
-            if item.task_request["standInOwner"].is_object()
-                || item.task_request["standInCalendar"].is_object()
-            {
-                continue;
-            }
-            legacy_definition(item, &self.device_id)?;
-        }
+        let versions = payload
+            .get("versions")
+            .map(|versions| {
+                serde_json::from_value::<std::collections::HashMap<String, u64>>(versions.clone())
+                    .map_err(|_| invalid("Cloud transfer versions are invalid"))
+            })
+            .transpose()?;
         let schedules = self
             .automation_store
-            .transfer_cloud_schedules()
-            .map_err(|_| invalid("Could not freeze device schedules"))?;
+            .transfer_cloud_schedules(versions.as_ref())
+            .map_err(|_| invalid("Could not transfer the validated device schedules"))?;
         let items = schedules.into_iter().map(|(item, runs)| {
             let definition = legacy_definition(&item, &self.device_id)?;
             let runs = runs.into_iter().map(|run| json!({
                 "id":run.id,"scheduledFor":run.scheduled_for,"trigger":run.trigger,"status":run.status,
                 "taskId":run.task_id,"createdAt":run.created_at,"updatedAt":run.updated_at,
             })).collect::<Vec<_>>();
-            Ok(json!({"id":item.id,"definition":definition,"nextRunAt":item.next_run_at,"lastRunAt":item.last_run_at,"runs":runs}))
+            Ok(json!({"id":item.id,"version":item.version,"definition":definition,"nextRunAt":item.next_run_at,"lastRunAt":item.last_run_at,"runs":runs}))
         }).collect::<Result<Vec<_>, AppIpcError>>()?;
         Ok(json!({"items":items}))
     }
@@ -145,18 +176,24 @@ pub(super) fn legacy_definition(
         ConversationMode::Independent => "independent",
         ConversationMode::ContinueThread => "continue_thread",
     };
-    let selection = continuation["modelSelection"].as_object();
-    let config = selection.filter(|_| mode == "continue_thread");
+    let model_payload = if mode == "continue_thread" {
+        continuation
+    } else {
+        &automation.task_payload
+    };
+    let config = model_payload["modelSelection"].as_object();
     let name = config
         .and_then(|data| data.get("modelName"))
         .and_then(Value::as_str)
-        .or_else(|| intent["modelId"].as_str());
+        .or_else(|| intent["modelId"].as_str())
+        .or_else(|| model_payload["modelId"].as_str());
     let options = config
         .and_then(|data| data.get("options"))
-        .unwrap_or(&intent["modelOptions"]);
+        .or_else(|| intent.get("modelOptions"))
+        .unwrap_or(&model_payload["modelOptions"]);
     let model = name.map(|name| json!({
         "name":name,"modelType":config.and_then(|data|data.get("modelType")).and_then(Value::as_str)
-            .or_else(|| intent["modelType"].as_str()).unwrap_or("runtime"),
+            .or_else(|| intent["modelType"].as_str()).or_else(|| model_payload["modelType"].as_str()).unwrap_or("runtime"),
         "namespace":options["weworkCloudModelNamespace"],"provider":options["runnerModelProvider"],
         "resourceUserId":options["weworkCloudModelResourceUserId"].as_i64()
             .or_else(|| options["weworkCloudModelResourceUserId"].as_str().and_then(|raw| raw.parse::<i64>().ok())),

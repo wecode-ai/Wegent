@@ -10,7 +10,7 @@ depends_on = None
 
 def upgrade() -> None:
     op.execute(
-        """CREATE TABLE wework_automation_schedules (
+        """CREATE TABLE IF NOT EXISTS wework_automation_schedules (
     automation_id BIGINT NOT NULL PRIMARY KEY,
     user_id BIGINT NOT NULL,
     device_record_id BIGINT NOT NULL,
@@ -26,7 +26,7 @@ def upgrade() -> None:
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"""
     )
     op.execute(
-        """CREATE TABLE wework_automation_runs (
+        """CREATE TABLE IF NOT EXISTS wework_automation_runs (
     id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
     automation_id BIGINT NOT NULL,
     user_id BIGINT NOT NULL,
@@ -51,7 +51,7 @@ def upgrade() -> None:
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"""
     )
     op.execute(
-        """CREATE TABLE wework_automation_device_deletions (
+        """CREATE TABLE IF NOT EXISTS wework_automation_device_deletions (
     user_id BIGINT NOT NULL,
     sandbox_id VARCHAR(191) COLLATE utf8mb4_bin NOT NULL,
     state VARCHAR(16) NOT NULL,
@@ -64,6 +64,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute("DROP TABLE wework_automation_device_deletions")
-    op.execute("DROP TABLE wework_automation_runs")
-    op.execute("DROP TABLE wework_automation_schedules")
+    op.execute("DROP TABLE IF EXISTS wework_automation_device_deletions")
+    op.execute("DROP TABLE IF EXISTS wework_automation_runs")
+    op.execute("DROP TABLE IF EXISTS wework_automation_schedules")

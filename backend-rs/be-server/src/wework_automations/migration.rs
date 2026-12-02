@@ -29,6 +29,7 @@ struct Snapshot {
 #[serde(rename_all = "camelCase")]
 struct Legacy {
     id: String,
+    version: u64,
     definition: Definition,
     next_run_at: Option<DateTime<Utc>>,
     last_run_at: Option<DateTime<Utc>>,
@@ -96,37 +97,56 @@ pub(super) async fn migrate(
     owner: i64,
     device: &DeviceKindRow,
 ) -> Result<usize, FastApiError> {
-    // The executor commits the ownership handoff before returning its snapshot.
-    // On a lost response the same snapshot can be exported again.
+    let mut versions = std::collections::HashMap::new();
+    for mut legacy in transfer(app, owner, device, json!({"userId":owner}))
+        .await?
+        .items
+    {
+        validate_legacy(&mut legacy, device)?;
+        versions.insert(legacy.id, legacy.version);
+    }
+    let payload = json!({"userId":owner,"versions":versions});
+    let snapshot = transfer(app, owner, device, payload).await?;
+    let imported = snapshot.items.len();
+    for mut legacy in snapshot.items {
+        validate_legacy(&mut legacy, device)?;
+        import_one(app, owner, device, legacy).await?;
+    }
+    Ok(imported)
+}
+
+async fn transfer(
+    app: &AppState,
+    owner: i64,
+    device: &DeviceKindRow,
+    payload: Value,
+) -> Result<Snapshot, FastApiError> {
     let snapshot = crate::background_jobs::project::runtime_rpc::call(
         app,
         owner,
         &device.name,
         "runtime.automations.transfer_cloud",
-        json!({"userId":owner}),
-        Duration::from_secs(20),
+        payload,
+        Duration::from_secs(10),
     )
     .await
     .map_err(|_| store::conflict("Could not read the device's previous arrangements"))?;
-    let snapshot: Snapshot = serde_json::from_value(snapshot)
-        .map_err(|_| store::conflict("Device could not transfer its previous arrangements"))?;
-    let now = Utc::now().naive_utc();
-    let imported = snapshot.items.len();
-    for mut legacy in snapshot.items {
-        let target = match &mut legacy.definition.execution {
-            super::model::Execution::Independent { target }
-            | super::model::Execution::ContinueThread { target, .. } => target,
-        };
-        target.device_id.clone_from(&device.name);
-        legacy.definition.validate(now)?;
-        if legacy.id.is_empty() || legacy.id.len() > 128 {
-            return Err(store::conflict(
-                "The device returned an invalid arrangement identity",
-            ));
-        }
-        import_one(app, owner, device, legacy).await?;
+    serde_json::from_value(snapshot)
+        .map_err(|_| store::conflict("Device could not transfer its previous arrangements"))
+}
+
+fn validate_legacy(legacy: &mut Legacy, device: &DeviceKindRow) -> Result<(), FastApiError> {
+    let target = match &mut legacy.definition.execution {
+        super::model::Execution::Independent { target }
+        | super::model::Execution::ContinueThread { target, .. } => target,
+    };
+    target.device_id.clone_from(&device.name);
+    if legacy.id.is_empty() || legacy.id.len() > 128 {
+        return Err(store::conflict(
+            "The device returned an invalid arrangement identity",
+        ));
     }
-    Ok(imported)
+    legacy.definition.validate(Utc::now().naive_utc())
 }
 
 async fn import_one(
@@ -311,9 +331,32 @@ pub(crate) async fn prepare_admin_deletion(
         .await
         .map_err(store::storage_error)?
         .ok_or_else(|| store::conflict("The execution device is unavailable"))?;
-    let captured = migrate(app, owner, &device).await;
-    if !allow_unverified {
-        captured?;
+    ensure_deletion_snapshot(app, owner, &device, allow_unverified).await
+}
+
+pub(super) async fn ensure_deletion_snapshot(
+    app: &AppState,
+    owner: i64,
+    device: &DeviceKindRow,
+    allow_unverified: bool,
+) -> Result<(), FastApiError> {
+    if !allow_unverified
+        && store::deletion_state(app, owner, device)
+            .await
+            .map_err(store::storage_error)?
+            .is_none()
+    {
+        migrate(app, owner, device).await.map_err(|error| {
+            tracing::warn!(
+                device_record_id = device.id,
+                status = error.status().as_u16(),
+                "cloud arrangement export could not be verified"
+            );
+            FastApiError::json_body(
+                brz_http_server::StatusCode::CONFLICT,
+                json!({"detail":{"code":"cloud_automation_backup_unverified"}}),
+            )
+        })?;
     }
     Ok(())
 }

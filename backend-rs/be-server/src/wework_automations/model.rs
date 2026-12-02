@@ -196,6 +196,19 @@ impl Schedule {
         timezone: &str,
         fired: bool,
     ) -> Result<Option<NaiveDateTime>, &'static str> {
+        let next = self.next_occurrence(now, timezone, fired)?;
+        if next.is_some_and(|date| !(1000..=9999).contains(&date.year())) {
+            return Err("The next occurrence exceeds the database date range");
+        }
+        Ok(next)
+    }
+
+    fn next_occurrence(
+        &self,
+        now: NaiveDateTime,
+        timezone: &str,
+        fired: bool,
+    ) -> Result<Option<NaiveDateTime>, &'static str> {
         match self {
             Self::OneTime { execute_at } => Ok((!fired).then(|| execute_at.naive_utc())),
             Self::Interval { value, unit } => {

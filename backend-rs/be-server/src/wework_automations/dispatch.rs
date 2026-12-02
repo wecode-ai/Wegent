@@ -11,7 +11,8 @@ use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 
 use super::{
-    model::{Execution, Schedule},
+    migration,
+    model::{Definition, Execution, Schedule},
     store::{self, Run},
 };
 use crate::{
@@ -114,6 +115,44 @@ fn command_id(run: &Run) -> String {
     format!("wework-automation-{}", run.id)
 }
 
+pub(super) async fn validate_binding(
+    app: &AppState,
+    owner: i64,
+    definition: &Definition,
+) -> Result<(), FastApiError> {
+    let target = definition.execution.target();
+    let device = migration::device(app, owner, &target.device_id).await?;
+    let workspace = store::workspace(&app.mysql, owner, &device, target)
+        .await
+        .map_err(store::storage_error)?;
+    if target.project_id.is_some() && workspace.is_none() {
+        return Err(store::conflict(
+            "The project workspace is unavailable on the selected device",
+        ));
+    }
+    let task = match &definition.execution {
+        Execution::ContinueThread { task_id, .. } => Some(task_id.as_str()),
+        Execution::Independent { .. } => target.source_task_id.as_deref(),
+    };
+    if task.is_none() && workspace.is_none() && target.runtime_project_key.is_none() {
+        return Ok(());
+    }
+    let result = crate::background_jobs::project::runtime_rpc::call(
+        app,
+        owner,
+        &device.name,
+        "runtime.automations.validate_target",
+        json!({"userId":owner,"taskId":task,"workspacePath":workspace,"runtimeProjectKey":target.runtime_project_key}),
+        RPC_TIMEOUT,
+    ).await;
+    match result {
+        Ok(payload) if payload["valid"] == true => Ok(()),
+        _ => Err(store::conflict(
+            "Select an available workspace or conversation on the replacement device",
+        )),
+    }
+}
+
 async fn check_run(app: &AppState, id: i64) -> Result<()> {
     let Some(run) = store::run(app, id).await? else {
         return Ok(());
@@ -200,7 +239,7 @@ async fn offline_pending(app: &AppState, run: &Run) -> Result<()> {
         .map_err(|_| anyhow::anyhow!("invalid automation definition"))?;
     let (state, reason) = match (run.trigger_type.as_str(), definition.schedule) {
         ("manual", _) => ("needs_attention", "device_offline"),
-        (_, Schedule::OneTime { .. }) => ("needs_attention", "missed_one_time"),
+        (_, Schedule::OneTime { .. }) => ("needs_attention", "device_offline"),
         _ => ("skipped", "device_offline"),
     };
     status(app, run, state, Some(reason), false).await

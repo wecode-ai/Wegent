@@ -74,7 +74,9 @@ pub(super) enum TaskGrant {
 pub(super) fn authorize(route: &Route, method: &str, project_read: bool) -> Option<TaskGrant> {
     if matches!(
         method,
-        "runtime.automations.execute_cloud" | "runtime.automations.transfer_cloud"
+        "runtime.automations.execute_cloud"
+            | "runtime.automations.transfer_cloud"
+            | "runtime.automations.validate_target"
     ) {
         return None;
     }

@@ -168,8 +168,11 @@ export function createCloudAutomations(client: HttpClient) {
     async list() {
       const items: Automation[] = []
       let after = 0
+      const signal = AbortSignal.timeout(15_000)
       while (true) {
-        const page = await client.get<CloudPage<CloudArrangement>>(`${path}?after=${after}`)
+        const page = await client.get<CloudPage<CloudArrangement>>(`${path}?after=${after}`, {
+          signal,
+        })
         items.push(...page.items.map(toAutomation))
         if (page.nextCursor == null) return items
         after = page.nextCursor

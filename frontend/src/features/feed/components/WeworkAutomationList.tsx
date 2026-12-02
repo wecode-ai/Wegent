@@ -4,7 +4,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiClient } from '@/apis/client'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -32,8 +32,12 @@ export function WeworkAutomationList() {
   const [runs, setRuns] = useState<Run[] | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState(false)
+  const [historyError, setHistoryError] = useState(false)
+  const [refreshVersion, setRefreshVersion] = useState(0)
+  const listGeneration = useRef(0)
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
+    const generation = ++listGeneration.current
     try {
       const items: Arrangement[] = []
       let after = 0
@@ -46,12 +50,12 @@ export function WeworkAutomationList() {
         if (page.nextCursor == null) break
         after = page.nextCursor
       }
-      if (!signal?.aborted) {
+      if (!signal?.aborted && generation === listGeneration.current) {
         setItems(items)
         setError(false)
       }
     } catch {
-      if (!signal?.aborted) setError(true)
+      if (!signal?.aborted && generation === listGeneration.current) setError(true)
     }
   }, [])
 
@@ -69,13 +73,16 @@ export function WeworkAutomationList() {
         signal: controller.signal,
       })
       .then(response => {
-        if (!controller.signal.aborted) setRuns(response.items)
+        if (!controller.signal.aborted) {
+          setHistoryError(false)
+          setRuns(response.items)
+        }
       })
       .catch(() => {
-        if (!controller.signal.aborted) setError(true)
+        if (!controller.signal.aborted) setHistoryError(true)
       })
     return () => controller.abort()
-  }, [selected])
+  }, [selected, refreshVersion])
 
   const toggle = async (item: Arrangement) => {
     setBusy(item.id)
@@ -85,6 +92,7 @@ export function WeworkAutomationList() {
         `${endpoint}/${encodeURIComponent(item.id)}/toggle`,
         { version: item.version, enabled: !item.definition.enabled }
       )
+      listGeneration.current++
       setItems(items => items?.map(row => (row.id === item.id ? automation : row)) ?? null)
     } catch {
       setError(true)
@@ -100,12 +108,15 @@ export function WeworkAutomationList() {
           data-testid="wework-arrangements-refresh"
           size="sm"
           variant="outline"
-          onClick={() => void refresh()}
+          onClick={() => {
+            void refresh()
+            setRefreshVersion(version => version + 1)
+          }}
         >
           {t('wework_automations_refresh')}
         </Button>
       </div>
-      {error && <p role="alert">{t('wework_automations_error')}</p>}
+      {(error || historyError) && <p role="alert">{t('wework_automations_error')}</p>}
       {!error && items === null && <p role="status">{t('wework_automations_loading')}</p>}
       {items?.length === 0 && <p>{t('wework_automations_empty')}</p>}
       <ul className="space-y-2">
