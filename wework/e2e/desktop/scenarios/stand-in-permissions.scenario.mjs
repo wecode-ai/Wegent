@@ -184,15 +184,15 @@ export function createDesktopScenario({ uiTimeoutMs, workbenchReadyTimeoutMs }) 
         await control.command('waitFor', '[data-testid="stand-in-settings"]', { visible: false })
       }
 
+      await setRole('Viewer')
+      await assertRole('Viewer')
       const executionProbe = await request(
-        cloud.authToken,
+        ownerToken,
         `/v1/cloud-projects/${project.id}/loop-items`,
         'POST',
         { title: 'Personal task execute permission', assignee_user_id: user.id },
         201
       )
-      await setRole('Viewer')
-      await assertRole('Viewer')
       const disabled = await rpc(control, 'runtime.stand_in.get', settingsParams())
       const saved = await rpc(control, 'runtime.stand_in.save', {
         ...settingsParams(),
@@ -217,6 +217,9 @@ export function createDesktopScenario({ uiTimeoutMs, workbenchReadyTimeoutMs }) 
       })
       await control.command('waitFor', '[data-testid="stand-in-role-name"]:not([disabled])')
       await control.command('click', '[data-testid="stand-in-close"]')
+
+      // Retire the Viewer-only assignment before the assistant regains execution permission.
+      await request(ownerToken, `/v1/loop-items/${executionProbe.id}`, 'DELETE')
 
       // Restricted projects stop ordinary inheritance, and restoring it restores access.
       await setRole('Developer')

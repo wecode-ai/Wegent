@@ -615,6 +615,9 @@ export function createDesktopScenario({
       })
       await captureScreenshot(control, 'personal-assistant-04-execution-device.png')
       await reloadMainWindow(control)
+      await control.command('waitFor', testId('stand-in-overview'), {
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
       await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
       await control.command('waitFor', testId('stand-in-conversation'))
       await sendChat(control, testId('stand-in-conversation'), LOCAL_PROMPT)

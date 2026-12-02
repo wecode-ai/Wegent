@@ -10,7 +10,7 @@ export function checkpointScenarioEnv(env, checkpoint) {
   if (['temporary-chat', 'workspace-attachments'].includes(checkpoint)) {
     nextEnv.WEWORK_E2E_CONVERSATION_CACHE_IDLE_TTL_MS ??= '10000'
   }
-  if (checkpoint === 'archived-fork-cleanup') {
+  if (['archived-fork-cleanup', 'cloud-worktree-archive-restore'].includes(checkpoint)) {
     nextEnv.WEWORK_E2E_HISTORY_MAINTENANCE_INTERVAL_MS ??= '1000'
   }
   if (checkpoint === 'coordination-history') {
