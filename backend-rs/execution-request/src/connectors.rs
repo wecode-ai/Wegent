@@ -405,10 +405,6 @@ fn directly_requested_connector<'a>(apps: &'a [App], message: &str) -> Option<&'
             ambiguous_name |= named_app.replace(app).is_some();
         }
     }
-    if let Some(app) = named_app.filter(|_| !ambiguous_name) {
-        return Some(&app.config.slug);
-    }
-
     // A word inside a display-name mention isn't an explicit publication slug.
     // Track the farthest end so overlap checks also cover nested names.
     name_mentions.sort_unstable();
@@ -447,11 +443,13 @@ fn directly_requested_connector<'a>(apps: &'a [App], message: &str) -> Option<&'
                 .then_some(app.config.slug.as_str());
         }
     }
-    None
+    named_app
+        .filter(|_| !ambiguous_name)
+        .map(|app| app.config.slug.as_str())
 }
 
 fn standalone_display_name(message: &str, start: usize, name: &str) -> bool {
-    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-');
     let bytes = message.as_bytes();
     let Some(first) = name.bytes().next() else {
         return false;

@@ -145,6 +145,12 @@ fn chat_authorization_does_not_borrow_grants_from_another_publication() {
             Some("review_docs"),
         ),
         ("Read from Docs.", named_apps.as_slice(), Some("docs")),
+        (
+            "Read from Docs (review_docs)",
+            named_apps.as_slice(),
+            Some("review_docs"),
+        ),
+        ("Read from external-docs", named_apps.as_slice(), None),
     ] {
         let mut request = request("Chat");
         request.prompt = json!(prompt);
