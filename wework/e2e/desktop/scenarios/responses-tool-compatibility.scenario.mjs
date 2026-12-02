@@ -430,18 +430,14 @@ export function createDesktopScenario({
           CLOUD_MODEL,
           'Portable Responses'
         )
-        await withCloudRuntimeRequest(cloudEnvironment, async request => {
-          let cloudAddress
-          let cloudThreadId
-          for (round = 4; round <= 5; round += 1) {
-            await sendRound(control)
-            const address = await readCloudProjectTask(
-              control,
-              cloudEnvironment,
-              cloudWorkspacePath
-            )
-            // The project index verifies ownership and path. Read the native thread from its owner.
-            const threadId = await waitForCompletedOwnerTaskThread(
+        let cloudAddress
+        let cloudThreadId
+        for (round = 4; round <= 5; round += 1) {
+          await sendRound(control)
+          const address = await readCloudProjectTask(control, cloudEnvironment, cloudWorkspacePath)
+          // Open the owner RPC connection when the workbench has finished the turn and task lookup.
+          const threadId = await withCloudRuntimeRequest(cloudEnvironment, request =>
+            waitForCompletedOwnerTaskThread(
               async () => {
                 const { task } = await request('runtime.tasks.get', { address }, address.deviceId)
                 return task?.status === 'done' ? task : null
@@ -449,19 +445,19 @@ export function createDesktopScenario({
               address.taskId,
               DEFAULT_STEP_TIMEOUT_MS
             )
-            if (cloudAddress) {
-              assert.deepEqual(address, cloudAddress)
-              assert.equal(threadId, cloudThreadId, 'The follow-up must reuse the cloud thread')
-            }
-            cloudAddress = address
-            cloudThreadId = threadId
-            assert.equal(await readFile(cloudArtifact, 'utf8'), TOOL_OK)
-            assert.ok(
-              requests.filter(request => request.round === round).length >= 2,
-              'Each cloud turn must advertise the tool and return its execution result'
-            )
+          )
+          if (cloudAddress) {
+            assert.deepEqual(address, cloudAddress)
+            assert.equal(threadId, cloudThreadId, 'The follow-up must reuse the cloud thread')
           }
-        })
+          cloudAddress = address
+          cloudThreadId = threadId
+          assert.equal(await readFile(cloudArtifact, 'utf8'), TOOL_OK)
+          assert.ok(
+            requests.filter(request => request.round === round).length >= 2,
+            'Each cloud turn must advertise the tool and return its execution result'
+          )
+        }
         assert.ok(inspectedCloudImage && inspectedCloudContext)
         assert.ok(requests.length >= 6, 'Local, cloud and native turns must execute real tools')
         assert.ok(requests.every(request => !request.rejected))
