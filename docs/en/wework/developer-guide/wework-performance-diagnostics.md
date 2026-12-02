@@ -10,7 +10,7 @@ Wework includes an opt-in frontend performance diagnostics switch for investigat
 
 Each executable checkpoint declares a `resourceBudget` in `e2e/desktop/catalog/`. Groups use their members' budgets. Local cases use `"local"`, with zero MySQL statements, rows examined, and Redis commands. Cloud cases declare integer `expected` and `max` values for `mysqlStatements`, `mysqlRowsExamined`, and `redisCommands`. The `reason` records the expected operations and data size.
 
-The runner measures from desktop controller readiness to checkpoint completion. Background and fixture operations in that window contribute to the totals. The `resource-budget-<checkpoint>.json` report includes the budget, actual values, differences, SQL digests, and Redis commands. Hosted cases emit a separate report and also contribute to host totals. A sampling error fails a case whose functional assertions passed.
+The runner measures from desktop controller readiness to checkpoint completion. Background and fixture operations in that window contribute to the totals. The `resource-budget-<checkpoint>.json` report includes the budget, actual values, differences, SQL digests with normalized statement text, and Redis commands. Hosted cases emit a separate report and also contribute to host totals. A sampling error fails a case whose functional assertions passed.
 
 Initial budgets use `"observe"` to report overruns. After calibrating with stable CI samples, use `"enforce"` to fail the existing E2E job when actual work exceeds `max`. Include observed counts and the extra work in a PR that raises a limit. Verify collection processing with a larger candidate set and the same page or batch limit.
 

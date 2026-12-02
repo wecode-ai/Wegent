@@ -1,4 +1,12 @@
 import { collectCiRun, GITLAB_TERMINAL_PIPELINE_STATUSES } from './ci-run.js'
+import {
+  pollReviewFeedback,
+  collectionErrorCode,
+  isBindingError,
+  collectionSignal,
+  retryAt,
+  scheduleReviewFeedback,
+} from './review-feedback.js'
 
 const PENDING_STATUS_INTERVAL_MS = 15_000
 const STATUS_CHECK_DETAILS_INTERVAL_MS = 60_000
@@ -37,6 +45,9 @@ function projectStatus(platform, source, next, target, data, sha, helpers) {
   next.resourceStates ??= {}
   next.resourceStates[url] = changeRequestState(platform, url, data, sha)
   const projected = next.resourceStates[url]
+  for (const key of ['reviewFeedbackErrorCode', 'checkDetailsErrorCode']) {
+    if (previousState?.[key]) projected[key] = previousState[key]
+  }
   const sampleCurrentStatus = source.observeCurrentStatus === true
   if (
     sampleCurrentStatus ||
@@ -71,6 +82,18 @@ function projectStatus(platform, source, next, target, data, sha, helpers) {
         url,
         payload: {
           ...projected.data,
+          ...(sampleCurrentStatus &&
+          previousState?.data?.state &&
+          (platform === 'github'
+            ? previousState.data.headRefOid &&
+              projected.data.statusCheckRollup?.state === 'SUCCESS' &&
+              previousState.data.statusCheckRollup?.state !== 'SUCCESS'
+            : previousState.data.sha &&
+              projected.data.head_pipeline?.status === 'success' &&
+              (previousState.data.head_pipeline?.status !== 'success' ||
+                previousState.data.head_pipeline?.id !== projected.data.head_pipeline?.id))
+            ? { ciSuccessTransition: true }
+            : {}),
           conclusion: String(
             projected.data.statusCheckRollup?.state ?? projected.data.head_pipeline?.status ?? ''
           ).toLowerCase(),
@@ -81,7 +104,13 @@ function projectStatus(platform, source, next, target, data, sha, helpers) {
 }
 
 export function createTrackedCollector(helpers) {
-  return async function collectTracked(ctx, platform, source, next, { statusWait, force } = {}) {
+  return async function collectTracked(
+    ctx,
+    platform,
+    source,
+    next,
+    { statusWait, force, includeReviewFeedback, reviewFeedbackSince } = {}
+  ) {
     const {
       parseProfile,
       invalid,
@@ -145,32 +174,98 @@ export function createTrackedCollector(helpers) {
           stableValue,
         }
       )
-    // The status read and the checks read have separate collection deadlines.
-    // Expire a failed checks phase so it cannot indefinitely delay fresh status.
     const github = platform === 'github'
     const currentStatus = next.resourceStates?.[target.url]
-    const statusObservedAt = Date.parse(currentStatus?.observedAt)
-    const statusRefreshAt = statusObservedAt + PENDING_STATUS_INTERVAL_MS
+    const reviewEnabled = statusWait && includeReviewFeedback === true
+    const openState = github ? 'OPEN' : 'opened'
+    const reviewOpen = () => {
+      const state = next.resourceStates?.[target.url]?.data?.state
+      return reviewEnabled && (state === openState || !state)
+    }
+    const now = Date.now()
+    if (statusWait && next.pendingStatusChecks === true && !next.statusDueAt) {
+      next.statusDueAt = Date.parse(currentStatus?.observedAt) + PENDING_STATUS_INTERVAL_MS
+      next.nextStatusChecksAt ??= now
+    }
+    if (reviewOpen() && next.reviewFeedback)
+      scheduleReviewFeedback(next, platform, reviewFeedbackSince ?? source.enabledAfter)
+    const reviewAt = () => (reviewOpen() ? (next.reviewFeedback?.nextAt ?? Infinity) : Infinity)
+    const checksAt = () => next.nextStatusChecksAt ?? Infinity
+    const statusPage = (events, pending = true) => {
+      next.nextCheckAt = Math.min(next.statusDueAt, checksAt(), reviewAt())
+      return {
+        events,
+        nextCheckpoint: next,
+        resourceStates: Object.values(next.resourceStates ?? {}),
+        hasMore: false,
+        ...(pending ? { nextPollAt: next.nextCheckAt } : {}),
+      }
+    }
+    const statusDue =
+      force ||
+      !currentStatus ||
+      !next.statusDueAt ||
+      next.statusDueAt <= now ||
+      (reviewOpen() && !next.reviewFeedback)
     const readChecks =
       statusWait &&
-      github &&
-      !force &&
-      next.pendingStatusChecks === true &&
-      Date.now() < statusObservedAt + 45_000
+      !statusDue &&
+      checksAt() <= now &&
+      (checksAt() < reviewAt() || (checksAt() === reviewAt() && next.pendingStatusChecks === true))
+    if (statusWait && !statusDue && !readChecks && reviewAt() <= now) {
+      const events = await pollReviewFeedback(ctx, platform, source, next, target, helpers)
+      return statusPage(events)
+    }
     if (statusWait && !readChecks) {
-      const { data } = await ctx.git.read({
-        ...target,
-        ...parseProfile(source.profile),
-        profile: source.profile,
-        operation: 'change_request_status',
-        repositoryId: source.id,
-      })
+      const querySummary = reviewEnabled && (!github || !(next.reviewSummaryRetryAt > now))
+      let data
+      try {
+        const response = await ctx.git.read(
+          {
+            ...target,
+            ...parseProfile(source.profile),
+            profile: source.profile,
+            operation: 'change_request_status',
+            repositoryId: source.id,
+            ...(querySummary ? { includeReviewFeedback: true } : {}),
+          },
+          { signal: collectionSignal() }
+        )
+        data = response.data
+        if (github && querySummary) {
+          if (data.reviewFeedbackSummaryUnavailable) next.reviewSummaryRetryAt = Date.now() + 60_000
+          else delete next.reviewSummaryRetryAt
+        }
+      } catch (error) {
+        if (
+          !reviewOpen() ||
+          isBindingError(error) ||
+          ['git_permission_denied', 'git_not_found'].includes(error?.code)
+        )
+          throw error
+        ctx.signal?.throwIfAborted()
+        // A failed aggregate read must not suspend the independently bound CR reads.
+        next.resourceStates ??= {}
+        const status = (next.resourceStates[target.url] ??= changeRequestState(
+          platform,
+          target.url,
+          {},
+          target.sha
+        ))
+        status.errorCode = collectionErrorCode(error, 'git_status_unavailable')
+        next.statusDueAt = retryAt(error)
+        scheduleReviewFeedback(next, platform, reviewFeedbackSince ?? source.enabledAfter)
+        return statusPage([])
+      }
       const sha = github ? data.headRefOid : (data.sha ?? data.diff_refs?.head_sha)
       if ((github ? data.url : data.web_url) !== target.url || !/^[0-9a-f]{40}$/i.test(sha ?? ''))
         throw invalid('Observed change request identity or revision changed during collection')
       const event = projectStatus(platform, source, next, target, data, sha, helpers)
-      if (target.sha !== sha || next.pendingStatusChecks !== false) next.page = 1
-      if (target.sha !== sha) delete next.nextStatusChecksAt
+      if (target.sha !== sha) {
+        next.page = 1
+        delete next.nextStatusChecksAt
+        delete next.resourceStates[target.url].checkDetailsErrorCode
+      }
       target.sha = sha
       delete target.baseline
       const statusPending = github
@@ -179,19 +274,35 @@ export function createTrackedCollector(helpers) {
         : data.state === 'opened' &&
           (data.head_pipeline?.sha !== sha ||
             !GITLAB_TERMINAL_PIPELINE_STATUSES.includes(data.head_pipeline?.status))
-      if (!statusPending) delete next.nextStatusChecksAt
       const observedAt = Date.parse(next.resourceStates[target.url].observedAt)
-      next.pendingStatusChecks = github && statusPending && !(next.nextStatusChecksAt > observedAt)
-      next.nextCheckAt = next.pendingStatusChecks
-        ? 0
-        : observedAt + (statusPending ? PENDING_STATUS_INTERVAL_MS : 60_000)
-      return {
-        events: [event],
-        nextCheckpoint: next,
-        resourceStates: Object.values(next.resourceStates),
-        hasMore: false,
-        ...(statusPending ? { nextPollAt: next.nextCheckAt || observedAt } : {}),
+      if (github && statusPending) next.nextStatusChecksAt ??= observedAt
+      else {
+        delete next.nextStatusChecksAt
+        next.page = 1
+        delete next.resourceStates[target.url].checkDetailsErrorCode
       }
+      next.pendingStatusChecks = github && statusPending && next.nextStatusChecksAt <= observedAt
+      next.statusDueAt = observedAt + (statusPending ? PENDING_STATUS_INTERVAL_MS : 60_000)
+      if (reviewOpen()) {
+        scheduleReviewFeedback(
+          next,
+          platform,
+          reviewFeedbackSince ?? source.enabledAfter,
+          github && (!querySummary || data.reviewFeedbackSummaryUnavailable)
+            ? undefined
+            : fingerprint(
+                github
+                  ? [
+                      data.reviewDecision,
+                      data.comments?.totalCount,
+                      data.reviews?.totalCount,
+                      data.reviewThreads?.totalCount,
+                    ]
+                  : data.updated_at
+              )
+        )
+      }
+      return statusPage([event], statusPending || reviewEnabled)
     }
     const step = statusWait ? 2 : (next.trackStep ?? 0)
     const steps = target.entityKind === 'change_request' ? 4 : 2
@@ -209,24 +320,32 @@ export function createTrackedCollector(helpers) {
         : {}
     let response
     try {
-      response = await ctx.git.read({
-        ...target,
-        ...parseProfile(source.profile),
-        profile: source.profile,
-        operation,
-        page: next.page ?? 1,
-        sha: target.sha,
-        ...extra,
-      })
+      response = await ctx.git.read(
+        {
+          ...target,
+          ...parseProfile(source.profile),
+          profile: source.profile,
+          operation,
+          page: next.page ?? 1,
+          sha: target.sha,
+          ...extra,
+        },
+        statusWait ? { signal: collectionSignal() } : undefined
+      )
     } catch (error) {
-      if (!['git_not_found', 'git_permission_denied'].includes(error?.code)) throw error
       if (statusWait) {
-        // The aggregate status is still available when detailed checks are not.
+        ctx.signal?.throwIfAborted()
+        if (isBindingError(error)) throw error
+        currentStatus.checkDetailsErrorCode = collectionErrorCode(
+          error,
+          'git_check_details_unavailable'
+        )
         next.pendingStatusChecks = false
-        next.page = 1
-        next.nextCheckAt = statusRefreshAt
-        next.nextStatusChecksAt = Date.now() + STATUS_CHECK_DETAILS_INTERVAL_MS
+        next.nextStatusChecksAt = retryAt(error)
+        // Retry the same page after a transient failure.
+        return statusPage([])
       }
+      if (!['git_not_found', 'git_permission_denied'].includes(error?.code)) throw error
       if (step === 0) {
         if (target.entityKind === 'change_request' && source.monitoredObjects) {
           next.resourceStates ??= {}
@@ -250,7 +369,6 @@ export function createTrackedCollector(helpers) {
         nextCheckpoint: next,
         hasMore: !statusWait,
         resourceStates: Object.values(next.resourceStates ?? {}),
-        ...(statusWait ? { nextPollAt: statusRefreshAt } : {}),
       }
     }
     const stateEvents = []
@@ -346,10 +464,12 @@ export function createTrackedCollector(helpers) {
       })
     }
     if (statusWait) {
+      delete currentStatus.checkDetailsErrorCode
       next.pendingStatusChecks = false
-      next.nextCheckAt = statusRefreshAt
       next.page = rows.length === 100 ? (next.page ?? 1) + 1 : 1
-      if (rows.length < 100) next.nextStatusChecksAt = Date.now() + STATUS_CHECK_DETAILS_INTERVAL_MS
+      next.nextStatusChecksAt =
+        Date.now() + (rows.length === 100 ? 0 : STATUS_CHECK_DETAILS_INTERVAL_MS)
+      return statusPage(events)
     } else if (rows.length === 100) next.page = (next.page ?? 1) + 1
     else advanceTracked(next, steps)
     return {
@@ -357,7 +477,6 @@ export function createTrackedCollector(helpers) {
       nextCheckpoint: next,
       hasMore: !statusWait,
       resourceStates: Object.values(next.resourceStates ?? {}),
-      ...(statusWait ? { nextPollAt: statusRefreshAt } : {}),
     }
   }
 }

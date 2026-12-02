@@ -89,6 +89,15 @@ export function createDesktopScenario({ resultDir, workspacePath, modelResponseT
         })
       }
       await send(1)
+      const slots = JSON.parse(
+        await control.command('getAttribute', '[data-testid="wework-dsh-root"]', {
+          value: 'data-wework-dsh-slots',
+        })
+      )
+      assert.ok(
+        slots['wework.composer.prediction']?.includes('reply-predictions'),
+        'Official prediction must run through the installed DSH contribution'
+      )
       assert.equal(predictionRequests, 1, 'The first completed turn did not predict exactly once')
       const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
       const address = snapshot.workbench?.currentRuntimeTask

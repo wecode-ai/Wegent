@@ -101,7 +101,7 @@ test.each(['home', 'marketplace', 'detail'])(
     let search
     const control = {
       async command(action, selector, options) {
-        if (action === 'click' && selector === '[data-testid="plugins-button"]') {
+        if (action === 'clickWhenEnabled' && selector === '[data-testid="plugins-button"]') {
           // The sidebar keeps an already-mounted plugin detail selected.
           if (page === 'home') page = 'marketplace'
         } else if (

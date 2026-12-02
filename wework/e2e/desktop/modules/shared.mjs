@@ -1143,7 +1143,18 @@ export function createNativeShutdownCapture(
     if (!ownerIsAlive()) {
       throw new Error('The isolated application exited before its shutdown capture')
     }
-    const snapshot = capture(applicationIdentity)
+    let snapshot
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        snapshot = capture(applicationIdentity)
+        break
+      } catch (error) {
+        const transientOwnershipChange =
+          error instanceof Error && error.message.includes('changed ownership during enumeration')
+        if (attempt >= 2 || !transientOwnershipChange || !ownerIsAlive()) throw error
+        await new Promise(resolvePromise => setTimeout(resolvePromise, 50))
+      }
+    }
     validateOwnedProcessSnapshot(app, snapshot)
     if (!ownerIsAlive())
       throw new Error('The isolated application exited during its shutdown capture')

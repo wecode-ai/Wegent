@@ -1,8 +1,16 @@
 import { sidebarEventState } from '@/lib/sidebar-event-state'
-import { CircleAlert, CircleArrowDown, Radio } from 'lucide-react'
+import { CircleAlert, CircleArrowDown, CircleDot, Radio } from 'lucide-react'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { ConnectionEventSubscription } from '@/lib/runtime-connection-events'
+
+const eventIcons = {
+  execution_error: CircleAlert,
+  observation_error: CircleAlert,
+  received: CircleArrowDown,
+  preparing: Radio,
+  waiting: CircleDot,
+}
 
 export function SidebarConnectionEventStatus({
   subscription,
@@ -13,7 +21,6 @@ export function SidebarConnectionEventStatus({
 }) {
   const { t } = useTranslation('common')
   const state = sidebarEventState(subscription)
-  const failed = state === 'execution_error' || state === 'observation_error'
   const label =
     state === 'execution_error'
       ? t('workbench.connection_event_needs_attention', '事件继续执行遇到问题，请查看会话')
@@ -24,7 +31,7 @@ export function SidebarConnectionEventStatus({
           : state === 'preparing'
             ? t('workbench.connection_event_preparing', '正在设置事件等待')
             : t('workbench.sidebar_event_waiting', '等待事件')
-  const Icon = failed ? CircleAlert : state === 'received' ? CircleArrowDown : Radio
+  const Icon = eventIcons[state]
   return (
     <Tooltip label={label} testId={`runtime-local-task-event-tooltip-${taskId}`}>
       <span

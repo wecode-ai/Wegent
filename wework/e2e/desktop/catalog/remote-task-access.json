@@ -34,7 +34,7 @@
     "wework-mobile/src/services/runtimeApi*",
     "wework-mobile/src/components/RequestUserInput*",
     "wework/e2e/desktop/modules/mobile-runtime-questions.mjs",
-    "wework/src/components/settings/RemoteTaskAccessSetting*",
+    "wework/dsh/ui-cloud-work/src/RemoteTaskAccessSetting*",
     "wework/src/desktop/remoteTaskAccess*",
     "executor/src/runtime_work/remote_task_access.rs"
   ],

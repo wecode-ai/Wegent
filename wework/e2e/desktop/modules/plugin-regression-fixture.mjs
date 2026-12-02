@@ -58,7 +58,7 @@ export async function pathExists(path) {
 }
 
 export async function openPlugin(control, fixture) {
-  await control.command('click', testId('plugins-button'))
+  await control.command('clickWhenEnabled', testId('plugins-button'), { visible: true })
   await control.command('clickIfPresent', testId('plugin-detail-back-button'))
   await control.command('waitFor', testId('plugins-search-input'))
   await control.command('click', testId('plugins-distribution-tab-all'))

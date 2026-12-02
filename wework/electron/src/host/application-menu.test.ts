@@ -184,7 +184,7 @@ describe('application menu model', () => {
 
   test('dispatches the declared action for each menu item', async () => {
     const { menu, dispatch } = createMenu()
-    menu.setCapabilities({ [APPLICATION_MENU_CAPABILITIES.taskSurface]: true })
+    menu.setCapabilities({ taskSurface: true, feedback: true })
     for (const [id, action] of [
       ['application.about', APPLICATION_MENU_ACTIONS.openAbout],
       ['work.tasks', APPLICATION_MENU_ACTIONS.openTasks],
@@ -203,6 +203,8 @@ describe('application menu model', () => {
 
   test('keeps report issue inside the app instead of opening GitHub', async () => {
     const { menu, openExternal } = createMenu()
+    expect(await menu.activateForTesting('help.issues', 'main')).toBe(false)
+    menu.setCapabilities({ feedback: true })
     expect(await menu.activateForTesting('help.issues', 'main')).toBe(true)
     expect(openExternal).not.toHaveBeenCalled()
   })

@@ -42,7 +42,7 @@ export function registerMcpAppPanel(panel: McpAppPanel) {
   return () => {
     if (panels.get(panel.id) !== panel) return
     panels.delete(panel.id)
-    track('workspace_panel_removed', { panel: 'other' })
+    track('workspace_panel_removed', { panel: 'other', source: 'mcp_unregister' })
     notify()
   }
 }

@@ -133,11 +133,20 @@ export function DeliveryDialog({
     if (submitting) return
     setSubmitting(true)
     setError(null)
+    const totalAssets = files.length + localSelectedAttachments.length
+    const deliveryProperties = {
+      asset_count:
+        totalAssets === 0 ? '0' : totalAssets === 1 ? '1' : totalAssets <= 5 ? '2-5' : '6+',
+      includes_chat: chatScope !== 'none' && chatMessages.length > 0,
+    } as const
+    track('delivery_submit_requested', deliveryProperties)
+    let stage: 'bind' | 'draft' | 'assets' | 'finalize' = 'bind'
     let draftId: string | null = null
     try {
       await (runtimeTaskTitle
         ? deliveryApi.bindTask(item.id, runtimeTask, runtimeTaskTitle)
         : deliveryApi.bindTask(item.id, runtimeTask))
+      stage = 'draft'
       const delivery = await deliveryApi.createDelivery(item.id, {
         title: title.trim(),
         markdown,
@@ -147,7 +156,7 @@ export function DeliveryDialog({
         source_task: runtimeTask,
       })
       draftId = delivery.id
-      const totalAssets = files.length + localSelectedAttachments.length
+      stage = 'assets'
       setUploadProgress({ done: 0, total: totalAssets })
       const usedPaths = new Set(files.map(entry => entry.relativePath))
       for (const [index, entry] of files.entries()) {
@@ -171,14 +180,11 @@ export function DeliveryDialog({
         await deliveryApi.addAsset(delivery.id, attachmentEntry.file, relativePath)
         setUploadProgress({ done: files.length + index + 1, total: totalAssets })
       }
+      stage = 'finalize'
       await deliveryApi.finalizeDelivery(delivery.id)
-      track('delivery_completed', {
-        asset_count:
-          totalAssets === 0 ? '0' : totalAssets === 1 ? '1' : totalAssets <= 5 ? '2-5' : '6+',
-        includes_chat: chatMessages.length > 0,
-      })
+      track('delivery_completed', deliveryProperties)
     } catch (submitError) {
-      track('operation_failed', { operation: 'delivery' })
+      track('operation_failed', { operation: 'delivery', failure_stage: stage })
       if (draftId) {
         try {
           await deliveryApi.discardDraft(draftId)

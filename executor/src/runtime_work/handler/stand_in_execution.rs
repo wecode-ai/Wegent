@@ -379,12 +379,14 @@ impl RuntimeWorkRpcHandler {
             })).map_err(super::stand_in::settings_error)?;
             return Ok(());
         }
-        let result = async {
-            let payload = self.prepare_stand_in_task(config, issue, binding).await?;
-            self.create_stand_in_task(config, issue, binding, payload)
-                .await
-        }
-        .await;
+        let (result, phase) = match self.prepare_stand_in_task(config, issue, binding).await {
+            Ok(payload) => (
+                self.create_stand_in_task(config, issue, binding, payload)
+                    .await,
+                "start",
+            ),
+            Err(error) => (Err(error), "prepare"),
+        };
         if let Err(start_error) = &result {
             if let Err(error) =
                 self.record_assignment_start_failure(config, issue, binding, start_error)
@@ -406,7 +408,7 @@ impl RuntimeWorkRpcHandler {
             reason,
             json!({"taskId":task_id,"errorCode":result.as_ref().err().map(|error| &error.code)}),
         );
-        self.record_stand_in_dispatch(config, &result);
+        self.record_stand_in_dispatch(config, &result, phase);
         result
     }
 }
