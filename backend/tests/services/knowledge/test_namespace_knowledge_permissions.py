@@ -31,6 +31,7 @@ from app.schemas.namespace import GroupRole
 from app.services.knowledge import knowledge_visibility_query
 from app.services.knowledge.catalog import (
     KnowledgeCatalogFilters,
+    get_knowledge_catalog_response,
     list_knowledge_catalog,
 )
 from app.services.knowledge.folder_service import KnowledgeFolderService
@@ -245,6 +246,48 @@ def test_all_scope_does_not_duplicate_organization_knowledge_base(
 
     matching_ids = [kb.id for kb in knowledge_bases if kb.id == knowledge_base_id]
     assert matching_ids == [knowledge_base_id]
+
+
+@pytest.mark.unit
+def test_catalog_organization_count_is_independent_of_space_filter(
+    test_db: Session,
+) -> None:
+    """Company counts come from the catalog so they survive failed grouped navigation."""
+    owner = _create_user(test_db, "catalog-org-owner")
+    group_namespace = _create_namespace(test_db, owner, "catalog-group")
+    organization_namespace = _create_namespace(
+        test_db, owner, "catalog-company", level="organization"
+    )
+    _add_member(test_db, group_namespace, owner, GroupRole.Owner, owner.id)
+    _add_member(test_db, organization_namespace, owner, GroupRole.Owner, owner.id)
+    KnowledgeService.create_knowledge_base(
+        test_db,
+        owner.id,
+        KnowledgeBaseCreate(name="catalog-personal", namespace="default"),
+    )
+    KnowledgeService.create_knowledge_base(
+        test_db,
+        owner.id,
+        KnowledgeBaseCreate(name="catalog-group-kb", namespace=group_namespace.name),
+    )
+    KnowledgeService.create_knowledge_base(
+        test_db,
+        owner.id,
+        KnowledgeBaseCreate(
+            name="catalog-company-kb", namespace=organization_namespace.name
+        ),
+    )
+
+    for space_level in (None, "personal", "group", "organization"):
+        response = get_knowledge_catalog_response(
+            test_db, owner.id, KnowledgeCatalogFilters(space_level=space_level)
+        )
+        assert response.organization_count == 1, space_level
+
+    grouped_only = get_knowledge_catalog_response(
+        test_db, owner.id, KnowledgeCatalogFilters(keyword="catalog-group")
+    )
+    assert grouped_only.organization_count == 0
 
 
 @pytest.mark.unit

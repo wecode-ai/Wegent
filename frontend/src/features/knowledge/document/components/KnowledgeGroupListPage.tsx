@@ -357,21 +357,12 @@ export function KnowledgeGroupListPage({
   }, [catalogEnabled, dataSource, filterByCategory, searchQuery])
 
   const sourceById = useMemo(() => new Map(dataSource.map(row => [row.id, row])), [dataSource])
-  const companyNamespaces = useMemo(
-    () =>
-      new Set(
-        dataSource
-          .filter(row => 'namespace_level' in row && row.namespace_level === 'organization')
-          .map(row => row.namespace)
-      ),
-    [dataSource]
-  )
   const countInSpace = (id: string) => {
     if (!catalogEnabled) return candidateKbs.filter(kb => matchesSpaceFilter(kb, id)).length
     const counts = catalog.page?.space_counts ?? {}
     if (id === PERSONAL_SPACE_FILTER) return counts.default ?? 0
     if (id !== COMPANY_SPACE_FILTER) return counts[id.replace(/^group-/, '')] ?? 0
-    return [...companyNamespaces].reduce((total, namespace) => total + (counts[namespace] ?? 0), 0)
+    return catalog.page?.organization_count ?? 0
   }
 
   const filterGroups = (availableGroups ?? []).map(group => ({

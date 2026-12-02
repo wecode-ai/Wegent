@@ -272,6 +272,7 @@ beforeEach(() => {
         offset,
         has_more: false,
         space_counts,
+        organization_count: rows.filter(row => row.namespace_level === 'organization').length,
       }
     })
   jest.mocked(getKnowledgeBase).mockReset().mockResolvedValue(baseKb)
@@ -618,6 +619,7 @@ it('loads and retries a deep link for a library absent from the grouped snapshot
     offset: 0,
     has_more: false,
     space_counts: { default: 1 },
+    organization_count: 0,
   })
   jest
     .mocked(getKnowledgeBase)
@@ -639,6 +641,17 @@ it('keeps the All catalog usable while the grouped navigation request fails', as
   expect(await screen.findByTestId('kb-row-7')).toBeInTheDocument()
 })
 
+it('counts company libraries from the catalog when grouped navigation fails', async () => {
+  data.organization.knowledge_bases = [
+    row({ ...baseKb, id: 91, name: 'Catalog company', namespace: 'company' }, 'organization'),
+  ]
+  jest.mocked(knowledgeBaseApi.getAllGrouped).mockRejectedValue(new Error('navigation offline'))
+  render(<KnowledgeDocumentPageDesktop />)
+  expect(await screen.findByTestId('kb-row-91')).toBeInTheDocument()
+  await userEvent.setup().click(screen.getByTestId('knowledge-team-filter'))
+  expect(screen.getByTestId('knowledge-space-count-company')).toHaveTextContent('1')
+})
+
 it('keeps catalog-only rows while sorting without effective permissions', async () => {
   const library = { ...baseKb, id: 81, name: 'Catalog library' }
   jest.mocked(getKnowledgeCatalogPage).mockResolvedValue({
@@ -651,6 +664,7 @@ it('keeps catalog-only rows while sorting without effective permissions', async 
     offset: 0,
     has_more: false,
     space_counts: { default: 1 },
+    organization_count: 0,
   })
   const user = userEvent.setup()
   render(<KnowledgeDocumentPageMobile />)
@@ -692,6 +706,7 @@ it('reselects a deep-linked library from the catalog and keeps its space after h
     offset: 0,
     has_more: false,
     space_counts: { [library.namespace]: 1 },
+    organization_count: 0,
   })
   const user = userEvent.setup()
   render(

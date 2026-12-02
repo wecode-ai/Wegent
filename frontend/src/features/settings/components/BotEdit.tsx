@@ -272,9 +272,10 @@ const BotEditInner: React.ForwardRefRenderFunction<BotEditRef, BotEditProps> = (
       : undefined
   const knowledgeBinding = useKnowledgeBindingValidation(
     defaultKnowledgeBaseRefs.map(item => item.id),
-    readOnly ? undefined : user?.id,
+    user?.id,
     bindingGroup,
-    scope === 'public' || (scope === 'group' && !editingBot && !bindingGroup)
+    scope === 'public' || (scope === 'group' && !editingBot && !bindingGroup),
+    !readOnly
   )
   const invalidKnowledgeBindings = knowledgeBinding.blocksSave
   const mcpAgentType = useMemo(

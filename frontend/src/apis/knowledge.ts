@@ -75,6 +75,7 @@ export interface KnowledgeCatalogPage {
   offset: number
   has_more: boolean
   space_counts: Record<string, number>
+  organization_count: number
 }
 
 export interface KnowledgeCatalogFilters {
