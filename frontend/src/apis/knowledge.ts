@@ -65,6 +65,9 @@ export interface KnowledgeCatalogRow extends Pick<
   kb_type: NonNullable<KnowledgeBase['kb_type']>
   namespace_level: KnowledgeCatalogSpace
   namespace_display_name: string | null
+  /** Deployment-specific presentation level, supplied by the catalog provider. */
+  knowledge_level?: string | null
+  organization_name?: string | null
 }
 
 export interface KnowledgeCatalogPage {
@@ -76,6 +79,7 @@ export interface KnowledgeCatalogPage {
   has_more: boolean
   space_counts: Record<string, number>
   organization_count: number
+  level_counts?: Record<string, number>
 }
 
 export interface KnowledgeCatalogFilters {
@@ -84,6 +88,7 @@ export interface KnowledgeCatalogFilters {
   include_code: boolean
   space_level?: KnowledgeCatalogSpace
   space_namespace?: string
+  level?: string
   binding_group?: string
   candidate_ids?: number[]
   sort_by?: 'created' | 'updated' | 'name' | 'group'

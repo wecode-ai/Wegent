@@ -1155,6 +1155,9 @@ class KnowledgeCatalogItem(BaseModel):
     namespace: str
     namespace_level: NamespaceLevel
     namespace_display_name: str | None
+    # Deployment-specific presentation level, e.g. internal company libraries.
+    knowledge_level: str | None = None
+    organization_name: str | None = None
     kb_type: KnowledgeBaseType
     document_count: int
     created_at: datetime
@@ -1170,6 +1173,7 @@ class KnowledgeCatalogResponse(BaseModel):
     items: list[KnowledgeCatalogItem]
     space_counts: dict[str, int]
     organization_count: int
+    level_counts: dict[str, int] = Field(default_factory=dict)
 
 
 # ============== Knowledge Document Schemas ==============
