@@ -550,7 +550,7 @@ impl LocalTaskStore {
             return Ok(manual);
         }
         let mut statement = tx.prepare(
-            "SELECT id,metadata FROM loop_items WHERE resource_type='ghost_evaluation'
+            "SELECT id,metadata,created_at FROM loop_items WHERE resource_type='ghost_evaluation'
              AND name=?1 AND status='pending' AND version=(
                  SELECT json_extract(metadata,'$.version') FROM loop_items WHERE id=?2 AND resource_type='personal_stand_in'
              ) ORDER BY created_at,id",
@@ -586,6 +586,7 @@ impl LocalTaskStore {
                 .collect();
             return Ok(json!({
                 "id": id,
+                "createdAt": row.get::<_, String>(2)?,
                 "userId": user,
                 "roleId": role,
                 "status": "pending",
