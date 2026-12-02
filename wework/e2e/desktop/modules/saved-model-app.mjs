@@ -1,7 +1,7 @@
-import { mkdtemp, mkdir, rename, rm } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdtemp, mkdir, readFile, rename, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
-import { hashReleaseAsset } from '../../../scripts/lib/portable-desktop-release.mjs'
 import { isExecutable, runChecked } from './shared.mjs'
 
 /** Keep one immutable test application at the same path for macOS Keychain access. */
@@ -9,9 +9,8 @@ export async function savedModelAppBinary(binaryPath) {
   if (process.platform !== 'darwin') return binaryPath
 
   const source = resolve(binaryPath, '..', '..', '..')
-  const signature = await hashReleaseAsset(
-    join(source, 'Contents', '_CodeSignature', 'CodeResources')
-  )
+  const resources = await readFile(join(source, 'Contents', '_CodeSignature', 'CodeResources'))
+  const signature = createHash('sha256').update(resources).digest('hex')
   const cache = join(homedir(), '.wegent', 'cache', 'wework-model-verification', signature)
   const destination = join(cache, 'WeWork.app')
   const binary = join(destination, 'Contents', 'MacOS', basename(binaryPath))
