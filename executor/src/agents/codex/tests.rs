@@ -4019,6 +4019,29 @@ fn codex_launch_config_uses_persistent_browser_mcp_endpoint() {
         config["mcp_servers"]["wework_browser"]["http_headers"]["X-Wework-Browser-Label"],
         "workspace-browser-task-123"
     );
+    let mut local_only = ExecutionRequest {
+        task_id: String::new(),
+        ..ExecutionRequest::default()
+    };
+    local_only.extra.insert(
+        "runtimeLocalTaskId".into(),
+        json!("stand-in-chat-2300-role-worker"),
+    );
+    assert_eq!(
+        embedded_browser_label(&local_only).as_deref(),
+        Some("workspace-browser-stand-in-chat-2300-role-worker")
+    );
+    let mut bridged = ExecutionRequest {
+        task_id: "999".into(),
+        ..ExecutionRequest::default()
+    };
+    bridged
+        .extra
+        .insert("runtimeLocalTaskId".into(), json!("local-pane-1"));
+    assert_eq!(
+        embedded_browser_label(&bridged).as_deref(),
+        Some("workspace-browser-local-pane-1")
+    );
     assert!(!launch_config
         .env
         .contains_key("WEGENT_CODEX_BROWSER_MCP_LABEL"));

@@ -131,10 +131,15 @@ function fixtureHtml() {
       <div id="agent-scroll-spacer"></div>
       <div id="agent-scroll-marker">${SCROLLED_TEXT}</div>
     </div>
+    <button id="agent-open-menu" type="button">Open language menu</button>
+    <div id="agent-menu-slot"></div>
+    <output id="agent-menu-status" role="status">menu-idle</output>
     <output id="agent-result" role="status">idle</output>
     <script>
       const input = document.getElementById('agent-name');
       const result = document.getElementById('agent-result');
+      const menuSlot = document.getElementById('agent-menu-slot');
+      const menuStatus = document.getElementById('agent-menu-status');
       Object.defineProperty(globalThis, '__weworkE2eEditorState', {
         get() {
           const editor = document.getElementById('script-editor');
@@ -160,6 +165,41 @@ function fixtureHtml() {
       });
       document.getElementById('agent-confirm').addEventListener('change', event => {
         result.textContent = 'checked: ' + event.target.checked;
+      });
+      document.getElementById('agent-open-menu').addEventListener('click', () => {
+        menuSlot.innerHTML = '';
+        setTimeout(() => {
+          const hiddenItem = document.createElement('div');
+          hiddenItem.setAttribute('role', 'menuitemcheckbox');
+          hiddenItem.style.display = 'none';
+          hiddenItem.textContent = 'English (Hidden)';
+          const visibleItem = document.createElement('div');
+          visibleItem.setAttribute('role', 'menuitemcheckbox');
+          visibleItem.tabIndex = -1;
+          visibleItem.textContent = 'English (US)';
+          visibleItem.addEventListener('click', () => {
+            setTimeout(() => {
+              menuStatus.textContent = 'language-applied: English (US)';
+            }, 80);
+          });
+          const dupA = document.createElement('button');
+          dupA.id = 'dup-action-a';
+          dupA.type = 'button';
+          dupA.dataset.clicks = '0';
+          dupA.textContent = 'Duplicate action';
+          dupA.addEventListener('click', () => {
+            dupA.dataset.clicks = String(Number(dupA.dataset.clicks || 0) + 1);
+          });
+          const dupB = document.createElement('button');
+          dupB.id = 'dup-action-b';
+          dupB.type = 'button';
+          dupB.dataset.clicks = '0';
+          dupB.textContent = 'Duplicate action';
+          dupB.addEventListener('click', () => {
+            dupB.dataset.clicks = String(Number(dupB.dataset.clicks || 0) + 1);
+          });
+          menuSlot.append(hiddenItem, visibleItem, dupA, dupB);
+        }, 80);
       });
     </script>
   </body>
@@ -1899,6 +1939,166 @@ export function createDesktopScenario({
         const hoverJson = parseToolJson(hoverText)
         assert.equal(hoverJson.action, 'hover')
         assert.equal(hoverJson.ok, true)
+
+        // Verify browser_batch mid-batch failure stops and preserves completed steps.
+        const partialBatchText = await callTool(
+          'browser_batch',
+          {
+            steps: [
+              { action: 'fill', ref: mcpInputNode.ref, text: 'Partial Step' },
+              { action: 'click', selector: '#nonexistent-batch-target', waitForTargetMs: 0 },
+              { action: 'click', ref: mcpButtonNode.ref },
+            ],
+            includeJson: true,
+            timeoutMs: 8_000,
+          },
+          true
+        )
+        const partialBatchJson = parseToolJson(partialBatchText)
+        assert.equal(partialBatchJson.ok, false)
+        assert.equal(partialBatchJson.completedSteps, 1)
+        assert.equal(partialBatchJson.totalSteps, 3)
+        assert.equal(partialBatchJson.steps.length, 2)
+        assert.equal(partialBatchJson.steps[0].ok, true)
+        assert.equal(partialBatchJson.steps[1].ok, false)
+        const partialStateText = await callTool('browser_inspect', {
+          inspectOptions: { interactiveOnly: false, includeTextBlocks: true, maxNodes: 80 },
+          timeoutMs: 5_000,
+        })
+        assert.ok(partialStateText.includes('filled: Partial Step'), partialStateText)
+        assert.ok(!partialStateText.includes('clicked: Partial Step'), partialStateText)
+
+        // Benchmark real sequential MCP calls vs a single browser_batch round-trip from identical form state.
+        const resetBenchmarkForm = async () => {
+          await callTool('browser_batch', {
+            steps: [
+              { action: 'fill', selector: '#agent-name', text: 'Baseline' },
+              { action: 'select', selector: '#agent-kind', values: ['general'] },
+              { action: 'setChecked', selector: '#agent-confirm', checked: false },
+            ],
+            inspectAfter: false,
+            autoSettle: false,
+            timeoutMs: 5_000,
+          })
+        }
+
+        await resetBenchmarkForm()
+        const sequentialStartedAt = performance.now()
+        await callTool('browser_fill', {
+          selector: '#agent-name',
+          text: 'Batch Omega',
+          timeoutMs: 5_000,
+        })
+        await callTool('browser_select_option', {
+          selector: '#agent-kind',
+          values: ['finance'],
+          timeoutMs: 5_000,
+        })
+        await callTool('browser_set_checked', {
+          selector: '#agent-confirm',
+          checked: true,
+          timeoutMs: 5_000,
+        })
+        await callTool('browser_hover', {
+          selector: '#agent-hover',
+          timeoutMs: 5_000,
+        })
+        await callTool('browser_inspect', {
+          inspectOptions: { interactiveOnly: false, includeTextBlocks: true, maxNodes: 80 },
+          timeoutMs: 5_000,
+        })
+        const sequentialMs = Math.round(performance.now() - sequentialStartedAt)
+
+        await resetBenchmarkForm()
+        const batchStartedAt = performance.now()
+        const batchText = await callTool('browser_batch', {
+          steps: [
+            { action: 'fill', selector: '#agent-name', text: 'Batch Omega' },
+            { action: 'select', selector: '#agent-kind', values: ['finance'] },
+            { action: 'setChecked', selector: '#agent-confirm', checked: true },
+            { action: 'hover', selector: '#agent-hover' },
+          ],
+          inspectAfter: true,
+          autoSettle: false,
+          inspectOptions: { interactiveOnly: false, includeTextBlocks: true, maxNodes: 80 },
+          includeJson: true,
+          timeoutMs: 8_000,
+        })
+        const batchMs = Math.round(performance.now() - batchStartedAt)
+        assert.ok(batchText.includes('Batch: ok=true completed=4/4'), batchText)
+        assert.ok(batchText.includes('Inspect:\n'), batchText)
+        assert.ok(batchText.includes(HOVER_TEXT), batchText)
+        const batchJson = parseToolJson(batchText)
+        assert.equal(batchJson.ok, true)
+        assert.equal(batchJson.completedSteps, 4)
+        assert.equal(batchJson.totalSteps, 4)
+        assert.equal(typeof batchJson.inspect?.textPreview, 'string')
+        const batchInputNode = findNode(
+          batchJson.inspect,
+          node => node.role === 'textbox' && node.name === 'Agent name',
+          'Batch Agent name textbox'
+        )
+        const batchSelectNode = findNode(
+          batchJson.inspect,
+          node => node.role === 'combobox' && node.name === 'Agent kind',
+          'Batch Agent kind select'
+        )
+        const batchCheckboxNode = findNode(
+          batchJson.inspect,
+          node => node.role === 'checkbox' && node.name.includes('Confirm'),
+          'Batch confirm checkbox'
+        )
+        assert.equal(batchInputNode.value, 'Batch Omega')
+        assert.equal(batchSelectNode.value, 'finance')
+        assert.equal(batchCheckboxNode.states?.includes('checked'), true)
+        console.log('[desktop-e2e] browser_batch benchmark', {
+          sequentialMs,
+          batchMs,
+          bridgeElapsedMs: batchJson.elapsedMs,
+        })
+
+        // Verify dynamic semantic targeting (role+name retry) and autoSettle before inspectAfter.
+        const semanticBatchText = await callTool('browser_batch', {
+          steps: [
+            { action: 'click', role: 'button', name: 'Open language menu' },
+            { action: 'click', role: 'menuitemcheckbox', name: 'English' },
+          ],
+          inspectAfter: true,
+          inspectOptions: { interactiveOnly: false, includeTextBlocks: true, maxNodes: 80 },
+          includeJson: true,
+          timeoutMs: 8_000,
+        })
+        const semanticBatchJson = parseToolJson(semanticBatchText)
+        assert.equal(semanticBatchJson.ok, true, semanticBatchText)
+        assert.equal(semanticBatchJson.completedSteps, 2)
+        assert.ok(
+          semanticBatchText.includes('language-applied: English (US)'),
+          `Auto-settle did not observe async language update:\n${semanticBatchText}`
+        )
+
+        // Ambiguous visible semantic targets must fail explicitly rather than clicking an arbitrary control.
+        const ambiguousSemanticText = await callTool(
+          'browser_click',
+          {
+            role: 'button',
+            name: 'Duplicate action',
+            includeJson: true,
+            timeoutMs: 5_000,
+          },
+          true
+        )
+        const ambiguousSemanticJson = parseToolJson(ambiguousSemanticText)
+        assert.equal(ambiguousSemanticJson.ok, false)
+        assert.equal(ambiguousSemanticJson.error?.code, 'ambiguous_target')
+        const duplicateClicksText = await callTool('browser_evaluate', {
+          expression: `({
+            a: document.querySelector('#dup-action-a').getAttribute('data-clicks'),
+            b: document.querySelector('#dup-action-b').getAttribute('data-clicks')
+          })`,
+        })
+        const duplicateClicksJson = parseToolJson(duplicateClicksText)
+        assert.equal(duplicateClicksJson.ok, true, duplicateClicksText)
+        assert.deepEqual(duplicateClicksJson.value, { a: '0', b: '0' })
 
         const p2Text = await callTool('browser_native_input_probe', { kind: 'click' })
         const p2Json = parseToolJson(p2Text)
