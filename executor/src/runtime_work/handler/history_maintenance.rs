@@ -112,10 +112,14 @@ impl RuntimeWorkRpcHandler {
         guardian: &super::history_inventory::Guardian,
     ) -> Result<(), String> {
         let cutoff = chrono::Utc::now().timestamp() - 30 * 24 * 60 * 60;
-        let parent_deleted = guardian
-            .parent
-            .as_ref()
-            .is_some_and(|id| self.store.is_deleted_archived_task_id(id));
+        let parent_deleted = if let Some(id) = guardian.parent.clone() {
+            let store = self.store.clone();
+            tokio::task::spawn_blocking(move || store.is_deleted_archived_task_id(&id))
+                .await
+                .map_err(|err| err.to_string())?
+        } else {
+            false
+        };
         if !parent_deleted && guardian.updated_at >= cutoff {
             return Ok(());
         }

@@ -21,12 +21,6 @@ pub(super) fn index_is_absent(id: &str) -> Result<bool> {
     )?)
 }
 
-fn has_file(path: &Path) -> io::Result<bool> {
-    let mut compressed = path.as_os_str().to_owned();
-    compressed.push(".zst");
-    Ok(path.try_exists()? || Path::new(&compressed).try_exists()?)
-}
-
 // An index may point at a previous Home or a rollout with a different date.
 // Check native identities and history references inside both live and archived rollouts.
 fn protect_rollouts(
@@ -57,11 +51,11 @@ fn protect_rollouts(
             return Err("Cannot verify linked rollout history".into());
         }
         let path = entry.path();
-        if !matches!(
-            path.extension().and_then(|s| s.to_str()),
-            Some("jsonl" | "zst")
-        ) {
+        if !crate::agents::is_rollout_path(&path) {
             continue;
+        }
+        if !kind.is_file() {
+            return Err("Cannot verify non-regular rollout entry".into());
         }
         exclude_archive_references(candidates, entry.file_name().as_encoded_bytes());
         let header = crate::agents::read_rollout_header(&path)?;
@@ -190,7 +184,10 @@ pub(super) fn collect(
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
             let path: String = row.get(1)?;
-            if !has_file(Path::new(&path))? {
+            if matches!(
+                crate::agents::existing_rollout_path(Path::new(&path)),
+                Ok(None)
+            ) {
                 let id: String = row.get(0)?;
                 if uuid::Uuid::parse_str(&id).is_ok() {
                     candidates.insert(id, path);
@@ -273,7 +270,11 @@ pub(super) fn collect(
             ))
             .map_err(io::Error::other)?;
         for (id, path) in available {
-            if !has_file(Path::new(path))? && !locks.join(format!("{id}.lock")).try_exists()? {
+            if matches!(
+                crate::agents::existing_rollout_path(Path::new(path)),
+                Ok(None)
+            ) && !locks.join(format!("{id}.lock")).try_exists()?
+            {
                 delete
                     .execute(params![id, path])
                     .map_err(io::Error::other)?;

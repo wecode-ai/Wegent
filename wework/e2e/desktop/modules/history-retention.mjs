@@ -90,6 +90,15 @@ export async function seedHistoryRetention(executorHome, sqliteHome, parent) {
     const projected = randomUUID()
     const bound = randomUUID()
     const active = randomUUID()
+    const materialized = randomUUID()
+    const oldHome = join(executorHome, 'previous-codex-home', 'archived_sessions')
+    await mkdir(oldHome, { recursive: true })
+    const plain = join(oldHome, `rollout-2025-01-01T00-00-00-${materialized}.jsonl`)
+    await writeFile(
+      plain,
+      JSON.stringify({ ...template, payload: { ...template.payload, id: materialized } }) + '\n'
+    )
+    await writeFile(join(executorHome, 'codex', 'sessions', 'diagnostics.jsonl'), '{}\n')
     db.prepare('ATTACH DATABASE ? AS history').run(join(sqliteHome, 'thread_history_1.sqlite'))
     db.prepare('ATTACH DATABASE ? AS tasks').run(join(executorHome, 'data', 'tasks.sqlite'))
     db.exec('BEGIN IMMEDIATE')
@@ -107,6 +116,7 @@ export async function seedHistoryRetention(executorHome, sqliteHome, parent) {
           parent
         )
       }
+      insert.run(materialized, plain + '.zst', 1, parent)
       db.prepare('INSERT INTO history.thread_history_projection_state VALUES (?, 128, 1)').run(
         projected
       )
@@ -144,7 +154,7 @@ export async function seedHistoryRetention(executorHome, sqliteHome, parent) {
           'The empty archive, expired Guardian and both expired snapshots must be collected',
           20000
         )
-        for (const id of [projected, bound, active]) assert.ok(indexed(id), id)
+        for (const id of [projected, bound, active, materialized]) assert.ok(indexed(id), id)
         for (const item of [linked, recent, unfinished]) assert.ok(existsSync(item.path))
         for (const { fresh } of snapshots) assert.ok(existsSync(fresh))
       },

@@ -145,7 +145,7 @@ mod native_roles;
 use native_roles::{coordinate_role_overrides, coordinate_team};
 mod plugin_cache;
 mod provider_migration;
-pub(crate) use provider_migration::read_rollout_header;
+pub(crate) use provider_migration::{existing_rollout_path, is_rollout_path, read_rollout_header};
 mod stand_in_approval;
 mod stand_in_plugin_cli;
 #[path = "codex/writer_diagnostics.rs"]

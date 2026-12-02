@@ -49,8 +49,18 @@ pub(super) fn history_batch(
         batch.cursor.clone_from(&id);
         let recorded = Path::new(&path);
         let legacy_suffix = legacy_home.and_then(|root| recorded.strip_prefix(root).ok());
-        if legacy_suffix.is_some() && recorded.try_exists()? {
-            continue;
+        if legacy_suffix.is_some() {
+            match crate::agents::existing_rollout_path(recorded) {
+                Ok(None) => {}
+                Ok(Some(_)) => continue,
+                Err(error) => {
+                    log_executor_event(
+                        "legacy history path unavailable",
+                        &[("thread_id", id), ("error", error.to_string())],
+                    );
+                    continue;
+                }
+            }
         }
         if legacy_suffix.is_none() && source.as_deref() != Some("guardian_review") {
             continue;
@@ -128,14 +138,10 @@ fn owned_metadata(
     {
         return Ok(None);
     }
-    let file = if path.try_exists()? {
-        path.to_owned()
-    } else {
-        path.with_extension("jsonl.zst")
+    let Some(file) = crate::agents::existing_rollout_path(path)? else {
+        return Ok(None);
     };
-    if !file.try_exists()?
-        || file.canonicalize()? != home.canonicalize()?.join(file.strip_prefix(home).unwrap())
-    {
+    if file.canonicalize()? != home.canonicalize()?.join(file.strip_prefix(home).unwrap()) {
         return Ok(None);
     }
     let mut header = crate::agents::read_rollout_header(&file).map_err(std::io::Error::other)?;
@@ -195,13 +201,19 @@ mod tests {
         fs::create_dir_all(home.join("archived_sessions")).unwrap();
         for (id, header_id) in [
             ("match", "match"),
+            ("materialized", "materialized"),
             ("mismatch", "someone-else"),
             ("missing", ""),
         ] {
             let suffix = format!("archived_sessions/rollout-{id}.jsonl");
+            let recorded = if id == "materialized" {
+                format!("{suffix}.zst")
+            } else {
+                suffix.clone()
+            };
             db.execute(
                 "INSERT INTO threads VALUES (?1,?2,NULL,0)",
-                params![id, legacy.join(&suffix).to_str()],
+                params![id, legacy.join(&recorded).to_str()],
             )
             .unwrap();
             if !header_id.is_empty() {
@@ -212,6 +224,7 @@ mod tests {
         history_batch(&home, &database, Some(&legacy), "").unwrap();
         for (id, expected) in [
             ("match", &home),
+            ("materialized", &home),
             ("mismatch", &legacy),
             ("missing", &legacy),
         ] {
