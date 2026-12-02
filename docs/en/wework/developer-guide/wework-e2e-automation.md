@@ -838,6 +838,18 @@ The memory scenario is macOS-only. It keeps the bottom Terminal mounted, execute
 
 The concurrent-memory scenario is also macOS-only. It creates and holds 10 Responses streams at the same time, samples the process-group physical footprint for the Wework main process, Electron renderer/GPU/network processes, Executor processes, and the Codex app-server, and writes the evidence to `concurrent-memory.json`. Relative to the stable baseline, both the peak and active settled plateau may grow by at most 320 MiB, while the settled sampling window may vary by at most 64 MiB. The limits can be adjusted with `WEWORK_E2E_CONCURRENT_MEMORY_MAX_PEAK_GROWTH_KIB`, `WEWORK_E2E_CONCURRENT_MEMORY_MAX_SETTLED_GROWTH_KIB`, and `WEWORK_E2E_CONCURRENT_MEMORY_MAX_SETTLED_SAMPLE_RANGE_KIB`. The scenario also switches between the first and last tasks and waits for each task's prompt content to reappear.
 
+### Verify a desktop conversation with a real model
+
+Run this from a local terminal with a visible desktop.
+
+```bash
+pnpm --filter wework e2e:desktop --segment model-compatibility --real-model MODEL_ID
+```
+
+Replace `MODEL_ID` with the model ID used by the model picker. The command starts an isolated Wework instance using the ChatGPT sign-in, custom model configuration, or Wegent cloud connection saved on this device. The main instance can be closed. If the OS credential store cannot provide access, repair the connection in the main instance.
+
+The test uses a random value to verify the first reply and context on a follow-up in the same conversation. The selected service receives the test prompts and may charge against its quota. Each run verifies one model and removes the test instance's data on exit. Omit `--real-model` to run the mock-model version used by CI.
+
 ## Responses API Mock
 
 `wework/e2e/utils/mock-response-api-server.mjs` provides a real HTTP service that validates local-model capability probes:

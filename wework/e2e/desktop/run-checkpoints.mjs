@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -43,7 +43,19 @@ const isolatedXvfbPath = join(scriptDir, 'run-with-xvfb.sh')
 const openboxPath = join(scriptDir, 'run-with-openbox.sh')
 const keyringPath = join(scriptDir, 'run-with-keyring.sh')
 const cliArgs = process.argv.slice(2)
-const requestedArgs = cliArgs[0] === '--' ? cliArgs.slice(1) : cliArgs
+const args = cliArgs[0] === '--' ? cliArgs.slice(1) : cliArgs
+const realModelIndex = args.indexOf('--real-model')
+const realModel = realModelIndex >= 0 ? args[realModelIndex + 1]?.trim() : undefined
+const requestedArgs = realModelIndex < 0 ? args : args.toSpliced(realModelIndex, 2)
+if (
+  realModelIndex >= 0 &&
+  (!realModel ||
+    realModel.startsWith('--') ||
+    requestedArgs.join(' ') !== '--segment model-compatibility' ||
+    process.env.CI)
+) {
+  throw new Error('Use --segment model-compatibility --real-model MODEL_ID on a local machine')
+}
 const allocateXvfbDisplay = createXvfbDisplayAllocator()
 
 function formatDuration(durationMs) {
@@ -92,6 +104,15 @@ function runTaskFlow(args, env, label) {
       const resultDirMatch = outputTail.match(/\[desktop-e2e] result directory: ([^\r\n]+)/)
       if (resultDirMatch) resultDir = resultDirMatch[1].trim()
       if (captureStderr) stderrTail = `${stderrTail}${text}`.slice(-12_000)
+    }
+    const interrupt = signal => child.kill(signal)
+    if (realModel) {
+      process.on('SIGINT', interrupt)
+      process.on('SIGTERM', interrupt)
+      child.once('close', () => {
+        process.off('SIGINT', interrupt)
+        process.off('SIGTERM', interrupt)
+      })
     }
     child.stdout.on('data', chunk => forward(chunk, process.stdout))
     child.stderr.on('data', chunk => forward(chunk, process.stderr, true))
@@ -430,8 +451,8 @@ async function runParallelCheckpoints(checkpoints) {
   }
 }
 
-async function runCheckpoints(checkpoints) {
-  const sharedEnv = await sharedBuildEnvironment(process.env, checkpoints)
+async function runCheckpoints(checkpoints, environment = process.env) {
+  const sharedEnv = await sharedBuildEnvironment(environment, checkpoints)
   const failures = []
 
   for (const checkpoint of checkpoints) {
@@ -484,7 +505,31 @@ if (previousResults.compacted > 0) {
   console.log(`[desktop-e2e] compacted ${previousResults.compacted} previous result directories`)
 }
 
-if (requestedArgs.length > 0) {
+if (realModel) {
+  const resultRoot = await mkdtemp(join(tmpdir(), 'wework-model-compatibility-'))
+  try {
+    await runCheckpoints(['model-compatibility'], {
+      ...process.env,
+      WEWORK_E2E_REAL_MODEL: realModel,
+      WEWORK_E2E_REAL_MODEL_PROFILE: resolve(
+        process.env.WEWORK_USER_DATA_DIR ||
+          join(
+            process.env.WEGENT_WORKBENCH_HOME || join(homedir(), '.wegent', 'workbench'),
+            'wework',
+            'default',
+            'user-data'
+          )
+      ),
+      WEWORK_E2E_REAL_MODEL_CODEX_HOME: resolve(
+        process.env.WEGENT_NATIVE_CODEX_HOME || join(homedir(), '.codex')
+      ),
+      WEWORK_E2E_RESULT_ROOT: resultRoot,
+      WEWORK_E2E_BACKGROUND_WINDOW: '0',
+    })
+  } finally {
+    await rm(resultRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+} else if (requestedArgs.length > 0) {
   await runRequestedArgs()
 } else {
   await runAllCheckpoints()

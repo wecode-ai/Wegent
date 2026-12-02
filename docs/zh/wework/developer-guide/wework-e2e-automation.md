@@ -685,6 +685,18 @@ GitHub Actions 的 Executor E2E job 会在恢复 Python、Node.js 和 Playwright
 
 并发内存场景同样仅支持 macOS。它会创建并同时保持 10 个 Responses 流，采集 Wework 主进程、Electron renderer/GPU/network、Executor 和 Codex app-server 的进程组 physical footprint，并将证据写入 `concurrent-memory.json`。相对于稳定基线，峰值和活跃稳定平台的增长都不得超过 320 MiB，稳定采样窗口内的波动不得超过 64 MiB；可分别通过 `WEWORK_E2E_CONCURRENT_MEMORY_MAX_PEAK_GROWTH_KIB`、`WEWORK_E2E_CONCURRENT_MEMORY_MAX_SETTLED_GROWTH_KIB` 和 `WEWORK_E2E_CONCURRENT_MEMORY_MAX_SETTLED_SAMPLE_RANGE_KIB` 调整。场景还会在首尾任务之间切换，并等待各自的 prompt 内容重新出现。
 
+### 使用真实模型验证桌面会话
+
+在本机有图形界面的终端执行：
+
+```bash
+pnpm --filter wework e2e:desktop --segment model-compatibility --real-model MODEL_ID
+```
+
+将 `MODEL_ID` 替换为模型选择器使用的模型 ID。命令启动隔离的 Wework 实例，使用当前设备已保存的 ChatGPT 登录、自定义模型配置或 Wegent 云端连接。主实例可以关闭。系统凭据不可用时，先在主实例修复对应连接。
+
+测试用随机值验证首轮回复和同一会话的上下文续接。所选服务会收到测试提示词，并可能消耗额度。每次运行验证一个模型，结束时清理测试实例的数据。省略 `--real-model` 即可运行 CI 使用的 mock 模型版本。
+
 ## Responses API Mock
 
 `wework/e2e/utils/mock-response-api-server.mjs` 提供真实 HTTP 服务，用于验证本地模型能力探针请求：
