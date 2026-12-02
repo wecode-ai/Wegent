@@ -111,6 +111,7 @@ fn chat_authorization_does_not_borrow_grants_from_another_publication() {
         publication("review_docs", "Shared Docs", false),
         publication("docs", "Docs", false),
         publication("docs.archive", "Archived Workspace", false),
+        publication("docs:shared", "Shared Workspace", false),
     ];
     for (prompt, catalog, expected) in [
         (
@@ -164,6 +165,14 @@ fn chat_authorization_does_not_borrow_grants_from_another_publication() {
         ("Read from external-docs", named_apps.as_slice(), None),
         ("Read from Docs.other", named_apps.as_slice(), None),
         ("Read from external.Docs", named_apps.as_slice(), None),
+        ("Read from Docs:other", named_apps.as_slice(), None),
+        ("Read from external:Docs", named_apps.as_slice(), None),
+        ("Read from Docs:", named_apps.as_slice(), Some("docs")),
+        (
+            "Read from Docs:shared",
+            named_apps.as_slice(),
+            Some("docs:shared"),
+        ),
         (
             "Read from Docs.archive",
             named_apps.as_slice(),

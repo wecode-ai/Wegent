@@ -456,9 +456,9 @@ fn standalone_display_name(message: &str, start: usize, name: &str) -> bool {
     let (before, rest) = message.as_bytes().split_at(start);
     let after = &rest[name.len()..];
     let continues_before = before.last().copied().is_some_and(is_word)
-        || matches!(before, [.., previous, b'.'] if is_word(*previous));
+        || matches!(before, [.., previous, b'.' | b':'] if is_word(*previous));
     let continues_after = after.first().copied().is_some_and(is_word)
-        || matches!(after, [b'.', next, ..] if is_word(*next));
+        || matches!(after, [b'.' | b':', next, ..] if is_word(*next));
     !(is_word(first) && continues_before
         || name.bytes().last().is_some_and(is_word) && continues_after)
 }
