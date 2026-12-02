@@ -57,17 +57,20 @@ export function usePendingProjectIssues(active: boolean) {
     }
     return keys
   }, [tasks])
+  const candidates = useMemo(
+    () => snapshot.items.filter(row => projectIssueNeedsInput(row.item, row.userId)),
+    [snapshot.items]
+  )
   const items = useMemo(
     () =>
-      snapshot.items.filter(row =>
-        projectIssueNeedsInput(
-          runningIssues.has(issueKey(row.store, row.item.cloud_project_id, row.item.id))
-            ? { ...row.item, execution_state: 'running' }
-            : row.item,
-          row.userId
-        )
-      ),
-    [snapshot.items, runningIssues]
+      runningIssues.size
+        ? candidates.filter(
+            row =>
+              !runningIssues.has(issueKey(row.store, row.item.cloud_project_id, row.item.id)) ||
+              projectIssueNeedsInput({ ...row.item, execution_state: 'running' }, row.userId)
+          )
+        : candidates,
+    [candidates, runningIssues]
   )
   return {
     items,
