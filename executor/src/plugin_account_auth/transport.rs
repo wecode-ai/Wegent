@@ -39,7 +39,8 @@ pub(super) fn completes_side_effect(operation: &str) -> bool {
 
 pub(super) fn is_write(operation: &str, payload: &Value) -> bool {
     match operation {
-        "plugin.auth.execute"
+        "plugin.auth.accounts"
+        | "plugin.auth.execute"
         | "plugin.auth.read"
         | "plugin.auth.prepare"
         | "plugin.auth.transfer.prepare"

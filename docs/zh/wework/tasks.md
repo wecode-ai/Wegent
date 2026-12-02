@@ -306,6 +306,7 @@ bash executor/scripts/dev-cloud-device.sh stop     # 停止
 
 <a id="question-answers"></a>
 子代理运行期间，任务输入框为空时显示停止按钮。输入内容后显示发送按钮，可以发送跟进消息。
+重新打开已停止的回复时，Wework 会核对子线程的运行记录。已中断的子代理会显示“已中断”，点击它可以查看中断前保存的输出。
 
 ### 回答 AI 的提问
 

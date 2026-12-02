@@ -6,6 +6,8 @@ sidebar_position: 59
 
 Local install, uninstall, update and reconciliation use authenticated account HTTP and local IPC. Device registration, a device ID, Socket connectivity and other-device acknowledgements are not prerequisites. Ordinary local plugin commands keep their local authentication flow; managed account commands use the Native authorization below. Cloud and legacy clients retain Device/Socket permission checks.
 
+Cloud Executors verify the account behind the device key through `GET /api/devices/runtime-owner` before applying the Socket snapshot. Older Executors can use their device key for the read-only `probeOnly=true` request to `POST /api/plugins/local-sync`. Local plans and completion receipts still require a user session. Failures before applying a snapshot preserve the device error. Snapshot acknowledgements still require matching generation, scope and plugin items.
+
 Plugin leases have a 180-second TTL. See [plugin write coordination](../../wework/developer-guide/plugin-write-coordination.md) for first-account metadata initialization boundaries and rollout requirements. This design does not guarantee unique first creation across lease expiry.
 
 Personal local plugin uninstall revokes configuration, drains in-flight native cache refresh through `plugin/list` with `forceRefetch`, and only then removes the cache. The sequence shares the host gate with catalog RPCs so background copies using an old configuration snapshot cannot recreate the cache after success. Offline uninstall never starts Codex, requires no idle conversations, and restarts no active conversation. Active connection dependencies still block uninstall by the complete plugin identity.

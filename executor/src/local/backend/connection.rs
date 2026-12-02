@@ -29,6 +29,13 @@ where
                 .map_err(|error| error.to_string())?,
             )
         };
+        let _connector_sync = connector_sync::start_cloud_connector_sync(
+            self.external_plugin_auth_broker,
+            Arc::clone(&self.client.config),
+            self.runtime_work_handler.clone(),
+            Arc::clone(&self.connection_status),
+            Arc::clone(&self.connector_sync_trigger),
+        );
         if let Some(event_hub) = self.runtime_event_hub.take() {
             self.start_runtime_event_forwarder(event_hub);
         }
@@ -162,6 +169,7 @@ where
         }
         self.connection_status.store(true, Ordering::Release);
         crate::plugin_account_auth::broker::request_reconcile(None);
+        self.connector_sync_trigger.notify_one();
         Ok(())
     }
 

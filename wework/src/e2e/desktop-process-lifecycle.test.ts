@@ -133,7 +133,13 @@ async function sqliteProcesses(
     async cleanup() {
       for (const pid of [detail.writerPid, detail.groupMemberPid, application.pid!]) {
         if (!pid) continue
-        if (lifecycle.processIsAlive(pid)) process.kill(pid, 'SIGKILL')
+        if (lifecycle.processIsAlive(pid)) {
+          try {
+            process.kill(pid, 'SIGKILL')
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+          }
+        }
       }
       await lifecycle.waitForOwnedProcessExit(
         { ...snapshot, capturedAt: Date.now(), degraded: [] },

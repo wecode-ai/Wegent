@@ -55,3 +55,7 @@ export function subscribeBusinessEvents(
     listeners.delete(listener)
   }
 }
+
+export function reportInvitedIssueViewed() {
+  trackBusinessEvent('invited_issue_detail_viewed', {})
+}

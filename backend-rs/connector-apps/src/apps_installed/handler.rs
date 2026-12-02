@@ -13,7 +13,7 @@ use jsonwebtoken::Algorithm;
 use super::db::{self, UserRow};
 use super::service::{self, ConnectorApp};
 use crate::ConnectorState;
-use crate::auth::AppAuthenticator;
+use crate::auth::{AppAuthenticator, RuntimeAccount};
 
 /// Source `get_current_user` failure response.
 const INVALID_CREDENTIALS: &str = "Could not validate credentials";
@@ -88,19 +88,22 @@ impl brz_http_server::Authenticator<InstalledAppsUser> for AppAuthenticator {
 #[brz_http_server::get("/api/apps/installed")]
 async fn installed_apps(
     #[inject(state)] state: &Arc<ConnectorState>,
-    #[auth] user: InstalledAppsUser,
+    #[auth] user: RuntimeAccount,
     #[header("x-connector-loading")] loading: Option<&str>,
     #[header("x-request-id")] request_id: Option<crate::LogRequestId<'_>>,
 ) -> Result<super::models::InstalledResponse, crate::http_compat::FastApiError> {
-    crate::with_request_id(request_id, apps(state, user.0, loading == Some("compact"))).await
+    crate::with_request_id(request_id, apps(state, &*user, loading == Some("compact"))).await
 }
 
 /// Handler body for `GET /api/apps/installed`.
-async fn apps(
+async fn apps<U>(
     state: &Arc<ConnectorState>,
-    user: UserRow,
+    user: &U,
     compact: bool,
-) -> Result<super::models::InstalledResponse, crate::http_compat::FastApiError> {
+) -> Result<super::models::InstalledResponse, crate::http_compat::FastApiError>
+where
+    U: service::AppUser + Sync + ?Sized,
+{
     // `installed_apps` reads the app catalog twice: once inside tool
     // discovery and once for the projection loop, mirroring the two
     // identical `list_visible_apps` queries the source issues.
@@ -118,7 +121,7 @@ async fn apps(
         })?;
     let apps: Vec<ConnectorApp> = rows.iter().map(service::row_to_app).collect();
     let _ = discovery_rows;
-    service::installed_apps(&state.mysql, &apps, &user, compact)
+    service::installed_apps(&state.mysql, &apps, user, compact)
         .await
         .map_err(|error| {
             tracing::error!(%error, "installed apps projection failed");
@@ -299,5 +302,216 @@ mod error_compatibility {
                 serde_json::json!({"detail":detail})
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod runtime_account_auth_tests {
+    use super::*;
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Row, Value as SqlValue};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct RejectModelKeys;
+
+    impl wegent_identity::runtime_model_auth::PersonalModelKeyReader for RejectModelKeys {
+        fn owner_id<'a>(
+            &'a self,
+            _token: &'a str,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<i32, wegent_identity::auth::AuthFailure>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async { Err(wegent_identity::auth::AuthFailure::InvalidCredentials) })
+        }
+    }
+
+    fn connector_app_row(id: i64, slug: &str, spec: serde_json::Value) -> Row {
+        vec![
+            ("kinds_id", SqlValue::I64(id)),
+            ("kinds_user_id", SqlValue::I64(0)),
+            ("kinds_kind", SqlValue::Text("ConnectorApp".into())),
+            ("kinds_name", SqlValue::Text(slug.into())),
+            ("kinds_namespace", SqlValue::Text("system".into())),
+            (
+                "kinds_json",
+                SqlValue::Text(
+                    serde_json::json!({"kind": "ConnectorApp", "spec": spec}).to_string(),
+                ),
+            ),
+            ("kinds_is_active", SqlValue::I8(1)),
+            ("kinds_created_at", SqlValue::DateTime),
+            ("kinds_updated_at", SqlValue::DateTime),
+        ]
+    }
+
+    #[tokio::test]
+    async fn installed_apps_accepts_device_key_while_refresh_stays_jwt_only() {
+        let accept_key = Arc::new(AtomicBool::new(true));
+        let accept_in_db = Arc::clone(&accept_key);
+        let public_row = connector_app_row(
+            10,
+            "public-http",
+            serde_json::json!({
+                "name": "Public HTTP",
+                "description": "Public connector",
+                "enabled": true,
+                "visibility": "all",
+                "allowedRoles": [],
+                "authType": "none",
+                "transport": "http",
+                "mcpUrl": "https://public.example.invalid/api",
+                "toolLoadingMode": "static",
+                "toolAllowlist": ["lookup"],
+                "httpTools": [{"name": "lookup", "description": "Lookup", "method": "GET", "path": "/lookup"}]
+            }),
+        );
+        let admin_row = connector_app_row(
+            11,
+            "admin-http",
+            serde_json::json!({
+                "name": "Admin HTTP",
+                "description": "Admin only",
+                "enabled": true,
+                "visibility": "roles",
+                "allowedRoles": ["admin"],
+                "authType": "none",
+                "transport": "http",
+                "mcpUrl": "https://admin.example.invalid/api",
+                "toolLoadingMode": "static",
+                "toolAllowlist": ["audit"],
+                "httpTools": [{"name": "audit", "description": "Audit", "method": "GET", "path": "/audit"}]
+            }),
+        );
+        let fixture = MysqlRows::start_results(move |sql| {
+            if sql.contains("FROM api_keys") {
+                let row: Row = vec![
+                    ("user_id", SqlValue::I32(42)),
+                    ("key_type", SqlValue::Text("personal".into())),
+                    ("expires_at", SqlValue::Null),
+                ];
+                let rows = if accept_in_db.load(Ordering::Acquire) {
+                    vec![row.clone()]
+                } else {
+                    Vec::new()
+                };
+                return (row, rows);
+            }
+            if sql.contains("FROM users") {
+                let row: Row = vec![
+                    ("users_id", SqlValue::I32(42)),
+                    ("users_user_name", SqlValue::Text("cloud-user".into())),
+                    ("users_password_hash", SqlValue::Text(String::new())),
+                    ("users_email", SqlValue::Null),
+                    ("users_git_info", SqlValue::Text("{}".into())),
+                    ("users_is_active", SqlValue::I8(1)),
+                    ("users_role", SqlValue::Text("user".into())),
+                    ("users_auth_source", SqlValue::Text("oidc".into())),
+                    ("users_preferences", SqlValue::Text("{}".into())),
+                    ("users_created_at", SqlValue::DateTime),
+                    ("users_updated_at", SqlValue::DateTime),
+                ];
+                return (row.clone(), vec![row]);
+            }
+            if sql.contains("FROM kinds") {
+                return (
+                    public_row.clone(),
+                    vec![public_row.clone(), admin_row.clone()],
+                );
+            }
+            panic!("unexpected query in apps installed auth test: {sql}");
+        })
+        .await;
+
+        let auth = crate::config::AuthConfig {
+            jwt_key: "test-key".to_string(),
+            legacy_jwt_keys: Vec::new(),
+            algorithm: "HS256".to_string(),
+        };
+        let state = Arc::new(ConnectorState {
+            tasks_table: "tasks",
+            mysql: fixture.mysql.clone(),
+            auth: auth.clone(),
+        });
+        let auth_services = Arc::new(wegent_identity::AuthServices {
+            jwt_secret_keys: vec![Arc::from(auth.jwt_key.as_str())],
+            jwt_algorithm: auth.algorithm.clone(),
+            auth,
+            mysql: fixture.mysql.clone(),
+            internal_chat: crate::config::InternalChatConfig {
+                internal_service_token: None,
+                max_extracted_text_length: 0,
+                attachment_inject_max_chars: 0,
+            },
+            user_reader: Arc::new(wegent_identity::user_reader::PublicUserReader::new(
+                fixture.mysql.clone(),
+            )),
+            runtime_model_keys: Arc::new(RejectModelKeys),
+        });
+        let router = crate::routes(state).unwrap();
+        let server = brz_http_server::Server::bind_with_authenticator(
+            "127.0.0.1:0".parse().unwrap(),
+            router,
+            AppAuthenticator::new(auth_services),
+        )
+        .await
+        .unwrap();
+        let address = server.local_addr().unwrap();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let server_task = tokio::spawn(async move {
+            let _ = server
+                .serve_until(async {
+                    let _ = stop_rx.await;
+                })
+                .await;
+        });
+
+        let client = brz_http::Client::builder().build().unwrap();
+        let installed_response = client
+            .get(format!("http://{address}/api/apps/installed"))
+            .unwrap()
+            .bearer_auth("wg-valid-device-key")
+            .header("X-Connector-Loading", "compact")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(installed_response.status().as_u16(), 200);
+        let body: serde_json::Value = installed_response.json().await.unwrap();
+        let apps = body["apps"].as_array().unwrap();
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0]["slug"], "public-http");
+        assert_eq!(apps[0]["callable"], true);
+
+        // Connection refresh must remain strictly JWT-only even with a valid wg- key.
+        let refresh_response = client
+            .post(format!(
+                "http://{address}/api/connector-apps/public-http/connection/refresh"
+            ))
+            .unwrap()
+            .bearer_auth("wg-valid-device-key")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refresh_response.status().as_u16(), 401);
+        let refresh_body: serde_json::Value = refresh_response.json().await.unwrap();
+        assert_eq!(refresh_body["detail"], INVALID_CREDENTIALS);
+
+        // Invalid wg- key must be rejected by GET /api/apps/installed.
+        accept_key.store(false, Ordering::Release);
+        let invalid_response = client
+            .get(format!("http://{address}/api/apps/installed"))
+            .unwrap()
+            .bearer_auth("wg-invalid-device-key")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(invalid_response.status().as_u16(), 401);
+        let invalid_body: serde_json::Value = invalid_response.json().await.unwrap();
+        assert_eq!(invalid_body["detail"], "Invalid or expired API key");
+
+        let _ = stop_tx.send(());
+        let _ = server_task.await;
     }
 }

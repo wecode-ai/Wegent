@@ -110,6 +110,27 @@ pub async fn exchange(root: &Path, slug: &str, action: &str) -> Result<Option<Va
     }
 }
 
+/// Resolve a managed installation ID for any connector with `accountAuth`,
+/// without requiring `localAuth`.
+pub(crate) fn installed_plugin_id_for_connector(
+    root: &Path,
+    slug: &str,
+) -> Result<Option<u64>, AuthError> {
+    let shared_plugins = crate::services::workbench::workbench_root()
+        .map_err(|_| AuthError("plugin_auth_invalid_package"))?
+        .join("shared/plugins");
+    installed_id_at_in_scope(
+        &crate::local::capabilities::default_manifest_path(),
+        &shared_plugins,
+        &crate::agents::wework_codex_home().join("plugins"),
+        root,
+        slug,
+        false,
+        false,
+        super::broker::account_scope().as_ref(),
+    )
+}
+
 fn installed_id_at(
     path: &Path,
     shared_plugins: &Path,
@@ -125,10 +146,12 @@ fn installed_id_at(
         root,
         slug,
         revoking,
+        true,
         super::broker::account_scope().as_ref(),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn installed_id_at_in_scope(
     path: &Path,
     shared_plugins: &Path,
@@ -136,6 +159,7 @@ fn installed_id_at_in_scope(
     root: &Path,
     slug: &str,
     revoking: bool,
+    require_local_auth: bool,
     scope: Option<&Value>,
 ) -> Result<Option<u64>, AuthError> {
     let root = root
@@ -144,7 +168,9 @@ fn installed_id_at_in_scope(
     let plugin: Value = read_json(&root.join(".codex-plugin/plugin.json"))?;
     if !plugin["connectors"].as_array().is_some_and(|items| {
         items.iter().any(|item| {
-            item["slug"] == slug && item["accountAuth"].is_object() && item["localAuth"].is_object()
+            item["slug"] == slug
+                && item["accountAuth"].is_object()
+                && (!require_local_auth || item["localAuth"].is_object())
         })
     }) {
         return Ok(None);
@@ -367,7 +393,16 @@ mod tests {
         let scope = json!({"backendUrl":"https://backend.example","userId":7});
         let installed_id_at =
             |path: &Path, shared: &Path, codex: &Path, root: &Path, slug: &str, revoking: bool| {
-                installed_id_at_in_scope(path, shared, codex, root, slug, revoking, Some(&scope))
+                installed_id_at_in_scope(
+                    path,
+                    shared,
+                    codex,
+                    root,
+                    slug,
+                    revoking,
+                    true,
+                    Some(&scope),
+                )
             };
         let codex_home = temp.path().join("agent");
         let codex_plugins = codex_home.join("plugins");
@@ -468,6 +503,7 @@ mod tests {
                 &source,
                 "mail",
                 false,
+                true,
                 None
             ),
             Ok(None)
@@ -494,6 +530,7 @@ mod tests {
                     &runtime,
                     "mail",
                     false,
+                    true,
                     Some(&other_scope)
                 ),
                 Ok(None)
@@ -902,6 +939,60 @@ mod tests {
                 true
             ),
             Ok(Some(42))
+        );
+    }
+
+    #[test]
+    fn account_auth_only_connector_resolves_only_when_local_auth_is_not_required() {
+        let home = tempfile::tempdir().unwrap();
+        let codex_plugins = home.path().join("agent/plugins");
+        let capabilities = home.path().join("capabilities");
+        let shared = home.path().join("shared/plugins");
+        let root = capabilities.join("store/plugins/dingtalk");
+        fs::create_dir_all(root.join(".codex-plugin")).unwrap();
+        fs::write(
+            root.join(".codex-plugin/plugin.json"),
+            json!({"connectors":[
+                {"slug":"dingtalk","accountAuth":{"protocolVersion":1,"credentialType":"oauth2","adapter":"scripts/account-auth.py"}}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let manifest_path = capabilities.join("manifest.json");
+        fs::write(
+            &manifest_path,
+            json!({"plugins":{"dingtalk":{
+                "store_path":"store/plugins/dingtalk","installed_plugin_id":77,"managed":true,"enabled":true
+            }}})
+            .to_string(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            installed_id_at_in_scope(
+                &manifest_path,
+                &shared,
+                &codex_plugins,
+                &root,
+                "dingtalk",
+                false,
+                true,
+                None
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            installed_id_at_in_scope(
+                &manifest_path,
+                &shared,
+                &codex_plugins,
+                &root,
+                "dingtalk",
+                false,
+                false,
+                None
+            ),
+            Ok(Some(77))
         );
     }
 }

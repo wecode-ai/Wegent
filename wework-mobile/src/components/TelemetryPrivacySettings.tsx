@@ -38,7 +38,7 @@ export function TelemetryPrivacySettings() {
         />
       </View>
       <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>
-        发送匿名的安装、使用时长、启动与卡顿、任务结果数据。不会采集聊天、代码、文件路径、终端内容或凭据。
+        发送匿名的安装、使用时长、启动与卡顿、任务结果和助手输出复制类型。不会采集聊天、代码、文件路径、终端内容或凭据。
       </Text>
       <View style={[styles.separator, { backgroundColor: theme.colors.outlineVariant }]} />
       {(error != null || telemetry.error != null) && (

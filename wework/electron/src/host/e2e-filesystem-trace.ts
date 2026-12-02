@@ -11,6 +11,10 @@ export async function startE2EFilesystemTrace(): Promise<(() => Promise<string>)
   ) {
     return
   }
-  await contentTracing.startRecording({ included_categories: ['node.fs.async'] })
+  // Startup retention and temporary-image cleanup both run in the main process.
+  await contentTracing.startRecording({
+    included_categories: ['node.fs.async'],
+    included_process_ids: [process.pid],
+  })
   return () => contentTracing.stopRecording(path)
 }
