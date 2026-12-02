@@ -296,14 +296,10 @@ async function verifyManualSessionReply(
       timeoutMs
     )
     await sendIssueReply(control, scoped, executionCardId, QUEUED, timeoutMs)
-    await waitForValue(
-      () => readProjectChatMessages(cloud, issueId, timeoutMs),
-      messages =>
-        messages.find(
-          message => message.sender.type === 'user' && message.content.trim() === QUEUED
-        ),
-      'The second Issue follow-up was not persisted while the first was running',
-      timeoutMs
+    await control.command(
+      'waitFor',
+      scoped('[data-testid^="conversation-queue-row-queued-task-card-"]'),
+      { text: QUEUED, visible: true, timeoutMs }
     )
     assert.deepEqual(queue.turns, [CONTINUATION])
   } finally {
