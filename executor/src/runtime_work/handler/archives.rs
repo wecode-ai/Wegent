@@ -409,12 +409,6 @@ impl RuntimeWorkRpcHandler {
             return Ok(task_goal_missing_session(&link));
         };
 
-        if let Err(error) = self
-            .prepare_goal_model_route(&link, &thread_id, &payload)
-            .await
-        {
-            return Ok(task_action_failure(&link, error.message));
-        }
         let mut params = Map::new();
         params.insert("threadId".to_owned(), Value::String(thread_id.clone()));
         if let Some(objective) = payload.get("objective").cloned() {
@@ -431,10 +425,18 @@ impl RuntimeWorkRpcHandler {
             params.insert("tokenBudget".to_owned(), token_budget);
         }
 
-        match self
-            .call_codex_thread_method("thread/goal/set", Value::Object(params))
-            .await
-        {
+        // Keep the resumed route live until the native Goal mutation completes.
+        let result = self
+            .codex_app_server
+            .run_thread_action(&thread_id, async {
+                self.prepare_goal_model_route(&link, &thread_id, &payload)
+                    .await
+                    .map_err(|error| error.message)?;
+                self.call_codex_thread_method("thread/goal/set", Value::Object(params))
+                    .await
+            })
+            .await;
+        match result {
             Ok(result) => {
                 log_executor_event(
                     "runtime Goal mutation result",

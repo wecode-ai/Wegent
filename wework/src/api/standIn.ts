@@ -159,6 +159,7 @@ import {
 } from './personalStandIn'
 
 export interface StandInProposal {
+  createdAt?: string
   id: string
   summary: string
   training?: {

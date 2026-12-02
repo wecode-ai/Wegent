@@ -50,7 +50,7 @@ fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
-pub(super) async fn load_timeline_page(
+pub(crate) async fn load_timeline_page(
     client: &CodexAppServerClient,
     mut thread: Value,
     thread_id: &str,

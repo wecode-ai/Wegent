@@ -310,6 +310,38 @@ mod tests;
 #[path = "quota_recovery_tests.rs"]
 mod quota_tests;
 
+pub(super) async fn verify_interrupted_turn(
+    client: &super::CodexAppServerClient,
+    thread_id: &str,
+    previous_turn: &str,
+) -> Result<Option<super::CodexAppServerTurn>, String> {
+    let page = crate::runtime_work::codex_timeline::load_timeline_page(
+        client,
+        json!({}),
+        thread_id,
+        None,
+        1,
+        false,
+        true,
+    )
+    .await
+    .map_err(|err| format!("Interrupted turn history is unavailable: {err}"))?;
+    let latest = page.thread["turns"]
+        .as_array()
+        .and_then(|turns| turns.last())
+        .filter(|turn| turn["id"] == previous_turn)
+        .ok_or("Interrupted turn is no longer the latest turn of this conversation")?;
+    if latest["timelineCompleted"] == true {
+        return Ok(Some(super::completed_native_codex_turn(thread_id, latest)));
+    }
+    // The native turn list normalizes orphaned turns to interrupted. Only a
+    // persisted timeline completion distinguishes a settled interruption.
+    match latest["status"].as_str() {
+        Some("inProgress" | "interrupted") => Ok(None),
+        _ => Err("Interrupted turn has no verifiable native outcome".to_owned()),
+    }
+}
+
 pub(super) fn continuation_params(mut params: Value) -> Value {
     // Empty native input resumes the saved history without replaying the task,
     // attachments, user-message identity, or already merged additional context.

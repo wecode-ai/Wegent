@@ -33,7 +33,10 @@ interface ProcessLifecycle {
   stopOwnedProcessTree: (
     child: ChildProcess,
     snapshot: unknown,
-    options?: { readIdentity: (pid: number) => NativeIdentity | null }
+    options?: {
+      readIdentity?: (pid: number) => NativeIdentity | null
+      isGroupAlive?: (pgid: number) => boolean
+    }
   ) => Promise<void>
   windowsTaskkillArguments: (processId: number) => string[]
   waitForOwnedProcessExit: (
@@ -330,6 +333,27 @@ describe('desktop process lifecycle', () => {
       expect(services.filter(service => service.replacement)).toEqual([])
       expect(processIsAlive(application.pid!)).toBe(false)
       expect(services.every(service => !processIsAlive(service.servicePid))).toBe(true)
+    },
+    20_000
+  )
+
+  posixTest(
+    'waits for the application group to disappear after its verified members exit',
+    async () => {
+      const { stopOwnedProcessTree } = await loadProcessLifecycle()
+      const fixture = await sqliteProcesses(false)
+      const group = -fixture.application.pid!
+      const isGroupAlive = vi.fn().mockReturnValueOnce(true).mockReturnValue(false)
+      const kill = vi.spyOn(process, 'kill')
+      try {
+        await stopOwnedProcessTree(fixture.application, fixture.snapshot, { isGroupAlive })
+        expect(isGroupAlive.mock.calls).toEqual([[-group], [-group]])
+        expect(kill).not.toHaveBeenCalledWith(group, 'SIGTERM')
+        expect(kill).not.toHaveBeenCalledWith(group, 'SIGKILL')
+      } finally {
+        kill.mockRestore()
+        await fixture.cleanup()
+      }
     },
     20_000
   )
