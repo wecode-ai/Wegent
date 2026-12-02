@@ -33,7 +33,9 @@ export class ManagedExecutorRuntime {
       args: options.args,
       env: {
         ...environment,
+        BIND_SHELL: 'claudecode',
         DEVICE_ID: `device-${options.deviceId}`,
+        DEVICE_TYPE: 'local',
         WEGENT_RUNTIME_INSTANCE_ID: `runtime-${options.deviceId}`,
         DEVICE_NAME: options.deviceName,
         WEGENT_APP_IPC_DEVICE_ID: options.deviceId,

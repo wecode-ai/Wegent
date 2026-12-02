@@ -12,6 +12,18 @@ describe('buildAiVerifyEnvironment', () => {
     expect(
       isolateAiVerifyRuntimeEnvironment({
         PATH: '/usr/bin',
+        BIND_SHELL: 'openclaw',
+        DEVICE_NAME: 'parent-cloud-device',
+        DEVICE_TYPE: 'cloud',
+        EXECUTOR_MODE: 'cloud',
+        LOCAL_WORKSPACE_ROOT: '/home/ubuntu/.wegent/workspace',
+        WEGENT_AUTH_TOKEN: 'synthetic-parent-token',
+        WEGENT_EXECUTOR_HOME_ID: 'parent-cloud-device',
+        WEGENT_RUNTIME_INSTANCE_ID: 'runtime-parent-cloud-device',
+        WEGENT_WORKSPACE_ROOT: '/home/ubuntu/.wegent/workspace',
+        WEGENT_WORKSPACE_ROOTS: '/home/ubuntu/.wegent/workspace',
+        WEGENT_WORKTREE_PERSISTENT_STORAGE_VERIFIED: 'true',
+        WORKSPACE_ROOT: '/home/ubuntu/.wegent/workspace',
         WEGENT_EXECUTOR_BINARY: '/tmp/installed-executor',
         WEWORK_EXECUTOR_PATH: '/Applications/WeWork.app/Contents/Resources/bin/wegent-executor',
         WEGENT_WORKBENCH_HOME: '/personal/workbench',

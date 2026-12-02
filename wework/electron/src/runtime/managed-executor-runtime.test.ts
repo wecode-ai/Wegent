@@ -343,6 +343,8 @@ describe('managed executor runtime', () => {
             registrationDeviceId: process.env.DEVICE_ID,
             runtimeInstanceId: process.env.WEGENT_RUNTIME_INSTANCE_ID,
             deviceName: process.env.DEVICE_NAME,
+            deviceType: process.env.DEVICE_TYPE,
+            bindShell: process.env.BIND_SHELL,
           }))
           if (process.platform !== 'win32') {
             fs.mkdirSync(path.dirname(endpoint), { recursive: true })
@@ -374,6 +376,8 @@ describe('managed executor runtime', () => {
           VITE_WEWORK_E2E: 'true',
           WEGENT_EXECUTOR_HOME: join(directory.path, 'executor-home'),
           DEVICE_ID: 'stale-launcher-device',
+          DEVICE_TYPE: 'cloud',
+          BIND_SHELL: 'openclaw',
           WEGENT_RUNTIME_INSTANCE_ID: 'stale-launcher-runtime',
         },
         dataDirectory: join(directory.path, 'data'),
@@ -402,6 +406,8 @@ describe('managed executor runtime', () => {
           registrationDeviceId: 'device-test-device',
           runtimeInstanceId: 'runtime-test-device',
           deviceName: 'Test Device',
+          deviceType: 'local',
+          bindShell: 'claudecode',
         })
 
       const firstPid = runtime.pid()
