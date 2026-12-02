@@ -621,8 +621,9 @@ describe("collaboration workspace controller", () => {
     expect(state.selectedIssue?.is_unread).toBe(true);
     expect(state.error).toBeNull();
     await commands.markIssueRead(unread);
-    expect(state.error).toBe("save failed");
-    expect(notify).toHaveBeenCalledWith("save failed", "error");
+    expect(state.selectedIssue?.is_unread).toBe(true);
+    expect(state.error).toBeNull();
+    expect(notify).not.toHaveBeenCalled();
     await commands.markIssueRead(unread);
     expect(state.selectedIssue?.is_unread).toBe(false);
   });

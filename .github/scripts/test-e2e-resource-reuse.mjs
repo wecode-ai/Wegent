@@ -618,7 +618,7 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
     "${{ env.MACOS_COMPLETE_BUILD }}",
   );
   const rendererGate = job.steps.find(
-    (step) => step.name === "Enforce renderer performance budgets",
+    (step) => step.name === "Enforce renderer and executor performance budgets",
   );
   assert(rendererGate);
   assert.equal(
@@ -672,7 +672,7 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
   for (const name of [
     "Run Wework desktop memory E2E",
     "Run Wework desktop macOS Inspector E2E",
-    "Enforce renderer performance budgets",
+    "Enforce renderer and executor performance budgets",
   ])
     assert(
       job.steps.findIndex((step) => step.name === name) <

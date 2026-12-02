@@ -9,12 +9,12 @@ import pytest
 from app.services.channels.dingtalk.notification_card import (
     BUTTONS_KEY,
     MARKDOWN_KEY,
-    MAX_CARD_DETAIL_CHARS,
     TIPS_KEY,
     TITLE_KEY,
     card_param_map,
 )
 from app.services.notification_copy import (
+    MAX_DETAIL_CHARS,
     NotificationLink,
     NotificationTarget,
     assignment_message,
@@ -357,7 +357,7 @@ def test_custom_card_presents_execution_state(
 
 def test_custom_card_limits_a_long_result_without_changing_the_push() -> None:
     message = execution_message(
-        target=TARGET, status="completed", detail="结果" * MAX_CARD_DETAIL_CHARS
+        target=TARGET, status="completed", detail="结果" * MAX_DETAIL_CHARS
     )
     push = push_copy(
         kind=message.kind,
@@ -368,6 +368,6 @@ def test_custom_card_limits_a_long_result_without_changing_the_push() -> None:
 
     params = card_param_map(push=push, card_template_id="wegent-custom-template")
 
-    assert len(params["detail"]) == MAX_CARD_DETAIL_CHARS
+    assert len(params["detail"]) == MAX_DETAIL_CHARS
     assert params["detail"].endswith("…")
-    assert push.detail == "结果" * MAX_CARD_DETAIL_CHARS
+    assert push.detail == "结果" * MAX_DETAIL_CHARS

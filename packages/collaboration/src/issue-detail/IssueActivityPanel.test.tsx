@@ -52,9 +52,14 @@ describe("IssueActivityPanel", () => {
   let container: HTMLDivElement;
   let root: Root;
 
-  it.each([true, false])(
-    "reads an empty discussion only if its subscription succeeds (%s)",
-    async (succeeds) => {
+  it.each([
+    { provider: 'local', succeeds: true, expectsRead: true },
+    { provider: 'local', succeeds: false, expectsRead: false },
+    { provider: 'github', succeeds: true, expectsRead: false },
+    { provider: 'gitlab', succeeds: true, expectsRead: false },
+  ])(
+    'acknowledges a visible empty discussion for $provider when subscribed=$succeeds',
+    async ({ provider, succeeds, expectsRead }) => {
       const frames = new Map<number, FrameRequestCallback>();
       let nextFrame = 0;
       vi.stubGlobal(
@@ -94,6 +99,21 @@ describe("IssueActivityPanel", () => {
         root.render(
           <IssueActivityPanel
             api={api}
+            project={{
+              id: issue.cloud_project_id,
+              project_key: 'PRJ',
+              name: 'Project',
+              description: '',
+              project_store: 'backend',
+              task_provider: provider,
+              provider_config: {},
+              created_by_user_id: 1,
+              status: 'active',
+              tags: [],
+              version: 1,
+              created_at: issue.created_at,
+              updated_at: issue.updated_at,
+            }}
             issue={unreadIssue}
             members={[]}
             agents={[]}
@@ -114,7 +134,7 @@ describe("IssueActivityPanel", () => {
         frames.clear();
         pending.forEach((callback) => callback(0));
       });
-      if (succeeds) {
+      if (expectsRead) {
         expect(markRead).toHaveBeenCalledExactlyOnceWith(issue.id, 0, 1);
         expect(onTaskRead).toHaveBeenCalledExactlyOnceWith(readIssue);
       } else {

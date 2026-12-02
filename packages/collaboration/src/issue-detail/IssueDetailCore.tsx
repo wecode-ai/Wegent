@@ -147,9 +147,9 @@ export interface IssueDetailAttachmentsProps {
   onRemove: (attachment: IssueDetailAttachment) => Promise<void>
 }
 
-function isImageAttachment(attachment: IssueDetailAttachment): boolean {
-  if (attachment.contentType?.startsWith('image/')) return true
-  return /\.(avif|bmp|gif|heic|heif|jpe?g|png|svg|webp)$/i.test(attachment.displayName)
+export function isIssueAttachmentImage(filename: string, contentType?: string | null): boolean {
+  if (contentType?.startsWith('image/')) return true
+  return /\.(avif|bmp|gif|heic|heif|jpe?g|png|svg|webp)$/i.test(filename)
 }
 
 function IssueDetailAttachmentPreview({
@@ -161,7 +161,7 @@ function IssueDetailAttachmentPreview({
   fallback: ReactNode
   loadPreview?: (attachmentId: string) => Promise<Blob>
 }) {
-  return loadPreview && isImageAttachment(attachment) ? (
+  return loadPreview && isIssueAttachmentImage(attachment.displayName, attachment.contentType) ? (
     <IssueDetailImagePreview
       key={attachment.id}
       attachmentId={attachment.id}

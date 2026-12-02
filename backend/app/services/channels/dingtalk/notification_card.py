@@ -10,7 +10,11 @@ from collections.abc import Sequence
 from app.schemas.dingtalk_card import BUILTIN_NOTIFICATION_CARD_TEMPLATE_ID
 from app.schemas.wework_navigation import validate_wework_url
 from app.services.channels.dingtalk.markdown import escape_markdown
-from app.services.notification_copy import NotificationLink, PushNotification
+from app.services.notification_copy import (
+    NotificationLink,
+    PushNotification,
+    detail_preview,
+)
 
 TITLE_KEY = "title"
 MARKDOWN_KEY = "markdown"
@@ -19,8 +23,6 @@ BUTTONS_KEY = "msgButtons"
 
 # One colour per destination: the first button is the primary way in.
 BUTTON_COLORS = ("blue", "gray")
-MAX_CARD_DETAIL_CHARS = 240
-
 KIND_PRESENTATION = {
     "mention": ("评论提及", "blue"),
     "assignment": ("任务分配", "blue"),
@@ -91,7 +93,7 @@ def _custom_card_param_map(
         secondary_url = validate_wework_url(secondary.url) if secondary else ""
     except ValueError:
         secondary_url = ""
-    detail = _card_detail(push.detail)
+    detail = detail_preview(push.detail)
     is_dispatch_assignment = push.kind == "issue_dispatch_assignment"
     return {
         "kindLabel": kind_label,
@@ -125,12 +127,6 @@ def _dispatch_task_title(push: PushNotification) -> str:
     if push.kind == "issue_dispatch_assignment":
         return _payload_text(push, "taskTitle").strip()
     return ""
-
-
-def _card_detail(detail: str) -> str:
-    if len(detail) <= MAX_CARD_DETAIL_CHARS:
-        return detail
-    return f"{detail[: MAX_CARD_DETAIL_CHARS - 1]}…"
 
 
 def _meta_line(push: PushNotification) -> str:
