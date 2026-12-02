@@ -379,12 +379,13 @@ async function verifyNativeLogoutAfterLeaseTimeout({
   proxy,
   installedId,
   connectionFor,
+  mailWithDeviceGrants,
   resultDir,
 }) {
   const executorLog = join(resultDir, 'executor.log')
   await openNativePluginDetail(control, installedId)
   assert.equal(await openMailSource(control, '退出登录'), '退出登录')
-  const before = await connectionFor('mail')
+  const before = await mailWithDeviceGrants()
   assert.equal(before?.status, 'connected')
   assert.ok((await readNativeGrantCount(cloud, before.id)) > 0)
 
@@ -470,6 +471,7 @@ export async function verifyPluginNativeAuth({
   installedId,
   signalAutomaticRetry,
   connectionFor,
+  mailWithDeviceGrants,
   invokeLocal,
   resultDir,
   timeoutMs,
@@ -574,6 +576,7 @@ export async function verifyPluginNativeAuth({
       proxy,
       installedId,
       connectionFor,
+      mailWithDeviceGrants,
       resultDir,
     })
     await grantMailLocally()
