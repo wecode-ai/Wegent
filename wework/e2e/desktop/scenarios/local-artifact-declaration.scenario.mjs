@@ -35,7 +35,6 @@ export function createDesktopScenario({
   workbenchReadyTimeoutMs,
 }) {
   const pluginImage = createBuiltinPluginImageChecks({
-    workspacePath,
     codexHome,
     uiTimeoutMs,
     workbenchReadyTimeoutMs,

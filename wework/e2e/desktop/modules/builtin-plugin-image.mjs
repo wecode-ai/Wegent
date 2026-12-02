@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { selectedToolCall } from './model-tool-calls.mjs'
 import {
   assistantMessage,
@@ -17,6 +19,7 @@ import {
   selectShellToolCommand,
 } from './response-protocol.mjs'
 import { ATTACHMENT_BASE64, waitForRuntimePaneReadyToSend } from './streaming-text-fixture.mjs'
+import { createSingleRootLocalProject, selectE2EModel } from './shared.mjs'
 import { waitForValue } from './wait.mjs'
 
 const PLUGIN = 'wework-image-generation-builtin'
@@ -29,14 +32,15 @@ const REVISED = 'Provider revised prompt: an amber sunrise above a small harbor.
 const PANE = '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
 const testId = value => `[data-testid=${JSON.stringify(value)}]`
 const PNG = Buffer.from(ATTACHMENT_BASE64, 'base64')
+const execute = promisify(execFile)
 
 export function createBuiltinPluginImageChecks({
-  workspacePath,
   codexHome,
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
 }) {
   let active = false
+  let workspacePath
   let command
   let image
   let submitted = false
@@ -124,6 +128,8 @@ export function createBuiltinPluginImageChecks({
       }
     })
     try {
+      workspacePath = join(temporary, 'workspace')
+      await mkdir(workspacePath)
       const listening = once(server, 'listening')
       server.listen(0, '127.0.0.1')
       await listening
@@ -163,6 +169,19 @@ export function createBuiltinPluginImageChecks({
       await mkdir(directory, { recursive: true })
       const script = `const cp=require('node:child_process');const result=cp.spawnSync(process.execPath,[${JSON.stringify(join(installed, 'scripts/image-generation.mjs'))},'generate'],{input:${JSON.stringify(JSON.stringify({ prompt: PROMPT, output_directory: directory }))},encoding:'utf8',env:{...process.env,WEWORK_IMAGE_CONFIG:${JSON.stringify(config)}}});if(result.error)throw result.error;if(result.status!==0)throw Error('Installed image CLI failed');process.stdout.write(${JSON.stringify(RESULT)}+Buffer.from(result.stdout).toString('base64')+String.fromCharCode(10));`
       command = `node -e "eval(Buffer.from('${Buffer.from(script).toString('base64')}','base64').toString('utf8'))"`
+      await createSingleRootLocalProject(
+        control,
+        workspacePath,
+        'builtin-plugin-image-e2e',
+        uiTimeoutMs
+      )
+      await selectE2EModel(control)
+      await assert.rejects(
+        execute('git', ['-C', workspacePath, 'rev-parse', '--show-toplevel'], {
+          timeout: uiTimeoutMs,
+        }),
+        { code: 128 }
+      )
       active = true
       const composer = `${PANE} [data-testid="chat-message-input"][contenteditable="true"]`
       await control.command('fill', composer, {
@@ -252,6 +271,15 @@ export function createBuiltinPluginImageChecks({
       ) {
         await control.command('click', testId('environment-info-button'), { visible: true })
       }
+      await control.command('waitFor', testId('conversation-output-summary'), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.equal(
+        Number(await control.command('getElementCount', testId('environment-git-section'))),
+        0,
+        'The image output fixture must remain a non-Git workspace'
+      )
       const output = testId(`conversation-output-item-image:${image.path}`)
       await control.command('waitFor', output, { timeoutMs: uiTimeoutMs })
       assert.equal(Number(await control.command('getElementCount', output)), 1)
