@@ -33,6 +33,7 @@ export async function selectCollaborationProjectView(
     `${compact}, ${contentSelector} [data-testid="${tabId}"]`,
     {
       value: view,
+      waitForSelector: collaborationProjectViewSelector(contentSelector, view, true),
       visible: true,
       timeoutMs,
     }
