@@ -1,3 +1,5 @@
+import { verifyCloudMemoryLifecycle } from '../modules/stand-in-cloud-memory.mjs'
+import { respondToProfileMemoryTurn } from '../modules/stand-in-memory-context.mjs'
 import { verifyCloudRoleArchive } from '../modules/stand-in-cloud-archive.mjs'
 import { createNativeChatStory } from './stand-in-native-chat.scenario.mjs'
 import { createRecallStory } from './stand-in-context.scenario.mjs'
@@ -486,6 +488,10 @@ export function createDesktopScenario({
         return false
       const body = await readRequestBody(req)
       const input = modelMessageText(body.input?.findLast(item => item.role === 'user'))
+      if (input.includes('MEMORY_VERIFY_'))
+        return respondToProfileMemoryTurn(body, res, row =>
+          row.content.startsWith('PROFILE_MEMORY_')
+        )
       const localReopened = input.includes(LOCAL_REOPEN_PROMPT)
       const reopened = input.includes(REOPEN_PROMPT) || localReopened
       const peerFallback = input.includes(PEER_FALLBACK_PROMPT)
@@ -900,6 +906,8 @@ export function createDesktopScenario({
         const recall = createRecallStory({ workspacePath, modelResponseTimeoutMs })
         activeModelStory = recall
         await recall.verify(remoteRpc, USER, taskId, send)
+        activeModelStory = undefined
+        await verifyCloudMemoryLifecycle(control, remoteRpc, USER, send, verifyCloudTurn)
       } finally {
         activeModelStory = undefined
       }
