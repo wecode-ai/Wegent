@@ -56,20 +56,32 @@ export function usePendingProjectIssues(
     enabled: Boolean(cloud && userId != null),
   })
   const tasks = source?.items
-  const items = useMemo(() => {
-    if (!snapshot.items.length) return snapshot.items
-    const { pending, isDismissed } = interactions
-    const questionIssues = new Set(
-      pending.flatMap(({ project }) =>
-        project ? [issueKey(project.store, project.projectId, project.issueId)] : []
-      )
-    )
-    const runningIssues = new Set<string>()
+  const { pending, isDismissed, history } = interactions
+  const candidates = useMemo(() => {
+    const dismissed = new Set(history.filter(entry => entry.dismissed).map(entry => entry.id))
+    return snapshot.items.filter(row => {
+      if (pendingIssueHumanRequests(row.item).length || !issueAwaitsUser(row.item, row.userId))
+        return false
+      const id = projectDismissalId(row)
+      return !dismissed.has(id) && !isDismissed?.(id)
+    })
+  }, [snapshot.items, isDismissed, history])
+  const questionIssues = useMemo(
+    () =>
+      new Set(
+        pending.flatMap(({ project }) =>
+          project ? [issueKey(project.store, project.projectId, project.issueId)] : []
+        )
+      ),
+    [pending]
+  )
+  const runningIssues = useMemo(() => {
+    const keys = new Set<string>()
     for (const { task } of tasks ?? []) {
       const origin = task.runtimeHandle?.origin as Record<string, unknown> | undefined
       if (!origin || typeof origin.loopItemId !== 'string' || !isRuntimeTaskExecutionRunning(task))
         continue
-      runningIssues.add(
+      keys.add(
         issueKey(
           origin.projectStore === 'local' ? 'local' : 'backend',
           String(origin.cloudProjectId),
@@ -77,20 +89,16 @@ export function usePendingProjectIssues(
         )
       )
     }
-    return snapshot.items.filter(row => {
-      const { item, store, userId } = row
+    return keys
+  }, [tasks])
+  const items = useMemo(() => {
+    if (!questionIssues.size && !runningIssues.size) return candidates
+    const filtered = candidates.filter(({ item, store }) => {
       const key = issueKey(store, item.cloud_project_id, item.id)
-      return (
-        !questionIssues.has(key) &&
-        !pendingIssueHumanRequests(item).length &&
-        issueAwaitsUser(
-          runningIssues.has(key) ? { ...item, execution_state: 'running' } : item,
-          userId
-        ) &&
-        !isDismissed?.(projectDismissalId(row))
-      )
+      return !questionIssues.has(key) && !runningIssues.has(key)
     })
-  }, [snapshot.items, tasks, interactions])
+    return filtered.length === candidates.length ? candidates : filtered
+  }, [candidates, questionIssues, runningIssues])
   const loading = snapshot.loading.local || snapshot.loading.backend
   const ready =
     (Boolean(local) && snapshot.ready.local) ||

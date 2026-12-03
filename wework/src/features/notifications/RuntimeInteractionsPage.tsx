@@ -187,19 +187,40 @@ export function RuntimeInteractionsPage({
     enabled: !twoPanes && showList && focusListRequested,
     selector: 'button[aria-pressed="true"], :scope:not(:has(button[aria-pressed="true"])) h2',
   })
-  const pending = interactions?.pending ?? []
+  const pendingEntries = interactions?.pending
+  const historyEntries = interactions?.history
+  const pending = pendingEntries ?? []
   const loading = interactions?.loading || projectIssues?.loading
+  const projectEntries = useMemo<PendingWorkRow[]>(
+    () =>
+      projectRows.map(projectRow => {
+        const { item, store, userId } = projectRow
+        const waitingSince = issueWaitingSince(item, userId)
+        return {
+          id: projectItemId(projectRow),
+          dismissalId: projectDismissalId(projectRow),
+          source: 'project' as const,
+          timestamp: Date.parse(waitingSince ?? item.updated_at),
+          title: item.project_name,
+          question: item.title,
+          originalUrl: weworkIssueScheme(String(item.cloud_project_id), item.id, store),
+          waitingSince,
+          projectItem: true,
+        }
+      }),
+    [projectRows]
+  )
   const rows = useMemo<PendingWorkRow[]>(
     () =>
       history
-        ? (interactions?.history ?? []).map(item => ({
+        ? (historyEntries ?? []).map(item => ({
             ...item,
             source: interactionSource(item),
             timestamp: item.answeredAt,
             waitingSince: undefined as string | undefined,
           }))
         : [
-            ...(interactions?.pending ?? []).map(item => ({
+            ...(pendingEntries ?? []).map(item => ({
               id: item.id,
               source: interactionSource(item),
               timestamp: item.createdAt,
@@ -214,22 +235,9 @@ export function RuntimeInteractionsPage({
                   ? item.sharedRequest?.created_at
                   : undefined),
             })),
-            ...projectRows.map(projectRow => {
-              const { item, store, userId } = projectRow
-              return {
-                id: projectItemId(projectRow),
-                dismissalId: projectDismissalId(projectRow),
-                source: 'project' as const,
-                timestamp: Date.parse(issueWaitingSince(item, userId) ?? item.updated_at),
-                title: item.project_name,
-                question: item.title,
-                originalUrl: weworkIssueScheme(String(item.cloud_project_id), item.id, store),
-                waitingSince: issueWaitingSince(item, userId),
-                projectItem: true,
-              }
-            }),
+            ...projectEntries,
           ],
-    [history, interactions, projectRows]
+    [history, historyEntries, pendingEntries, projectEntries]
   )
   const rowGroups = useMemo(
     () =>
