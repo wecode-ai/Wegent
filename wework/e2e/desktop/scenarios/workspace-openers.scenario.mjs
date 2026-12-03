@@ -6,7 +6,7 @@ import { invokeLocalHost } from '../modules/runtime-request.mjs'
 import { DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
 
 const SETTINGS_PATH = '/settings/coding/openers'
-const RECOVERY_FILE_NAME = 'workspace-openers-recovery.md'
+const RECOVERY_FILE_NAME = 'workspace-openers-recovery.txt'
 const RECOVERY_FILE_CONTENT = 'Workspace opener recovery target'
 
 async function openOpenersSettings(control) {
