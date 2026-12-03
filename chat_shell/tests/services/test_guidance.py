@@ -8,8 +8,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.tools import tool
 
 from chat_shell.agents.graph_builder import LangGraphAgentBuilder
 from chat_shell.services.guidance import (
@@ -17,6 +18,7 @@ from chat_shell.services.guidance import (
     GuidanceItem,
     RemoteGuidanceQueueClient,
 )
+from chat_shell.tools.base import ToolRegistry
 
 
 class FakeGuidanceQueue:
@@ -146,6 +148,60 @@ async def test_guidance_arriving_during_final_model_call_continues_current_strea
     assert model_inputs[1][-2].content == "Original answer"
     assert "Use three lines." in model_inputs[1][-1].content
     emitter.block_created.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_empty_guidance_queue_does_not_hide_completed_tool_result():
+    queue = FakeGuidanceQueue(
+        GuidanceItem(guidance_id="g-1", message="Include the result.")
+    )
+    consumer = GuidanceConsumer(
+        task_id=10, subtask_id=20, queue=queue, emitter=AsyncMock()
+    )
+    model_inputs = []
+
+    @tool
+    def read_marker() -> str:
+        """Return a marker from the tool."""
+        return "tool result from this turn"
+
+    class Model(BaseChatModel):
+        @property
+        def _llm_type(self):
+            return "guidance-tool-test"
+
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            model_inputs.append(messages)
+            if len(model_inputs) == 1:
+                message = AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"name": "read_marker", "args": {}, "id": "call-marker"}
+                    ],
+                )
+            else:
+                message = AIMessage(content="Answer with marker")
+            return ChatResult(generations=[ChatGeneration(message=message)])
+
+    registry = ToolRegistry()
+    registry.register(read_marker)
+    builder = LangGraphAgentBuilder(
+        llm=Model(),
+        tool_registry=registry,
+        pre_model_hook=consumer.create_pre_model_hook(),
+        should_continue=consumer.should_continue,
+    )
+    messages = [{"role": "user", "content": "Read the marker."}]
+    output = "".join([token async for token in builder.stream_tokens(messages)])
+
+    assert output.endswith("Answer with marker")
+    assert len(model_inputs) == 2
+    assert any("Include the result." in message.content for message in model_inputs[0])
+    assert isinstance(model_inputs[1][-1], ToolMessage)
+    assert model_inputs[1][-1].content == "tool result from this turn"
 
 
 @pytest.mark.asyncio
