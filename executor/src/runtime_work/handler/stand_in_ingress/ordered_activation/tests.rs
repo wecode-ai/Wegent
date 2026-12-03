@@ -61,7 +61,7 @@ fn webhook_binding_is_recorded_when_stop_wins_the_version_race() {
 #[tokio::test]
 async fn resumed_git_transfer_uses_confirmed_cursor_until_its_boundary_commits() {
     let root = tempfile::tempdir().unwrap();
-    let store = LocalTaskStore::open(&root.path().join("tasks.sqlite")).unwrap();
+    let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
     let server = axum::Router::new().route(
         "/api/v1/git-connections/subscriptions",
         axum::routing::get(|| async {
