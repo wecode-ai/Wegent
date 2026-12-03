@@ -45,7 +45,7 @@ The desktop CI `plugin-toggle-persistence` scenario verifies three real turns in
 
 ### Desktop Bundled Plugin Upgrades and Recovery
 
-After startup becomes ready, macOS and Windows asynchronously check `wework-space`, `smart-app-builder`, and `wework-plugin-developer`; entering the workbench does not wait for upgrades. Checks compare both the version and complete file contents, so script fixes within the same version also reach the installed cache. Current plugins with existing configuration remain usable during unrelated work. Only cache or configuration mutations wait for active tasks and Codex requests to finish.
+After startup becomes ready, macOS and Windows asynchronously check plugins selected by the bundled marketplace's default-install policy, including `wework-space`, `smart-app-builder`, `wework-plugin-developer`, and `wework-image-generation-builtin`; entering the workbench does not wait for upgrades. Checks compare both the version and complete file contents, so script fixes within the same version also reach the installed cache. Current plugins with existing configuration remain usable during unrelated work. Only cache or configuration mutations wait for active tasks and Codex requests to finish.
 
 Upgrades copy and validate a staging directory and retain the previous cache until configuration commits. Failure restores the previous cache, and existing disabled state is preserved. Plugin details display update status and offer retry after failure. Manual uninstall stops background synchronization in the current window and waits for admitted synchronization requests to finish; an explicit reinstall resumes synchronization.
 

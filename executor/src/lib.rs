@@ -27,6 +27,7 @@ pub(crate) use wegent_filesystem::path_compat;
 pub use wegent_mcp_runtime::mcp_utils;
 pub use wegent_runtime_logging as logging;
 pub mod plugin_account_auth;
+mod plugin_configuration;
 pub mod plugin_python;
 pub mod plugin_workspace_cli;
 pub use wegent_claude_harness::process;

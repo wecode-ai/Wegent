@@ -4,8 +4,10 @@ import {
   ScrollAreaViewport,
 } from '@wegent/collaboration/controls/ScrollArea'
 
+import { useWindowEvent } from '@wegent/collaboration/dom-events'
+import { navigationModifierHeld, navigationShortcutKey } from '@/lib/keybindings'
 import { cn } from '@/lib/utils'
-import type { ReactNode, RefObject, UIEventHandler } from 'react'
+import { useState, type ReactNode, type RefObject, type UIEventHandler } from 'react'
 import { WorkbenchScrollbar } from './WorkbenchScrollbar'
 
 interface SidebarWorklistsScrollProps {
@@ -23,6 +25,23 @@ export function SidebarWorklistsScroll({
   locked,
   onScroll,
 }: SidebarWorklistsScrollProps) {
+  const [showNumbers, setShowNumbers] = useState(false)
+  useWindowEvent('keyup', event => setShowNumbers(navigationModifierHeld(event)))
+  useWindowEvent('blur', () => setShowNumbers(false))
+  useWindowEvent('keydown', event => {
+    setShowNumbers(navigationModifierHeld(event))
+    if (event.shiftKey) return
+    const key = navigationShortcutKey(event)
+    const viewport = viewportRef.current
+    if (!/^[1-9]$/.test(key) || !viewport) return
+    const tasks = viewport.querySelectorAll<HTMLButtonElement>(
+      '[data-sidebar-shortcut-task]:not([inert] *, [aria-hidden="true"] *)'
+    )
+    const target = tasks[Number(key) - 1]
+    if (!target) return
+    event.preventDefault()
+    target.click()
+  })
   return (
     <ScrollArea
       type="auto"
@@ -33,6 +52,7 @@ export function SidebarWorklistsScroll({
         ref={viewportRef}
         data-testid="sidebar-worklists-scroll"
         data-scrolled={scrolled}
+        data-show-task-numbers={showNumbers || undefined}
         onScroll={onScroll}
         style={{ overflowY: locked ? 'hidden' : 'scroll' }}
         className={cn(

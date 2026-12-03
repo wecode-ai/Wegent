@@ -45,6 +45,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     showAssignee,
     editProps,
     isCreate,
+    createModal,
     canStartWork,
     editable,
     workspacePanel,
@@ -211,7 +212,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
               aria-label={t('todo.issue_title', '任务标题')}
               aria-invalid={titleInvalid || undefined}
               aria-describedby={titleInvalid ? titleErrorId : undefined}
-              autoFocus={isCreate}
+              autoFocus={isCreate && !createModal}
               value={title}
               onChange={event => setTitle(event.target.value)}
               onBlur={() => void saveTitle()}

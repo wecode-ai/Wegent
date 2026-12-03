@@ -21,6 +21,7 @@ import {
 } from '@/components/plugins/installedPluginMerge'
 import { installedPluginMarketplaceId } from '@/components/plugins/pluginDistribution'
 import type { PluginCatalogInput } from './pluginCatalogState'
+import type { PluginDetailActionError } from './pluginDetailActionError'
 
 interface HealthInput {
   detail: InstalledPluginItem | null
@@ -202,11 +203,7 @@ export function createPluginConnectorHealthState(key: string) {
 
 /** Foreground failures remain visible independently of optional background health. */
 export function pluginConnectorActionError(
-  action: {
-    pluginId: string | number
-    message: string
-    source?: 'detail-read' | 'auth-health'
-  } | null,
+  action: PluginDetailActionError | null,
   detailId: string | number | null,
   healthError: string | null
 ) {
@@ -216,18 +213,12 @@ export function pluginConnectorActionError(
     : null
 }
 
-interface PluginConnectorActionFailure {
-  pluginId: string | number
-  message: string
-  source?: 'detail-read' | 'auth-health'
-}
-
 /** Only a newly admitted explicit health read can retire the error it observed. */
 export function usePluginConnectorHealth(
   input: HealthInput & {
     scope: readonly unknown[]
-    actionError: PluginConnectorActionFailure | null
-    setActionError: Dispatch<SetStateAction<PluginConnectorActionFailure | null>>
+    actionError: PluginDetailActionError | null
+    setActionError: Dispatch<SetStateAction<PluginDetailActionError | null>>
     captureScope(): () => boolean
   }
 ) {
@@ -252,7 +243,13 @@ export function usePluginConnectorHealth(
     const observedError = input.actionError
     const isCurrent = input.captureScope()
     void source.refresh().then(receipt => {
-      if (!receipt?.isCurrent() || !isCurrent() || observedError?.source === 'detail-read') return
+      if (
+        !receipt?.isCurrent() ||
+        !isCurrent() ||
+        observedError?.source === 'detail-read' ||
+        observedError?.source === 'configuration'
+      )
+        return
       input.setActionError(current => (current === observedError ? null : current))
     })
   }

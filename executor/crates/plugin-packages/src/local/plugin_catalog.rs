@@ -260,6 +260,7 @@ fn read_local_plugin_manifest(
     let manifest_path = local_plugin_manifest_path(&plugin_root)?;
     let manifest = read_json_file(&manifest_path, MAX_PLUGIN_MANIFEST_BYTES)?;
     Ok(json!({
+        "configuration": crate::plugin_configuration::package_configuration_metadata(&plugin_root),
         "connectors": manifest
             .get("connectors")
             .cloned()
@@ -732,7 +733,7 @@ fn write_atomic_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     })
 }
 
-pub(super) fn read_json_file(path: &Path, max_bytes: u64) -> Result<Value, String> {
+pub(crate) fn read_json_file(path: &Path, max_bytes: u64) -> Result<Value, String> {
     let (file, metadata) = open_regular_json_file(path)?;
     if metadata.len() > max_bytes {
         return Err(format!(

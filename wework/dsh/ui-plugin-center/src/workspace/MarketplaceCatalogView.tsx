@@ -10,7 +10,7 @@ import type { MarketplaceCategorySection } from '../marketplaceCategorySections'
 import { previewMarketplaceSectionItems } from '../marketplaceCategorySections'
 import type { MarketplaceSearchInputHandle } from '../MarketplaceSearchInput'
 import { MarketplaceSearchInput } from '../MarketplaceSearchInput'
-import type { PluginDistribution } from '@/components/plugins/pluginDistribution'
+import type { MarketplaceDistributionTab } from '../hooks/useMarketplaceFilters'
 import { MarketplaceCardGrid } from './MarketplaceCardGrid'
 import type { MarketplaceOption } from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
 import {
@@ -64,9 +64,9 @@ export const MarketplaceCatalogView = memo(function MarketplaceCatalogView({
   hasMarketplace: boolean
   marketplaces: MarketplaceOption[]
   selectedMarketplaceKey: string
-  selectedDistributionTab: 'all' | PluginDistribution
+  selectedDistributionTab: MarketplaceDistributionTab
   marketplaceSourceFilterKey: string
-  marketplaceDistributionLabels: Record<PluginDistribution, string>
+  marketplaceDistributionLabels: Record<Exclude<MarketplaceDistributionTab, 'all'>, string>
   localMarketplaceTabs: MarketplaceOption[]
   query: string
   searchInputRef: RefObject<MarketplaceSearchInputHandle | null>
@@ -95,7 +95,7 @@ export const MarketplaceCatalogView = memo(function MarketplaceCatalogView({
   allowPendingRetry: boolean
   showPendingAsSyncing: boolean
   rowLabels: PluginMarketplaceRowLabels
-  onSelectDistributionTab: (distribution: 'all' | PluginDistribution) => void
+  onSelectDistributionTab: (distribution: MarketplaceDistributionTab) => void
   onSelectLocalMarketplaceTab: (marketplace: MarketplaceOption) => void
   onQueryChange: (query: string) => void
   onRefresh: () => void
@@ -115,6 +115,7 @@ export const MarketplaceCatalogView = memo(function MarketplaceCatalogView({
     () =>
       [
         ['all', t('workbench.plugins_distribution_all', '全部')],
+        ['builtin', marketplaceDistributionLabels.builtin],
         ['official', marketplaceDistributionLabels.official],
         ['public', marketplaceDistributionLabels.public],
         ['workspace', marketplaceDistributionLabels.workspace],

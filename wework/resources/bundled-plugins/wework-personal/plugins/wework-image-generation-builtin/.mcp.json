@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "wework-image-generation-builtin": {
+      "command": "node",
+      "args": ["./mcp/server.mjs"],
+      "cwd": "."
+    }
+  }
+}
