@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { withProjectRenderer } from './project-create-test-utils.mjs'
 
 export async function openStandInManualCreate(control) {
   const add = '[data-testid="stand-in-create-role"]'
@@ -112,5 +113,48 @@ export async function verifyStandInProfileNavigation(control, captureScreenshot)
   await captureScreenshot(control, 'stand-in-connections-single-line-header.png', panel)
   await control.command('click', '[data-testid="stand-in-primary-back-to-settings"]')
   await control.command('click', '[data-testid="stand-in-primary-profile-close"]')
+  await control.command('waitFor', panel, { visible: false })
+}
+
+/** Backdrop dismissal uses native pointer input and adds no data writes. */
+export async function verifyStandInProfileBackdrop(control) {
+  const panel = '[data-testid="stand-in-profile-panel"]'
+  const backdrop = '[data-testid="stand-in-profile-backdrop"]'
+  const preferences = '[data-testid="stand-in-preferences"]'
+  const press = inside =>
+    withProjectRenderer(async (client, target) => {
+      const command = (method, params) => client({ action: 'command', target, method, params })
+      const { result } = await command('Runtime.evaluate', {
+        returnByValue: true,
+        expression: `(() => {
+          const backdrop = document.querySelector(${JSON.stringify(backdrop)})
+          const panel = document.querySelector(${JSON.stringify(panel)})
+          const bounds = backdrop.getBoundingClientRect()
+          const width = panel.getBoundingClientRect().left - bounds.left
+          const inside = ${inside}
+          const x = Math.floor(inside ? panel.getBoundingClientRect().left + 4 : bounds.left + width / 2)
+          const y = Math.floor(inside ? bounds.top + 4 : bounds.top + bounds.height / 2)
+          const target = document.elementFromPoint(x, y)
+          return { x, y, hit: inside ? panel.contains(target) : width > 0 && target === backdrop }
+        })()`,
+      })
+      const { x, y, hit } = result?.value ?? {}
+      assert.ok(hit, inside ? 'Expected the drawer surface' : 'Expected the drawer backdrop')
+      for (const type of ['mousePressed', 'mouseReleased'])
+        await command('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })
+    })
+  await openStandInSettings(control)
+  await control.command('waitFor', `${preferences}:not(:disabled)`, { visible: true })
+  await press(true)
+  await control.command('waitFor', panel, { visible: true })
+  const initial = await control.command('getValue', preferences)
+  const draft = initial + ' backdrop dismissal draft'
+  await control.command('fill', preferences, { value: draft })
+  await press(false)
+  await control.command('waitFor', '[data-testid="stand-in-primary-discard"]', { visible: true })
+  await control.command('click', '[data-testid="stand-in-primary-keep-editing"]')
+  assert.equal(await control.command('getValue', preferences), draft)
+  await control.command('fill', preferences, { value: initial })
+  await press(false)
   await control.command('waitFor', panel, { visible: false })
 }
