@@ -1,6 +1,14 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { memo, useMemo, useState, type ComponentProps } from 'react'
-import { ActivityIndicator, Image, Pressable, StyleSheet, View } from 'react-native'
+import { memo, useMemo, useRef, useState, type ComponentProps } from 'react'
+import {
+  ActivityIndicator,
+  Image,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  View,
+} from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
 
 import {
@@ -234,25 +242,26 @@ function sameDisplayRow(previous: MessageDisplayRow, next: MessageDisplayRow): b
 function ToolProcessingSegment({ rows, live }: { rows: MessageDisplayRow[]; live: boolean }) {
   const theme = useTheme()
   const [expanded, setExpanded] = useState(false)
+  const [previewCollapsed, setPreviewCollapsed] = useState(false)
+  const scroll = useRef<ScrollView>(null)
+  const following = useRef(true)
   const stats = processingActivityStats(rows)
   const running = rows.some(isProcessingRowRunning)
-  const hidePreview = useAutomaticCollapse(!running && !live)
-  const contentExpanded = expanded
+  const preview = !useAutomaticCollapse(!running && !live)
+  const contentExpanded = running || expanded || (preview && !previewCollapsed)
   const color = theme.colors.onSurfaceVariant
-  const details = (
-    <View style={styles.segmentDetails} testID="processing-segment-details">
-      {rows.map(row => (
-        <ProcessingRow initialGroupExpanded key={row.id} row={row} />
-      ))}
-    </View>
-  )
 
   return (
     <View style={styles.toolSegment} testID="processing-tool-segment">
       <Pressable
         accessibilityRole={running ? undefined : 'button'}
+        accessibilityState={{ expanded: contentExpanded, disabled: running }}
         disabled={running}
-        onPress={() => setExpanded(current => !current)}
+        onPress={() => {
+          setPreviewCollapsed(preview && contentExpanded)
+          setExpanded(!preview && !contentExpanded)
+          if (!contentExpanded) following.current = true
+        }}
         style={styles.segmentHeader}
         testID="processing-segment-toggle"
       >
@@ -267,8 +276,36 @@ function ToolProcessingSegment({ rows, live }: { rows: MessageDisplayRow[]; live
         <ProcessingStats color={color} stats={stats} />
         {running ? <ActivityIndicator size={14} /> : null}
       </Pressable>
-      {contentExpanded || !hidePreview ? (
-        <View style={!contentExpanded && styles.livePreview}>{details}</View>
+      {contentExpanded ? (
+        <View style={styles.toolPreview}>
+          <ScrollView
+            ref={scroll}
+            keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+            keyboardShouldPersistTaps="handled"
+            nestedScrollEnabled
+            onContentSizeChange={() => {
+              if ((live || running) && following.current)
+                scroll.current?.scrollToEnd({ animated: false })
+            }}
+            onScroll={({ nativeEvent }) => {
+              const { contentOffset, contentSize, layoutMeasurement } = nativeEvent
+              following.current =
+                contentSize.height - layoutMeasurement.height - contentOffset.y < 8
+            }}
+            onScrollBeginDrag={() => {
+              following.current = false
+            }}
+            scrollEventThrottle={16}
+            style={styles.toolViewport}
+            testID="processing-segment-scroll"
+          >
+            <View style={styles.segmentDetails} testID="processing-segment-details">
+              {rows.map(row => (
+                <ProcessingRow key={row.id} row={row} />
+              ))}
+            </View>
+          </ScrollView>
+        </View>
       ) : null}
     </View>
   )
@@ -370,15 +407,9 @@ function GeneratedImageGallery({ images }: { images: GeneratedImageArtifact[] })
   )
 }
 
-function ProcessingRow({
-  initialGroupExpanded = false,
-  row,
-}: {
-  initialGroupExpanded?: boolean
-  row: MessageDisplayRow
-}) {
+function ProcessingRow({ row }: { row: MessageDisplayRow }) {
   if (row.type === 'tool-group') {
-    return <ToolActivityGroup initialExpanded={initialGroupExpanded} row={row} />
+    return <ToolActivityGroup row={row} />
   }
   if (row.type === 'file-changes') return <FileChangesActivityGroup block={row.block} />
   if (row.type === 'tool') return <ToolActivity block={row.block} kind={row.kind} />
@@ -395,20 +426,15 @@ function ProcessingRow({
   )
 }
 
-function ToolActivityGroup({
-  initialExpanded,
-  row,
-}: {
-  initialExpanded: boolean
-  row: Extract<MessageDisplayRow, { type: 'tool-group' }>
-}) {
+function ToolActivityGroup({ row }: { row: Extract<MessageDisplayRow, { type: 'tool-group' }> }) {
   const theme = useTheme()
-  const [expanded, setExpanded] = useState(initialExpanded)
+  const [expanded, setExpanded] = useState(false)
   const color = row.failed ? theme.colors.error : theme.colors.onSurfaceVariant
   return (
     <View style={styles.activityGroup}>
       <Pressable
         accessibilityRole="button"
+        accessibilityState={{ expanded }}
         onPress={() => setExpanded(current => !current)}
         style={styles.activityRow}
         testID={`tool-group-toggle-${row.id}`}
@@ -701,7 +727,8 @@ const styles = StyleSheet.create({
   },
   segmentTitle: { flexShrink: 1 },
   segmentDetails: { gap: 8, paddingTop: 3 },
-  livePreview: {
+  toolViewport: { maxHeight: 112 },
+  toolPreview: {
     marginLeft: 7,
     paddingLeft: 12,
     borderLeftWidth: StyleSheet.hairlineWidth,

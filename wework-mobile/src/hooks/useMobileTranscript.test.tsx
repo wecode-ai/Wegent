@@ -447,7 +447,7 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       await state.loadMoreMessagesBefore()
     })
     expect(getTranscript).toHaveBeenLastCalledWith(first, { beforeCursor: 'oldest' })
-    expect(state.hasMoreMessagesBefore).toBe(false)
+    expect(state.beforeCursor).toBeNull()
   })
 
   it('keeps cached messages through a failed refresh and allows recovery', async () => {
@@ -569,7 +569,7 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       await state.reloadTranscript(first)
     })
     expect(state.messages).toEqual([])
-    expect(state.hasMoreMessagesBefore).toBe(false)
+    expect(state.beforeCursor).toBeNull()
   })
 
   it('invalidates older pages after a disjoint refresh without clearing a newer request', async () => {

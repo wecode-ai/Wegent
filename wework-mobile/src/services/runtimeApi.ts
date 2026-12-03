@@ -32,9 +32,9 @@ import type { RuntimeGuidanceResponse } from '../../../packages/chat-core/src/ru
 import { loadRuntimeFileChangesDiff } from '../../../packages/chat-core/src/runtime-file-changes'
 import type { TurnFileChangesSummary } from '../../../packages/chat-core/src/runtime'
 import type { RuntimeTranscriptResponse as CoreTranscript } from '../../../packages/chat-core/src/runtime'
-import { readRuntimeTranscript } from '../../../packages/chat-core/src/runtime-transcript-transport'
 import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
-import { decodeMobileTranscriptGzip } from './mobileTranscriptTransfer'
+import { readMobileRuntimeTranscript, TRANSCRIPT_PAGE_SIZE } from './mobileTranscriptTransfer'
+import { recordMobileDiagnostic } from './mobileDiagnostics'
 import { mobileAbortError, throwIfAborted } from './mobileAbort'
 import type { RuntimeStream } from './runtimeStream'
 import type { LocalRuntimeApi } from './localRuntimeApi'
@@ -133,7 +133,7 @@ export class RuntimeApi {
     private readonly uploadFile: RuntimeFileUploader = uploadRuntimeFile,
     getAccessToken: (() => string) | undefined = undefined,
     private readonly runtime?: Pick<RuntimeStream, 'executeCommand' | 'request'> &
-      Partial<Pick<RuntimeStream, 'isAppDevice'>>,
+      Partial<Pick<RuntimeStream, 'getTranscript' | 'isAppDevice'>>,
     private readonly local?: LocalRuntimeApi
   ) {
     this.getAccessToken = getAccessToken ?? (() => this.config?.accessToken ?? '')
@@ -925,6 +925,26 @@ export class RuntimeApi {
     return this.runtime.request<T>(method, params, deviceId)
   }
 
+  async getTranscript(
+    address: RuntimeTaskAddress,
+    options: { beforeCursor?: string } = {}
+  ): Promise<RuntimeTranscriptResponse> {
+    if (this.runtime?.isAppDevice?.(address.deviceId)) {
+      const response = await this.readBackendTranscript({
+        ...address,
+        limit: TRANSCRIPT_PAGE_SIZE,
+        ...options,
+      })
+      recordMobileDiagnostic('[MobileTranscript] App page received', {
+        turns: response.turns?.length,
+        before: Boolean(options.beforeCursor),
+      })
+      return projectMobileRuntimeTranscript(response)
+    }
+    if (!this.runtime?.getTranscript) throw new Error('Runtime connection is unavailable')
+    return this.runtime.getTranscript(address, options)
+  }
+
   /** An isolated child-thread read never changes the parent's active conversation. */
   async getSubagentTranscript(
     address: RuntimeTaskAddress,
@@ -933,27 +953,45 @@ export class RuntimeApi {
   ): Promise<RuntimeTranscriptResponse> {
     if (!threadId.trim()) throw new Error('A thread view requires an explicit thread identity')
     throwIfAborted(signal)
-    const response = await readRuntimeTranscript<CoreTranscript & { taskId: string }>(
-      { ...address, threadId, includeFullContent: true },
-      query =>
-        this.local?.runtime.ownsDevice(address.deviceId)
-          ? this.local.runtime.request<CoreTranscript & { taskId: string }>(
-              'runtime.tasks.transcript',
-              {
-                ...query,
-              }
-            )
-          : this.request('/runtime-work/transcript', {
-              method: 'POST',
-              body: JSON.stringify(query),
-              signal,
-            }),
-      decodeMobileTranscriptGzip
-    )
+    const params = { ...address, threadId, includeFullContent: true }
+    const local = this.local?.runtime
+    const response = local?.ownsDevice(address.deviceId)
+      ? await readMobileRuntimeTranscript<CoreTranscript & { taskId: string }>(params, query =>
+          local.request('runtime.tasks.transcript', query)
+        )
+      : await this.readBackendTranscript(params, signal)
     throwIfAborted(signal)
     if (response.threadId !== threadId)
       throw new Error('Runtime returned a different thread for the requested view')
     return projectMobileRuntimeTranscript(response)
+  }
+
+  private async readBackendTranscript(
+    params: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<CoreTranscript & { taskId: string }> {
+    const generation = this.backendGeneration
+    try {
+      const response = await readMobileRuntimeTranscript<CoreTranscript & { taskId: string }>(
+        params,
+        query => {
+          this.assertBackendGeneration(generation)
+          return this.request('/runtime-work/transcript', {
+            method: 'POST',
+            body: JSON.stringify(query),
+            signal,
+          })
+        }
+      )
+      this.assertBackendGeneration(generation)
+      return response
+    } catch (error) {
+      recordMobileDiagnostic('[MobileTranscript] Backend read failed', {
+        status: error instanceof RuntimeApiError ? error.status : undefined,
+        errorType: error instanceof Error ? error.name : typeof error,
+      })
+      throw error
+    }
   }
 
   deleteWorktree(input: RuntimeWorktreeDeleteRequest): Promise<RuntimeWorktreeMutationResponse> {

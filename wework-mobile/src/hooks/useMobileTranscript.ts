@@ -4,7 +4,7 @@ import { chatReducer, type ChatAction } from '@/domain/chatReducer'
 import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
 import { hydrateRuntimeTranscript } from '@/domain/runtimeTranscriptHydration'
 import { requestUserInputResponseKey } from '../../../packages/chat-core/src/runtime-user-input'
-import type { RuntimeStream } from '@/services/runtimeStream'
+import type { RuntimeApi } from '@/services/runtimeApi'
 import { recordMobileDiagnostic } from '@/services/mobileDiagnostics'
 import type { ChatMessage, RuntimeTaskAddress, RuntimeTranscriptResponse } from '@/types/runtime'
 
@@ -28,7 +28,7 @@ interface ConversationSnapshot {
 }
 
 export function useMobileTranscript(
-  stream: RuntimeStream,
+  reader: Pick<RuntimeApi, 'getTranscript'>,
   currentAddress: RefObject<RuntimeTaskAddress | null>,
   onError: (
     error: string,
@@ -46,7 +46,7 @@ export function useMobileTranscript(
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [loading, setLoading] = useState(false)
   const [historyLoaded, setHistoryLoaded] = useState(false)
-  const [hasMoreMessagesBefore, setHasMoreMessagesBefore] = useState(false)
+  const [beforeCursor, setBeforeCursor] = useState<string | null>(null)
   const [loadingMoreMessagesBefore, setLoadingMoreMessagesBefore] = useState(false)
   const readRevision = useRef(0)
 
@@ -54,9 +54,9 @@ export function useMobileTranscript(
     recordMobileDiagnostic('[MobileTranscript] View', {
       messages: messages.length,
       loading,
-      hasMore: hasMoreMessagesBefore,
+      hasMore: Boolean(beforeCursor),
     })
-  }, [messages.length, loading, hasMoreMessagesBefore])
+  }, [messages.length, loading, beforeCursor])
 
   const entryFor = useCallback((address: RuntimeTaskAddress): ConversationSnapshot => {
     const key = runtimeTaskKey(address)
@@ -89,7 +89,7 @@ export function useMobileTranscript(
       messagesRef.current = entry.messages
       setMessages(entry.messages)
       setHistoryLoaded(entry.loaded)
-      setHasMoreMessagesBefore(Boolean(entry.beforeCursor))
+      setBeforeCursor(entry.beforeCursor)
       setLoadingMoreMessagesBefore(Boolean(entry.older))
     },
     [currentAddress]
@@ -132,7 +132,7 @@ export function useMobileTranscript(
     setMessages([])
     setLoading(false)
     setHistoryLoaded(false)
-    setHasMoreMessagesBefore(false)
+    setBeforeCursor(null)
     setLoadingMoreMessagesBefore(false)
   }, [])
 
@@ -201,9 +201,24 @@ export function useMobileTranscript(
   )
 
   const reloadTranscript = useCallback(
-    (address: RuntimeTaskAddress): Promise<RuntimeTranscriptResponse | null> => {
+    function readLatest(
+      address: RuntimeTaskAddress,
+      afterPending = false
+    ): Promise<RuntimeTranscriptResponse | null> {
       const entry = entryFor(address)
-      if (entry.pending) return entry.pending
+      const key = runtimeTaskKey(address)
+      if (entry.pending) {
+        if (!afterPending) return entry.pending
+        // A read started before the socket was ready cannot repair the gap on connection.
+        return entry.pending
+          .catch(() => null)
+          .then(() => {
+            const active = currentAddress.current
+            if (!active || runtimeTaskKey(active) !== key || entries.current.get(key) !== entry)
+              return null
+            return readLatest(active)
+          })
+      }
       const read = ++readRevision.current
       const diagnostic = (phase: string, counts: Record<string, unknown> = {}) =>
         recordMobileDiagnostic(`[MobileTranscript] ${phase}`, () => ({
@@ -225,7 +240,7 @@ export function useMobileTranscript(
       entry.buffered = []
       entry.hydrationMessages = entry.messages
       const receive = observeRead?.(address)
-      const request = stream
+      const request = reader
         .getTranscript(address)
         .then(transcript => {
           diagnostic('Read received', { receivedMessages: transcript.messages.length })
@@ -279,7 +294,7 @@ export function useMobileTranscript(
       entry.pending = request
       return request
     },
-    [currentAddress, entryFor, observeRead, onError, publish, stream]
+    [currentAddress, entryFor, observeRead, onError, publish, reader]
   )
 
   const loadOlder = useCallback(
@@ -293,7 +308,7 @@ export function useMobileTranscript(
         entries.current.get(runtimeTaskKey(address)) === entry &&
         entry.paginationGeneration === generation
       const receive = observeRead?.(address, 'older')
-      const request = stream
+      const request = reader
         .getTranscript(address, { beforeCursor })
         .then(transcript => {
           if (!isCurrentPage()) return
@@ -332,7 +347,7 @@ export function useMobileTranscript(
       publish(address, entry)
       return entry.older
     },
-    [currentAddress, entryFor, observeRead, onError, publish, stream]
+    [currentAddress, entryFor, observeRead, onError, publish, reader]
   )
 
   const loadMoreMessagesBefore = useCallback(async () => {
@@ -352,7 +367,7 @@ export function useMobileTranscript(
     messages,
     loading,
     historyLoaded,
-    hasMoreMessagesBefore,
+    beforeCursor,
     loadingMoreMessagesBefore,
     activate,
     reset,

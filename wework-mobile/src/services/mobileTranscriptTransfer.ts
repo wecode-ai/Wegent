@@ -1,4 +1,8 @@
+import { base64 } from '@scure/base'
+import { readRuntimeTranscript } from '../../../packages/chat-core/src/runtime-transcript-transport'
 import { gunzipSync, strFromU8 } from 'fflate'
+
+export const TRANSCRIPT_PAGE_SIZE = 5
 
 const crcTable = Uint32Array.from({ length: 256 }, (_, index) => {
   let value = index
@@ -25,4 +29,17 @@ export async function decodeMobileTranscriptGzip(chunks: Uint8Array[]): Promise<
   )
     throw new Error('Corrupted gzip transcript')
   return strFromU8(content)
+}
+
+export function readMobileRuntimeTranscript<T>(
+  params: Record<string, unknown>,
+  request: (params: Record<string, unknown>) => Promise<unknown>
+): Promise<T> {
+  // The decoder allocates a fresh ArrayBuffer for each chunk.
+  return readRuntimeTranscript(
+    params,
+    request,
+    decodeMobileTranscriptGzip,
+    payload => base64.decode(payload) as Uint8Array<ArrayBuffer>
+  )
 }

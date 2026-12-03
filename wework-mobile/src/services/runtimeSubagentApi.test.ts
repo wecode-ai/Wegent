@@ -37,6 +37,45 @@ const transcript = (threadId = 'child-thread') => ({
 afterEach(() => vi.unstubAllGlobals())
 beforeEach(installReactNativeAbortGlobals)
 
+describe('Mobile transcript routing', () => {
+  it('uses the PC Backend endpoint for the latest and older pages of App tasks', async () => {
+    const appAddress = { ...address, deviceId: 'app-record-11' }
+    const fetch = vi
+      .fn()
+      .mockImplementation(
+        async () =>
+          new Response(JSON.stringify({ ...transcript('parent-thread'), beforeCursor: 'offset:5' }))
+      )
+    vi.stubGlobal('fetch', fetch)
+    const socketRead = vi.fn()
+    const api = new RuntimeApi(config, undefined, undefined, {
+      executeCommand: vi.fn(),
+      request: vi.fn(),
+      isAppDevice: id => id === appAddress.deviceId,
+      getTranscript: socketRead,
+    })
+
+    const latest = await api.getTranscript(appAddress)
+    expect(latest.messages).toEqual([
+      expect.objectContaining({ role: 'assistant', content: '子代理完成 🙂' }),
+    ])
+    expect(latest.beforeCursor).toBe('offset:5')
+    await api.getTranscript(appAddress, { beforeCursor: latest.beforeCursor! })
+
+    expect(fetch.mock.calls.map(([url, init]) => [url, JSON.parse(init.body)])).toEqual([
+      [
+        `${config.apiBaseUrl}/runtime-work/transcript`,
+        { ...appAddress, limit: 5, transcriptProtocolVersion: 2 },
+      ],
+      [
+        `${config.apiBaseUrl}/runtime-work/transcript`,
+        { ...appAddress, limit: 5, beforeCursor: 'offset:5', transcriptProtocolVersion: 2 },
+      ],
+    ])
+    expect(socketRead).not.toHaveBeenCalled()
+  })
+})
+
 describe('isolated Mobile subagent transcript', () => {
   it('preserves parent routing and reads exactly the selected thread using the PC v2 protocol', async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify(transcript())))

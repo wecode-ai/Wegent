@@ -23,6 +23,7 @@ import type {
   DeviceInfo,
 } from '@/types/runtime'
 import type { RuntimeSessionConfig } from './backendConfig'
+import { readMobileRuntimeTranscript, TRANSCRIPT_PAGE_SIZE } from './mobileTranscriptTransfer'
 import { decodeRuntimeResult } from './runtimeRpcResult'
 import { mobileAbortError, throwIfAborted } from './mobileAbort'
 import { isPhoneLocalDeviceId, type LocalRuntime } from './localRuntime'
@@ -36,8 +37,6 @@ const RUNTIME_EVENT = 'runtime:event'
 const REQUEST_EVENT = 'runtime:request'
 const TRANSCRIPT_TIMEOUT_MS = 15_000
 const REQUEST_TIMEOUT_MS = 75_000
-export const TRANSCRIPT_PAGE_SIZE = 5
-const TRANSCRIPT_PAYLOAD_LIMIT_PAGE_SIZE = 1
 
 type Listener = (event: RuntimeStreamEvent) => void
 type LifecycleListener = (address: RuntimeTaskAddress, event: RuntimeStreamEvent) => void
@@ -70,6 +69,7 @@ export class RuntimeStream {
   private lifecycleReconnectListener: (() => void) | null = null
   private accessToken: string
   private hasConnected = false
+  private catchUpOnFirstConnection = false
   private connectionDiagnostic?: ReturnType<typeof beginMobileDiagnostic>
   private cloudConnection: CloudConnectionSnapshot = { connected: false, error: null }
   private readonly cloudConnectionListeners = new Set<() => void>()
@@ -140,6 +140,10 @@ export class RuntimeStream {
     })
     this.client.subscribe(state => {
       if (revision !== this.backendRevision) return
+      const catchUp =
+        state.isConnected &&
+        !this.cloudConnection.connected &&
+        (this.hasConnected || this.catchUpOnFirstConnection)
       if (!state.isConnected && !state.connectionError && !this.connectionDiagnostic)
         this.connectionDiagnostic = beginMobileDiagnostic('backend-connection', 'cloud')
       if (state.connectionError) {
@@ -151,10 +155,11 @@ export class RuntimeStream {
       }
       if (state.isConnected) this.hasConnected = true
       this.publishCloudConnection(state.isConnected, state.connectionError)
+      if (catchUp && this.scope && !this.local?.ownsDevice(this.scope.deviceId))
+        this.reconnectListener?.()
     })
     this.client.onReconnect(() => {
       if (revision !== this.backendRevision) return
-      if (this.scope && !this.local?.ownsDevice(this.scope.deviceId)) this.reconnectListener?.()
       this.lifecycleReconnectListener?.()
     })
     void this.client.connect()
@@ -194,7 +199,8 @@ export class RuntimeStream {
   async subscribe(
     scope: RuntimeTaskAddress,
     listener: Listener,
-    onReconnect: () => void
+    onReconnect: () => void,
+    { waitForConnection = true } = {}
   ): Promise<() => void> {
     this.scope = scope
     this.scopedEventCount = 0
@@ -204,14 +210,17 @@ export class RuntimeStream {
     })
     this.listener = listener
     this.reconnectListener = onReconnect
+    this.catchUpOnFirstConnection = !waitForConnection
 
     const unsubscribe = () => {
       if (this.listener === listener) {
         this.scope = null
         this.listener = null
         this.reconnectListener = null
+        this.catchUpOnFirstConnection = false
       }
     }
+    if (!waitForConnection) return unsubscribe
     try {
       if (!this.local?.ownsDevice(scope.deviceId)) await this.requireBackend().ensureConnected()
       return unsubscribe
@@ -236,12 +245,34 @@ export class RuntimeStream {
     address: RuntimeTaskAddress,
     options: { beforeCursor?: string } = {}
   ): Promise<RuntimeTranscriptResponse> {
-    try {
-      return await this.requestTranscript(address, options, TRANSCRIPT_PAGE_SIZE)
-    } catch (error) {
-      if (!isTranscriptPayloadLimitError(error)) throw error
-      return this.requestTranscript(address, options, TRANSCRIPT_PAYLOAD_LIMIT_PAGE_SIZE)
+    const local = this.local?.ownsDevice(address.deviceId) ?? false
+    const revision = this.backendRevision
+    const assertCurrent = () => {
+      if (!local) this.assertBackendRevision(revision)
     }
+    const response = await readMobileRuntimeTranscript<CoreTranscript & { taskId: string }>(
+      { ...address, limit: TRANSCRIPT_PAGE_SIZE, ...options },
+      query => {
+        assertCurrent()
+        return this.request(
+          'runtime.tasks.transcript',
+          query,
+          address.deviceId,
+          TRANSCRIPT_TIMEOUT_MS
+        )
+      }
+    )
+    assertCurrent()
+    recordMobileDiagnostic('[MobileTranscript] Transport received', () => ({
+      local,
+      turns: response.turns?.length,
+      messages: response.messages?.length,
+      runtimeTurns: response.runtimeTurns?.length,
+      before: Boolean(options.beforeCursor),
+    }))
+    const projected = projectMobileRuntimeTranscript(response)
+    recordMobileDiagnostic('[MobileTranscript] Projected', { messages: projected.messages.length })
+    return projected
   }
 
   async listWork(deviceId: string, deviceName?: string): Promise<RuntimeWorkListResponse> {
@@ -408,9 +439,7 @@ export class RuntimeStream {
     if (isPhoneLocalDeviceId(deviceId)) throw new Error('当前账号的本机执行环境尚未就绪')
     const client = this.requireBackend()
     const revision = this.backendRevision
-    const assertCurrent = () => {
-      if (revision !== this.backendRevision) throw new Error('Wegent 账号已变化，请重新操作')
-    }
+    const assertCurrent = () => this.assertBackendRevision(revision)
     await client.ensureConnected()
     assertCurrent()
     throwIfAborted(signal)
@@ -479,31 +508,8 @@ export class RuntimeStream {
     })
   }
 
-  private async requestTranscript(
-    address: RuntimeTaskAddress,
-    options: { beforeCursor?: string },
-    limit: number
-  ): Promise<RuntimeTranscriptResponse> {
-    const response = await this.request<CoreTranscript & { taskId: string }>(
-      'runtime.tasks.transcript',
-      {
-        ...address,
-        limit,
-        ...(options.beforeCursor && { beforeCursor: options.beforeCursor }),
-      },
-      address.deviceId,
-      TRANSCRIPT_TIMEOUT_MS
-    )
-    recordMobileDiagnostic('[MobileTranscript] Transport received', () => ({
-      local: this.local?.ownsDevice(address.deviceId) ?? false,
-      turns: response.turns?.length,
-      messages: response.messages?.length,
-      runtimeTurns: response.runtimeTurns?.length,
-      before: Boolean(options.beforeCursor),
-    }))
-    const projected = projectMobileRuntimeTranscript(response)
-    recordMobileDiagnostic('[MobileTranscript] Projected', { messages: projected.messages.length })
-    return projected
+  private assertBackendRevision(revision: number): void {
+    if (revision !== this.backendRevision) throw new Error('Wegent 账号已变化，请重新操作')
   }
 }
 
@@ -511,15 +517,6 @@ function runtimeRequestError(ack: RuntimeRequestAck<unknown>): string {
   const code = ack.error?.code?.trim()
   const message = ack.error?.message?.trim() || 'Runtime 请求失败'
   return code ? `${code}: ${message}` : message
-}
-
-function isTranscriptPayloadLimitError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false
-  const message = error.message.toLowerCase()
-  return (
-    message.includes('response exceeded the transport payload limit') ||
-    message.includes('runtime_rpc_response_too_large')
-  )
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
