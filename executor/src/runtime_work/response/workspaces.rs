@@ -176,12 +176,10 @@ pub(crate) fn workspace_response(
                 "workspaceKind": workspace_kind,
                 "label": label,
                 "workspaceSource": workspace_source,
-                "tasks": tasks
-                    .into_iter()
-                    .map(local_task_json)
-                    .collect::<Vec<_>>(),
-                "updatedAt": updated_at,
             });
+            workspace_json["tasks"] =
+                Value::Array(tasks.into_iter().map(local_task_json).collect());
+            workspace_json["updatedAt"] = json!(updated_at);
             if let Some(workspace) = workspace.as_ref() {
                 if let Some(project_key) = project_key {
                     workspace_json["projectKey"] = Value::String(project_key);
