@@ -978,6 +978,8 @@ export async function createDesktopScenario({
         value: `wework://boards/local/${encodeURIComponent(project.id)}/issues/${encodeURIComponent(singleIssue.id)}`,
       })
       const activity = `${CONTENT} [data-testid="cloud-task-activity-${singleIssue.id}"]`
+      const detail = `${CONTENT} [data-testid="cloud-todo-detail"]:has([data-testid="cloud-task-activity-${singleIssue.id}"])`
+      const replyComposer = `${detail} [data-testid="issue-reply-composer"]`
       const form = `${CONTENT} ${issueCommentFormSelector(singleIssue.id)}`
       const editor = `${form} [data-testid="cloud-task-activity-composer"]`
       await control.command('waitFor', activity, { text: publicResult.content })
@@ -985,7 +987,7 @@ export async function createDesktopScenario({
         'click',
         `${activity} [data-testid="cloud-task-activity-reply-toggle-${publicResult.message_id}"]`
       )
-      await control.command('waitFor', `${form} [data-testid="issue-reply-composer"]`)
+      await control.command('waitFor', replyComposer)
       await control.command('fill', editor, { value: DIRECT_FEEDBACK })
       await control.command('clickWhenEnabled', `${form} [data-testid="send-message-button"]`)
       const directRows = await untilComment(
@@ -997,7 +999,7 @@ export async function createDesktopScenario({
       assert.deepEqual(direct.metadata.mentions, [])
       assert.equal(directCalls, 1)
       assert.equal(followReceipt.taskId, feedbackTask.taskId)
-      await control.command('waitFor', `${form} [data-testid="issue-reply-composer"]`, {
+      await control.command('waitFor', replyComposer, {
         visible: false,
       })
       await control.command('fill', editor, { value: FOLLOW_FEEDBACK })
