@@ -1,6 +1,12 @@
 // @vitest-environment node
 
 import { createCloudRuntimeIpcClient as createSharedCloudRuntimeIpcClient } from '@wegent/chat-core'
+import {
+  armRuntimeTransportGate,
+  readRuntimeTransportGate,
+  releaseRuntimeTransportGate,
+  resetRuntimeTransportGates,
+} from '@/e2e/runtime-transport-gates'
 import { describe, expect, it, vi } from 'vitest'
 import { createCloudRuntimeIpcClient, RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS } from './runtimeIpc'
 
@@ -23,5 +29,41 @@ describe('desktop runtime IPC adapter', () => {
     expect(options.getToken()).toBe('desktop-token')
     expect(client).toBe(shared.mock.results[0].value)
     expect(RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS).toBe(15_000)
+  })
+
+  it('holds the cloud MCP initialize response until the E2E gate releases it', async () => {
+    vi.stubEnv('VITE_WEWORK_E2E', 'true')
+    try {
+      const result = { protocolVersion: '2026-01-26' }
+      const request = vi.fn().mockResolvedValue(result)
+      const dispose = vi.fn()
+      vi.mocked(createSharedCloudRuntimeIpcClient).mockReturnValueOnce({ request, dispose })
+      const client = createCloudRuntimeIpcClient({
+        socketBaseUrl: 'https://cloud.example.com',
+        socketPath: '/socket.io',
+        token: 'desktop-token',
+      })
+      const method = 'runtime.mcp_apps.request'
+      const params = { method: 'initialize', callId: 'call-1', sessionId: 'session-1' }
+      armRuntimeTransportGate({
+        id: 'initialize',
+        kind: 'response',
+        name: method,
+        where: [{ path: 'params.method', equals: 'initialize' }],
+      })
+
+      const delivered = vi.fn()
+      const pending = client.request(method, params, 'cloud-device', 500).then(delivered)
+      await Promise.resolve()
+      expect(request).toHaveBeenCalledWith(method, params, 'cloud-device', 500)
+      expect(readRuntimeTransportGate('initialize')?.value).toEqual({ params, result })
+      expect(delivered).not.toHaveBeenCalled()
+      releaseRuntimeTransportGate('initialize')
+      await pending
+      expect(delivered).toHaveBeenCalledWith(result)
+    } finally {
+      resetRuntimeTransportGates()
+      vi.unstubAllEnvs()
+    }
   })
 })

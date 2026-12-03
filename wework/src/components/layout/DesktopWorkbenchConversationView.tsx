@@ -251,8 +251,13 @@ export function DesktopWorkbenchConversationView({
             toolbarContainer={issueShareToolbarHost}
             shareRef={issueShareRef}
             sourceProjectKey={
-              currentRuntimeProjectWork?.project.source === 'local_project'
-                ? runtimeProjectWorkKey(currentRuntimeProjectWork)
+              currentRuntimeProjectWork &&
+              (currentRuntimeProjectWork.project.source === 'local_project' ||
+                currentRuntimeProjectWork.project.source === 'remote_project')
+                ? JSON.stringify([
+                    currentRuntimeProjectWork.project.source,
+                    runtimeProjectWorkKey(currentRuntimeProjectWork),
+                  ])
                 : undefined
             }
             key={`${currentRuntimeTask.deviceId}:${currentRuntimeTask.taskId}`}

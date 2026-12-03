@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { execFile, spawn } from 'node:child_process'
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { deflateSync } from 'node:zlib'
 import { inspectTransparency } from '../mcp/transparency.mjs'
 
@@ -14,6 +15,7 @@ const PLUGIN = fileURLToPath(new URL('../', import.meta.url))
 const FIXTURE_KEY = 'image-fixture-secret-never-return'
 const PROMPT = 'A small orange cat'
 const STEP_TIMEOUT_MS = 5000
+const execute = promisify(execFile)
 
 function deferred() {
   let resolve
@@ -477,12 +479,17 @@ test(
       )
     )
     f.respond(() => [200, imageResponse(TRANSPARENT)])
+    const references = [...f.originals]
+    if (process.platform !== 'win32') {
+      references[0] = path.join(f.root, 'reference-link.png')
+      await symlink(f.originals[0], references[0])
+    }
     const edited = await f.client.call(
       'edit_image',
       f.args({
         provider: 'test',
         output_directory: output,
-        images: f.originals,
+        images: references,
         mask: f.mask,
         options: {
           size: '1024x1024',
@@ -851,6 +858,50 @@ test(
   'Cancellation closes the real in-flight HTTP request without resubmitting',
   { timeout: 15000 },
   async t => {
+    if (process.platform !== 'win32') {
+      const f = await fixture(t)
+      const fifo = path.join(f.root, 'unwritten-input.png')
+      const linkedFifo = path.join(f.root, 'linked-input.png')
+      await execute('mkfifo', [fifo], { timeout: STEP_TIMEOUT_MS })
+      await symlink(fifo, linkedFifo)
+      for (const input of [
+        { images: [fifo] },
+        { images: [linkedFifo] },
+        { images: f.originals, mask: fifo },
+      ]) {
+        const result = await f.client.call('edit_image', f.args(input))
+        assert.equal(result.status, 'failed')
+        assert.equal(result.error.code, 'invalid_image')
+        assert.equal(result.generation_state, 'not_started')
+        assert.deepEqual(result.images, [])
+      }
+      const completed = await cli(t, f, 'edit', f.args({ images: [fifo] })).result
+      assert.equal(completed.code, 1)
+      assert.equal(completed.value.error.code, 'invalid_image')
+      assert.equal(completed.value.generation_state, 'not_started')
+      const aborted = await execute(
+        process.execPath,
+        [
+          '--input-type=module',
+          '--eval',
+          `import { runImage } from ${JSON.stringify(new URL('../mcp/engine.mjs', import.meta.url).href)};
+          const controller = new AbortController();
+          controller.abort();
+          process.stdout.write(JSON.stringify(await runImage('edit', ${JSON.stringify(f.args({ images: [fifo] }))}, controller.signal)));`,
+        ],
+        {
+          env: { ...testEnvironment(f.root), WEWORK_IMAGE_CONFIG: f.configFile },
+          timeout: STEP_TIMEOUT_MS,
+        }
+      )
+      const cancelled = JSON.parse(aborted.stdout)
+      assert.equal(cancelled.status, 'failed')
+      assert.equal(cancelled.error.code, 'cancelled')
+      assert.equal(cancelled.generation_state, 'not_started')
+      assert.equal(f.requests.length, 0, 'Special input files must never reach the provider')
+      // EOF and natural CLI exit must not leave an fs.open worker waiting for a FIFO writer.
+      await f.client.close()
+    }
     for (const transport of ['mcp', 'cli']) {
       const f = await fixture(t)
       const received = deferred()

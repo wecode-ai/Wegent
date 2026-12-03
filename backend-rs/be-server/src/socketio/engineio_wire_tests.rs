@@ -17,9 +17,9 @@ mod engineio_poll_client;
 use std::sync::Arc;
 use std::time::Duration;
 
-use brz_socket_io::extract::{Data, SocketRef};
+use brz_socket_io::extract::{AckSender, Data, SocketRef};
 use brz_socket_io::handler::ConnectHandler;
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 use tokio::net::TcpListener;
 use wegent_terminal::RoomBinding as _;
 
@@ -152,7 +152,18 @@ impl WireServer {
                 // Match the private room installed by `brz-socket-io` admission.
                 socket.join(socket.id);
             });
-        server.io().ns("/wework-runtime", async |_: SocketRef| {});
+        server
+            .io()
+            .ns("/wework-runtime", async |socket: SocketRef| {
+                socket.on(
+                    "runtime:request",
+                    async |Data((data,)): Data<(Box<RawValue>,)>, ack: AckSender| {
+                        let decoded: Value =
+                            serde_json::from_str(data.get()).expect("runtime JSON");
+                        ack.send(&decoded).expect("runtime request ACK");
+                    },
+                );
+            });
         // `/terminal`: the browser relay's connect takes the stored session.
         server
             .io()
@@ -335,6 +346,43 @@ async fn runtime_rpc_keeps_the_local_clients_real_ack() {
     .await
     .expect("the local RPC completes");
     assert_eq!(result.expect("successful ACK"), ack);
+
+    let _ = server.stop.send(());
+    server.handle.await.expect("server stopped");
+}
+
+#[tokio::test]
+async fn runtime_request_reads_escaped_workspace_identity() {
+    let server = WireServer::start().await;
+    let client = PollClient::connect(&server.addr, "/wework-runtime", "{}")
+        .await
+        .expect("runtime browser");
+    let scope_identity = "[\"project-id\",\"task-id\",\"cloud-question-files-async-http\"]";
+    let payload = json!({
+        "method": "runtime.tasks.transcript",
+        "params": {
+            "runtimeHandle": {
+                "workspaceBindings": { (scope_identity): { "workspace": "/tmp/question-files" } }
+            }
+        }
+    });
+    let event = json!(["runtime:request", payload]);
+    client
+        .post(&format!("42/wework-runtime,7{event}"))
+        .await
+        .expect("runtime request");
+    let packets = tokio::time::timeout(Duration::from_secs(2), client.poll_packets())
+        .await
+        .expect("request acknowledgement deadline")
+        .expect("poll request acknowledgement");
+    let ack = packets
+        .iter()
+        .find_map(|packet| packet.strip_prefix("43/wework-runtime,7"))
+        .expect("runtime request ACK");
+    assert_eq!(
+        serde_json::from_str::<Value>(ack).unwrap(),
+        json!([payload])
+    );
 
     let _ = server.stop.send(());
     server.handle.await.expect("server stopped");

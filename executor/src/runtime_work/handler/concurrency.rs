@@ -264,6 +264,7 @@ impl RuntimeTurnScheduler {
             .count()
     }
 
+    #[cfg(test)]
     pub(super) fn queued(&self, kind: RuntimeTaskKind) -> usize {
         self.queued_turns
             .iter()
@@ -272,9 +273,8 @@ impl RuntimeTurnScheduler {
     }
 
     pub(super) fn available(&self, kind: RuntimeTaskKind) -> usize {
-        self.settings
-            .limit(kind)
-            .saturating_sub(self.active(kind) + self.ready_queued_turns(kind).count())
+        let slots = self.settings.limit(kind).saturating_sub(self.active(kind));
+        slots - self.ready_queued_turns(kind).take(slots).count()
     }
 
     pub(super) fn has_capacity(&self, turn: &SpawnTurnRequest) -> bool {
@@ -335,17 +335,19 @@ impl RuntimeTurnScheduler {
         store: &RuntimeWorkStore,
         incoming: Option<&str>,
     ) {
+        store.refresh_index_from_disk_if_changed();
         self.waiting_automatic_task_ids = self
             .queued_turns
             .iter()
+            .filter(|turn| turn.is_automatic_input())
             .map(|turn| turn.local_task_id.as_str())
             .chain(incoming)
             .filter(|id| {
-                store.get_task_summary(id).is_some_and(|link| {
+                store.read_loaded_task(id, |link| {
                     link.interaction_status
                         .as_deref()
                         .is_some_and(|status| !status.is_empty())
-                })
+                }) == Some(true)
             })
             .map(str::to_owned)
             .collect();
@@ -452,28 +454,34 @@ impl RuntimeTurnScheduler {
 
     pub(super) fn take_available(&mut self) -> Vec<SpawnTurnRequest> {
         let mut turns = Vec::new();
-        while let Some(position) = self
-            .queued_turns
-            .iter()
-            .position(|turn| self.has_capacity(turn) && !self.automatic_waits(turn))
-        {
+        for _ in 0..self.queued_turns.len() {
             let turn = self
                 .queued_turns
-                .remove(position)
-                .expect("queued turn exists");
-            turns.push(self.enqueue_forced(turn));
+                .pop_front()
+                .expect("queue length captured before drain");
+            if self.has_capacity(&turn) && !self.automatic_waits(&turn) {
+                turns.push(self.enqueue_forced(turn));
+            } else {
+                self.queued_turns.push_back(turn);
+            }
         }
         turns
     }
 
-    pub(super) fn capacity(&self, kind: RuntimeTaskKind) -> Value {
-        let ids = self
-            .active_task_ids
-            .iter()
-            .filter(|(_, value)| value.kind == kind)
-            .map(|(id, _)| id)
-            .collect::<Vec<_>>();
-        json!({"limit": self.settings.limit(kind), "active": ids.len(), "active_task_ids": ids, "queued": self.queued(kind)})
+    pub(super) fn capacity_by_kind(&self) -> Value {
+        let mut active = [Vec::new(), Vec::new(), Vec::new()];
+        let mut queued = [0usize; 3];
+        for (task_id, reservation) in &self.active_task_ids {
+            active[reservation.kind as usize].push(task_id);
+        }
+        for turn in &self.queued_turns {
+            queued[turn.task_kind() as usize] += 1;
+        }
+        let capacity = |kind: RuntimeTaskKind| {
+            let ids = &active[kind as usize];
+            json!({"limit":self.settings.limit(kind),"active":ids.len(),"active_task_ids":ids,"queued":queued[kind as usize]})
+        };
+        json!({"personal":capacity(RuntimeTaskKind::Personal),"standIn":capacity(RuntimeTaskKind::StandIn),"agent":capacity(RuntimeTaskKind::Agent)})
     }
 }
 

@@ -4904,7 +4904,7 @@ button.collaboration-project-offline:hover {
     display: none;
   }
 
-  .collaboration-platform-app:has(> .collaboration-platform-sidebar-full.is-mobile-open) {
+  .collaboration-platform-app:has(.collaboration-platform-sidebar-full.is-mobile-open) {
     grid-template-rows: minmax(0, 1fr);
   }
 

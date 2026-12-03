@@ -2,6 +2,11 @@ import assert from 'node:assert/strict'
 import { basename, join } from 'node:path'
 import {
   assistantMessage,
+  createSse,
+  handleEmptyReplyPrediction,
+  readRequestBody,
+  responseCreated,
+  responseCompleted,
   latestModelInputText,
   requestContainsToolOutput,
   selectShellToolCommand,
@@ -51,6 +56,21 @@ export function createTemporaryChatFilePreview(workspacePath) {
   let requested = false
   let verified = false
   return {
+    async handleHttp(request, response, url) {
+      if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
+        return false
+      const body = await readRequestBody(request)
+      return handleEmptyReplyPrediction(body, response) || this.respond(body, response)
+    },
+    respond(body, response) {
+      if (!this.matchesRequest(body)) return false
+      const id = 'temporary-chat-preview-' + Date.now()
+      response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
+      response.end(
+        createSse([responseCreated(id), ...this.responseEvents(body), responseCompleted(id)])
+      )
+      return true
+    },
     matchesRequest(body) {
       return latestModelInputText(body).includes(PROMPT) || requestContainsToolOutput(body, CALL_ID)
     },

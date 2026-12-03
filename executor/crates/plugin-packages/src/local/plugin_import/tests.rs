@@ -193,6 +193,21 @@ fn deleting_bundled_sources_rejects_before_writes_without_blocking_other_sources
     fs::create_dir_all(user_data.parent().unwrap()).unwrap();
     fs::write(copy_registry_path(&destination), b"untouched provenance").unwrap();
     fs::write(&user_data, b"untouched user data").unwrap();
+    write_personal_plugin(&source.join("plugins/example-plugin"), "example-plugin");
+    let mut source_plugins = source.join("plugins");
+    let mut source_package = source_plugins.join("example-plugin");
+    if source.join("PLUGINS/EXAMPLE-PLUGIN").is_dir() {
+        // Exercise the actual filesystem's aliases, without applying case
+        // folding to paths on filesystems where case distinguishes sources.
+        let staged = source.join("plugins-case-staging");
+        fs::rename(&source_plugins, &staged).unwrap();
+        source_plugins = source.join("Plugins");
+        fs::rename(staged, &source_plugins).unwrap();
+        let staged = source_plugins.join("plugin-case-staging");
+        fs::rename(&source_package, &staged).unwrap();
+        source_package = source_plugins.join("Example-Plugin");
+        fs::rename(staged, &source_package).unwrap();
+    }
     let before = directory_content_hash(temp.path()).unwrap();
     for marketplace in [
         source.clone(),
@@ -202,6 +217,82 @@ fn deleting_bundled_sources_rejects_before_writes_without_blocking_other_sources
         assert_eq!(error, "PLUGIN_BUNDLED_SOURCE_DELETE_FORBIDDEN");
         assert_eq!(directory_content_hash(temp.path()).unwrap(), before);
     }
+
+    // Intermediate links must not turn an unrelated marketplace into a way to
+    // remove a packaged source, its managed mirror, or a nested package inside it.
+    for (index, target) in [
+        source_plugins,
+        destination.join("plugins"),
+        source_package.join("plugins"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let alias = temp.path().join(format!("linked-marketplace-{index}"));
+        fs::create_dir_all(alias.join(".wegent")).unwrap();
+        wegent_filesystem::directory_link::create(&target, &alias.join("plugins")).unwrap();
+        for path in [
+            ".agents/plugins/marketplace.json",
+            ".claude-plugin/marketplace.json",
+        ] {
+            upsert_marketplace_plugin_entry(&alias.join(path), "example-plugin").unwrap();
+        }
+        fs::write(
+            copy_registry_path(&alias),
+            br#"{"copies":[{"localPluginName":"example-plugin","sourcePluginId":1,"sourceReleaseId":2,"sourcePluginName":"example-plugin"}]}"#,
+        )
+        .unwrap();
+        write_plugin_cloud_links(
+            &alias,
+            vec![LocalPluginCloudLink {
+                local_plugin_name: "example-plugin".into(),
+                cloud_plugin_id: 1,
+                cloud_release_id: Some(2),
+                account_scope: None,
+            }],
+        )
+        .unwrap();
+        let files = [
+            alias.join(".agents/plugins/marketplace.json"),
+            alias.join(".claude-plugin/marketplace.json"),
+            copy_registry_path(&alias),
+            plugin_cloud_link_registry_path(&alias),
+        ]
+        .map(|path| (path.clone(), fs::read(path).unwrap()));
+        let protected = [&source, &destination].map(|path| directory_content_hash(path).unwrap());
+        assert_eq!(
+            delete(&alias, Some(&source)).unwrap_err(),
+            "PLUGIN_BUNDLED_SOURCE_DELETE_FORBIDDEN"
+        );
+        assert_eq!(
+            [&source, &destination].map(|path| directory_content_hash(path).unwrap()),
+            protected
+        );
+        for (path, bytes) in files {
+            assert_eq!(fs::read(path).unwrap(), bytes);
+        }
+        assert!(!temp
+            .path()
+            .join(format!(".linked-marketplace-{index}.plugin-mutations.lock"))
+            .exists());
+        wegent_filesystem::directory_link::remove(&alias.join("plugins")).unwrap();
+        fs::remove_dir_all(alias).unwrap();
+    }
+
+    // Links to ordinary personal sources remain valid and delete the real target.
+    let alias = temp.path().join("ordinary-marketplace-link");
+    fs::create_dir_all(&alias).unwrap();
+    wegent_filesystem::directory_link::create(&other.join("plugins"), &alias.join("plugins"))
+        .unwrap();
+    upsert_marketplace_plugin_entry(
+        &alias.join(".agents/plugins/marketplace.json"),
+        "example-plugin",
+    )
+    .unwrap();
+    delete(&alias, Some(&source)).unwrap();
+    assert!(!other.join("plugins/example-plugin").exists());
+    wegent_filesystem::directory_link::remove(&alias.join("plugins")).unwrap();
+    fs::remove_dir_all(alias).unwrap();
 
     // An unrelated source with the same plugin name and category remains deletable.
     delete(&other, Some(&source)).unwrap();

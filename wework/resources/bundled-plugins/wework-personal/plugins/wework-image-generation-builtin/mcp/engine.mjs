@@ -1,3 +1,4 @@
+import { constants } from 'node:fs'
 import { mkdir, open, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
@@ -28,7 +29,10 @@ async function readInput(filename, signal) {
     throw new ImageError('invalid_request', 'Input images must use absolute local paths.')
   let file
   try {
-    file = await open(filename, 'r')
+    signal.throwIfAborted()
+    // Validate the opened descriptor without waiting for a special-file writer.
+    file = await open(filename, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
+    signal.throwIfAborted()
     const stat = await file.stat()
     if (!stat.isFile() || stat.size > MAX_IMAGE_BYTES)
       throw new ImageError(

@@ -272,12 +272,15 @@ def test_create_runtime_task_rejects_team_on_old_request_version(
 
 @pytest.mark.parametrize("new_session", [True, False])
 @pytest.mark.parametrize("team_id", [42, None])
+@pytest.mark.parametrize("use_device_key", [False, True])
 def test_materialize_runtime_task_returns_v2_executor_payload(
     test_client,
     test_token,
     monkeypatch,
     new_session,
     team_id,
+    use_device_key,
+    test_api_key,
 ) -> None:
     from app.api.endpoints import runtime_work
 
@@ -311,7 +314,7 @@ def test_materialize_runtime_task_returns_v2_executor_payload(
 
     response = test_client.post(
         "/api/runtime-work/materialize",
-        headers=_auth_headers(test_token),
+        headers=_auth_headers(test_api_key[0] if use_device_key else test_token),
         json={
             "schemaVersion": 3 if team_id else 2,
             "wegentTeamId": team_id,

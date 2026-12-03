@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
 from app.core import security
-from app.models.user import User
 from app.schemas.model_runtime import (
     StatelessResponseCreateRequest,
     StatelessResponseCreateResult,
@@ -27,14 +26,14 @@ router = APIRouter()
 async def create_stateless_response(
     request: StatelessResponseCreateRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
+    account: security.RuntimeAccount = Depends(security.get_runtime_account),
 ):
     model = request.model
     model_config = request.runtime_model_config
     if request.model_ref is not None:
         model_config = resolve_llm_proxy_model_config(
             db,
-            current_user,
+            account.user,
             model_name=request.model_ref.name,
             model_type=request.model_ref.type,
             namespace=request.model_ref.namespace,

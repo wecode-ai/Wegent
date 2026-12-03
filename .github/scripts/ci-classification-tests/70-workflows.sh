@@ -399,7 +399,7 @@ wework_changes_job="$(
 if grep -Fq "prepare-wework-e2e-image" "$wework_workflow" ||
   [[ "$wework_changes_job" != *'browser_image: ${{ steps.image.outputs.browser-ref }}'* ]] ||
   [[ "$wework_changes_job" != *'desktop_image: ${{ steps.image.outputs.desktop-ref }}'* ]] ||
-  [[ "$wework_changes_job" != *'docker manifest inspect "$IMAGE"'* ]] ||
+  [[ "$wework_changes_job" != *'check-wework-e2e-image.sh "$IMAGE"'* ]] ||
   [[ "$wework_changes_job" != *"steps.browser-image-check.outputs.exists == 'false'"* ]] ||
   [[ "$wework_changes_job" != *"steps.desktop-image-check.outputs.exists == 'false'"* ]]; then
   printf 'Wework image resolution must share the change-detection job and build only misses\n' >&2

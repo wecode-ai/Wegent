@@ -620,30 +620,24 @@ fn delete_personal_plugin_at(
     )? {
         return Err("PLUGIN_BUNDLED_SOURCE_DELETE_FORBIDDEN".to_owned());
     }
+    // Resolve aliases before creating even the mutation lock. The actual package
+    // may belong to a different marketplace through an intermediate directory link.
+    let checked_plugin = deletable_personal_plugin(
+        &marketplace_root,
+        plugin_name,
+        bundled_source,
+        bundled_destination,
+    )?;
     let _mutation_lock = acquire_personal_marketplace_lock(&marketplace_root)?;
-    let plugin_path = marketplace_root.join("plugins").join(plugin_name);
-    let canonical_plugin = match fs::symlink_metadata(&plugin_path) {
-        Ok(metadata) => {
-            if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                return Err("Plugin is not a managed personal plugin directory".to_owned());
-            }
-            let canonical_plugin = plugin_path
-                .canonicalize()
-                .map_err(|error| format!("Failed to resolve personal plugin: {error}"))?;
-            let canonical_plugins_root = marketplace_root
-                .join("plugins")
-                .canonicalize()
-                .map_err(|error| format!("Failed to resolve personal plugin directory: {error}"))?;
-            if canonical_plugin.parent() != Some(canonical_plugins_root.as_path())
-                || !canonical_plugin.join(".codex-plugin/plugin.json").is_file()
-            {
-                return Err("Plugin is not a managed personal plugin".to_owned());
-            }
-            Some(canonical_plugin)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(format!("Failed to inspect personal plugin: {error}")),
-    };
+    let canonical_plugin = deletable_personal_plugin(
+        &marketplace_root,
+        plugin_name,
+        bundled_source,
+        bundled_destination,
+    )?;
+    if canonical_plugin != checked_plugin {
+        return Err("Personal plugin source changed during deletion".to_owned());
+    }
 
     let manifest_paths = [
         marketplace_root.join(".agents/plugins/marketplace.json"),
@@ -740,6 +734,46 @@ fn delete_personal_plugin_at(
             .map_err(|error| format!("Failed to finalize personal plugin deletion: {error}"))?;
     }
     Ok(())
+}
+
+fn deletable_personal_plugin(
+    marketplace_root: &Path,
+    plugin_name: &str,
+    bundled_source: Option<&Path>,
+    bundled_destination: &Path,
+) -> Result<Option<PathBuf>, String> {
+    let plugin_path = marketplace_root.join("plugins").join(plugin_name);
+    match fs::symlink_metadata(&plugin_path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err("Plugin is not a managed personal plugin directory".to_owned());
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Failed to inspect personal plugin: {error}")),
+    }
+    let canonical_plugin = plugin_path
+        .canonicalize()
+        .map_err(|error| format!("Failed to resolve personal plugin: {error}"))?;
+    let canonical_plugins_root = marketplace_root
+        .join("plugins")
+        .canonicalize()
+        .map_err(|error| format!("Failed to resolve personal plugin directory: {error}"))?;
+    if canonical_plugin.parent() != Some(canonical_plugins_root.as_path())
+        || !canonical_plugin.join(".codex-plugin/plugin.json").is_file()
+    {
+        return Err("Plugin is not a managed personal plugin".to_owned());
+    }
+    // A nested package also belongs to the bundled source enclosing it. Check
+    // the same canonical target that the deletion transaction will rename.
+    if super::bundled_plugins::is_bundled_plugin_path(
+        &canonical_plugin,
+        bundled_source,
+        bundled_destination,
+    )? {
+        return Err("PLUGIN_BUNDLED_SOURCE_DELETE_FORBIDDEN".to_owned());
+    }
+    Ok(Some(canonical_plugin))
 }
 
 #[cfg(test)]

@@ -22,7 +22,10 @@ import {
   createRuntimeWorkRefreshQueue,
   mergeRuntimeTaskAddresses,
 } from './workbenchDataRefreshHelpers'
-import { reportArchivedCleanupFailure } from '@/components/settings/archivedConversationsSettingsState'
+import {
+  clearArchivedCleanupFailures,
+  reportArchivedCleanupFailure,
+} from '@/components/settings/archivedConversationsSettingsState'
 import { installMainRuntimeWorkChangedListener } from '@/desktop/runtimeWorkSync'
 import { installLocalWorkspaceOpenListener } from '@/desktop/localWorkspaceOpen'
 import { disposeDesktopListener } from '@/desktop/disposeDesktopListener'
@@ -163,14 +166,19 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
       unsubscribeWork = next.chatStream.subscribe({
         onRuntimeWorkChanged: payload => {
           if (!owner.isHeld()) return
-          if (payload.archiveCleanup?.errors.length) {
+          if (payload.archiveCleanup) {
             const { workspacePath, errors } = payload.archiveCleanup
-            reportArchivedCleanupFailure(
-              `${payload.deviceId ?? ''}\0${workspacePath}\0${payload.taskId}`,
-              owner
-                .inputs()
-                .t('workbench.archived_cleanup_partial_failed', { message: errors.join('; ') })
-            )
+            const key = `${payload.deviceId ?? ''}\0${workspacePath}\0${payload.taskId}`
+            if (errors.length) {
+              reportArchivedCleanupFailure(
+                key,
+                owner
+                  .inputs()
+                  .t('workbench.archived_cleanup_partial_failed', { message: errors.join('; ') })
+              )
+            } else {
+              clearArchivedCleanupFailures([key])
+            }
           }
           if (payload.archived === false && payload.deviceId) {
             const restored = { deviceId: payload.deviceId, taskId: payload.taskId }

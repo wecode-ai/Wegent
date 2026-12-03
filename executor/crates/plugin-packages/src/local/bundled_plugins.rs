@@ -70,6 +70,39 @@ pub(super) fn is_bundled_plugin_source(
         .is_ok())
 }
 
+pub(super) fn is_bundled_plugin_path(
+    plugin_path: &Path,
+    source: Option<&Path>,
+    destination: &Path,
+) -> Result<bool, String> {
+    let source = source.filter(|path| !path.as_os_str().is_empty());
+    let roots = source
+        .into_iter()
+        .chain(std::iter::once(destination))
+        .filter_map(|root| root.join("plugins").canonicalize().ok())
+        .collect::<Vec<_>>();
+    if !roots.iter().any(|root| plugin_path.starts_with(root)) {
+        return Ok(false);
+    }
+    let source =
+        source.ok_or_else(|| "Bundled plugin marketplace source is unavailable".to_owned())?;
+    let names = marketplace_plugin_names(&source.join(".agents/plugins/marketplace.json"))?;
+    for root in roots {
+        for name in &names {
+            // Resolve the authoritative catalog path rather than comparing
+            // directory or slug spelling on a case-insensitive filesystem.
+            if root
+                .join(name)
+                .canonicalize()
+                .is_ok_and(|package| plugin_path.starts_with(package))
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 pub fn initialize_bundled_plugin_marketplace() -> Result<BundledPluginMarketplace, String> {
     let source = non_empty_path(BUNDLED_PLUGIN_MARKETPLACE_SOURCE_ENV).ok_or_else(|| {
         format!("{BUNDLED_PLUGIN_MARKETPLACE_SOURCE_ENV} is required to initialize bundled plugins")
