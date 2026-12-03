@@ -16,7 +16,6 @@ import {
 } from '@/features/workbench/runtimeTaskLifecycle'
 
 import { findRuntimeTask } from '@/features/workbench/workbenchRuntimeHelpers'
-import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
 
 import { projectRuntimeGoalContinuing, visibleRuntimeGoal } from '@/lib/runtime-goal'
 
@@ -52,6 +51,7 @@ export interface PaneSessionExternal {
   t: ReturnType<typeof useTranslation>['t']
   draftEditVersions: Map<string, number>
   currentRuntimeTask: RuntimeTaskAddress | null
+  inputScopeKey: string
   debugSnapshotEnabled: boolean
   presentationActive: boolean
   workbench: ReturnType<typeof useWorkbenchPaneContext>
@@ -108,9 +108,7 @@ export function createPaneSessionFrame(
   const guidanceMessages = EMPTY_PANE_GUIDANCE_MESSAGES
   const codeCommentContexts = state.codeCommentContexts
   const browserAnnotationCommand = state.browserAnnotationCommand
-  const inputScopeKey = currentRuntimeTask
-    ? getRuntimeTaskChatScopeKey(currentRuntimeTask)
-    : projectChat.scopeKey
+  const { inputScopeKey } = external
   const attachmentState = external.attachmentState
   const addExistingAttachmentForScope = projectChat.addExistingAttachmentForScope
   const {

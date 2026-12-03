@@ -2,9 +2,9 @@ import { useRuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLi
 import { useScopedComposerAttachments } from '@/features/workbench/useScopedComposerAttachments'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import { WorkbenchOwnerLeaseContext } from '@/features/workbench/workbenchContexts'
-import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useCallback, useContext, useMemo, useState, useSyncExternalStore } from 'react'
+import { resolvePaneInputScopeKey } from './workbenchPaneSessionHelpers'
 import { createWorkbenchPaneSessionSource } from './workbenchPaneSessionSource'
 import type { WorkbenchPaneSessionOptions } from './workbenchPaneSessionTypes'
 
@@ -19,6 +19,7 @@ export {
 
 export function useWorkbenchPaneSession({
   currentRuntimeTask,
+  scopeKey,
   debugSnapshotEnabled = true,
   presentationActive = true,
   separateTranscript = false,
@@ -28,15 +29,18 @@ export function useWorkbenchPaneSession({
   const workbench = useWorkbenchPaneContext()
   const retainOwner = useContext(WorkbenchOwnerLeaseContext)
   const lifecycleStore = useRuntimeTaskLifecycleStore()
-  const inputScopeKey = currentRuntimeTask
-    ? getRuntimeTaskChatScopeKey(currentRuntimeTask)
-    : workbench.projectChat.scopeKey
+  const inputScopeKey = resolvePaneInputScopeKey(
+    currentRuntimeTask,
+    scopeKey,
+    workbench.projectChat.scopeKey
+  )
   const attachmentState = useScopedComposerAttachments(workbench.projectChat, inputScopeKey)
   const external = useMemo(
     () => ({
       t,
       draftEditVersions,
       currentRuntimeTask,
+      inputScopeKey,
       debugSnapshotEnabled,
       presentationActive,
       workbench,
@@ -47,6 +51,7 @@ export function useWorkbenchPaneSession({
       t,
       draftEditVersions,
       currentRuntimeTask,
+      inputScopeKey,
       debugSnapshotEnabled,
       presentationActive,
       workbench,

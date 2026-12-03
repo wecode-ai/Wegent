@@ -264,6 +264,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       const draftGoal = createPendingRuntimeGoal(submittedInput)
       const initialGoal = runtimeGoalCreateInput(draftGoal)
       clearSubmittedInput()
+      resetAttachments()
       setPendingGoalState({ goal: draftGoal, targetKey: null, targetIdentityKey: null })
       setGoalDraftActive(false)
       const optimisticMessage = createRuntimeUserMessage(
@@ -275,49 +276,73 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       )
       let seededGoalAddress: RuntimeTaskAddress | null = null
       let errorScopeKey = inputScopeKey
-      const sent = await sendCurrentInput(goalMessage.content, {
-        attachments: goalMessage.attachments,
-        optimisticUserMessage: optimisticMessage,
-        initialGoal,
-        additionalContext: goalContext,
-        cloudProjectId: options.cloudProjectId,
-        origin: options.origin,
-        initialSupervisor: options.initialSupervisor,
-        ...(options.runtime ? { runtime: options.runtime } : {}),
-        ...(options.runtimeExecutablePath
-          ? { runtimeExecutablePath: options.runtimeExecutablePath }
-          : {}),
-        ...(options.runtimePermissionMode
-          ? { runtimePermissionMode: options.runtimePermissionMode }
-          : {}),
-        ...(options.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
-        ...(Object.prototype.hasOwnProperty.call(options, 'modelSelection')
-          ? { modelSelection: options.modelSelection }
-          : {}),
-        onError: nextError => setErrorForScope(errorScopeKey, nextError),
-        onRuntimeTaskOptimisticOpen: (address, context) => {
-          errorScopeKey = getRuntimeTaskChatScopeKey(address)
-          options.onRuntimeTaskCreated?.(address)
-          setPendingGoalState(current =>
-            current
-              ? {
-                  ...current,
-                  targetKey: runtimeTranscriptPaneKey(address),
-                  targetIdentityKey: runtimeTranscriptPaneIdentityKey(address),
-                }
-              : current
-          )
-          seedRuntimePaneGoal(address, draftGoal, sessionOwner.ownerKey)
-          seededGoalAddress = address
-          debugRuntimePaneMessageFlow('seed-goal-first-open', {
-            address: runtimeAddressDebug(address),
-            previousAddress: context?.previousAddress
-              ? runtimeAddressDebug(context.previousAddress)
-              : null,
-            seededMessages: summarizeWorkbenchMessages([optimisticMessage]),
-          })
-        },
-      })
+      let submissionScopeKey = inputScopeKey
+      let sent: boolean | RuntimeTaskAddress
+      try {
+        sent = await sendCurrentInput(goalMessage.content, {
+          forceNewTask: true,
+          attachments: goalMessage.attachments,
+          preserveAttachments: true,
+          optimisticUserMessage: optimisticMessage,
+          initialGoal,
+          additionalContext: goalContext,
+          cloudProjectId: options.cloudProjectId,
+          origin: options.origin,
+          initialSupervisor: options.initialSupervisor,
+          ...(options.runtime ? { runtime: options.runtime } : {}),
+          ...(options.runtimeExecutablePath
+            ? { runtimeExecutablePath: options.runtimeExecutablePath }
+            : {}),
+          ...(options.runtimePermissionMode
+            ? { runtimePermissionMode: options.runtimePermissionMode }
+            : {}),
+          ...(options.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
+          ...(Object.prototype.hasOwnProperty.call(options, 'modelSelection')
+            ? { modelSelection: options.modelSelection }
+            : {}),
+          onError: nextError => setErrorForScope(errorScopeKey, nextError),
+          onRuntimeTaskOptimisticOpen: (address, context) => {
+            errorScopeKey = getRuntimeTaskChatScopeKey(address)
+            submissionScopeKey = errorScopeKey
+            restoreRevisions.set(submissionScopeKey, {
+              shared: getInputRevisionForScope(submissionScopeKey),
+              edits: sessionOwner.live.draftEditVersions.get(submissionScopeKey) ?? 0,
+            })
+            options.onRuntimeTaskCreated?.(address)
+            setPendingGoalState(current =>
+              current
+                ? {
+                    ...current,
+                    targetKey: runtimeTranscriptPaneKey(address),
+                    targetIdentityKey: runtimeTranscriptPaneIdentityKey(address),
+                  }
+                : current
+            )
+            seedRuntimePaneGoal(address, draftGoal, sessionOwner.ownerKey)
+            seededGoalAddress = address
+            debugRuntimePaneMessageFlow('seed-goal-first-open', {
+              address: runtimeAddressDebug(address),
+              previousAddress: context?.previousAddress
+                ? runtimeAddressDebug(context.previousAddress)
+                : null,
+              seededMessages: summarizeWorkbenchMessages([optimisticMessage]),
+            })
+          },
+          onRuntimeTaskOptimisticRemoved: () => {
+            errorScopeKey = inputScopeKey
+            submissionScopeKey = inputScopeKey
+          },
+        })
+      } catch (error) {
+        if (seededGoalAddress) {
+          clearRuntimePaneGoalSeed(seededGoalAddress, sessionOwner.ownerKey)
+        }
+        restoreSubmittedInput(submissionScopeKey, submittedInput)
+        restoreAttachments(submissionScopeKey, currentAttachments)
+        setGoalDraftActive(true)
+        setPendingGoalState(null)
+        throw error
+      }
       if (sent) {
         clearSubmittedInput()
         if (!isRuntimeTaskAddress(sent)) {
@@ -340,7 +365,8 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         if (seededGoalAddress) {
           clearRuntimePaneGoalSeed(seededGoalAddress, sessionOwner.ownerKey)
         }
-        restoreSubmittedInput(inputScopeKey, submittedInput)
+        restoreSubmittedInput(submissionScopeKey, submittedInput)
+        restoreAttachments(submissionScopeKey, currentAttachments)
         setGoalDraftActive(true)
         setPendingGoalState(null)
       }
@@ -379,6 +405,9 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
     const effectiveSubmittedInput = submittedInput || pendingInitialGoal?.objective.trim() || ''
     if (!effectiveSubmittedInput && currentAttachments.length === 0 && !hasCodeComments) {
       void sendCurrentInput('', {
+        ...(!currentRuntimeTask ? { forceNewTask: true } : {}),
+        attachments: [],
+        preserveAttachments: true,
         codeCommentContexts,
         additionalContext: options.additionalContext,
         cloudProjectId: options.cloudProjectId,
@@ -394,6 +423,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         ...(Object.prototype.hasOwnProperty.call(options, 'modelSelection')
           ? { modelSelection: options.modelSelection }
           : {}),
+        onError: nextError => setErrorForScope(inputScopeKey, nextError),
       })
       return true
     }
@@ -422,6 +452,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       let sent: boolean | RuntimeTaskAddress
       try {
         sent = await sendCurrentInput(messageInput, {
+          forceNewTask: true,
           attachments: messageAttachments,
           preserveAttachments: true,
           optimisticUserMessage: optimisticMessage,

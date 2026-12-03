@@ -147,7 +147,10 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
   const [forkDialogOpen, setForkDialogOpen] = useState(false)
   const currentRuntimeTask = pane.currentRuntimeTask
   const activePaneProject = pane.currentProject
-  const paneSession = useWorkbenchPaneSession({ currentRuntimeTask })
+  const paneSession = useWorkbenchPaneSession({
+    currentRuntimeTask,
+    scopeKey: getWorkbenchPaneKey(pane),
+  })
   const refinePluginTrialPrompt = usePluginTrialPromptRefinement({
     source: currentRuntimeTask,
     project: activePaneProject,

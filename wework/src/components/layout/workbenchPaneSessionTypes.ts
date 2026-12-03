@@ -13,6 +13,7 @@ import type {
 
 export interface WorkbenchPaneSessionOptions {
   currentRuntimeTask: RuntimeTaskAddress | null
+  scopeKey?: string
   debugSnapshotEnabled?: boolean
   presentationActive?: boolean
   separateTranscript?: boolean

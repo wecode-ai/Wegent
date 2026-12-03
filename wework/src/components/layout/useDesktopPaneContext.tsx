@@ -109,6 +109,7 @@ export function useDesktopPaneContext({
     currentRuntimeTask && initialWorkspaceState?.transferredFromBlank ? initialWorkspaceState : null
   const paneSession = useWorkbenchPaneSession({
     currentRuntimeTask,
+    scopeKey: paneKey,
     separateTranscript: true,
     presentationActive: paneVisible && workbenchVisible,
     debugSnapshotEnabled: paneActive && paneVisible && workbenchVisible,
@@ -144,7 +145,18 @@ export function useDesktopPaneContext({
     paneActive && paneVisible && workbenchVisible
   )
   const paneModelChat = useMemo<ProjectChatControls>(() => {
-    if (!currentRuntimeTask) return projectChat
+    if (!currentRuntimeTask) {
+      return {
+        ...projectChat,
+        activeModel: null,
+        activeModelSelection: null,
+        activeModelProvider: null,
+        supportsModelProviderSwitch: false,
+        hasConversationContext: false,
+        contextUsage: undefined,
+        isOptionsLocked: false,
+      }
+    }
     const selection = projectChat.resolveRuntimeTaskModelSelection(
       currentRuntimeTask,
       runtimeTaskSummary

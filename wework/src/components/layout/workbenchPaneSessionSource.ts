@@ -9,7 +9,6 @@ import { createPaneSessionDiagnostics } from './workbenchPaneSessionDiagnostics'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import type { SetStateAction } from 'react'
 import type { RuntimeTranscriptLoader } from '@/types/workbench'
-import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
 import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskMachine'
 import {
   getRuntimeConversationMessages,
@@ -133,10 +132,7 @@ export function createWorkbenchPaneSessionSource(
   let reconciling = false
 
   const isActive = () => listeners.size > 0
-  const currentInputScope = () =>
-    external.currentRuntimeTask
-      ? getRuntimeTaskChatScopeKey(external.currentRuntimeTask)
-      : external.workbench.projectChat.scopeKey
+  const currentInputScope = () => external.inputScopeKey
   const target = () => {
     const current = external.currentRuntimeTask
       ? runtimeTaskLoadTargetFromAddress(external.currentRuntimeTask)
