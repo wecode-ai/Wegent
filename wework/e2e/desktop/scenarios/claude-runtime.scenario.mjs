@@ -41,6 +41,8 @@ const LOCAL_FOLLOW_UP_COMPLETION = 'WEWORK_CLAUDE_LOCAL_FOLLOW_UP_COMPLETE'
 const LOCAL_CANCELLATION_PROMPT =
   'WEWORK_CLAUDE_LOCAL_CANCELLATION: wait until this response is stopped.'
 const LOCAL_CANCELLATION_COMPLETION = 'WEWORK_CLAUDE_LOCAL_CANCELLATION_LATE_COMPLETE'
+const REMOTE_CANCELLATION_PROMPT = 'WEWORK_CLAUDE_REMOTE_CANCELLATION: wait until stopped.'
+const REMOTE_CANCELLATION_COMPLETION = 'WEWORK_CLAUDE_REMOTE_CANCELLATION_LATE_COMPLETE'
 const REMOTE_INITIAL_PROMPT =
   'WEWORK_CLAUDE_REMOTE_INITIAL: create the requested remote verification file.'
 const REMOTE_INITIAL_COMPLETION = 'WEWORK_CLAUDE_REMOTE_INITIAL_COMPLETE'
@@ -374,12 +376,58 @@ export async function createDesktopScenario({
   })
   let active = false
   let cloudEnvironment = null
-  let cancellationConnectionClosed = false
-  let lateCancellationCompleted = false
-  let releaseCancellation
-  const cancellationRelease = new Promise(resolvePromise => {
-    releaseCancellation = resolvePromise
-  })
+  const cancellations = new Map(
+    [
+      [LOCAL_CANCELLATION_PROMPT, LOCAL_CANCELLATION_COMPLETION],
+      [REMOTE_CANCELLATION_PROMPT, REMOTE_CANCELLATION_COMPLETION],
+    ].map(([prompt, completion]) => [
+      prompt,
+      {
+        completion,
+        release: Promise.withResolvers(),
+        closed: false,
+        finished: false,
+      },
+    ])
+  )
+
+  async function verifyCancellation(control, prompt, runtimeTimeoutMs) {
+    const state = cancellations.get(prompt)
+    await control.command('fill', COMPOSER_SELECTOR, { value: prompt })
+    await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
+    await waitFor(
+      () => requests.some(item => item.prompt === prompt),
+      'The real Claude Code CLI did not send the cancellation request',
+      runtimeTimeoutMs
+    )
+    await control.command('waitFor', '[data-testid="pause-response-button"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('click', '[data-testid="pause-response-button"]')
+    await control.command('waitFor', '[data-testid="assistant-stopped-notice"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    await waitFor(
+      () => state.closed,
+      'The cancelled Claude Code request connection did not close',
+      runtimeTimeoutMs
+    )
+    state.release.resolve()
+    await waitFor(
+      () => state.finished,
+      'The mock did not complete the post-cancellation stream attempt',
+      runtimeTimeoutMs
+    )
+    await control.command('waitFor', '[data-testid="assistant-stopped-notice"]', {
+      stableMs: 500,
+      timeoutMs: uiTimeoutMs,
+    })
+    assert.equal(
+      (await control.command('getText', 'body')).includes(state.completion),
+      false,
+      'The Claude Code task rendered content emitted after cancellation'
+    )
+  }
 
   return {
     claudeBinary: CLAUDE_BINARY,
@@ -401,6 +449,7 @@ export async function createDesktopScenario({
       const serialized = JSON.stringify(body)
       const prompt = [
         LOCAL_CANCELLATION_PROMPT,
+        REMOTE_CANCELLATION_PROMPT,
         LOCAL_FOLLOW_UP_PROMPT,
         REMOTE_FOLLOW_UP_PROMPT,
         LOCAL_INITIAL_PROMPT,
@@ -412,23 +461,24 @@ export async function createDesktopScenario({
       }
       requests.push({ body, prompt })
 
-      if (prompt === LOCAL_CANCELLATION_PROMPT) {
+      const cancellation = cancellations.get(prompt)
+      if (cancellation) {
         response.writeHead(200, {
           'cache-control': 'no-cache',
           connection: 'keep-alive',
           'content-type': 'text/event-stream; charset=utf-8',
         })
         response.once('close', () => {
-          cancellationConnectionClosed = true
+          cancellation.closed = true
         })
         response.flushHeaders()
-        const stream = streamingTextEvents('claude-cancel-late', LOCAL_CANCELLATION_COMPLETION)
+        const stream = streamingTextEvents('claude-cancel-late', cancellation.completion)
         response.write(
           stream.start
             .map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
             .join('')
         )
-        await cancellationRelease
+        await cancellation.release.promise
         if (!response.destroyed) {
           response.end(
             [
@@ -445,7 +495,7 @@ export async function createDesktopScenario({
               .join('')
           )
         }
-        lateCancellationCompleted = true
+        cancellation.finished = true
         return true
       }
 
@@ -526,40 +576,7 @@ export async function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
 
-      await control.command('fill', COMPOSER_SELECTOR, { value: LOCAL_CANCELLATION_PROMPT })
-      await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
-      await waitFor(
-        () => requests.some(item => item.prompt === LOCAL_CANCELLATION_PROMPT),
-        'The real Claude Code CLI did not send the cancellation request',
-        runtimeTimeoutMs
-      )
-      await control.command('waitFor', '[data-testid="pause-response-button"]', {
-        timeoutMs: uiTimeoutMs,
-      })
-      await control.command('click', '[data-testid="pause-response-button"]')
-      await control.command('waitFor', '[data-testid="assistant-stopped-notice"]', {
-        timeoutMs: uiTimeoutMs,
-      })
-      await waitFor(
-        () => cancellationConnectionClosed,
-        'The cancelled Claude Code request connection did not close',
-        runtimeTimeoutMs
-      )
-      releaseCancellation()
-      await waitFor(
-        () => lateCancellationCompleted,
-        'The mock did not complete the post-cancellation stream attempt',
-        runtimeTimeoutMs
-      )
-      await control.command('waitFor', '[data-testid="assistant-stopped-notice"]', {
-        stableMs: 500,
-        timeoutMs: uiTimeoutMs,
-      })
-      assert.equal(
-        (await control.command('getText', 'body')).includes(LOCAL_CANCELLATION_COMPLETION),
-        false,
-        'The local Claude Code task rendered content emitted after cancellation'
-      )
+      await verifyCancellation(control, LOCAL_CANCELLATION_PROMPT, runtimeTimeoutMs)
 
       await createRemoteProject(control, remoteWorkspacePath, uiTimeoutMs, captureScreenshot)
       await selectClaudeRuntime(control, REMOTE_MODEL_LABEL, uiTimeoutMs)
@@ -611,10 +628,13 @@ export async function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
 
+      await verifyCancellation(control, REMOTE_CANCELLATION_PROMPT, runtimeTimeoutMs)
+
       for (const prompt of [
         LOCAL_INITIAL_PROMPT,
         LOCAL_FOLLOW_UP_PROMPT,
         LOCAL_CANCELLATION_PROMPT,
+        REMOTE_CANCELLATION_PROMPT,
         REMOTE_INITIAL_PROMPT,
         REMOTE_FOLLOW_UP_PROMPT,
       ]) {
@@ -629,6 +649,7 @@ export async function createDesktopScenario({
     },
 
     async cleanup() {
+      for (const state of cancellations.values()) state.release.resolve()
       concurrentHomes.cleanup()
       await sharedSkills.cleanup()
       await rm(localClaudeAlias, {

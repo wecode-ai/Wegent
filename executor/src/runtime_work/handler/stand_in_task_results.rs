@@ -51,6 +51,12 @@ pub(super) fn stand_in_result_command(
     )
 }
 
+pub(super) fn is_stand_in_result_command(command: &Value) -> bool {
+    command.as_str().is_some_and(|id| {
+        id.starts_with("stand-in-result:") || id.starts_with("stand-in-role-result:")
+    })
+}
+
 pub(super) fn stand_in_result_completion(child: &RuntimeTaskLink) -> Option<(&str, i64)> {
     let recorded = &child.runtime_handle["standInResult"];
     let (status, completed) = if let Some(status) = recorded["status"].as_str() {
@@ -84,10 +90,7 @@ impl RuntimeWorkRpcHandler {
                 let role_root = &link.runtime_handle["origin"]["roleDelegation"]["root"];
                 if role_root.is_string() && request["standInRoleResultRoot"] == *role_root {
                     let command = &request["runtime_command_id"];
-                    if command.as_str().is_some_and(|id| {
-                        id.starts_with("stand-in-result:")
-                            || id.starts_with("stand-in-role-result:")
-                    }) {
+                    if is_stand_in_result_command(command) {
                         let mut consumed = link.runtime_handle["standInRoleConsumedResults"]
                             .as_array()
                             .cloned()
@@ -1049,7 +1052,7 @@ mod tests {
             let (_root, mut handler, path) = completion_fixture();
             let error = AppIpcError::new("model_unavailable", "Cannot start the configured model");
             if native_start {
-                handler.fail_local_task_execution_start("child", &error);
+                handler.fail_local_task_execution_start("child", &error, None);
             } else {
                 handler.retain_failed_runtime_task("child", &error);
             }

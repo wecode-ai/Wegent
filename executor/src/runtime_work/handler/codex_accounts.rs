@@ -43,7 +43,7 @@ impl RuntimeWorkRpcHandler {
         let account_id = string_field(&payload, "accountId")
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| AppIpcError::new("invalid_request", "accountId is required"))?;
-        let _restart_guard = codex_app_server_restart_gate().lock().await;
+        let _restart_guard = codex_app_server_restart_gate().write().await;
         self.codex_app_server
             .mutate_auth_if_idle(|| activate_account(account_id.trim()))
             .await

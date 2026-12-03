@@ -11,6 +11,8 @@ import {
   marketplaceItemHasPausedPluginAutoUpdate,
 } from '@/features/plugins/pluginAutoUpdate'
 import { PluginDetailView } from '../PluginDetailView'
+import { isBundledMarketplacePlugin } from '@/components/plugins/pluginSourcePresentation'
+import { pluginConfigurationKey } from './usePluginWorkspaceConfiguration'
 import { isCloudManagedInstalledPlugin } from '@/components/plugins/installedPluginMerge'
 import { resolvePluginOwnerActions } from '../pluginOwnerActions'
 import {
@@ -82,6 +84,8 @@ export function renderMarketplacePluginWorkspace({
   requestUninstallPlugin,
   marketplaceUninstallId,
   managePluginConnector,
+  openConfiguration,
+  isConfigurationBusy,
   localConnectorAuthBySlug,
   connectorActionSlug,
   pluginShareDialog,
@@ -209,6 +213,7 @@ export function renderMarketplacePluginWorkspace({
     return (
       <>
         <PluginDetailView
+          builtin={isBundledMarketplacePlugin(selectedMarketplacePlugin)}
           plugin={detailPlugin}
           detailLoading={marketplaceDetailLoading}
           backLabel={t('workbench.plugins_back_to_marketplace', '返回插件市场')}
@@ -330,7 +335,9 @@ export function renderMarketplacePluginWorkspace({
             pluginDetailActionErrorMessage(pluginDetailActionError, selectedMarketplacePlugin.id)
           }
           onRetryAction={
-            marketplaceDetailLoadError
+            marketplaceDetailLoadError ||
+            detailPlugin.raw.spec.components.configuration?.errorCode ===
+              'plugin_configuration_read_failed'
               ? () => setMarketplaceDetailRevision(revision => revision + 1)
               : undefined
           }
@@ -422,6 +429,12 @@ export function renderMarketplacePluginWorkspace({
             installMarketplacePlugin(detailedMarketplacePlugin, prompt)
           }}
           onManageConnector={slug => void managePluginConnector(slug, detailPlugin)}
+          onOpenConfiguration={
+            detailPlugin ? () => void openConfiguration(detailPlugin) : undefined
+          }
+          configurationBusy={
+            detailPlugin ? isConfigurationBusy(pluginConfigurationKey(detailPlugin)) : false
+          }
           connectorAuthBySlug={localConnectorAuthBySlug}
           connectorAuthBusySlug={connectorActionSlug}
         />

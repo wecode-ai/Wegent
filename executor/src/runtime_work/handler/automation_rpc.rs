@@ -433,7 +433,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("automations.json");
         let queue_path = directory.path().join("turn-queue.json");
-        let (interrupted, queued, goal, continued, coordinated) = {
+        let (interrupted, queued, goal, continued, coordinated, isolated) = {
             let store = AutomationStore::new(path.clone());
             let start = |id, task_id, mode, task_request: Value| {
                 let automation = serde_json::from_value(json!({
@@ -482,6 +482,12 @@ mod tests {
                         "standInCalendar": {},
                     }),
                 ),
+                start(
+                    "isolated",
+                    "damaged-task".into(),
+                    "continue_thread",
+                    json!({}),
+                ),
             )
         };
         let restore_turn = |run: &crate::runtime_work::automations::AutomationRun| {
@@ -493,7 +499,7 @@ mod tests {
         };
         turns::write_runtime_turn_state(
             &queue_path,
-            &VecDeque::from([restore_turn(&queued)]),
+            &VecDeque::from([restore_turn(&queued), restore_turn(&isolated)]),
             &HashMap::from([(
                 "goal-task".to_owned(),
                 serde_json::from_value::<SpawnTurnRequest>(json!({
@@ -506,7 +512,16 @@ mod tests {
         .unwrap();
 
         let store = AutomationStore::new(path.clone());
+        let damaged = rusqlite::Connection::open(&queue_path)
+            .unwrap()
+            .execute(
+                "UPDATE records SET data = zeroblob(length(data)) WHERE position = 1",
+                [],
+            )
+            .unwrap();
+        assert_eq!(damaged, 1);
         let recovered = turns::read_runtime_turn_state(&queue_path).unwrap();
+        assert!(recovered.isolation.tasks.contains("damaged-task"));
         reconcile_interrupted_runs(
             &store,
             &recovered.queued_turns,
@@ -518,6 +533,18 @@ mod tests {
         assert_eq!(
             store.get_run(&continued.id).unwrap().status,
             AutomationRunStatus::NeedsAttention
+        );
+        assert_eq!(
+            store.get_run(&isolated.id).unwrap().status,
+            AutomationRunStatus::NeedsAttention
+        );
+        assert_eq!(
+            store
+                .start_manual_run(&isolated.automation_id)
+                .unwrap()
+                .1
+                .status,
+            AutomationRunStatus::Pending
         );
         for run in [queued, goal, coordinated] {
             assert_eq!(

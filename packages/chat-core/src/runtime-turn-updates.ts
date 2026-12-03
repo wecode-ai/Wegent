@@ -1,7 +1,6 @@
 import {
   RUNTIME_RECONNECTING_TOOL_NAME,
   MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS,
-  processingBlocks,
 } from "./runtime-turn-helpers";
 import {
   mergeRuntimeConversationItem,
@@ -663,18 +662,35 @@ export function insertDelayedSubagentBlock(
   return nextItems;
 }
 
+export function latestRuntimeThinkingContent(
+  items: RuntimeConversationItem[],
+): string | undefined {
+  for (let index = items.length - 1; index >= 0; index--) {
+    const item = items[index];
+    if (
+      item.type === "block" &&
+      item.block.type === "thinking" &&
+      item.block.content.trim()
+    )
+      return item.block.content;
+  }
+  return undefined;
+}
+
 export function resolveRuntimeStreamingThinkingContent(
   turn: RuntimeConversationTurn,
   action: Extract<RuntimePaneMessageAction, { type: "assistant_chunk" }>,
   items: RuntimeConversationItem[],
 ): string | undefined {
-  return resolveStreamingThinkingContent({
-    previousContent: turn.streamingThinkingContent,
-    reasoningChunk: action.reasoningChunk,
-    content: action.content,
-    incomingBlocks: action.blocks,
-    blocks: processingBlocks(items),
-  });
+  return resolveStreamingThinkingContent(
+    {
+      previousContent: turn.streamingThinkingContent,
+      reasoningChunk: action.reasoningChunk,
+      content: action.content,
+      incomingBlocks: action.blocks,
+    },
+    () => latestRuntimeThinkingContent(items),
+  );
 }
 
 export function boundVisibleRuntimeProcessingBlocks(

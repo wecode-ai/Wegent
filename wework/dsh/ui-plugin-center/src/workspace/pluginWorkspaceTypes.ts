@@ -8,6 +8,7 @@ import type { PluginCatalogInput, createPluginCatalogState } from './pluginCatal
 import type { createPluginWorkspaceOperations } from '@/components/plugins/workspace/pluginWorkspaceOperations'
 import type { createPluginConnectorHealthState } from './pluginConnectorHealthState'
 import type { createPluginPublicationState } from './pluginPublicationState'
+import type { PluginDetailActionError } from './pluginDetailActionError'
 
 export interface PendingMarketplaceInstall {
   item: PluginMarketplaceItem
@@ -32,13 +33,7 @@ export interface PluginWorkspaceServices {
   selectedMarketplacePluginId: string | number | null
   selectedPluginId: string | number | null
   localConnectorAuthBySlug: Record<string, 'connected' | 'disconnected'>
-  setPluginDetailActionError(
-    value: {
-      pluginId: string | number
-      message: string
-      source?: 'detail-read' | 'auth-health'
-    } | null
-  ): void
+  setPluginDetailActionError(value: PluginDetailActionError | null): void
   selectedMarketplacePlugin: PluginMarketplaceItem | null
   selectedMarketplacePluginDetail: InstalledPluginItem | null
   isMarketplacePluginUninstalling(item: PluginMarketplaceItem): boolean

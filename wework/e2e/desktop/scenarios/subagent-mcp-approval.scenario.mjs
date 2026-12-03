@@ -31,7 +31,7 @@ const DONE = 'Parent received the child approval results'
 const CARD = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="request-user-input-card"]`
 const APPROVAL = `${CARD} [data-testid="request-user-input-question-__mcp_approval"]`
 
-export function createDesktopScenario({ uiTimeoutMs }) {
+export function createDesktopScenario({ uiTimeoutMs, openCloudConversation, readCloudTask }) {
   let sequence = 0
   let waits = 0
   let childFinished = false
@@ -78,10 +78,7 @@ export function createDesktopScenario({ uiTimeoutMs }) {
 
   return {
     codexConfigToml:
-      toolDetailsMcpConfigToml().replace(
-        'default_tools_approval_mode = "approve"',
-        'default_tools_approval_mode = "prompt"'
-      ) + '\n[features.multi_agent_v2]\nenabled = true\n',
+      toolDetailsMcpConfigToml('prompt') + '\n[features.multi_agent_v2]\nenabled = true\n',
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/v1/responses', '/responses'].includes(url.pathname)) {
         return false
@@ -98,6 +95,7 @@ export function createDesktopScenario({ uiTimeoutMs }) {
       return true
     },
     async verify(control) {
+      await openCloudConversation?.()
       await selectE2EModel(control)
       await selectRiskyCommandApproval(control, 'manual')
       await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: PROMPT })
@@ -106,6 +104,7 @@ export function createDesktopScenario({ uiTimeoutMs }) {
         `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
       )
       await control.command('waitFor', APPROVAL, { text: 'node_repl', timeoutMs: uiTimeoutMs })
+      const source = await readCloudTask?.()
       // The first option is preselected. Clicking it also submits the form.
       await control.command(
         'clickWhenEnabled',
@@ -123,6 +122,7 @@ export function createDesktopScenario({ uiTimeoutMs }) {
       await control.command('waitFor', APPROVAL, { text: 'node_repl', timeoutMs: uiTimeoutMs })
       await control.command('click', `${CARD} [data-testid="request-user-input-ignore-button"]`)
       await control.command('waitFor', ACTIVE_WORKBENCH_SELECTOR, { text: DONE, timeoutMs: 10_000 })
+      if (source) assert.deepEqual(await readCloudTask(), source)
       assert.ok(childFinished, 'The child did not receive both native MCP results')
       await control.command('waitFor', APPROVAL, { visible: false, timeoutMs: 3_000 })
     },

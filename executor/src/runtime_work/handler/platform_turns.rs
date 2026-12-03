@@ -241,13 +241,7 @@ impl RuntimeWorkRpcHandler {
                 .lock()
                 .expect("command journal poisoned")
                 .insert(key.clone(), cancelled);
-            let queued = self
-                .turn_scheduler
-                .lock()
-                .expect("turn scheduler poisoned")
-                .queued_turns
-                .clone();
-            if let Err(error) = self.persist_turn_queue(queued, None, &[]).await {
+            if let Err(error) = self.write_commands_locked(&[&wildcard, &key]).await {
                 let mut journal = self
                     .command_journal
                     .lock()
@@ -318,6 +312,7 @@ impl RuntimeWorkRpcHandler {
         turn: SpawnTurnRequest,
         binding: Arc<Delivery>,
     ) -> PreparedShell<'_> {
+        let reservation_owner = turn.reservation_owner();
         let handler = self.clone();
         let key = (
             turn.local_task_id,
@@ -344,6 +339,7 @@ impl RuntimeWorkRpcHandler {
             session_key,
             key.0.clone(),
             Some(key.1.clone()),
+            reservation_owner,
             Some(binding.job.clone()),
             move |generation, rx, guard| {
                 binding.generation.store(generation, Ordering::SeqCst);
@@ -495,13 +491,7 @@ impl RuntimeWorkRpcHandler {
             }
             previous
         };
-        let queued = self
-            .turn_scheduler
-            .lock()
-            .expect("turn scheduler poisoned")
-            .queued_turns
-            .clone();
-        if let Err(error) = self.persist_turn_queue(queued, None, &[]).await {
+        if let Err(error) = self.write_commands_locked(&[&id]).await {
             self.command_journal
                 .lock()
                 .expect("command journal poisoned")
@@ -595,7 +585,7 @@ impl RuntimeWorkRpcHandler {
         let Some((key, binding)) = binding else {
             if let Some((attempt, deliver)) = suspended() {
                 let key = command_journal::key(&session, &attempt);
-                let changed = self
+                let cancelled = self
                     .command_journal
                     .lock()
                     .expect("command journal poisoned")
@@ -607,20 +597,16 @@ impl RuntimeWorkRpcHandler {
                         command.state = command_journal::CommandState::Cancelled;
                         true
                     });
-                if changed {
-                    let queued = self
-                        .turn_scheduler
-                        .lock()
-                        .expect("turn scheduler poisoned")
-                        .queued_turns
-                        .clone();
-                    if let Err(error) = self.persist_turn_queue(queued, None, &[]).await {
+                if cancelled {
+                    if let Err(error) = self.write_commands_locked(&[&key]).await {
+                        self.retry_queue_record(&session, turns::QueueRecord::Command(key));
                         log_executor_event(
                             "suspended cancellation persistence failed",
                             &[("code", error.code)],
                         );
                     }
                 }
+                // The engine already consumed the interaction; this future owns its terminal event.
                 drop(operation);
                 return deliver.await;
             }
@@ -663,13 +649,7 @@ impl RuntimeWorkRpcHandler {
                 }
                 journal.insert(key.clone(), cancelled);
             }
-            let queued = self
-                .turn_scheduler
-                .lock()
-                .expect("turn scheduler poisoned")
-                .queued_turns
-                .clone();
-            if self.persist_turn_queue(queued, None, &[]).await.is_err() {
+            if self.write_commands_locked(&[&key]).await.is_err() {
                 self.command_journal
                     .lock()
                     .expect("command journal poisoned")

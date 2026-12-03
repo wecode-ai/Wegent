@@ -67,6 +67,7 @@ function fixture(compact, options = {}) {
         selector,
         `${CONTENT} [data-testid="collaboration-project-view-select"], ${CONTENT} [data-testid="${id}"]`
       )
+      assert.ok(input.target.includes(`[data-testid="${id}"][aria-current="page"]`))
       assert.ok(
         (
           options.views ?? ['board', 'table', 'manage', 'gantt', 'files', 'calendar', 'milestones']

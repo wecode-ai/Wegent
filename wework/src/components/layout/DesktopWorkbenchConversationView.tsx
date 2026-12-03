@@ -145,7 +145,7 @@ export function DesktopWorkbenchConversationView({
     chatContentResizing,
     activeDeviceId,
     composerWorkspaceTarget,
-    remoteImageTarget,
+    conversationImageTarget,
     selectedHarnessPreference,
     harnessModelOptions,
     selectedHarnessModel,
@@ -251,8 +251,13 @@ export function DesktopWorkbenchConversationView({
             toolbarContainer={issueShareToolbarHost}
             shareRef={issueShareRef}
             sourceProjectKey={
-              currentRuntimeProjectWork?.project.source === 'local_project'
-                ? runtimeProjectWorkKey(currentRuntimeProjectWork)
+              currentRuntimeProjectWork &&
+              (currentRuntimeProjectWork.project.source === 'local_project' ||
+                currentRuntimeProjectWork.project.source === 'remote_project')
+                ? JSON.stringify([
+                    currentRuntimeProjectWork.project.source,
+                    runtimeProjectWorkKey(currentRuntimeProjectWork),
+                  ])
                 : undefined
             }
             key={`${currentRuntimeTask.deviceId}:${currentRuntimeTask.taskId}`}
@@ -330,7 +335,7 @@ export function DesktopWorkbenchConversationView({
                 trackAssistantMessageCopy={hasTask}
                 mcpApp={mcpAppConversationServices}
                 searchActive={paneActive && paneVisible && workbenchVisible}
-                imageTarget={remoteImageTarget}
+                imageTarget={conversationImageTarget}
                 transcript={transcript}
                 loading={paneSession.transcriptLoading}
                 transcriptError={paneSession.transcriptError}

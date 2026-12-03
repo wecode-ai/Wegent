@@ -31,6 +31,7 @@ test.each([
       )
       assert.deepEqual(options, {
         value: view,
+        target: `main [data-testid="collaboration-project-view-select"][data-available-views~="${view}"]:has([data-value="${view}"]), main [data-testid="${tabId}"][aria-current="page"]`,
         visible: true,
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
       })

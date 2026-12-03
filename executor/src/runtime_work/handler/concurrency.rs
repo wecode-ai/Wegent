@@ -5,6 +5,39 @@
 use super::super::util::runtime_origin;
 use super::*;
 
+const RESERVATION_OWNER: &str = "runtimeReservationOwner";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ReservationOwner(pub(super) u64);
+
+impl ReservationOwner {
+    pub(super) fn from_request(request: &ExecutionRequest) -> Option<Self> {
+        request
+            .extra
+            .get(RESERVATION_OWNER)?
+            .as_str()?
+            .parse()
+            .ok()
+            .map(Self)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+// The scheduler owns capacity; requests carry only a receipt for that reservation.
+pub(super) struct RuntimeReservation {
+    kind: RuntimeTaskKind,
+    owner: ReservationOwner,
+}
+
+impl From<RuntimeTaskKind> for RuntimeReservation {
+    fn from(kind: RuntimeTaskKind) -> Self {
+        Self {
+            kind,
+            owner: ReservationOwner(crate::runtime_work::events::next_runtime_event_sequence()),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum RuntimeTaskKind {
@@ -14,6 +47,14 @@ pub(super) enum RuntimeTaskKind {
 }
 
 impl SpawnTurnRequest {
+    pub(super) fn reservation_owner(&self) -> Option<ReservationOwner> {
+        ReservationOwner::from_request(&self.request)
+    }
+
+    pub(super) fn clear_reservation_owner(&mut self) {
+        // A queued request must not inherit a previous execution's ownership.
+        self.request.extra.remove(RESERVATION_OWNER);
+    }
     pub(super) fn new(local_task_id: String, runtime: String, request: ExecutionRequest) -> Self {
         Self {
             platform_command: None,
@@ -189,7 +230,7 @@ impl RuntimeSettings {
 #[derive(Clone)]
 pub(super) struct RuntimeTurnScheduler {
     pub(super) settings: RuntimeSettings,
-    pub(super) active_task_ids: HashMap<String, RuntimeTaskKind>,
+    pub(super) active_task_ids: HashMap<String, RuntimeReservation>,
     pub(super) queued_turns: VecDeque<SpawnTurnRequest>,
     waiting_automatic_task_ids: HashSet<String>,
     bound_sessions: HashMap<String, String>,
@@ -198,7 +239,13 @@ pub(super) struct RuntimeTurnScheduler {
 }
 
 impl RuntimeTurnScheduler {
-    pub(super) fn new(settings: RuntimeSettings, queued_turns: VecDeque<SpawnTurnRequest>) -> Self {
+    pub(super) fn new(
+        settings: RuntimeSettings,
+        mut queued_turns: VecDeque<SpawnTurnRequest>,
+    ) -> Self {
+        for turn in &mut queued_turns {
+            turn.clear_reservation_owner();
+        }
         Self {
             settings,
             active_task_ids: HashMap::new(),
@@ -213,10 +260,11 @@ impl RuntimeTurnScheduler {
     pub(super) fn active(&self, kind: RuntimeTaskKind) -> usize {
         self.active_task_ids
             .values()
-            .filter(|value| **value == kind)
+            .filter(|value| value.kind == kind)
             .count()
     }
 
+    #[cfg(test)]
     pub(super) fn queued(&self, kind: RuntimeTaskKind) -> usize {
         self.queued_turns
             .iter()
@@ -225,9 +273,8 @@ impl RuntimeTurnScheduler {
     }
 
     pub(super) fn available(&self, kind: RuntimeTaskKind) -> usize {
-        self.settings
-            .limit(kind)
-            .saturating_sub(self.active(kind) + self.ready_queued_turns(kind).count())
+        let slots = self.settings.limit(kind).saturating_sub(self.active(kind));
+        slots - self.ready_queued_turns(kind).take(slots).count()
     }
 
     pub(super) fn has_capacity(&self, turn: &SpawnTurnRequest) -> bool {
@@ -257,6 +304,12 @@ impl RuntimeTurnScheduler {
         }
     }
 
+    pub(super) fn reservation_owner(&self, task: &str) -> Option<ReservationOwner> {
+        self.active_task_ids
+            .get(task)
+            .map(|reservation| reservation.owner)
+    }
+
     fn ready(&self, turn: &SpawnTurnRequest, now: i64) -> bool {
         if let Some(command) = &turn.platform_command {
             return self
@@ -282,17 +335,19 @@ impl RuntimeTurnScheduler {
         store: &RuntimeWorkStore,
         incoming: Option<&str>,
     ) {
+        store.refresh_index_from_disk_if_changed();
         self.waiting_automatic_task_ids = self
             .queued_turns
             .iter()
+            .filter(|turn| turn.is_automatic_input())
             .map(|turn| turn.local_task_id.as_str())
             .chain(incoming)
             .filter(|id| {
-                store.get_task_summary(id).is_some_and(|link| {
+                store.read_loaded_task(id, |link| {
                     link.interaction_status
                         .as_deref()
                         .is_some_and(|status| !status.is_empty())
-                })
+                }) == Some(true)
             })
             .map(str::to_owned)
             .collect();
@@ -305,29 +360,36 @@ impl RuntimeTurnScheduler {
                 .contains(&turn.local_task_id)
     }
 
-    pub(super) fn enqueue(&mut self, turn: SpawnTurnRequest) -> Option<SpawnTurnRequest> {
+    pub(super) fn enqueue(&mut self, mut turn: SpawnTurnRequest) -> Option<SpawnTurnRequest> {
         if !self.has_capacity(&turn)
             || self.automatic_waits(&turn)
             || self.has_ready_queued_kind(turn.task_kind())
         {
+            turn.clear_reservation_owner();
             self.queued_turns.push_back(turn);
             return None;
         }
         Some(self.enqueue_forced(turn))
     }
 
-    pub(super) fn enqueue_forced(&mut self, turn: SpawnTurnRequest) -> SpawnTurnRequest {
+    pub(super) fn enqueue_forced(&mut self, mut turn: SpawnTurnRequest) -> SpawnTurnRequest {
+        let reservation = RuntimeReservation::from(turn.task_kind());
+        turn.request.extra.insert(
+            RESERVATION_OWNER.into(),
+            json!(reservation.owner.0.to_string()),
+        );
         if let Some(session) = self.local_session(&turn).cloned() {
             self.occupied_sessions.insert(session.clone());
             self.bound_sessions
                 .insert(turn.local_task_id.clone(), session);
         }
         self.active_task_ids
-            .insert(turn.local_task_id.clone(), turn.task_kind());
+            .insert(turn.local_task_id.clone(), reservation);
         turn
     }
 
-    pub(super) fn enqueue_queued(&mut self, turn: SpawnTurnRequest) {
+    pub(super) fn enqueue_queued(&mut self, mut turn: SpawnTurnRequest) {
+        turn.clear_reservation_owner();
         self.queued_turns.push_back(turn);
     }
 
@@ -376,28 +438,34 @@ impl RuntimeTurnScheduler {
 
     pub(super) fn take_available(&mut self) -> Vec<SpawnTurnRequest> {
         let mut turns = Vec::new();
-        while let Some(position) = self
-            .queued_turns
-            .iter()
-            .position(|turn| self.has_capacity(turn) && !self.automatic_waits(turn))
-        {
+        for _ in 0..self.queued_turns.len() {
             let turn = self
                 .queued_turns
-                .remove(position)
-                .expect("queued turn exists");
-            turns.push(self.enqueue_forced(turn));
+                .pop_front()
+                .expect("queue length captured before drain");
+            if self.has_capacity(&turn) && !self.automatic_waits(&turn) {
+                turns.push(self.enqueue_forced(turn));
+            } else {
+                self.queued_turns.push_back(turn);
+            }
         }
         turns
     }
 
-    pub(super) fn capacity(&self, kind: RuntimeTaskKind) -> Value {
-        let ids = self
-            .active_task_ids
-            .iter()
-            .filter(|(_, value)| **value == kind)
-            .map(|(id, _)| id)
-            .collect::<Vec<_>>();
-        json!({"limit": self.settings.limit(kind), "active": ids.len(), "active_task_ids": ids, "queued": self.queued(kind)})
+    pub(super) fn capacity_by_kind(&self) -> Value {
+        let mut active = [Vec::new(), Vec::new(), Vec::new()];
+        let mut queued = [0usize; 3];
+        for (task_id, reservation) in &self.active_task_ids {
+            active[reservation.kind as usize].push(task_id);
+        }
+        for turn in &self.queued_turns {
+            queued[turn.task_kind() as usize] += 1;
+        }
+        let capacity = |kind: RuntimeTaskKind| {
+            let ids = &active[kind as usize];
+            json!({"limit":self.settings.limit(kind),"active":ids.len(),"active_task_ids":ids,"queued":queued[kind as usize]})
+        };
+        json!({"personal":capacity(RuntimeTaskKind::Personal),"standIn":capacity(RuntimeTaskKind::StandIn),"agent":capacity(RuntimeTaskKind::Agent)})
     }
 }
 

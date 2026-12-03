@@ -19,6 +19,7 @@ import {
   tryPluginInChat,
 } from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
 import type { PluginsWorkspaceViewContext } from './pluginWorkspaceViewContext'
+import { pluginConfigurationKey } from './usePluginWorkspaceConfiguration'
 import {
   isLocalPersonalPlugin,
   syncPersonalPluginToCurrentAccount,
@@ -53,11 +54,14 @@ export function renderInstalledPluginWorkspace({
   setSelectedPluginId,
   requestDeletePersonalPlugin,
   setPluginDetailActionError,
+  setMarketplaceDetailRevision,
   togglePluginComponent,
   updatingPluginPolicyIds,
   changePluginAutoUpdatePolicy,
   requestUninstallPlugin,
   managePluginConnector,
+  openConfiguration,
+  isConfigurationBusy,
   localConnectorAuthBySlug,
   connectorActionSlug,
   pluginShareDialog,
@@ -140,6 +144,13 @@ export function renderInstalledPluginWorkspace({
           plugin={selectedPlugin}
           backLabel={t('workbench.plugins_back_to_marketplace', '返回插件市场')}
           actionError={pluginDetailActionErrorMessage(pluginDetailActionError, selectedPlugin.id)}
+          onRetryAction={
+            pluginDetailActionError?.source === 'detail-read' ||
+            selectedPlugin.raw.spec.components.configuration?.errorCode ===
+              'plugin_configuration_read_failed'
+              ? () => setMarketplaceDetailRevision(revision => revision + 1)
+              : undefined
+          }
           usableOnThisDevice={pluginDetailReadyToTry(selectedPlugin, ownedMarketplace)}
           primaryActionLabel={
             selectedUninstalling
@@ -262,6 +273,8 @@ export function renderInstalledPluginWorkspace({
           }
           onUninstall={() => requestUninstallPlugin(selectedPlugin.id, selectedPlugin.name)}
           onManageConnector={slug => void managePluginConnector(slug, selectedPlugin)}
+          onOpenConfiguration={() => void openConfiguration(selectedPlugin)}
+          configurationBusy={isConfigurationBusy(pluginConfigurationKey(selectedPlugin))}
           connectorAuthBySlug={localConnectorAuthBySlug}
           connectorAuthBusySlug={connectorActionSlug}
         />

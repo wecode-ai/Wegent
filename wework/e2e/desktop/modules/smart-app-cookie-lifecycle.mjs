@@ -120,22 +120,16 @@ export async function prepareSmartAppCookieRegression(control, resultDir, instal
       const url = await appUrl()
       const reopened = await targetFor(new URL(url).origin, 'webview')
       try {
-        assert.deepEqual(
-          await names(main),
+        // A newly assigned loopback port can reclaim a historical cookie name.
+        const reopenedName = cookieName(url)
+        const expectedNames = before =>
           [
-            ...mainBefore.filter(name => name !== oldName),
-            ...stale.map(cookie => cookie.name),
-            cookieName(url),
+            ...before.filter(name => name !== oldName && name !== reopenedName),
+            ...stale.map(cookie => cookie.name).filter(name => name !== reopenedName),
+            reopenedName,
           ].sort()
-        )
-        assert.deepEqual(
-          await names(reopened),
-          [
-            ...browserBefore.filter(name => name !== oldName),
-            ...stale.map(cookie => cookie.name),
-            cookieName(url),
-          ].sort()
-        )
+        assert.deepEqual(await names(main), expectedNames(mainBefore))
+        assert.deepEqual(await names(reopened), expectedNames(browserBefore))
         assert.equal(
           await pageStatus(reopened),
           200,
