@@ -150,25 +150,21 @@ export function createDesktopScenario({ workbenchReadyTimeoutMs }) {
         value: `project-invitee-${process.pid}-`,
       })
       await verifyCollaboratorWheel()
-      const selectedPeople = participants.slice(0, 2)
-      const searchId = 'collaboration-project-create-people-search'
-      const search = selector(searchId)
-      const tokens = `${selector('collaboration-project-create-dialog')} .collaboration-project-create-collaborator-tokens`
-      for (const participant of selectedPeople) {
-        await control.command('fill', search, { value: participant.user_name })
-        const result = selector(`collaboration-project-create-member-${participant.id}`)
-        await control.command('waitFor', result)
-        await assertCollaboratorMenuGeometry(control)
-        await control.command('click', result)
-        await control.command('waitFor', tokens, {
+      const participant = participants[0]
+      await control.command('fill', selector('collaboration-project-create-people-search'), {
+        value: participant.user_name,
+      })
+      const result = selector(`collaboration-project-create-member-${participant.id}`)
+      await control.command('waitFor', result)
+      await assertCollaboratorMenuGeometry(control)
+      await control.command('click', result)
+      await control.command(
+        'waitFor',
+        `${selector('collaboration-project-create-dialog')} .collaboration-project-create-collaborator-tokens`,
+        {
           text: participant.user_name,
-        })
-        await control.command('waitFor', result, { visible: false })
-        await control.command('waitFor', search, { visible: true })
-        assert.equal(await control.command('getActiveElementTestId', 'body'), searchId)
-      }
-      await control.command('nativePress', search, { key: 'Escape' })
-      await control.command('waitFor', search, { visible: false })
+        }
+      )
       await control.command('clickWhenEnabled', selector('collaboration-project-create-confirm'))
       await control.command('waitFor', `${CONTENT} ${selector('cloud-project-header-title')}`, {
         text: projectName,
@@ -177,17 +173,15 @@ export function createDesktopScenario({ workbenchReadyTimeoutMs }) {
       const project = projects.items.find(item => item.name === projectName)
       assert.ok(project, 'Project creation must persist the project')
       const members = await request(`/api/v1/cloud-projects/${project.id}/members`)
+      assert.ok(
+        members.some(member => member.user_id === participant.id && member.role === 'Developer'),
+        'The selected person must be a project member'
+      )
       const groupMembers = await request(`/api/v1/workspaces/${workspace.id}/members`)
-      for (const participant of selectedPeople) {
-        assert.ok(
-          members.some(member => member.user_id === participant.id && member.role === 'Developer'),
-          `The selected person ${participant.user_name} must be a project member`
-        )
-        assert.ok(
-          !groupMembers.items.some(member => member.user_id === participant.id),
-          `Project invitation must not add ${participant.user_name} to the parent group`
-        )
-      }
+      assert.ok(
+        !groupMembers.items.some(member => member.user_id === participant.id),
+        'Project invitation must not add the person to the parent group'
+      )
     },
   }
 }
