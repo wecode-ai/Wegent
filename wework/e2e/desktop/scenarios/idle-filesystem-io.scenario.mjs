@@ -72,10 +72,24 @@ export async function createDesktopScenario({ executorHome, resultDir, uiTimeout
       WEWORK_E2E_BACKGROUND_WINDOW: '0',
     },
     async verify() {
+      // Wait independently for idle scheduling, the serial sweep, and trace finalization.
+      // Observe the cleanup from the runner so its own reads are outside the trace.
+      await waitForValue(
+        () => readdir(temp),
+        remaining => stale.some(name => !remaining.includes(name)),
+        'Electron did not start removing expired fixture directories',
+        uiTimeoutMs
+      )
+      await waitForValue(
+        () => readdir(temp),
+        remaining => stale.every(name => !remaining.includes(name)),
+        'Electron idle cleanup did not remove the expired fixture directories',
+        uiTimeoutMs
+      )
       const events = await waitForValue(
         () => readTrace(tracePath),
         Array.isArray,
-        'Electron did not finish tracing startup log retention and idle image cleanup',
+        'Electron did not finalize the filesystem trace after idle cleanup',
         uiTimeoutMs
       )
       const images = summarizeFilesystemTrace(events, tracedPaths(imagePaths))
@@ -124,7 +138,12 @@ export async function createDesktopScenario({ executorHome, resultDir, uiTimeout
     async cleanup() {
       await Promise.all([
         rm(tracePath, { force: true }),
-        rm(temp, { recursive: true, force: true }),
+        rm(temp, {
+          recursive: true,
+          force: true,
+          maxRetries: process.platform === 'win32' ? 20 : 0,
+          retryDelay: 100,
+        }),
       ])
     },
   }

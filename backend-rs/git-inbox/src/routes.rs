@@ -1,11 +1,11 @@
 use super::*;
 use brz_http_server::Body;
-use wegent_identity::auth::SessionUser;
+use wegent_identity::auth::RuntimeAccount;
 
 #[brz_http_server::get("/api/v1/git-connections/subscriptions")]
 async fn subscriptions(
     #[inject(state)] state: &GitInboxState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
 ) -> Result<Value, FastApiError> {
     let ids = store::run(
         store::redis(state)?,
@@ -38,7 +38,7 @@ async fn subscriptions(
 #[brz_http_server::post("/api/v1/git-connections/subscriptions")]
 async fn create(
     #[inject(state)] state: &GitInboxState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
     body: Value,
 ) -> Result<Value, FastApiError> {
     validate_source(&body["source"])?;
@@ -81,7 +81,7 @@ async fn create(
 #[brz_http_server::put("/api/v1/git-connections/subscriptions/:id")]
 async fn update(
     #[inject(state)] state: &GitInboxState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
     id: &str,
     mut body: Value,
 ) -> Result<Value, FastApiError> {
@@ -106,7 +106,7 @@ async fn update(
 #[brz_http_server::delete("/api/v1/git-connections/subscriptions/:id")]
 async fn remove(
     #[inject(state)] state: &GitInboxState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
     id: &str,
     body: Value,
 ) -> Result<Value, FastApiError> {
@@ -124,7 +124,7 @@ async fn remove(
 #[brz_http_server::post("/api/v1/git-connections/subscriptions/:id/events")]
 async fn events(
     #[inject(state)] state: &GitInboxState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
     id: &str,
     body: Value,
 ) -> Result<Value, FastApiError> {
@@ -160,7 +160,7 @@ async fn events(
 #[brz_http_server::post("/api/v1/git-connections/subscriptions/:id/ack")]
 async fn ack(
     #[inject(state)] state: &GitInboxState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
     id: &str,
     body: Value,
 ) -> Result<Value, FastApiError> {
@@ -182,7 +182,7 @@ async fn ack(
 #[brz_http_server::post("/api/v1/git-connections/subscriptions/:id/configuration")]
 async fn configuration(
     #[inject(state)] state: &GitInboxState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
     id: &str,
     body: Value,
 ) -> Result<Value, FastApiError> {

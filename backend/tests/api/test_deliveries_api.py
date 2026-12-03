@@ -1950,17 +1950,21 @@ def test_binding_task_preserves_started_or_finished_todo_status(
     assert item["version"] == created["version"]
 
 
+@pytest.mark.parametrize("use_device_key", [False, True])
 def test_runtime_task_can_narrow_project_context_to_todo(
     test_client: TestClient,
     test_token: str,
+    test_api_key,
     test_db: Session,
     test_user: User,
     delivery_project: CloudProject,
+    use_device_key: bool,
 ) -> None:
     task = {"deviceId": "local-device", "taskId": "project-context-task"}
+    runtime_headers = _auth(test_api_key[0] if use_device_key else test_token)
     project_binding = test_client.post(
         f"/api/v1/cloud-projects/{delivery_project.id}/tasks",
-        headers=_auth(test_token),
+        headers=runtime_headers,
         json=task,
     )
     assert project_binding.status_code == 201
@@ -1980,7 +1984,7 @@ def test_runtime_task_can_narrow_project_context_to_todo(
     ).json()
     todo_binding = test_client.post(
         f"/api/v1/loop-items/{item['id']}/tasks",
-        headers=_auth(test_token),
+        headers=runtime_headers,
         json=task,
     )
     assert todo_binding.status_code == 201
@@ -1990,6 +1994,33 @@ def test_runtime_task_can_narrow_project_context_to_todo(
     )
     assert str(narrowed.cloud_project_id) == str(delivery_project.id)
     assert loop_item.id == item["id"]
+    assert (
+        test_client.request(
+            "DELETE",
+            f"/api/v1/loop-items/{item['id']}/tasks",
+            headers=runtime_headers,
+            json=task,
+        ).status_code
+        == 204
+    )
+    assert (
+        test_client.post(
+            f"/api/v1/cloud-projects/{delivery_project.id}/tasks",
+            headers=runtime_headers,
+            json=task,
+        ).status_code
+        == 201
+    )
+    assert (
+        test_client.request(
+            "DELETE",
+            "/api/v1/runtime-tasks/cloud-context",
+            headers=runtime_headers,
+            json=task,
+        ).status_code
+        == 204
+    )
+    assert narrowed.unlinked_at is not None
 
 
 def test_delivery_submitter_becomes_collaborator_without_runtime_task(

@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createCollaborationTranslator } from '../i18n'
+import { browserMarkdownServices, MarkdownServicesProvider } from '../markdown/MarkdownServices'
 import { IssueDeliveryRow } from './IssueDeliveryRow'
 import { IssueDetailDeliveryView } from './IssueDetailDeliveryView'
 import { IssueDeliveries } from './IssueExecutionLists'
@@ -95,6 +96,43 @@ it('reports visible recipient details once and excludes the sender', () => {
   intersect(1)
   act(() => document.dispatchEvent(new Event('visibilitychange')))
   expect(onDeliveryDetailViewed).toHaveBeenCalledExactlyOnceWith(correlationId)
+})
+
+it('reports a delivery table copy only after a recipient writes it to the clipboard', async () => {
+  const onDeliveryContentCopied = vi.fn()
+  const copyText = vi.fn().mockResolvedValue(undefined)
+  const correlationId = '5ffd7ead-a9b6-4c02-a81f-59b06dfe5610'
+  async function copyAs(currentUserId: number) {
+    const model = {
+      props: { currentUserId },
+      item: { id: delivery.loop_item_id },
+      selectedDelivery: {
+        ...delivery,
+        delivery_correlation_id: correlationId,
+        markdown: '| A | B |\n|---|---|\n| 1 | 2 |',
+      },
+      extensions: { onDeliveryContentCopied },
+      t: translate,
+    } as unknown as IssueDetailModel
+    await act(async () =>
+      root.render(
+        <MarkdownServicesProvider value={{ ...browserMarkdownServices, copyText }}>
+          <IssueDetailDeliveryView model={model} />
+        </MarkdownServicesProvider>
+      )
+    )
+    const button = container.querySelector<HTMLButtonElement>(
+      '[data-testid="markdown-table-copy-button"]'
+    )
+    expect(button).toBeTruthy()
+    await act(async () => button!.click())
+  }
+  await copyAs(8)
+  copyText.mockRejectedValueOnce(new Error('Clipboard blocked'))
+  await copyAs(9)
+  expect(onDeliveryContentCopied).not.toHaveBeenCalled()
+  await copyAs(9)
+  expect(onDeliveryContentCopied).toHaveBeenCalledExactlyOnceWith(correlationId, 'table')
 })
 
 it('distinguishes multiple batches by contents, files, authors and time', async () => {

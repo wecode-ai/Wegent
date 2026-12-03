@@ -213,8 +213,8 @@ pub(super) fn default_extension_handler() -> DeviceExtensionRunner {
     DeviceExtensionRunner::new()
 }
 
-fn identity_url(backend_url: &str, auth_token: &str) -> Result<reqwest::Url, String> {
-    let mut url = reqwest::Url::parse(backend_url).map_err(|_| "Invalid extension backend URL")?;
+fn identity_url(backend_url: &str, auth_token: &str) -> Result<String, String> {
+    let url = reqwest::Url::parse(backend_url).map_err(|_| "Invalid extension backend URL")?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
         || !url.username().is_empty()
@@ -224,22 +224,8 @@ fn identity_url(backend_url: &str, auth_token: &str) -> Result<reqwest::Url, Str
     {
         return Err("Invalid extension backend URL".to_owned());
     }
-    let path = url.path().trim_end_matches('/');
-    if auth_token.trim().starts_with("wg-") {
-        let root = path
-            .strip_suffix("/api/v1")
-            .or_else(|| path.strip_suffix("/api"))
-            .unwrap_or(path);
-        url.set_path(&format!("{root}/api/devices/runtime-owner"));
-        return Ok(url);
-    }
-    let api = if path.ends_with("/api/v1") || path.ends_with("/api") {
-        path.to_owned()
-    } else {
-        format!("{path}/api")
-    };
-    url.set_path(&format!("{api}/users/me"));
-    Ok(url)
+    let path = crate::agents::backend_url::backend_identity_path(auth_token);
+    crate::agents::runtime_capabilities::api_url(backend_url, &format!("/api{path}"))
 }
 
 async fn run_script(
@@ -444,7 +430,7 @@ mod identity_url_tests {
             identity_url("http://localhost:8000/api/v1", "session-jwt")
                 .unwrap()
                 .as_str(),
-            "http://localhost:8000/api/v1/users/me"
+            "http://localhost:8000/api/users/me"
         );
     }
 

@@ -16,6 +16,11 @@
     "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
   },
   "order": 183000,
+  "paths": [
+    "wework/e2e/desktop/modules/cloud-attachment-flow.mjs",
+    "wework/e2e/desktop/modules/temporary-chat-file-preview.mjs",
+    "wework/e2e/desktop/scenarios/temporary-chat.scenario.mjs"
+  ],
   "ci": {
     "core": {
       "order": 130000,

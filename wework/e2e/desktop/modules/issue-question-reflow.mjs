@@ -49,13 +49,13 @@ export async function verifyIssueQuestionReflow(
       'The persisted Issue description did not match the editor draft'
     )
   }
-  const [readingViewport] = JSON.parse(await control.command('getElementMetrics', viewport))
+  const [{ height }] = JSON.parse(await control.command('getElementMetrics', viewport))
   const lineHeight = Number.parseFloat(
     await control.command('getComputedStyleValue', description, { value: 'line-height' })
   )
-  assert.ok(readingViewport.height > 0 && lineHeight > 0, 'Missing Issue reading geometry')
-  // Leave a full viewport of text below the two collapsed lines on every display.
-  const paragraphs = Math.ceil(readingViewport.height / lineHeight) + 2
+  assert.ok(height > 0 && lineHeight > 0, 'The viewport and description need measurable geometry')
+  // Cover the reading viewport plus the two lines retained when collapsed.
+  const paragraphs = Math.ceil(height / lineHeight) + 3
   await saveDescription(
     [
       originalDescription,

@@ -197,7 +197,7 @@ impl RuntimeWorkRpcHandler {
         }
         for task_id in previous {
             let mut changed = false;
-            self.store.update_task(&task_id, |link| {
+            self.store.update_task_without_snapshot(&task_id, |link| {
                 let before = native_execution_state(link);
                 if active.contains_key(&task_id) {
                     if before
