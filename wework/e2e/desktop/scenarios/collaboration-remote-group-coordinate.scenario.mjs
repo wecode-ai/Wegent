@@ -199,17 +199,17 @@ async function addAgent(control, request, projectId, name, prompt, timeoutMs, en
   await control.command('clickWhenEnabled', '[data-testid="wework-agent-resource-create"]', {
     timeoutMs,
   })
-  const agent = await waitForValue(
+  // Submission can finish after the click is acknowledged. Verify persistence after save.
+  await control.command('waitFor', '[data-testid="wework-agent-resource-creator"]', {
+    visible: false,
+    timeoutMs: timeoutMs * 2,
+  })
+  return waitForValue(
     () => request(`/api/v1/cloud-projects/${projectId}/chat-agents`),
     agents => agents.find(candidate => candidate.name === name),
     `Wework UI did not persist agent ${name}`,
     timeoutMs
   )
-  await control.command('waitFor', '[data-testid="wework-agent-resource-creator"]', {
-    visible: false,
-    timeoutMs,
-  })
-  return agent
 }
 
 async function createCoordinateGroup(control, request, projectId, timeoutMs) {
