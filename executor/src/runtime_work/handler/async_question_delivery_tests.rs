@@ -254,11 +254,16 @@ async fn settled_async_answer_is_admitted_after_local_cleanup() {
         [(false, false), (true, false), (false, true), (true, true)]
     {
         let (handler, root, execution) = completed_async_question();
+        let owner = handler
+            .turn_scheduler
+            .lock()
+            .unwrap()
+            .reservation_owner("task");
         if cleanup_before_answer {
             assert!(handler.finish_local_task("task", execution, None, "done"));
             assert!(!handler.is_active_local_task("task"));
             handler
-                .finish_command_execution("task", execution, None, None)
+                .finish_command_execution("task", execution, None, None, owner)
                 .await;
         }
 
@@ -278,7 +283,7 @@ async fn settled_async_answer_is_admitted_after_local_cleanup() {
             assert!(handler.finish_local_task("task", execution, None, "done"));
             assert!(!handler.is_active_local_task("task"));
             handler
-                .finish_command_execution("task", execution, None, None)
+                .finish_command_execution("task", execution, None, None, owner)
                 .await;
         }
 
@@ -302,7 +307,7 @@ async fn completed_async_question_releases_capacity_after_local_cleanup() {
         scheduler.settings = RuntimeSettings::uniform(2);
         scheduler
             .active_task_ids
-            .insert("capacity-blocker".into(), RuntimeTaskKind::Personal);
+            .insert("capacity-blocker".into(), RuntimeTaskKind::Personal.into());
         assert_eq!(scheduler.active_task_ids.len(), 2);
     }
 
@@ -351,7 +356,7 @@ fn completed_async_question() -> (RuntimeWorkRpcHandler, PathBuf, u64) {
         .lock()
         .unwrap()
         .active_task_ids
-        .insert("task".into(), RuntimeTaskKind::Personal);
+        .insert("task".into(), RuntimeTaskKind::Personal.into());
     let execution = start_test_execution(&handler, "task");
     handler.route_codex_notification(
         CodexNotification::from(json!({"method":"turn/started", "params": {

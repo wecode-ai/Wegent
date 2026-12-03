@@ -100,6 +100,41 @@ describe("IssueConversationDrawers", () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the Issue open when a new request arrives during dismissal', async () => {
+    const close = vi.fn()
+    const exit = Promise.withResolvers<void>()
+    const animation = { playState: 'running', finished: exit.promise }
+    const draw = (openRequestKey: string) => (
+      <IssueConversationDrawers
+        label="Issue detail"
+        conversation={null}
+        openRequestKey={openRequestKey}
+        onClose={close}
+        onCloseConversation={vi.fn()}
+      >
+        {requestClose => <button onClick={requestClose}>Close</button>}
+      </IssueConversationDrawers>
+    )
+    await act(async () => root.render(draw('first-request')))
+    Element.prototype.getAnimations = vi.fn(() => [animation] as unknown as Animation[])
+
+    await act(async () => container.querySelector('button')?.click())
+    const drawer = container.querySelector('[data-testid="issue-conversation-drawers"]')
+    expect(drawer?.hasAttribute('inert')).toBe(true)
+
+    await act(async () => root.render(draw('second-request')))
+    expect(drawer?.hasAttribute('inert')).toBe(false)
+
+    await act(async () => {
+      animation.playState = 'finished'
+      exit.resolve()
+    })
+    expect(close).not.toHaveBeenCalled()
+
+    await act(async () => container.querySelector('button')?.click())
+    expect(close).toHaveBeenCalledOnce()
+  })
+
   it("commits a dismiss once when the parent supplies a new onClose on every render", async () => {
     const close = vi.fn();
     const onCloseIdentities = new Set<() => void>();

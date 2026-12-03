@@ -28,7 +28,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn list_configured_marketplaces(&self) -> Result<Value, AppIpcError> {
-        let _guard = codex_app_server_restart_gate().lock().await;
+        let _guard = codex_app_server_restart_gate().write().await;
         let config = self.read_marketplace_config().await?;
         configured_marketplace_entries(&config, &crate::agents::wework_codex_home())
     }
@@ -62,7 +62,7 @@ impl RuntimeWorkRpcHandler {
             .codex_app_server
             .read_git_marketplace_versions(&name, source, reference, &sparse_paths)
             .await;
-        let _guard = codex_app_server_restart_gate().lock().await;
+        let _guard = codex_app_server_restart_gate().write().await;
         let current = self.read_marketplace_config().await?;
         confirmed_marketplace_source(&current, &name, &source_revision)?;
         let versions = preview.map_err(marketplace_management_error)?;
@@ -112,7 +112,7 @@ impl RuntimeWorkRpcHandler {
         };
         let mut reviewed = {
             let _marketplace = self.bundled_plugin_marketplace_reconciliation.lock().await;
-            let _native = codex_app_server_restart_gate().lock().await;
+            let _native = codex_app_server_restart_gate().write().await;
             let (_, installed) = read_installations().await?;
             confirm_marketplace_plugins(&installed, confirmed)?;
             confirm_marketplace_installations_revision(&installed, &installations_revision)?;
@@ -126,7 +126,7 @@ impl RuntimeWorkRpcHandler {
         loop {
             let config = {
                 let _marketplace = self.bundled_plugin_marketplace_reconciliation.lock().await;
-                let _native = codex_app_server_restart_gate().lock().await;
+                let _native = codex_app_server_restart_gate().write().await;
                 let (config, installed) = read_installations().await?;
                 confirm_reviewed_marketplace_packages(&reviewed, &installed)?;
                 if reviewed.is_empty() {
@@ -172,7 +172,7 @@ impl RuntimeWorkRpcHandler {
                 }
             }
             let _marketplace = self.bundled_plugin_marketplace_reconciliation.lock().await;
-            let _native = codex_app_server_restart_gate().lock().await;
+            let _native = codex_app_server_restart_gate().write().await;
             let (_, installed) = read_installations().await?;
             confirm_reviewed_marketplace_packages(&reviewed, &installed)?;
             self.codex_app_server

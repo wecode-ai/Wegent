@@ -232,7 +232,7 @@ mod stand_in_work;
 mod stand_in_workspace;
 mod submitted_model;
 mod supervisor;
-use concurrency::{RuntimeSettings, RuntimeTaskKind, RuntimeTurnScheduler};
+use concurrency::{ReservationOwner, RuntimeSettings, RuntimeTaskKind, RuntimeTurnScheduler};
 
 mod generated_issue_title;
 mod system;
@@ -752,6 +752,7 @@ struct ScheduledTurnGuard {
     handler: RuntimeWorkRpcHandler,
     local_task_id: String,
     execution_id: u64,
+    reservation_owner: Option<ReservationOwner>,
     disposition: Mutex<TurnDisposition>,
 }
 
@@ -779,6 +780,7 @@ struct PreparedShell<'a> {
     session: String,
     journal_session: String,
     command: Option<String>,
+    reservation_owner: Option<ReservationOwner>,
     platform: Option<Arc<dyn wegent_execution_contracts::ipc::PlatformTurn>>,
     run: ShellLaunch<'a>,
 }
@@ -788,6 +790,7 @@ impl<'a> PreparedShell<'a> {
         session: String,
         journal_session: String,
         command: Option<String>,
+        reservation_owner: Option<ReservationOwner>,
         platform: Option<Arc<dyn wegent_execution_contracts::ipc::PlatformTurn>>,
         prepare: impl FnOnce(u64, oneshot::Receiver<()>, Arc<ScheduledTurnGuard>) -> F + 'a,
     ) -> Self {
@@ -795,6 +798,7 @@ impl<'a> PreparedShell<'a> {
             session,
             journal_session,
             command,
+            reservation_owner,
             platform,
             run: Box::new(move |generation, rx, guard| Box::pin(prepare(generation, rx, guard))),
         }
@@ -827,11 +831,13 @@ impl ScheduledTurnGuard {
         local_task_id: String,
         execution_id: u64,
         command_id: Option<String>,
+        reservation_owner: Option<ReservationOwner>,
     ) -> Self {
         Self {
             handler,
             local_task_id,
             execution_id,
+            reservation_owner,
             disposition: Mutex::new(TurnDisposition {
                 transferred: false,
                 command_id,
@@ -883,6 +889,7 @@ impl Drop for ScheduledTurnGuard {
         let handler = self.handler.clone();
         let local_task_id = self.local_task_id.clone();
         let execution_id = self.execution_id;
+        let reservation_owner = self.reservation_owner;
         let command_id = disposition.command_id.take();
         let command_outcome = disposition.outcome.take();
         let terminal = disposition.terminal.take();
@@ -894,6 +901,7 @@ impl Drop for ScheduledTurnGuard {
                         execution_id,
                         command_id.as_deref(),
                         command_outcome,
+                        reservation_owner,
                     )
                     .await;
                 if let Some(id) = command_id {
@@ -1561,9 +1569,9 @@ fn should_resume_persisted_turns_before_rpc(method: &str) -> bool {
     )
 }
 
-fn codex_app_server_restart_gate() -> &'static AsyncMutex<()> {
-    static GATE: OnceLock<AsyncMutex<()>> = OnceLock::new();
-    GATE.get_or_init(|| AsyncMutex::new(()))
+fn codex_app_server_restart_gate() -> &'static tokio::sync::RwLock<()> {
+    static GATE: OnceLock<tokio::sync::RwLock<()>> = OnceLock::new();
+    GATE.get_or_init(|| tokio::sync::RwLock::new(()))
 }
 
 include!("handler/helpers.rs");
