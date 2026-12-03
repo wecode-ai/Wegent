@@ -1,7 +1,7 @@
 //! Instance binding and whole-profile lifecycle transitions are durable and versioned.
 use super::personal_stand_in::{
-    personal_snapshot, read_personal, stamp_project_enabled, stamp_stand_in_connections,
-    write_personal,
+    personal_snapshot, read_personal, source_uses_ordered_boundary, stamp_project_enabled,
+    stamp_stand_in_connections, write_personal,
 };
 use super::*;
 
@@ -34,6 +34,7 @@ fn legacy_stopping_matches(binding: &Value, user: i64, device: &str) -> bool {
 pub(super) fn preserve_lifecycle_on_save(
     previous: &Value,
     value: &mut Value,
+    transfer_role_id: Option<&str>,
 ) -> Result<(), TaskRuntimeError> {
     if previous["lifecycle"]["status"].is_null() {
         value.as_object_mut().unwrap().remove("lifecycle");
@@ -45,7 +46,7 @@ pub(super) fn preserve_lifecycle_on_save(
         }
         return Ok(());
     }
-    validate_inactive_portable_import(previous, value)?;
+    validate_inactive_portable_import(previous, value, transfer_role_id)?;
     let mut lifecycle = previous["lifecycle"].clone();
     if value["primary"].is_null() {
         value["primary"] = previous["primary"].clone();
@@ -93,6 +94,7 @@ fn configured_enablement(
 fn validate_inactive_portable_import(
     previous: &Value,
     value: &Value,
+    transfer_role_id: Option<&str>,
 ) -> Result<(), TaskRuntimeError> {
     fn index_roles(roles: &[Value]) -> HashMap<&str, &Value> {
         roles
@@ -113,7 +115,10 @@ fn validate_inactive_portable_import(
                         || old_role["executionDeviceId"] != role["executionDeviceId"]
                 })
     });
-    if !imports_role && value.get("transferredTeamDefinition").is_none() {
+    if !imports_role
+        && transfer_role_id.is_none()
+        && value.get("transferredTeamDefinition").is_none()
+    {
         return Ok(());
     }
     let incoming = index_roles(roles);
@@ -143,6 +148,45 @@ fn validate_inactive_portable_import(
         return Err(TaskRuntimeError::Invalid("A stopped stand-in accepts only disabled portable imports without changing existing configuration".into()));
     }
     Ok(())
+}
+
+fn restore_intake(identity: &mut Value, enabled: bool) {
+    identity["enabled"] = json!(enabled);
+    if enabled {
+        // The collector initializes a new boundary after the resume commits.
+        for source in identity
+            .get_mut("connections")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if source_uses_ordered_boundary(source) {
+                source.as_object_mut().unwrap().remove("boundary");
+            }
+        }
+    }
+}
+
+fn restore_stand_in_configuration(settings: &mut Value) {
+    let lifecycle = settings
+        .as_object_mut()
+        .unwrap()
+        .remove("lifecycle")
+        .unwrap();
+    restore_intake(
+        &mut settings["primary"],
+        lifecycle["primaryEnabled"] == true,
+    );
+    let enabled: HashSet<_> = lifecycle["enabledRoles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    for role in settings["roles"].as_array_mut().into_iter().flatten() {
+        let enabled = role["id"].as_str().is_some_and(|id| enabled.contains(id));
+        restore_intake(role, enabled);
+    }
 }
 
 impl LocalTaskStore {
@@ -358,67 +402,10 @@ impl LocalTaskStore {
         expected_version: Option<i64>,
         instance_device: Option<&str>,
     ) -> Result<Value, TaskRuntimeError> {
-        self.transition_stand_in(
-            user,
-            device,
-            operation,
-            expected_version,
-            instance_device,
-            None,
-        )
-    }
-
-    pub fn stand_in_resume_configuration(mut settings: Value) -> Value {
-        settings["primary"]["enabled"] = settings["lifecycle"]["primaryEnabled"].clone();
-        let enabled: HashSet<_> = settings["lifecycle"]["enabledRoles"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect();
-        for role in settings["roles"].as_array_mut().into_iter().flatten() {
-            role["enabled"] = json!(role["id"].as_str().is_some_and(|id| enabled.contains(id)));
-        }
-        settings.as_object_mut().unwrap().remove("lifecycle");
-        settings
-    }
-
-    pub fn resume_personal_stand_in(
-        &self,
-        user: i64,
-        device: &str,
-        expected_version: Option<i64>,
-        instance_device: Option<&str>,
-        prepared: Value,
-    ) -> Result<Value, TaskRuntimeError> {
-        self.transition_stand_in(
-            user,
-            device,
-            "start",
-            expected_version,
-            instance_device,
-            Some(prepared),
-        )
-    }
-
-    fn transition_stand_in(
-        &self,
-        user: i64,
-        device: &str,
-        operation: &str,
-        expected_version: Option<i64>,
-        instance_device: Option<&str>,
-        prepared: Option<Value>,
-    ) -> Result<Value, TaskRuntimeError> {
         let mut guard = self.connection()?;
         let transaction = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (previous, needs_persistence) = personal_snapshot(&transaction, user, device)?;
-        if expected_version.is_some_and(|version| previous["version"] != version)
-            || prepared
-                .as_ref()
-                .is_some_and(|profile| profile["version"] != previous["version"])
-        {
+        if expected_version.is_some_and(|version| previous["version"] != version) {
             return Err(TaskRuntimeError::VersionConflict);
         }
         if operation == "start" && expected_version.is_some() {
@@ -476,8 +463,7 @@ impl LocalTaskStore {
                     ));
                 }
                 if settings["lifecycle"]["status"] == "stopped" {
-                    settings =
-                        prepared.unwrap_or_else(|| Self::stand_in_resume_configuration(settings));
+                    restore_stand_in_configuration(&mut settings);
                 }
             }
             _ => {
@@ -1043,6 +1029,55 @@ mod tests {
     }
 
     #[test]
+    fn explicit_portable_transfer_cannot_edit_an_existing_stopped_role_without_a_team() {
+        use crate::task_runtime::personal_stand_in::{empty_role, VerifiedPersonalSettings};
+
+        let root = tempfile::tempdir().unwrap();
+        let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
+        let mut settings = store.personal_stand_in(7, "mac").unwrap();
+        let mut role = empty_role("imported", "mac");
+        role["migrationSource"] = json!("other-device");
+        settings["roles"] = json!([role]);
+        store.save_personal_stand_in(7, "mac", settings).unwrap();
+        store
+            .transition_personal_stand_in(7, "mac", "stop")
+            .unwrap();
+        let stopped = store
+            .transition_personal_stand_in(7, "mac", "stopped")
+            .unwrap();
+
+        let mut edit = stopped.clone();
+        edit["roles"][0]["name"] = json!("Edited role");
+        edit["roles"][0]["configuredEnabled"] = json!(true);
+        assert!(store
+            .validate_personal_settings_for_device_owner(
+                7,
+                "mac",
+                edit.clone(),
+                false,
+                Some("imported")
+            )
+            .is_err());
+        assert!(store
+            .save_verified_personal_settings(
+                7,
+                "mac",
+                None,
+                edit.clone(),
+                VerifiedPersonalSettings {
+                    transfer_role_id: Some("imported"),
+                    ..Default::default()
+                }
+            )
+            .is_err());
+        assert_eq!(store.read_personal_stand_in(7, "mac").unwrap(), stopped);
+
+        let edited = store.save_personal_stand_in(7, "mac", edit).unwrap();
+        assert_eq!(edited["roles"][0]["name"], "Edited role");
+        assert_eq!(edited["lifecycle"]["enabledRoles"], json!(["imported"]));
+    }
+
+    #[test]
     fn settings_edits_persist_during_stop_without_releasing_the_stop() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("tasks.sqlite");
@@ -1086,18 +1121,18 @@ mod tests {
         stopped["roles"][0]["connections"] = json!([{
             "providerId": crate::task_runtime::personal_stand_in::EMAIL_PROVIDER,
             "profile": "account", "kind": "inbox", "id": "INBOX", "name": "Mailbox",
+            "boundary": {"partition": "mailbox", "sequence": 42},
             "policy": {"automatic": true, "askBeforeAct": true}
         }]);
         let saved = store.save_personal_stand_in(7, "mac", stopped).unwrap();
         assert_eq!(saved["lifecycle"]["status"], "stopped");
         assert_eq!(saved["roles"][0]["enabled"], false);
-        let mut prepared = LocalTaskStore::stand_in_resume_configuration(saved);
-        let boundary = json!({"partition":"mailbox","sequence":42});
-        prepared["roles"][0]["connections"][0]["boundary"] = boundary.clone();
         let resumed = store
-            .resume_personal_stand_in(7, "mac", None, None, prepared)
+            .transition_personal_stand_in(7, "mac", "start")
             .unwrap();
-        assert_eq!(resumed["roles"][0]["connections"][0]["boundary"], boundary);
+        assert!(resumed["roles"][0]["connections"][0]
+            .get("boundary")
+            .is_none());
         assert_eq!(resumed["roles"][0]["enabled"], true);
         assert_eq!(
             resumed["roles"][0]["prompt"],

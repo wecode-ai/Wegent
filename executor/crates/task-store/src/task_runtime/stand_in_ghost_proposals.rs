@@ -714,8 +714,8 @@ impl LocalTaskStore {
                 &profile_device,
                 settings,
                 super::personal_stand_in::StandInSaveOptions {
-                    workspace_owner: false,
                     backend,
+                    ..Default::default()
                 },
             )?;
         }

@@ -2,14 +2,16 @@
 use super::stand_in::settings_error;
 use super::*;
 use crate::task_runtime::personal_stand_in::{
-    requires_dingtalk_delegation, source_collection_namespace, source_provider,
-    stand_in_collection_connection, stand_in_connection, stand_in_identities,
+    ordered_boundary_position, requires_dingtalk_delegation, source_collection_namespace,
+    source_provider, source_uses_ordered_boundary, stand_in_collection_connection,
+    stand_in_connection, stand_in_identities,
 };
 use crate::task_runtime::stand_in_projection::project_visible_work;
 
 #[derive(Clone, Copy)]
 enum ConnectionSubscriber {
     Assistant,
+    OrderedConnectionActivation,
     Conversation,
     Observations,
     SidebarLease,
@@ -19,7 +21,7 @@ enum ConnectionSubscriber {
 #[derive(Default)]
 pub(super) struct ConnectionSubscribers {
     maintenance_at: i64,
-    jobs: [Option<tokio::task::JoinHandle<()>>; 5],
+    jobs: [Option<tokio::task::JoinHandle<()>>; 6],
 }
 
 impl RuntimeWorkRpcHandler {
@@ -59,6 +61,10 @@ impl RuntimeWorkRpcHandler {
         let maintenance = Self::connection_maintenance_due(&mut subscribers.maintenance_at, now);
         for (kind, enabled) in [
             (ConnectionSubscriber::Assistant, maintenance),
+            (
+                ConnectionSubscriber::OrderedConnectionActivation,
+                maintenance,
+            ),
             (ConnectionSubscriber::Conversation, true),
             (ConnectionSubscriber::Observations, true),
             (ConnectionSubscriber::SidebarLease, maintenance),
@@ -76,6 +82,9 @@ impl RuntimeWorkRpcHandler {
             subscribers.jobs[index] = Some(runtime.spawn(async move {
                 let result = match kind {
                     ConnectionSubscriber::Assistant => handler.poll_connection_stand_ins().await,
+                    ConnectionSubscriber::OrderedConnectionActivation => {
+                        handler.poll_ordered_connection_activations().await
+                    }
                     ConnectionSubscriber::Conversation => {
                         handler
                             .dispatch_conversation_connection_events(maintenance, true)
@@ -113,6 +122,29 @@ impl RuntimeWorkRpcHandler {
                     "Stand-in Git disconnection reconciliation deferred",
                     &[("code", error.code)],
                 );
+            }
+        }
+        Ok(())
+    }
+
+    async fn poll_ordered_connection_activations(&self) -> Result<(), AppIpcError> {
+        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        for settings in store
+            .all_personal_stand_ins(&self.device_id)
+            .map_err(settings_error)?
+        {
+            let user = settings["userId"].as_i64().unwrap_or_default();
+            if stand_in_identities(&settings)
+                .iter()
+                .filter(|identity| self.stand_in_role_runs_here(identity))
+                .any(|identity| pending_ordered_sources(identity).next().is_some())
+            {
+                if let Err(error) = self.reconcile_ordered_connections(&store, user).await {
+                    log_executor_event(
+                        "Stand-in source reconciliation deferred",
+                        &[("code", error.code)],
+                    );
+                }
             }
         }
         Ok(())
@@ -209,6 +241,85 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    async fn reconcile_ordered_connections(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+    ) -> Result<(), AppIpcError> {
+        // Use the settings lock order and re-read after acquiring both locks. A stop or
+        // settings save cannot race with the remote receiver change for this profile.
+        let git = self.task_send_gate(&format!("stand-in-git-settings:{user}"));
+        let _git = git.lock().await;
+        let processing = self.task_send_gate(&format!("stand-in-processing:{user}"));
+        let _processing = processing.lock().await;
+        let mut settings = store
+            .read_personal_stand_in(user, &self.device_id)
+            .map_err(settings_error)?;
+        if !settings["lifecycle"]["status"].is_null() {
+            return Ok(());
+        }
+        self.verify_local_stand_in_owner(user)?;
+        let version = settings["version"].clone();
+        let mut changed = false;
+        for role in settings["roles"].as_array_mut().into_iter().flatten() {
+            if self.stand_in_role_runs_here(role) {
+                changed |= self
+                    .reconcile_ordered_sources(store, user, &version, role)
+                    .await?;
+            }
+        }
+        if let Some(primary) = settings.get_mut("primary") {
+            changed |= self
+                .reconcile_ordered_sources(store, user, &version, primary)
+                .await?;
+        }
+        if changed {
+            store
+                .save_personal_stand_in(user, &self.device_id, settings)
+                .map_err(settings_error)?;
+        }
+        Ok(())
+    }
+
+    async fn reconcile_ordered_sources(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+        version: &Value,
+        role: &mut Value,
+    ) -> Result<bool, AppIpcError> {
+        if role["enabled"] != true {
+            return Ok(false);
+        }
+        let mut changed = false;
+        for source in role
+            .get_mut("connections")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+            .filter(|source| needs_ordered_connection(source))
+        {
+            let state = read_collection_state(store, user, source)?;
+            if collection_retry_pending(&state, version) {
+                continue;
+            }
+            let previous = source.clone();
+            let result = async {
+                self.prepare_ordered_connection_transport(source).await?;
+                self.initialize_ordered_connection(source).await
+            }
+            .await;
+            match result {
+                Ok(boundary) => source["boundary"] = boundary,
+                Err(error) => {
+                    save_collection_result(store, user, source, version, &state, Err(error))?
+                }
+            }
+            changed |= *source != previous;
+        }
+        Ok(changed)
+    }
+
     async fn poll_stand_in_connection_source(
         &self,
         store: &LocalTaskStore,
@@ -217,15 +328,7 @@ impl RuntimeWorkRpcHandler {
         roles: &[Value],
         version: &Value,
     ) -> Result<(), AppIpcError> {
-        let mut state = store
-            .stand_in_source(user, source)
-            .map_err(settings_error)?;
-        if ["enabledAfter", "generation", "subscriptionId"]
-            .into_iter()
-            .any(|key| state["source"][key] != source[key])
-        {
-            state = Value::Null;
-        }
+        let state = read_collection_state(store, user, source)?;
         // Older versions could leave this source waiting an hour on the same timed-out query.
         let legacy_timeout = is_dingtalk_group_timeout(source, &state["error"]["code"])
             && state["checkpoint"]["windowMinutes"].is_null();
@@ -474,7 +577,7 @@ fn collection_sources(
         .filter(|identity| identity["enabled"] == true)
     {
         for source in identity["connections"].as_array().into_iter().flatten() {
-            if requires_dingtalk_delegation(identity, source) {
+            if requires_dingtalk_delegation(identity, source) || needs_ordered_connection(source) {
                 continue;
             }
             let key = json!([
@@ -493,6 +596,37 @@ fn collection_sources(
         }
     }
     sources
+}
+
+fn needs_ordered_connection(source: &Value) -> bool {
+    source_uses_ordered_boundary(source)
+        && (source["pendingTakeover"] == true
+            || ordered_boundary_position(&source["boundary"]).is_none())
+}
+
+fn pending_ordered_sources(identity: &Value) -> impl Iterator<Item = &Value> {
+    identity["connections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|source| identity["enabled"] == true && needs_ordered_connection(source))
+}
+
+fn read_collection_state(
+    store: &LocalTaskStore,
+    user: i64,
+    source: &Value,
+) -> Result<Value, AppIpcError> {
+    let state = store
+        .stand_in_source(user, source)
+        .map_err(settings_error)?;
+    if ["enabledAfter", "generation", "subscriptionId"]
+        .into_iter()
+        .any(|key| state["source"][key] != source[key])
+    {
+        return Ok(Value::Null);
+    }
+    Ok(state)
 }
 
 fn concrete_connection_source(source: &Value, message: &Value) -> Result<Value, AppIpcError> {
@@ -713,18 +847,13 @@ pub(super) fn git_message_is_echo(
 
 // Keep existing intake policy separate from generic subscription initialization receipts.
 pub(super) fn source_accepts_message(source: &Value, message: &Value) -> bool {
-    if source_provider(source) == crate::task_runtime::personal_stand_in::EMAIL_PROVIDER
-        || (source_provider(source).starts_with(super::super::git_connections::PACKAGE)
-            && super::super::git_connections::uses_webhook(source))
-    {
-        let boundary = &source["boundary"];
-        let position = &message["position"];
-        return boundary["partition"].is_string()
-            && boundary["partition"] == position["partition"]
-            && boundary["sequence"]
-                .as_u64()
-                .zip(position["sequence"].as_u64())
-                .is_some_and(|(start, received)| received > start);
+    if source_uses_ordered_boundary(source) {
+        return source["pendingTakeover"] != true
+            && ordered_boundary_position(&source["boundary"])
+                .zip(ordered_boundary_position(&message["position"]))
+                .is_some_and(|((partition, start), (received_partition, received))| {
+                    partition == received_partition && received > start
+                });
     }
     source["enabledAfter"]
         .as_str()

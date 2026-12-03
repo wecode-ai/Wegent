@@ -142,10 +142,7 @@ impl LocalTaskStore {
             user,
             device,
             settings.clone(),
-            super::personal_stand_in::StandInSaveOptions {
-                workspace_owner: false,
-                backend: None,
-            },
+            Default::default(),
         )?;
         connection.execute_batch(
             "ROLLBACK TO validate_stand_in_proposal; RELEASE validate_stand_in_proposal",
@@ -208,8 +205,8 @@ impl LocalTaskStore {
                 device,
                 next,
                 super::personal_stand_in::StandInSaveOptions {
-                    workspace_owner: false,
                     backend,
+                    ..Default::default()
                 },
             )?
         } else {

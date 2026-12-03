@@ -19,8 +19,9 @@ pub use share_sync::AssistantShareCopyReceipt;
 #[path = "personal_stand_in_teams.rs"]
 mod teams;
 pub use connections::{
-    connection_memory_scope, issue_training_source, source_collection_namespace, source_namespace,
-    source_provider, stand_in_collection_connection, stand_in_connection, training_memory_scope,
+    connection_memory_scope, issue_training_source, ordered_boundary_position,
+    source_collection_namespace, source_namespace, source_provider, source_uses_ordered_boundary,
+    stand_in_collection_connection, stand_in_connection, training_memory_scope,
     training_source_granted,
 };
 pub use teams::{stand_in_team, supports_role_delegation, team_scope_id, StandInTeam};
@@ -690,6 +691,7 @@ pub fn project_policy(role: &Value, project: &str, store: &str) -> Value {
 #[derive(Default)]
 pub struct VerifiedPersonalSettings<'a> {
     pub workspace_owner: bool,
+    pub transfer_role_id: Option<&'a str>,
     pub copy_team_role_id: Option<&'a str>,
     pub copy_team_prompt: Option<bool>,
     pub owned_team: Option<&'a Value>,
@@ -709,10 +711,11 @@ fn retire_dingtalk_delegation(identity: &mut Value) {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct StandInSaveOptions<'a> {
     pub(super) workspace_owner: bool,
     pub(super) backend: Option<&'a str>,
+    pub(super) transfer_role_id: Option<&'a str>,
 }
 
 impl LocalTaskStore {
@@ -867,6 +870,7 @@ impl LocalTaskStore {
             StandInSaveOptions {
                 workspace_owner: verified.workspace_owner,
                 backend,
+                transfer_role_id: verified.transfer_role_id,
             },
         )?;
         connection.commit()?;
@@ -927,7 +931,7 @@ impl LocalTaskStore {
         device: &str,
         value: Value,
     ) -> Result<Value, TaskRuntimeError> {
-        self.validate_personal_settings_for_device_owner(user, device, value, false)
+        self.validate_personal_settings_for_device_owner(user, device, value, false, None)
     }
 
     pub fn validate_personal_settings_for_device_owner(
@@ -936,6 +940,7 @@ impl LocalTaskStore {
         device: &str,
         value: Value,
         workspace_owner: bool,
+        transfer_role_id: Option<&str>,
     ) -> Result<Value, TaskRuntimeError> {
         let mut guard = self.connection()?;
         let transaction = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -947,6 +952,7 @@ impl LocalTaskStore {
             StandInSaveOptions {
                 workspace_owner,
                 backend: None,
+                transfer_role_id,
             },
         );
         transaction.rollback()?;
@@ -1028,7 +1034,11 @@ impl LocalTaskStore {
         if value["version"] != previous["version"] {
             return Err(TaskRuntimeError::VersionConflict);
         }
-        super::stand_in_lifecycle::preserve_lifecycle_on_save(&previous, &mut value)?;
+        super::stand_in_lifecycle::preserve_lifecycle_on_save(
+            &previous,
+            &mut value,
+            options.transfer_role_id,
+        )?;
         if let Some(routes) = previous.get("delegationRoutes") {
             value["delegationRoutes"] = routes.clone();
         } else if let Some(fields) = value.as_object_mut() {

@@ -1,6 +1,106 @@
 use super::*;
 
 #[test]
+fn resumed_mailbox_retries_initialization_before_collecting_events() {
+    crate::test_env::run_with_executor_home(async {
+        let root = tempfile::tempdir().unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let app = axum::Router::new().route(
+                "/wework/connections/v1/rpc",
+                axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                    let mut recorded = recorded.lock().unwrap();
+                    let method = body["method"].as_str().unwrap().to_owned();
+                    recorded.push(method.clone());
+                    let response = match method.as_str() {
+                        "initialize" if recorded.len() == 1 => json!({"ok":false,
+                            "error":{"code":"email_connection_failed","message":"Mailbox unavailable"}}),
+                        "initialize" => json!({"ok":true,"result":{"partition":"mailbox","sequence":50}}),
+                        "collectObservation" => json!({"ok":true,"result":{"events":[],
+                            "nextCheckpoint":{"cursor":51}}}),
+                        _ => panic!("Unexpected connection operation {method}"),
+                    };
+                    async move { axum::Json(response) }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut handler = RuntimeWorkRpcHandler::new("mac", "/bin/false");
+        handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+        handler
+            .configure_connection_host(json!({
+                "url":format!("http://{address}/wework/connections/v1/rpc"),"token":"a".repeat(64)
+            }))
+            .unwrap();
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        let mut settings = store.personal_stand_in(7, "mac").unwrap();
+        let source = json!({"providerId":crate::task_runtime::personal_stand_in::EMAIL_PROVIDER,
+                "profile":"account","kind":"inbox","id":"INBOX","name":"Mailbox",
+                "policy":{"automatic":false,"askBeforeAct":true}});
+        settings["primary"] = json!({"enabled":true,"prompt":"","preferences":"",
+                "connections":[source.clone()]});
+        store.save_personal_stand_in(7, "mac", settings).unwrap();
+        store
+            .transition_personal_stand_in(7, "mac", "stop")
+            .unwrap();
+        let stopped = store
+            .transition_personal_stand_in(7, "mac", "stopped")
+            .unwrap();
+        let target = json!({"userId":7,"deviceId":"mac"});
+        let marked = handler
+            .stand_in_binding(json!({"operation":"markStoppingWithGeneration","target":target}))
+            .unwrap();
+        let start =
+            json!({"userId":7,"operation":"startIfVersion","expectedVersion":stopped["version"]});
+        assert_eq!(
+            handler
+                .personal_stand_in_lifecycle(start.clone())
+                .await
+                .unwrap_err()
+                .code,
+            "version_conflict"
+        );
+        assert!(calls.lock().unwrap().is_empty());
+        handler
+            .stand_in_binding(
+                json!({"operation":"clearStoppingIfGeneration","target":target,
+                "version":marked["stoppingTargetGenerations"]["7:mac"]}),
+            )
+            .unwrap();
+        handler.personal_stand_in_lifecycle(start).await.unwrap();
+        assert!(calls.lock().unwrap().is_empty());
+
+        handler.poll_ordered_connection_activations().await.unwrap();
+        handler.poll_connection_stand_ins().await.unwrap();
+        assert_eq!(*calls.lock().unwrap(), ["initialize"]);
+        let failure = store.stand_in_source(7, &source).unwrap();
+        assert_eq!(failure["error"]["code"], "email_connection_failed");
+        assert_eq!(failure["error"]["retryable"], true);
+        assert!(failure.get("checkpoint").is_none());
+
+        handler.poll_ordered_connection_activations().await.unwrap();
+        handler.poll_connection_stand_ins().await.unwrap();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["initialize", "initialize", "collectObservation"]
+        );
+        let saved = store.read_personal_stand_in(7, "mac").unwrap();
+        let grant = &saved["primary"]["connections"][0];
+        assert!(source_accepts_message(
+            grant,
+            &json!({"position":{"partition":"mailbox","sequence":51}})
+        ));
+        assert!(!source_accepts_message(
+            grant,
+            &json!({"position":{"partition":"mailbox","sequence":50}})
+        ));
+        assert!(store.stand_in_source_errors(7).unwrap().is_empty());
+        server.abort();
+    });
+}
+
+#[test]
 fn every_collection_failure_resumes_without_editing_settings_or_discarding_progress() {
     let root = tempfile::tempdir().unwrap();
     let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();

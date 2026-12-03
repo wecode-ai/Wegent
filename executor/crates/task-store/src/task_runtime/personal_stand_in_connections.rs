@@ -1,6 +1,21 @@
 //! Connection configuration validation and current intake membership.
 use super::*;
 
+pub fn source_uses_ordered_boundary(source: &Value) -> bool {
+    let provider = source_provider(source);
+    provider == EMAIL_PROVIDER
+        || (provider.starts_with("@wegent/dsh-connection-git/")
+            && source["kind"] == "repository"
+            && source["transport"] != "cli")
+}
+
+pub fn ordered_boundary_position(boundary: &Value) -> Option<(&str, u64)> {
+    Some((
+        boundary["partition"].as_str()?,
+        boundary["sequence"].as_u64()?,
+    ))
+}
+
 /// Validate source identities, handling policies and project scopes before persistence.
 pub(super) fn validate_connections(role: &Value) -> Result<(), TaskRuntimeError> {
     if role
