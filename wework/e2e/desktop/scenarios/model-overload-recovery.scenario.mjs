@@ -11,6 +11,7 @@ import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.
 import { handleEmptyReplyPrediction } from '../modules/response-protocol.mjs'
 import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
 import { createCodexProtocolGate } from '../modules/codex-protocol-gate.mjs'
+import { shellCommandResponse } from '../modules/shell-command-response.mjs'
 
 const WORKBENCH = '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
 const COMPOSER = `${WORKBENCH} [data-testid="chat-message-input"][contenteditable="true"]`
@@ -53,54 +54,6 @@ function overloaded(id) {
       },
     },
   }
-}
-
-function toolEvents(id, body, workspacePath) {
-  const execNamespace = (body.input ?? [])
-    .filter(item => item.type === 'additional_tools')
-    .flatMap(item => item.tools ?? [])
-    .find(tool => tool.type === 'namespace' && tool.tools?.some(child => child.name === 'exec'))
-  const command = `echo ${TOOL_MARKER}`
-  if (execNamespace) {
-    const exec = execNamespace.tools.find(tool => tool.name === 'exec')
-    assert.ok(exec.description.includes('exec_command'), 'Code mode did not advertise exec_command')
-    return [
-      {
-        type: 'response.output_item.done',
-        output_index: 0,
-        item: {
-          id: `${id}-call`,
-          type: 'custom_tool_call',
-          call_id: CALL_ID,
-          namespace: execNamespace.name,
-          name: 'exec',
-          input: `text(await tools.exec_command(${JSON.stringify({ cmd: command, workdir: workspacePath, yield_time_ms: 1000 })}))`,
-        },
-      },
-      completed(id),
-    ]
-  }
-  const names = new Set((body.tools ?? []).map(tool => tool.name))
-  const name = names.has('exec_command') ? 'exec_command' : 'shell_command'
-  assert.ok(names.has(name), 'The real Codex did not advertise its shell tool')
-  const argumentsValue =
-    name === 'exec_command'
-      ? { cmd: command, workdir: workspacePath, yield_time_ms: 1000 }
-      : { command, workdir: workspacePath, timeout_ms: 1000 }
-  return [
-    {
-      type: 'response.output_item.done',
-      output_index: 0,
-      item: {
-        id: `${id}-call`,
-        type: 'function_call',
-        call_id: CALL_ID,
-        name,
-        arguments: JSON.stringify(argumentsValue),
-      },
-    },
-    completed(id),
-  ]
 }
 
 async function waitUntil(predicate, timeoutMs, message) {
@@ -178,7 +131,12 @@ export function createDesktopScenario({
       requests.push(body)
       assert.ok(JSON.stringify(body).includes(PROMPT), 'Recovery lost the original task')
       if (requests.length === 1) {
-        response.end(sse(toolEvents(id, body, workspacePath)))
+        response.end(
+          sse([
+            ...shellCommandResponse(body, CALL_ID, `echo ${TOOL_MARKER}`, workspacePath),
+            completed(id),
+          ])
+        )
         return true
       }
       const toolOutputs = (body.input ?? []).filter(
@@ -216,6 +174,72 @@ export function createDesktopScenario({
         ])
       )
       return true
+    },
+
+    async verifyCloud(control, { newChatSelector, verifyTaskOwner, executorLogPath }) {
+      const startTask = async prompt => {
+        await control.command('clickWhenEnabled', newChatSelector)
+        await selectE2EModel(control)
+        await control.command('fill', COMPOSER, { value: prompt })
+        await control.command('press', COMPOSER, { key: 'Enter' })
+      }
+      const verifyOwner = async () => {
+        const state = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+        await verifyTaskOwner(state.workbench.currentRuntimeTask.taskId)
+      }
+      active = true
+      try {
+        await startTask(PROMPT)
+        await waitUntil(
+          () => requests.length === 2,
+          modelResponseTimeoutMs,
+          'The cloud task did not complete its shell command before the overload'
+        )
+        await verifyOwner()
+        releaseOverload()
+        releaseCompletion()
+        await control.command('waitFor', WORKBENCH + ' [data-testid="message-assistant"]', {
+          text: COMPLETION,
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        assert.equal(requests.length, 3, 'Cloud recovery replayed completed tool work')
+        const before = await readFile(executorLogPath, 'utf8')
+        assertOverloadRetryTiming(before)
+        cancelling = true
+        await startTask(CANCEL_PROMPT)
+        await waitUntil(
+          async () => {
+            const log = await readFile(executorLogPath, 'utf8')
+            return log.slice(before.length).includes('codex overloaded turn recovery')
+          },
+          modelResponseTimeoutMs,
+          'The cloud task did not enter overload backoff'
+        )
+        await control.command(
+          'clickWhenEnabled',
+          WORKBENCH + ' [data-testid="pause-response-button"]',
+          {
+            visible: true,
+            timeoutMs: uiTimeoutMs,
+          }
+        )
+        await waitUntil(
+          async () => {
+            const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+            return snapshot.pane?.status?.isBusy === false
+          },
+          uiTimeoutMs,
+          'The cancelled cloud task remained busy'
+        )
+        await verifyOwner()
+        // Observe the entire retry window so a late request cannot pass the assertion.
+        await new Promise(resolve => setTimeout(resolve, OVERLOAD_FIRST_RETRY_DELAY_MS + 500))
+        assert.equal(cancelRequests.length, 1, 'The cancelled cloud task retried its model request')
+      } finally {
+        active = false
+        releaseOverload()
+        releaseCompletion()
+      }
     },
 
     async verify(control) {

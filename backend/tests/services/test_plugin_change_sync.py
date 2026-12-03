@@ -117,6 +117,13 @@ def test_ack_rejects_wrong_envelope_missing_and_duplicate_items():
     assert "unexpected" in validate_ack(payload, duplicated)
 
 
+def test_ack_reports_device_rejection_before_snapshot_application():
+    payload = {"plugin_sync": {"version": 2, "generation": 9, "complete": True}}
+    response = {"success": False, "error": "Could not validate credentials"}
+
+    assert validate_ack(payload, response) == "Could not validate credentials"
+
+
 @pytest.mark.parametrize("items", [None, {}, [None], ["invalid"]])
 def test_ack_rejects_malformed_item_collections(items):
     payload = _payload()

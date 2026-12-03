@@ -1,4 +1,5 @@
 import { DesktopTopBar } from '@/components/layout/DesktopTopBar'
+import { DesktopSidebarResizeHandle } from '@/components/layout/DesktopSidebarResizeHandle'
 import { useResizableSidebar } from '@/components/layout/useResizableSidebar'
 import {
   defaultAppearance,
@@ -11,7 +12,7 @@ import { cn } from '@/lib/utils'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { ArrowLeft, ChevronDown, PanelLeft, X } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 
 export function SettingsShell({
   children,
@@ -25,6 +26,7 @@ export function SettingsShell({
   onBack(): void
 }) {
   const { t } = useTranslation('common')
+  const sidebarId = useId()
   const wide = useIsDesktop(768)
   const [navigationOpen, setNavigationOpen] = useState(false)
   if (wide && navigationOpen) setNavigationOpen(false)
@@ -57,8 +59,9 @@ export function SettingsShell({
     >
       {wide ? (
         <aside
+          id={sidebarId}
           className={cn(
-            'relative flex shrink-0 flex-col border-r border-border/70 px-1.5 pb-4 shadow-[inset_-1px_0_0_rgb(var(--color-border))] max-lg:max-w-[35vw]',
+            'relative flex shrink-0 flex-col border-r border-border/70 px-1.5 pb-4 shadow-[inset_-1px_0_0_rgb(var(--color-border))]',
             background.imagePath && background.inSidebar
               ? 'bg-background/25'
               : 'bg-[rgb(var(--color-sidebar))] backdrop-blur-xl backdrop-saturate-150'
@@ -71,13 +74,12 @@ export function SettingsShell({
             left={back}
           />
           {navigation(closeNavigation)}
-          <Button
-            variant="unstyled"
-            type="button"
-            data-testid="settings-sidebar-resize-handle"
-            onPointerDown={handleResizeStart}
-            className="absolute right-[-4px] top-0 z-20 h-full w-3 cursor-col-resize bg-transparent"
-            aria-label={t('workbench.resize_sidebar', '调整侧边栏宽度')}
+          <DesktopSidebarResizeHandle
+            testId="settings-sidebar-resize-handle"
+            sidebarId={sidebarId}
+            width={sidebarWidth}
+            onResizeStart={handleResizeStart}
+            className="right-[-4px] z-20 w-3 after:left-2"
           />
         </aside>
       ) : (

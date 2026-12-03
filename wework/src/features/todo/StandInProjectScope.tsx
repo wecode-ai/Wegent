@@ -116,7 +116,7 @@ export function StandInProjectScope({
   const hasProjects = source.allProjects || source.projects.length > 0
   const savedProjects = Boolean(savedSource?.allProjects || savedSource?.projects.length)
   const removedProjects = savedProjects && !hasProjects
-  const removedIssues = issueKeys.filter(key => savedSource?.[key] && !source[key])
+  const hasRemovedIssues = issueKeys.some(key => savedSource?.[key] && !source[key])
   const triggerLabel = t('standIn.workspace.connection_trigger')
   const issueLabels = {
     includeParticipatingIssues: t('standIn.workspace.receive_participating_issues'),
@@ -164,7 +164,7 @@ export function StandInProjectScope({
         <ConnectionScopeList
           disabled={disabled}
           empty={
-            source.enabled || removedProjects || removedIssues.length
+            source.enabled || removedProjects || hasRemovedIssues
               ? undefined
               : t('standIn.workspace.connection_not_configured')
           }
@@ -216,28 +216,32 @@ export function StandInProjectScope({
               onRestore={() => onRestore('projects')}
             />
           )}
-          {issueKeys
-            .filter(key => source[key])
-            .map(key => (
-              <ConnectionScopeRow
+          {issueKeys.map(key => {
+            const name = issueLabels[key]
+            const testId = `stand-in-project-open-scope-${key}`
+            if (source[key]) {
+              return (
+                <ConnectionScopeRow
+                  key={key}
+                  name={name}
+                  testId={testId}
+                  pending={!savedSource?.[key]}
+                  onClick={() => setEditor(key)}
+                  onRemove={() => onChange({ [key]: false })}
+                  disabled={disabled}
+                />
+              )
+            }
+            return savedSource?.[key] ? (
+              <PendingScopeRemoval
                 key={key}
-                name={issueLabels[key]}
-                testId={`stand-in-project-open-scope-${key}`}
-                pending={!savedSource?.[key]}
-                onClick={() => setEditor(key)}
-                onRemove={() => onChange({ [key]: false })}
+                name={name}
+                testId={testId}
                 disabled={disabled}
+                onRestore={() => onRestore(key)}
               />
-            ))}
-          {removedIssues.map(key => (
-            <PendingScopeRemoval
-              key={key}
-              name={issueLabels[key]}
-              testId={`stand-in-project-open-scope-${key}`}
-              disabled={disabled}
-              onRestore={() => onRestore(key)}
-            />
-          ))}
+            ) : null
+          })}
         </ConnectionScopeList>
       )}
       {editor === 'choose' && (

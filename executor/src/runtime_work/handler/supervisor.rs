@@ -178,7 +178,10 @@ impl RuntimeWorkRpcHandler {
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
-                for link in handler.local_task_links(false) {
+                for link in handler
+                    .store
+                    .list_filtered_task_summaries(false, |task| task.supervisor.is_some())
+                {
                     if supervisor_needs_scheduled_check(
                         &link,
                         handler.is_busy_local_task(&link.local_task_id),
@@ -460,10 +463,10 @@ impl RuntimeWorkRpcHandler {
             .timeout(SUPERVISOR_EVALUATION_TIMEOUT)
             .build()
             .map_err(|error| error.to_string())?
-            .post(format!(
-                "{}/api/model-runtime/responses",
-                connection.backend_url.trim_end_matches('/')
-            ))
+            .post(crate::agents::runtime_capabilities::api_url(
+                &connection.backend_url,
+                "/api/model-runtime/responses",
+            )?)
             .bearer_auth(connection.auth_token)
             .json(&json!({
                 "model": model_ref["name"],

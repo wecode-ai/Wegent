@@ -490,7 +490,7 @@ async fn verify(mysql: MysqlService) {
     assert_eq!(
         assistant::reply(
             &state,
-            user(8),
+            user(8).into(),
             &private.id,
             assistant_reply(assignment, device)
         )
@@ -1836,22 +1836,22 @@ async fn verify_assistant_reservation(
         .unwrap()
     };
     assert_eq!(
-        assistant::claim(state, user(7), id, claim("owner-mac"))
+        assistant::claim(state, user(7).into(), id, claim("owner-mac"))
             .await
             .unwrap_err()
             .status(),
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        assistant::claim(state, user(8), id, claim("owner-mac"))
+        assistant::claim(state, user(8).into(), id, claim("owner-mac"))
             .await
             .unwrap_err()
             .status(),
         StatusCode::FORBIDDEN
     );
     let (a, b) = tokio::join!(
-        assistant::claim(state, user(8), id, claim("mac-a")),
-        assistant::claim(state, user(8), id, claim("mac-b")),
+        assistant::claim(state, user(8).into(), id, claim("mac-a")),
+        assistant::claim(state, user(8).into(), id, claim("mac-b")),
     );
     let a_claimed = a.unwrap()["claimed"] == true;
     assert_ne!(a_claimed, b.unwrap()["claimed"] == true);
@@ -1861,7 +1861,7 @@ async fn verify_assistant_reservation(
         ("mac-b", "mac-a")
     };
     assert_eq!(
-        assistant::claim(state, user(8), id, claim(active))
+        assistant::claim(state, user(8).into(), id, claim(active))
             .await
             .unwrap()["claimed"],
         true
@@ -1881,18 +1881,33 @@ async fn verify_assistant_reservation(
         );
     }
     assert_eq!(
-        assistant::reply(state, user(8), id, assistant_reply(assignment, other))
-            .await
-            .unwrap_err()
-            .status(),
+        assistant::reply(
+            state,
+            user(8).into(),
+            id,
+            assistant_reply(assignment, other)
+        )
+        .await
+        .unwrap_err()
+        .status(),
         StatusCode::NOT_FOUND
     );
-    let first = assistant::reply(state, user(8), id, assistant_reply(assignment, active))
-        .await
-        .unwrap();
-    let retry = assistant::reply(state, user(8), id, assistant_reply(assignment, active))
-        .await
-        .unwrap();
+    let first = assistant::reply(
+        state,
+        user(8).into(),
+        id,
+        assistant_reply(assignment, active),
+    )
+    .await
+    .unwrap();
+    let retry = assistant::reply(
+        state,
+        user(8).into(),
+        id,
+        assistant_reply(assignment, active),
+    )
+    .await
+    .unwrap();
     assert_eq!(first, retry);
     let lookup = json!({"sources":[{"kind":"issue","id":id,"after":null,"commentId":first["id"]}],"limit":1});
     let owner_feed =
@@ -1941,7 +1956,7 @@ async fn verify_assistant_reply_requires_execution_binding(state: &AppState) {
     assert_eq!(
         assistant::reply(
             state,
-            user(8),
+            user(8).into(),
             &issue.id,
             assistant_reply(assignment, "mac-a"),
         )
@@ -1958,14 +1973,14 @@ async fn verify_assistant_reply_requires_execution_binding(state: &AppState) {
     }))
     .unwrap();
     assert_eq!(
-        assistant::claim(state, user(8), &issue.id, claim)
+        assistant::claim(state, user(8).into(), &issue.id, claim)
             .await
             .unwrap()["claimed"],
         true
     );
     let result = assistant::reply(
         state,
-        user(8),
+        user(8).into(),
         &issue.id,
         assistant_reply(assignment, "mac-a"),
     )
@@ -1973,7 +1988,7 @@ async fn verify_assistant_reply_requires_execution_binding(state: &AppState) {
     .unwrap();
     let retry = assistant::reply(
         state,
-        user(8),
+        user(8).into(),
         &issue.id,
         assistant_reply(assignment, "mac-a"),
     )

@@ -49,9 +49,18 @@ impl RuntimeReader {
         Ok(Self { transport, budget })
     }
 
-    pub(super) async fn close(&self) {
-        // Cleanup must also finish inside the MCP deadline after reads expire.
-        let _ = tokio::time::timeout(Duration::from_secs(10), self.transport.disconnect()).await;
+    pub(super) fn remaining(&self) -> Duration {
+        self.budget.remaining()
+    }
+
+    pub(super) async fn close(self) {
+        let cleanup_limit = Duration::from_secs(10);
+        let remaining = self.budget.remaining().min(cleanup_limit);
+        // Finish disconnecting even if the caller has no time left to wait.
+        let cleanup = tokio::spawn(async move {
+            let _ = tokio::time::timeout(cleanup_limit, self.transport.disconnect()).await;
+        });
+        let _ = tokio::time::timeout(remaining, cleanup).await;
     }
 
     pub(super) async fn request(
@@ -142,8 +151,9 @@ impl RuntimeReader {
             "runtime.tasks.transcript.search" => 130,
             _ => 75,
         })
-        .min(self.budget.remaining());
-        let relay_seconds = timeout.as_secs().saturating_sub(10).max(1);
+        .min(self.remaining());
+        let grace_seconds = if timeout.as_secs() > 10 { 10 } else { 1 };
+        let relay_seconds = timeout.as_secs().saturating_sub(grace_seconds).max(1);
         self.budget
             .read(device, method, async {
                 let ack = self

@@ -1,3 +1,4 @@
+import { BrowserIssueWeworkLink } from './web-adapter/BrowserIssueWeworkLink'
 import { BrowserTaskDrafts } from './issue-detail/BrowserTaskDrafts'
 import type { BoardIssueCreateDefaults } from './project-board/projectBoardViews'
 import { isIssueVersionConflict } from './issue-detail/issueVersionConflict'
@@ -304,7 +305,18 @@ function BrowserIssueDetail({
             workspacePanelFill
             readFirst
             showPanelControls
-            headerActions={headerActions}
+            headerActions={
+              <>
+                {project && (
+                  <BrowserIssueWeworkLink
+                    project={project}
+                    issueId={issue.id}
+                    label={messages.openInWework}
+                  />
+                )}
+                {headerActions}
+              </>
+            }
             panelExpansion={panelExpansion}
             onOpenChildTask={onOpenRelatedIssue}
             onOpenRelatedIssue={onOpenRelatedIssue}
@@ -322,7 +334,7 @@ function BrowserIssueDetail({
                 if (isIssueVersionConflict(error)) void onConflict()
                 else onError()
               },
-              openAttachment: async (attachmentId, filename) => {
+              openAttachment: ({ id: attachmentId, display_name: filename }) => {
                 setAttachmentPreview({
                   issueId: issue.id,
                   attachmentId,

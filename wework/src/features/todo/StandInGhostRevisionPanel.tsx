@@ -1,3 +1,4 @@
+import { StandInPromptDiff } from './StandInPromptDiff'
 import { AssistantMarkdown } from '@/components/chat/AssistantMarkdown'
 import { useRuntimeConversationSnapshot } from '@/features/workbench/useRuntimeConversationSnapshot'
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
@@ -430,12 +431,8 @@ export function StandInGhostRevisionPanel({
           data-testid="stand-in-ghost-revision"
         >
           <h3 className="font-medium">{t('standIn.workspace.ghost_revision')}</h3>
-          <p className="text-xs text-text-muted">{t('standIn.workspace.ghost_current')}</p>
-          <p className="whitespace-pre-wrap break-words">{revision.after}</p>
           <p className="text-xs text-text-muted">{t('standIn.workspace.ghost_restore_to')}</p>
-          <p className="whitespace-pre-wrap break-words">
-            {revision.before || t('standIn.workspace.ghost_empty_prompt')}
-          </p>
+          <StandInPromptDiff before={revision.after} after={revision.before} />
           <Button
             type="button"
             size="sm"

@@ -17,7 +17,11 @@ use wegent_project_coordination::{
 
 use crate::socketio::issue_discussion::publish_comment_on;
 use crate::socketio::project_chat_messages::{HistoryPage, fetch_history};
-use crate::{auth::SessionUser, http_compat::FastApiError, state::AppState};
+use crate::{
+    auth::{RuntimeAccount, SessionUser},
+    http_compat::FastApiError,
+    state::AppState,
+};
 
 mod assignment_count;
 mod assistant;
@@ -159,6 +163,14 @@ impl Issue {
             user,
         )
     }
+
+    fn can_run_assignment(&self, user: i32) -> bool {
+        self.can_read(user)
+            && self.assignee_id == Some(user)
+            && !self.metadata.0.archived
+            && self.status != "completed"
+            && self.metadata.0.assignment_id.is_some()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -299,9 +311,21 @@ mod paging;
 use paging::{ListQuery, list_issues};
 
 #[brz_http_server::get("/api/v1/personal-issues/:issue_id")]
-async fn get_issue(
+async fn get_issue_for_account(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
+    issue_id: &str,
+) -> Result<Issue, FastApiError> {
+    let issue = read_issue(&state.mysql, issue_id, user.id, true).await?;
+    if user.via_device_key && !issue.can_run_assignment(user.id) {
+        return Err(missing());
+    }
+    Ok(issue)
+}
+
+async fn get_issue(
+    state: &AppState,
+    user: SessionUser,
     issue_id: &str,
 ) -> Result<Issue, FastApiError> {
     read_issue(&state.mysql, issue_id, user.0.id, true).await

@@ -437,6 +437,20 @@ pub(super) fn wire_request(
     mut execution: Value,
     prepared: &ClaimPreparation,
 ) -> Value {
+    // The direct RPC template defaults to a single agent. A personal Issue assignment
+    // uses the executor's Issue policy, including any explicit model selection mode.
+    if request["runtime"] == "codex"
+        && matches!(
+            request["origin"]["type"].as_str(),
+            Some("board_task" | "board_comment")
+        )
+        && execution["task_data"]["project_group_execution"] != true
+    {
+        execution
+            .as_object_mut()
+            .expect("execution request object")
+            .remove("collaboration_model");
+    }
     let mut payload = json!({"taskId":prepared.runtime_task_id,"schemaVersion":2});
     for key in [
         "runtime",
@@ -531,6 +545,28 @@ pub(super) fn wire_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn personal_codex_issue_does_not_inherit_the_single_agent_rpc_default() {
+        let prepared = ClaimPreparation::profile_template("task".into(), 1);
+        let request = json!({"runtime":"codex","origin":{"type":"board_task"}});
+        let payload = wire_request(
+            request.clone(),
+            json!({"collaboration_model":"single"}),
+            &prepared,
+        );
+        assert!(
+            payload["executionRequest"]
+                .get("collaboration_model")
+                .is_none()
+        );
+        let group = wire_request(
+            request,
+            json!({"collaboration_model":"single","task_data":{"project_group_execution":true}}),
+            &prepared,
+        );
+        assert_eq!(group["executionRequest"]["collaboration_model"], "single");
+    }
 
     #[test]
     fn queued_execution_preserves_typed_context_outside_the_user_prompt() {

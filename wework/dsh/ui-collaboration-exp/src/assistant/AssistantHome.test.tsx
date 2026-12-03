@@ -37,7 +37,13 @@ vi.mock('@/hooks/useTranslation', () => ({
         ? `${key}: ${values?.waiting}/${values?.running}`
         : key === 'teamRelay.statusSummary'
           ? `${key}: ${values?.members}`
-          : key,
+          : key === 'standIn.workspace.workspace_changed'
+            ? `${values?.before} → ${values?.after}`
+            : key === 'standIn.workspace.workspace_set'
+              ? `${values?.after}`
+              : key === 'standIn.workspace.workspace_new_worktree_branch'
+                ? `worktree(${values?.branch})`
+                : key,
     i18n: { language: 'en' },
   }),
 }))
@@ -1270,5 +1276,743 @@ describe('AssistantHome', () => {
     fireEvent.click(screen.getByTestId('stand-in-proposal-accept'))
     expect(screen.getByRole('alert')).toHaveTextContent('assistant.defaultProtected')
     expect(api.resolveProposal).not.toHaveBeenCalled()
+  })
+
+  it('resolves proposal workspace names per target device and shows before-to-after diff', async () => {
+    const { state } = setupWorkbench()
+    const remoteRole = {
+      ...settings.roles[0],
+      id: 'remote-dev',
+      name: 'Remote Dev',
+      executionDeviceId: 'device-remote',
+      workspace: {
+        projectKey: 'shared-key',
+        executionMode: 'current_workspace' as const,
+      },
+    }
+    const localRole = {
+      ...settings.roles[0],
+      id: 'local-dev',
+      name: 'Local Dev',
+      executionDeviceId: 'device-1',
+      workspace: null,
+    }
+    const baseSettings = {
+      ...settings,
+      executionDeviceId: 'device-1',
+      roles: [localRole, remoteRole],
+    }
+    const listRuntimeWork = vi.fn(async ({ deviceId }: { deviceId: string }) => ({
+      projects:
+        deviceId === 'device-remote'
+          ? [
+              {
+                project: {
+                  key: 'shared-key',
+                  name: 'Remote Repo',
+                  workspacePath: '/remote/repo',
+                  roots: ['/remote/repo'],
+                },
+                deviceWorkspaces: [
+                  {
+                    id: 'ws-remote',
+                    deviceId: 'device-remote',
+                    workspacePath: '/remote/repo',
+                    available: true,
+                    workspaceKind: 'project',
+                    workspaceSource: 'local',
+                    tasks: [],
+                  },
+                ],
+              },
+            ]
+          : [],
+      chats: [],
+      totalTasks: 0,
+    }))
+    state.runtimeWork = {
+      projects: [
+        {
+          project: {
+            key: 'shared-key',
+            name: 'Local Repo',
+            workspacePath: '/local/repo',
+            roots: ['/local/repo'],
+          },
+          deviceWorkspaces: [
+            {
+              id: 'ws-local',
+              deviceId: 'device-1',
+              workspacePath: '/local/repo',
+              available: true,
+              workspaceKind: 'project',
+              workspaceSource: 'local',
+              tasks: [],
+            },
+          ],
+        },
+      ],
+      chats: [],
+      totalTasks: 0,
+    } as unknown as RuntimeWorkListResponse
+    ;(mocks.workbench.services as Record<string, unknown>).runtimeWorkApi = { listRuntimeWork }
+    mocks.source.settings = baseSettings
+    mocks.source.proposals = [
+      {
+        id: 'workspace-multi-device',
+        summary: 'Update assistant workspaces across devices',
+        status: 'pending',
+        settings: {
+          ...baseSettings,
+          roles: [
+            {
+              ...localRole,
+              workspace: {
+                projectKey: 'shared-key',
+                executionMode: 'git_worktree',
+                branch: 'develop',
+              },
+            },
+            {
+              ...remoteRole,
+              workspace: {
+                projectKey: 'shared-key',
+                executionMode: 'git_worktree',
+              },
+            },
+          ],
+        },
+      },
+    ]
+    render(<AssistantHome active />)
+    fireEvent.click(
+      screen.getByTestId('collaboration-exp-assistant-proposal-workspace-multi-device')
+    )
+    await waitFor(() => expect(listRuntimeWork).toHaveBeenCalledWith({ deviceId: 'device-remote' }))
+    await waitFor(() => {
+      const diffs = screen.getAllByTestId('stand-in-proposal-workspace')
+      expect(diffs).toHaveLength(2)
+      expect(diffs[0]).toHaveTextContent(
+        'standIn.inherit_environment → Local Repo · worktree(develop)'
+      )
+      expect(diffs[1]).toHaveTextContent(
+        'Remote Repo · standIn.current_workspace → Remote Repo · worktree(standIn.workspace.workspace_branch_head)'
+      )
+    })
+    expect(listRuntimeWork).not.toHaveBeenCalledWith({ deviceId: 'device-1' })
+    expect(screen.getByTestId('stand-in-proposal-workspace-scope')).toBeInTheDocument()
+  })
+
+  it('normalizes equivalent workspaces, resolves moved or unavailable projects, and detects device switches', async () => {
+    const { state } = setupWorkbench()
+    const untouchedNullRole = {
+      ...settings.roles[0],
+      id: 'untouched-default',
+      name: 'Untouched Default',
+      executionDeviceId: 'device-1',
+      workspace: undefined,
+    }
+    const untouchedWorktreeRole = {
+      ...settings.roles[0],
+      id: 'untouched-worktree',
+      name: 'Untouched Worktree',
+      executionDeviceId: 'device-1',
+      workspace: {
+        projectKey: 'shared-key',
+        executionMode: 'git_worktree' as const,
+      },
+    }
+    const migratedDeviceRole = {
+      ...settings.roles[0],
+      id: 'moved-device',
+      name: 'Moved Device',
+      executionDeviceId: 'device-1',
+      workspace: {
+        projectKey: 'shared-key',
+        executionMode: 'current_workspace' as const,
+      },
+    }
+    const baseSettings = {
+      ...settings,
+      executionDeviceId: 'device-1',
+      roles: [untouchedNullRole, untouchedWorktreeRole, migratedDeviceRole],
+    }
+    const listRuntimeWork = vi.fn(async ({ deviceId }: { deviceId: string }) => ({
+      projects:
+        deviceId === 'device-remote'
+          ? [
+              {
+                project: {
+                  key: 'shared-key',
+                  name: 'Remote Twin Repo',
+                  workspacePath: '/remote/twin',
+                  roots: ['/remote/twin'],
+                },
+                deviceWorkspaces: [
+                  {
+                    id: 'ws-remote',
+                    deviceId: 'device-remote',
+                    workspacePath: '/remote/twin',
+                    available: true,
+                    workspaceKind: 'project',
+                    workspaceSource: 'local',
+                    tasks: [],
+                  },
+                ],
+              },
+            ]
+          : [
+              {
+                project: {
+                  key: 'shared-key',
+                  name: 'Moved Local Repo',
+                  workspacePath: '/local/moved',
+                  roots: ['/local/moved'],
+                },
+                deviceWorkspaces: [
+                  {
+                    id: 'ws-local-missing',
+                    deviceId: 'device-1',
+                    workspacePath: '/local/moved',
+                    available: false,
+                    workspaceKind: 'project',
+                    workspaceSource: 'local',
+                    tasks: [],
+                  },
+                ],
+              },
+              {
+                project: {
+                  key: 'fresh-key',
+                  name: 'Fresh Local Repo',
+                  workspacePath: '/local/fresh',
+                  roots: ['/local/fresh'],
+                },
+                deviceWorkspaces: [
+                  {
+                    id: 'ws-local-fresh',
+                    deviceId: 'device-1',
+                    workspacePath: '/local/fresh',
+                    available: true,
+                    workspaceKind: 'project',
+                    workspaceSource: 'local',
+                    tasks: [],
+                  },
+                ],
+              },
+            ],
+      chats: [],
+      totalTasks: 0,
+    }))
+    state.runtimeWork = {
+      projects: [
+        {
+          project: {
+            key: 'shared-key',
+            name: 'Moved Local Repo',
+            workspacePath: '/local/moved',
+            roots: ['/local/moved'],
+          },
+          deviceWorkspaces: [
+            {
+              id: 'ws-local-missing',
+              deviceId: 'device-1',
+              workspacePath: '/local/moved',
+              available: false,
+              workspaceKind: 'project',
+              workspaceSource: 'local',
+              tasks: [],
+            },
+          ],
+        },
+      ],
+      chats: [],
+      totalTasks: 0,
+    } as unknown as RuntimeWorkListResponse
+    ;(mocks.workbench.services as Record<string, unknown>).runtimeWorkApi = { listRuntimeWork }
+    mocks.source.settings = baseSettings
+    mocks.source.proposals = [
+      {
+        id: 'equivalent-noop',
+        summary: 'Rename only with equivalent workspace fields',
+        status: 'pending',
+        settings: {
+          ...baseSettings,
+          roles: [
+            { ...untouchedNullRole, name: 'Renamed Default', workspace: null },
+            {
+              ...untouchedWorktreeRole,
+              workspace: {
+                projectKey: 'shared-key',
+                executionMode: 'git_worktree',
+                branch: null,
+              },
+            },
+            migratedDeviceRole,
+          ],
+        },
+      },
+      {
+        id: 'device-switch-and-fresh-key',
+        summary: 'Move device and point default assistant at newly registered project',
+        status: 'pending',
+        settings: {
+          ...baseSettings,
+          primary: {
+            ...baseSettings.primary!,
+            workspace: {
+              projectKey: 'fresh-key',
+              executionMode: 'current_workspace',
+            },
+          },
+          roles: [
+            untouchedNullRole,
+            untouchedWorktreeRole,
+            {
+              ...migratedDeviceRole,
+              executionDeviceId: 'device-remote',
+            },
+          ],
+        },
+      },
+    ]
+    render(<AssistantHome active />)
+    fireEvent.click(screen.getByTestId('collaboration-exp-assistant-proposal-equivalent-noop'))
+    expect(screen.queryByTestId('stand-in-proposal-workspace')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('stand-in-proposal-workspace-scope')).not.toBeInTheDocument()
+    expect(listRuntimeWork).not.toHaveBeenCalled()
+
+    fireEvent.click(
+      screen.getByTestId('collaboration-exp-assistant-proposal-device-switch-and-fresh-key')
+    )
+    await waitFor(() => {
+      expect(listRuntimeWork).toHaveBeenCalledWith({ deviceId: 'device-1' })
+      expect(listRuntimeWork).toHaveBeenCalledWith({ deviceId: 'device-remote' })
+    })
+    await waitFor(() => {
+      const diffs = screen.getAllByTestId('stand-in-proposal-workspace')
+      expect(diffs).toHaveLength(2)
+      expect(diffs[0]).toHaveTextContent(
+        'Moved Local Repo · standIn.current_workspace → Remote Twin Repo · standIn.current_workspace'
+      )
+      expect(diffs[1]).toHaveTextContent(
+        'standIn.inherit_environment → Fresh Local Repo · standIn.current_workspace'
+      )
+    })
+    expect(screen.getByTestId('stand-in-proposal-workspace-scope')).toBeInTheDocument()
+  })
+
+  it('disambiguates identical project names across devices and refreshes lookups when switching proposals', async () => {
+    const { state } = setupWorkbench()
+    state.devices = [
+      { device_id: 'device-1', name: 'MacBook Pro' },
+      { device_id: 'device-remote', name: 'Linux Server' },
+    ] as unknown as typeof state.devices
+    const role = {
+      ...settings.roles[0],
+      id: 'same-name-role',
+      name: 'Same Name Role',
+      executionDeviceId: 'device-1',
+      workspace: {
+        projectKey: 'same-key',
+        executionMode: 'current_workspace' as const,
+      },
+    }
+    const baseSettings = {
+      ...settings,
+      executionDeviceId: 'device-1',
+      roles: [role],
+    }
+    let remoteCallCount = 0
+    const listRuntimeWork = vi.fn(async ({ deviceId }: { deviceId: string }) => {
+      if (deviceId === 'device-remote') {
+        remoteCallCount += 1
+        return {
+          projects: [
+            {
+              project: {
+                key: 'same-key',
+                name: 'Wegent',
+                workspacePath: '/srv/wegent',
+                roots: ['/srv/wegent'],
+              },
+              deviceWorkspaces: [
+                {
+                  id: 'ws-remote-1',
+                  deviceId: 'device-remote',
+                  deviceName: 'Local Executor',
+                  workspacePath: '/srv/wegent',
+                  available: true,
+                  workspaceKind: 'project',
+                  workspaceSource: 'local',
+                  tasks: [],
+                },
+              ],
+            },
+            ...(remoteCallCount >= 2
+              ? [
+                  {
+                    project: {
+                      key: 'brand-new-remote',
+                      name: 'Remote Newly Added',
+                      workspacePath: '/srv/new',
+                      roots: ['/srv/new'],
+                    },
+                    deviceWorkspaces: [
+                      {
+                        id: 'ws-remote-2',
+                        deviceId: 'device-remote',
+                        workspacePath: '/srv/new',
+                        available: true,
+                        workspaceKind: 'project',
+                        workspaceSource: 'local',
+                        tasks: [],
+                      },
+                    ],
+                  },
+                ]
+              : []),
+          ],
+          chats: [],
+          totalTasks: 0,
+        }
+      }
+      return {
+        projects: [
+          {
+            project: {
+              key: 'same-key',
+              name: 'Fetched Newer Local Name',
+              workspacePath: '/mac/wegent',
+              roots: ['/mac/wegent'],
+            },
+            deviceWorkspaces: [
+              {
+                id: 'ws-local-stale',
+                deviceId: 'device-1',
+                workspacePath: '/mac/wegent',
+                available: true,
+                workspaceKind: 'project',
+                workspaceSource: 'local',
+                tasks: [],
+              },
+            ],
+          },
+          {
+            project: {
+              key: 'local-new',
+              name: 'Local Fresh',
+              workspacePath: '/mac/fresh',
+              roots: ['/mac/fresh'],
+            },
+            deviceWorkspaces: [
+              {
+                id: 'ws-local-fresh',
+                deviceId: 'device-1',
+                workspacePath: '/mac/fresh',
+                available: true,
+                workspaceKind: 'project',
+                workspaceSource: 'local',
+                tasks: [],
+              },
+            ],
+          },
+        ],
+        chats: [],
+        totalTasks: 0,
+      }
+    })
+    state.runtimeWork = {
+      projects: [
+        {
+          project: {
+            key: 'same-key',
+            name: 'Wegent',
+            workspacePath: '/mac/wegent',
+            roots: ['/mac/wegent'],
+          },
+          deviceWorkspaces: [
+            {
+              id: 'ws-local',
+              deviceId: 'device-1',
+              deviceName: 'Local Executor',
+              workspacePath: '/mac/wegent',
+              available: true,
+              workspaceKind: 'project',
+              workspaceSource: 'local',
+              tasks: [],
+            },
+          ],
+        },
+      ],
+      chats: [],
+      totalTasks: 0,
+    } as unknown as RuntimeWorkListResponse
+    ;(mocks.workbench.services as Record<string, unknown>).runtimeWorkApi = { listRuntimeWork }
+    mocks.source.settings = baseSettings
+    mocks.source.proposals = [
+      {
+        id: 'same-name-cross-device',
+        summary: 'Switch to same-named project on remote device with worktree mode',
+        status: 'pending',
+        settings: {
+          ...baseSettings,
+          roles: [
+            {
+              ...role,
+              executionDeviceId: 'device-remote',
+              workspace: {
+                projectKey: 'same-key',
+                executionMode: 'git_worktree',
+                branch: 'develop',
+              },
+            },
+          ],
+        },
+      },
+      {
+        id: 'second-proposal-same-remote-device',
+        summary: 'Switch to newly created project on remote device and fresh local project',
+        status: 'pending',
+        settings: {
+          ...baseSettings,
+          primary: {
+            ...baseSettings.primary!,
+            workspace: {
+              projectKey: 'local-new',
+              executionMode: 'current_workspace',
+            },
+          },
+          roles: [
+            {
+              ...role,
+              executionDeviceId: 'device-remote',
+              workspace: {
+                projectKey: 'brand-new-remote',
+                executionMode: 'current_workspace',
+              },
+            },
+          ],
+        },
+      },
+    ]
+    const { rerender } = render(<AssistantHome active />)
+    fireEvent.click(
+      screen.getByTestId('collaboration-exp-assistant-proposal-same-name-cross-device')
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId('stand-in-proposal-workspace')).toHaveTextContent(
+        'Wegent (MacBook Pro) · standIn.current_workspace → Wegent (Linux Server) · worktree(develop)'
+      )
+    )
+
+    fireEvent.click(
+      screen.getByTestId('collaboration-exp-assistant-proposal-second-proposal-same-remote-device')
+    )
+    await waitFor(() => expect(remoteCallCount).toBe(2))
+    await waitFor(() => {
+      const diffs = screen.getAllByTestId('stand-in-proposal-workspace')
+      expect(diffs).toHaveLength(2)
+      // Fetched response ran after initialRuntimeWork, so its fresher name wins initially.
+      expect(diffs[0]).toHaveTextContent(
+        'Fetched Newer Local Name · standIn.current_workspace → Remote Newly Added · standIn.current_workspace'
+      )
+      expect(diffs[1]).toHaveTextContent(
+        'standIn.inherit_environment → Local Fresh · standIn.current_workspace'
+      )
+    })
+
+    // Later live runtimeWork update must win over the older fetched snapshot without losing missing keys.
+    state.runtimeWork = {
+      projects: [
+        {
+          project: {
+            key: 'same-key',
+            name: 'Live Renamed Local',
+            workspacePath: '/mac/wegent',
+            roots: ['/mac/wegent'],
+          },
+          deviceWorkspaces: [
+            {
+              id: 'ws-local',
+              deviceId: 'device-1',
+              deviceName: 'Local Executor',
+              workspacePath: '/mac/wegent',
+              available: true,
+              workspaceKind: 'project',
+              workspaceSource: 'local',
+              tasks: [],
+            },
+          ],
+        },
+      ],
+      chats: [],
+      totalTasks: 0,
+    } as unknown as RuntimeWorkListResponse
+    rerender(<AssistantHome active />)
+    await waitFor(() => {
+      const diffs = screen.getAllByTestId('stand-in-proposal-workspace')
+      expect(diffs[0]).toHaveTextContent(
+        'Live Renamed Local · standIn.current_workspace → Remote Newly Added · standIn.current_workspace'
+      )
+      expect(diffs[1]).toHaveTextContent(
+        'standIn.inherit_environment → Local Fresh · standIn.current_workspace'
+      )
+    })
+  })
+
+  it('publishes settled device projects independently and retries failed device lookups in place', async () => {
+    setupWorkbench()
+    const roleA = {
+      ...settings.roles[0],
+      id: 'role-a',
+      name: 'Role A',
+      executionDeviceId: 'device-a',
+      workspace: null,
+    }
+    const roleB = {
+      ...settings.roles[0],
+      id: 'role-b',
+      name: 'Role B',
+      executionDeviceId: 'device-b',
+      workspace: null,
+    }
+    const baseSettings = {
+      ...settings,
+      executionDeviceId: 'device-1',
+      roles: [roleA, roleB],
+    }
+    let rejectDeviceB!: (reason: Error) => void
+    let resolveDeviceBRetry!: (value: RuntimeWorkListResponse) => void
+    let deviceBAttempts = 0
+    const listRuntimeWork = vi.fn(async ({ deviceId }: { deviceId: string }) => {
+      if (deviceId === 'device-a') {
+        return {
+          projects: [
+            {
+              project: {
+                key: 'proj-a',
+                name: 'Fast Device Repo',
+                workspacePath: '/a/repo',
+                roots: ['/a/repo'],
+              },
+              deviceWorkspaces: [
+                {
+                  id: 'ws-a',
+                  deviceId: 'device-a',
+                  workspacePath: '/a/repo',
+                  available: true,
+                  workspaceKind: 'project',
+                  workspaceSource: 'local',
+                  tasks: [],
+                },
+              ],
+            },
+          ],
+          chats: [],
+          totalTasks: 0,
+        }
+      }
+      deviceBAttempts += 1
+      if (deviceBAttempts === 1) {
+        return await new Promise<RuntimeWorkListResponse>((_resolve, reject) => {
+          rejectDeviceB = reject
+        })
+      }
+      return await new Promise<RuntimeWorkListResponse>(resolve => {
+        resolveDeviceBRetry = resolve
+      })
+    })
+    ;(mocks.workbench.services as Record<string, unknown>).runtimeWorkApi = { listRuntimeWork }
+    mocks.source.settings = baseSettings
+    mocks.source.proposals = [
+      {
+        id: 'progressive-and-retry',
+        summary: 'Update workspaces across two remote devices',
+        status: 'pending',
+        settings: {
+          ...baseSettings,
+          roles: [
+            {
+              ...roleA,
+              workspace: { projectKey: 'proj-a', executionMode: 'current_workspace' },
+            },
+            {
+              ...roleB,
+              workspace: { projectKey: 'proj-b', executionMode: 'current_workspace' },
+            },
+          ],
+        },
+      },
+    ]
+    render(<AssistantHome active />)
+    fireEvent.click(
+      screen.getByTestId('collaboration-exp-assistant-proposal-progressive-and-retry')
+    )
+
+    // Device A settles and renders immediately while device B is still pending.
+    await waitFor(() => {
+      const diffs = screen.getAllByTestId('stand-in-proposal-workspace')
+      expect(diffs[0]).toHaveTextContent(
+        'standIn.inherit_environment → Fast Device Repo · standIn.current_workspace'
+      )
+      expect(diffs[1]).toHaveTextContent(
+        'standIn.inherit_environment → proj-b · standIn.current_workspace'
+      )
+    })
+
+    // Device B fails: error + retry button appear while device A stays resolved.
+    rejectDeviceB(new Error('offline'))
+    await waitFor(() =>
+      expect(screen.getByTestId('stand-in-proposal-workspace-error')).toBeInTheDocument()
+    )
+    expect(screen.getAllByTestId('stand-in-proposal-workspace')[0]).toHaveTextContent(
+      'Fast Device Repo'
+    )
+
+    // Retry keeps the recovery button mounted and disabled while in flight, then resolves in place.
+    const retryButton = screen.getByTestId('stand-in-proposal-workspace-retry')
+    fireEvent.click(retryButton)
+    await waitFor(() => {
+      expect(screen.getByTestId('stand-in-proposal-workspace-retry')).toBeDisabled()
+    })
+    fireEvent.click(screen.getByTestId('stand-in-proposal-workspace-retry'))
+    resolveDeviceBRetry({
+      projects: [
+        {
+          project: {
+            key: 'proj-b',
+            name: 'Recovered Device Repo',
+            workspacePath: '/b/repo',
+            roots: ['/b/repo'],
+          },
+          deviceWorkspaces: [
+            {
+              id: 'ws-b',
+              deviceId: 'device-b',
+              workspacePath: '/b/repo',
+              available: true,
+              workspaceKind: 'project',
+              workspaceSource: 'local',
+              tasks: [],
+            },
+          ],
+        },
+      ],
+      chats: [],
+      totalTasks: 0,
+    })
+    await waitFor(() => {
+      expect(screen.getAllByTestId('stand-in-proposal-workspace')[1]).toHaveTextContent(
+        'standIn.inherit_environment → Recovered Device Repo · standIn.current_workspace'
+      )
+    })
+    expect(screen.queryByTestId('stand-in-proposal-workspace-error')).not.toBeInTheDocument()
+    expect(listRuntimeWork.mock.calls.filter(([arg]) => arg.deviceId === 'device-a')).toHaveLength(
+      1
+    )
+    expect(listRuntimeWork.mock.calls.filter(([arg]) => arg.deviceId === 'device-b')).toHaveLength(
+      2
+    )
   })
 })

@@ -264,7 +264,7 @@ fn project_transcript_checked(
 }
 
 /// A parent can stop while a native child continues on its own.
-pub(super) fn unsettled_children_of_interrupted_turn(turn: &Value) -> HashSet<String> {
+pub(crate) fn unsettled_children_of_interrupted_turn(turn: &Value) -> HashSet<String> {
     let mut children = HashSet::new();
     if !turn_interrupted(turn) {
         return children;

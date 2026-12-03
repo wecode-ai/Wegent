@@ -27,6 +27,8 @@ import { useCloudIssueApis } from './useCloudIssueApis'
 import type { RuntimeTranscriptResponse } from '@/types/api'
 import { projectRuntimePaneTranscript } from '@wegent/chat-core/runtime-transcript-page'
 
+import { taskShareProjectPreference } from './taskShareProjectPreference'
+
 export type { TaskIssueShareDraft } from '@wegent/collaboration/platform'
 
 function shareExcerpts(
@@ -109,6 +111,7 @@ export interface TaskIssueShareHandle {
 
 export function TaskIssueShare({
   shareRef,
+  sourceProjectKey,
   toolbarContainer,
   title,
   readTranscript,
@@ -117,6 +120,7 @@ export function TaskIssueShare({
   readHistoryPage,
 }: {
   toolbarContainer: HTMLElement | null
+  sourceProjectKey?: string
   shareRef?: Ref<TaskIssueShareHandle>
   title: string
   readTranscript: () => { messages: WorkbenchMessage[]; turns: RuntimeConversationTurn[] }
@@ -339,7 +343,17 @@ export function TaskIssueShare({
           collaborationApi={apis.collaboration}
           userId={Number(cloud.user.id)}
           issueId={null}
-          shareDraft={draft}
+          shareDraft={{
+            ...draft,
+            projectPreference: sourceProjectKey
+              ? taskShareProjectPreference(
+                  cloud.apiBaseUrl,
+                  cloud.user.id,
+                  address.deviceId,
+                  sourceProjectKey
+                )
+              : undefined,
+          }}
           onOpenChildTask={issue => {
             if (openWeworkScheme(weworkPersonalIssueScheme(issue.id))) close()
           }}

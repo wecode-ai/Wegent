@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 const PROVIDERS = new Set([
   '@wegent/dsh-connection-git/github',
   '@wegent/dsh-connection-git/gitlab',
@@ -33,10 +35,27 @@ const GIT_READ_FIELDS = new Set([
   'sha',
 ])
 
+function logObservationRead(observationId, input, requestId, started, outcome) {
+  if (typeof observationId !== 'string' || !/^[a-f0-9]{64}$/.test(observationId)) return
+  let phase = input.operation
+  if (phase === 'api' && /^actions\/runs\/\d+$/.test(input.path)) phase = 'workflow_run'
+  else if (phase !== 'repository' && phase !== 'change_request_status') return
+  console.info(
+    '[wework-connection-git] observation read',
+    JSON.stringify({
+      observation_id: observationId,
+      request_id: requestId,
+      phase,
+      elapsed_ms: Math.round(performance.now() - started),
+      outcome,
+    })
+  )
+}
+
 // Overlapping selections can share native reads while retaining their own cursors.
 function sharedReads(request) {
   const reads = new Map()
-  return async (params, signal) => {
+  return async (params, signal, observationId) => {
     signal.throwIfAborted()
     const input = Object.fromEntries(
       Object.entries(params)
@@ -47,16 +66,21 @@ function sharedReads(request) {
     let read = reads.get(key)
     if (!read || read.controller.signal.aborted) {
       const controller = new AbortController()
+      const requestId = randomUUID()
       read = {
+        requestId,
         controller,
         consumers: 0,
         result: Promise.resolve().then(() =>
-          request('runtime.connections.git.read', input, { signal: controller.signal })
+          request('runtime.connections.git.read', input, { signal: controller.signal, requestId })
         ),
       }
       reads.set(key, read)
     }
     read.consumers++
+    // Each subscriber retains its own wait time even when the native request is shared.
+    const started = performance.now()
+    let outcome = 'ok'
     let abort
     try {
       const canceled = new Promise((_, reject) => {
@@ -65,7 +89,12 @@ function sharedReads(request) {
       })
       const result = await Promise.race([read.result, canceled])
       return structuredClone(result)
+    } catch (error) {
+      outcome = signal.aborted ? 'cancelled' : 'error'
+      if (error?.code === 'request_timeout') outcome = 'request_timeout'
+      throw error
     } finally {
+      logObservationRead(observationId, input, read.requestId, started, outcome)
       signal.removeEventListener('abort', abort)
       if (--read.consumers === 0) {
         if (reads.get(key) === read) reads.delete(key)
@@ -100,7 +129,8 @@ export function bindGitProvider(providerId, provider, request, declaredAuthTarge
             name === 'collect'
               ? sharedRead(
                   { ...params, providerId },
-                  signal ? AbortSignal.any([context.signal, signal]) : context.signal
+                  signal ? AbortSignal.any([context.signal, signal]) : context.signal,
+                  input.observationId
                 )
               : call('runtime.connections.git.read', params),
           authTarget: async params => {

@@ -304,6 +304,9 @@ test('Chat consumes Ghost skills and automatic bindings with legacy shell metada
       await expectSlashMenuPlacement(menu, 'New task', 'below')
 
       await page.setViewportSize({ width: 360, height: 760 })
+      await expect(page.getByTestId('mobile-input-more-actions-button')).toBeVisible({
+        timeout: LAYOUT_TIMEOUT,
+      })
       const draft = Array.from({ length: 24 }, () => 'Draft text').join('\n')
       await newTaskInput.fill(`\n${draft}`, { timeout: LAYOUT_TIMEOUT })
       await expect(newTaskInput).toContainText('Draft text', { timeout: LAYOUT_TIMEOUT })

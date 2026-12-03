@@ -107,16 +107,14 @@ export function resolveAssistantExecutionDevice(
   return current
 }
 
-function applyDefinitions(
+function applyDefinitionInputs(
   settings: PersonalStandInSettings,
   account: PersonalAssistantAccount,
+  definitions: ReturnType<typeof definitionInputs>,
   isKnownDevice: (id: string) => boolean,
   roleDirectory = false,
   bindingDevice?: string
-) {
-  const definitions = new Map(
-    account.definitions.map(definition => [definition.roleId, definition])
-  )
+): PersonalStandInSettings {
   const primary = definitions.get('@primary')
   const retired = new Set(account.retiredRoleIds)
   const roles = new Map(
@@ -134,29 +132,74 @@ function applyDefinitions(
     roles.set(id, {
       ...existing,
       executionDeviceId: resolveAssistantExecutionDevice(
-        definition.bot.spec?.execution_policy?.environment_id,
-        primary?.bot.spec?.execution_policy?.environment_id,
+        definition.executionDeviceId,
+        primary?.executionDeviceId,
         bindingDevice ?? settings.executionDeviceId,
         isKnownDevice
       ),
-      name: assistantDefinitionName(definition) ?? existing.name,
-      prompt: definition.ghost.spec.systemPrompt,
+      name: definition.name || existing.name,
+      prompt: definition.prompt,
     })
   }
   return {
     ...settings,
     cloudDefinitionRevision: account.revision,
     primary:
-      primary && (settings.primary || primary.ghost.spec.systemPrompt)
+      primary && (settings.primary || primary.prompt)
         ? {
             enabled: true,
             preferences: '',
             ...settings.primary,
-            prompt: primary.ghost.spec.systemPrompt,
+            prompt: primary.prompt,
           }
         : settings.primary,
     roles: [...roles.values()],
   }
+}
+
+function applyDefinitions(
+  settings: PersonalStandInSettings,
+  account: PersonalAssistantAccount,
+  isKnownDevice: (id: string) => boolean,
+  roleDirectory = false,
+  bindingDevice?: string
+) {
+  return applyDefinitionInputs(
+    settings,
+    account,
+    definitionInputs(account),
+    isKnownDevice,
+    roleDirectory,
+    bindingDevice
+  )
+}
+
+function projectProposalDefinitions(
+  account: PersonalAssistantAccount,
+  before: PersonalStandInSettings,
+  next: PersonalStandInSettings
+) {
+  const definitions = definitionInputs(account)
+  const primary = definitions.get('@primary')
+  if (primary && next.primary && before.primary?.prompt !== next.primary.prompt)
+    primary.prompt = next.primary.prompt
+  const previous = new Map(before.roles.map(role => [role.id, role]))
+  const retired = new Set(account.retiredRoleIds)
+  for (const role of next.roles) {
+    const old = previous.get(role.id)
+    previous.delete(role.id)
+    const existing = definitions.get(role.id)
+    if ((old && !existing) || (!old && existing)) continue
+    if (retired.has(role.id) || (old?.name === role.name && old.prompt === role.prompt)) continue
+    definitions.set(role.id, {
+      roleId: role.id,
+      name: existing && old?.name === role.name ? existing.name : role.name,
+      prompt: existing && old?.prompt === role.prompt ? existing.prompt : role.prompt,
+      executionDeviceId: existing?.executionDeviceId ?? role.executionDeviceId,
+    })
+  }
+  for (const id of previous.keys()) definitions.delete(id)
+  return definitions
 }
 
 function definitionInputs(account: PersonalAssistantAccount) {
@@ -280,6 +323,24 @@ export function personalAssistantDeviceSettings(
     ...services,
     standInApi: {
       ...executor,
+      async proposal(userId, deviceId, roleId) {
+        const proposal = await executor.proposal(userId, deviceId, roleId)
+        const account = readAccount()
+        if (!proposal || !account) return proposal
+        const before = await executor.personalGet(userId, deviceId)
+        const definitions = projectProposalDefinitions(account, before, proposal.settings)
+        return {
+          ...proposal,
+          settings: applyDefinitionInputs(
+            proposal.settings,
+            account,
+            definitions,
+            isKnownDevice,
+            false,
+            bindingDevice
+          ),
+        }
+      },
       async resolveProposal(userId, deviceId, proposalId, accept, undoVersion) {
         const account = readAccount()
         if (!accept || !account)
@@ -292,28 +353,7 @@ export function personalAssistantDeviceSettings(
           accept,
           undoVersion
         )
-        const definitions = definitionInputs(account)
-        const primary = definitions.get('@primary')
-        if (primary && saved.primary && before.primary?.prompt !== saved.primary.prompt)
-          primary.prompt = saved.primary.prompt
-        const previous = new Map(before.roles.map(role => [role.id, role]))
-        const retired = new Set(account.retiredRoleIds)
-        for (const role of saved.roles) {
-          const old = previous.get(role.id)
-          previous.delete(role.id)
-          const existing = definitions.get(role.id)
-          if ((old && !existing) || (!old && existing)) continue
-          if (retired.has(role.id) || (old?.name === role.name && old.prompt === role.prompt))
-            continue
-          definitions.set(role.id, {
-            roleId: role.id,
-            name: existing && old?.name === role.name ? existing.name : role.name,
-            prompt: existing && old?.prompt === role.prompt ? existing.prompt : role.prompt,
-            executionDeviceId: existing?.executionDeviceId ?? role.executionDeviceId,
-          })
-        }
-        for (const id of previous.keys()) definitions.delete(id)
-        return syncDefinitions(account, saved, definitions)
+        return syncDefinitions(account, saved, projectProposalDefinitions(account, before, saved))
       },
       async personalGet(userId, deviceId, options) {
         const settings = await executor.personalGet(userId, deviceId, options)

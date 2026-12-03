@@ -145,12 +145,6 @@ export class SqliteSyncOutbox {
       ORDER BY local_sequence
       LIMIT 1
     `)
-    this.selectSessionPending = this.database.prepare(`
-      SELECT turn_id
-      FROM pending_turns
-      WHERE session_id = ?
-      ORDER BY local_sequence
-    `)
     this.selectTranscriptPending = this.database.prepare(`
       SELECT 1
       FROM pending_turns
@@ -167,15 +161,18 @@ export class SqliteSyncOutbox {
         updated_at = ?
       WHERE session_id = ?
     `)
-    this.updateForkTurn = this.database.prepare(`
+    this.updateForkTurns = this.database.prepare(`
       UPDATE pending_turns
-      SET
-        transcript_id = ?,
-        base_sequence = ?,
-        cloud_sequence = ?,
-        parent_transcript_id = ?,
-        forked_at_sequence = ?
-      WHERE turn_id = ?
+      SET transcript_id = ?, base_sequence = suffix.rank - 1, cloud_sequence = suffix.rank,
+          parent_transcript_id = ?, forked_at_sequence = ?
+      FROM (
+        SELECT turn_id, ROW_NUMBER() OVER (ORDER BY local_sequence) AS rank
+        FROM pending_turns
+        WHERE session_id = ? AND local_sequence >= (
+          SELECT local_sequence FROM pending_turns WHERE session_id = ? AND turn_id = ?
+        )
+      ) AS suffix
+      WHERE pending_turns.turn_id = suffix.turn_id
     `)
     this.remove = this.database.prepare('DELETE FROM pending_turns WHERE turn_id = ?')
     this.rebaseAfterDiscard = this.database.prepare(`
@@ -213,10 +210,13 @@ export class SqliteSyncOutbox {
     let route = rowToRoute(this.selectRoute.get(turn.sessionId))
     if (!route) {
       this.insertRoute.run(turn.sessionId, turn.transcriptId, knownSequence, Date.now())
-      route = rowToRoute(this.selectRoute.get(turn.sessionId))
-    } else if (route.transcriptId === turn.transcriptId) {
+      route = { transcriptId: turn.transcriptId, acknowledgedSequence: knownSequence }
+    } else if (
+      route.transcriptId === turn.transcriptId &&
+      knownSequence > route.acknowledgedSequence
+    ) {
       this.advanceRoute.run(knownSequence, Date.now(), turn.sessionId)
-      route.acknowledgedSequence = Math.max(route.acknowledgedSequence, knownSequence)
+      route.acknowledgedSequence = knownSequence
     }
     const last = this.selectLastPending.get(turn.sessionId)
     const baseSequence = last ? last.cloud_sequence : route.acknowledgedSequence
@@ -254,10 +254,16 @@ export class SqliteSyncOutbox {
   }
 
   fork(turn, transcriptId, forkedAtSequence = turn.baseSequence) {
-    const pending = this.selectSessionPending.all(turn.sessionId)
-    const start = pending.findIndex(item => item.turn_id === turn.turnId)
-    if (start < 0) throw new Error(`Pending transcript turn is unavailable: ${turn.turnId}`)
     this.transaction(() => {
+      const { changes } = this.updateForkTurns.run(
+        transcriptId,
+        turn.transcriptId,
+        forkedAtSequence,
+        turn.sessionId,
+        turn.sessionId,
+        turn.turnId
+      )
+      if (!changes) throw new Error(`Pending transcript turn is unavailable: ${turn.turnId}`)
       this.updateForkRoute.run(
         transcriptId,
         turn.transcriptId,
@@ -265,16 +271,6 @@ export class SqliteSyncOutbox {
         Date.now(),
         turn.sessionId
       )
-      for (const [index, item] of pending.slice(start).entries()) {
-        this.updateForkTurn.run(
-          transcriptId,
-          index,
-          index + 1,
-          turn.transcriptId,
-          forkedAtSequence,
-          item.turn_id
-        )
-      }
     })
   }
 

@@ -60,6 +60,31 @@ destination="$temp_dir/restored/wework-core-e2e-build.tar.zst"
   "$reference"
 cmp "$archive" "$destination"
 
+# The same-repository summary publishes the verified archive without checking
+# out or executing PR code with package-write credentials.
+node "$script_dir/wework-core-e2e-transport.mjs" split "$archive"
+publication="$(ruby -ryaml -e '
+  steps = YAML.load_file(ARGV[0]).fetch("jobs").fetch("wework-e2e-summary").fetch("steps")
+  puts steps.find { |step| step["name"] == "Publish PR-scoped Wework desktop build cache" }.fetch("run")
+' "$script_dir/../workflows/wework-e2e.yml")"
+rm "$archive"
+(
+  cd "$archive_root"
+  CACHE_PUBLICATION_REF="ghcr.io/wecode-ai/wegent-wework-core-e2e-build:v1-joined" \
+    bash -e -o pipefail -c "$publication"
+)
+cmp "$archive" "$destination"
+printf 'corrupt' > "$archive.part-2"
+if (
+  cd "$archive_root"
+  CACHE_PUBLICATION_REF="ghcr.io/wecode-ai/wegent-wework-core-e2e-build:v1-corrupt" \
+    bash -e -o pipefail -c "$publication"
+); then
+  echo 'Corrupt archive unexpectedly published' >&2
+  exit 1
+fi
+test ! -d "$FAKE_ORAS_REGISTRY/ghcr.io_wecode-ai_wegent-wework-core-e2e-build_v1-corrupt"
+
 if "$script_dir/restore-wework-core-e2e-build-oci.sh" \
   "$temp_dir/missing/wework-core-e2e-build.tar.zst" \
   ghcr.io/wecode-ai/wegent-wework-core-e2e-build:missing; then

@@ -1,11 +1,6 @@
-import {
-  processingBlocks,
-  completeRuntimeTurnTiming,
-} from "./runtime-turn-helpers";
+import { completeRuntimeTurnTiming } from "./runtime-turn-helpers";
 import { commandExecutionPayload } from "./command-execution";
 import type { RuntimePaneMessageAction } from "./runtime-conversation";
-
-import { getLatestThinkingContent } from "./workbench-message-reducer";
 
 import type {
   RuntimeConversationItem,
@@ -33,6 +28,7 @@ import {
   upsertRuntimeBlock,
   replaceAssistantTextWithBlock,
   resolveRuntimeStreamingThinkingContent,
+  latestRuntimeThinkingContent,
   boundVisibleRuntimeProcessingBlocks,
   settleProcessingBlocks,
   settleRuntimeReconnectingBlocks,
@@ -488,7 +484,7 @@ export function reduceRuntimeConversationTurns(
             }),
           streamingThinkingContent:
             action.block.type === "thinking" || action.block.type === "tool"
-              ? getLatestThinkingContent(processingBlocks(items))
+              ? latestRuntimeThinkingContent(items)
               : action.block.type === "text" || action.block.type === "plan"
                 ? undefined
                 : turn.streamingThinkingContent,
@@ -551,7 +547,7 @@ export function reduceRuntimeConversationTurns(
           streamingThinkingContent:
             previousBlock?.type === "block" &&
             previousBlock.block.type === "thinking"
-              ? getLatestThinkingContent(processingBlocks(items))
+              ? latestRuntimeThinkingContent(items)
               : previousBlock?.type === "block" &&
                   (previousBlock.block.type === "text" ||
                     previousBlock.block.type === "plan")

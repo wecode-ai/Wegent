@@ -61,7 +61,7 @@ export default function InboxPage() {
 
   return (
     <InboxProvider>
-      <div className="flex smart-h-screen bg-base text-text-primary box-border">
+      <div className="web-workbench-layout flex smart-h-screen bg-base text-text-primary box-border">
         {/* Collapsed sidebar floating buttons */}
         {isCollapsed && !isMobile && (
           <CollapsedSidebarButtons onNewTask={handleNewTask} onExpand={handleToggleCollapsed} />
@@ -79,7 +79,7 @@ export default function InboxPage() {
         </ResizableSidebar>
 
         {/* Main content area - Inbox page content */}
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <div className="web-workbench-main flex min-w-0 flex-1 flex-col overflow-hidden">
           <div
             data-testid={collaborationTestIds.legacyInboxNotice}
             className="flex min-h-11 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted px-4 py-2 text-sm text-text-secondary"

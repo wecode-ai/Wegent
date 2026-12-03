@@ -140,7 +140,7 @@ fn page(rows: Vec<EventRow>, after: i64) -> Value {
 #[brz_http_server::get("/api/v1/stand-in-issue-events")]
 async fn list_stand_in_issue_events(
     #[inject(state)] state: &AppState,
-    #[auth] user: crate::auth::SessionUser,
+    #[auth] user: crate::auth::RuntimeAccount,
     query: brz_http_server::Query<EventQuery>,
 ) -> Result<Value, FastApiError> {
     if query.after < 0 {

@@ -14,7 +14,30 @@ impl RuntimeWorkRpcHandler {
             Value::Null
         };
         let mut config = config.clone();
-        config["model"] = background_stand_in_model(&config, &catalog)?;
+        config["model"] = match background_stand_in_model(&config, &catalog) {
+            Ok(model) if !config["model"].is_null() || native_codex_default_is_usable(&model) => {
+                model
+            }
+            Ok(unauthenticated_openai_model) => {
+                if self.active_backend_connection().is_some() {
+                    self.default_cloud_codex_model().await.ok_or_else(|| {
+                        AppIpcError::new(
+                            "model_unavailable",
+                            "Configure an available Codex model for the primary stand-in",
+                        )
+                    })?
+                } else {
+                    unauthenticated_openai_model
+                }
+            }
+            Err(error) if config["model"].is_null() && error.code == "model_unavailable" => {
+                match self.default_cloud_codex_model().await {
+                    Some(cloud_model) => cloud_model,
+                    None => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        };
         self.prepare_stand_in_execution(payload, &config).await
     }
 
@@ -36,7 +59,7 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn normalize_stand_in_agent(
         &self,
-        mut agent: Value,
+        agent: Value,
     ) -> Result<Value, AppIpcError> {
         if !matches!(agent["runtime"].as_str(), Some("codex" | "claude_code")) {
             return Err(AppIpcError::new(
@@ -44,6 +67,13 @@ impl RuntimeWorkRpcHandler {
                 "Choose a Codex or Claude Code agent",
             ));
         }
+        self.normalize_stand_in_agent_policy(agent).await
+    }
+
+    async fn normalize_stand_in_agent_policy(
+        &self,
+        mut agent: Value,
+    ) -> Result<Value, AppIpcError> {
         if !agent["execution_policy"].is_object() || !agent["model_policy"].is_object() {
             return Err(AppIpcError::new(
                 "agent_configuration_required",
@@ -124,11 +154,7 @@ pub(super) fn resolve_stand_in_routing(
 ) -> Result<(), AppIpcError> {
     if let Some(model) = selected_model {
         let fixed = &agent["model_policy"];
-        if fixed["mode"] == "fixed"
-            && ["runtime", "provider", "model_id", "cloud_model"]
-                .iter()
-                .any(|key| model[*key] != fixed["model"][*key])
-        {
+        if fixed["mode"] == "fixed" && !matches_fixed_model(model, &fixed["model"]) {
             return Err(AppIpcError::new(
                 "agent_model_conflict",
                 "The selected agent requires its fixed model",
@@ -144,6 +170,20 @@ pub(super) fn resolve_stand_in_routing(
         .map_err(settings_error)
 }
 
+fn matches_fixed_model(selected: &Value, fixed: &Value) -> bool {
+    if fixed["source"] == "cloud" {
+        // The picker identifies a cloud resource, while a saved policy also
+        // records its upstream provider and model name.
+        return selected["source"] == "cloud"
+            && selected["runtime"] == fixed["runtime"]
+            && fixed["cloud_model"].is_object()
+            && selected["cloud_model"] == fixed["cloud_model"];
+    }
+    ["runtime", "provider", "model_id", "cloud_model"]
+        .iter()
+        .all(|key| selected[*key] == fixed[*key])
+}
+
 pub(super) fn default_stand_in_model<'a>(catalog: &'a Value, runtime: &str) -> Option<&'a Value> {
     let mut defaults = catalog["models"]
         .as_array()
@@ -152,6 +192,23 @@ pub(super) fn default_stand_in_model<'a>(catalog: &'a Value, runtime: &str) -> O
         .filter(|model| model["runtime"] == runtime && model["is_default"] == true);
     let selected = defaults.next()?;
     defaults.next().is_none().then_some(selected)
+}
+
+pub(super) fn native_codex_default_is_usable(model: &Value) -> bool {
+    let provider = model["provider"].as_str().unwrap_or_default();
+    if provider != CODEX_OFFICIAL_PROVIDER_ID {
+        return true;
+    }
+    if super::codex_accounts::current_codex_account_type()
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return true;
+    }
+    env::var("OPENAI_API_KEY")
+        .ok()
+        .is_some_and(|value| !value.trim().is_empty())
 }
 
 /// Resolve the explicit primary Codex model or the unique native default without consulting agents.
@@ -193,6 +250,23 @@ pub(super) fn cloud_agent_profile(row: &Value) -> Result<Value, AppIpcError> {
 #[cfg(test)]
 mod background_model_tests {
     use super::*;
+
+    #[test]
+    fn fixed_cloud_models_match_the_resource_and_runtime() {
+        let fixed = json!({"runtime":"codex","provider":"openai","model_id":"upstream",
+            "source":"cloud","cloud_model":{"name":"project-model","type":"public",
+                "namespace":"default","resource_user_id":0}});
+        let mut selected = fixed.clone();
+        selected["provider"] = json!("cloud_gateway");
+        selected["model_id"] = json!("project-model");
+        assert!(matches_fixed_model(&selected, &fixed));
+
+        selected["cloud_model"]["resource_user_id"] = json!(7);
+        assert!(!matches_fixed_model(&selected, &fixed));
+        selected["cloud_model"] = fixed["cloud_model"].clone();
+        selected["runtime"] = json!("claude_code");
+        assert!(!matches_fixed_model(&selected, &fixed));
+    }
 
     fn catalog() -> Value {
         json!({"models":[
@@ -257,5 +331,225 @@ mod background_model_tests {
                 "model_unavailable"
             );
         }
+    }
+
+    #[test]
+    fn native_codex_default_requires_auth_only_for_official_openai_provider() {
+        let _lock = crate::test_env::lock();
+        let dir = tempfile::tempdir().unwrap();
+        let codex_home = dir.path().join("codex");
+        fs::create_dir_all(&codex_home).unwrap();
+        let _codex_home =
+            crate::test_env::ScalarEnv::set("WEGENT_CODEX_HOME", codex_home.to_str().unwrap());
+        let _raw_codex_home =
+            crate::test_env::ScalarEnv::set("CODEX_HOME", codex_home.to_str().unwrap());
+        let _api_key = crate::test_env::ScalarEnv::set("OPENAI_API_KEY", "");
+
+        assert!(native_codex_default_is_usable(&json!({
+            "runtime": "codex",
+            "provider": "local-gateway",
+            "model_id": "custom"
+        })));
+        assert!(!native_codex_default_is_usable(&json!({
+            "runtime": "codex",
+            "provider": "openai",
+            "model_id": "gpt-5.3-codex"
+        })));
+
+        {
+            let _key = crate::test_env::ScalarEnv::set("OPENAI_API_KEY", "sk-test");
+            assert!(native_codex_default_is_usable(&json!({
+                "runtime": "codex",
+                "provider": "openai",
+                "model_id": "gpt-5.3-codex"
+            })));
+        }
+
+        fs::write(
+            codex_home.join("auth.json"),
+            json!({"auth_mode": "chatgpt", "tokens": {"access_token": "tok"}}).to_string(),
+        )
+        .unwrap();
+        assert!(native_codex_default_is_usable(&json!({
+            "runtime": "codex",
+            "provider": "openai",
+            "model_id": "gpt-5.3-codex"
+        })));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // Isolate CODEX_HOME, OPENAI_API_KEY, and CODEX_BINARY_PATH.
+    async fn cloud_device_cold_start_falls_back_to_cloud_codex_model_across_all_execution_paths() {
+        use axum::{http::HeaderMap, routing::get, Json, Router};
+
+        let _lock = crate::test_env::lock();
+        let root = tempfile::tempdir().unwrap();
+        let codex_home = root.path().join("empty-codex-home");
+        fs::create_dir_all(&codex_home).unwrap();
+        let _codex_home =
+            crate::test_env::ScalarEnv::set("WEGENT_CODEX_HOME", codex_home.to_str().unwrap());
+        let _raw_codex_home =
+            crate::test_env::ScalarEnv::set("CODEX_HOME", codex_home.to_str().unwrap());
+        let _claude_home = crate::test_env::ScalarEnv::set(
+            "WEGENT_CLAUDE_HOME",
+            root.path().join("empty-claude-home").to_str().unwrap(),
+        );
+        let _api_key = crate::test_env::ScalarEnv::set("OPENAI_API_KEY", "");
+
+        let router = Router::new().route(
+            "/api/models/unified",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer wg-cloud-cold-start");
+                Json(json!({"data":[
+                    {"name":"cloud-gpt","type":"public","namespace":"default","resourceUserId":0,
+                     "config":{"protocol":"openai-responses"},"contextWindow":128000}
+                ]}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        let connection = Arc::new(Mutex::new(Some(ConnectionConfig {
+            backend_url: url.clone(),
+            auth_token: "wg-cloud-cold-start".into(),
+            ..Default::default()
+        })));
+
+        // Case 1: Codex binary exists on disk, `model/list` returns unauthenticated official
+        // `provider: "openai"` default -> MUST fall back to cloud model on background,
+        // direct (no reasoning), and direct (with saved reasoning) execution paths.
+        let mut handler = RuntimeWorkRpcHandler::new("cloud-device", "unused")
+            .with_backend_connection(Arc::clone(&connection));
+        handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+        crate::runtime_work::handler::tests::native_history_test_support::install_native_history(
+            &mut handler,
+            root.path(),
+            Vec::new(),
+            None,
+        );
+        for (name, response) in [
+            (
+                "config_read",
+                json!({"config":{"model":"gpt-5.3-codex","model_provider":"openai"}}),
+            ),
+            (
+                "model_list",
+                json!({"data":[{"id":"gpt-5.3-codex","model":"gpt-5.3-codex","isDefault":true}]}),
+            ),
+        ] {
+            fs::write(
+                root.path().join(format!("{name}.json")),
+                response.to_string(),
+            )
+            .unwrap();
+        }
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        store
+            .materialize_implicit_primary(7, "cloud-device")
+            .unwrap();
+        let settings = store.personal_stand_in(7, "cloud-device").unwrap();
+        let mut config = settings["primary"].clone();
+        config["userId"] = json!(7);
+        config["model"] = Value::Null;
+
+        let expected_base = format!("{url}/api/runtime-work/llm-responses-proxy");
+
+        // 1a. Background execution (`prepare_background_stand_in_execution`)
+        let bg = handler
+            .prepare_background_stand_in_execution(
+                json!({"taskId":"bg-1","title":"Assess","message":"Check items","origin":{"type":"stand_in_schedule"}}),
+                &config,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            bg["executionRequest"]["model_config"]["model_id"],
+            "cloud-gpt"
+        );
+        assert_eq!(
+            bg["executionRequest"]["model_config"]["base_url"],
+            expected_base
+        );
+        assert_eq!(
+            bg["executionRequest"]["model_config"]["api_key"],
+            "wg-cloud-cold-start"
+        );
+        assert_eq!(
+            bg["executionRequest"]["model_config"]["runtime_config"]["codex"]["use_user_config"],
+            false
+        );
+
+        // 1b. Direct execution (`else` branch: `config["model"] == null`, no reasoning)
+        let direct = handler
+            .prepare_stand_in_execution(
+                json!({"taskId":"direct-1","title":"Work","message":"Handle msg","origin":{"type":"connection_work"}}),
+                &config,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            direct["executionRequest"]["model_config"]["model_id"],
+            "cloud-gpt"
+        );
+        assert_eq!(
+            direct["executionRequest"]["model_config"]["base_url"],
+            expected_base
+        );
+        assert_eq!(
+            direct["executionRequest"]["model_config"]["api_key"],
+            "wg-cloud-cold-start"
+        );
+
+        // 1c. Direct execution (`if` branch: `config["model"] == null`, WITH saved reasoning)
+        let mut config_with_reasoning = config.clone();
+        config_with_reasoning["modelOptions"] = json!({"reasoning": "high"});
+        let direct_reasoning = handler
+            .prepare_stand_in_execution(
+                json!({"taskId":"direct-2","title":"Work","message":"Handle msg","origin":{"type":"connection_work"}}),
+                &config_with_reasoning,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            direct_reasoning["executionRequest"]["model_config"]["model_id"],
+            "cloud-gpt"
+        );
+        assert_eq!(
+            direct_reasoning["executionRequest"]["model_config"]["base_url"],
+            expected_base
+        );
+        assert_eq!(
+            direct_reasoning["executionRequest"]["model_config"]["reasoning"]["effort"],
+            "high"
+        );
+
+        // Case 2: Codex binary exists on disk, but `list_codex_models` fails completely ->
+        // `runner_catalog` still emits `"codex"` in `runtimes`, so cloud model validates & runs.
+        let failing_codex = root.path().join("failing-codex");
+        fs::write(&failing_codex, "#!/bin/sh\nexit 1\n").unwrap();
+        let _codex_bin =
+            crate::test_env::ScalarEnv::set("CODEX_BINARY_PATH", failing_codex.to_str().unwrap());
+        let mut failing_handler =
+            RuntimeWorkRpcHandler::new("cloud-device", failing_codex.to_str().unwrap())
+                .with_backend_connection(connection);
+        failing_handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+        let bg_when_catalog_fails = failing_handler
+            .prepare_background_stand_in_execution(
+                json!({"taskId":"bg-2","title":"Assess","message":"Check items","origin":{"type":"stand_in_schedule"}}),
+                &config,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            bg_when_catalog_fails["executionRequest"]["model_config"]["model_id"],
+            "cloud-gpt"
+        );
+        assert_eq!(
+            bg_when_catalog_fails["executionRequest"]["model_config"]["base_url"],
+            expected_base
+        );
+
+        server.abort();
     }
 }

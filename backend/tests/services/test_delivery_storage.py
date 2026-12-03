@@ -4,6 +4,8 @@
 
 """Tests for the delivery object-storage boundary."""
 
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 from unittest.mock import Mock
 
 import pytest
@@ -73,3 +75,42 @@ def test_unconfigured_delivery_storage_is_service_unavailable(monkeypatch) -> No
     monkeypatch.setattr(settings, "ATTACHMENT_S3_SECRET_KEY", "")
     with pytest.raises(DeliveryStorageUnavailableError, match="not configured"):
         DeliveryStorage().put_bytes("report.md", b"report", "text/markdown")
+
+
+def test_get_bytes_recovers_when_storage_closes_before_response(monkeypatch) -> None:
+    from app.core.config import settings
+
+    requests = []
+
+    class StorageHandler(BaseHTTPRequestHandler):
+        def do_HEAD(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+
+        def do_GET(self) -> None:
+            requests.append(self.path)
+            if len(requests) == 1:
+                self.close_connection = True
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", "8")
+            self.end_headers()
+            self.wfile.write(b"delivery")
+
+    with HTTPServer(("127.0.0.1", 0), StorageHandler) as server:
+        monkeypatch.setattr(
+            settings, "ATTACHMENT_S3_ENDPOINT", f"127.0.0.1:{server.server_port}"
+        )
+        monkeypatch.setattr(settings, "ATTACHMENT_S3_ACCESS_KEY", "test-access")
+        monkeypatch.setattr(settings, "ATTACHMENT_S3_SECRET_KEY", "test-secret")
+        monkeypatch.setattr(settings, "ATTACHMENT_S3_USE_SSL", False)
+        monkeypatch.setattr(settings, "ATTACHMENT_S3_REGION", "us-east-1")
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            storage = DeliveryStorage()
+            assert storage.get_bytes("report.md") == b"delivery"
+            assert requests == [f"/{storage.bucket}/report.md"] * 2
+        finally:
+            server.shutdown()
+            thread.join()

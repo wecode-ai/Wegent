@@ -84,7 +84,7 @@ export function useStandInConversationModel(
   }
 }
 
-function standInModelOptions(options: ModelOptions): ModelOptions {
+export function standInModelOptions(options: ModelOptions): ModelOptions {
   const canonical = { ...options }
   // Match the Executor's saved-option keys without changing ordinary chat selection.
   for (const [alias, key] of [

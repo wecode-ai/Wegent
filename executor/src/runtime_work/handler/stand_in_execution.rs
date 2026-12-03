@@ -239,15 +239,10 @@ impl RuntimeWorkRpcHandler {
         let project = config["projectId"].as_str().unwrap_or_default();
         let issue_id = issue["id"].as_str().unwrap_or_default();
         let task_id = self.stand_in_task_id(config, issue);
-        let protocol = if config["projectStore"] == "local" {
-            "local"
-        } else {
-            "cloud"
-        };
         let source = if config["projectStore"] == super::stand_in_personal_issues::INDEPENDENT {
             format!("[独立事项] {issue_id}")
         } else {
-            format!("[项目空间 Issue] {protocol}://projects/{project}/todos/{issue_id}")
+            format!("[$任务:{issue_id}](cloud://projects/{project}/todos/{issue_id})")
         };
         let prompt = format!(
             "{source}\n\n{}\n\n{}\n\n{}",

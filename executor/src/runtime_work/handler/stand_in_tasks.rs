@@ -517,14 +517,7 @@ impl RuntimeWorkRpcHandler {
             let mut payload = self
                 .prepare_stand_in_execution(input, &current_role)
                 .await?;
-            let request = &mut payload["executionRequest"];
-            for field in ["workspace_source", "standaloneChatWorkspace"] {
-                if let Some(saved) = link.runtime_handle["executionRequest"].get(field) {
-                    request[field] = saved.clone();
-                } else if let Some(object) = request.as_object_mut() {
-                    object.remove(field);
-                }
-            }
+            super::stand_in_workspace::restore_existing_task_workspace(&mut payload, &link);
             payload
         } else {
             self.prepare_stand_in_execution(input, config).await?
