@@ -102,9 +102,9 @@ export async function verifyNativePluginAdmission({
     'package.json'
   )
   const profileBefore = await readFile(profilePath, 'utf8')
-  // Use the existing package-transaction budget: pnpm and validation are serial,
-  // and the measured install alone takes over nine seconds in addition to native consent.
-  const packageTransaction = { timeoutMs: 60_000 }
+  // Consent has a 12 s deadline. Both pnpm and the subsequent profile validation
+  // have their own 120 s host deadline; let the host report their actual outcome.
+  const packageTransaction = { timeoutMs: 12_000 + 2 * 120_000 }
   const install = () =>
     invokeLocalHost(
       control,
@@ -140,7 +140,7 @@ export async function verifyNativePluginAdmission({
       control,
       'pluginDevelopment.start',
       { sourceRoot: pluginRoot },
-      packageTransaction
+      { timeoutMs: 60_000 }
     )
   await assert.rejects(withNativePluginDecision(control, develop, { allow: false }), /cancelled/)
   assert.deepEqual(await invokeLocalHost(control, 'pluginDevelopment.list'), [])
@@ -157,7 +157,7 @@ export async function verifyNativePluginAdmission({
       60_000
     )
   } finally {
-    await invokeLocalHost(control, 'pluginDevelopment.stop', undefined, packageTransaction)
+    await invokeLocalHost(control, 'pluginDevelopment.stop', undefined, { timeoutMs: 60_000 })
   }
   const [stopped] = await invokeLocalHost(control, 'pluginDevelopment.list')
   assert.equal(stopped.status, 'stopped')
