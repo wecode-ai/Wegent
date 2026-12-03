@@ -19,7 +19,7 @@ test('retains late executor workers without exporting native sample metadata', (
     ),
     `    + 1 ${' '.repeat(64 * 1024)}(in other-program) + 0 [0x1000]`,
     '    + 834 private::/Users/private-user/secret  (in wegent-executor) + 40 [0x1000]',
-    '    12 Thread_456 PRIVATE_THREAD',
+    '    12 Thread_456: PRIVATE_THREAD',
     `    + 12 ${mangled}  (in wegent-executor) + 40 [0x2000] (/PRIVATE/path.rs:9)`,
     '    +   3 sqlite3VdbeExec  (in wegent-executor) + 24 [0x3000]',
     '    +   2 main  (in wegent-executor) + 16 [0x4000]',
@@ -45,6 +45,11 @@ test('retains late executor workers without exporting native sample metadata', (
     ['tokio::worker_0', 1],
   ])
   expect(result.symbols.filter(symbol => symbol === 'tokio::worker_0')).toHaveLength(1)
+  const namedMain = summarizeExecutorSample(
+    report.replace('Thread_123 DispatchQueue_1:', 'Thread_123:')
+  )
+  expect(namedMain.threadCount).toBe(2)
+  expect(namedMain.callTree).toEqual(result.callTree)
   expect(JSON.stringify(result)).not.toMatch(/PRIVATE|private-session-token|private-user|0x2000/)
   expect(() => summarizeExecutorSample('private-session-token')).toThrow()
   expect(() => summarizeExecutorSample(' '.repeat(4 * 1024 * 1024 + 1))).toThrow()

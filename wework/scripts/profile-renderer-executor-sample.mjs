@@ -5,6 +5,46 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const MAX_REPORT_BYTES = 4 * 1024 * 1024
+const SAFE_ERROR_CODES = new Set([
+  'EACCES',
+  'EPERM',
+  'ENOENT',
+  'ENOTDIR',
+  'EIO',
+  'EMFILE',
+  'ENFILE',
+  'ENOMEM',
+  'ENOSPC',
+  'EBUSY',
+  'ELOOP',
+  'ABORT_ERR',
+  'ETIMEDOUT',
+  'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+])
+const SAFE_SIGNALS = new Set([
+  'SIGHUP',
+  'SIGINT',
+  'SIGTERM',
+  'SIGKILL',
+  'SIGABRT',
+  'SIGSEGV',
+  'SIGBUS',
+])
+
+function recordError(progress, error, field = 'errorCode') {
+  if (error === null || error === undefined || progress[field] !== undefined) return
+  progress[field] = SAFE_ERROR_CODES.has(error.code) ? error.code : 'UNKNOWN'
+}
+
+async function runCleanup(progress, operation) {
+  try {
+    await operation()
+  } catch (error) {
+    progress.cleanupFailure = true
+    recordError(progress, error, 'cleanupErrorCode')
+    throw error
+  }
+}
 
 function staticExecutorSymbol(symbol) {
   if (symbol.length > 4096 || !/^[A-Za-z0-9_:<>.,&* (){}[\]$#!?=+\-]+$/.test(symbol)) return false
@@ -31,7 +71,7 @@ export function summarizeExecutorSample(report) {
     }
     if (!inCallGraph) continue
     if (/^(?:Total number in stack|Sort by top of stack|Binary Images:)/.test(line)) break
-    const thread = /^\s*(\d+)\s+Thread_\d+(?:\s|$)/.exec(line)
+    const thread = /^\s*(\d+)\s+Thread_\d+(?::|\s|$)/.exec(line)
     if (thread) {
       const count = Number(thread[1])
       if (!Number.isSafeInteger(count)) throw new Error('Invalid executor sample count')
@@ -73,7 +113,7 @@ export function summarizeExecutorSample(report) {
   }
 }
 
-async function sampleProcess(pid, path, signal) {
+async function sampleProcess(pid, path, signal, progress) {
   let failed = false
   const exitCode = await new Promise(resolve => {
     const child = execFile(
@@ -88,19 +128,25 @@ async function sampleProcess(pid, path, signal) {
       },
       error => {
         failed ||= Boolean(error)
+        recordError(progress, error)
       }
     )
-    child.on('error', () => {
+    child.on('error', error => {
       failed = true
+      recordError(progress, error)
     })
     // Abort errors may precede close; keep cleanup behind actual process termination.
-    child.once('close', resolve)
+    child.once('close', (code, childSignal) => {
+      progress.childExitCode = Number.isSafeInteger(code) ? code : null
+      progress.childSignal = SAFE_SIGNALS.has(childSignal) ? childSignal : null
+      resolve(code)
+    })
   })
   signal.throwIfAborted()
   if (failed || exitCode !== 0) throw new Error('Executor sampling unavailable')
 }
 
-async function collectSample(pid, signal) {
+async function collectSample(pid, signal, progress) {
   let directory
   try {
     signal.throwIfAborted()
@@ -108,18 +154,34 @@ async function collectSample(pid, signal) {
     await chmod(directory, 0o700)
     signal.throwIfAborted()
     const path = join(directory, 'threads.sample.txt')
-    await sampleProcess(pid, path, signal)
+    progress.stage = 'sample'
+    await sampleProcess(pid, path, signal, progress)
+    progress.stage = 'open'
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {
+      progress.stage = 'size'
       const stat = await file.stat()
-      if (!stat.isFile() || stat.size > MAX_REPORT_BYTES)
+      if (Number.isSafeInteger(stat.size) && stat.size >= 0) progress.fileBytes = stat.size
+      if (!stat.isFile() || !Number.isSafeInteger(stat.size) || stat.size > MAX_REPORT_BYTES)
         throw new Error('Invalid executor sample report')
-      return summarizeExecutorSample(await file.readFile({ encoding: 'utf8', signal }))
+      progress.stage = 'read'
+      const report = await file.readFile({ encoding: 'utf8', signal })
+      progress.stage = 'parse'
+      const summary = summarizeExecutorSample(report)
+      progress.pipelineSucceeded = true
+      return summary
+    } catch (error) {
+      recordError(progress, error)
+      throw error
     } finally {
-      await file.close()
+      await runCleanup(progress, () => file.close())
     }
+  } catch (error) {
+    if (!progress.cleanupFailure) recordError(progress, error)
+    throw error
   } finally {
-    if (directory) await rm(directory, { recursive: true, force: true })
+    if (directory) await runCleanup(progress, () => rm(directory, { recursive: true, force: true }))
+    progress.cleanupCompleted = true
   }
 }
 
@@ -134,19 +196,32 @@ export function startExecutorSample(pid) {
     samplingIntervalMs: 1,
   }
   const controller = new AbortController()
+  const progress = {
+    stage: 'prepare',
+    pipelineSucceeded: false,
+    cleanupFailure: false,
+    cleanupCompleted: false,
+  }
   let result
   const unavailable = reason => ({
     status: 'unavailable',
     reason,
     ...metadata,
+    ...progress,
     finishedAtUnixMs: Date.now(),
   })
   if (process.platform !== 'darwin' || !validPid) result = unavailable('unsupported_sample_target')
   else {
-    void collectSample(pid, controller.signal).then(
+    void collectSample(pid, controller.signal, progress).then(
       summary => {
         if (!result)
-          result = { status: 'available', ...metadata, finishedAtUnixMs: Date.now(), ...summary }
+          result = {
+            status: 'available',
+            ...metadata,
+            ...progress,
+            finishedAtUnixMs: Date.now(),
+            ...summary,
+          }
       },
       () => {
         if (!result) result = unavailable('sample_failed')
