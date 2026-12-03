@@ -44,6 +44,36 @@ def test_connection_event_attribution_survives_cloud_transcript_and_send() -> No
         )
 
 
+def test_stand_in_source_attributions_survive_cloud_transcript_without_widening_send() -> (
+    None
+):
+    from app.schemas.runtime_work import NormalizedRuntimeMessage, RuntimeSendRequest
+
+    for source in [
+        {"source": "connection_work"},
+        {"source": "stand_in_activity"},
+        {"source": "stand_in_activity", "taskId": "child-1"},
+        {"source": "connection_event", "sourceName": "发布文档"},
+    ]:
+        message = NormalizedRuntimeMessage.model_validate(
+            {"id": "msg", "role": "user", "content": "Follow-up", "source": source}
+        )
+        assert message.model_dump(by_alias=True)["source"] == source
+
+    for executor_only_source in [
+        {"source": "connection_work"},
+        {"source": "stand_in_activity"},
+    ]:
+        with pytest.raises(ValidationError):
+            RuntimeSendRequest.model_validate(
+                {
+                    "address": {"deviceId": "device", "taskId": "task"},
+                    "message": "Forbidden client attribution",
+                    "source": executor_only_source,
+                }
+            )
+
+
 def test_transcript_preserves_canonical_turns_and_execution_state():
     from app.schemas.runtime_work import RuntimeTranscriptResponse
 

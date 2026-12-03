@@ -360,9 +360,30 @@ function asyncReplyCanAnswerTurn(reply: AsyncReplyMessage, question: AsyncQuesti
   return reply.runtimeGuidance === true
 }
 
+const AUTOMATED_USER_MESSAGE_SOURCES = new Set([
+  'connection_event',
+  'connection_work',
+  'stand_in_activity',
+])
+
+/** Host-delivered events and activity notices are not human replies to pending prompts. */
+export function isAutomatedRuntimeUserMessage(
+  message: Pick<WorkbenchMessage, 'role' | 'source'>
+): boolean {
+  return (
+    message.role === 'user' &&
+    AUTOMATED_USER_MESSAGE_SOURCES.has(message.source?.source ?? '')
+  )
+}
+
 /** The user message that answers a preceding question, whenever the composer sent it. */
 export function isDeliveredRequestUserInputReply(message: WorkbenchMessage): boolean {
-  return message.role === 'user' && message.status === 'done' && Boolean(message.content.trim())
+  return (
+    message.role === 'user' &&
+    message.status === 'done' &&
+    !isAutomatedRuntimeUserMessage(message) &&
+    Boolean(message.content.trim())
+  )
 }
 
 /** A single free-form reply answers every question the async card asked. */
