@@ -539,7 +539,7 @@ class TestSandboxManager:
             if failure_stage == "workspace":
                 lease.lost.set()
 
-        async def prepare_skills(sandbox, url):
+        async def prepare_skills(_sandbox, _url, _activation_metadata):
             if failure_stage == "skills":
                 lease.lost.set()
 

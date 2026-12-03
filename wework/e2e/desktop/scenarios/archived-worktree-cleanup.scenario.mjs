@@ -7,7 +7,7 @@ import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { createSse, streamingTextEvents } from '../modules/response-protocol.mjs'
 import {
   findRuntimeWorkTask,
-  waitForCompletedRuntimeTaskThread,
+  waitForCompletedOwnerTaskThread,
 } from '../modules/runtime-task-evidence.mjs'
 
 const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
@@ -25,15 +25,23 @@ export async function rewriteGitMarker(path, content) {
   }
 }
 
-async function startAnotherWorktreeTask({ control, prompt, uiTimeoutMs, modelResponseTimeoutMs }) {
-  await control.command('navigate', 'body', { value: '/' })
-  await control.command('waitFor', '[data-testid="new-chat-button"]')
-  await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
+async function startWorktreeTask({
+  control,
+  prompt,
+  readTask,
+  cloudProject,
+  uiTimeoutMs,
+  modelResponseTimeoutMs,
+}) {
   await control.command('waitFor', INPUT)
   await selectE2EModel(control)
   await control.command('click', '[data-testid="execution-mode-button"]')
   await control.command('clickWhenEnabled', '[data-testid="execution-mode-git-worktree-button"]')
   await control.command('fill', INPUT, { value: prompt })
+  await control.command('waitFor', `${ACTIVE} [data-testid="send-message-button"]`, {
+    enabled: true,
+    timeoutMs: uiTimeoutMs,
+  })
   await control.command('press', INPUT, { key: 'Enter' })
   await control.command('waitFor', `${ACTIVE} [data-testid="message-assistant"]`, {
     text: ANSWER,
@@ -41,10 +49,14 @@ async function startAnotherWorktreeTask({ control, prompt, uiTimeoutMs, modelRes
   })
   const debug = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
   const selected = debug.workbench.currentRuntimeTask
-  const threadId = await waitForCompletedRuntimeTaskThread(control, selected.taskId, uiTimeoutMs)
-  const runtimeWork = JSON.parse(await control.command('getLocalRuntimeWork', 'body'))
-  const ownedTask = findRuntimeWorkTask(runtimeWork, selected.taskId)
-  assert.ok(ownedTask, 'The owning executor must expose the second completed task')
+  if (cloudProject) assert.equal(selected.deviceId, cloudProject.deviceId)
+  const threadId = await waitForCompletedOwnerTaskThread(readTask, selected.taskId, uiTimeoutMs)
+  const ownedTask = await readTask(selected.taskId)
+  assert.equal(
+    typeof ownedTask?.workspacePath,
+    'string',
+    'The owning executor must expose the prepared worktree path'
+  )
   return {
     deviceId: selected.deviceId,
     taskId: selected.taskId,
@@ -53,7 +65,12 @@ async function startAnotherWorktreeTask({ control, prompt, uiTimeoutMs, modelRes
   }
 }
 
-export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelResponseTimeoutMs }) {
+export function createDesktopScenario({
+  workspacePath,
+  uiTimeoutMs,
+  modelResponseTimeoutMs,
+  cloudProject,
+}) {
   return {
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
@@ -67,43 +84,27 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
       return true
     },
     async verify(control) {
-      const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
-      await createSingleRootLocalProject(control, workspacePath, '归档工作树清理验证')
-      await control.command('waitFor', INPUT)
-      await selectE2EModel(control)
-      await control.command('click', '[data-testid="execution-mode-button"]')
-      await control.command(
-        'clickWhenEnabled',
-        '[data-testid="execution-mode-git-worktree-button"]'
-      )
-      await control.command('fill', INPUT, { value: 'Reply ARCHIVED_WORKTREE_CLEANUP_READY.' })
-      await control.command('press', INPUT, { key: 'Enter' })
-      await control.command('waitFor', `${ACTIVE} [data-testid="message-assistant"]`, {
-        text: ANSWER,
-        timeoutMs: modelResponseTimeoutMs,
-      })
-      const debug = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
-      const selected = debug.workbench.currentRuntimeTask
-      const threadId = await waitForCompletedRuntimeTaskThread(
+      const rpc =
+        cloudProject?.rpc ??
+        ((method, params) => requestExecutor(control, method, params, uiTimeoutMs))
+      const readTask =
+        cloudProject?.readTask ??
+        (async taskId =>
+          findRuntimeWorkTask(
+            JSON.parse(await control.command('getLocalRuntimeWork', 'body')),
+            taskId
+          ))
+      if (cloudProject) await cloudProject.open()
+      else await createSingleRootLocalProject(control, workspacePath, '归档工作树清理验证')
+      const task = await startWorktreeTask({
         control,
-        selected.taskId,
-        uiTimeoutMs
-      )
-      const runtimeWork = JSON.parse(await control.command('getLocalRuntimeWork', 'body'))
-      const ownedTask = findRuntimeWorkTask(runtimeWork, selected.taskId)
-      assert.ok(ownedTask, 'The owning executor must retain the completed task')
-      const path = ownedTask.workspacePath
-      assert.equal(
-        typeof path,
-        'string',
-        'The owning executor must expose the prepared worktree path'
-      )
-      const task = {
-        deviceId: selected.deviceId,
-        taskId: selected.taskId,
-        workspacePath: path,
-        threadId,
-      }
+        readTask,
+        cloudProject,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+        prompt: 'Reply ARCHIVED_WORKTREE_CLEANUP_READY.',
+      })
+      const path = task.workspacePath
       assert.notEqual(path, workspacePath)
       assert.equal((await rpc('runtime.tasks.archive', task)).accepted, true)
       const markerPath = join(path, '.git')
@@ -135,6 +136,12 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
           'Failed cleanup lost its managed worktree'
         )
         await control.command('navigate', 'body', { value: '/settings/worktrees' })
+        if (cloudProject) {
+          await control.command('waitFor', '[data-testid="worktrees-device-select"]')
+          await control.command('select', '[data-testid="worktrees-device-select"]', {
+            value: cloudProject.deviceId,
+          })
+        }
         await control.command('waitFor', '[data-testid="worktree-error"]', { text: path })
         await control.command('navigate', 'body', { value: '/settings/archived-conversations' })
         await control.command('waitFor', '[data-testid="archived-operation-error"]', { text: path })
@@ -159,8 +166,13 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
         if (existsSync(path)) await rewriteGitMarker(markerPath, marker)
       }
 
-      const residualTask = await startAnotherWorktreeTask({
+      await control.command('navigate', 'body', { value: '/' })
+      if (cloudProject) await cloudProject.open()
+      else await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
+      const residualTask = await startWorktreeTask({
         control,
+        readTask,
+        cloudProject,
         prompt: 'Reply ARCHIVED_WORKTREE_RESIDUE_READY.',
         uiTimeoutMs,
         modelResponseTimeoutMs,

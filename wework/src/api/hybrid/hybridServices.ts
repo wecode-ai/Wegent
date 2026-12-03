@@ -988,13 +988,18 @@ export function createHybridWorkbenchServices(
       })
     cloudSearchRequests.set(key, pending)
   }
-  const listCloudArchivesInBackground = (data: ArchivedConversationsListRequest = {}) => {
+  const listCloudArchivesInBackground = (
+    data: ArchivedConversationsListRequest,
+    forceRefresh: boolean
+  ) => {
     const request = withoutArchiveSource(data)
     const key = requestCacheKey(request)
     const fetchedAt = cloudArchiveFetchedAt.get(key)
     if (
       cloudArchiveRequests.has(key) ||
-      (fetchedAt !== undefined && Date.now() - fetchedAt < CLOUD_BACKGROUND_CACHE_TTL_MS)
+      (!forceRefresh &&
+        fetchedAt !== undefined &&
+        Date.now() - fetchedAt < CLOUD_BACKGROUND_CACHE_TTL_MS)
     ) {
       return
     }
@@ -1306,6 +1311,10 @@ export function createHybridWorkbenchServices(
       return api.cleanRuntimeBackgroundTerminals(address)
     },
     guideRuntimeTask(data) {
+      // The backend authorizes uploaded files and issues the executor download token.
+      if (data.attachmentIds?.length && !isLocalDeviceId(data.address.deviceId)) {
+        return cloudServices.runtimeWorkApi!.guideRuntimeTask({ ...data, attachments: undefined })
+      }
       return routeByAddress(data.address).guideRuntimeTask(data)
     },
     getRuntimeGoal(data) {
@@ -1419,7 +1428,7 @@ export function createHybridWorkbenchServices(
     renameRuntimeTask(data) {
       return routeByAddress(data.address).renameRuntimeTask(data)
     },
-    async listArchivedConversations(data = {}) {
+    async listArchivedConversations(data = {}, options) {
       if (data.source === 'local') {
         return localServices.runtimeWorkApi!.listArchivedConversations({
           ...withoutArchiveSource(data),
@@ -1434,7 +1443,7 @@ export function createHybridWorkbenchServices(
         ...request,
         source: 'local',
       })
-      listCloudArchivesInBackground(request)
+      listCloudArchivesInBackground(request, options?.forceRefresh === true)
       const cloudResult =
         rememberedCloudArchives.get(requestCacheKey(request)) ?? emptyArchiveList()
       return mergeArchiveLists(localResult, cloudResult)

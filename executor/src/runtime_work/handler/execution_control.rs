@@ -102,30 +102,36 @@ fn complete_local_execution_link(
 }
 
 impl RuntimeWorkRpcHandler {
-    pub(super) fn stop_preparing_turn_before_send_gate(
+    pub(super) async fn stop_preparing_turn_before_send_gate(
         &self,
         task_id: &str,
         role_attempt: Option<u64>,
     ) -> Result<bool, AppIpcError> {
-        let mut preparing = self
-            .preparing_turns
-            .lock()
-            .expect("preparation map poisoned");
-        let Some(preparation) = preparing.get_mut(task_id) else {
-            return Ok(false);
+        let (owner, recheck) = {
+            let mut preparing = self
+                .preparing_turns
+                .lock()
+                .expect("preparation map poisoned");
+            let Some(preparation) = preparing.get_mut(task_id) else {
+                return Ok(false);
+            };
+            self.check_role_stop_attempt(task_id, role_attempt)?;
+            let mut active = self
+                .active_local_executions
+                .lock()
+                .expect("active local execution map poisoned");
+            preparation.cancellation_requested = true;
+            if let Some(control) = active.get_mut(task_id) {
+                request_execution_stop(control);
+            }
+            (
+                preparation.owner_request.clone(),
+                preparation.quota_recheck_key.clone(),
+            )
         };
-        self.check_role_stop_attempt(task_id, role_attempt)?;
-        let owner = preparation.owner_request.clone();
-        let mut active = self
-            .active_local_executions
-            .lock()
-            .expect("active local execution map poisoned");
-        preparation.cancellation_requested = true;
-        if let Some(control) = active.get_mut(task_id) {
-            request_execution_stop(control);
+        if let Some(key) = recheck {
+            self.cancel_reserved_quota_recheck(key).await?;
         }
-        drop(active);
-        drop(preparing);
         if let Some(owner) = owner {
             self.cancel_stand_in_owner_request(task_id, &owner)?;
         }

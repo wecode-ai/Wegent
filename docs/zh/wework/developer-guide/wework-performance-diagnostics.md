@@ -14,6 +14,12 @@ runner 从桌面控制器就绪后测到 checkpoint 结束。窗口内的后台�
 
 初始预算使用 `"observe"` 报告超限。用稳定的 CI 数据校准后设为 `"enforce"`，超过 `max` 会让现有 E2E job 失败。提高上限时在 PR 附实测结果和新增工作量。对集合处理，用固定的分页或批次上限验证更大的候选集合。
 
+## 本地 SQLite 操作预算
+
+Executor 本地任务库和 DSH 会话同步队列的 CI 测试在真实 SQLite 上执行相同操作，分别断言读语句和写语句的次数上限。夹具初始化和事务控制语句在预算之外。每条批量更新计一次写入，受影响的行数和磁盘字节数需要单独分析。
+
+`board_operations_have_bounded_sqlite_io` 覆盖看板列表、重排和归档分页。`dsh/transcript-sync/outbox.test.mjs` 覆盖已有会话的离线追加和分叉。两组用例均使用 2 条和 64 条记录。为新的热点设置预算时，在已有测试中用实际业务入口测量，并同时验证返回结果和持久化状态。
+
 ## 多实例调试
 
 使用 `pnpm --filter wework dev:mac` 启动日常 debug 应用时，各 worktree 共享 `~/.wegent/development/workbench` 下的开发历史，与正式版数据隔离；窗口状态、日志、设备身份和 IPC 按 worktree 分开。`--executor-isolation` 是保留的参数，开发数据隔离始终启用。

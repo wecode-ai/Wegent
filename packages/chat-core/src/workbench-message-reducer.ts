@@ -311,18 +311,19 @@ export function reduceWorkbenchMessages<
           subtaskId: action.subtaskId,
           content: contentMerge.content
         })
+        const blocks = getChunkBlocks(message, action)
         return [
           ...state,
           limitWorkbenchMessage({
             ...message,
             streamTextOffset: contentMerge.streamTextOffset,
-            blocks: getChunkBlocks(message, action),
+            blocks,
             streamingThinkingContent: resolveStreamingThinkingContent({
               previousContent: message.streamingThinkingContent,
               reasoningChunk: action.reasoningChunk,
               content: action.content,
               incomingBlocks: action.blocks,
-              blocks: getChunkBlocks(message, action)
+              blocks
             })
           })
         ]
@@ -737,6 +738,10 @@ export function nestWorkbenchProcessingBlocks<TFileChanges>(
   }
 
   blocks.forEach(block => collect(block))
+  // Without a subagent there are no children to attach. Duplicate IDs still
+  // resolve to the merged block at their first insertion position.
+  if (!blocks.some(block => block.type === 'subagent'))
+    return Array.from(blockMap.values())
 
   const childIdsByParent = new Map<string, string[]>()
   parentIds.forEach((parentId, childId) => {
@@ -1354,11 +1359,11 @@ export function resolveStreamingThinkingContent<TFileChanges>({
   content?: string
   incomingBlocks?: WorkbenchProcessingBlock<TFileChanges>[]
   blocks?: WorkbenchProcessingBlock<TFileChanges>[]
-}): string | undefined {
-  if (reasoningChunk) return getLatestThinkingContent(blocks)
+}, latestThinkingContent = () => getLatestThinkingContent(blocks)): string | undefined {
+  if (reasoningChunk) return latestThinkingContent()
   if (content) return undefined
   if (incomingBlocks?.some(block => block.type === 'tool')) {
-    return getLatestThinkingContent(blocks)
+    return latestThinkingContent()
   }
   return previousContent
 }

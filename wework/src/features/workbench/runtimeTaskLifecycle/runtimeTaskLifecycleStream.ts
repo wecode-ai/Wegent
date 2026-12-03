@@ -4,6 +4,7 @@ import {
 } from '../runtimeConversationCacheStore'
 import { synchronizeRuntimeConversation } from '../runtimeConversationSynchronization'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
+import { isRuntimeChatStreamDebugEnabled } from '@/stream/runtimeStreamDiagnostics'
 import { isStandInIdentityTask } from '@/lib/runtime-task-visibility'
 import { syncRuntimeGoal } from '@/features/workbench/runtimeTaskLifecycle/goalSynchronization'
 import {
@@ -396,8 +397,15 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       if (
         hasAuthoritativeTask &&
         hasRuntimeTranscriptAuthority(address, terminalTurnId, outcome, store.notificationScope)
-      )
+      ) {
+        if (isRuntimeChatStreamDebugEnabled())
+          logRuntimeTaskCreateStage('terminal-transcript-authority', {
+            taskId: address.taskId,
+            terminalTurnId,
+            outcome,
+          })
         return
+      }
       const finishTranscriptRead =
         outcome === 'succeeded' &&
         terminalTurnId &&
@@ -415,6 +423,13 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
             signal: reads.signal,
           }
         )
+        if (isRuntimeChatStreamDebugEnabled())
+          logRuntimeTaskCreateStage('terminal-transcript-read', {
+            taskId: address.taskId,
+            terminalTurnId,
+            outcome,
+            turns: transcript.turns.map(turn => ({ id: turn.id, status: turn.status })),
+          })
         if (disposed) return
         const currentSnapshot = store.getTask(address)
         if (
@@ -441,13 +456,16 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       }
     }
 
-    const settlementChecks = new Map<string, ReturnType<typeof setTimeout>>()
+    const settlementChecks = new Map<
+      string,
+      { timer: ReturnType<typeof setTimeout>; deadline: number }
+    >()
     const checkingSettlements = new Set<string>()
     const clearSettlementCheck = (address: RuntimeTaskAddress) => {
       const key = runtimeConversationKey(address)
-      const timer = settlementChecks.get(key)
-      if (timer === undefined) return
-      clearTimeout(timer)
+      const pending = settlementChecks.get(key)
+      if (!pending) return
+      clearTimeout(pending.timer)
       settlementChecks.delete(key)
     }
     const watchActiveTurnSettlement = (address: RuntimeTaskAddress) => {
@@ -458,28 +476,21 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       if (settlementChecks.has(key) || checkingSettlements.has(key)) return
 
       const check = async () => {
+        const pending = settlementChecks.get(key)
+        if (!pending || disposed) return
+        const remaining = pending.deadline - performance.now()
+        if (remaining > 0) {
+          pending.timer = setTimeout(check, Math.ceil(remaining))
+          return
+        }
         settlementChecks.delete(key)
-        if (disposed) return
         checkingSettlements.add(key)
         const expected = store.getTask(address)
         try {
           if (!expected?.turn.active) return
-          const activeTurnId = expected.turn.id
           const task = await getTask(address, { signal: reads.signal })
           if (disposed) return
           if (task) store.syncRuntimeTask(address, task, expected)
-          const current = store.getTask(address)
-          if (current?.turn.active) return
-          const terminalTurnId = task?.executionState?.latestTurnId ?? activeTurnId
-          if (!terminalTurnId) return
-          const turnOutcome = task?.executionState?.outcome
-          if (turnOutcome && task?.executionState?.latestTurnId === terminalTurnId) {
-            store.settleFirstTurn(address, terminalTurnId, turnOutcome)
-          }
-          const outcome = task?.executionState?.outcome ?? task?.executionState?.executionOutcome
-          if (outcome) {
-            await reconcileTerminalTranscript(address, outcome, terminalTurnId, true)
-          }
         } catch (error) {
           if (disposed) return
           console.warn('[Wework] Runtime turn settlement check failed', {
@@ -495,15 +506,20 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
         }
       }
 
-      settlementChecks.set(
-        key,
-        setTimeout(() => {
-          void check()
-        }, ACTIVE_TURN_SETTLEMENT_CHECK_MS)
-      )
+      settlementChecks.set(key, {
+        deadline: performance.now() + ACTIVE_TURN_SETTLEMENT_CHECK_MS,
+        timer: setTimeout(check, ACTIVE_TURN_SETTLEMENT_CHECK_MS),
+      })
     }
 
-    // Restored active turns may not replay a start event after a renderer reload.
+    const observeTurnProgress = (payload: LifecycleEventPayload) => {
+      if (!payload.deviceId || !payload.taskId || !payload.subtaskId) return
+      const task = store.getTask({ deviceId: payload.deviceId, taskId: payload.taskId })
+      if (!task?.turn.active || task.turn.id !== payload.subtaskId) return
+      const pending = settlementChecks.get(runtimeConversationKey(task.address))
+      if (pending) pending.deadline = performance.now() + ACTIVE_TURN_SETTLEMENT_CHECK_MS
+    }
+
     const unsubscribeStore = store.subscribeTaskChanges((keys, before, after) => {
       for (const key of keys) {
         const previous = before.get(key)
@@ -516,8 +532,42 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
           clearSettlementCheck(previous.address)
         }
         if (current?.turn.active) watchActiveTurnSettlement(current.address)
+        const execution = current?.task?.executionState
+        const turnId = execution?.latestTurnId
+        const turnOutcome = execution?.outcome
+        const outcome = turnOutcome ?? execution?.executionOutcome
+        if (
+          current &&
+          (previous?.turn.active !== current.turn.active ||
+            previous?.turn.latestId !== current.turn.latestId ||
+            previous?.turn.outcome !== current.turn.outcome) &&
+          isRuntimeChatStreamDebugEnabled()
+        )
+          logRuntimeTaskCreateStage('terminal-transcript-candidate', {
+            taskId: current.address.taskId,
+            previousTurn: previous?.turn,
+            currentTurn: current.turn,
+            turnId,
+            outcome,
+          })
+        // A task-list snapshot can report a completed turn before its start or
+        // response events arrive. Reconcile once when the authoritative turn advances.
+        if (
+          previous &&
+          current &&
+          (previous.turn.active ||
+            (previous.turn.latestId !== turnId && store.getCurrentTask()?.key === current.key)) &&
+          !current.turn.active &&
+          turnId &&
+          outcome &&
+          current.turn.latestId === turnId
+        ) {
+          if (turnOutcome) store.settleFirstTurn(current.address, turnId, turnOutcome)
+          void reconcileTerminalTranscript(current.address, outcome, turnId, true)
+        }
       }
     })
+    // Restored active turns may not replay a start event after a renderer reload.
     for (const address of store.getActiveTurnAddresses()) watchActiveTurnSettlement(address)
 
     const unsubscribe = services.chatStream.subscribe({
@@ -527,8 +577,9 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       },
       onRuntimeTurnUpdated: payload => {
         const address = matchingLifecycleAddress(store, payload)
-        if (address && payload.task) store.syncRuntimeTask(address, payload.task)
-        if (address && payload.status === 'started') watchActiveTurnSettlement(address)
+        if (!address) return
+        if (payload.task) store.syncRuntimeTask(address, payload.task)
+        if (payload.status === 'started') watchActiveTurnSettlement(address)
       },
       onChatStart: payload => {
         const address = matchingLifecycleAddress(store, payload)
@@ -539,7 +590,12 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
         })
         watchActiveTurnSettlement(address)
       },
+      onChatChunk: observeTurnProgress,
+      onBlockUpdated: payload => {
+        if (payload.contentDelta || payload.toolOutputDelta) observeTurnProgress(payload)
+      },
       onBlockCreated: payload => {
+        observeTurnProgress(payload)
         const request = pendingRequestUserInputBlockPayload(payload)
         if (!request) return
         const address = matchingLifecycleAddress(store, payload)
@@ -599,7 +655,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       }
       disposed = true
       if (retryTimer !== null) clearTimeout(retryTimer)
-      for (const timer of settlementChecks.values()) clearTimeout(timer)
+      for (const { timer } of settlementChecks.values()) clearTimeout(timer)
       settlementChecks.clear()
       checkingSettlements.clear()
       reads.abort()

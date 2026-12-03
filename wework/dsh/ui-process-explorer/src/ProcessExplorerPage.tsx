@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react'
 import type { ProcessExplorerClient, ProcessSnapshot } from '@wegent/process-explorer'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
+import { copyTextToClipboard } from '@/lib/clipboard'
 import { ProcessExplorerView } from './ProcessExplorerView'
 
 const processExplorerClient: ProcessExplorerClient = {
@@ -14,10 +15,6 @@ const processExplorerClient: ProcessExplorerClient = {
  */
 export default function ProcessExplorerPage() {
   const [alwaysOnTop, setAlwaysOnTop] = useState(false)
-
-  const copyText = useCallback(async (text: string) => {
-    await invokeDesktopHost('clipboard.writeText', { text })
-  }, [])
 
   const toggleAlwaysOnTop = useCallback(async () => {
     try {
@@ -36,7 +33,7 @@ export default function ProcessExplorerPage() {
       client={processExplorerClient}
       alwaysOnTop={alwaysOnTop}
       onToggleAlwaysOnTop={() => void toggleAlwaysOnTop()}
-      onCopyText={copyText}
+      onCopyText={copyTextToClipboard}
     />
   )
 }

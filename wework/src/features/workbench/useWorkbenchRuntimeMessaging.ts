@@ -1104,6 +1104,7 @@ export function useWorkbenchRuntimeMessaging({
         | 'modelSelection'
         | 'wegentTeamId'
       > & {
+        entryPoint: 'composer' | 'temporary_chat' | 'project_task'
         collaborationMode?: 'default' | 'plan'
         deliveryId?: string
         cloudProjectId?: string
@@ -1178,6 +1179,7 @@ export function useWorkbenchRuntimeMessaging({
       )
       const mainSurface = options.openInMainPane !== false
       const submission: ConversationLaunchProperties = {
+        entry_point: options.origin?.type ?? options.entryPoint,
         launch_id: crypto.randomUUID(),
         execution_target: telemetryExecutionTarget(
           options.sideSource?.deviceId ?? activeDeviceId ?? '',
@@ -1955,6 +1957,7 @@ export function useWorkbenchRuntimeMessaging({
         prepared.intent,
         prepared.activeDeviceId,
         {
+          entryPoint: 'composer',
           launchStartedAt,
           hasSelectedAttachments: hasAttachments,
           initialGoal: options?.initialGoal,
@@ -2012,6 +2015,7 @@ export function useWorkbenchRuntimeMessaging({
       const prepared = buildSendPayload(message, options?.attachments, options?.project)
       const executionModel = options?.executionModel
       return sendPreparedRuntimeMessage(message, prepared.intent, prepared.activeDeviceId, {
+        entryPoint: 'temporary_chat',
         optimisticUserMessage: options?.optimisticUserMessage,
         onError: options?.onError,
         onRuntimeTaskOptimisticOpen: options?.onRuntimeTaskOptimisticOpen,
@@ -2121,6 +2125,7 @@ export function useWorkbenchRuntimeMessaging({
           ? taskRequest.modelSelection
           : options.modelSelection
       return sendPreparedRuntimeMessage(message, intent, prepared.activeDeviceId, {
+        entryPoint: 'project_task',
         hasSelectedAttachments: selectedAttachments.length > 0,
         ...(taskRequest?.runtime || options.runtime
           ? { runtime: taskRequest?.runtime ?? options.runtime }
