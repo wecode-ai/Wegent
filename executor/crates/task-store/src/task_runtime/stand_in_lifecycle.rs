@@ -1,7 +1,7 @@
 //! Instance binding and whole-profile lifecycle transitions are durable and versioned.
 use super::personal_stand_in::{
-    personal_snapshot, read_personal, source_uses_ordered_boundary, stamp_project_enabled,
-    stamp_stand_in_connections, write_personal,
+    ordered_boundary_position, personal_snapshot, read_personal, source_uses_ordered_boundary,
+    stamp_project_enabled, stamp_stand_in_connections, write_personal,
 };
 use super::*;
 
@@ -161,9 +161,14 @@ fn restore_intake(identity: &mut Value, enabled: bool) {
             .flatten()
         {
             if source_uses_ordered_boundary(source) {
-                let source = source.as_object_mut().unwrap();
-                source.remove("boundary");
-                source.remove("resumePending");
+                // Older profiles can retain the transfer marker after committing a boundary.
+                let completed_transfer = source["pendingTakeover"] != true
+                    && ordered_boundary_position(&source["boundary"]).is_some();
+                let fields = source.as_object_mut().unwrap();
+                fields.remove("boundary");
+                if completed_transfer {
+                    fields.remove("resumePending");
+                }
             }
         }
     }
@@ -1143,7 +1148,7 @@ mod tests {
             .is_none());
         let webhook = &resumed["roles"][0]["connections"][1];
         assert!(webhook.get("boundary").is_none());
-        assert!(webhook.get("resumePending").is_none());
+        assert_eq!(webhook["resumePending"], true);
         assert_eq!(webhook["pendingTakeover"], true);
         assert_eq!(resumed["roles"][0]["enabled"], true);
         assert_eq!(

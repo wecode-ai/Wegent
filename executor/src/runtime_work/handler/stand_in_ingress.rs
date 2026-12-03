@@ -1,6 +1,8 @@
 //! Every connected identity receives source messages under its saved session policy.
 use super::stand_in::settings_error;
 use super::*;
+
+mod ordered_activation;
 use crate::task_runtime::personal_stand_in::{
     ordered_boundary_position, requires_dingtalk_delegation, source_collection_namespace,
     source_provider, source_uses_ordered_boundary, stand_in_collection_connection,
@@ -71,6 +73,7 @@ impl RuntimeWorkRpcHandler {
             .lock()
             .expect("connection subscriber lock");
         let maintenance = Self::connection_maintenance_due(&mut subscribers.maintenance_at, now);
+        let profiles = maintenance.then(|| Arc::new(tokio::sync::OnceCell::new()));
         for (kind, enabled) in [
             (ConnectionSubscriber::Assistant, maintenance),
             (
@@ -91,11 +94,29 @@ impl RuntimeWorkRpcHandler {
                 continue;
             }
             let handler = self.clone();
+            let profiles = profiles.clone();
             subscribers.jobs[index] = Some(runtime.spawn(async move {
                 let result = match kind {
-                    ConnectionSubscriber::Assistant => handler.poll_connection_stand_ins().await,
-                    ConnectionSubscriber::OrderedConnectionActivation => {
-                        handler.poll_ordered_connection_activations().await
+                    ConnectionSubscriber::Assistant
+                    | ConnectionSubscriber::OrderedConnectionActivation
+                    | ConnectionSubscriber::GitDisconnects => {
+                        // Provider jobs run independently but share the same settings read.
+                        match profiles
+                            .expect("maintenance subscriber")
+                            .get_or_init(|| async { handler.maintenance_stand_in_profiles() })
+                            .await
+                        {
+                            Ok(settings) => match kind {
+                                ConnectionSubscriber::Assistant => {
+                                    handler.poll_connection_stand_ins(settings).await
+                                }
+                                ConnectionSubscriber::OrderedConnectionActivation => {
+                                    handler.poll_ordered_connection_activations(settings).await
+                                }
+                                _ => handler.poll_git_disconnections(settings).await,
+                            },
+                            Err(error) => Err(error.clone()),
+                        }
                     }
                     ConnectionSubscriber::Conversation => {
                         handler
@@ -106,7 +127,6 @@ impl RuntimeWorkRpcHandler {
                         handler.poll_connection_observation_sources().await
                     }
                     ConnectionSubscriber::SidebarLease => handler.poll_ui_observers().await,
-                    ConnectionSubscriber::GitDisconnects => handler.poll_git_disconnections().await,
                 };
                 if let Err(error) = result {
                     log_executor_event("Connection subscriber failed", &[("code", error.code)]);
@@ -115,12 +135,16 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    async fn poll_git_disconnections(&self) -> Result<(), AppIpcError> {
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
-        for settings in store
-            .all_personal_stand_ins(&self.device_id)
+    fn maintenance_stand_in_profiles(&self) -> Result<Vec<Value>, AppIpcError> {
+        LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(settings_error)?
-        {
+            .all_personal_stand_ins(&self.device_id)
+            .map_err(settings_error)
+    }
+
+    async fn poll_git_disconnections(&self, profiles: &[Value]) -> Result<(), AppIpcError> {
+        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        for settings in profiles {
             let user = settings["userId"].as_i64().unwrap_or_default();
             if let Err(error) = self.verify_local_stand_in_owner(user) {
                 log_executor_event(
@@ -139,41 +163,11 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
-    async fn poll_ordered_connection_activations(&self) -> Result<(), AppIpcError> {
+    async fn poll_connection_stand_ins(&self, profiles: &[Value]) -> Result<(), AppIpcError> {
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
-        for settings in store
-            .all_personal_stand_ins(&self.device_id)
-            .map_err(settings_error)?
-        {
+        for settings in profiles {
             let user = settings["userId"].as_i64().unwrap_or_default();
-            for role in stand_in_identities(&settings) {
-                if !self.stand_in_role_runs_here(&role) {
-                    continue;
-                }
-                for source in pending_ordered_sources(&role) {
-                    if let Err(error) = self
-                        .reconcile_ordered_connection(&store, user, &role["id"], source)
-                        .await
-                    {
-                        log_executor_event(
-                            "Stand-in source reconciliation deferred",
-                            &[("code", error.code)],
-                        );
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    async fn poll_connection_stand_ins(&self) -> Result<(), AppIpcError> {
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
-        for settings in store
-            .all_personal_stand_ins(&self.device_id)
-            .map_err(settings_error)?
-        {
-            let user = settings["userId"].as_i64().unwrap_or_default();
-            let identities = stand_in_identities(&settings);
+            let identities = stand_in_identities(settings);
             let receiving: Vec<Value> = identities
                 .iter()
                 .filter(|role| self.stand_in_role_runs_here(role))
@@ -213,7 +207,7 @@ impl RuntimeWorkRpcHandler {
                 let messages = store
                     .stand_in_messages(user, work["id"].as_str().unwrap_or_default())
                     .map_err(settings_error)?;
-                let Some(visible) = project_visible_work(&settings, work, messages) else {
+                let Some(visible) = project_visible_work(settings, work, messages) else {
                     continue;
                 };
                 let work = visible.work;
@@ -255,98 +249,6 @@ impl RuntimeWorkRpcHandler {
             }
         }
         Ok(())
-    }
-
-    async fn reconcile_ordered_connection(
-        &self,
-        store: &LocalTaskStore,
-        user: i64,
-        role_id: &Value,
-        pending: &Value,
-    ) -> Result<(), AppIpcError> {
-        // Serialize Git binding mutations with settings saves and disconnects.
-        let git = (source_provider(pending).starts_with(super::super::git_connections::PACKAGE)
-            && super::super::git_connections::uses_webhook(pending)
-            && (pending["pendingTakeover"] == true || !pending["subscriptionId"].is_string()))
-        .then(|| self.task_send_gate(&format!("stand-in-git-settings:{user}")));
-        let _git = match &git {
-            Some(gate) => Some(gate.lock().await),
-            None => None,
-        };
-        let mut settings = store
-            .read_personal_stand_in(user, &self.device_id)
-            .map_err(settings_error)?;
-        let version = settings["version"].clone();
-        if self
-            .ordered_connection_mut(&mut settings, role_id, pending)
-            .is_none()
-        {
-            return Ok(());
-        }
-        self.verify_local_stand_in_owner(user)?;
-        let state = read_collection_state(store, user, pending)?;
-        if collection_retry_pending(&state, &version) {
-            return Ok(());
-        }
-        let mut prepared = pending.clone();
-        let result = async {
-            self.prepare_ordered_connection_transport(&mut prepared)
-                .await?;
-            self.initialize_ordered_connection(&prepared).await
-        }
-        .await;
-
-        let processing = self.task_send_gate(&format!("stand-in-processing:{user}"));
-        let _processing = processing.lock().await;
-        let mut settings = store
-            .read_personal_stand_in(user, &self.device_id)
-            .map_err(settings_error)?;
-        if settings["version"] != version {
-            return Ok(());
-        }
-        let Some(source) = self.ordered_connection_mut(&mut settings, role_id, pending) else {
-            return Ok(());
-        };
-        self.verify_local_stand_in_owner(user)?;
-        match result {
-            Ok(boundary) => prepared["boundary"] = boundary,
-            Err(error) => {
-                save_collection_result(store, user, &prepared, &version, &state, Err(error))?
-            }
-        }
-        if prepared != *pending {
-            *source = prepared;
-            store
-                .save_personal_stand_in(user, &self.device_id, settings)
-                .map_err(settings_error)?;
-        }
-        Ok(())
-    }
-
-    fn ordered_connection_mut<'a>(
-        &self,
-        settings: &'a mut Value,
-        role_id: &Value,
-        pending: &Value,
-    ) -> Option<&'a mut Value> {
-        if !settings["lifecycle"]["status"].is_null() {
-            return None;
-        }
-        let role = if role_id == "@primary" {
-            settings.get_mut("primary")
-        } else {
-            settings["roles"]
-                .as_array_mut()?
-                .iter_mut()
-                .find(|role| role["id"] == *role_id)
-        }?;
-        if role["enabled"] != true || !self.stand_in_role_runs_here(role) {
-            return None;
-        }
-        role["connections"]
-            .as_array_mut()?
-            .iter_mut()
-            .find(|source| **source == *pending)
     }
 
     async fn poll_stand_in_connection_source(

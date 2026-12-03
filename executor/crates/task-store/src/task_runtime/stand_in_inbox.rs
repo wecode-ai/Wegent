@@ -383,22 +383,40 @@ pub(super) fn queue_removed_git_connections(
             else {
                 continue;
             };
-            let id = stand_in_record_key(
-                "git-disconnect",
-                &json!([user, subscription, source["generation"]]),
-            );
-            write_record(
-                connection,
-                &id,
-                "stand_in_git_disconnect",
-                &json!({"id":id,"userId":user,"subscriptionId":subscription,"generation":source["generation"]}),
-            )?;
+            queue_git_disconnect(connection, user, subscription, &source["generation"])?;
         }
     }
     Ok(())
 }
 
+fn queue_git_disconnect(
+    connection: &Connection,
+    user: i64,
+    subscription: &str,
+    generation: &Value,
+) -> Result<(), TaskRuntimeError> {
+    let id = stand_in_record_key("git-disconnect", &json!([user, subscription, generation]));
+    write_record(
+        connection,
+        &id,
+        "stand_in_git_disconnect",
+        &json!({"id":id,"userId":user,"subscriptionId":subscription,"generation":generation}),
+    )
+}
+
 impl LocalTaskStore {
+    pub fn queue_unbound_git_connection(
+        &self,
+        user: i64,
+        source: &Value,
+    ) -> Result<(), TaskRuntimeError> {
+        let subscription = source["subscriptionId"].as_str().ok_or_else(|| {
+            TaskRuntimeError::Invalid("Missing Git subscription identifier".into())
+        })?;
+        let connection = self.connection()?;
+        queue_git_disconnect(&connection, user, subscription, &source["generation"])
+    }
+
     pub fn pending_git_disconnects(&self, user: i64) -> Result<Vec<Value>, TaskRuntimeError> {
         let connection = self.connection()?;
         super::stand_in_processing::rows(&connection, "stand_in_git_disconnect", user)

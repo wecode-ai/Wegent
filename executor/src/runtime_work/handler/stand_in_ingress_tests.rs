@@ -85,8 +85,12 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
         assert_eq!(started["initializingSources"], json!(["Mailbox"]));
         assert!(calls.lock().unwrap().is_empty());
 
-        handler.poll_ordered_connection_activations().await.unwrap();
-        handler.poll_connection_stand_ins().await.unwrap();
+        let profiles = handler.maintenance_stand_in_profiles().unwrap();
+        handler
+            .poll_ordered_connection_activations(&profiles)
+            .await
+            .unwrap();
+        handler.poll_connection_stand_ins(&profiles).await.unwrap();
         assert_eq!(*calls.lock().unwrap(), ["initialize"]);
         let failure = store.stand_in_source(7, &source).unwrap();
         assert_eq!(failure["error"]["code"], "email_connection_failed");
@@ -98,8 +102,12 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
             .unwrap();
         assert_eq!(pending["initializingSources"], json!(["Mailbox"]));
 
-        handler.poll_ordered_connection_activations().await.unwrap();
-        handler.poll_connection_stand_ins().await.unwrap();
+        handler
+            .poll_ordered_connection_activations(&profiles)
+            .await
+            .unwrap();
+        let profiles = handler.maintenance_stand_in_profiles().unwrap();
+        handler.poll_connection_stand_ins(&profiles).await.unwrap();
         assert_eq!(
             *calls.lock().unwrap(),
             ["initialize", "initialize", "collectObservation"]
@@ -131,7 +139,10 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
         calls.lock().unwrap().clear();
         let activation = {
             let handler = handler.clone();
-            tokio::spawn(async move { handler.poll_ordered_connection_activations().await })
+            let profiles = handler.maintenance_stand_in_profiles().unwrap();
+            tokio::spawn(
+                async move { handler.poll_ordered_connection_activations(&profiles).await },
+            )
         };
         tokio::time::timeout(Duration::from_secs(5), initialization_started.notified())
             .await

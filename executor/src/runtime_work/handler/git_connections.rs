@@ -1,6 +1,14 @@
 //! Authenticated cloud inbox operations use the selected Executor's account and device.
 use super::*;
 
+const GIT_SUBSCRIPTIONS: &str = "/v1/git-connections/subscriptions";
+
+pub(super) enum GitBindingChange {
+    Existing(Value),
+    Takeover(Value),
+    Create(Value),
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) async fn read_connected_git(&self, input: Value) -> Result<Value, AppIpcError> {
         let platform = match input["providerId"].as_str() {
@@ -187,9 +195,17 @@ impl RuntimeWorkRpcHandler {
         if source["subscriptionId"].is_string() && source["pendingTakeover"] != true {
             return Ok(());
         }
+        let change = self.read_git_binding_change(source).await?;
+        self.apply_git_binding_change(source, change).await
+    }
+
+    pub(super) async fn read_git_binding_change(
+        &self,
+        source: &Value,
+    ) -> Result<GitBindingChange, AppIpcError> {
         let profile: Value = serde_json::from_str(source["profile"].as_str().unwrap_or(""))
             .map_err(|_| AppIpcError::new("git_connection_invalid", "Invalid Git account"))?;
-        let mut args = json!({"providerId":source["providerId"],"profile":source["profile"],"instance":profile[0],"repository":source["name"],"operation":"repository"});
+        let args = json!({"providerId":source["providerId"],"profile":source["profile"],"instance":profile[0],"repository":source["name"],"operation":"repository"});
         let repository = super::super::git_connections::read(args.clone()).await?;
         if repository["data"]["id"].to_string().trim_matches('"')
             != source["id"].as_str().unwrap_or_default()
@@ -199,7 +215,7 @@ impl RuntimeWorkRpcHandler {
                 "Repository identity changed",
             ));
         }
-        let result = if source["pendingTakeover"] == true {
+        if source["pendingTakeover"] == true {
             let subscriptions = self
                 .git_connection_webhook(json!({"operation":"list"}))
                 .await?;
@@ -219,17 +235,35 @@ impl RuntimeWorkRpcHandler {
                 ));
             }
             if row["deviceId"] == self.device_id && row["active"] == true {
-                row.clone()
+                Ok(GitBindingChange::Existing(row.clone()))
             } else {
-                self.git_connection_webhook(json!({"operation":"takeover","subscriptionId":source["subscriptionId"],"generation":source["generation"]})).await?
+                Ok(GitBindingChange::Takeover(
+                    json!({"operation":"takeover","subscriptionId":source["subscriptionId"],"generation":source["generation"]}),
+                ))
             }
         } else {
-            args["operation"] = json!("create");
-            self.git_connection_webhook(args).await?
+            Ok(GitBindingChange::Create(git_receiver_source(
+                &args,
+                &repository,
+            )?))
+        }
+    }
+
+    pub(super) async fn apply_git_binding_change(
+        &self,
+        source: &mut Value,
+        change: GitBindingChange,
+    ) -> Result<(), AppIpcError> {
+        let result = match change {
+            GitBindingChange::Existing(row) => row,
+            GitBindingChange::Takeover(request) => self.git_connection_webhook(request).await?,
+            GitBindingChange::Create(source) => self.create_git_receiver(source).await?,
         };
         source["subscriptionId"] = result["id"].clone();
         source["generation"] = result["generation"].clone();
-        source.as_object_mut().unwrap().remove("pendingTakeover");
+        let fields = source.as_object_mut().unwrap();
+        fields.remove("pendingTakeover");
+        fields.remove("boundary");
         Ok(())
     }
 
@@ -322,7 +356,7 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         let operation = payload["operation"].as_str().unwrap_or("");
-        let base = "/v1/git-connections/subscriptions";
+        let base = GIT_SUBSCRIPTIONS;
         if operation == "list" {
             return self.runtime_http(reqwest::Method::GET, base, None).await;
         }
@@ -349,22 +383,9 @@ impl RuntimeWorkRpcHandler {
             let mut read = payload.clone();
             read["operation"] = json!("repository");
             let result = super::super::git_connections::read(read).await?;
-            let provider = super::super::git_connections::provider(&payload)?;
-            let instance = super::super::git_connections::instance(&payload, provider)?;
-            let profile: Value = serde_json::from_str(result["profile"].as_str().unwrap_or(""))
-                .map_err(|_| AppIpcError::new("git_connection_invalid", "Invalid profile"))?;
-            let repository = &result["data"];
-            let repository_id = repository["id"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| repository["id"].to_string());
-            let path = repository["full_name"]
-                .as_str()
-                .or(repository["path_with_namespace"].as_str())
-                .ok_or_else(|| {
-                    AppIpcError::new("git_connection_invalid", "Missing repository path")
-                })?;
-            let mut response=self.runtime_http(reqwest::Method::POST,base,Some(&json!({"deviceId":self.device_id,"source":{"provider":provider,"instance":instance,"accountId":profile[1],"profile":result["profile"],"repositoryId":repository_id,"repositoryPath":path}}))).await?;
+            let mut response = self
+                .create_git_receiver(git_receiver_source(&payload, &result)?)
+                .await?;
             let connection = self.backend_connection_snapshot()?.ok_or_else(|| {
                 AppIpcError::new("cloud_unavailable", "Cloud connection unavailable")
             })?;
@@ -411,4 +432,33 @@ impl RuntimeWorkRpcHandler {
         };
         self.runtime_http(method, &path, Some(&body)).await
     }
+
+    async fn create_git_receiver(&self, source: Value) -> Result<Value, AppIpcError> {
+        self.runtime_http(
+            reqwest::Method::POST,
+            GIT_SUBSCRIPTIONS,
+            Some(&json!({"deviceId":self.device_id,"source":source})),
+        )
+        .await
+    }
+}
+
+fn git_receiver_source(payload: &Value, result: &Value) -> Result<Value, AppIpcError> {
+    let provider = super::super::git_connections::provider(payload)?;
+    let instance = super::super::git_connections::instance(payload, provider)?;
+    let profile: Value = serde_json::from_str(result["profile"].as_str().unwrap_or(""))
+        .map_err(|_| AppIpcError::new("git_connection_invalid", "Invalid profile"))?;
+    let repository = &result["data"];
+    let id = repository["id"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| repository["id"].to_string());
+    let path = repository["full_name"]
+        .as_str()
+        .or(repository["path_with_namespace"].as_str())
+        .ok_or_else(|| AppIpcError::new("git_connection_invalid", "Missing repository path"))?;
+    Ok(
+        json!({"provider":provider,"instance":instance,"accountId":profile[1],
+        "profile":result["profile"],"repositoryId":id,"repositoryPath":path}),
+    )
 }

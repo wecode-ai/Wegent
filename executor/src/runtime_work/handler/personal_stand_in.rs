@@ -756,6 +756,7 @@ impl RuntimeWorkRpcHandler {
                     source["boundary"] = boundary;
                 } else if enabled {
                     source["boundary"] = self.initialize_ordered_connection(source).await?;
+                    source.as_object_mut().unwrap().remove("resumePending");
                 }
             }
         }
