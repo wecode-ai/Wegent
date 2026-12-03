@@ -1,7 +1,11 @@
 import { getInitializedBundledPluginMarketplace } from '@/desktop/localExecutor'
 import { normalizeMarketplaceSource } from '@wegent/chat-core/codex-installed-plugins'
 import type { InstalledPlugin, PluginMarketplaceItem } from '@/types/api'
-import { installedPluginMarketplaceId, marketplaceItemMarketplaceId } from './pluginDistribution'
+import {
+  installedPluginMarketplaceId,
+  marketplaceItemMarketplaceId,
+  marketplacePluginDistribution,
+} from './pluginDistribution'
 
 type BundledDeclaration = Pick<
   NonNullable<ReturnType<typeof getInitializedBundledPluginMarketplace>>,
@@ -47,6 +51,36 @@ export function isBundledPluginSource(pluginKey: string, marketplacePath?: strin
     normalizeMarketplaceSource(marketplacePath || declaration.path) ===
       normalizeMarketplaceSource(declaration.path) &&
     isBundledPluginIdentity(pluginKey.trim(), declaration.id, declaration)
+  )
+}
+
+export function requiresPluginInstallWarning(plugin: PluginMarketplaceItem): boolean {
+  const marketplacePath = plugin.manifest?.marketplacePath
+  if (
+    isBundledMarketplacePlugin(plugin) &&
+    typeof marketplacePath === 'string' &&
+    marketplacePath.trim() &&
+    isBundledPluginSource(plugin.name, marketplacePath)
+  ) {
+    return false
+  }
+  // Other local marketplace metadata does not establish trusted publication provenance.
+  if (
+    typeof plugin.id !== 'number' ||
+    !Number.isSafeInteger(plugin.id) ||
+    plugin.id <= 0 ||
+    typeof plugin.latestReleaseId !== 'number' ||
+    !Number.isSafeInteger(plugin.latestReleaseId) ||
+    plugin.latestReleaseId <= 0
+  ) {
+    return true
+  }
+  if (marketplacePluginDistribution(plugin) === 'personal' || plugin.sourceProvider === 'codex') {
+    return true
+  }
+  return (
+    plugin.visibility !== 'workspace' &&
+    (plugin.visibility !== 'public' || plugin.sourceProvider !== 'wegent')
   )
 }
 

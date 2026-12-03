@@ -13,10 +13,8 @@ import { InstallPluginDialog } from '../plugin-dialogs/InstallPluginDialog'
 import { DeletePersonalPluginDialog } from '../plugin-dialogs/DeletePersonalPluginDialog'
 import { UninstallPluginDialog } from '../plugin-dialogs/UninstallPluginDialog'
 import { resolvePluginLogo } from '@/components/plugins/plugin-assets'
-import {
-  marketplacePluginDistribution,
-  requiresPluginInstallWarning,
-} from '@/components/plugins/pluginDistribution'
+import { marketplacePluginDistribution } from '@/components/plugins/pluginDistribution'
+import { requiresPluginInstallWarning } from '@/components/plugins/pluginSourcePresentation'
 import {
   localMarketplaceKey,
   marketplaceComponentCount,

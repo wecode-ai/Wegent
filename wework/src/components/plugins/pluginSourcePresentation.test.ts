@@ -7,6 +7,7 @@ import {
   isBundledPluginIdentity,
   isBundledPluginSource,
   pluginCategoryLabel,
+  requiresPluginInstallWarning,
 } from './pluginSourcePresentation'
 import { groupMarketplaceItemsByCategory } from '../../../dsh/ui-plugin-center/src/marketplaceCategorySections'
 
@@ -69,4 +70,38 @@ test('localized category labels neither grant built-in provenance nor change cat
   expect(sections[0]).toMatchObject({ key: 'category-built-in-plugins', title: '内置插件' })
   expect(sections[0].items).toEqual([builtin, user])
   expect(pluginCategoryLabel('Built-in Plugins', (_key, fallback) => fallback)).toBe('内置插件')
+})
+
+test('only declared packages from the initialized bundle source bypass install warnings', () => {
+  const bundled = item({
+    id: 'bundled@wework-personal',
+    name: 'bundled',
+    manifest: { marketplaceId: 'wework-personal', marketplacePath: '/personal' },
+  })
+  expect(requiresPluginInstallWarning(bundled)).toBe(false)
+  expect(
+    requiresPluginInstallWarning({
+      ...bundled,
+      manifest: {
+        ...bundled.manifest,
+        marketplacePath: '/personal/.agents/plugins/marketplace.json',
+      },
+    })
+  ).toBe(false)
+  for (const overrides of [
+    { name: 'third-party' },
+    { id: 42 },
+    { latestReleaseId: 7 },
+    { manifest: { marketplaceId: 'wework-personal' } },
+    { manifest: { ...bundled.manifest, marketplacePath: '' } },
+    { manifest: { ...bundled.manifest, marketplaceId: 'external' } },
+    { manifest: { ...bundled.manifest, marketplacePath: '/personal-copy' } },
+    {
+      manifest: { ...bundled.manifest, marketplacePath: '/third-party' },
+      interface: { category: 'Built-in Plugins' },
+      sourceProvider: 'wegent',
+    },
+  ] satisfies Partial<typeof bundled>[]) {
+    expect(requiresPluginInstallWarning({ ...bundled, ...overrides })).toBe(true)
+  }
 })

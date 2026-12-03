@@ -13,27 +13,6 @@ export function normalizedMarketplaceId(value: string | null | undefined): strin
   return isWegentCloudMarketplaceId(trimmed) ? 'wegent' : trimmed
 }
 
-export function requiresPluginInstallWarning(plugin: PluginMarketplaceItem): boolean {
-  // Local marketplace names and providers are package metadata, not provenance.
-  if (
-    typeof plugin.id !== 'number' ||
-    !Number.isSafeInteger(plugin.id) ||
-    plugin.id <= 0 ||
-    typeof plugin.latestReleaseId !== 'number' ||
-    !Number.isSafeInteger(plugin.latestReleaseId) ||
-    plugin.latestReleaseId <= 0
-  ) {
-    return true
-  }
-  if (marketplacePluginDistribution(plugin) === 'personal' || plugin.sourceProvider === 'codex') {
-    return true
-  }
-  return (
-    plugin.visibility !== 'workspace' &&
-    (plugin.visibility !== 'public' || plugin.sourceProvider !== 'wegent')
-  )
-}
-
 export function marketplaceItemMarketplaceId(plugin: PluginMarketplaceItem): string | null {
   const marketplaceId = plugin.manifest?.marketplaceId
   return typeof marketplaceId === 'string' && marketplaceId.trim() ? marketplaceId.trim() : null

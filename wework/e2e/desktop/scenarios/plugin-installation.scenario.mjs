@@ -19,10 +19,15 @@ import { signInDesktopCloud } from '../modules/desktop-cloud-login.mjs'
 import { createZipFixture } from '../modules/zip-fixtures.mjs'
 import {
   accountPlugin,
+  assertInstallButton,
+  inventory,
   openPlugin,
   pluginApi,
   testId,
+  uninstallInUi,
+  until,
 } from '../modules/plugin-regression-fixture.mjs'
+import { refreshPluginInventory } from '../modules/plugin-inventory-state.mjs'
 
 async function personalPluginRequest(cloud, path, method = 'GET', body) {
   try {
@@ -116,6 +121,55 @@ async function verifyWeworkMarketplaceInstall(control, cloud, timeoutMs, visibil
   }
 }
 
+async function verifyBundledMarketplaceInstall(control, timeoutMs) {
+  const slug = 'wework-web-search-builtin'
+  const bundled = await until(
+    async () => JSON.parse(await control.command('getBundledPluginUpdates', 'body')),
+    value => value.states?.[slug]?.status === 'ready',
+    'The bundled search plugin did not finish its initial installation',
+    timeoutMs
+  )
+  assert.ok(bundled.marketplace?.defaultPluginNames.includes(slug))
+  await openPlugin(control, { slug })
+  await refreshPluginInventory(control, timeoutMs)
+  const listing = JSON.parse(await control.command('snapshot', 'body'))
+  const rows = listing.testIds.filter(
+    id => id.startsWith('plugin-marketplace-row-') && id.includes(slug)
+  )
+  assert.equal(rows.length, 1, 'Expected one real bundled search marketplace row')
+  const fixture = { slug, pluginId: rows[0].slice('plugin-marketplace-row-'.length) }
+  await uninstallInUi(control, fixture)
+  await assertInstallButton(control, fixture)
+  for (const action of ['cancel', 'confirm']) {
+    await control.command(
+      'clickWhenEnabled',
+      testId(`plugin-marketplace-install-${fixture.pluginId}`)
+    )
+    await control.command('waitFor', testId('install-plugin-dialog-confirm'), { enabled: true })
+    const dialog = JSON.parse(await control.command('snapshot', testId('install-plugin-dialog')))
+    assert.equal(
+      dialog.testIds.includes('plugin-install-unofficial-warning'),
+      false,
+      'An application-bundled plugin must not be described as unofficial'
+    )
+    assert.equal(
+      (await inventory(control)).sharedInventory.installedPlugins.some(
+        plugin => plugin.pluginKey === slug
+      ),
+      false,
+      'The bundled plugin must remain uninstalled until confirmation'
+    )
+    await control.command('clickWhenEnabled', testId(`install-plugin-dialog-${action}`))
+    if (action === 'cancel') await assertInstallButton(control, fixture)
+  }
+  await control.command('waitFor', testId(`plugin-marketplace-actions-${fixture.pluginId}`))
+  await until(
+    () => inventory(control),
+    value => value.sharedInventory.installedPlugins.some(plugin => plugin.pluginKey === slug),
+    'Confirming the bundled plugin did not restore its real installed membership'
+  )
+}
+
 // Extend the CI-covered installation checkpoint without changing its existing assertions.
 export function createDesktopScenario(options) {
   const toggle = createToggleScenario(options)
@@ -135,6 +189,7 @@ export function createDesktopScenario(options) {
     },
     async verify(control) {
       await cloud.waitForConnectedAppDevice()
+      await verifyBundledMarketplaceInstall(control, options.workbenchReadyTimeoutMs)
       const slug = 'unofficial-install-warning-e2e'
       const release = await publishPersonalWarningFixture(cloud, slug)
       const fixture = { ...release, slug }
