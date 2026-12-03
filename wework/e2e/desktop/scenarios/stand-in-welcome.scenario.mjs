@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { accountCommandResult } from '../modules/account-auth-command.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
+import { currentSavedStandInInstructions } from '../modules/stand-in-saved-prompt.mjs'
 import {
   assistantMessage,
   createSse,
@@ -447,15 +448,19 @@ export function createDesktopScenario(options) {
           revision,
           'The native model must receive all bytes of the current policy'
         )
-        const expected = isFollowUp ? updatedResponsibilities : launchResponsibilities
-        assert.ok(
-          sourcePolicy?.includes(expected),
-          'The native model must receive the current role policy'
+        const expected = isFollowUp
+          ? updatedResponsibilities
+          : launchResponsibilities + ' 本地路径：' + handbookPath
+        const savedInstructions = currentSavedStandInInstructions(body)
+        assert.equal(
+          savedInstructions.split('\nUser preferences:')[0],
+          'Current stand-in responsibilities: ' + expected,
+          'The native model must receive the current role instructions'
         )
         if (isFollowUp) {
           assert.ok(
-            !sourcePolicy.includes(launchResponsibilities),
-            'The current policy must supersede the earlier role policy'
+            !savedInstructions.includes(launchResponsibilities),
+            'The current instructions must supersede the earlier role instructions'
           )
         }
         assert.doesNotMatch(

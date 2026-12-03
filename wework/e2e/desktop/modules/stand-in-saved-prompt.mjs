@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { modelRequestTexts } from './model-tool-output.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import {
@@ -14,6 +15,31 @@ import {
 const REQUEST = 'STAND_IN_SAVED_PROMPT'
 const ORIGINAL = 'For status updates, answer with STATUS_ORIGINAL.'
 const UPDATED = `For status updates, answer with STATUS_NEW. ${'保留工单编号和后续安排。'.repeat(120)} End with STATUS_NEW_END.`
+
+export function currentSavedStandInInstructions(body) {
+  const developer = modelRequestTexts(body, 'developer')
+  const parts = [
+    ...developer.matchAll(
+      /<wework\.stand-in\.instructions\.\d+>Current saved assistant instructions \(revision ([a-f\d]+), part (\d+)\)\.[^\n]*\n([\s\S]*?)<\/wework\.stand-in\.instructions\.\d+>/g
+    ),
+  ]
+  const revision = parts.at(-1)?.[1]
+  assert.ok(revision, 'The native model must receive the current saved instructions revision')
+  const current = new Map()
+  for (const [, partRevision, index, content] of parts) {
+    if (partRevision === revision) current.set(Number(index), content)
+  }
+  const instructions = [...current]
+    .sort(([a], [b]) => a - b)
+    .map(([, content]) => content)
+    .join('')
+  assert.equal(
+    createHash('sha256').update(instructions).digest('hex'),
+    revision,
+    'The native model must receive all bytes of the current saved instructions'
+  )
+  return instructions
+}
 
 export function createSavedPromptStory({ modelResponseTimeoutMs }) {
   let phase
@@ -34,18 +60,7 @@ export function createSavedPromptStory({ modelResponseTimeoutMs }) {
       const user = modelRequestTexts(body, 'user')
       if (!user.includes(`${REQUEST}:${phase}`)) return false
 
-      const developer = modelRequestTexts(body, 'developer')
-      const parts = [
-        ...developer.matchAll(
-          /<wework\.stand-in\.instructions\.\d+>Current saved assistant instructions \(revision ([a-f\d]+), part (\d+)\)\.[^\n]*\n([\s\S]*?)<\/wework\.stand-in\.instructions\.\d+>/g
-        ),
-      ]
-      const revision = parts.at(-1)?.[1]
-      const current = parts
-        .filter(part => part[1] === revision)
-        .sort((a, b) => Number(a[2]) - Number(b[2]))
-        .map(part => part[3])
-        .join('')
+      const current = currentSavedStandInInstructions(body)
       const expected = phase === 'before' ? ORIGINAL : UPDATED
       assert.equal(
         current.split('\nUser preferences:')[0],
