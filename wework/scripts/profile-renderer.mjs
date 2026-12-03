@@ -41,7 +41,12 @@ import {
 } from './renderer-profile-diagnostics.mjs'
 
 import { measureBoundRefresh, seedIssueHistory } from './profile-renderer-bound-refresh.mjs'
-import { concurrentPercent, cpuPercent, cpuSnapshot } from './profile-renderer-cpu.mjs'
+import {
+  concurrentPercent,
+  cpuPercent,
+  cpuSnapshot,
+  threadCpuSnapshot,
+} from './profile-renderer-cpu.mjs'
 
 const prompt = 'WEWORK_CPU_BENCHMARK_SINGLE_TASK'
 const prefix = 'RENDERER_CPU_BENCHMARK_STREAM_STARTED'
@@ -1041,6 +1046,7 @@ export function createDesktopScenario({
         const executorPid = await currentExecutorPid(control)
         assert.ok(executorPid, 'The isolated executor did not report its PID')
         sampleCpu = () => cpuSnapshot(pids, executorPid)
+        const idleThreadCpuBefore = capture ? null : await threadCpuSnapshot(pids)
         await mark('idle-start')
         const idleStart = await sampleCpu()
         for (let i = 0; i < idleSamples; i++) {
@@ -1049,6 +1055,7 @@ export function createDesktopScenario({
         }
         const idleEnd = await sampleCpu()
         await mark('idle-end')
+        const idleThreadCpuAfter = capture ? null : await threadCpuSnapshot(pids)
         const idleMaintenanceEnd = await readStartupMaintenance(control, readCatalogActivity)
         if (measureProcesses) await sampleProcesses('idle')
         assert.ok(
@@ -1226,6 +1233,9 @@ export function createDesktopScenario({
           idleMaintenanceEnd,
           boundRefresh,
           idleWindow: { start: idleStart, end: idleEnd },
+          idleThreadCpu: capture
+            ? null
+            : { before: idleThreadCpuBefore, after: idleThreadCpuAfter },
           singleTaskWindow: {
             start: { ...start, ...singleTaskStartMetrics },
             end: { ...end, ...endMetrics },
