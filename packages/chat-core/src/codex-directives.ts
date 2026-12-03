@@ -28,6 +28,14 @@ export type CodexInlineVisualizationPart =
 export function splitCodexInlineVisualizations(
   content: string,
 ): CodexInlineVisualizationPart[] {
+  // Streaming prose usually contains neither directive prefix.
+  if (
+    !content.includes("::codex-inline-vis{") &&
+    !content.includes("visualize")
+  ) {
+    return [{ kind: "markdown", content }];
+  }
+
   const parts: CodexInlineVisualizationPart[] = [];
   let markdownLines: string[] = [];
   let inCodeFence = false;

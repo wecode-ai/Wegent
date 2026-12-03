@@ -588,7 +588,11 @@ export function createConversationScrollState(
       messages.some(message => {
         if (message.status !== 'streaming') return false
         const before = previous.messages.find(candidate => candidate.id === message.id)
-        return !before || getMessageLayoutSignature(message) !== getMessageLayoutSignature(before)
+        return (
+          !before ||
+          before.content !== message.content ||
+          getMessageLayoutSignature(message) !== getMessageLayoutSignature(before)
+        )
       })
     )
       followBehavior = 'smooth'
