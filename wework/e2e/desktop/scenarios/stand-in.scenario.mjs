@@ -189,73 +189,37 @@ export async function createDesktopScenario({
         '1'
       )
       await control.command('click', `${CONTENT} [data-testid="stand-in-open"]`)
-      await control.command('waitFor', '[data-testid="stand-in-project-select"]')
-      await control.command('select', '[data-testid="stand-in-project-select"]', { value: '__new' })
-      await control.command('waitFor', '[data-testid="stand-in-role-name"]')
-      assert.equal(
-        await control.command('getValue', '[data-testid="stand-in-role-name"]'),
-        `${PROJECT} 助理`,
-        'An account with no roles can start creating its first role from a project'
-      )
-      await control.command('click', '[data-testid="stand-in-close"]')
-      await control.command('click', '[data-testid="stand-in-discard"]')
-      await control.command('waitFor', '[data-testid="stand-in-settings"]', { visible: false })
+      await control.command('waitFor', '[data-testid="stand-in-project-setup"]')
+      await control.command('waitFor', '[data-testid="stand-in-project-assistant-@primary"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-project-create"]')
+      await control.command('waitFor', '[data-testid="stand-in-welcome-create-form"]')
+      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await seedStandInRoleFixture(
         (method, params) => requestExecutor(control, method, params, uiTimeoutMs),
         USER_ID
       )
       await control.command('clickWhenEnabled', `${CONTENT} [data-testid="stand-in-open"]`)
-      await control.command('waitFor', '[data-testid="stand-in-project-summary"]')
-      assert.equal(
-        await control.command('getValue', '[data-testid="stand-in-project-select"]'),
-        'default'
-      )
+      await control.command('waitFor', '[data-testid="stand-in-project-assistant-@primary"]')
+      await control.command('waitFor', '[data-testid="stand-in-project-assistant-default"]')
       await captureScreenshot(
         control,
         'stand-in-project-01-picker.png',
-        '[data-testid="stand-in-settings"]'
+        '[data-testid="stand-in-dialog"]'
       )
-      await control.command('select', '[data-testid="stand-in-project-select"]', { value: '__new' })
-      await control.command('waitFor', '[data-testid="stand-in-role-name"]')
-      assert.equal(
-        await control.command('getValue', '[data-testid="stand-in-role-name"]'),
-        `${PROJECT} 助理`
-      )
-      await control.command('waitFor', '[data-testid="stand-in-prompt"]')
-      assert.equal(await control.command('getElementCount', '[data-testid="stand-in-device"]'), '0')
-      await captureScreenshot(
-        control,
-        'stand-in-project-02-new-draft.png',
-        '[data-testid="stand-in-settings"]'
-      )
-      await control.command('click', '[data-testid="stand-in-cancel"]')
-      await control.command('waitFor', '[data-testid="stand-in-project-select"]')
-      assert.equal(
-        await control.command('getElementCount', '[data-testid="stand-in-role-name"]'),
-        '0'
-      )
+      await control.command('click', '[data-testid="stand-in-close"]')
+      await control.command('waitFor', '[data-testid="stand-in-dialog"]', { visible: false })
       const cancelled = await requestExecutor(
         control,
         'runtime.stand_in.personal.get',
         { userId: USER_ID },
         uiTimeoutMs
       )
-      assert.equal(cancelled.roles.length, 1, 'Cancel must not create a personal stand-in')
+      assert.equal(cancelled.roles.length, 1, 'Close must not create a personal stand-in')
       assert.equal(
         cancelled.roles[0].collaboration.enabled,
         false,
-        'Cancel must not connect the project'
+        'Close must not connect the project'
       )
-      await control.command('select', '[data-testid="stand-in-project-select"]', {
-        value: cancelled.roles[0].id,
-      })
-      await control.command('waitFor', '[data-testid="stand-in-project-summary"]')
-      await captureScreenshot(
-        control,
-        'stand-in-project-03-existing-summary.png',
-        '[data-testid="stand-in-settings"]'
-      )
-      await control.command('click', '[data-testid="stand-in-close"]')
       await openProjectStandIn(control, `${CONTENT} [data-testid="stand-in-open"]`, {
         requirements: false,
       })
@@ -755,11 +719,12 @@ export async function createDesktopScenario({
           uiTimeoutMs
         )
       }
-      // Create a personally owned stand-in through the project picker.
+      // Navigate from the project picker to the unified assistant creation flow.
       // Reloaded sidebar badges precede the asynchronously restored project header.
       await control.command('clickWhenEnabled', `${CONTENT} [data-testid="stand-in-open"]`)
-      await control.command('waitFor', '[data-testid="stand-in-project-select"]')
-      await control.command('select', '[data-testid="stand-in-project-select"]', { value: '__new' })
+      await control.command('waitFor', '[data-testid="stand-in-project-setup"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-project-create"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-welcome-create-form"]')
       await control.command('fill', '[data-testid="stand-in-role-name"]', { value: '项目协调' })
       await captureScreenshot(
         control,
@@ -867,15 +832,36 @@ export async function createDesktopScenario({
         uiTimeoutMs
       )
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
-      await control.command('click', `${CONTENT} [data-testid="stand-in-open"]`)
-      await control.command('waitFor', '[data-testid="stand-in-project-select"]')
-      await control.command('select', '[data-testid="stand-in-project-select"]', { value: '__new' })
+      await control.command('clickWhenEnabled', `${CONTENT} [data-testid="stand-in-open"]`)
+      await control.command('waitFor', '[data-testid="stand-in-project-setup"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-project-create"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-welcome-create-form"]')
       await control.command('fill', '[data-testid="stand-in-role-name"]', { value: '项目专用助理' })
       await control.command('fill', '[data-testid="stand-in-prompt"]', {
         value: '仅为此项目处理分配给我的任务',
       })
       await control.command('clickWhenEnabled', '[data-testid="stand-in-save"]')
       await control.command('waitFor', '[data-testid="stand-in-settings"]', { visible: false })
+      const createdDraft = await requestExecutor(
+        control,
+        'runtime.stand_in.personal.get',
+        { userId: USER_ID },
+        uiTimeoutMs
+      )
+      const createdRole = createdDraft.roles.find(row => row.name === '项目专用助理')
+      assert.ok(createdRole, 'A created stand-in must belong to the personal document')
+      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+      await control.command('clickWhenEnabled', `${CONTENT} [data-testid="stand-in-open"]`)
+      await control.command(
+        'clickWhenEnabled',
+        `[data-testid="stand-in-project-toggle-${createdRole.id}"]`
+      )
+      await control.command(
+        'waitFor',
+        `[data-testid="stand-in-project-toggle-${createdRole.id}"][data-checked]`
+      )
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-close"]')
+      await control.command('waitFor', '[data-testid="stand-in-dialog"]', { visible: false })
       const created = await requestExecutor(
         control,
         'runtime.stand_in.personal.get',

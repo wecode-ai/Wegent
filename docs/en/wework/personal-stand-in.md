@@ -146,7 +146,7 @@ During first-time setup, when there is no saved profile to import, opening a sta
 
 Click **Board** in the Tasks sidebar, or select **Board** from its task view menu, while viewing **My assistants** to open your personal task board.
 
-The **My assistants** button in collaboration project headers also carries a **Beta** badge. Both entries are available without enabling experimental features.
+The **My assistants** button in collaboration project headers also carries a **Beta** badge and works without enabling experimental features. Clicking it lists all assistants on your account (including the default assistant and assistants across devices) so you can toggle each assistant for the current project, jump to its settings, or click **Add assistant** to create a new assistant on the My assistants page.
 
 <a id="im-conversations"></a>
 

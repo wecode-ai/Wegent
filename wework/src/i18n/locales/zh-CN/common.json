@@ -6183,6 +6183,7 @@
       "all_projects": "连接所有我参与的项目",
       "all_projects_help": "包含后续加入的项目，可排除个别项目。",
       "local": "本地",
+      "local_project_only": "仅支持本机项目",
       "cloud": "云端",
       "add_tag": "选择或输入任务标签",
       "tag_too_long": "标签名称不能超过 32 个字符",

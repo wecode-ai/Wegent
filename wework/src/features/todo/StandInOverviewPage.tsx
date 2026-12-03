@@ -104,7 +104,7 @@ export function StandInOverviewPage({
   pendingStarter?: StandInStarterRequest
   onStarterRequestChange?(request?: StandInStarterRequest): void
   onOpenDashboard?(): void
-  initialWorkView?: 'work' | 'scheduled'
+  initialWorkView?: 'work' | 'scheduled' | 'create'
   settingsRequestKey?: string
   active?: boolean
   ref?: Ref<Pick<StandInSettingsHandle, 'requestLeave'>>
@@ -184,11 +184,14 @@ export function StandInOverviewPage({
     requestNavigation,
   } = overview
   const [review, setReview] = useState<{ proposalId: string } | 'status' | 'work' | null>(null)
-  const [chooser, setChooser] = useState<{
-    mode: 'create' | 'templates' | 'collapsed'
-    trigger?: HTMLElement
-    previousMode?: 'templates' | 'collapsed'
-  }>()
+  const [chooser, setChooser] = useState<
+    | {
+        mode: 'create' | 'templates' | 'collapsed'
+        trigger?: HTMLElement
+        previousMode?: 'templates' | 'collapsed'
+      }
+    | undefined
+  >(() => (initialWorkView === 'create' ? { mode: 'create' } : undefined))
   const [createViaChat, setCreateViaChat] = useState(false)
   const clearStarter = () => {
     onStarterRequestChange?.()
@@ -257,6 +260,11 @@ export function StandInOverviewPage({
         setSelectedTeam(null)
         setSelectedShare(null)
       },
+      openCreateChooser: () =>
+        setChooser(current => ({
+          mode: 'create',
+          previousMode: current?.mode === 'create' ? current.previousMode : current?.mode,
+        })),
     }),
     [
       api,
@@ -1407,6 +1415,7 @@ export function StandInOverviewPage({
         (!starterHome && deviceId && state.currentDeviceId && deviceId !== state.currentDeviceId) ||
         props.initialProfileId ||
         profile ||
+        chooser?.mode === 'create' ||
         (roleId && primaryDeviceId && primaryDeviceId !== deviceId) ||
         (!saved && state.error)
       )}
