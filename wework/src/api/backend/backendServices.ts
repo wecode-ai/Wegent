@@ -226,6 +226,20 @@ export function createBackendWorkbenchServices(
     },
     imSessionApi: createImSessionApi(client),
     runtimeWorkApi,
+    temporaryConnectionApprovalApi: {
+      list: (deviceId, taskId) =>
+        composerRuntimeIpc.request(
+          'runtime.connections.temporary.approval.list',
+          { taskId },
+          deviceId
+        ),
+      resolve: (deviceId, taskId, { approvalId, version, sha256, scope }, approved) =>
+        composerRuntimeIpc.request(
+          'runtime.connections.temporary.approval.resolve',
+          { taskId, approvalId, version, sha256, scope, approved },
+          deviceId
+        ),
+    },
     personalAssistantAccountApi: createPersonalAssistantAccountApi(client),
     standInApi: createStandInExecutorApi(
       (method, payload, deviceId) => composerRuntimeIpc.request(method, payload, deviceId),

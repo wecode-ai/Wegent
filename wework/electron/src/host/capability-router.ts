@@ -187,6 +187,7 @@ export const HOST_CAPABILITIES = [
   'renderer.startupReady',
   'runtime.changeWorkbenchMode',
   'runtime.installCoreDshPlugin',
+  'runtime.confirmRemoteTemporaryConnection',
   'runtime.approveTemporaryConnection',
   'runtime.temporaryConnectionApproval',
   'runtime.listCoreDshPlugins',

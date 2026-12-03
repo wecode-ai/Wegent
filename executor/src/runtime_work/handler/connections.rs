@@ -1,6 +1,9 @@
 //! Device-local connection plugins are hosted by the managed Wework plugin runtime.
 use super::*;
 
+mod temporary_package;
+use crate::local::plugin_import::PluginAccountScope;
+
 impl RuntimeWorkRpcHandler {
     pub(super) async fn account_connection_packages(
         &self,
@@ -66,13 +69,130 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         super::super::connection_host::call(method, provider, input).await
     }
+
+    pub(super) async fn start_temporary_connection(
+        &self,
+        task_id: &str,
+        workspace_path: &str,
+        path: &str,
+        scope: &str,
+    ) -> Result<Value, AppIpcError> {
+        let source = resolve_temporary_connection_source(workspace_path, path).await?;
+        if self.cloud_connection_observations.load(Ordering::Acquire) {
+            let (root, owner) = self.temporary_connection_store()?;
+            let task = task_id.to_owned();
+            let scope = scope.to_owned();
+            return tokio::task::spawn_blocking(move || {
+                temporary_package::stage(&root, &source, owner, &task, &scope)
+            })
+            .await
+            .map_err(|error| {
+                AppIpcError::new("connection_package_unavailable", error.to_string())
+            })?;
+        }
+        crate::runtime_work::connection_host::call_scoped(
+            "stageTemporary",
+            None,
+            json!({"source":source}),
+            Some(scope),
+        )
+        .await
+    }
+
+    fn temporary_connection_store(&self) -> Result<(PathBuf, PluginAccountScope), AppIpcError> {
+        if !self.cloud_connection_observations.load(Ordering::Acquire) {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "A remote Runtime is required",
+            ));
+        }
+        let connection = self.require_runtime_connection()?;
+        let user = Self::local_connection_user(&connection)?;
+        let scope = PluginAccountScope::new(connection.backend_url, user)
+            .map_err(|error| AppIpcError::new("permission_denied", error))?;
+        let root = self
+            .task_store_path
+            .parent()
+            .ok_or_else(|| {
+                AppIpcError::new(
+                    "connection_package_unavailable",
+                    "Runtime data path is unavailable",
+                )
+            })?
+            .join("connection-packages");
+        Ok((root, scope))
+    }
+
+    pub(super) async fn approved_temporary_connections(
+        &self,
+        payload: Value,
+    ) -> Result<Value, AppIpcError> {
+        let (root, owner) = self.temporary_connection_store()?;
+        if payload["ownerId"].as_i64() != Some(owner.user_id) {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Connection service account changed",
+            ));
+        }
+        tokio::task::spawn_blocking(move || temporary_package::approved(&root, &owner, &payload))
+            .await
+            .map_err(|error| {
+                AppIpcError::new("connection_package_unavailable", error.to_string())
+            })?
+    }
+
+    pub(super) async fn resolve_temporary_connection_approval(
+        &self,
+        authenticated_owner: Option<i64>,
+        payload: Value,
+        decide: bool,
+    ) -> Result<Value, AppIpcError> {
+        let (root, owner) = self.temporary_connection_store()?;
+        if authenticated_owner != Some(owner.user_id) {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Connection approval requires the owner",
+            ));
+        }
+        let missing_task = || {
+            AppIpcError::new(
+                "connection_approval_unavailable",
+                "Conversation unavailable",
+            )
+        };
+        let task_id = payload["taskId"]
+            .as_str()
+            .filter(|task| {
+                self.local_task_link(task)
+                    .is_some_and(|task| task.status != "archived")
+            })
+            .ok_or_else(missing_task)?
+            .to_owned();
+        if !decide {
+            return temporary_package::pending(&root, &owner, &task_id);
+        }
+        let (scope, result) = tokio::task::spawn_blocking(move || {
+            temporary_package::resolve(&root, &owner, &task_id, &payload)
+        })
+        .await
+        .map_err(|error| AppIpcError::new("connection_package_unavailable", error.to_string()))??;
+        if result["status"] == "approved" {
+            return crate::runtime_work::connection_host::call_scoped(
+                "activateApprovedTemporary",
+                None,
+                result,
+                Some(&scope),
+            )
+            .await;
+        }
+        Ok(result)
+    }
 }
 
-pub(super) async fn start_temporary_connection(
+async fn resolve_temporary_connection_source(
     workspace_path: &str,
     path: &str,
-    scope: &str,
-) -> Result<Value, AppIpcError> {
+) -> Result<PathBuf, AppIpcError> {
     let invalid_package = |message: &str| AppIpcError::new("invalid_connection_package", message);
     let workspace = tokio::fs::canonicalize(workspace_path)
         .await
@@ -91,13 +211,7 @@ pub(super) async fn start_temporary_connection(
             "Connection package must be inside the task workspace",
         ));
     }
-    crate::runtime_work::connection_host::call_scoped(
-        "stageTemporary",
-        None,
-        json!({"source":source}),
-        Some(scope),
-    )
-    .await
+    Ok(source)
 }
 
 #[cfg(test)]

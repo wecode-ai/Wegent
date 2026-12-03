@@ -401,12 +401,14 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| invalid("Conversation not found"))?;
         self.authorize_control_target(context, &link).await?;
         if operation == "start_temporary_connection" {
-            return super::super::connections::start_temporary_connection(
-                &link.workspace_path,
-                args["package_path"].as_str().unwrap(),
-                &scope,
-            )
-            .await;
+            return self
+                .start_temporary_connection(
+                    task,
+                    &link.workspace_path,
+                    args["package_path"].as_str().unwrap(),
+                    &scope,
+                )
+                .await;
         }
         let gate = self.task_send_gate(&format!("connection-events:{task}"));
         let _guard = gate.lock().await;

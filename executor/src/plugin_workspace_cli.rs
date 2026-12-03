@@ -647,7 +647,7 @@ fn ensure_success(status: StatusCode, body: String, action: &str) -> Result<(), 
     Err(format!("{action} failed with HTTP {status}: {body}"))
 }
 
-fn package_plugin(root: &Path) -> Result<Vec<u8>, String> {
+pub(crate) fn package_plugin(root: &Path) -> Result<Vec<u8>, String> {
     let canonical_root = root
         .canonicalize()
         .map_err(|error| format!("resolve plugin root failed: {error}"))?;

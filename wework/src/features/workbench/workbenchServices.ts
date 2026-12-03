@@ -194,6 +194,7 @@ export interface LocalParticipationIdentity {
 }
 
 export interface WorkbenchServices {
+  temporaryConnectionApprovalApi?: import('@/api/backend/temporaryConnectionApproval').TemporaryConnectionApprovalApi
   localParticipationIdentity?: LocalParticipationIdentity
   issueHumanRequestsApi?: import('@/api/issueHumanRequests').IssueHumanRequestsApi
   localIssueHumanRequestsApi?: import('@/api/issueHumanRequests').IssueHumanRequestsApi

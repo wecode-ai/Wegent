@@ -555,7 +555,10 @@ impl AppIpcServer {
                 .handle_connection_read_rpc(method, params, grant)
                 .await;
         }
-        if method == "runtime.connections.packages" {
+        if matches!(
+            method,
+            "runtime.connections.packages" | "runtime.connections.temporary.approved"
+        ) {
             let handler = self.runtime_work_handler.as_ref().ok_or_else(|| {
                 AppIpcError::new(
                     "runtime_unavailable",

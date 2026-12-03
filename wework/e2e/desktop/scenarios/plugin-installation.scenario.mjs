@@ -19,6 +19,7 @@ import { signInDesktopCloud } from '../modules/desktop-cloud-login.mjs'
 import { createZipFixture } from '../modules/zip-fixtures.mjs'
 import { verifyAccountConnectionRelease } from '../modules/account-connection-release.mjs'
 import { prepareCloudConnectionExecutor } from '../modules/stand-in-cloud-dingtalk.mjs'
+import { createCloudTemporaryConnectionStory } from '../modules/cloud-temporary-connection.mjs'
 import {
   accountPlugin,
   openPlugin,
@@ -121,6 +122,7 @@ async function verifyWeworkMarketplaceInstall(control, cloud, timeoutMs, visibil
 // Extend the CI-covered installation checkpoint without changing its existing assertions.
 export function createDesktopScenario(options) {
   const toggle = createToggleScenario(options)
+  const temporaryConnections = createCloudTemporaryConnectionStory(options)
   let cloud
   let apiProxy
   const publicationDeletion = {}
@@ -128,6 +130,9 @@ export function createDesktopScenario(options) {
   return {
     ...toggle,
     prepareRemoteExecutor: binary => prepareCloudConnectionExecutor(binary, resultDir),
+    async handleHttp(...args) {
+      return (await temporaryConnections.handleHttp(...args)) || toggle.handleHttp(...args)
+    },
     appEnvironment: {
       ...toggle.appEnvironment,
       WEWORK_E2E_OPEN_DIALOG_PATH: authorPluginImportPath,
@@ -191,6 +196,7 @@ export function createDesktopScenario(options) {
         join(resultDir, 'account-connection-releases'),
         options.uiTimeoutMs
       )
+      await temporaryConnections.verify(control, cloud)
       await verifyPersonalPluginVersionSubmission({
         cloudEnvironment: cloud,
         control,

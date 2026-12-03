@@ -135,12 +135,14 @@ impl RuntimeWorkRpcHandler {
                 identity.user,
                 identity.role.as_deref().unwrap_or("@primary"),
             );
-            return super::connections::start_temporary_connection(
-                &actor.workspace_path,
-                path,
-                &scope,
-            )
-            .await;
+            return self
+                .start_temporary_connection(
+                    &actor.local_task_id,
+                    &actor.workspace_path,
+                    path,
+                    &scope,
+                )
+                .await;
         }
         if name == "propose_profile" {
             return self.propose_stand_in_profile(&identity, &args);

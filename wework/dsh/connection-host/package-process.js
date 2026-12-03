@@ -116,6 +116,7 @@ export async function startConnectionPackage(root, { home, request }) {
 
   return {
     dispose,
+    closed,
     alive: () => child.connected,
     async call(method, providerId, input, signal) {
       signal?.throwIfAborted()

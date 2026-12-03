@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto'
-import { rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { handleConnectionRpc } from './rpc.js'
 import {
   createScopedPackages,
@@ -50,14 +52,27 @@ export async function apply(ctx) {
     client.request('runtime.connections.packages', { ...payload, ownerId: boundOwner })
   )
   const temporary = createScopedPackages()
-  const temporaryApprovals = () => ctx.get?.('weworkDesktop')?.runtime
+  const desktopApprovals = () => ctx.get?.('weworkDesktop')?.runtime
+  const remoteApprovals =
+    boundOwner === undefined
+      ? undefined
+      : {
+          temporaryConnectionApproval: (action, scope, sha256) =>
+            client.request('runtime.connections.temporary.approved', {
+              ownerId: boundOwner,
+              action,
+              scope,
+              sha256,
+            }),
+        }
+  const temporaryApprovals = () => desktopApprovals() ?? remoteApprovals
   const restoring = new Map()
-  const readyScopes = new Set()
 
   async function startApproved(scope, approved) {
+    const home = approved.home ?? (await mkdtemp(join(tmpdir(), 'wework-temporary-connection-')))
     try {
       return await temporary.start(scope, approved.root, {
-        home: approved.home,
+        home,
         sha256: approved.sha256,
         request: async () => {
           throw new ConnectionError(
@@ -65,23 +80,27 @@ export async function apply(ctx) {
             'This package has no bound dependency'
           )
         },
-        cleanup: () => rm(approved.home, { recursive: true, force: true }),
+        cleanup: () => rm(home, { recursive: true, force: true }),
       })
     } catch (error) {
-      await rm(approved.home, { recursive: true, force: true })
+      await rm(home, { recursive: true, force: true })
       throw error
     }
   }
 
-  async function restoreTemporary(scope) {
+  async function restoreTemporary(scope, approvedDigest) {
     const host = temporaryApprovals()
-    if (typeof scope !== 'string' || !host?.temporaryConnectionApproval || readyScopes.has(scope))
-      return
-    const pending = restoring.get(scope)
-    if (pending) return pending
+    if (typeof scope !== 'string' || !host?.temporaryConnectionApproval) return
+    // An explicit activation can arrive while a catalog is reading the previous receipt set.
+    while (restoring.has(scope)) {
+      const pending = restoring.get(scope)
+      if (!approvedDigest) return pending
+      await pending.catch(() => {})
+    }
     const restore = (async () => {
-      const digests = await host.temporaryConnectionApproval('list', scope)
-      let complete = true
+      const digests = approvedDigest
+        ? [approvedDigest]
+        : await host.temporaryConnectionApproval('list', scope)
       for (const digest of digests) {
         const prefix = temporaryProviderPrefix(scope, digest)
         if (temporary.hasPackage(scope, prefix)) continue
@@ -90,11 +109,11 @@ export async function apply(ctx) {
             scope,
             await host.temporaryConnectionApproval('restore', scope, digest)
           )
-        } catch {
-          complete = false
+        } catch (error) {
+          if (approvedDigest) throw error
+          // One unavailable package must not keep the other receipts from restoring.
         }
       }
-      if (complete) readyScopes.add(scope)
     })()
     restoring.set(scope, restore)
     try {
@@ -149,7 +168,7 @@ export async function apply(ctx) {
             }
           }
           if (body.method === 'stageTemporary') {
-            const host = temporaryApprovals()
+            const host = desktopApprovals()
             if (!host || typeof body.scope !== 'string' || !/^(task|assistant):/.test(body.scope))
               throw new ConnectionError(
                 'connection_unavailable',
@@ -171,6 +190,20 @@ export async function apply(ctx) {
                 await host.temporaryConnectionApproval?.('revoke', scope, approved.sha256)
               throw error
             }
+          }
+          if (body.method === 'activateApprovedTemporary' && remoteApprovals) {
+            const { scope, input } = body
+            await restoreTemporary(scope, input.sha256)
+            const prefix = temporaryProviderPrefix(scope, input.sha256)
+            const providers = (await temporary.catalog(scope))
+              .filter(provider => provider.id.startsWith(prefix))
+              .map(provider => provider.id)
+            if (!providers.length)
+              throw new ConnectionError(
+                'connection_unavailable',
+                'Approved connector could not be started'
+              )
+            return { status: 'approved', providerIds: providers }
           }
           if (body.method === 'catalog') {
             await publishHost()

@@ -179,6 +179,7 @@ export interface ElectronDesktopServices {
   secureStorage: SecureValueStore
   cleanupStaleTemporaryImages: () => Promise<void>
   approveTemporaryConnection?: (source: string, scope: string) => Promise<unknown>
+  confirmRemoteTemporaryConnection?: (spec: string) => Promise<boolean>
   temporaryConnectionApproval?: (
     action: 'list' | 'restore' | 'revoke',
     scope: string,
@@ -1899,6 +1900,18 @@ export function registerCoreDshPluginCapabilities(
   router: HostCapabilityRouter,
   services: ElectronDesktopServices
 ): void {
+  router.register('runtime.confirmRemoteTemporaryConnection', params => {
+    const confirm = services.confirmRemoteTemporaryConnection
+    if (!confirm)
+      throw new HostCapabilityError('capability_unavailable', 'Native approval is unavailable')
+    const name = stringParam(params, 'name')
+    const version = stringParam(params, 'version')
+    const sha256 = stringParam(params, 'sha256')
+    const scope = stringParam(params, 'scope')
+    if (!/^[a-f0-9]{64}$/.test(sha256)) return invalidParam('sha256')
+    if (!/^(task|assistant):[^\r\n]+$/.test(scope)) return invalidParam('scope')
+    return confirm(`${name}@${version} SHA-256 ${sha256} (${scope})`)
+  })
   router.register('runtime.listCoreDshPlugins', () =>
     requiredCoreDshPluginService(services).listCoreDshPlugins()
   )

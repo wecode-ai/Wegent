@@ -1897,6 +1897,14 @@ export function createHybridWorkbenchServices(
     },
     deviceApi: hybridDeviceApi,
     runtimeWorkApi: hybridRuntimeWorkApi,
+    temporaryConnectionApprovalApi: cloudServices.temporaryConnectionApprovalApi && {
+      async list(deviceId, taskId) {
+        const device = await resolveExecutorDevice(deviceId)
+        if (device?.device_type !== 'cloud' && device?.device_type !== 'remote') return []
+        return cloudServices.temporaryConnectionApprovalApi!.list(deviceId, taskId)
+      },
+      resolve: cloudServices.temporaryConnectionApprovalApi.resolve,
+    },
     personalAssistantAccountApi: cloudServices.personalAssistantAccountApi,
     standInApi: {
       async binding(deviceId, operation, version, target) {

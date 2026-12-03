@@ -3036,6 +3036,12 @@ async function configureDesktopRuntime(): Promise<void> {
             environment.WEGENT_EXECUTOR_HOME?.trim() || join(app.getPath('home'), '.wework'),
           processExplorer: processExplorerService,
           appshots: appshots ?? undefined,
+          confirmRemoteTemporaryConnection: spec =>
+            confirmCoreDshPluginInstall(
+              { action: 'temporary', spec },
+              mainWindow,
+              nativeDialogLanguage
+            ),
           approveTemporaryConnection: async (source, scope) => {
             const cache = join(app.getPath('userData'), 'connection-packages')
             const approved = await approveTemporaryConnectionPackage(source, cache, identity =>
