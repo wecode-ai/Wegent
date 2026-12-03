@@ -1759,6 +1759,7 @@ class ChatNamespace(socketio.AsyncNamespace):
             await guidance_queue.reopen(
                 task_id=payload.task_id,
                 subtask_id=dispatch_args_or_error["assistant_subtask"].id,
+                cancelled=dispatch_args_or_error.pop("retry_cancelled", False),
             )
             await trigger_ai_response_unified(
                 namespace=self,
@@ -2162,6 +2163,7 @@ def _prepare_chat_retry_dispatch(
     )
 
     dispatch_args = {
+        "retry_cancelled": current_status == SubtaskStatus.CANCELLED.value,
         "task": task,
         "assistant_subtask": failed_ai_subtask,
         "team": team,

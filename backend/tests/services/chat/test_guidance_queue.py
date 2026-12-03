@@ -43,7 +43,7 @@ class FakeRedis:
             self.admitted.add((state, field))
             self.expirations[key] = ttl
             return 1
-        ttl, channel, prefix, before_cancelled, turn, suffix = args
+        ttl, channel, prefix, before_cancelled, turn, suffix, next_admission = args
         if turn == "cancelled":
             self.closed_queues[state] = turn
         else:
@@ -66,6 +66,8 @@ class FakeRedis:
                 )
             )
         self.lists.pop(key, None)
+        if next_admission == "reopen":
+            self.closed_queues.pop(state, None)
 
     async def expire(self, key: str, seconds: int) -> bool:
         self.expirations[key] = seconds
@@ -172,3 +174,21 @@ async def test_embedded_guidance_queue_closes_and_notifies_the_task_room(
         task_id=1, subtask_id=2, team_id=3, user_id=4, message="after close"
     )
     assert admission == GuidanceAdmission.CANCELLED
+
+    redis.lists[key] = [json.dumps({"guidance_id": "g3"}).encode()]
+    redis.publish_error = True
+    with pytest.raises(ConnectionError):
+        await queue.reopen(task_id=1, subtask_id=2, cancelled=True)
+    assert key in redis.lists
+    assert redis.closed_queues[f"{{{key}}}:state"] == "cancelled"
+
+    redis.publish_error = False
+    await queue.reopen(task_id=1, subtask_id=2, cancelled=True)
+    assert len(redis.events) == 2
+    assert redis.events[-1]["data"][0]["guidance_ids"] == ["g3"]
+    assert redis.events[-1]["data"][0]["cancelled"] is True
+    assert await queue.consume(task_id=1, subtask_id=2) is None
+    _, admission = await queue.enqueue(
+        task_id=1, subtask_id=2, team_id=3, user_id=4, message="new attempt"
+    )
+    assert admission == GuidanceAdmission.INSERTED

@@ -75,20 +75,14 @@ pub(crate) async fn retry(
     };
     observation.accept();
     let triggered = async {
-        if let Some(redis) = state.redis.as_ref() {
-            let queue = crate::chat_guidance::queue_key(payload.task_id, payload.subtask_id);
-            let key = crate::chat_guidance::state_key(&queue);
-            brz_redis::Redis::eval::<_, _, _, i64>(
-                redis,
-                "return redis.call('HDEL', KEYS[1], 'closed')",
-                [key.as_str()],
-                [] as [&str; 0],
+        if state.redis.is_some() {
+            crate::chat_guidance::reopen_guidance(
+                state,
+                payload.task_id,
+                payload.subtask_id,
+                prepared.was_cancelled,
             )
-            .await
-            .map_err(|error| {
-                tracing::warn!(%error, "could not reopen guidance admission for retry");
-                crate::http_compat::FastApiError::internal()
-            })?;
+            .await?;
         }
         super::chat_trigger::trigger_existing(state, &prepared.turn, user_id).await
     }
@@ -182,6 +176,7 @@ enum RetryFailure {
 /// The trigger input after the reset.
 struct PreparedRetry {
     turn: ChatTurn,
+    was_cancelled: bool,
 }
 
 /// One failed assistant subtask (`fetch_retry_context`).
@@ -322,6 +317,7 @@ async fn prepare_retry(
         .and_then(Value::as_str)
         .map(str::to_string);
     Ok(PreparedRetry {
+        was_cancelled: failed.status == "CANCELLED",
         turn: ChatTurn {
             task_id: payload.task_id,
             is_subscription: task.is_active == 2,

@@ -96,6 +96,26 @@ pub(crate) async fn expire_pending_guidance(
     subtask_id: i64,
     cancelled: bool,
 ) -> Result<Vec<String>, FastApiError> {
+    settle_pending_guidance(state, task_id, subtask_id, cancelled, false).await
+}
+
+pub(crate) async fn reopen_guidance(
+    state: &AppState,
+    task_id: i64,
+    subtask_id: i64,
+    cancelled: bool,
+) -> Result<(), FastApiError> {
+    settle_pending_guidance(state, task_id, subtask_id, cancelled, true).await?;
+    Ok(())
+}
+
+async fn settle_pending_guidance(
+    state: &AppState,
+    task_id: i64,
+    subtask_id: i64,
+    cancelled: bool,
+    reopen: bool,
+) -> Result<Vec<String>, FastApiError> {
     let Some(redis) = state.redis.as_ref() else {
         tracing::error!(
             task_id,
@@ -153,6 +173,7 @@ pub(crate) async fn expire_pending_guidance(
                  redis.call('PUBLISH', ARGV[2], event)
              end
              redis.call('DEL', KEYS[1])
+             if ARGV[7] == 'reopen' then redis.call('HDEL', KEYS[2], 'closed') end
              return items",
             keys,
             [
@@ -162,6 +183,7 @@ pub(crate) async fn expire_pending_guidance(
                 before_cancelled,
                 if cancelled { "cancelled" } else { "closed" },
                 suffix,
+                if reopen { "reopen" } else { "closed" },
             ],
         )
         .await

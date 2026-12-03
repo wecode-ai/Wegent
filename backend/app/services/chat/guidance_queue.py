@@ -112,14 +112,11 @@ class GuidanceQueue:
             await client.aclose()
         return item, GuidanceAdmission(outcome)
 
-    async def reopen(self, *, task_id: int, subtask_id: int) -> None:
-        """Reopen admission for a retry that reuses the same subtask ID."""
-        key = self.key(task_id, subtask_id)
-        client = await self._cache._get_client()
-        try:
-            await client.hdel(f"{{{key}}}:state", "closed")
-        finally:
-            await client.aclose()
+    async def reopen(self, *, task_id: int, subtask_id: int, cancelled: bool) -> None:
+        """Settle any old guidance before admitting guidance for the new attempt."""
+        await self._settle(
+            task_id=task_id, subtask_id=subtask_id, cancelled=cancelled, reopen=True
+        )
 
     async def consume(
         self, *, task_id: int, subtask_id: int
@@ -140,6 +137,13 @@ class GuidanceQueue:
         self, *, task_id: int, subtask_id: int, cancelled: bool = False
     ) -> None:
         """Close admission and publish expiration before deleting pending guidance."""
+        await self._settle(
+            task_id=task_id, subtask_id=subtask_id, cancelled=cancelled, reopen=False
+        )
+
+    async def _settle(
+        self, *, task_id: int, subtask_id: int, cancelled: bool, reopen: bool
+    ) -> None:
         key = self.key(task_id, subtask_id)
         event = json.dumps(
             {
@@ -181,7 +185,8 @@ class GuidanceQueue:
                 "    local event = ARGV[3] .. cjson.encode(ids) .. ARGV[4] .. tostring(cancelled) .. ARGV[6] "
                 "    redis.call('PUBLISH', ARGV[2], event) "
                 "end "
-                "redis.call('DEL', KEYS[1])",
+                "redis.call('DEL', KEYS[1]) "
+                "if ARGV[7] == 'reopen' then redis.call('HDEL', KEYS[2], 'closed') end",
                 2,
                 key,
                 f"{{{key}}}:state",
@@ -191,6 +196,7 @@ class GuidanceQueue:
                 before_cancelled,
                 "cancelled" if cancelled else "closed",
                 suffix,
+                "reopen" if reopen else "closed",
             )
         finally:
             await client.aclose()
