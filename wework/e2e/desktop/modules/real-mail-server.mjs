@@ -14,6 +14,7 @@ import { reservePort } from '../port-reservation.mjs'
 const run = promisify(execFile)
 // GreenMail 2.1.15 fixes APPEND noon timestamps being parsed as midnight.
 const VERSION = '2.1.15'
+const SMTP_STARTUP_TIMEOUT_MS = 15_000
 const SHA256 = '91d58798698cac357f015365240383b936ced2f2a1a9f7db37d9e3e1a31391b1'
 
 async function startImapProxy(port, targetPort) {
@@ -125,6 +126,7 @@ export async function startRealMailServer(directory, runtimeRoot) {
     [
       '-Xms16m',
       '-Xmx128m',
+      `-Dgreenmail.startup.timeout=${SMTP_STARTUP_TIMEOUT_MS}`,
       '-Dgreenmail.imaps.hostname=127.0.0.1',
       `-Dgreenmail.imaps.port=${imapPort}`,
       '-Dgreenmail.smtps.hostname=127.0.0.1',
@@ -206,7 +208,7 @@ export async function startRealMailServer(directory, runtimeRoot) {
         },
         Boolean,
         'GreenMail did not accept an authenticated SMTPS connection',
-        15000
+        SMTP_STARTUP_TIMEOUT_MS
       )
     } catch (error) {
       if (lastFailure && !error.cause) error.cause = lastFailure

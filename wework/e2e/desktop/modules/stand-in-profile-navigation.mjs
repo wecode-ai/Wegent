@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { withProjectRenderer } from './project-create-test-utils.mjs'
+import { clickDrawerWithNativeMouse } from './project-create-test-utils.mjs'
 
 export async function openStandInManualCreate(control) {
   const add = '[data-testid="stand-in-create-role"]'
@@ -119,29 +119,8 @@ export async function verifyStandInProfileNavigation(control, captureScreenshot)
 const profilePanel = '[data-testid="stand-in-profile-panel"]'
 const profileBackdrop = '[data-testid="stand-in-profile-backdrop"]'
 
-/** The dialog interprets a pointer press and release, so drive both in Electron. */
-export async function clickStandInProfile({ inside = false } = {}) {
-  await withProjectRenderer(async (client, target) => {
-    const command = (method, params) => client({ action: 'command', target, method, params })
-    const { result } = await command('Runtime.evaluate', {
-      returnByValue: true,
-      expression: `(() => {
-        const backdrop = document.querySelector(${JSON.stringify(profileBackdrop)})
-        const panel = document.querySelector(${JSON.stringify(profilePanel)})
-        const bounds = backdrop.getBoundingClientRect()
-        const width = panel.getBoundingClientRect().left - bounds.left
-        const inside = ${inside}
-        const x = Math.floor(inside ? panel.getBoundingClientRect().left + 4 : bounds.left + width / 2)
-        const y = Math.floor(inside ? bounds.top + 4 : bounds.top + bounds.height / 2)
-        const target = document.elementFromPoint(x, y)
-        return { x, y, hit: inside ? panel.contains(target) : width > 0 && target === backdrop }
-      })()`,
-    })
-    const { x, y, hit } = result?.value ?? {}
-    assert.ok(hit, inside ? 'Expected the drawer surface' : 'Expected the drawer backdrop')
-    for (const type of ['mousePressed', 'mouseReleased'])
-      await command('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })
-  })
+export function clickStandInProfile(options) {
+  return clickDrawerWithNativeMouse(profileBackdrop, profilePanel, options)
 }
 
 /** Backdrop dismissal uses native pointer input and adds no data writes. */
