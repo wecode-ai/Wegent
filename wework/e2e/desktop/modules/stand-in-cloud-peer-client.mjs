@@ -318,12 +318,18 @@ export function createStandInCloudPeerClient({
           (async () => {
             await control.command('navigate', 'body', { value: '/stand-in' })
             await reloadMainWindow(control)
+            await control.command('waitFor', testId('stand-in-overview'), {
+              timeoutMs: workbenchReadyTimeoutMs,
+            })
             await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
             await control.command('waitFor', testId('stand-in-conversation'))
           })(),
           (async () => {
             await peerControl.command('navigate', 'body', { value: '/stand-in' })
             await reloadMainWindow(peerControl)
+            await peerControl.command('waitFor', testId('stand-in-overview'), {
+              timeoutMs: workbenchReadyTimeoutMs,
+            })
             await peerControl.command('clickWhenEnabled', testId('stand-in-primary-open'))
             await peerControl.command('waitFor', testId('stand-in-conversation'))
           })(),
