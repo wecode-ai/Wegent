@@ -451,17 +451,17 @@ pub(crate) async fn guide(
     if user_id == 0 {
         return Ok(Reply::payload(guide_ack(None, Some("Not authenticated"))));
     }
-    let active = match guide_authorize(state, session, &payload).await? {
-        Ok(active) => active,
+    let status = match guide_authorize(state, session, &payload).await? {
+        Ok(status) => status,
         Err(ack) => return Ok(Reply::payload(ack)),
     };
-    let (item, inserted) = match enqueue_guidance(state, user_id, &payload, active).await {
-        Ok(Some(result)) => result,
-        Ok(None) => {
+    let (item, inserted) = match enqueue_guidance(state, user_id, &payload, &status).await {
+        Ok(GuidanceAdmission::Accepted { item, inserted }) => (item, inserted),
+        Ok(GuidanceAdmission::Rejected { cancelled }) => {
             return Ok(Reply::payload(json!({
                 "guidance_id": null,
-                "error": "No active turn to guide",
-                "code": "no_active_turn",
+                "error": if cancelled { "The turn was cancelled" } else { "No active turn to guide" },
+                "code": if cancelled { "turn_cancelled" } else { "no_active_turn" },
             })));
         }
         Err(error) => {
@@ -529,7 +529,7 @@ async fn guide_authorize(
     state: &AppState,
     session: &ChatSession,
     payload: &GuidePayload,
-) -> Result<Result<bool, Value>, ClientError> {
+) -> Result<Result<String, Value>, ClientError> {
     // `on_chat_guide`'s own access branch (`chat_namespace.py:419-420`) answers
     // with `ChatGuideAck(error="Task not found or access denied")`, unlike the
     // shared `{"error": "Access denied"}` used by the other chat events.
@@ -585,7 +585,7 @@ async fn guide_authorize(
             tracing::error!(%error, "chat:guide subtask status read failed");
             internal_error()
         })?;
-    Ok(Ok(matches!(status.as_str(), "PENDING" | "RUNNING")))
+    Ok(Ok(status))
 }
 
 /// `get_team_first_bot_shell_type`.
@@ -656,12 +656,17 @@ async fn team_first_bot_shell_type(
 }
 
 /// `GuidanceQueue.enqueue` (`chat:guidance:{task_id}:{subtask_id}`).
+enum GuidanceAdmission {
+    Accepted { item: Value, inserted: bool },
+    Rejected { cancelled: bool },
+}
+
 async fn enqueue_guidance(
     state: &AppState,
     user_id: i64,
     payload: &GuidePayload,
-    active: bool,
-) -> Result<Option<(Value, bool)>, String> {
+    status: &str,
+) -> Result<GuidanceAdmission, String> {
     let Some(redis) = state.redis.as_ref() else {
         return Err("Redis unavailable".to_string());
     };
@@ -683,29 +688,40 @@ async fn enqueue_guidance(
     let field = format!("g:{user_id}:{guidance_id}");
     let serialized = python_json_value(&item);
     let ttl = crate::chat_guidance::GUIDANCE_TTL_SECONDS.to_string();
+    let turn =
+        if status == "CANCELLED" || is_cancelled(redis, &cancel_key(payload.subtask_id)).await {
+            "cancelled"
+        } else if matches!(status, "PENDING" | "RUNNING") {
+            "open"
+        } else {
+            "closed"
+        };
     use brz_redis::Redis as _;
     let outcome: i64 = redis
         .eval(
             "if redis.call('HEXISTS', KEYS[2], ARGV[1]) == 1 then return 2 end
-             if ARGV[4] == '0' or redis.call('HEXISTS', KEYS[2], 'closed') == 1 then
-                 return 0
-             end
+             local closed = redis.call('HGET', KEYS[2], 'closed')
+             if closed == 'cancelled' or ARGV[4] == 'cancelled' then return 3 end
+             if closed or ARGV[4] ~= 'open' then return 0 end
              redis.call('RPUSH', KEYS[1], ARGV[2])
              redis.call('HSET', KEYS[2], ARGV[1], '1')
              redis.call('EXPIRE', KEYS[1], ARGV[3])
              redis.call('EXPIRE', KEYS[2], ARGV[3])
              return 1",
             [key.as_str(), queue_state.as_str()],
-            [
-                field.as_str(),
-                serialized.as_str(),
-                ttl.as_str(),
-                if active { "1" } else { "0" },
-            ],
+            [field.as_str(), serialized.as_str(), ttl.as_str(), turn],
         )
         .await
         .map_err(|error| error.to_string())?;
-    Ok((outcome != 0).then_some((item, outcome == 1)))
+    Ok(match outcome {
+        1 | 2 => GuidanceAdmission::Accepted {
+            item,
+            inserted: outcome == 1,
+        },
+        _ => GuidanceAdmission::Rejected {
+            cancelled: outcome == 3,
+        },
+    })
 }
 
 /// `self.emit(CHAT_GUIDANCE_QUEUED, item_data, room=f"task:{task_id}")`.

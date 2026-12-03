@@ -67,7 +67,7 @@ from app.services.chat.access import (
     verify_jwt_token,
 )
 from app.services.chat.config import get_team_first_bot_shell_type
-from app.services.chat.guidance_queue import guidance_queue
+from app.services.chat.guidance_queue import GuidanceAdmission, guidance_queue
 from app.services.chat.operations import (
     call_executor_cancel,
     extract_model_override_info,
@@ -450,7 +450,7 @@ class ChatNamespace(socketio.AsyncNamespace):
             if not subtask:
                 return ChatGuideAck(error="Subtask not found").model_dump()
 
-            item, inserted = await guidance_queue.enqueue(
+            item, admission = await guidance_queue.enqueue(
                 task_id=payload.task_id,
                 subtask_id=payload.subtask_id,
                 team_id=payload.team_id,
@@ -458,14 +458,21 @@ class ChatNamespace(socketio.AsyncNamespace):
                 message=payload.message,
                 guidance_id=payload.client_guidance_id,
                 active=subtask.status in (SubtaskStatus.PENDING, SubtaskStatus.RUNNING),
+                cancelled=subtask.status == SubtaskStatus.CANCELLED
+                or await session_manager.is_cancelled(payload.subtask_id),
             )
-            if item is None:
+            if admission in (GuidanceAdmission.CLOSED, GuidanceAdmission.CANCELLED):
+                cancelled = admission == GuidanceAdmission.CANCELLED
                 return {
                     "guidance_id": None,
-                    "error": "No active turn to guide",
-                    "code": "no_active_turn",
+                    "error": (
+                        "The turn was cancelled"
+                        if cancelled
+                        else "No active turn to guide"
+                    ),
+                    "code": "turn_cancelled" if cancelled else "no_active_turn",
                 }
-            if not inserted:
+            if admission == GuidanceAdmission.DUPLICATE:
                 return ChatGuideAck(guidance_id=item.guidance_id).model_dump()
             logger.info(
                 "[guidance] enqueued: task_id=%s subtask_id=%s guidance_id=%s",

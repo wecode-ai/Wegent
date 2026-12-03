@@ -1275,8 +1275,12 @@ export function useChatStreamHandlers({
           client_guidance_id: guidanceId,
         })
 
-        if (response.code === 'no_active_turn') {
-          markGuidanceExpired(guidanceId, t('chat:guidance.expired'))
+        if (response.code === 'no_active_turn' || response.code === 'turn_cancelled') {
+          markGuidanceExpired(
+            guidanceId,
+            t('chat:guidance.expired'),
+            response.code === 'turn_cancelled'
+          )
           return
         }
         if (response.error || response.success === false) {

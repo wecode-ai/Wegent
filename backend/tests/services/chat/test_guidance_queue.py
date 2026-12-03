@@ -2,14 +2,18 @@ import json
 
 import pytest
 
-from app.services.chat.guidance_queue import GuidanceQueue, GuidanceQueueItem
+from app.services.chat.guidance_queue import (
+    GuidanceAdmission,
+    GuidanceQueue,
+    GuidanceQueueItem,
+)
 
 
 class FakeRedis:
     def __init__(self) -> None:
         self.lists: dict[str, list[bytes]] = {}
         self.expirations: dict[str, int] = {}
-        self.closed_queues: set[str] = set()
+        self.closed_queues: dict[str, str] = {}
         self.admitted: set[tuple[str, str]] = set()
         self.events: list[dict] = []
         self.publish_error = False
@@ -27,18 +31,23 @@ class FakeRedis:
 
     async def eval(self, _script, numkeys, key, state, *args):
         assert numkeys == 2
-        if isinstance(args[0], str):
-            field, value, ttl, active = args
+        if len(args) == 4:
+            field, value, ttl, turn = args
             if (state, field) in self.admitted:
                 return 2
-            if not active or state in self.closed_queues:
+            if turn == "cancelled" or self.closed_queues.get(state) == "cancelled":
+                return 3
+            if turn != "open" or state in self.closed_queues:
                 return 0
             await self.rpush(key, value)
             self.admitted.add((state, field))
             self.expirations[key] = ttl
             return 1
-        ttl, channel, prefix, suffix = args
-        self.closed_queues.add(state)
+        ttl, channel, prefix, suffix, turn = args
+        if turn == "cancelled":
+            self.closed_queues[state] = turn
+        else:
+            self.closed_queues.setdefault(state, turn)
         self.expirations[state] = ttl
         items = self.lists.get(key, [])
         if items:
@@ -84,8 +93,8 @@ async def test_guidance_queue_consumes_fifo(monkeypatch) -> None:
         guidance_id="g2",
     )
 
-    assert first and first.guidance_id == "g1" and first_inserted
-    assert second and second.guidance_id == "g2" and second_inserted
+    assert first.guidance_id == "g1" and first_inserted == GuidanceAdmission.INSERTED
+    assert second.guidance_id == "g2" and second_inserted == GuidanceAdmission.INSERTED
     duplicate, inserted = await queue.enqueue(
         task_id=1,
         subtask_id=2,
@@ -94,7 +103,7 @@ async def test_guidance_queue_consumes_fifo(monkeypatch) -> None:
         message="duplicate",
         guidance_id="g1",
     )
-    assert duplicate and duplicate.guidance_id == "g1" and not inserted
+    assert duplicate.guidance_id == "g1" and inserted == GuidanceAdmission.DUPLICATE
     assert redis.expirations["chat:guidance:1:2"] == 60
 
     consumed_first = await queue.consume(task_id=1, subtask_id=2)
@@ -150,6 +159,7 @@ async def test_embedded_guidance_queue_closes_and_notifies_the_task_room(
     ]
     assert key not in redis.lists
     assert f"{{{key}}}:state" in redis.closed_queues
-    assert await queue.enqueue(
+    _, admission = await queue.enqueue(
         task_id=1, subtask_id=2, team_id=3, user_id=4, message="after close"
-    ) == (None, False)
+    )
+    assert admission == GuidanceAdmission.CANCELLED

@@ -60,7 +60,7 @@ async fn close_guidance_if_empty(
     let closed: i64 = redis
         .eval(
             "if redis.call('LLEN', KEYS[1]) > 0 then return 0 end
-             redis.call('HSET', KEYS[2], 'closed', '1')
+             redis.call('HSETNX', KEYS[2], 'closed', '1')
              redis.call('EXPIRE', KEYS[2], ARGV[1])
              return 1",
             [key.as_str(), queue_state.as_str()],
@@ -128,7 +128,11 @@ pub(crate) async fn expire_pending_guidance(
 
     let raw_items: Vec<RedisBytes> = redis
         .eval(
-            "redis.call('HSET', KEYS[2], 'closed', '1')
+            "if ARGV[5] == 'cancelled' then
+                 redis.call('HSET', KEYS[2], 'closed', 'cancelled')
+             else
+                 redis.call('HSETNX', KEYS[2], 'closed', '1')
+             end
              redis.call('EXPIRE', KEYS[2], ARGV[1])
              local items = redis.call('LRANGE', KEYS[1], 0, -1)
              local ids = {}
@@ -151,7 +155,13 @@ pub(crate) async fn expire_pending_guidance(
              redis.call('DEL', KEYS[1])
              return items",
             keys,
-            [ttl.as_str(), SOCKETIO_CHANNEL, prefix, suffix],
+            [
+                ttl.as_str(),
+                SOCKETIO_CHANNEL,
+                prefix,
+                suffix,
+                if cancelled { "cancelled" } else { "closed" },
+            ],
         )
         .await
         .map_err(queue_error)?;

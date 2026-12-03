@@ -8,11 +8,19 @@ import json
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+from enum import IntEnum
 from typing import Optional
 
 from app.core.cache import cache_manager
 
 DEFAULT_GUIDANCE_QUEUE_TTL_SECONDS = 60 * 60 * 24
+
+
+class GuidanceAdmission(IntEnum):
+    CLOSED = 0
+    INSERTED = 1
+    DUPLICATE = 2
+    CANCELLED = 3
 
 
 @dataclass
@@ -67,8 +75,9 @@ class GuidanceQueue:
         message: str,
         guidance_id: Optional[str] = None,
         active: bool = True,
-    ) -> tuple[GuidanceQueueItem | None, bool]:
-        """Return the admitted item and whether this submission appended it."""
+        cancelled: bool = False,
+    ) -> tuple[GuidanceQueueItem, GuidanceAdmission]:
+        """Return the submitted item and its admission outcome."""
         item = GuidanceQueueItem(
             task_id=task_id,
             subtask_id=subtask_id,
@@ -83,8 +92,9 @@ class GuidanceQueue:
         try:
             outcome = await client.eval(
                 "if redis.call('HEXISTS', KEYS[2], ARGV[1]) == 1 then return 2 end "
-                "if ARGV[4] == '0' or redis.call('HEXISTS', KEYS[2], 'closed') == 1 "
-                "then return 0 end "
+                "local closed = redis.call('HGET', KEYS[2], 'closed') "
+                "if closed == 'cancelled' or ARGV[4] == 'cancelled' then return 3 end "
+                "if closed or ARGV[4] ~= 'open' then return 0 end "
                 "redis.call('RPUSH', KEYS[1], ARGV[2]) "
                 "redis.call('HSET', KEYS[2], ARGV[1], '1') "
                 "redis.call('EXPIRE', KEYS[1], ARGV[3]) "
@@ -96,11 +106,11 @@ class GuidanceQueue:
                 f"g:{user_id}:{item.guidance_id}",
                 json.dumps(item.to_dict()).encode("utf-8"),
                 self.ttl_seconds,
-                int(active),
+                "cancelled" if cancelled else "open" if active else "closed",
             )
         finally:
             await client.aclose()
-        return (item if outcome else None, outcome == 1)
+        return item, GuidanceAdmission(outcome)
 
     async def reopen(self, *, task_id: int, subtask_id: int) -> None:
         """Reopen admission for a retry that reuses the same subtask ID."""
@@ -152,7 +162,11 @@ class GuidanceQueue:
         client = await self._cache._get_client()
         try:
             await client.eval(
-                "redis.call('HSET', KEYS[2], 'closed', '1') "
+                "if ARGV[5] == 'cancelled' then "
+                "    redis.call('HSET', KEYS[2], 'closed', 'cancelled') "
+                "else "
+                "    redis.call('HSETNX', KEYS[2], 'closed', '1') "
+                "end "
                 "redis.call('EXPIRE', KEYS[2], ARGV[1]) "
                 "local items = redis.call('LRANGE', KEYS[1], 0, -1) "
                 "local ids = {} "
@@ -172,6 +186,7 @@ class GuidanceQueue:
                 "socketio",
                 prefix,
                 suffix,
+                "cancelled" if cancelled else "closed",
             )
         finally:
             await client.aclose()
@@ -184,7 +199,7 @@ class GuidanceQueue:
             return bool(
                 await client.eval(
                     "if redis.call('LLEN', KEYS[1]) > 0 then return 0 end "
-                    "redis.call('HSET', KEYS[2], 'closed', '1') "
+                    "redis.call('HSETNX', KEYS[2], 'closed', '1') "
                     "redis.call('EXPIRE', KEYS[2], ARGV[1]) "
                     "return 1",
                     2,

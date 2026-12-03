@@ -741,6 +741,20 @@ describe('useChatStreamHandlers queue integration', () => {
     expect(mockContextSendMessage).not.toHaveBeenCalled()
   })
 
+  it('keeps rejected guidance available for manual send after a stop', async () => {
+    taskInputMessageMock = 'keep this after stopping'
+    mockSendChatGuidance.mockResolvedValueOnce({ code: 'turn_cancelled' })
+    const { result } = renderQueueableHook()
+
+    await act(() => result.current.handleSendGuidance())
+
+    expect(result.current.expiredGuidanceMessages).toEqual([
+      expect.objectContaining({ displayMessage: 'keep this after stopping' }),
+    ])
+    expect(result.current.queuedMessages).toEqual([])
+    expect(mockContextSendMessage).not.toHaveBeenCalled()
+  })
+
   it('forwards expired guidance once without sending or clearing the next draft', async () => {
     taskInputMessageMock = 'continue as a follow-up'
     const { result, rerender } = renderQueueableHook()
