@@ -352,6 +352,17 @@ const PROJECT_QUICK_PHRASE_CONTENT = 'Review the project constraints before impl
 const DEFAULT_ISSUE_ADDITIONAL_CONTEXT =
   'WEWORK_DESKTOP_E2E_DEFAULT_ISSUE_CONTEXT: preserve this acceptance criterion.'
 
+function escapeLogPath(filePath) {
+  return filePath
+    .split('\\')
+    .map(segment => segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('\\\\{1,2}')
+}
+
+function startupFailurePattern(dataFile) {
+  return new RegExp(`\\[startup\\] failure[\\s\\S]{0,4000}?${escapeLogPath(dataFile)}`)
+}
+
 async function waitForLocalExecutorRequestCompletion(control, completedCount, message) {
   const deadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
   let last
@@ -1710,6 +1721,12 @@ async function main() {
     app = await startDesktopAppProcess()
     const restartDesktopApp = async (options = null) => {
       const beforeStart = typeof options === 'function' ? options : options?.afterStop
+      const expectedStartupFailure =
+        typeof options === 'object' && options ? options.expectStartupFailure : undefined
+      const logOffsetBeforeRestart =
+        expectedStartupFailure === undefined
+          ? 0
+          : (await readFile(appLogPath, 'utf8').catch(() => '')).length
       const previousUserDataDirectory =
         activeAppEnvironment.WEWORK_USER_DATA_DIR || electronUserDataDirectory
       const desktopDeviceIdPath = join(previousUserDataDirectory, 'desktop-device-id')
@@ -1751,13 +1768,20 @@ async function main() {
         })
       }
       app = await startDesktopAppProcess(WORKBENCH_READY_TIMEOUT_MS)
-      await withTimeout(
-        control.awaitReadyAfter(readyCountBeforeRestart),
-        ownedApplicationStartupDeadline === null
-          ? WORKBENCH_READY_TIMEOUT_MS
-          : Math.max(0, ownedApplicationStartupDeadline - Date.now()),
-        'The restarted Wework application did not reconnect to the desktop controller'
-      )
+      if (expectedStartupFailure === undefined) {
+        await withTimeout(
+          control.awaitReadyAfter(readyCountBeforeRestart),
+          ownedApplicationStartupDeadline === null
+            ? WORKBENCH_READY_TIMEOUT_MS
+            : Math.max(0, ownedApplicationStartupDeadline - Date.now()),
+          'The restarted Wework application did not reconnect to the desktop controller'
+        )
+      } else {
+        await waitForLogPattern(appLogPath, startupFailurePattern(expectedStartupFailure), {
+          fromOffset: logOffsetBeforeRestart,
+          timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+        })
+      }
       const nextUserDataDirectory =
         activeAppEnvironment.WEWORK_USER_DATA_DIR || electronUserDataDirectory
       const nextDeviceIdPath = join(nextUserDataDirectory, 'desktop-device-id')

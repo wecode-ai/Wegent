@@ -728,7 +728,12 @@ impl RuntimeWorkRpcHandler {
                             "Target is not an active stand-in work",
                         )
                     })?;
-                if waits_for_user(&link) {
+                let source_followup =
+                    matches!(
+                        link.runtime_handle["origin"]["type"].as_str(),
+                        Some("connection_work" | "dingtalk_work")
+                    ) && selected.iter().any(|event| event["kind"] == "connection");
+                if !source_followup && waits_for_user(&link) {
                     return Ok(None);
                 }
                 let role = roles
@@ -744,11 +749,6 @@ impl RuntimeWorkRpcHandler {
                 }
                 self.validate_followup_role(store, user, role, &link)
                     .await?;
-                let source_followup =
-                    matches!(
-                        link.runtime_handle["origin"]["type"].as_str(),
-                        Some("connection_work" | "dingtalk_work")
-                    ) && selected.iter().any(|event| event["kind"] == "connection");
                 if source_followup {
                     for event in selected
                         .iter()

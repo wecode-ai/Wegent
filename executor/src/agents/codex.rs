@@ -209,7 +209,7 @@ use native_activity::{CodexNativeActivity, CodexNativeRequest};
 pub(crate) use native_turn::completed_native_codex_turn;
 pub use wegent_execution_contracts::notification::{CodexNotification, CodexNotificationSender};
 pub type CodexThreadStartedCallback =
-    Box<dyn FnOnce(String, Option<String>, Option<String>) + Send + 'static>;
+    Box<dyn FnOnce(String, Option<String>, Option<String>) -> Result<(), String> + Send + 'static>;
 pub type CodexActiveTurnCallback = Box<dyn Fn(String, String) + Send + 'static>;
 pub type CodexActiveTurnFinishedCallback = Box<dyn Fn() + Send + 'static>;
 pub type CodexInputAdmission = Box<dyn Fn() -> Result<(), String> + Send + Sync + 'static>;
@@ -1807,6 +1807,7 @@ struct CodexNotificationHub {
     runtime: RuntimeNotificationSubscribers,
     threads: Arc<StdMutex<HashMap<String, broadcast::Sender<CodexNotification>>>>,
     native_activity: Arc<StdMutex<CodexNativeActivity>>,
+    prediction_threads: Arc<StdMutex<HashSet<String>>>,
     mcp_recovery: Arc<mcp_recovery::McpRecovery>,
     pending_server_interactions: Arc<StdMutex<HashMap<String, PendingServerInteraction>>>,
     thread_activity_changed: Arc<tokio::sync::Notify>,
@@ -1834,6 +1835,7 @@ impl CodexNotificationHub {
             runtime,
             threads: Arc::new(StdMutex::new(HashMap::new())),
             native_activity: Arc::new(StdMutex::new(CodexNativeActivity::default())),
+            prediction_threads: Arc::default(),
             mcp_recovery: Arc::new(mcp_recovery::McpRecovery::default()),
             pending_server_interactions: Arc::default(),
             thread_activity_changed,
@@ -1922,10 +1924,15 @@ impl CodexNotificationHub {
                 ],
             );
         }
-        self.send_runtime(message.clone()).await;
-        let _ = self.all.send(message.clone());
         let thread_id =
             stream_thread_id(message_params(&message)).or_else(|| stream_thread_id(&message));
+        if !thread_id
+            .as_deref()
+            .is_some_and(|id| self.is_prediction_notification(id, &message))
+        {
+            self.send_runtime(message.clone()).await;
+        }
+        let _ = self.all.send(message.clone());
         let mut threads = self
             .threads
             .lock()
@@ -2950,7 +2957,7 @@ async fn drive_codex_turn(
                 codex_request_model(request),
                 launch_config.inference_model_provider.as_deref(),
             );
-            callback(thread_id.clone(), resolved_model.0, resolved_model.1);
+            callback(thread_id.clone(), resolved_model.0, resolved_model.1)?;
         }
         notify_thread_started(notifications.as_ref(), &thread_id);
         if thread_plan.fork_requested && request.ephemeral {

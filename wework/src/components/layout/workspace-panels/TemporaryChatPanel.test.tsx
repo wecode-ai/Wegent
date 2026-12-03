@@ -15,6 +15,7 @@ import { I18nextProvider } from 'react-i18next'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { ToolBlocksDisplay } from '@/components/chat/blocks/ToolBlocksDisplay'
+import { createConversationMentionReference } from '@/lib/conversation-mentions'
 import { setComposerValue } from '@/test/composer'
 import {
   useComposerCatalogBinding,
@@ -1890,31 +1891,41 @@ describe('TemporaryChatPanel', () => {
     expect(screen.getByTestId('mock-composer')).not.toHaveAttribute('data-trial-plugin')
   })
 
-  it('lets an idle transcript settle a stale running execution without an active turn', async () => {
-    mocks.lifecycleSnapshot = {
-      derived: {
-        isRunning: true,
-        isTurnActive: false,
-      },
+  it.each([false, true])(
+    'preserves a turn only if it started during the read (%s)',
+    async startedDuringRead => {
+      mocks.lifecycleSnapshot = {
+        derived: {
+          isRunning: true,
+          isTurnActive: !startedDuringRead,
+        },
+      }
+      mocks.loadRuntimeTranscriptForPane.mockImplementationOnce(async () => {
+        if (startedDuringRead)
+          mocks.lifecycleSnapshot = {
+            derived: { isRunning: true, isTurnActive: true },
+          }
+        return { running: false, messages: [], turns: [] }
+      })
+
+      render(
+        <TemporaryChatPanel
+          currentProject={null}
+          source={address}
+          instanceId="settled-task"
+          initialAddress={address}
+          sendEphemeral={false}
+        />
+      )
+
+      await waitFor(() => expect(mocks.syncTranscript).toHaveBeenCalledTimes(1))
+      expect(mocks.syncTranscript).toHaveBeenCalledWith(
+        address,
+        expect.objectContaining({ running: false }),
+        { preserveActiveTurn: startedDuringRead }
+      )
     }
-
-    render(
-      <TemporaryChatPanel
-        currentProject={null}
-        source={address}
-        instanceId="settled-task"
-        initialAddress={address}
-        sendEphemeral={false}
-      />
-    )
-
-    await waitFor(() => expect(mocks.syncTranscript).toHaveBeenCalledTimes(1))
-    expect(mocks.syncTranscript).toHaveBeenCalledWith(
-      address,
-      expect.objectContaining({ running: false }),
-      { preserveActiveTurn: false }
-    )
-  })
+  )
 
   it('uses the same optimistic user message when creating a formal task', async () => {
     mocks.createTask.mockImplementation(async (_message, options) => {
@@ -1946,6 +1957,36 @@ describe('TemporaryChatPanel', () => {
     )
     expect(mocks.loadRuntimeTranscriptForPane).not.toHaveBeenCalled()
   })
+
+  it.each(['formal', 'temporary'] as const)(
+    'passes conversation references to the first turn of a %s task',
+    async kind => {
+      const create = kind === 'formal' ? mocks.createTask : mocks.createTemporaryRuntimeTask
+      create.mockResolvedValueOnce(address)
+      const source = { deviceId: 'source-device', taskId: 'source-task' }
+      const mention = createConversationMentionReference('Referenced task', source)
+
+      render(
+        <TemporaryChatPanel
+          autoSubmitInitialInput
+          currentProject={null}
+          source={source}
+          instanceId="reference-task"
+          initialInput={mention}
+          createTask={kind === 'formal' ? mocks.createTask : undefined}
+        />
+      )
+
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(1))
+      const [message, options] = create.mock.lastCall!
+      expect(message).toBe(mention)
+      const context = options.additionalContext.referencedConversations
+      expect(context.kind).toBe('application')
+      const reference = context.value.match(/reference:[0-9a-f]{12}:1/)?.[0]
+      expect(reference).toBeDefined()
+      expect(context.addresses).toEqual({ [reference!]: [source.deviceId, source.taskId] })
+    }
+  )
 
   it('creates a new formal task with the submitted text as its initial goal', async () => {
     mocks.createTask.mockImplementation(async (_message, options) => {

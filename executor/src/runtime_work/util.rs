@@ -914,7 +914,7 @@ pub(crate) fn workspace_task_path(path: &str, group_path: &str) -> String {
     if let Some(root) = super::restored_workspaces::workspace_root(&normalized) {
         return root;
     }
-    if infer_workspace_kind(&normalized) == "chat" {
+    if is_codex_chat_path(&normalized) {
         return normalized;
     }
     if let Some((worktree_root, _)) = resolved_worktree_root_and_id(&normalized) {
@@ -927,17 +927,22 @@ pub(crate) fn workspace_task_path(path: &str, group_path: &str) -> String {
     }
 }
 
-pub(crate) fn infer_workspace_kind(path: &str) -> &'static str {
-    if super::restored_workspaces::workspace_root(path).is_some() {
-        return "workspace";
-    }
-    if path.contains("/Codex/") || path.contains("\\Codex\\") {
-        "chat"
-    } else if infer_worktree_id(path).is_some() {
-        "worktree"
+fn is_codex_chat_path(path: &str) -> bool {
+    path.contains("/Codex/") || path.contains("\\Codex\\")
+}
+
+pub(crate) fn workspace_kind_and_worktree_id(path: &str) -> (&'static str, Option<String>) {
+    if is_codex_chat_path(path) && super::restored_workspaces::workspace_root(path).is_none() {
+        ("chat", None)
+    } else if let Some(id) = infer_worktree_id(path) {
+        ("worktree", Some(id))
     } else {
-        "workspace"
+        ("workspace", None)
     }
+}
+
+pub(crate) fn infer_workspace_kind(path: &str) -> &'static str {
+    workspace_kind_and_worktree_id(path).0
 }
 
 pub(crate) fn infer_worktree_id(path: &str) -> Option<String> {
@@ -1057,18 +1062,11 @@ fn resolved_worktree_root_and_id(path: &str) -> Option<(String, String)> {
     if let Some(worktree) = git_worktree_root_and_id(path) {
         return Some(worktree);
     }
-    if let Some((worktree_root, worktree_id)) = path_worktree_root_and_id(path) {
-        if let Some(repository_root) = git_common_workspace_root(path) {
-            if path_is_within(&worktree_root, &repository_root) {
-                return None;
-            }
-        }
-        return Some((worktree_root, worktree_id));
-    }
-    if git_common_workspace_root(path).is_some() {
+    let (worktree_root, worktree_id) = path_worktree_root_and_id(path)?;
+    if git_common_workspace_root(path).is_some_and(|root| path_is_within(&worktree_root, &root)) {
         return None;
     }
-    path_worktree_root_and_id(path)
+    Some((worktree_root, worktree_id))
 }
 
 fn worktree_id_from_git_dir(git_dir: &Path) -> Option<String> {

@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { HostCapabilityRouter } from '../host/capability-router.js'
 import { HostPipeServer } from '../host/host-pipe.js'
 import {
@@ -104,9 +107,14 @@ vi.mock('./core-dsh-runtime.js', () => ({
       prepareState.resolveLaunch = resolve
     })
   }),
-  createCoreDshLaunch: vi.fn((runtime, port) => ({
+  createCoreDshLaunch: vi.fn((runtime, port, startupPatch?: string) => ({
     ...runtime,
-    args: [...(runtime.args ?? []), '--port', String(port)],
+    args: [
+      ...(runtime.args ?? []),
+      ...(startupPatch ? ['--patch', startupPatch] : []),
+      '--port',
+      String(port),
+    ],
   })),
 }))
 
@@ -883,5 +891,94 @@ describe('DesktopRuntime.openWorkbenchRuntime', () => {
       hostPipe: explicitPipe,
       hostPrincipal: '@wegent/explicit-principal',
     })
+  })
+
+  test('clears startup plugin isolation when a plugin is re-enabled and omits disabled patch on restart', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'wework-desktop-runtime-isolation-'))
+    try {
+      const dataDirectory = join(temp, 'data')
+      const dshHome = join(dataDirectory, 'dsh-core')
+      const profileRoot = join(dshHome, 'profiles', 'wework-core')
+      const runtimeRoot = join(temp, 'runtime')
+      const pluginRoot = join(profileRoot, 'node_modules', 'dsh-alpha')
+      await mkdir(pluginRoot, { recursive: true })
+      await mkdir(runtimeRoot, { recursive: true })
+      await writeFile(join(runtimeRoot, 'dsh.js'), 'process.exit(0)\n')
+      await writeFile(
+        join(profileRoot, 'package.json'),
+        JSON.stringify({
+          dependencies: { 'dsh-alpha': '1.0.0' },
+          dsh: { profile: { bundles: ['dsh-alpha'] } },
+        })
+      )
+      await writeFile(
+        join(pluginRoot, 'package.json'),
+        JSON.stringify({
+          name: 'dsh-alpha',
+          version: '1.0.0',
+          dsh: { bundle: { patch: './cordis.patch.yml' } },
+        })
+      )
+      await writeFile(
+        join(pluginRoot, 'cordis.patch.yml'),
+        '- insert:\n  - id: alpha-main\n    name: dsh-alpha\n'
+      )
+
+      const runtime = createRuntime(
+        { PATH: process.env.PATH ?? '', WEWORK_HARNESS_RUNTIME_ROOT: runtimeRoot },
+        {
+          dataDirectory,
+          logDirectory: join(temp, 'logs'),
+          createExecutor: () => new FakeExecutor(),
+        }
+      )
+      const prepared = {
+        command: process.execPath,
+        entry: join(runtimeRoot, 'dsh.js'),
+        cwd: runtimeRoot,
+        dshHome,
+        environment: { ...process.env, DSH_HOME: dshHome },
+        profile: 'wework-core',
+        version: '0.2.0-rc.2',
+        sourceFingerprint: 'a'.repeat(64),
+        managedPackages: new Set<string>(),
+      }
+
+      const startPromise = runtime.start()
+      await vi.waitFor(() => expect(prepareState.resolveLaunch).not.toBeNull())
+      prepareState.resolveLaunch!(prepared)
+      prepareState.resolveLaunch = null
+      await startPromise
+      expect(createdOptions.at(-1)?.args).not.toContain('--patch')
+
+      await expect(runtime.isolateFailedStartupPlugin('dsh-alpha')).resolves.toBe(true)
+      const isolatedRestart = runtime.restartCoreDsh()
+      await vi.waitFor(() => expect(prepareState.resolveLaunch).not.toBeNull())
+      prepareState.resolveLaunch!(prepared)
+      prepareState.resolveLaunch = null
+      await isolatedRestart
+
+      const overridePath = join(dshHome, 'wework-startup-plugin-overrides.json')
+      expect(createdOptions.at(-1)?.args).toContain('--patch')
+      expect(createdOptions.at(-1)?.args).toContain(overridePath)
+      expect(JSON.parse(await readFile(overridePath, 'utf8'))).toEqual([
+        { id: 'alpha-main', name: 'dsh-alpha', disabled: true },
+      ])
+
+      const plugins = await runtime.setCoreDshPluginEnabled('dsh-alpha', true)
+      expect(plugins.find(item => item.name === 'dsh-alpha')?.loadFailed).toBeUndefined()
+
+      const recoveredRestart = runtime.restartCoreDsh()
+      await vi.waitFor(() => expect(prepareState.resolveLaunch).not.toBeNull())
+      prepareState.resolveLaunch!(prepared)
+      prepareState.resolveLaunch = null
+      await recoveredRestart
+
+      expect(createdOptions.at(-1)?.args).not.toContain('--patch')
+      await expect(access(overridePath)).rejects.toMatchObject({ code: 'ENOENT' })
+      await runtime.stop()
+    } finally {
+      await rm(temp, { recursive: true, force: true })
+    }
   })
 })
