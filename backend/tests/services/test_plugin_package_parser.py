@@ -311,3 +311,32 @@ def test_managed_package_rejects_non_utf8_skill_with_actionable_path() -> None:
     assert error.value.status_code == 400
     assert "review/SKILL.md" in error.value.detail
     assert "UTF-8" in error.value.detail
+
+
+def test_standalone_dsh_connection_retains_exact_package_bytes():
+    output = io.BytesIO()
+    manifest = {
+        "name": "wework-connection-fixture",
+        "version": "1.0.0",
+        "type": "module",
+        "main": "./index.js",
+        "dsh": {"bundle": {"patch": "./cordis.patch.yml"}},
+        "wework": {"connections": {"apiVersion": 1, "providers": [{"id": "events"}]}},
+    }
+    with zipfile.ZipFile(output, "w") as archive:
+        archive.writestr("package.json", json.dumps(manifest))
+        archive.writestr("index.js", "export const name = 'fixture'")
+        archive.writestr("cordis.patch.yml", "[]")
+        archive.writestr("skills/unrelated/SKILL.md", "# DSH source")
+    package = output.getvalue()
+    parsed, normalized = PluginPackageParser().normalize_and_parse(package)
+    assert parsed.manifest == manifest
+    assert parsed.connectionBundle
+    assert parsed.components.skills == []
+    assert normalized == package
+
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        archive.writestr(".codex-plugin/plugin.json", json.dumps(manifest))
+    parsed = PluginPackageParser().parse_package(output.getvalue())
+    assert not parsed.connectionBundle

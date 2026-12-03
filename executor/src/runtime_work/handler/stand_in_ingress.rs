@@ -1,6 +1,7 @@
 //! Every connected identity receives source messages under its saved session policy.
 use super::stand_in::settings_error;
 use super::*;
+use crate::runtime_work::connection_host::{assistant_scope, call_scoped, is_temporary_provider};
 use crate::task_runtime::personal_stand_in::{
     requires_dingtalk_delegation, source_collection_namespace, source_provider,
     stand_in_collection_connection, stand_in_connection, stand_in_identities,
@@ -261,13 +262,25 @@ impl RuntimeWorkRpcHandler {
                 Value::Null
             }
         });
-        let page = self
-            .connection_call(
-                "collectObservation",
-                Some(source_provider(source)),
-                json!({"source":source,"checkpoint":checkpoint}),
-            )
-            .await?;
+        let provider = source_provider(source);
+        let scope = if is_temporary_provider(provider) {
+            let [role] = roles else {
+                return Err(AppIpcError::new(
+                    "connection_scope_invalid",
+                    "Temporary provider requires exactly one bound assistant",
+                ));
+            };
+            role["id"].as_str().map(|role| assistant_scope(user, role))
+        } else {
+            None
+        };
+        let page = call_scoped(
+            "collectObservation",
+            Some(provider),
+            json!({"source":source,"checkpoint":checkpoint}),
+            scope.as_deref(),
+        )
+        .await?;
         let messages = page["events"]
             .as_array()
             .ok_or_else(|| {

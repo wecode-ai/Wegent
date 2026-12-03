@@ -292,7 +292,7 @@ impl<P: CapabilityPackageProvider> CapabilitySyncHandler<P> {
                             result["unchanged"] = json!(true);
                             result
                         } else {
-                            if prepared.author_source.is_none() {
+                            if prepared.author_source.is_none() && !spec.connection_bundle {
                                 activation.observe_plugin(spec)?;
                             }
                             match prepared.publish(&self.store, &mut manifest) {

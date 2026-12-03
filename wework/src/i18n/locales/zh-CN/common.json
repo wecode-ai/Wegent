@@ -154,6 +154,7 @@
     }
   },
   "workbench": {
+    "plugins_connection_release_confirmation": "确认在当前账号启用版本 {{version}}。各设备校验 SHA-256 {{sha256}} 后才会激活此连接器。",
     "dismiss_attachment_error": "关闭附件错误",
     "reply_prediction_generating": "正在生成建议…",
     "reply_prediction_accept": "接受建议",
@@ -2405,6 +2406,10 @@
     "core_dsh_plugins_empty": "尚未安装用户 Wework 插件。",
     "core_dsh_plugins_search_empty": "没有匹配的 Wework 插件。",
     "core_dsh_plugins_builtins": "{{count}} 个 Wework 内置插件",
+    "core_dsh_plugins_native_temporary_title": "临时连接器运行确认",
+    "core_dsh_plugins_temporary_confirm_title": "允许运行这个临时连接器吗？",
+    "core_dsh_plugins_temporary_confirm_description": "该连接器的代码可能使用当前用户权限访问文件和网络。仅在信任该版本及摘要时允许。确认后连接器在当前任务的作用域中运行。",
+    "core_dsh_plugins_allow_temporary": "允许运行",
     "core_dsh_plugins_install_confirm_title": "允许安装此 Core 插件吗？",
     "core_dsh_plugins_install_confirm_description": "插件及其依赖可能执行本机代码，并使用当前用户权限访问文件和网络。仅在信任此来源时继续。本次确认仅适用于本次安装，其他操作仍需各自授权。",
     "core_dsh_plugins_uninstall_confirm_title": "卸载 Wework 插件？",

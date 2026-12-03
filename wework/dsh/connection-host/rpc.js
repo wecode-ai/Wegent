@@ -83,7 +83,9 @@ export async function handleConnectionRpc(req, res, token, request) {
       ok: true,
       result: await request(
         body,
-        collection || body.method === 'readSource' ? controller.signal : undefined
+        collection || ['readSource', 'stageTemporary'].includes(body.method)
+          ? controller.signal
+          : undefined
       ),
     }
   } catch (error) {

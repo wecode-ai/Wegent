@@ -7,6 +7,14 @@ import {
   normalizeLocalProxyUrl,
 } from './shared/local-proxy-config.js'
 import { readNativeDialogCopy } from './host/native-dialog-copy.js'
+import {
+  approveTemporaryConnectionPackage,
+  listTemporaryConnectionApprovals,
+  prepareConnectionPluginPackage,
+  restoreTemporaryConnectionPackage,
+  revokeTemporaryConnectionApproval,
+  saveTemporaryConnectionApproval,
+} from './host/connection-plugin-package.js'
 import { confirmCoreDshPluginInstall } from './host/core-dsh-plugin-approval.js'
 import './host/process-output-bootstrap.js'
 import { MCP_APP_SCHEME } from './host/mcp-app-documents.js'
@@ -2885,6 +2893,16 @@ async function configureDesktopRuntime(): Promise<void> {
     projectRoot: process.env.WEWORK_PLUGIN_DEVELOPMENT_ROOT?.trim() || null,
     registryDirectory: desktopControlRegistryDirectory(),
     window: () => mainWindow,
+    installPlugin: async projectRoot => {
+      if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+      const { target, ...identity } = await prepareConnectionPluginPackage(
+        projectRoot,
+        join(app.getPath('userData'), 'connection-packages')
+      )
+      await desktopRuntime.installCoreDshPlugin(target, identity)
+      scheduleCoreDshRestart()
+      return identity
+    },
     smartApps: () => smartApps,
     ensurePython: pythonRuntimeEnabled
       ? async () => (await managedPythonRuntime()).ensure()
@@ -3018,6 +3036,34 @@ async function configureDesktopRuntime(): Promise<void> {
             environment.WEGENT_EXECUTOR_HOME?.trim() || join(app.getPath('home'), '.wework'),
           processExplorer: processExplorerService,
           appshots: appshots ?? undefined,
+          approveTemporaryConnection: async (source, scope) => {
+            const cache = join(app.getPath('userData'), 'connection-packages')
+            const approved = await approveTemporaryConnectionPackage(source, cache, identity =>
+              confirmCoreDshPluginInstall(
+                {
+                  action: 'temporary',
+                  spec: `${identity.name}@${identity.version} SHA-256 ${identity.sha256}`,
+                },
+                mainWindow,
+                nativeDialogLanguage
+              )
+            )
+            try {
+              await saveTemporaryConnectionApproval(cache, scope, approved)
+              return approved
+            } catch (error) {
+              await rm(approved.home, { recursive: true, force: true })
+              throw error
+            }
+          },
+          temporaryConnectionApproval: (action, scope, digest) => {
+            const cache = join(app.getPath('userData'), 'connection-packages')
+            if (action === 'list') return listTemporaryConnectionApprovals(cache, scope)
+            if (digest === undefined) throw new Error('Missing temporary connection SHA-256')
+            return action === 'restore'
+              ? restoreTemporaryConnectionPackage(cache, scope, digest)
+              : revokeTemporaryConnectionApproval(cache, scope, digest)
+          },
           coreDshPlugins: () => desktopRuntime,
           pluginDevelopment: () =>
             pluginDevelopment

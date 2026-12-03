@@ -594,7 +594,7 @@ impl RuntimeWorkRpcHandler {
             self.prepare_connection_boundaries(&mut settings, &previous)
                 .await?;
             let connection = self.backend_connection_snapshot()?;
-            store
+            let saved = store
                 .save_verified_personal_settings(
                     user,
                     &self.device_id,
@@ -607,7 +607,10 @@ impl RuntimeWorkRpcHandler {
                         copy_team_prompt: payload["copyTeamPrompt"].as_bool(),
                     },
                 )
-                .map_err(settings_error)
+                .map_err(settings_error)?;
+            self.stop_removed_assistant_connections(user, &previous, &saved)
+                .await;
+            Ok(saved)
         } else {
             let mut settings = store
                 .read_personal_stand_in(user, &self.device_id)
@@ -663,6 +666,58 @@ impl RuntimeWorkRpcHandler {
                     .map_err(settings_error)?);
             }
             Ok(settings)
+        }
+    }
+
+    pub(super) async fn stop_removed_assistant_connections(
+        &self,
+        user: i64,
+        previous: &Value,
+        saved: &Value,
+    ) {
+        use crate::runtime_work::connection_host::{
+            assistant_scope, call_scoped, is_temporary_provider,
+        };
+        use crate::task_runtime::personal_stand_in::stand_in_identities;
+
+        let active_packages = |settings: &Value| {
+            let mut packages = std::collections::BTreeMap::new();
+            for role in stand_in_identities(settings)
+                .into_iter()
+                .filter(|role| self.stand_in_role_runs_here(role))
+            {
+                let Some(role_id) = role["id"].as_str() else {
+                    continue;
+                };
+                for source in role["connections"].as_array().into_iter().flatten() {
+                    let Some(id) = source["providerId"]
+                        .as_str()
+                        .filter(|id| is_temporary_provider(id))
+                    else {
+                        continue;
+                    };
+                    if let Some((package, _)) = id.split_once('/') {
+                        packages.insert((role_id.to_owned(), package.to_owned()), id.to_owned());
+                    }
+                }
+            }
+            packages
+        };
+
+        let retained = active_packages(saved);
+        for ((role_id, package), provider) in active_packages(previous) {
+            if retained.contains_key(&(role_id.clone(), package)) {
+                continue;
+            }
+            let scope = assistant_scope(user, &role_id);
+            if let Err(error) =
+                call_scoped("stopTemporary", Some(&provider), Value::Null, Some(&scope)).await
+            {
+                log_executor_event(
+                    "Temporary assistant connection cleanup deferred",
+                    &[("code", error.code)],
+                );
+            }
         }
     }
 
@@ -723,6 +778,39 @@ impl RuntimeWorkRpcHandler {
                 .into_iter()
                 .flatten()
             {
+                let provider = crate::task_runtime::personal_stand_in::source_provider(source);
+                if crate::runtime_work::connection_host::is_temporary_provider(provider) {
+                    let already_bound = before.is_some_and(|role| {
+                        crate::task_runtime::personal_stand_in::stand_in_collection_connection(
+                            role, source,
+                        )
+                        .is_some()
+                    });
+                    if !already_bound || !preserve && enabled {
+                        let user = previous["userId"].as_i64().ok_or_else(|| {
+                            AppIpcError::new(
+                                "connection_scope_invalid",
+                                "Assistant owner is missing",
+                            )
+                        })?;
+                        let role = id.as_str().ok_or_else(|| {
+                            AppIpcError::new(
+                                "connection_scope_invalid",
+                                "Assistant identity is missing",
+                            )
+                        })?;
+                        let scope =
+                            crate::runtime_work::connection_host::assistant_scope(user, role);
+                        crate::runtime_work::connection_host::call_scoped(
+                            "validate",
+                            Some(provider),
+                            source.clone(),
+                            Some(&scope),
+                        )
+                        .await?;
+                    }
+                    continue;
+                }
                 if crate::task_runtime::personal_stand_in::source_provider(source)
                     != crate::task_runtime::personal_stand_in::EMAIL_PROVIDER
                     && !(crate::task_runtime::personal_stand_in::source_provider(source)

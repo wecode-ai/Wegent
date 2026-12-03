@@ -358,7 +358,15 @@ impl<P: CapabilityPackageProvider> CapabilitySyncHandler<P> {
             .save_with_revision_bump(manifest.clone())?;
         let original = manifest.clone();
         record_generation(manifest, spec, generation, true);
-        let result = if let Some(plugin) = existing {
+        let result = if existing
+            .as_ref()
+            .is_some_and(|plugin| plugin["connection_bundle"] == true)
+        {
+            ensure_object_field(manifest, "plugins").remove(&spec.key);
+            self.store
+                .manifest
+                .save_with_revision_bump(manifest.clone())
+        } else if let Some(plugin) = existing {
             let desired = object_map(manifest.get("plugins"))
                 .unwrap_or_default()
                 .into_keys()

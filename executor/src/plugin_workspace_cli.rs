@@ -10,11 +10,11 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
-    io::{Cursor, Write},
+    io::{Cursor, Read, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
-use zip::{write::FileOptions, CompressionMethod, ZipWriter};
+use zip::{result::ZipError, write::FileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 const COMMAND_PREFIX: &str = "plugin-workspace";
 const RESULT_MARKER: &str = "[WEGENT_PLUGIN_RESULT]";
@@ -64,13 +64,14 @@ fn describe(args: &[String]) -> Result<(), String> {
     let listing_type = listing_type_option(args)?;
     let task_id = required_env("WEGENT_TASK_ID")?;
     let workspace = task_workspace(&task_id)?;
-    let package = validated_package(&plugin_root, &workspace)?;
+    let (package, manifest) = validated_package(&plugin_root, &workspace)?;
     let result = plugin_result(
         &plugin_root,
         &workspace,
         &task_id,
         &listing_type,
         &package,
+        &manifest,
         "ready",
     )?;
     print_result(&result)
@@ -82,8 +83,7 @@ async fn publish(args: &[String]) -> Result<(), String> {
     let request = publish_request(args)?;
     let task_id = required_env("WEGENT_TASK_ID")?;
     let workspace = task_workspace(&task_id)?;
-    let package = validated_package(&plugin_root, &workspace)?;
-    let manifest = read_manifest(&plugin_root)?;
+    let (package, manifest) = validated_package(&plugin_root, &workspace)?;
     let name = required_manifest_string(&manifest, "name")?;
     let version = required_manifest_string(&manifest, "version")?;
     let display_name = manifest
@@ -102,6 +102,7 @@ async fn publish(args: &[String]) -> Result<(), String> {
         &task_id,
         &listing_type,
         &package,
+        &manifest,
         "pending_review",
     )?;
 
@@ -528,10 +529,11 @@ fn publish_request(args: &[String]) -> Result<Value, String> {
     Ok(value)
 }
 
-fn validated_package(plugin_root: &Path, workspace: &Path) -> Result<Vec<u8>, String> {
+fn validated_package(plugin_root: &Path, workspace: &Path) -> Result<(Vec<u8>, Value), String> {
     ensure_workspace_plugin(plugin_root, workspace)?;
-    read_manifest(plugin_root)?;
-    package_plugin(plugin_root)
+    let package = package_plugin(plugin_root)?;
+    let manifest = read_manifest(&package)?;
+    Ok((package, manifest))
 }
 
 fn ensure_workspace_plugin(plugin_root: &Path, workspace: &Path) -> Result<(), String> {
@@ -558,9 +560,9 @@ fn plugin_result(
     task_id: &str,
     listing_type: &str,
     package: &[u8],
+    manifest: &Value,
     status: &str,
 ) -> Result<Value, String> {
-    let manifest = read_manifest(plugin_root)?;
     let canonical_workspace = workspace
         .canonicalize()
         .map_err(|error| format!("resolve Task workspace failed: {error}"))?;
@@ -572,8 +574,8 @@ fn plugin_result(
         .map_err(|_| "plugin root is outside the Task workspace".to_owned())?
         .to_string_lossy()
         .replace('\\', "/");
-    let name = required_manifest_string(&manifest, "name")?;
-    let version = required_manifest_string(&manifest, "version")?;
+    let name = required_manifest_string(manifest, "name")?;
+    let version = required_manifest_string(manifest, "version")?;
     let interface = manifest
         .get("interface")
         .and_then(Value::as_object)
@@ -599,6 +601,7 @@ fn plugin_result(
         "displayName": display_name,
         "description": description,
         "version": version,
+        "connectionBundle": manifest.pointer("/wework/connections/apiVersion") == Some(&json!(1)),
         "listingType": listing_type,
         "logo": logo,
         "sha256": format!("{:x}", Sha256::digest(package)),
@@ -718,12 +721,24 @@ fn collect_files(root: &Path, current: &Path, files: &mut Vec<PathBuf>) -> Resul
     Ok(())
 }
 
-fn read_manifest(root: &Path) -> Result<Value, String> {
-    let path = root.join(".codex-plugin/plugin.json");
-    let manifest: Value = serde_json::from_slice(
-        &fs::read(&path).map_err(|error| format!("read {} failed: {error}", path.display()))?,
-    )
-    .map_err(|error| format!("parse {} failed: {error}", path.display()))?;
+fn read_manifest(package: &[u8]) -> Result<Value, String> {
+    let mut zip = ZipArchive::new(Cursor::new(package))
+        .map_err(|error| format!("read plugin archive failed: {error}"))?;
+    let mut read = |path: &str| -> Result<Value, ZipError> {
+        let mut bytes = Vec::new();
+        zip.by_name(path)?.read_to_end(&mut bytes)?;
+        serde_json::from_slice(&bytes).map_err(|error| ZipError::Io(error.into()))
+    };
+    let manifest = match read(".codex-plugin/plugin.json") {
+        Err(ZipError::FileNotFound) => {
+            let manifest = read("package.json").map_err(|error| error.to_string())?;
+            if manifest.pointer("/wework/connections/apiVersion") != Some(&json!(1)) {
+                return Err("A standalone plugin must declare wework.connections".to_owned());
+            }
+            manifest
+        }
+        result => result.map_err(|error| error.to_string())?,
+    };
     required_manifest_string(&manifest, "name")?;
     required_manifest_string(&manifest, "version")?;
     Ok(manifest)

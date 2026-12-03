@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createServer } from 'node:http'
-import { cp, mkdir, mkdtemp, symlink, writeFile, rm } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, symlink, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -34,6 +34,17 @@ test('the DSH host collects through the registered provider and commits with one
   let service
   let handler
   let stops = 0
+  const home = join(root, 'temporary-provider-home')
+  const temporaryRoot = join(home, 'package')
+  const restoredHome = join(root, 'restored-provider-home')
+  const restoredRoot = join(restoredHome, 'package')
+  const restoredScope = 'assistant:7:releases'
+  const restoredDigest = '3'.repeat(64)
+  let retainedApproval = true
+  const accountRoot = join(root, 'account-provider')
+  const accountKey = 'wework-connection-npm-release@wework-personal'
+  const accountDigest = `sha256:${'4'.repeat(64)}`
+  let distributed = false
   const source = {
     providerId: '@test/documents/document',
     profile: 'account',
@@ -79,6 +90,15 @@ test('the DSH host collects through the registered provider and commits with one
       stops++
     },
     request: async (method, params) => {
+      if (method === 'runtime.connections.packages') {
+        assert.equal(params.ownerId, 7)
+        if (params.key) {
+          assert.deepEqual(params, { key: accountKey, checksum: accountDigest, ownerId: 7 })
+          assert.ok(distributed)
+          return { root: accountRoot }
+        }
+        return { items: distributed ? [{ key: accountKey, checksum: accountDigest }] : [] }
+      }
       assert.equal(
         method,
         'runtime.connections.host',
@@ -89,6 +109,28 @@ test('the DSH host collects through the registered provider and commits with one
     },
   })
   const ctx = {
+    get(name) {
+      if (name !== 'weworkDesktop') return undefined
+      return {
+        runtime: {
+          approveTemporaryConnection: async source => {
+            assert.equal(source, temporaryRoot)
+            return { root: temporaryRoot, home, sha256: '2'.repeat(64) }
+          },
+          async temporaryConnectionApproval(action, scope, digest) {
+            if (action === 'list')
+              return scope === restoredScope && retainedApproval ? [restoredDigest] : []
+            assert.equal(scope, restoredScope)
+            assert.equal(digest, restoredDigest)
+            if (action === 'revoke') retainedApproval = false
+            else {
+              assert.equal(action, 'restore')
+              return { root: restoredRoot, home: restoredHome, sha256: restoredDigest }
+            }
+          },
+        },
+      }
+    },
     profileContext: { dir: root, name: 'isolated-connections' },
     effect: fn => {
       const dispose = fn()
@@ -161,6 +203,77 @@ test('the DSH host collects through the registered provider and commits with one
         },
       },
     })
+    const validate = async input => {
+      const response = await fetch(`http://127.0.0.1:${server.address().port}${BASE_PATH}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${host.token}` },
+        body: JSON.stringify({ method: 'validateManifest', input }),
+      })
+      return response.json()
+    }
+    const example = new URL(
+      '../../resources/bundled-plugins/wework-personal/plugins/wework-runtime/skills/connection-provider/assets/npm-release/package.json',
+      import.meta.url
+    )
+    const candidate = JSON.parse(await readFile(example, 'utf8'))
+    assert.deepEqual(await validate(candidate), {
+      ok: true,
+      result: { providerIds: ['wework-connection-npm-release/release'] },
+    })
+    candidate.wework.connections.providers[0].uses = ['missing']
+    assert.equal((await validate(candidate)).error.code, 'invalid_connection')
+    await mkdir(home)
+    await cp(
+      new URL(
+        '../../resources/bundled-plugins/wework-personal/plugins/wework-runtime/skills/connection-provider/assets/npm-release/',
+        import.meta.url
+      ),
+      temporaryRoot,
+      { recursive: true }
+    )
+    await cp(temporaryRoot, restoredRoot, { recursive: true })
+    await cp(temporaryRoot, accountRoot, { recursive: true })
+    const call = async (method, scope, providerId, input) => {
+      const reply = await fetch(`http://127.0.0.1:${server.address().port}${BASE_PATH}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${host.token}` },
+        body: JSON.stringify({ method, scope, providerId, input }),
+      })
+      return reply.json()
+    }
+    const scoped = await call('stageTemporary', 'task:release', null, { source: temporaryRoot })
+    assert.equal(scoped.ok, true, JSON.stringify(scoped))
+    const [temporaryId] = scoped.result.providerIds
+    distributed = true
+    const accountId = 'wework-connection-npm-release/release'
+    for (const scope of ['task:release', 'task:other', restoredScope]) {
+      const items = (await call('catalog', scope)).result.items
+      assert.ok(items.some(item => item.id === accountId && item.availability.status === 'ready'))
+    }
+    distributed = false
+    assert.ok(
+      !(await call('catalog', 'task:release')).result.items.some(item => item.id === accountId)
+    )
+    assert.ok(
+      (await call('catalog', 'task:release')).result.items.some(item => item.id === temporaryId)
+    )
+    assert.ok(
+      !(await call('catalog', 'task:other')).result.items.some(item => item.id === temporaryId)
+    )
+    assert.equal(
+      (await call('listResources', 'task:other', temporaryId, {})).error.code,
+      'connection_unavailable'
+    )
+    const restored = (await call('catalog', restoredScope)).result.items.find(item =>
+      item.id.startsWith('temporary-connection:')
+    )
+    assert.ok(restored)
+    assert.notEqual(restored.id, temporaryId)
+    assert.equal((await call('stopTemporary', restoredScope, restored.id)).result.stopped, true)
+    assert.equal(retainedApproval, false)
+    assert.ok(
+      !(await call('catalog', restoredScope)).result.items.some(item => item.id === restored.id)
+    )
     const response = await fetch(`http://127.0.0.1:${server.address().port}${BASE_PATH}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${host.token}` },

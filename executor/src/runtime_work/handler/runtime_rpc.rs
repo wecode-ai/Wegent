@@ -62,6 +62,9 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         payload: Value,
         grant: Value,
     ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
+        if method == "runtime.connections.packages" {
+            return Box::pin(self.account_connection_packages(payload));
+        }
         Box::pin(super::super::connection_reader::read(
             &self.codex_app_server,
             method,

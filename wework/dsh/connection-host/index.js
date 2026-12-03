@@ -1,6 +1,13 @@
 import { randomBytes } from 'node:crypto'
+import { rm } from 'node:fs/promises'
 import { handleConnectionRpc } from './rpc.js'
+import {
+  createScopedPackages,
+  isTemporaryProvider,
+  temporaryProviderPrefix,
+} from './scoped-packages.js'
 import { installedProviders } from './installed-providers.js'
+import { createAccountPackages } from './account-packages.js'
 import { createConnectionRuntime } from '@wegent/dsh-plugin-runtime/connection-runtime'
 import { initializeObservation } from '@wegent/dsh-plugin-runtime/connection-observations'
 import {
@@ -39,6 +46,63 @@ export async function apply(ctx) {
     beforeRequest: () => publishHost(),
   })
   const { registry } = runtime
+  const account = createAccountPackages(payload =>
+    client.request('runtime.connections.packages', { ...payload, ownerId: boundOwner })
+  )
+  const temporary = createScopedPackages()
+  const temporaryApprovals = () => ctx.get?.('weworkDesktop')?.runtime
+  const restoring = new Map()
+  const readyScopes = new Set()
+
+  async function startApproved(scope, approved) {
+    try {
+      return await temporary.start(scope, approved.root, {
+        home: approved.home,
+        sha256: approved.sha256,
+        request: async () => {
+          throw new ConnectionError(
+            'connection_dependency_denied',
+            'This package has no bound dependency'
+          )
+        },
+        cleanup: () => rm(approved.home, { recursive: true, force: true }),
+      })
+    } catch (error) {
+      await rm(approved.home, { recursive: true, force: true })
+      throw error
+    }
+  }
+
+  async function restoreTemporary(scope) {
+    const host = temporaryApprovals()
+    if (typeof scope !== 'string' || !host?.temporaryConnectionApproval || readyScopes.has(scope))
+      return
+    const pending = restoring.get(scope)
+    if (pending) return pending
+    const restore = (async () => {
+      const digests = await host.temporaryConnectionApproval('list', scope)
+      let complete = true
+      for (const digest of digests) {
+        const prefix = temporaryProviderPrefix(scope, digest)
+        if (temporary.hasPackage(scope, prefix)) continue
+        try {
+          await startApproved(
+            scope,
+            await host.temporaryConnectionApproval('restore', scope, digest)
+          )
+        } catch {
+          complete = false
+        }
+      }
+      if (complete) readyScopes.add(scope)
+    })()
+    restoring.set(scope, restore)
+    try {
+      await restore
+    } finally {
+      restoring.delete(scope)
+    }
+  }
   const publishHost = async (poll = false, signal) => {
     const port = ctx.webServer.port
     if (port)
@@ -55,6 +119,14 @@ export async function apply(ctx) {
         { signal }
       )
   }
+  async function collect(providerId, input, signal) {
+    if (!registry.entries.has(providerId)) {
+      await account.refresh()
+      if (account.has(providerId))
+        return account.call(providerId, 'collectObservation', input, signal)
+    }
+    return runtime.collect(providerId, input, signal)
+  }
   ctx.effect(() => {
     const unprovide = ctx.reflect.provide(
       'weworkConnections',
@@ -65,15 +137,87 @@ export async function apply(ctx) {
       path: BASE_PATH,
       handler: (req, res) =>
         handleConnectionRpc(req, res, token, async (body, signal) => {
+          if (body.method === 'validateManifest') {
+            const definition = parseConnections(body.input)
+            if (!definition)
+              throw new ConnectionError(
+                'invalid_connection',
+                'Missing wework.connections declaration'
+              )
+            return {
+              providerIds: definition.providers.map(p => `${definition.packageName}/${p.id}`),
+            }
+          }
+          if (body.method === 'stageTemporary') {
+            const host = temporaryApprovals()
+            if (!host || typeof body.scope !== 'string' || !/^(task|assistant):/.test(body.scope))
+              throw new ConnectionError(
+                'connection_unavailable',
+                'Native connection confirmation is unavailable'
+              )
+            const { scope } = body
+            const approved = await host.approveTemporaryConnection(body.input.source, scope)
+            try {
+              signal?.throwIfAborted()
+              const receiver = await startApproved(scope, approved)
+              if (signal?.aborted) {
+                await receiver.stop()
+                signal.throwIfAborted()
+              }
+              return { providerIds: receiver.providers }
+            } catch (error) {
+              await rm(approved.home, { recursive: true, force: true })
+              if (error.code !== 'connection_already_active')
+                await host.temporaryConnectionApproval?.('revoke', scope, approved.sha256)
+              throw error
+            }
+          }
           if (body.method === 'catalog') {
             await publishHost()
-            return {
-              items: await installedProviders(
-                ctx.profileContext.dir,
-                await registry.catalog(),
-                parseConnections
-              ),
+            await account.refresh()
+            try {
+              await restoreTemporary(body.scope)
+            } catch {
+              // Access to installed providers is independent of the temporary approval store.
+              console.warn('[wework-connections] temporary approval inventory unavailable')
             }
+            const active = [
+              ...(await registry.catalog()),
+              ...(await account.catalog()).filter(item => !registry.entries.has(item.id)),
+            ]
+            return {
+              items: [
+                ...(await installedProviders(ctx.profileContext.dir, active, parseConnections)),
+                ...(await temporary.catalog(body.scope)),
+              ],
+            }
+          }
+          if (body.method === 'stopTemporary' && isTemporaryProvider(body.providerId)) {
+            const { scope, providerId } = body
+            const host = temporaryApprovals()
+            if (typeof scope === 'string' && host?.temporaryConnectionApproval) {
+              await restoring.get(scope)
+              const digests = await host.temporaryConnectionApproval('list', scope)
+              const digest = digests.find(key =>
+                providerId.startsWith(temporaryProviderPrefix(scope, key))
+              )
+              if (digest) await host.temporaryConnectionApproval('revoke', scope, digest)
+            }
+            await temporary.stop(scope, providerId)
+            return { stopped: true }
+          }
+          if (isTemporaryProvider(body.providerId)) {
+            if (!temporary.has(body.scope, body.providerId)) await restoreTemporary(body.scope)
+            return temporary.call(body.scope, body.providerId, body.method, body.input, signal)
+          }
+          if (
+            body.providerId &&
+            body.method !== 'collectObservation' &&
+            !registry.entries.has(body.providerId)
+          ) {
+            await account.refresh()
+            if (account.has(body.providerId))
+              return account.call(body.providerId, body.method, body.input, signal)
           }
           if (['planDependencyInstallation', 'dependencyPlan'].includes(body.method)) {
             await publishHost()
@@ -106,12 +250,12 @@ export async function apply(ctx) {
               )
             return runCloudObservation(
               cloudObservationClient(body.input.backendUrl, body.input.collectorToken),
-              runtime.collect,
+              collect,
               { expectedOwnerId: body.input.expectedOwnerId }
             )
           }
           if (body.method === 'collectObservation')
-            return runtime.collect(body.providerId, body.input ?? {}, signal)
+            return collect(body.providerId, body.input ?? {}, signal)
           if (body.method === 'collect')
             throw new ConnectionError('invalid_method', 'Use the shared observation collector')
           return registry.call(body.providerId, body.method, body.input ?? {}, { signal })
@@ -120,7 +264,10 @@ export async function apply(ctx) {
     const hostProvider = 'executor-host'
     runtime.events.registerProvider(hostProvider, {
       plan: entries => [{ key: 'heartbeat', query: null, entries }],
-      poll: (_, signal) => publishHost(true, signal),
+      async poll(_, signal) {
+        await account.refresh()
+        await publishHost(true, signal)
+      },
       select: () => undefined,
     })
     runtime.events.subscribe(hostProvider, null, {
@@ -135,6 +282,8 @@ export async function apply(ctx) {
     return () => {
       runtime.dispose()
       unregister()
+      void temporary.dispose()
+      void account.dispose()
       unprovide()
       void client.stop()
     }

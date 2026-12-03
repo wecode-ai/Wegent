@@ -190,10 +190,17 @@ export function renderPluginWorkspaceDialogs({
       <ConfirmDialog
         open={pendingPluginUpdate !== null}
         title={t('workbench.plugins_update', '更新')}
-        description={t(
-          'workbench.plugins_update_confirm',
-          '更新将同步到当前设备。若失败，本机将保留当前已安装版本。是否继续？'
-        )}
+        description={
+          pendingPluginUpdate?.connectionReleaseSha256
+            ? t('workbench.plugins_connection_release_confirmation', {
+                version: pendingPluginUpdate.version,
+                sha256: pendingPluginUpdate.connectionReleaseSha256,
+              })
+            : t(
+                'workbench.plugins_update_confirm',
+                '更新将同步到当前设备。若失败，本机将保留当前已安装版本。是否继续？'
+              )
+        }
         cancelLabel={t('common.cancel', '取消')}
         confirmLabel={t('workbench.plugins_update', '更新')}
         confirmTestId="plugin-update-confirm-button"
@@ -212,6 +219,7 @@ export function renderPluginWorkspaceDialogs({
             name: pendingInstall.item.displayName || pendingInstall.item.name,
             publisher: pendingInstall.item.author || pendingInstall.item.sourceLabel,
             version: pendingInstall.item.version,
+            connectionReleaseSha256: pendingInstall.item.connectionReleaseSha256,
             logoUrl: pendingInstallLogo?.url,
             logoContrastPad: pendingInstallLogo?.contrastPad,
             useLogoInitial: pendingInstallLogo?.source === 'fallback',

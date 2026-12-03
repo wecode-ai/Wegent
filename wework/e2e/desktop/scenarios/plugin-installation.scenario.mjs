@@ -17,6 +17,7 @@ import { DEFAULT_STEP_TIMEOUT_MS, fetchJson, resultDir } from '../modules/shared
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 import { signInDesktopCloud } from '../modules/desktop-cloud-login.mjs'
 import { createZipFixture } from '../modules/zip-fixtures.mjs'
+import { verifyAccountConnectionRelease } from '../modules/account-connection-release.mjs'
 import {
   accountPlugin,
   openPlugin,
@@ -181,6 +182,13 @@ export function createDesktopScenario(options) {
           visibility
         )
       }
+      await verifyAccountConnectionRelease(
+        control,
+        cloud,
+        (...args) => personalPluginRequest(cloud, ...args),
+        join(resultDir, 'account-connection-releases'),
+        options.uiTimeoutMs
+      )
       await verifyPersonalPluginVersionSubmission({
         cloudEnvironment: cloud,
         control,

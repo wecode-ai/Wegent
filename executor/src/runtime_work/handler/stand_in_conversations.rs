@@ -422,7 +422,7 @@ impl RuntimeWorkRpcHandler {
                     .undo_trained_ghost(user, &device, id, version)
                     .map_err(settings_error);
             }
-            let prepared = if accept && !id.starts_with("ghost:") {
+            let (prepared, previous_settings) = if accept && !id.starts_with("ghost:") {
                 let previous = store
                     .personal_stand_in(user, &self.device_id)
                     .map_err(settings_error)?;
@@ -435,9 +435,9 @@ impl RuntimeWorkRpcHandler {
                 self.preflight_git_connections(&settings, &previous).await?;
                 self.prepare_connection_boundaries(&mut settings, &previous)
                     .await?;
-                Some(settings)
+                (Some(settings), Some(previous))
             } else {
-                None
+                (None, None)
             };
             let connection = self.backend_connection_snapshot()?;
             let saved = store
@@ -450,6 +450,10 @@ impl RuntimeWorkRpcHandler {
                     connection.as_ref().map(|entry| entry.backend_url.as_str()),
                 )
                 .map_err(settings_error)?;
+            if let Some(previous) = previous_settings {
+                self.stop_removed_assistant_connections(user, &previous, &saved)
+                    .await;
+            }
             drop(_guard);
             if let Err(error) = self.flush_stand_in_proposal_continuations().await {
                 log_executor_event(

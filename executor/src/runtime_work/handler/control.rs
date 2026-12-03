@@ -52,7 +52,9 @@ impl RuntimeWorkRpcHandler {
         }
         // Use the Runtime dispatcher so only the selected branch occupies a worker's stack.
         match operation {
-            "list_connection_event_providers"
+            "start_temporary_connection"
+            | "validate_connection_manifest"
+            | "list_connection_event_providers"
             | "list_connection_event_resources"
             | "subscribe_connection_events"
             | "list_connection_event_subscriptions"

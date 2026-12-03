@@ -457,6 +457,15 @@ where
         {
             target = Some(release.clone());
         }
+        if let Some(confirmation) = json.pointer("/spec/sourcePayload/confirmedRelease")
+            && !target.as_ref().is_some_and(|target| {
+                Some(target.id) == release_id
+                    && confirmation["version"].as_str() == Some(target.version.as_str())
+                    && confirmation["sha256"].as_str() == Some(target.sha256.as_str())
+            })
+        {
+            target = None;
+        }
         let Some(target) = target else {
             deactivate_orphaned_catalog_install(mysql, row).await?;
             clear_device_installations(mysql, row.id).await?;

@@ -45,6 +45,7 @@ INTERFACE_ASSET_MEDIA_TYPES = {
 CLAUDE_PLUGIN_MANIFEST_PATH = ".claude-plugin/plugin.json"
 CODEX_PLUGIN_MANIFEST_PATH = ".codex-plugin/plugin.json"
 WEWORK_PLUGIN_MANIFEST_PATH = ".wework-plugin/plugin.json"
+DSH_PACKAGE_MANIFEST_PATH = "package.json"
 PLUGIN_MANIFEST_PATHS = (
     CODEX_PLUGIN_MANIFEST_PATH,
     CLAUDE_PLUGIN_MANIFEST_PATH,
@@ -93,11 +94,12 @@ class PluginPackageParser:
                     archive,
                     f"{root}{WEWORK_PLUGIN_MANIFEST_PATH}",
                 )
-                components = self._parse_components(
-                    archive,
-                    root,
-                    manifest,
-                    workbench_manifest,
+                components = (
+                    InstalledPluginComponents()
+                    if manifest_relative_path == DSH_PACKAGE_MANIFEST_PATH
+                    else self._parse_components(
+                        archive, root, manifest, workbench_manifest
+                    )
                 )
                 for connector in components.connectors:
                     if connector.accountAuth is not None:
@@ -128,6 +130,7 @@ class PluginPackageParser:
             description=self._description(manifest),
             version=str(manifest.get("version")) if manifest.get("version") else None,
             author=self._format_author(manifest.get("author")),
+            connectionBundle=manifest_relative_path == DSH_PACKAGE_MANIFEST_PATH,
             manifest=manifest,
             components=components,
             interface=interface,
@@ -174,6 +177,8 @@ class PluginPackageParser:
             with zipfile.ZipFile(self._bytes_reader(package_bytes)) as archive:
                 self._validate_archive_paths(archive)
                 root, source_manifest_path = self._detect_plugin_root(archive)
+                if source_manifest_path == DSH_PACKAGE_MANIFEST_PATH:
+                    return package_bytes
                 manifests = self._read_root_manifests(archive, root)
                 self._validate_manifest_names(manifests)
                 source_manifest = manifests[source_manifest_path]
@@ -235,9 +240,20 @@ class PluginPackageParser:
                 )
 
     def _detect_plugin_root(self, archive: zipfile.ZipFile) -> tuple[str, str]:
+        names = set(archive.namelist())
+        if DSH_PACKAGE_MANIFEST_PATH in names and names.isdisjoint(
+            PLUGIN_MANIFEST_PATHS
+        ):
+            manifest = self._read_json(archive, DSH_PACKAGE_MANIFEST_PATH)
+            wework = manifest.get("wework")
+            if isinstance(wework, dict) and "connections" in wework:
+                self._validate_connection_package(
+                    wework["connections"], manifest, names
+                )
+                return "", DSH_PACKAGE_MANIFEST_PATH
         candidates = [
             (name, manifest_path)
-            for name in archive.namelist()
+            for name in names
             for manifest_path in PLUGIN_MANIFEST_PATHS
             if name.endswith(manifest_path)
         ]
@@ -261,6 +277,39 @@ class PluginPackageParser:
             manifest_path[: -len(manifest_relative_path)],
             manifest_relative_path,
         )
+
+    def _validate_connection_package(
+        self,
+        connections: Any,
+        manifest: Dict[str, Any],
+        names: set[str],
+    ) -> None:
+        if (
+            not isinstance(connections, dict)
+            or connections.get("apiVersion") != 1
+            or not isinstance(connections.get("providers"), list)
+            or not connections["providers"]
+        ):
+            raise HTTPException(400, "Invalid DSH connection declaration")
+        dsh = manifest.get("dsh")
+        bundle = dsh.get("bundle") if isinstance(dsh, dict) else None
+        patch = bundle.get("patch") if isinstance(bundle, dict) else None
+        for path in (manifest.get("main"), patch):
+            if (
+                not isinstance(path, str)
+                or "\\" in path
+                or PurePosixPath(path).is_absolute()
+                or ".." in PurePosixPath(path).parts
+                or PurePosixPath(path).as_posix() not in names
+                or path.endswith("/")
+            ):
+                raise HTTPException(
+                    400, "DSH connection entry or bundle patch is missing"
+                )
+        if any(name in names for name in PLUGIN_MANIFEST_PATHS):
+            raise HTTPException(
+                400, "Use wework.codexPlugin for nested harness plugins"
+            )
 
     def _read_json(self, archive: zipfile.ZipFile, path: str) -> Dict[str, Any]:
         try:

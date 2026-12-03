@@ -93,14 +93,45 @@ struct DesiredInstalledKind {
 async fn sync_installed_plugins_to_device(
     #[inject(state)] state: &PluginState,
     #[auth] actor: auth::SyncDeviceUser,
-    device_id: String,
-    reconcile: Option<bool>,
+    device_id: Option<String>,
+    reconcile: Option<String>,
 ) -> Result<Value, FastApiError> {
-    if reconcile.unwrap_or(false) {
-        reconcile_device_plugins(state, &actor, &device_id).await
-    } else {
-        sync_device(state, &actor, &device_id).await
+    let flag = auth::reconcile_flag(reconcile.as_deref());
+    let device_id = sync_query(device_id.as_deref(), flag);
+    match flag {
+        Ok(true) => reconcile_device_plugins(state, &actor, device_id).await,
+        Ok(false) => {
+            let user_id = request_session_user(state, &actor.user_name).await?;
+            sync_device(state, user_id, device_id?).await
+        }
+        Err(_) => Err(device_id.expect_err("invalid reconcile flag")),
     }
+}
+
+pub(super) fn sync_query<'a>(
+    device_id: Option<&'a str>,
+    reconcile: Result<bool, &str>,
+) -> Result<&'a str, FastApiError> {
+    if let (Some(device_id), Ok(_)) = (device_id, reconcile) {
+        return Ok(device_id.trim());
+    }
+    let mut errors = Vec::new();
+    let bool_error = reconcile.err().map(|input| {
+        serde_json::json!({
+            "type": "bool_parsing", "loc": ["query", "reconcile"],
+            "msg": "Input should be a valid boolean, unable to interpret input", "input": input,
+        })
+    });
+    errors.extend(bool_error.clone());
+    if device_id.is_none() {
+        errors.push(serde_json::json!({
+            "type": "missing", "loc": ["query", "device_id"],
+            "msg": "Field required", "input": null,
+        }));
+    }
+    // FastAPI validates the flag in both the authentication dependency and endpoint.
+    errors.extend(bool_error);
+    Err(FastApiError::request_validation(errors))
 }
 
 /// Source `get_current_user` on the request session: the active `users` row,
@@ -170,12 +201,9 @@ async fn request_session_user(state: &PluginState, user_name: &str) -> Result<i6
 /// is reproduced by its own `with_transaction_options(ReadCommitted)`.
 async fn sync_device(
     state: &PluginState,
-    actor: &auth::SyncDeviceUser,
+    user_id: i64,
     device_id: &str,
 ) -> Result<Value, FastApiError> {
-    // A device key authenticates only `reconcile=true`, so this branch always
-    // takes `get_current_user`'s in-session `users` read.
-    let user_id = request_session_user(state, &actor.user_name).await?;
     if device_id.trim().is_empty() {
         return Err(FastApiError::detail(
             brz_http_server::StatusCode::BAD_REQUEST,
@@ -227,10 +255,10 @@ async fn sync_device(
         // its code rather than an unhandled 500. Transport and statement
         // failures keep the unhandled mapping.
         if super::write_coordination::is_plugin_write_error(&error) {
-            tracing::warn!(%error, user_name = actor.user_name, "sync-device pending refresh deferred");
+            tracing::warn!(%error, user_id, "sync-device pending refresh deferred");
             return super::write_coordination::http_error(error);
         }
-        tracing::error!(%error, user_name = actor.user_name, "sync-device pending refresh failed");
+        tracing::error!(%error, user_id, "sync-device pending refresh failed");
         FastApiError::unhandled()
     })?;
 

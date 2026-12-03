@@ -38,15 +38,8 @@ enum ReconcileSession {
 pub(super) async fn reconcile_device_plugins(
     state: &PluginState,
     actor: &auth::SyncDeviceUser,
-    device_id: &str,
+    device_id: Result<&str, FastApiError>,
 ) -> Result<Value, FastApiError> {
-    let normalized_device_id = device_id.trim();
-    if normalized_device_id.is_empty() {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::BAD_REQUEST,
-            "device_id is required",
-        ));
-    }
     // `current_user` is the auth dependency's row, read on the same request
     // session the endpoint receives. A device key resolves through
     // `verify_api_key` (`api_keys` + its active owner); the JWT path reads the
@@ -88,6 +81,20 @@ pub(super) async fn reconcile_device_plugins(
                                 return Err(request_session_rollback());
                             }
                         },
+                    };
+                    let normalized_device_id = match device_id {
+                        Ok(id) if !id.is_empty() => id,
+                        result => {
+                            slot = Some(ReconcileSession::Rejected(result.err().unwrap_or_else(
+                                || {
+                                    FastApiError::detail(
+                                        brz_http_server::StatusCode::BAD_REQUEST,
+                                        "device_id is required",
+                                    )
+                                },
+                            )));
+                            return Err(request_session_rollback());
+                        }
                     };
                     // `resolve_plugin_runtime_device_id` on the request session (`kinds` reads).
                     let device_id = resolve_plugin_runtime_device_id_on(
