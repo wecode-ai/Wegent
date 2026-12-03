@@ -20,6 +20,38 @@ function createRuntimeActions(overrides: Partial<TaskStateMachineDeps> = {}): Ta
 }
 
 describe('TaskStateMachine', () => {
+  it('backfills a reconnect gap while preserving the older-page cursor and full snapshot', async () => {
+    const subtask = (id: number, value = 'History') => ({
+      id,
+      message_id: id,
+      role: 'ASSISTANT',
+      status: 'COMPLETED',
+      created_at: '2026-01-01T00:00:00',
+      result: { value },
+    })
+    const initial = Array.from({ length: 100 }, (_, index) => subtask(index + 3))
+    const latest = Array.from({ length: 100 }, (_, index) => subtask(index + 205, 'Full snapshot'))
+    const catchUp = Array.from({ length: 202 }, (_, index) => subtask(index + 103))
+    const joinTask = vi
+      .fn()
+      .mockResolvedValueOnce({ subtasks: initial })
+      .mockResolvedValueOnce({ subtasks: latest })
+      .mockResolvedValueOnce({ subtasks: catchUp })
+    const machine = new TaskStateMachine(42, createRuntimeActions({ joinTask }))
+    await machine.recover({ force: true })
+    const before = machine.getState().historyBefore
+
+    await machine.recover({ force: true, reason: 'websocket-reconnect' })
+
+    expect(joinTask).toHaveBeenLastCalledWith(42, { forceRefresh: true, afterMessageId: 102 })
+    const snapshot = machine.getState()
+    expect(Array.from(snapshot.messages.values(), message => message.subtaskId)).toEqual(
+      Array.from({ length: 302 }, (_, index) => index + 3)
+    )
+    expect(snapshot.messages.get('ai-205')?.content).toBe('Full snapshot')
+    expect(snapshot.historyBefore).toBe(before)
+  })
+
   it('retains older messages through reconnect and ignores retired history cursors', async () => {
     const subtask = (id: number) => ({
       id,

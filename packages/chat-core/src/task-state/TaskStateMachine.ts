@@ -71,6 +71,7 @@ function historyCursorFor(subtask?: TaskDetailSubtask): TaskHistoryCursor | null
 }
 
 const RUNTIME_CONSISTENCY_GRACE_MS = 3000
+const TASK_HISTORY_SNAPSHOT_LIMIT = 100
 
 /**
  * TaskStateMachine - manages message state for a single task
@@ -973,12 +974,40 @@ export class TaskStateMachine {
         return
       }
 
-      const subtasks = response.subtasks as TaskDetailSubtask[] | undefined
+      let subtasks = response.subtasks as TaskDetailSubtask[] | undefined
+      let streaming = response.streaming
+      const firstMessageId = subtasks?.[0]?.message_id
+      if (
+        joinOptions.afterMessageId === undefined &&
+        subtasks &&
+        subtasks.length >= TASK_HISTORY_SNAPSHOT_LIMIT &&
+        maxMessageId !== undefined &&
+        firstMessageId !== undefined &&
+        firstMessageId > maxMessageId + 1
+      ) {
+        // Keep the full snapshot for async blocks and backfill the range it missed.
+        const catchUp = await this.deps.joinTask(this.state.taskId, {
+          forceRefresh: true,
+          afterMessageId: maxMessageId,
+        })
+        if (this.closed || recoveryVersion !== this.recoveryVersion) return
+        if (catchUp.error || !Array.isArray(catchUp.subtasks)) {
+          throw new Error(catchUp.error || 'Failed to load missing task messages')
+        }
+        const missed = (catchUp.subtasks as TaskDetailSubtask[]).filter(
+          subtask =>
+            subtask.message_id !== undefined &&
+            subtask.message_id > maxMessageId &&
+            subtask.message_id < firstMessageId
+        )
+        subtasks = [...missed, ...subtasks]
+        streaming = catchUp.streaming
+      }
       logRecoverJoinAck({
         state: this.state,
         maxMessageId,
         subtasks,
-        streaming: response.streaming,
+        streaming,
       })
 
       this.enterSyncing()
@@ -986,7 +1015,7 @@ export class TaskStateMachine {
       await this.syncRecoveredMessages(
         subtasks,
         event.syncUpdatedAt ?? this.state.runtime.lastStatusUpdatedAt,
-        response.streaming,
+        streaming,
         joinOptions.afterMessageId === undefined
       )
     } catch (error) {
@@ -1018,7 +1047,8 @@ export class TaskStateMachine {
       this.state = result.state
       if (fullSnapshot && subtasks && this.historyBefore === undefined) {
         // The initial task detail snapshot contains at most 100 persisted messages.
-        this.historyBefore = subtasks.length >= 100 ? historyCursorFor(subtasks[0]) : null
+        this.historyBefore =
+          subtasks.length >= TASK_HISTORY_SNAPSHOT_LIMIT ? historyCursorFor(subtasks[0]) : null
       }
       this.applySyncCompletion(result.completion)
       this.applyPendingChunks()
