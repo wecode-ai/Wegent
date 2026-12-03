@@ -963,9 +963,10 @@ function AccountStandInWorkspace({
           {t('standIn.errors.backend_connection_unavailable')}
         </p>
       )}
-      {active && api && target && settingsScope && openSettingsScope === settingsScope && (
+      {api && target && settingsScope && openSettingsScope === settingsScope && (
         <InactiveStandInSettings
           key={settingsScope}
+          suspended={!active}
           api={api}
           projects={projects}
           services={assistantServices}

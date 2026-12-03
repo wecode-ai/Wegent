@@ -1047,6 +1047,29 @@ export function createDesktopScenario({
       const stoppedRoleName = 'Account-local history while stopped'
       await openStoppedRoleSettings()
       await control.command('fill', testId('stand-in-role-name'), { value: stoppedRoleName })
+      assert.equal(
+        JSON.parse(
+          await control.command('activateApplicationMenu', 'body', {
+            value: JSON.stringify({ id: 'application.settings' }),
+          })
+        ),
+        true,
+        'The native Settings action must open during stopped assistant editing'
+      )
+      await control.command('waitFor', testId('general-settings-page'), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', testId('stand-in-role-name'), {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('clickWhenEnabled', testId('settings-back-button'))
+      await control.command('waitFor', testId('stand-in-role-name'), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.equal(await control.command('getValue', testId('stand-in-role-name')), stoppedRoleName)
       await control.command('clickWhenEnabled', testId('stand-in-save'))
       await control.command('waitFor', testId(`stand-in-inactive-edit-role-${historyRole.id}`), {
         text: stoppedRoleName,

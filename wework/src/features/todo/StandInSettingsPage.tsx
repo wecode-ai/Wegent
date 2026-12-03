@@ -92,6 +92,7 @@ interface StandInSettingsPageProps {
   initialProfileId?: string
   initialCreate?: boolean
   initialProject?: CollaborationProject
+  suspended?: boolean
   onCancel?(): void
   onSaved?(settings: WorkspaceStandInSettings): void
   onDeleted?(): void
@@ -120,6 +121,7 @@ function StandInSettingsEditor({
   initialProfileId,
   initialCreate = false,
   initialProject,
+  suspended,
   onCancel,
   onSaved,
   onDeleted,
@@ -535,6 +537,7 @@ function StandInSettingsEditor({
       contentTestId="stand-in-settings"
       onClose={close}
       active={Boolean(initialCreate || initialProfileId) && !confirmDiscard}
+      suspended={suspended}
       embedded={Boolean(initialProject)}
       calendarOpen={calendarOpen}
     >
@@ -877,7 +880,7 @@ function StandInSettingsEditor({
               </p>
             )}
             <StandInTeamCopyDialog
-              open={pendingTeamCopy !== null}
+              open={pendingTeamCopy !== null && !suspended}
               onClose={() => setPendingTeamCopy(null)}
               onConfirm={() => {
                 const disconnect = pendingTeamCopy === true
@@ -886,7 +889,7 @@ function StandInSettingsEditor({
               }}
             />
             <ConfirmDialog
-              open={confirmDiscard}
+              open={confirmDiscard && !suspended}
               destructive
               title={t('standIn.personal.discard_help')}
               description={t('standIn.personal.discard_description')}
@@ -1001,7 +1004,7 @@ function StandInSettingsEditor({
           )}
           {confirmDelete && saved && savedRole && (
             <ConfirmDialog
-              open
+              open={!suspended}
               destructive
               pending={saving}
               title={t('standIn.personal.delete_role')}

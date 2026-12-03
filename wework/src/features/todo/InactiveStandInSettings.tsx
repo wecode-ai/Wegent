@@ -16,10 +16,17 @@ type Props = Pick<
 > & {
   deviceId: string
   localDeviceId: string
+  suspended: boolean
   onClose(): void
 }
 
-export function InactiveStandInSettings({ deviceId, localDeviceId, onClose, ...props }: Props) {
+export function InactiveStandInSettings({
+  deviceId,
+  localDeviceId,
+  suspended,
+  onClose,
+  ...props
+}: Props) {
   const { t } = useTranslation('common')
   const settings = usePersonalStandIn(props.services, props.userId, deviceId)
   const editor = useRef<StandInSettingsHandle>(null)
@@ -34,10 +41,18 @@ export function InactiveStandInSettings({ deviceId, localDeviceId, onClose, ...p
     else onClose()
   }
   return createPortal(
-    <div className="fixed inset-0 z-modal flex items-center justify-center bg-black/20 p-4">
+    <div
+      className={
+        suspended
+          ? 'hidden'
+          : 'fixed inset-0 z-modal flex items-center justify-center bg-black/20 p-4'
+      }
+      inert={suspended}
+    >
       <DialogSurface
         onClose={close}
         active={!selected}
+        suspended={suspended}
         render={
           <section
             tabIndex={-1}
@@ -62,6 +77,7 @@ export function InactiveStandInSettings({ deviceId, localDeviceId, onClose, ...p
               error={settings.error}
               onReload={settings.reload}
               deviceReadOnly
+              suspended={suspended}
               onSelectDevice={settings.setDeviceId}
               onClose={returnToList}
               onSave={async (value, stayOpen, copyTeam) => {
@@ -82,6 +98,7 @@ export function InactiveStandInSettings({ deviceId, localDeviceId, onClose, ...p
             key={selected}
             initialDeviceId={deviceId}
             initialProfileId={selected}
+            suspended={suspended}
             onCancel={reloadList}
             onSaved={reloadList}
             onDeleted={reloadList}

@@ -72,6 +72,7 @@ interface StandInPrimaryProfileProps {
   devices: DeviceInfo[]
   onSelectDevice(deviceId: string): void
   deviceReadOnly?: boolean
+  suspended?: boolean
   initialCalendar?: boolean
   onCalendarViewChange?(open: boolean): void
   onReload?(): void
@@ -106,6 +107,7 @@ function StandInPrimaryProfileEditor({
   devices,
   onSelectDevice,
   deviceReadOnly = false,
+  suspended = false,
   initialCalendar = false,
   onCalendarViewChange,
   onReload,
@@ -290,7 +292,7 @@ function StandInPrimaryProfileEditor({
     <StandInSettingsPanel
       testId="stand-in-primary-profile"
       onClose={view === 'main' ? close : back}
-      suspended={discard}
+      suspended={discard || suspended}
       calendarOpen={calendarOpen}
     >
       <StandInSettingsHeader
@@ -521,7 +523,7 @@ function StandInPrimaryProfileEditor({
       )}
       {shortcutPage?.content}
       <StandInTeamCopyDialog
-        open={confirmTeamCopy}
+        open={confirmTeamCopy && !suspended}
         onClose={() => setConfirmTeamCopy(false)}
         onConfirm={() => {
           setConfirmTeamCopy(false)
@@ -529,7 +531,7 @@ function StandInPrimaryProfileEditor({
         }}
       />
       <ConfirmDialog
-        open={discard}
+        open={discard && !suspended}
         destructive
         title={t('standIn.personal.discard_help')}
         description={t('standIn.personal.discard_description')}
