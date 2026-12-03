@@ -351,6 +351,7 @@ function RequestUserInputForm({
     question: ReturnType<typeof normalizeQuestions>[number],
     option: RequestUserInputOption
   ) => {
+    if (isDisabled || !onSubmit) return
     const nextAnswers = {
       ...selectedAnswers,
       [question.id]: option.value ?? '',
@@ -515,7 +516,7 @@ function RequestUserInputForm({
                           key={`${question.id}-${option.label}-${index}`}
                           type="button"
                           data-testid={`request-user-input-option-${question.id}-${index}`}
-                          disabled={isDisabled}
+                          disabled={isDisabled || !onSubmit}
                           onClick={() => selectOption(question, option)}
                           className={cn(
                             'flex min-w-0 items-start gap-2.5 px-2.5 py-1.5 text-left transition-colors',
@@ -523,7 +524,7 @@ function RequestUserInputForm({
                               ? 'min-h-11 rounded-md border border-border md:min-h-7'
                               : 'min-h-9 w-full rounded-xl',
                             isSelected ? 'bg-muted' : 'hover:bg-muted/70',
-                            isDisabled && 'cursor-not-allowed opacity-60'
+                            (isDisabled || !onSubmit) && 'cursor-not-allowed opacity-60'
                           )}
                         >
                           {!compact && (
@@ -565,7 +566,7 @@ function RequestUserInputForm({
                       questionId={question.id}
                       labelId={`${formId}-${questionIndex}`}
                       value={customAnswers[question.id] ?? draftAnswers?.[question.id] ?? ''}
-                      disabled={isDisabled}
+                      disabled={isDisabled || !onSubmit}
                       services={composerServices}
                       initialAttachments={answerAttachments[question.id]}
                       onChange={value => {

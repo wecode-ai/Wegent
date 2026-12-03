@@ -68,6 +68,7 @@ function tool(status: ToolBlock['status'] = 'done'): ToolBlock {
 
 describe('processing clock render isolation', () => {
   it('keeps tool presentation stable while separate reasoning updates remain visible', () => {
+    const countTools = vi.spyOn(activity, 'countProcessingToolCalls')
     const project = vi.spyOn(presentation, 'getAssistantRenderProjection')
     const showThinking = vi.spyOn(presentation, 'shouldShowAssistantThinkingIndicator')
     const images = { identity: () => '', load: vi.fn(), download: vi.fn() }
@@ -97,10 +98,13 @@ describe('processing clock render isolation', () => {
       render(<AssistantMessage message={message} imageServices={images} devices={[]} />)
     }
     update(thinking.content)
+    expect(countTools).toHaveBeenCalled()
+    countTools.mockClear()
     project.mockClear()
     showThinking.mockClear()
 
     update('Checking the workspace and tests')
+    expect(countTools).not.toHaveBeenCalled()
     expect(project).not.toHaveBeenCalled()
     expect(showThinking).not.toHaveBeenCalled()
     expect(container.textContent).toContain('Checking the workspace and tests')

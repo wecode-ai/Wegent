@@ -245,6 +245,11 @@ export function createStandInCloudPeerClient({
         await observeDevice(control, CLOUD_DEVICE_ID, '离线')
         await reloadMainWindow(control)
         assert.equal(await readPrimaryDevice(), CLOUD_DEVICE_ID)
+        // The reloaded renderer discovers the offline account device after its control bridge is ready.
+        await control.command('waitFor', testId('stand-in-instance-recovery'), {
+          text: '已有对话和连接范围留在原设备',
+          timeoutMs: CLOUD_ASSISTANT_READY_TIMEOUT_MS,
+        })
         await bindStoppedStandIn(control, userId, localDevice, uiTimeoutMs, cloud)
         await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
         await control.command('waitFor', primaryConversation)

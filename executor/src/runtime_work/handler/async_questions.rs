@@ -17,14 +17,24 @@ impl RuntimeWorkRpcHandler {
         let task_id = runtime_task_id(payload)
             .map(|id| self.canonical_local_task_id(&id))
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
-        let link = self.local_task_link(&task_id);
-        let key = json!([
-            link.as_ref().and_then(runtime_session_id_from_link),
-            response["interactionScope"],
-            response["itemId"]
-        ])
-        .to_string();
-        if link.is_some_and(|link| link.runtime_handle["answeredAsyncQuestions"][&key] == true) {
+        let (key, answered) = self
+            .store
+            .read_task(&task_id, |link| {
+                let key = async_question_key(
+                    runtime_session_id_from_link(link).as_deref(),
+                    &response["interactionScope"],
+                    &response["itemId"],
+                );
+                let answered = link.runtime_handle["answeredAsyncQuestions"][&key] == true;
+                (key, answered)
+            })
+            .unwrap_or_else(|| {
+                (
+                    async_question_key(None, &response["interactionScope"], &response["itemId"]),
+                    false,
+                )
+            });
+        if answered {
             return Err(AppIpcError::new(
                 "stale_request_user_input",
                 "This question already has an accepted answer",
@@ -33,16 +43,95 @@ impl RuntimeWorkRpcHandler {
         Ok(Some((task_id, key)))
     }
 
+    pub(super) fn current_async_question_seq(&self, task_id: &str) -> u64 {
+        self.store
+            .read_task(task_id, |link| {
+                link.runtime_handle
+                    .get("pendingAsyncQuestions")
+                    .and_then(|index| index.get("seq"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0)
+    }
+
+    pub(super) fn settle_pending_async_questions_through(
+        &self,
+        task_id: &str,
+        settled_through: u64,
+    ) {
+        let needs_update = self.store.read_task(task_id, |link| {
+            pending_async_questions_need_settlement(link, settled_through)
+        }) == Some(true);
+        if needs_update {
+            self.store.update_task(task_id, |link| {
+                settle_pending_async_questions_in_link(link, settled_through);
+            });
+        }
+    }
+
+    pub(super) fn settle_guidance_interaction_through(
+        &self,
+        task_id: &str,
+        settled_through: Option<u64>,
+    ) {
+        let mut interaction_changed = false;
+        {
+            let _guard = self
+                .stand_in_lifecycle_gate
+                .lock()
+                .expect("turn lifecycle gate poisoned");
+            let needs_update = self.store.read_task(task_id, |link| {
+                should_clear_guidance_interaction(link, settled_through)
+                    || settled_through.is_some_and(|watermark| {
+                        pending_async_questions_need_settlement(link, watermark)
+                    })
+            }) == Some(true);
+            if needs_update {
+                self.store.update_task(task_id, |link| {
+                    if should_clear_guidance_interaction(link, settled_through) {
+                        link.interaction_status = None;
+                        link.updated_at = now_ms().max(link.updated_at);
+                        interaction_changed = true;
+                    }
+                    if let Some(watermark) = settled_through {
+                        settle_pending_async_questions_in_link(link, watermark);
+                    }
+                });
+            }
+        }
+        if interaction_changed {
+            emit_runtime_work_changed(&self.event_tx, &self.device_id, task_id);
+        }
+    }
+
+    pub(super) async fn has_pending_async_question(
+        &self,
+        task_id: &str,
+        response: &Value,
+    ) -> Result<bool, AppIpcError> {
+        let indexed = self.store.read_task(task_id, |link| {
+            pending_async_question_status(link, response)
+        });
+        match indexed {
+            None => return Ok(false),
+            Some(Some(active)) => return Ok(active),
+            Some(None) => {}
+        }
+        // Fallback only for pre-upgrade tasks or fixtures that never initialized the index.
+        let transcript = self
+            .transcript(json!({"taskId": task_id, "limit": 1, "includeFullContent": true}))
+            .await?;
+        Ok(pending_async_question(&transcript, response))
+    }
+
     pub(super) async fn prepare_async_question_answer(
         &self,
         task_id: &str,
         response: &Value,
         payload: &Value,
     ) -> Result<PreparedQuestionReply, AppIpcError> {
-        let transcript = self
-            .transcript(json!({"taskId":task_id,"limit":1,"includeFullContent":true}))
-            .await?;
-        if !pending_async_question(&transcript, response) {
+        if !self.has_pending_async_question(task_id, response).await? {
             return Err(AppIpcError::new(
                 "stale_request_user_input",
                 "This question is answered, expired, or belongs to another turn",
@@ -88,14 +177,19 @@ impl RuntimeWorkRpcHandler {
                 "The question reply was not prepared",
             ));
         };
-        let link = self
-            .local_task_link(task_id)
+        let (current_session, model_selection) = self
+            .store
+            .read_task(task_id, |link| {
+                (
+                    runtime_session_id_from_link(link),
+                    link.runtime_handle
+                        .get("modelSelection")
+                        .or_else(|| link.runtime_handle.get("model_selection"))
+                        .cloned(),
+                )
+            })
             .ok_or_else(|| AppIpcError::new("not_found", "Task no longer exists"))?;
-        let transcript = self
-            .transcript(json!({"taskId":task_id,"limit":1,"includeFullContent":true}))
-            .await?;
-        if session != runtime_session_id_from_link(&link)
-            || !pending_async_question(&transcript, response)
+        if session != current_session || !self.has_pending_async_question(task_id, response).await?
         {
             return Err(AppIpcError::new(
                 "stale_request_user_input",
@@ -121,12 +215,8 @@ impl RuntimeWorkRpcHandler {
         payload["attachments"] = prepared.request.extra["attachments"].clone();
         payload["executionRequest"] = serde_json::to_value(prepared.request)
             .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
-        if let Some(selection) = link
-            .runtime_handle
-            .get("modelSelection")
-            .or_else(|| link.runtime_handle.get("model_selection"))
-        {
-            payload["modelSelection"] = selection.clone();
+        if let Some(selection) = model_selection {
+            payload["modelSelection"] = selection;
         }
         let object = payload
             .as_object_mut()
@@ -167,8 +257,11 @@ impl RuntimeWorkRpcHandler {
                     thread.as_deref(),
                     turn.as_deref(),
                     message.process_generation(),
-                ) || link.interaction_status.as_deref() == Some(INTERACTION_AWAITING_USER_REPLY)
-                {
+                ) {
+                    return;
+                }
+                record_pending_async_question(link, thread.as_deref(), turn.as_deref(), &payload);
+                if link.interaction_status.as_deref() == Some(INTERACTION_AWAITING_USER_REPLY) {
                     return;
                 }
                 link.interaction_status = Some(INTERACTION_AWAITING_USER_REPLY.to_owned());
@@ -310,6 +403,201 @@ fn async_reply_execution_request(
     Ok(request)
 }
 
+fn async_question_key(session: Option<&str>, interaction_scope: &Value, item_id: &Value) -> String {
+    json!([session, interaction_scope, item_id]).to_string()
+}
+
+fn pending_async_question_entry_is_active(entry: &Value, settled_seq: u64) -> bool {
+    if entry == &Value::Bool(true) {
+        return settled_seq == 0;
+    }
+    entry.as_object().is_some_and(|meta| {
+        let entry_seq = meta.get("seq").and_then(Value::as_u64).unwrap_or(0);
+        entry_seq > settled_seq
+            && meta
+                .get("expiresAtUnixMs")
+                .and_then(Value::as_i64)
+                .is_none_or(|deadline| deadline > now_ms())
+    })
+}
+
+fn pending_async_question_status(link: &RuntimeTaskLink, response: &Value) -> Option<bool> {
+    let index = link
+        .runtime_handle
+        .get("pendingAsyncQuestions")
+        .and_then(Value::as_object)?;
+    let settled_seq = index.get("settledSeq").and_then(Value::as_u64).unwrap_or(0);
+    let key = async_question_key(
+        runtime_session_id_from_link(link).as_deref(),
+        &response["interactionScope"],
+        &response["itemId"],
+    );
+    let entry = index
+        .get("items")
+        .and_then(Value::as_object)
+        .and_then(|items| items.get(&key));
+    Some(entry.is_some_and(|entry| pending_async_question_entry_is_active(entry, settled_seq)))
+}
+
+fn record_pending_async_question(
+    link: &mut RuntimeTaskLink,
+    thread: Option<&str>,
+    turn: Option<&str>,
+    payload: &Value,
+) {
+    let Some(item_id) = payload.get("itemId").filter(|id| id.is_string()) else {
+        return;
+    };
+    let session = runtime_session_id_from_link(link).or_else(|| thread.map(str::to_owned));
+    let scope = payload
+        .get("interactionScope")
+        .filter(|value| !value.is_null())
+        .cloned()
+        .or_else(|| turn.map(|turn| json!(turn)))
+        .unwrap_or(Value::Null);
+    let key = async_question_key(session.as_deref(), &scope, item_id);
+    let next_seq = link
+        .runtime_handle
+        .get("pendingAsyncQuestions")
+        .and_then(|index| index.get("seq"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .saturating_add(1);
+    let settled_seq = link
+        .runtime_handle
+        .get("pendingAsyncQuestions")
+        .and_then(|index| index.get("settledSeq"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if !link.runtime_handle["pendingAsyncQuestions"].is_object() {
+        link.runtime_handle["pendingAsyncQuestions"] =
+            json!({"seq": next_seq, "settledSeq": settled_seq, "items": {}});
+    } else {
+        link.runtime_handle["pendingAsyncQuestions"]["seq"] = json!(next_seq);
+        if link.runtime_handle["pendingAsyncQuestions"]
+            .get("settledSeq")
+            .and_then(Value::as_u64)
+            .is_none()
+        {
+            link.runtime_handle["pendingAsyncQuestions"]["settledSeq"] = json!(settled_seq);
+        }
+        if !link.runtime_handle["pendingAsyncQuestions"]["items"].is_object() {
+            link.runtime_handle["pendingAsyncQuestions"]["items"] = json!({});
+        }
+    }
+    let mut entry = json!({"seq": next_seq});
+    if let Some(deadline) = payload.get("expiresAtUnixMs").and_then(Value::as_i64) {
+        entry["expiresAtUnixMs"] = json!(deadline);
+    }
+    link.runtime_handle["pendingAsyncQuestions"]["items"][key] = entry;
+}
+
+fn pending_async_questions_need_settlement(link: &RuntimeTaskLink, settled_through: u64) -> bool {
+    let Some(index) = link
+        .runtime_handle
+        .get("pendingAsyncQuestions")
+        .and_then(Value::as_object)
+    else {
+        return true;
+    };
+    let current_seq = index.get("seq").and_then(Value::as_u64).unwrap_or(0);
+    let existing_settled = index.get("settledSeq").and_then(Value::as_u64).unwrap_or(0);
+    let next_settled = existing_settled.max(settled_through);
+    let has_items = index
+        .get("items")
+        .and_then(Value::as_object)
+        .is_some_and(|items| !items.is_empty());
+    next_settled > existing_settled || (next_settled >= current_seq && has_items)
+}
+
+fn should_clear_guidance_interaction(link: &RuntimeTaskLink, settled_through: Option<u64>) -> bool {
+    let Some(status) = link.interaction_status.as_deref() else {
+        return false;
+    };
+    if status == INTERACTION_WAITING_FOR_USER_INPUT {
+        return false;
+    }
+    if status == INTERACTION_AWAITING_USER_REPLY {
+        let Some(watermark) = settled_through else {
+            return false;
+        };
+        let current_seq = link
+            .runtime_handle
+            .get("pendingAsyncQuestions")
+            .and_then(|index| index.get("seq"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if current_seq > watermark {
+            return false;
+        }
+    }
+    true
+}
+
+fn settle_pending_async_questions_in_link(link: &mut RuntimeTaskLink, settled_through: u64) {
+    let current_seq = link
+        .runtime_handle
+        .get("pendingAsyncQuestions")
+        .and_then(|index| index.get("seq"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let existing_settled = link
+        .runtime_handle
+        .get("pendingAsyncQuestions")
+        .and_then(|index| index.get("settledSeq"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let next_settled = existing_settled.max(settled_through);
+    if !link.runtime_handle["pendingAsyncQuestions"].is_object() || next_settled >= current_seq {
+        // No newer question arrived while accepting this message; reset the map in O(1).
+        link.runtime_handle["pendingAsyncQuestions"] =
+            json!({"seq": current_seq, "settledSeq": next_settled, "items": {}});
+    } else {
+        // Preserve questions published concurrently after the watermark was captured.
+        link.runtime_handle["pendingAsyncQuestions"]["settledSeq"] = json!(next_settled);
+    }
+}
+
+fn is_automated_source(source: &Value) -> bool {
+    matches!(
+        source
+            .get("source")
+            .or_else(|| source.get("type"))
+            .and_then(Value::as_str),
+        Some("connection_event" | "connection_work" | "stand_in_activity")
+    )
+}
+
+pub(super) fn payload_settles_pending_async_questions(
+    payload: &Value,
+    from_event: bool,
+    activity: bool,
+) -> bool {
+    if from_event
+        || activity
+        || payload["automaticStandIn"] == true
+        || payload.get("resourceEventKeys").is_some()
+        || payload.get("issueCommentId").is_some()
+    {
+        return false;
+    }
+    // Blocking approval/question responses settle a live tool call rather than a human message.
+    if request_user_input_response(payload).is_some_and(|response| response["delivery"] != "async")
+    {
+        return false;
+    }
+    let automated_source = payload.get("source").is_some_and(is_automated_source)
+        || payload
+            .get("userMessagePresentation")
+            .and_then(|presentation| presentation.get("source"))
+            .is_some_and(is_automated_source);
+    !automated_source
+}
+
+fn is_automated_user_message_item(item: &Value) -> bool {
+    is_automated_source(&item["message"]["source"])
+}
+
 fn pending_async_question(transcript: &Value, response: &Value) -> bool {
     let mut pending = false;
     for item in transcript["turns"]
@@ -318,7 +606,7 @@ fn pending_async_question(transcript: &Value, response: &Value) -> bool {
         .flatten()
         .flat_map(|turn| turn["items"].as_array().into_iter().flatten())
     {
-        if item["type"] == "user_message" {
+        if item["type"] == "user_message" && !is_automated_user_message_item(item) {
             pending = false;
         }
         let block = &item["block"];
@@ -485,5 +773,235 @@ mod reply_tests {
         expired["turns"][0]["items"][0]["block"]["render_payload"]["expiresAtUnixMs"] =
             json!(now_ms() + 60_000);
         assert!(pending_async_question(&expired, &response));
+
+        for source in ["connection_work", "connection_event", "stand_in_activity"] {
+            let mut with_source_followup = transcript();
+            with_source_followup["turns"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                    "id": "followup-turn",
+                    "status": "done",
+                    "items": [{
+                        "type": "user_message",
+                        "message": {
+                            "role": "user",
+                            "content": "Unrelated source event",
+                            "source": {"source": source}
+                        }
+                    }]
+                }));
+            assert!(
+                pending_async_question(&with_source_followup, &response),
+                "Automated {source} follow-up must not settle a pending async question"
+            );
+            with_source_followup["turns"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                    "id": "human-turn",
+                    "status": "done",
+                    "items": [{
+                        "type": "user_message",
+                        "message": {"role": "user", "content": "Real human answer"}
+                    }]
+                }));
+            assert!(!pending_async_question(&with_source_followup, &response));
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_async_question_index_resolves_without_history_scan_and_survives_reload() {
+        let root = tempfile::tempdir().unwrap();
+        let store_path = root.path().join("runtime.json");
+        let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+        handler.store = RuntimeWorkStore::new(store_path.clone());
+        let mut link =
+            RuntimeTaskLink::new_pending("task-1".into(), "/tmp/project".into(), "Task".into());
+        link.thread_id = Some("thread-1".into());
+        link.runtime_handle = json!({"lastTurnId": "turn-1"});
+        handler.upsert_local_task(link);
+
+        for item_id in ["q-1", "q-2"] {
+            handler.persist_async_question_interaction(
+                "task-1",
+                &json!({
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": "thread-1",
+                        "turnId": "turn-1",
+                        "item": {
+                            "id": item_id,
+                            "type": "agentMessage",
+                            "questions": [{"title": "Continue?", "options": ["Yes", "No"]}]
+                        }
+                    }
+                })
+                .into(),
+            );
+        }
+
+        // Reloading from disk must retain both indexed pending questions.
+        let reloaded = RuntimeWorkStore::new(store_path);
+        let persisted = reloaded.get_task("task-1").unwrap();
+        assert_eq!(
+            persisted.runtime_handle["pendingAsyncQuestions"]["items"]
+                .as_object()
+                .map(serde_json::Map::len),
+            Some(2)
+        );
+
+        // No native transcript exists at all, and lookup must not clone the full task.
+        let reads_before = handler.store.full_task_read_count();
+        assert!(handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"q-1","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap());
+        assert!(handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"q-2","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap());
+        assert!(!handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"unknown","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap());
+        assert!(handler
+            .unanswered_async_question_reply(&json!({
+                "taskId": "task-1",
+                "requestUserInputResponse": {
+                    "delivery": "async",
+                    "itemId": "q-1",
+                    "interactionScope": "turn-1"
+                }
+            }))
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            handler.store.full_task_read_count(),
+            reads_before,
+            "pending async question lookups must read directly via store.read_task without cloning the task"
+        );
+
+        // Expired index entries are rejected in O(1).
+        let q1_key = async_question_key(Some("thread-1"), &json!("turn-1"), &json!("q-1"));
+        handler.store.update_task("task-1", |link| {
+            link.runtime_handle["pendingAsyncQuestions"]["items"][&q1_key]["expiresAtUnixMs"] =
+                json!(now_ms() - 1);
+        });
+        assert!(!handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"q-1","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap());
+        assert!(handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"q-2","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap());
+
+        // Automated follow-ups and blocking approvals must not settle pending async questions.
+        for source in ["connection_work", "connection_event", "stand_in_activity"] {
+            assert!(!payload_settles_pending_async_questions(
+                &json!({"message":"auto","source":{"source":source}}),
+                false,
+                false,
+            ));
+            assert!(!payload_settles_pending_async_questions(
+                &json!({"message":"auto","userMessagePresentation":{"source":{"type":source}}}),
+                false,
+                false,
+            ));
+        }
+        assert!(!payload_settles_pending_async_questions(
+            &json!({"message":"auto"}),
+            true,
+            false,
+        ));
+        assert!(!payload_settles_pending_async_questions(
+            &json!({"message":"auto"}),
+            false,
+            true,
+        ));
+        assert!(!payload_settles_pending_async_questions(
+            &json!({"message":"auto","automaticStandIn":true}),
+            false,
+            false,
+        ));
+        assert!(!payload_settles_pending_async_questions(
+            &json!({"message":"Approve","requestUserInputResponse":{"requestId":1,"interactionScope":"turn-1"}}),
+            false,
+            false,
+        ));
+        assert!(payload_settles_pending_async_questions(
+            &json!({"message":"Human reply"}),
+            false,
+            false,
+        ));
+
+        // Watermark settlement settles questions before the watermark while preserving questions published after.
+        let watermark = handler.current_async_question_seq("task-1");
+        handler.persist_async_question_interaction(
+            "task-1",
+            &json!({
+                "method": "item/completed",
+                "params": {
+                    "threadId": "thread-1",
+                    "turnId": "turn-1",
+                    "item": {
+                        "id": "q-after-watermark",
+                        "type": "agentMessage",
+                        "questions": [{"title": "Follow-up?", "options": ["A", "B"]}]
+                    }
+                }
+            })
+            .into(),
+        );
+        handler.settle_pending_async_questions_through("task-1", watermark);
+        assert!(!handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"q-2","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap());
+        assert!(handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"q-after-watermark","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap());
+
+        // Settling at the latest watermark settles all pending questions and resets the map in O(1).
+        let latest_watermark = handler.current_async_question_seq("task-1");
+        handler.settle_pending_async_questions_through("task-1", latest_watermark);
+        assert!(!handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"q-after-watermark","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap());
+        assert_eq!(
+            handler.store.read_task("task-1", |link| {
+                link.runtime_handle["pendingAsyncQuestions"]["items"]
+                    .as_object()
+                    .map(serde_json::Map::len)
+            }),
+            Some(Some(0))
+        );
     }
 }
