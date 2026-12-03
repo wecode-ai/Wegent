@@ -304,6 +304,8 @@ GitHub/GitLab personal and repository sources use a stricter native boundary: lo
 
 ## Resources and execution
 
+Native subagents in ordinary Codex Coordinate tasks share the root session's MCP. Across cloud and device execution, connector catalog processing applies only when every Bot explicitly follows the same runner's capabilities. Manual Bots retain their configured grants, exclude the device MCP registry, and fail validation if tool grants conflict. Members can prioritize different skills from the shared grants. Follow-up turns resume the original thread with the latest native role configuration. The lead uses Codex native subagents to delegate to all configured members and wait for their results. Codex reports unfinished work in progress updates and its final answer. Task status follows the root execution outcome. CP01–CP20 retain their existing semantics.
+
 An unresolved Shell reference is not retained merely because its name is unchanged.
 Re-resolution requires the editor and definition owner to access the same Shell;
 an expired group reference cannot install an owner-private namesake.

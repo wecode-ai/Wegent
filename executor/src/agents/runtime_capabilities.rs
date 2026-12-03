@@ -2045,11 +2045,7 @@ fn plan_coordinate_roles<'a>(
         if roles.native.contains_key(&name) {
             return Err(format!("Duplicate native subagent name: {name}"));
         }
-        let skills = if shell == "ClaudeCode" {
-            claude_role_preload_skills(bot)
-        } else {
-            None
-        };
+        let skills = role_preload_skills(bot);
         // Both native engines inherit the parent process's MCP credentials.
         // Compare the whole transport, including headers and approval modes.
         let tools = if shell == "ClaudeCode"
@@ -2124,7 +2120,7 @@ const BOT_GRANT_FIELDS: &[&str] = &[
     "skill_refs",
 ];
 
-fn claude_role_preload_skills(bot: &Value) -> Option<Vec<&str>> {
+fn role_preload_skills(bot: &Value) -> Option<Vec<&str>> {
     let preloads = bot["preload_skills"].as_array()?;
     let granted = bot["skills"]
         .as_array()
@@ -2183,7 +2179,7 @@ fn native_role_tools(
 ) -> Result<Option<Vec<String>>, String> {
     let differing_field = BOT_GRANT_FIELDS.iter().copied().find(|key| {
         // Cloud Claude roles bind shared Skills and ordinary MCPs separately.
-        if (shell == "ClaudeCode" && *key == "preload_skills")
+        if *key == "preload_skills"
             || (shared_skills
                 && matches!(*key, "skills" | "skill_refs" | "mcpServers" | "mcp_servers"))
         {
@@ -2453,7 +2449,7 @@ fn add_to_git_exclude(project_path: &Path, pattern: &str) {
     let _ = fs::write(exclude_path, content);
 }
 
-fn native_role_name(bot: &Value) -> String {
+pub(super) fn native_role_name(bot: &Value) -> String {
     let raw_name = bot
         .get("name")
         .and_then(Value::as_str)
@@ -3015,7 +3011,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_roles_preload_their_own_selection_from_shared_skill_grants() {
+    fn native_roles_select_their_own_preloads_from_shared_skill_grants() {
         let mut request = ExecutionRequest {
             bot: json!([
                 {"native_capability_scope":"bot","skills":["plan","review"],"preload_skills":["review"]},
@@ -3024,23 +3020,30 @@ mod tests {
             ..Default::default()
         };
         request.extra.insert("mode".into(), json!("coordinate"));
-        let roles = coordinate_roles(&request, "ClaudeCode").unwrap();
-        assert_eq!(roles["planner"].skills, Some(vec!["plan"]));
-        assert!(coordinate_roles(&request, "Codex").is_err());
+        for shell in ["ClaudeCode", "Codex"] {
+            let roles = coordinate_roles(&request, shell).unwrap();
+            assert_eq!(roles["planner"].skills, Some(vec!["plan"]));
+        }
 
         request.bot[1]["skill_refs"] = json!({"plan":{"skill_id":42}});
-        let error = coordinate_roles(&request, "ClaudeCode").err().unwrap();
-        assert!(error.contains("member: planner, field: skill_refs"));
+        for shell in ["ClaudeCode", "Codex"] {
+            let error = coordinate_roles(&request, shell).err().unwrap();
+            assert!(error.contains("member: planner, field: skill_refs"));
+        }
 
         request.bot[1]["skill_refs"] = Value::Null;
         request.bot[1]["preload_skills"] = json!(["restricted", "plan"]);
-        let roles = coordinate_roles(&request, "ClaudeCode").unwrap();
-        assert_eq!(roles["planner"].skills, Some(vec!["plan"]));
+        for shell in ["ClaudeCode", "Codex"] {
+            let roles = coordinate_roles(&request, shell).unwrap();
+            assert_eq!(roles["planner"].skills, Some(vec!["plan"]));
+        }
 
         request.bot[1]["skills"] = json!([]);
         let roles = coordinate_roles(&request, "ClaudeCode").unwrap();
         assert_eq!(roles["planner"].skills, None);
         assert_eq!(roles["planner"].tools, Some(Vec::new()));
+        let error = coordinate_roles(&request, "Codex").err().unwrap();
+        assert!(error.contains("member: planner, field: skills"));
     }
 
     #[test]

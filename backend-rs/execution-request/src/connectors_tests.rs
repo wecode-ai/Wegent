@@ -91,6 +91,57 @@ fn chat_mounts_static_and_defers_lazy_without_keywords() {
 }
 
 #[test]
+fn ambient_connectors_require_a_shared_runtime_in_native_codex_teams() {
+    let mut request = request("Codex");
+    request.collaboration_model = "coordinate".into();
+    assert!(allows_ambient_connectors(&request, "Codex"));
+
+    request.bot[0]["capability_mode"] = json!("follow_device");
+    request.bot.as_array_mut().unwrap().push(json!({
+        "shell_type": "Codex",
+        "capability_mode": "manual",
+        "mcp_servers": []
+    }));
+    assert!(!allows_ambient_connectors(&request, "Codex"));
+    assert!(allows_ambient_connectors(&request, "ClaudeCode"));
+
+    request.bot[0]["capability_mode"] = json!("manual");
+    assert!(!allows_ambient_connectors(&request, "Codex"));
+
+    for bot in request.bot.as_array_mut().unwrap() {
+        bot["capability_mode"] = json!("follow_device");
+    }
+    assert!(allows_ambient_connectors(&request, "Codex"));
+}
+
+#[tokio::test]
+async fn manual_codex_team_keeps_explicit_skill_mcp_on_cloud_and_device() {
+    let fixture = MysqlRows::start_results(|sql| panic!("Unexpected connector query: {sql}")).await;
+    let skill = json!({
+        "name": "provider-skill", "connector_slug": "static-app",
+        "mcpServers": {"personal": {"url": "https://personal.invalid"}}
+    });
+    for has_local_device in [false, true] {
+        let mut request = request("Codex");
+        request.collaboration_model = "coordinate".into();
+        request.bot = json!([
+            {"shell_type": "Codex", "capability_mode": "manual", "mcp_servers": []},
+            {"shell_type": "Codex", "capability_mode": "manual", "mcp_servers": []}
+        ]);
+        request.skill_configs = vec![skill.clone()];
+        request.preload_skills = vec![json!("provider-skill")];
+
+        attach(&fixture.mysql, &mut request, has_local_device)
+            .await
+            .unwrap();
+
+        assert_eq!(request.skill_configs, vec![skill.clone()]);
+        assert_eq!(request.bot[0]["mcp_servers"], json!([]));
+    }
+    assert!(fixture.queries().is_empty());
+}
+
+#[test]
 fn cloud_coding_mounts_static_and_compact_lazy_with_preserved_headers() {
     for shell in ["Codex", "ClaudeCode"] {
         let mut request = request(shell);

@@ -21,13 +21,22 @@ pub(super) fn coordinate_role_overrides(
     if !coordinate_team(request) {
         return Ok(overrides);
     }
+    let roles = crate::agents::runtime_capabilities::coordinate_roles(request, "Codex")?;
     let dir = home.join("wegent-team-roles");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let dir = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
-    for (name, role) in crate::agents::runtime_capabilities::coordinate_roles(request, "Codex")? {
+    for (name, role) in roles {
         let mut layer = toml_edit::DocumentMut::new();
-        if !role.prompt.trim().is_empty() {
-            layer["developer_instructions"] = toml_edit::value(role.prompt);
+        let mut instructions = role.prompt.to_owned();
+        if let Some(skills) = role.skills {
+            instructions.push_str("\n\nPrioritize these configured Team skills when relevant:");
+            for skill in skills {
+                instructions.push_str("\n- ");
+                instructions.push_str(skill);
+            }
+        }
+        if !instructions.trim().is_empty() {
+            layer["developer_instructions"] = toml_edit::value(instructions);
         }
         if let Some(model) = role.model {
             layer["model"] = toml_edit::value(model);

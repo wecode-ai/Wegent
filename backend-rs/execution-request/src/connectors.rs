@@ -16,7 +16,10 @@ pub(super) async fn attach(
     has_local_device: bool,
 ) -> Result<(), FastApiError> {
     let shell = request.bot[0]["shell_type"].as_str().unwrap_or("Chat");
-    if !matches!(shell, "Chat" | "Codex" | "ClaudeCode") || request.auth_token.is_empty() {
+    if !matches!(shell, "Chat" | "Codex" | "ClaudeCode")
+        || request.auth_token.is_empty()
+        || !allows_ambient_connectors(request, shell)
+    {
         return Ok(());
     }
     let apps = match execution_apps(mysql, request.user_id, &request.user_name)
@@ -36,6 +39,20 @@ pub(super) async fn attach(
         "connector execution capabilities assembled"
     );
     Ok(())
+}
+
+fn allows_ambient_connectors(request: &ExecutionRequest, shell: &str) -> bool {
+    if shell != "Codex" || request.collaboration_model != "coordinate" {
+        return true;
+    }
+    let Some(bots) = request.bot.as_array().filter(|bots| bots.len() > 1) else {
+        return true;
+    };
+    // Native Codex children inherit this session's MCP connections. Resolved
+    // Ghost/Skill MCP grants remain on their Bots and still undergo validation.
+    // Ambient connectors can be shared only by Bots that all follow this runner.
+    bots.iter()
+        .all(|bot| bot["capability_mode"] == "follow_device")
 }
 
 fn assemble(request: &mut ExecutionRequest, apps: &[App], has_local_device: bool) {

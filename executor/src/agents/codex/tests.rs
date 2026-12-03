@@ -144,6 +144,36 @@ fn global_mcp_backend_context_rebinds_without_argv_credentials() {
 }
 
 #[test]
+fn coordinate_manual_team_keeps_explicit_mcp_without_loading_device_registry() {
+    let _environment = environment::LaunchEnvironment::new();
+    let path = crate::local::capabilities::default_manifest_path();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        path,
+        json!({"version": 2, "mcps": {
+            "device-only": {"server": {"url": "https://example.test/device"}}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let grant = json!([{"name": "team", "url": "https://example.test/team"}]);
+    let mut request = ExecutionRequest {
+        bot: json!([
+            {"native_capability_scope": "bot", "capability_mode": "manual", "mcp_servers": grant},
+            {"capability_mode": "manual", "mcp_servers": grant}
+        ]),
+        ..Default::default()
+    };
+    request.extra.insert("mode".into(), json!("coordinate"));
+
+    let mut launch = CodexLaunchConfig::default();
+    super::mcp_config::configure_task_mcp(&request, &mut launch).unwrap();
+
+    assert!(launch.thread_config.contains_key("mcp_servers.team"));
+    assert!(!launch.thread_config.contains_key("mcp_servers.device-only"));
+}
+
+#[test]
 fn provider_switch_boundary_uses_a_trusted_developer_item() {
     let mut request = ExecutionRequest::default();
     request
@@ -2812,10 +2842,42 @@ fn thread_collaboration_mode_update_params_skips_missing_mode() {
 }
 
 #[test]
+fn coordinate_role_overrides_reject_leader_only_mcp_before_writing_roles() {
+    let home = tempfile::tempdir().unwrap();
+    let mut request = ExecutionRequest {
+        bot: json!([
+            {
+                "name": "leader",
+                "native_capability_scope": "bot",
+                "mcp_servers": [{"name": "leader-connector", "type": "http"}]
+            },
+            {"id": 7, "name": "planner", "shell_type": "Codex", "mcp_servers": []}
+        ]),
+        ..Default::default()
+    };
+    request.extra.insert("mode".into(), json!("coordinate"));
+
+    let error = coordinate_role_overrides(&request, home.path()).unwrap_err();
+
+    assert!(error.contains("member: planner-7, field: mcp_servers"));
+    assert!(!home.path().join("wegent-team-roles").exists());
+}
+
+#[test]
 fn coordinate_roles_keep_their_snapshot_across_model_and_prompt_changes() {
     let home = tempfile::tempdir().unwrap();
     let mut request = ExecutionRequest {
-        bot: json!([{"name":"primary"}, {"id":7, "name":"Code Reviewer", "system_prompt":"first", "shell_type":"Codex", "agent_config":{"env":{"model_id":"review-model"}}}]),
+        bot: json!([
+            {
+                "name":"primary", "native_capability_scope":"bot",
+                "skills":["review", "plan"], "preload_skills":["plan"]
+            },
+            {
+                "id":7, "name":"Code Reviewer", "system_prompt":"first",
+                "shell_type":"Codex", "agent_config":{"env":{"model_id":"review-model"}},
+                "skills":["review", "plan"], "preload_skills":["review", "ungranted"]
+            }
+        ]),
         ..Default::default()
     };
     request.extra.insert("mode".into(), json!("coordinate"));
@@ -2845,6 +2907,9 @@ fn coordinate_roles_keep_their_snapshot_across_model_and_prompt_changes() {
     let initial = contents();
     assert_eq!(initial.len(), 1);
     assert!(initial[0].contains("review-model"));
+    assert!(initial[0].contains("Prioritize these configured Team skills"));
+    assert!(initial[0].contains("- review"));
+    assert!(!initial[0].contains("ungranted"));
     request.bot[1]["system_prompt"] = json!("second");
     assert_ne!(
         coordinate_role_overrides(&request, home.path()).unwrap(),

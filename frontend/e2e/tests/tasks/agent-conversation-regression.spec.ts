@@ -1442,6 +1442,85 @@ test.describe('Agent conversation regression', () => {
     })
   }
 
+  test('Codex Coordinate delivers the native report of unfinished members by default', async ({
+    page,
+    request,
+  }) => {
+    const name = `e2e-coordinate-completion-${Date.now()}`
+    const cleanup: string[] = []
+    try {
+      const bots = []
+      for (const role of ['leader', 'worker'] as const) {
+        const botName = `${name}-${role}`
+        const response = await request.post(`${API_BASE_URL}/api/bots`, {
+          headers: authHeaders(),
+          data: {
+            name: botName,
+            shell_name: CODEX_SHELL_NAME,
+            agent_config: { bind_model: CODEX_MODEL_NAME, bind_model_type: 'user' },
+            system_prompt: role === 'worker' ? 'Review the document.' : 'Coordinate the work.',
+            namespace: 'default',
+            is_active: true,
+            inherit_base_capabilities: false,
+          },
+        })
+        expect(response.ok(), await response.text()).toBe(true)
+        cleanup.unshift(`bots/${botName}`)
+        bots.push({ bot_id: Number((await response.json()).id), role, bot_prompt: '' })
+      }
+      const created = await request.post(`${API_BASE_URL}/api/teams`, {
+        headers: authHeaders(),
+        data: {
+          name,
+          bots,
+          workflow: { mode: 'coordinate', leader_bot_id: bots[0].bot_id },
+          bind_mode: ['chat'],
+          namespace: 'default',
+          is_active: true,
+          requires_workspace: false,
+        },
+      })
+      expect(created.ok(), await created.text()).toBe(true)
+      cleanup.unshift(`teams/${name}`)
+      const teamId = Number((await created.json()).id)
+      const role = `${name}-worker-${bots[1].bot_id}`
+      const prompt = `Coordinate the document review for ${name}`
+      const report = `Unfinished: ${role} has not returned a review. The document is ready.`
+      await configureToolScenario(request, prompt, [{ responseContent: report }])
+      await openTaskPage(page, '/chat', teamId, 'chat')
+      await sendMessage(page, prompt)
+      const taskId = await waitForTaskId(page)
+      createdTaskIds.add(taskId)
+      await expect(page.getByTestId('messages-container')).toContainText(report, {
+        timeout: RESPONSE_TIMEOUT_MS,
+      })
+      await waitForBackendTerminal(request, taskId)
+      const detail = await request.get(`${API_BASE_URL}/api/tasks/${taskId}`, {
+        headers: authHeaders(),
+      })
+      expect(detail.ok(), await detail.text()).toBe(true)
+      expect((await detail.json()).status).toBe('COMPLETED')
+      expect(
+        (await loadCapturedModelRequests(request)).some(capture => {
+          const text = JSON.stringify(capture.body)
+          return (
+            text.includes(prompt) &&
+            text.includes(`Team roles: ${role}`) &&
+            text.includes('reason in a progress update') &&
+            text.includes('In the final answer, report every member still unfinished')
+          )
+        })
+      ).toBe(true)
+    } finally {
+      for (const path of cleanup) {
+        const removed = await request.delete(`${API_BASE_URL}/api/v1/namespaces/default/${path}`, {
+          headers: authHeaders(),
+        })
+        expect(removed.ok(), await removed.text()).toBe(true)
+      }
+    }
+  })
+
   test('coding mode Codex uses configured Skill and MCP', async ({ page, request }) => {
     const prompt = `CODEX_SKILL_MCP_E2E_${makeContextToken('capability')}`
     const successMarker = 'CODEX_SKILL_MCP_EFFECTIVE'
