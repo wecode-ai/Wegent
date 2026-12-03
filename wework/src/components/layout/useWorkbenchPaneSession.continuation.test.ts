@@ -835,3 +835,125 @@ test.each([true, false])(
     ).toBe(accepted)
   }
 )
+
+describe('pendingRequestUserInputPayload with steered guidance and source events', () => {
+  const approvalMessage = (turnId = 'turn-1') => ({
+    id: `${turnId}:assistant`,
+    role: 'assistant' as const,
+    content: '',
+    status: 'done' as const,
+    turnId,
+    blocks: [
+      {
+        id: `${turnId}:approval`,
+        type: 'tool' as const,
+        subtaskId: turnId,
+        toolName: 'mcp_server_elicitation',
+        status: 'pending' as const,
+        createdAt: 1,
+        renderPayload: {
+          kind: 'request_user_input',
+          interactionKind: 'mcp_form',
+          requestId: 0,
+          itemId: 'mcp_server_elicitation',
+          interactionScope: turnId,
+          questions: [
+            {
+              id: '__mcp_approval',
+              question: 'Confirm sending DingTalk reply',
+              options: [{ label: 'Allow' }, { label: 'Decline' }],
+            },
+          ],
+        },
+      },
+    ],
+  })
+
+  const asyncQuestionMessage = (turnId = 'turn-1') => ({
+    id: `${turnId}:async-assistant`,
+    role: 'assistant' as const,
+    content: '',
+    status: 'done' as const,
+    turnId,
+    blocks: [
+      {
+        id: `${turnId}:async`,
+        type: 'tool' as const,
+        subtaskId: turnId,
+        toolName: 'request_user_input_async',
+        status: 'pending' as const,
+        createdAt: 1,
+        renderPayload: {
+          kind: 'request_user_input',
+          delivery: 'async',
+          requestId: 'async-1',
+          itemId: 'async-1',
+          questions: [{ id: 'q1', question: 'Which recipient?' }],
+        },
+      },
+    ],
+  })
+
+  test('keeps a blocking approval pending after steered source events or human guidance', () => {
+    const connectionWorkGuidance = {
+      id: 'followup-1',
+      role: 'user' as const,
+      content: 'AI协作试点项目 · 崔嘉琪\n@姚四芳 【另一个无关的消息】',
+      status: 'done' as const,
+      turnId: 'turn-1',
+      runtimeGuidance: true,
+      source: { source: 'connection_work' },
+    }
+    const humanGuidance = {
+      id: 'human-guidance-1',
+      role: 'user' as const,
+      content: 'Also check the docs',
+      status: 'done' as const,
+      turnId: 'turn-1',
+      runtimeGuidance: true,
+    }
+    expect(
+      pendingRequestUserInputPayload([approvalMessage(), connectionWorkGuidance])
+    ).toMatchObject({ requestId: 0, itemId: 'mcp_server_elicitation' })
+    expect(pendingRequestUserInputPayload([approvalMessage(), humanGuidance])).toMatchObject({
+      requestId: 0,
+      itemId: 'mcp_server_elicitation',
+    })
+  })
+
+  test('does not resurrect an earlier turn approval after a new non-guidance human turn', () => {
+    const newHumanTurn = {
+      id: 'turn-2-user',
+      role: 'user' as const,
+      content: 'Start something else',
+      status: 'done' as const,
+      turnId: 'turn-2',
+    }
+    expect(pendingRequestUserInputPayload([approvalMessage('turn-1'), newHumanTurn])).toBeNull()
+  })
+
+  test('keeps async questions pending across automated source events until a human replies', () => {
+    const sourceEvent = {
+      id: 'source-event-1',
+      role: 'user' as const,
+      content: 'Incoming unrelated DingTalk mention',
+      status: 'done' as const,
+      turnId: 'turn-1',
+      runtimeGuidance: true,
+      source: { source: 'connection_work' },
+    }
+    expect(pendingRequestUserInputPayload([asyncQuestionMessage(), sourceEvent])).toMatchObject({
+      requestId: 'async-1',
+    })
+    const humanReply = {
+      id: 'human-reply-1',
+      role: 'user' as const,
+      content: 'Send to project group',
+      status: 'done' as const,
+      turnId: 'turn-2',
+    }
+    expect(
+      pendingRequestUserInputPayload([asyncQuestionMessage(), sourceEvent, humanReply])
+    ).toBeNull()
+  })
+})

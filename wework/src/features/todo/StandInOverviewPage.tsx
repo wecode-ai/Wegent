@@ -745,6 +745,7 @@ export function StandInOverviewPage({
                 sendEphemeral={false}
                 showExecutionTools={false}
                 readOnly
+                allowRequestUserInput
                 expanded
                 active={active}
                 onOpenRuntimeTask={onOpenTask}
@@ -1339,6 +1340,7 @@ export function StandInOverviewPage({
                       setProfile(null)
                     }}
                     onCancel={() => setProfile(null)}
+                    onScopeSaved={() => reload()}
                     onSaved={value => {
                       if (profile === 'create') setChooser(undefined)
                       if (value.executionDeviceId && value.executionDeviceId !== deviceId) {

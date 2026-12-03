@@ -159,6 +159,7 @@ import {
   publishPersonalStandIn,
   type PersonalStandInSettings,
   type StandInDelegationRoute,
+  type StandInHandlingPolicy,
   type StandInSourceConnection,
   type StandInTaskPermissions,
 } from './personalStandIn'
@@ -343,6 +344,7 @@ export type StandInProjectSettings = WorkspaceStandInSettings & {
   projectId: string
   projectStore: ProjectStore
   userId: number
+  handlingPolicy?: StandInHandlingPolicy
 }
 export type StandInTelemetryFact = {
   [Name in keyof StandInGeneratedEventMap]: {
