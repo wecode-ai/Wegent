@@ -48,8 +48,37 @@ export async function apply(ctx) {
     beforeRequest: () => publishHost(),
   })
   const { registry } = runtime
+  const desktopApprovals = () => ctx.get?.('weworkDesktop')?.runtime
+  const remoteTemporary = createScopedPackages()
+  let desktopTemporary
+  let desktopAccountRead
+  let stopped = false
+
+  function packagesForDesktop(accountKey) {
+    if (stopped) return undefined
+    if (desktopTemporary?.accountKey === accountKey) return desktopTemporary?.packages
+    const previous = desktopTemporary
+    desktopTemporary = accountKey ? { accountKey, packages: createScopedPackages() } : undefined
+    void previous?.packages.dispose().catch(() => {
+      console.warn('[wework-connections] temporary package disposal failed')
+    })
+    return desktopTemporary?.packages
+  }
+
+  function readDesktopAccount() {
+    desktopAccountRead ??= client
+      .request('runtime.connections.packages', { accountOnly: true, ownerId: boundOwner })
+      .then(({ accountKey }) => ({ accountKey, packages: packagesForDesktop(accountKey) }))
+      .finally(() => {
+        desktopAccountRead = undefined
+      })
+    return desktopAccountRead
+  }
+
   const account = createAccountPackages(payload =>
-    client.request('runtime.connections.packages', { ...payload, ownerId: boundOwner })
+    payload.accountOnly && desktopApprovals()
+      ? readDesktopAccount()
+      : client.request('runtime.connections.packages', { ...payload, ownerId: boundOwner })
   )
   const refreshAccount = () =>
     account.refresh().catch(error => {
@@ -57,8 +86,6 @@ export async function apply(ctx) {
         code: error.code ?? 'connection_package_unavailable',
       })
     })
-  const temporary = createScopedPackages()
-  const desktopApprovals = () => ctx.get?.('weworkDesktop')?.runtime
   const remoteApprovals =
     boundOwner === undefined
       ? undefined
@@ -87,7 +114,7 @@ export async function apply(ctx) {
     }
   }
 
-  async function startApproved(scope, approved) {
+  async function startApproved(temporary, scope, approved) {
     const home = approved.home ?? (await mkdtemp(join(tmpdir(), 'wework-temporary-connection-')))
     try {
       return await temporary.start(scope, approved.root, {
@@ -101,10 +128,17 @@ export async function apply(ctx) {
     }
   }
 
-  async function restoreTemporary(scope, packageScope, accountKey, approvedDigest, providerId) {
+  async function restoreTemporary(
+    temporary,
+    scope,
+    packageScope,
+    accountKey,
+    approvedDigest,
+    providerId
+  ) {
     const host = temporaryApprovals()
-    if (!packageScope || !host?.temporaryConnectionApproval) return
-    return inTemporaryScope(scope, async () => {
+    if (!temporary || !packageScope || !host?.temporaryConnectionApproval) return
+    return inTemporaryScope(packageScope, async () => {
       const digests = approvedDigest
         ? [approvedDigest]
         : await host.temporaryConnectionApproval('list', scope, undefined, accountKey)
@@ -114,6 +148,7 @@ export async function apply(ctx) {
         if (temporary.hasPackage(packageScope, prefix)) continue
         try {
           await startApproved(
+            temporary,
             packageScope,
             await host.temporaryConnectionApproval('restore', scope, digest, accountKey)
           )
@@ -166,14 +201,15 @@ export async function apply(ctx) {
               isTemporaryProvider(providerId))
           let accountKey
           let packageScope = scope
+          let temporary = remoteTemporary
           if (scopedTemporary && desktopApprovals()) {
             packageScope = undefined
+            temporary = undefined
             try {
-              const account = await client.request('runtime.connections.packages', {
-                accountOnly: true,
-              })
+              const account = await readDesktopAccount()
               accountKey = account.accountKey
-              if (accountKey) packageScope = `${accountKey}:${scope}`
+              temporary = account.packages
+              if (temporary) packageScope = `${accountKey}:${scope}`
             } catch (error) {
               if (body.method !== 'catalog') throw error
             }
@@ -194,6 +230,7 @@ export async function apply(ctx) {
             if (
               !host ||
               !accountKey ||
+              !temporary ||
               typeof scope !== 'string' ||
               !/^(task|assistant):/.test(scope)
             )
@@ -201,7 +238,7 @@ export async function apply(ctx) {
                 'connection_unavailable',
                 'Native connection confirmation is unavailable'
               )
-            return inTemporaryScope(scope, async () => {
+            return inTemporaryScope(packageScope, async () => {
               signal?.throwIfAborted()
               const approved = await host.approveTemporaryConnection(
                 body.input.source,
@@ -220,7 +257,7 @@ export async function apply(ctx) {
                     return { providerIds }
                   }
                 }
-                const receiver = await startApproved(packageScope, approved)
+                const receiver = await startApproved(temporary, packageScope, approved)
                 if (signal?.aborted) {
                   await receiver.stop()
                   signal.throwIfAborted()
@@ -244,9 +281,9 @@ export async function apply(ctx) {
           }
           if (body.method === 'activateApprovedTemporary' && remoteApprovals) {
             const { scope, input } = body
-            await restoreTemporary(scope, scope, undefined, input.sha256)
+            await restoreTemporary(remoteTemporary, scope, scope, undefined, input.sha256)
             const prefix = temporaryProviderPrefix(scope, input.sha256)
-            const providers = (await temporary.catalog(scope))
+            const providers = (await remoteTemporary.catalog(scope))
               .filter(provider => provider.id.startsWith(prefix))
               .map(provider => provider.id)
             if (!providers.length)
@@ -259,8 +296,8 @@ export async function apply(ctx) {
           if (body.method === 'catalog') {
             await publishHost()
             void refreshAccount()
-            if (!scopeOperations.has(scope)) {
-              await restoreTemporary(scope, packageScope, accountKey).catch(() => {
+            if (!scopeOperations.has(packageScope)) {
+              await restoreTemporary(temporary, scope, packageScope, accountKey).catch(() => {
                 console.warn('[wework-connections] temporary approval inventory unavailable')
               })
             }
@@ -273,13 +310,15 @@ export async function apply(ctx) {
             return {
               items: [
                 ...(await installedProviders(ctx.profileContext.dir, active, parseConnections)),
-                ...(await temporary.catalog(packageScope)),
+                ...((await temporary?.catalog(packageScope)) ?? []),
               ],
             }
           }
           if (body.method === 'stopTemporary' && isTemporaryProvider(body.providerId)) {
+            if (!temporary || !packageScope)
+              throw new ConnectionError('connection_unavailable', 'Connection scope is unavailable')
             const host = temporaryApprovals()
-            return inTemporaryScope(scope, async () => {
+            return inTemporaryScope(packageScope, async () => {
               if (typeof scope === 'string' && host?.temporaryConnectionApproval) {
                 const digests = await host.temporaryConnectionApproval(
                   'list',
@@ -298,8 +337,17 @@ export async function apply(ctx) {
             })
           }
           if (isTemporaryProvider(body.providerId)) {
+            if (!temporary || !packageScope)
+              throw new ConnectionError('connection_unavailable', 'Connection scope is unavailable')
             if (!temporary.has(packageScope, providerId))
-              await restoreTemporary(scope, packageScope, accountKey, undefined, providerId)
+              await restoreTemporary(
+                temporary,
+                scope,
+                packageScope,
+                accountKey,
+                undefined,
+                providerId
+              )
             return temporary.call(packageScope, providerId, body.method, body.input, signal)
           }
           if (
@@ -372,9 +420,11 @@ export async function apply(ctx) {
       },
     })
     return () => {
+      packagesForDesktop(undefined)
+      stopped = true
       runtime.dispose()
       unregister()
-      void temporary.dispose()
+      void remoteTemporary.dispose()
       account.dispose().catch(() => {
         console.warn('[wework-connections] account package disposal failed')
       })

@@ -27,7 +27,8 @@ const NETWORK_ENV = [
 /**
  * Launch approved provider code without inheriting account or Executor credentials.
  */
-export async function startConnectionPackage(root, { home }) {
+export async function startConnectionPackage(root, { home, signal }) {
+  signal?.throwIfAborted()
   const env = Object.fromEntries(
     NETWORK_ENV.filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]])
   )
@@ -85,11 +86,11 @@ export async function startConnectionPackage(root, { home }) {
       console.warn('[wework-connections] package worker spawn failed', { code: error.code })
     die()
   })
-  child.once('exit', (code, signal) => {
-    if (!started)
+  child.once('exit', (code, exitSignal) => {
+    if (!started && !signal?.aborted)
       console.warn('[wework-connections] package worker exited during startup', {
         code,
-        signal,
+        signal: exitSignal,
         startupError,
         missingModule,
       })
@@ -131,6 +132,8 @@ export async function startConnectionPackage(root, { home }) {
     })()
     return stopping
   }
+  const abortStartup = () => ready.reject(signal.reason)
+  signal?.addEventListener('abort', abortStartup, { once: true })
   const startupDeadline = setTimeout(() => ready.reject(unavailable()), TIMEOUT_MS)
   try {
     await ready.promise
@@ -138,6 +141,7 @@ export async function startConnectionPackage(root, { home }) {
     await dispose()
     throw error
   } finally {
+    signal?.removeEventListener('abort', abortStartup)
     clearTimeout(startupDeadline)
   }
 

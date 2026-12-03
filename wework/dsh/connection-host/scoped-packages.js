@@ -34,15 +34,19 @@ function withProvider(resource, id) {
 export function createScopedPackages(providerPrefix = temporaryProviderPrefix) {
   const providers = new Map()
   const scopes = new Map()
-  let disposed = false
+  const lifetime = new AbortController()
   return {
     // Package contents and scope come from an approved host operation.
     async start(scope, root, options) {
-      if (!scope || !/^[a-f0-9]{64}$/.test(options.sha256) || disposed) throw unavailable()
-      const worker = await startConnectionPackage(root, options)
+      if (!scope || !/^[a-f0-9]{64}$/.test(options.sha256) || lifetime.signal.aborted)
+        throw unavailable()
+      const worker = await startConnectionPackage(root, {
+        home: options.home,
+        signal: lifetime.signal,
+      })
       try {
-        const catalog = await worker.call('catalog')
-        if (disposed) throw unavailable()
+        const catalog = await worker.call('catalog', undefined, undefined, lifetime.signal)
+        if (lifetime.signal.aborted) throw unavailable()
         const prefix = providerPrefix(scope, options.sha256)
         const entries = catalog.map(provider => ({
           scope,
@@ -137,7 +141,7 @@ export function createScopedPackages(providerPrefix = temporaryProviderPrefix) {
       return result
     },
     async dispose() {
-      disposed = true
+      lifetime.abort(unavailable())
       const stops = new Set([...providers.values()].map(entry => entry.stop))
       await Promise.all([...stops].map(stop => stop()))
     },

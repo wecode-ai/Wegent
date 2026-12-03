@@ -28,7 +28,12 @@ test(
     for (const file of ['package-worker-process.js', 'package-process.js', 'scoped-packages.js'])
       await cp(new URL(file, import.meta.url), join(root, file))
     let version = '1.0.0'
+    const startupEntered = Promise.withResolvers()
     const server = createServer((request, response) => {
+      if (request.url === '/starting') {
+        startupEntered.resolve()
+        return
+      }
       assert.equal(request.url, '/example')
       response.setHeader('Content-Type', 'application/json')
       response.end(
@@ -100,5 +105,19 @@ test(
       ).events,
       []
     )
+
+    // An account can change while the package is still loading its entry point.
+    await writeFile(
+      entry,
+      `await fetch(${JSON.stringify(
+        `http://127.0.0.1:${server.address().port}/starting`
+      )})\n${sourceCode}`
+    )
+    const pendingStart = startWorker()
+    const rejected = assert.rejects(pendingStart, { code: 'connection_unavailable' })
+    await startupEntered.promise
+    await runtime.dispose()
+    await rejected
+    assert.deepEqual(await runtime.catalog(scope), [])
   }
 )

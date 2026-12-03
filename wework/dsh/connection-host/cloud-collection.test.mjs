@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createServer } from 'node:http'
-import { cp, mkdir, mkdtemp, readFile, symlink, writeFile, rm } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, symlink, writeFile, rm, stat, watch } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -40,8 +40,6 @@ test('the DSH host collects through the registered provider and commits with one
   let owner = 'a'.repeat(64)
   const home = join(root, 'temporary-provider-home')
   const temporaryRoot = join(home, 'package')
-  const restoredHome = join(root, 'restored-provider-home')
-  const restoredRoot = join(restoredHome, 'package')
   const restoredScope = 'assistant:7:releases'
   const restoredDigest = '3'.repeat(64)
   let retainedApproval = true
@@ -139,6 +137,9 @@ test('the DSH host collects through the registered provider and commits with one
             if (action === 'revoke') retainedApproval = false
             else {
               assert.equal(action, 'restore')
+              const restoredHome = await mkdtemp(join(root, 'restored-provider-home-'))
+              const restoredRoot = join(restoredHome, 'package')
+              await cp(accountRoot, restoredRoot, { recursive: true })
               return { root: restoredRoot, home: restoredHome, sha256: restoredDigest }
             }
           },
@@ -245,7 +246,6 @@ test('the DSH host collects through the registered provider and commits with one
       temporaryRoot,
       { recursive: true }
     )
-    await cp(temporaryRoot, restoredRoot, { recursive: true })
     await cp(temporaryRoot, accountRoot, { recursive: true })
     const call = async (method, scope, providerId, input, signal) => {
       const reply = await fetch(`http://127.0.0.1:${server.address().port}${BASE_PATH}`, {
@@ -294,6 +294,8 @@ test('the DSH host collects through the registered provider and commits with one
       'connection_unavailable'
     )
     const originalOwner = owner
+    const cleanupEvents = watch(root, { signal: AbortSignal.timeout(5000) })
+    const cleanupEvent = cleanupEvents.next()
     owner = 'b'.repeat(64)
     assert.equal(
       (await call('check', 'task:release', temporaryId, {})).error.code,
@@ -302,6 +304,19 @@ test('the DSH host collects through the registered provider and commits with one
     assert.ok(
       !(await call('catalog', 'task:release')).result.items.some(item => item.id === temporaryId)
     )
+    try {
+      for (let event = await cleanupEvent; !event.done; event = await cleanupEvents.next()) {
+        try {
+          await stat(home)
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error
+          break
+        }
+      }
+      await assert.rejects(stat(home), { code: 'ENOENT' })
+    } finally {
+      await cleanupEvents.return()
+    }
     owner = originalOwner
     const restoredId =
       temporaryProviderPrefix(`${owner}:${restoredScope}`, restoredDigest) + accountId
