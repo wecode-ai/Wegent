@@ -71,4 +71,51 @@ export async function verifyStandInSessionSettings(control, uiTimeoutMs, roleId)
       await control.command('waitFor', `${strategy}[aria-checked="${independent}"]`)
     }
   }
+  const confirmReplies = `[data-testid="${id}-confirm-replies"]`
+  const authDialog = `[data-testid="${id}-authorization-dialog"]`
+  const keepConfirmation = `[data-testid="${id}-keep-confirmation"]`
+  const allowReplies = `[data-testid="${id}-allow-replies"]`
+  await control.command('waitFor', `${confirmReplies}[aria-checked="true"]`)
+  await control.command('clickWhenEnabled', confirmReplies)
+  await control.command('waitFor', authDialog)
+  const dialogText = await control.command('getText', authDialog)
+  assert.ok(dialogText.includes('关闭发送前逐次确认？'), dialogText)
+  assert.ok(!dialogText.includes('邮箱'), `DingTalk dialog must not mention email: ${dialogText}`)
+  assert.equal(await control.command('getText', keepConfirmation), '取消')
+  assert.equal(await control.command('getText', allowReplies), '关闭逐次确认')
+  await control.command('clickWhenEnabled', keepConfirmation)
+  await control.command('waitFor', authDialog, { visible: false })
+  await control.command('waitFor', `${confirmReplies}[aria-checked="true"]`)
+
+  await control.command('clickWhenEnabled', confirmReplies)
+  await control.command('clickWhenEnabled', allowReplies)
+  await control.command('waitFor', authDialog, { visible: false })
+  await control.command('waitFor', `${confirmReplies}[aria-checked="false"]`)
+  await control.command('clickWhenEnabled', '[data-testid="stand-in-save"]')
+  await control.command('waitFor', '[data-testid="stand-in-dingtalk-add-scope"]')
+  await control.command('waitFor', '[data-testid="stand-in-saved"]')
+  const afterDisable = (await load()).roles
+    .find(role => role.id === roleId)
+    .connections.find(row => row.id === 'connection-migration-fixture')
+  assert.equal(afterDisable.policy.askBeforeAct, false)
+
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="stand-in-dingtalk-open-scope-group-connection-migration-fixture"]'
+  )
+  await control.command('clickWhenEnabled', '[data-testid="stand-in-processing-settings-toggle"]')
+  await control.command('waitFor', `${confirmReplies}[aria-checked="false"]`)
+  await control.command('clickWhenEnabled', confirmReplies)
+  await control.command('waitFor', `${confirmReplies}[aria-checked="true"]`)
+  assert.equal(await control.command('getElementCount', authDialog), '0')
+  await control.command('clickWhenEnabled', '[data-testid="stand-in-save"]')
+  await control.command('waitFor', '[data-testid="stand-in-dingtalk-add-scope"]')
+  const afterReenable = (await load()).roles
+    .find(role => role.id === roleId)
+    .connections.find(row => row.id === 'connection-migration-fixture')
+  assert.equal(afterReenable.policy.askBeforeAct, true)
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="stand-in-dingtalk-open-scope-group-connection-migration-fixture"]'
+  )
 }
