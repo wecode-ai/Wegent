@@ -7,6 +7,7 @@ export interface TemporaryConnectionApproval {
 }
 
 export interface TemporaryConnectionApprovalApi {
+  supportsDevice?(deviceId: string): boolean
   list(deviceId: string, taskId: string): Promise<TemporaryConnectionApproval[]>
   resolve(
     deviceId: string,

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import {
   createTemporaryConnectionApprovalSource,
@@ -23,6 +23,7 @@ export function TemporaryConnectionApprovals({
 }) {
   if (!api || !address) return null
   const { deviceId, taskId } = address
+  if (api.supportsDevice?.(deviceId) === false) return null
   const completedReply =
     latestMessage?.role === 'assistant' && latestMessage.status === 'done'
       ? latestMessage.id
@@ -39,7 +40,7 @@ export function TemporaryConnectionApprovals({
   )
 }
 
-function ConversationApprovals({
+const ConversationApprovals = memo(function ConversationApprovals({
   api,
   deviceId,
   taskId,
@@ -126,4 +127,4 @@ function ConversationApprovals({
       {resolved && <p role="status">{t('workbench.temporary_connection_ready')}</p>}
     </div>
   )
-}
+})
