@@ -311,18 +311,19 @@ export function reduceWorkbenchMessages<
           subtaskId: action.subtaskId,
           content: contentMerge.content
         })
+        const blocks = getChunkBlocks(message, action)
         return [
           ...state,
           limitWorkbenchMessage({
             ...message,
             streamTextOffset: contentMerge.streamTextOffset,
-            blocks: getChunkBlocks(message, action),
+            blocks,
             streamingThinkingContent: resolveStreamingThinkingContent({
               previousContent: message.streamingThinkingContent,
               reasoningChunk: action.reasoningChunk,
               content: action.content,
               incomingBlocks: action.blocks,
-              blocks: getChunkBlocks(message, action)
+              blocks
             })
           })
         ]
@@ -737,6 +738,10 @@ export function nestWorkbenchProcessingBlocks<TFileChanges>(
   }
 
   blocks.forEach(block => collect(block))
+  // Without a subagent there are no children to attach. Duplicate IDs still
+  // resolve to the merged block at their first insertion position.
+  if (!blocks.some(block => block.type === 'subagent'))
+    return Array.from(blockMap.values())
 
   const childIdsByParent = new Map<string, string[]>()
   parentIds.forEach((parentId, childId) => {
@@ -777,25 +782,27 @@ export function projectWorkbenchSubagentActivity<TFileChanges>(
     string,
     WorkbenchSubagentBlock<TFileChanges>
   >()
+  const waitBlocks: WorkbenchToolBlock[] = []
+  const spawnBlocks = new Set<WorkbenchToolBlock>()
   for (const block of blocks) {
-    if (block.type !== 'subagent') continue
-    explicitSubagents.set(subagentIdentity(block), block)
+    if (block.type === 'subagent') explicitSubagents.set(subagentIdentity(block), block)
+    if (block.type !== 'tool') continue
+    const name = normalizedCoordinationToolName(block.toolName)
+    if (name === 'wait' || name.endsWith('waitagent')) waitBlocks.push(block)
+    else if (name.endsWith('spawnagent')) spawnBlocks.add(block)
   }
-
-  const waitBlocks = blocks.filter(
-    (block): block is WorkbenchToolBlock =>
-      block.type === 'tool' && isSubagentWaitTool(block.toolName)
-  )
+  if (!explicitSubagents.size && !waitBlocks.length && !spawnBlocks.size) return blocks
+  const waits = new Set(waitBlocks)
   const projected: WorkbenchProcessingBlock<TFileChanges>[] = []
   const consumedSubagents = new Set<string>()
 
   for (const block of blocks) {
     if (block.type === 'subagent') continue
-    if (block.type !== 'tool' || !isSubagentCoordinationTool(block.toolName)) {
+    if (block.type === 'tool' && waits.has(block)) continue
+    if (block.type !== 'tool' || !spawnBlocks.has(block)) {
       projected.push(block)
       continue
     }
-    if (isSubagentWaitTool(block.toolName)) continue
 
     const agentId = subagentAgentId(block)
     const identity = agentId ?? block.id
@@ -835,19 +842,6 @@ export function projectWorkbenchSubagentActivity<TFileChanges>(
     if (!consumedSubagents.has(subagentIdentity(block))) projected.push(block)
   }
   return projected
-}
-
-function isSubagentCoordinationTool(toolName: string): boolean {
-  return isSubagentSpawnTool(toolName) || isSubagentWaitTool(toolName)
-}
-
-function isSubagentSpawnTool(toolName: string): boolean {
-  return normalizedCoordinationToolName(toolName).endsWith('spawnagent')
-}
-
-function isSubagentWaitTool(toolName: string): boolean {
-  const normalized = normalizedCoordinationToolName(toolName)
-  return normalized === 'wait' || normalized.endsWith('waitagent')
 }
 
 function normalizedCoordinationToolName(toolName: string): string {
@@ -1354,11 +1348,11 @@ export function resolveStreamingThinkingContent<TFileChanges>({
   content?: string
   incomingBlocks?: WorkbenchProcessingBlock<TFileChanges>[]
   blocks?: WorkbenchProcessingBlock<TFileChanges>[]
-}): string | undefined {
-  if (reasoningChunk) return getLatestThinkingContent(blocks)
+}, latestThinkingContent = () => getLatestThinkingContent(blocks)): string | undefined {
+  if (reasoningChunk) return latestThinkingContent()
   if (content) return undefined
   if (incomingBlocks?.some(block => block.type === 'tool')) {
-    return getLatestThinkingContent(blocks)
+    return latestThinkingContent()
   }
   return previousContent
 }

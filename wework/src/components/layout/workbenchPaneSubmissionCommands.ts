@@ -222,7 +222,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           syncRuntimeGoal(lifecycleStore, currentRuntimeTask, response.goal)
           setGoalDraftActive(false)
           setQueuedMessages(messages => [...messages, baseMessage])
-          await sendQueuedMessageAsGuidance(baseMessage, true)
+          await sendQueuedMessageAsGuidance(baseMessage)
           return true
         }
 
@@ -550,7 +550,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       setQueuedMessages(messages => [...messages, queuedMessage])
       clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
       if (options.guideWhenBusy) {
-        await sendQueuedMessageAsGuidance(queuedMessage, true)
+        await sendQueuedMessageAsGuidance(queuedMessage)
       }
       return true
     }

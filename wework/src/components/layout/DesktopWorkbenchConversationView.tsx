@@ -37,6 +37,7 @@ import {
 } from './requestUserInputOverlay'
 import { TaskDetailScrollArea } from './TaskDetailScrollArea'
 import { SupervisorSuggestionCards } from './TaskSupervisorControl'
+import { runtimeProjectWorkKey } from '@/lib/runtime-project'
 import { TaskIssueShare, type TaskIssueShareHandle } from '@/features/todo/TaskIssueShare'
 import { WorkbenchHarnessModelSelector } from './WorkbenchHarnessModelSelector'
 import { WorkbenchHarnessSelector } from './WorkbenchHarnessSelector'
@@ -87,6 +88,7 @@ export function DesktopWorkbenchConversationView({
     t,
     currentRuntimeTask,
     currentProject,
+    currentRuntimeProjectWork,
     paneModelChat,
     turnNavigationPortalTarget,
     paneSession,
@@ -143,7 +145,7 @@ export function DesktopWorkbenchConversationView({
     chatContentResizing,
     activeDeviceId,
     composerWorkspaceTarget,
-    remoteImageTarget,
+    conversationImageTarget,
     selectedHarnessPreference,
     harnessModelOptions,
     selectedHarnessModel,
@@ -248,6 +250,16 @@ export function DesktopWorkbenchConversationView({
           <TaskIssueShare
             toolbarContainer={issueShareToolbarHost}
             shareRef={issueShareRef}
+            sourceProjectKey={
+              currentRuntimeProjectWork &&
+              (currentRuntimeProjectWork.project.source === 'local_project' ||
+                currentRuntimeProjectWork.project.source === 'remote_project')
+                ? JSON.stringify([
+                    currentRuntimeProjectWork.project.source,
+                    runtimeProjectWorkKey(currentRuntimeProjectWork),
+                  ])
+                : undefined
+            }
             key={`${currentRuntimeTask.deviceId}:${currentRuntimeTask.taskId}`}
             title={workbenchTitle ?? ''}
             readTranscript={transcript.getSnapshot}
@@ -323,7 +335,7 @@ export function DesktopWorkbenchConversationView({
                 trackAssistantMessageCopy={hasTask}
                 mcpApp={mcpAppConversationServices}
                 searchActive={paneActive && paneVisible && workbenchVisible}
-                imageTarget={remoteImageTarget}
+                imageTarget={conversationImageTarget}
                 transcript={transcript}
                 loading={paneSession.transcriptLoading}
                 transcriptError={paneSession.transcriptError}

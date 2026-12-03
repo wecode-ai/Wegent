@@ -236,15 +236,10 @@ impl RuntimeWorkRpcHandler {
         let project = config["projectId"].as_str().unwrap_or_default();
         let issue_id = issue["id"].as_str().unwrap_or_default();
         let task_id = self.stand_in_task_id(config, issue);
-        let protocol = if config["projectStore"] == "local" {
-            "local"
-        } else {
-            "cloud"
-        };
         let source = if config["projectStore"] == super::stand_in_personal_issues::INDEPENDENT {
             format!("[独立事项] {issue_id}")
         } else {
-            format!("[项目空间 Issue] {protocol}://projects/{project}/todos/{issue_id}")
+            format!("[$任务:{issue_id}](cloud://projects/{project}/todos/{issue_id})")
         };
         let prompt = format!(
             "{source}\n\n{}\n\n{}\n\n{}",
@@ -516,6 +511,22 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn record_stand_in_issue_wakeup(&self, task_id: &str, binding: &Value) {
+        if let Some(comment) = binding["triggerCommentId"].as_str() {
+            if let Some(user) = self
+                .store
+                .read_task(task_id, |link| {
+                    link.runtime_handle["origin"]["userId"].as_i64()
+                })
+                .flatten()
+            {
+                self.record_message(
+                    user,
+                    crate::task_runtime::stand_in_telemetry::MessageDirection::Received,
+                    "project_comment",
+                    json!([task_id, comment]),
+                );
+            }
+        }
         self.store.update_task(task_id, |task| {
             if !task.runtime_handle["standInIssueWakeups"].is_array() {
                 task.runtime_handle["standInIssueWakeups"] = json!([]);

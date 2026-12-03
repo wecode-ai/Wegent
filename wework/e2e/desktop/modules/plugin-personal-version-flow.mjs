@@ -265,7 +265,15 @@ async function verifyAuthorCloudInstall({ cloud, control, request, recipient, ro
       await writeFile(source.registryPath, JSON.stringify(registry))
       const originalFiles = source.files
       const originalReleaseId = source.link.cloudReleaseId
-      await startChat(name)
+      // Reopen the catalog from its entry point. Full device reconciliation
+      // requires the missing account scope that the explicit action repairs.
+      await control.command('navigate', 'body', { value: '/' })
+      await control.command('waitFor', testId('plugins-search-input'), { visible: false })
+      await control.command('clickWhenEnabled', testId('plugins-button'))
+      await control.command('waitFor', testId('plugins-search-input'))
+      await control.command('click', testId('plugins-distribution-tab-personal'))
+      await control.command('fill', testId('plugins-search-input'), { value: name })
+      await control.command('clickWhenEnabled', detailRow(name))
       await control.command('clickWhenEnabled', 'button[data-testid^="plugin-detail-actions-"]')
       await control.command(
         'clickWhenEnabled',
@@ -547,8 +555,7 @@ export async function verifyPersonalPluginVersionSubmission({
       snapshot.testIds.includes('plugin-version-submit-notice') &&
       snapshot.testIds.some(id => id.startsWith('plugin-detail-share-')) &&
       skillNames(snapshot).length === marketplaceSkills.length,
-    'The management entry did not open the complete personal plugin detail',
-    10_000
+    `The management entry did not open the complete personal plugin detail with Skills ${JSON.stringify(marketplaceSkills)}`
   )
   assert.deepEqual(
     skillNames(managementDetail),

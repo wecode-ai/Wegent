@@ -270,51 +270,27 @@ describe('core DSH runtime', () => {
       'node_modules',
       '@wegent'
     )
-    await expect(
-      readFile(join(profileModules, 'dsh-app-wework', 'package.json'), 'utf8')
-    ).resolves.toBe('{}')
-    await expect(
-      readFile(join(profileModules, 'dsh-electron-host', 'package.json'), 'utf8')
-    ).resolves.toBe('{}')
-    await expect(
-      readFile(join(profileModules, 'dsh-executor-runtime', 'package.json'), 'utf8')
-    ).resolves.toBe('{}')
-    await expect(
-      readFile(join(profileModules, 'dsh-terminal-runtime', 'package.json'), 'utf8')
-    ).resolves.toBe('{}')
-    await expect(
-      readFile(join(profileModules, 'dsh-plugin-runtime', 'package.json'), 'utf8')
-    ).resolves.toBe('{}')
-    await expect(
-      readFile(join(profileModules, 'dsh-ui-core-apps', 'package.json'), 'utf8')
-    ).resolves.toBe('{}')
-    await expect(
-      readFile(join(profileModules, 'dsh-ui-core-settings', 'package.json'), 'utf8')
-    ).resolves.toBe('{}')
-    await expect(
-      readFile(join(profileModules, 'dsh-ui-plugin-center', 'package.json'), 'utf8')
-    ).resolves.toBe('{}')
-    await expect(
-      readFile(join(profileModules, 'dsh-ui-applications', 'package.json'), 'utf8')
-    ).resolves.toBe('{}')
-    await expect(
-      readFile(join(profileModules, 'dsh-ui-automations', 'package.json'), 'utf8')
-    ).resolves.toBe('{}')
-    await expect(
-      readFile(join(profileModules, 'dsh-ui-cloud-work', 'package.json'), 'utf8')
-    ).resolves.toBe('{}')
-    await expect(
-      readFile(join(profileModules, 'dsh-ui-home-focus', 'package.json'), 'utf8')
-    ).resolves.toBe('{}')
-    await expect(
-      readFile(join(profileModules, 'dsh-ui-home-developer', 'package.json'), 'utf8')
-    ).resolves.toBe('{}')
-    await expect(
-      readFile(join(profileModules, 'dsh-ui-git', 'package.json'), 'utf8')
-    ).resolves.toBe('{}')
-    await expect(
-      readFile(join(profileModules, 'dsh-ui-outputs', 'package.json'), 'utf8')
-    ).resolves.toBe('{}')
+    for (const plugin of [
+      'dsh-app-wework',
+      'dsh-electron-host',
+      'dsh-executor-runtime',
+      'dsh-terminal-runtime',
+      'dsh-plugin-runtime',
+      'dsh-ui-core-apps',
+      'dsh-ui-core-settings',
+      'dsh-ui-plugin-center',
+      'dsh-ui-applications',
+      'dsh-ui-automations',
+      'dsh-ui-cloud-work',
+      'dsh-ui-home-focus',
+      'dsh-ui-home-developer',
+      'dsh-ui-git',
+      'dsh-ui-outputs',
+    ]) {
+      await expect(readFile(join(profileModules, plugin, 'package.json'), 'utf8')).resolves.toBe(
+        JSON.stringify({ name: `@wegent/${plugin}` })
+      )
+    }
     await root.remove()
   })
 
@@ -976,5 +952,59 @@ describe('core DSH runtime', () => {
       )
     )
     await root.remove()
+  })
+
+  test('does not block Core DSH preparation when a disabled optional plugin has a missing entry file', async () => {
+    const root = await temporaryDirectory('core-dsh-disabled-optional-')
+    try {
+      const runtime = await writeRuntime(root.path, CORE_DSH_VERSION, 'a')
+      const dataDirectory = join(root.path, 'data')
+      const profileRoot = join(dataDirectory, 'dsh-core', 'profiles', 'wework-core')
+      const optionalPlugin = '@wegent/dsh-connection-dingtalk'
+      const optionalRoot = runtime.pluginRoots[optionalPlugin]
+      await writeFile(
+        join(optionalRoot, 'package.json'),
+        JSON.stringify({
+          name: optionalPlugin,
+          version: '1.0.0',
+          main: './missing-entry.js',
+          dsh: { bundle: { patch: './missing-patch.yml' } },
+        })
+      )
+
+      // When enabled, the missing entry must still fail preparation.
+      await expect(
+        prepareCoreDshLaunch({
+          runtimeRoot: runtime.root,
+          dataDirectory,
+          environment: {
+            WEWORK_CORE_PLUGIN_ROOT: runtime.pluginsRoot,
+            WEWORK_NODE_PATH: '/managed/node',
+          },
+          port: 3080,
+        })
+      ).rejects.toThrow(`Required plugin ${optionalPlugin}`)
+
+      // Once disabled in profile state, the unused optional plugin must not block startup.
+      await mkdir(profileRoot, { recursive: true })
+      await writeFile(
+        join(profileRoot, '.wework-core-plugins.json'),
+        JSON.stringify({ disabled: [optionalPlugin] })
+      )
+      const launch = await prepareCoreDshLaunch({
+        runtimeRoot: runtime.root,
+        dataDirectory,
+        environment: {
+          WEWORK_CORE_PLUGIN_ROOT: runtime.pluginsRoot,
+          WEWORK_NODE_PATH: '/managed/node',
+        },
+        port: 3081,
+      })
+      const manifest = JSON.parse(await readFile(join(profileRoot, 'package.json'), 'utf8'))
+      expect(manifest.dsh.profile.bundles).not.toContain(optionalPlugin)
+      expect(launch.profile).toBe('wework-core')
+    } finally {
+      await root.remove()
+    }
   })
 })

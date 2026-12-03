@@ -278,38 +278,41 @@ pub(super) fn project_queue(
     starting: &[SpawnTurnRequest],
 ) -> Result<(), AppIpcError> {
     let mut present = HashSet::new();
-    for (turns, state) in [
-        (queued.iter().collect::<Vec<_>>(), CommandState::Queued),
-        (starting.iter().collect(), CommandState::Dispatching),
-    ] {
-        for turn in turns {
-            let Some(command) = RuntimeCommand::from_turn(turn, state.clone())? else {
-                continue;
-            };
-            let id = command.key();
-            present.insert(id.clone());
-            if let Some(existing) = journal.get_mut(&id) {
-                // A Goal recovery request intentionally has an empty prompt. Its
-                // immutable command input remains the identity of the accepted request.
-                existing.validate_replay(&command)?;
-                if matches!(
-                    existing.state,
-                    CommandState::Settled
-                        | CommandState::AwaitingUser
-                        | CommandState::Cancelled
-                        | CommandState::Failed
-                        | CommandState::RecoveryRequired
-                ) {
-                    return Err(AppIpcError::new(
-                        "command_not_dispatchable",
-                        "An ended or unconfirmed command cannot re-enter the execution queue",
-                    ));
-                }
-                existing.state = state.clone();
-                existing.turn = turn.clone();
-            } else {
-                journal.insert(id, command);
+    for (turn, state) in queued
+        .iter()
+        .map(|turn| (turn, CommandState::Queued))
+        .chain(
+            starting
+                .iter()
+                .map(|turn| (turn, CommandState::Dispatching)),
+        )
+    {
+        let Some(command) = RuntimeCommand::from_turn(turn, state.clone())? else {
+            continue;
+        };
+        let id = command.key();
+        present.insert(id.clone());
+        if let Some(existing) = journal.get_mut(&id) {
+            // A Goal recovery request intentionally has an empty prompt. Its
+            // immutable command input remains the identity of the accepted request.
+            existing.validate_replay(&command)?;
+            if matches!(
+                existing.state,
+                CommandState::Settled
+                    | CommandState::AwaitingUser
+                    | CommandState::Cancelled
+                    | CommandState::Failed
+                    | CommandState::RecoveryRequired
+            ) {
+                return Err(AppIpcError::new(
+                    "command_not_dispatchable",
+                    "An ended or unconfirmed command cannot re-enter the execution queue",
+                ));
             }
+            existing.state = state;
+            existing.turn = command.turn;
+        } else {
+            journal.insert(id, command);
         }
     }
     for (id, command) in journal.iter_mut() {
@@ -377,6 +380,20 @@ impl RuntimeWorkRpcHandler {
             .map(|(_, thread)| thread))
     }
 
+    pub(super) async fn persist_changed_command_locked(
+        &self,
+        previous: RuntimeCommand,
+    ) -> Result<(), AppIpcError> {
+        if let Err(error) = self.write_commands_locked(&[&previous.key()]).await {
+            self.command_journal
+                .lock()
+                .expect("command journal poisoned")
+                .insert(previous.key(), previous);
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub(super) async fn persist_guidance_command(
         &self,
         key: &str,
@@ -394,13 +411,7 @@ impl RuntimeWorkRpcHandler {
             }
         };
         let previous = update(next);
-        let queued = self
-            .turn_scheduler
-            .lock()
-            .expect("turn scheduler poisoned")
-            .queued_turns
-            .clone();
-        if let Err(error) = self.persist_turn_queue(queued, None, &[]).await {
+        if let Err(error) = self.write_commands_locked(&[key]).await {
             update(previous);
             return Err(error);
         }
@@ -604,12 +615,7 @@ impl RuntimeWorkRpcHandler {
             if !handler.is_current_local_task_execution(&task, generation) {
                 return;
             }
-            let previous = handler
-                .command_journal
-                .lock()
-                .expect("command journal poisoned")
-                .clone();
-            {
+            let previous = {
                 let mut commands = handler
                     .command_journal
                     .lock()
@@ -625,20 +631,12 @@ impl RuntimeWorkRpcHandler {
                 {
                     return;
                 }
+                let previous = command.clone();
                 command.state = CommandState::Started;
                 command.native = Some((generation, thread, turn));
-            }
-            let queued = handler
-                .turn_scheduler
-                .lock()
-                .expect("turn scheduler poisoned")
-                .queued_turns
-                .clone();
-            if let Err(error) = handler.persist_turn_queue(queued, None, &[]).await {
-                *handler
-                    .command_journal
-                    .lock()
-                    .expect("command journal poisoned") = previous;
+                previous
+            };
+            if let Err(error) = handler.persist_changed_command_locked(previous).await {
                 log_executor_event(
                     "runtime command binding persistence failed",
                     &[("task_id", task), ("code", error.code)],
@@ -653,8 +651,29 @@ impl RuntimeWorkRpcHandler {
         generation: u64,
         id: Option<&str>,
         outcome: Option<CommandState>,
+        reservation_owner: Option<ReservationOwner>,
     ) {
         let operation = self.turn_queue_operation.clone().lock_owned().await;
+        self.finish_command_execution_locked(
+            task,
+            generation,
+            id,
+            outcome,
+            reservation_owner,
+            operation,
+        )
+        .await;
+    }
+
+    pub(super) async fn finish_command_execution_locked(
+        &self,
+        task: &str,
+        generation: u64,
+        id: Option<&str>,
+        outcome: Option<CommandState>,
+        reservation_owner: Option<ReservationOwner>,
+        operation: tokio::sync::OwnedMutexGuard<()>,
+    ) {
         {
             if self
                 .active_local_executions
@@ -673,6 +692,9 @@ impl RuntimeWorkRpcHandler {
                         .lock()
                         .expect("command journal poisoned");
                     match commands.get_mut(&id) {
+                        Some(command) if command.turn.reservation_owner() != reservation_owner => {
+                            None
+                        }
                         Some(command)
                             if command.native.as_ref().is_some_and(|(recorded, _, _)| {
                                 *recorded != 0 && *recorded != generation
@@ -697,17 +719,7 @@ impl RuntimeWorkRpcHandler {
                     }
                 };
                 if let Some(previous) = changed {
-                    let queued = self
-                        .turn_scheduler
-                        .lock()
-                        .expect("turn scheduler poisoned")
-                        .queued_turns
-                        .clone();
-                    if let Err(error) = self.persist_turn_queue(queued, None, &[]).await {
-                        self.command_journal
-                            .lock()
-                            .expect("command journal poisoned")
-                            .insert(id, previous);
+                    if let Err(error) = self.persist_changed_command_locked(previous).await {
                         log_executor_event(
                             "runtime command result persistence failed",
                             &[("task_id", task.to_owned()), ("code", error.code)],
@@ -717,15 +729,9 @@ impl RuntimeWorkRpcHandler {
             }
         }
         // Native completion may already have admitted the next queued turn.
-        // Its reservation is committed before it acquires a local execution or native generation.
-        let admitted = self.store.read_task(task, |link| {
-            use crate::runtime_work::lifecycle::{native_execution_state, NativeExecutionPhase};
-            native_execution_state(link)
-                .is_some_and(|state| state.phase == NativeExecutionPhase::Starting)
-        }) == Some(true);
-        if !admitted {
-            self.finish_scheduled_turn_locked(task, operation).await;
-        }
+        // Its admission receipt, rather than its lifecycle phase, owns the new reservation.
+        self.finish_owned_scheduled_turn_locked(task, reservation_owner, operation)
+            .await;
     }
 }
 
@@ -841,12 +847,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(());
         }
         let _operation = self.turn_queue_operation.lock().await;
-        let previous = self
-            .command_journal
-            .lock()
-            .expect("command journal poisoned")
-            .clone();
-        {
+        let previous = {
             let mut commands = self
                 .command_journal
                 .lock()
@@ -860,25 +861,14 @@ impl RuntimeWorkRpcHandler {
             {
                 return Ok(());
             }
+            let previous = current.clone();
             current.state = outcome;
             if current.state != CommandState::Started {
                 current.retire_request();
             }
-        }
-        let queued = self
-            .turn_scheduler
-            .lock()
-            .expect("turn scheduler poisoned")
-            .queued_turns
-            .clone();
-        if let Err(error) = self.persist_turn_queue(queued, None, &[]).await {
-            *self
-                .command_journal
-                .lock()
-                .expect("command journal poisoned") = previous;
-            return Err(error);
-        }
-        Ok(())
+            previous
+        };
+        self.persist_changed_command_locked(previous).await
     }
 }
 
@@ -902,42 +892,40 @@ impl RuntimeWorkRpcHandler {
             return;
         }
         if let Ok(Some(id)) = command_id(turn) {
-            let previous = self
-                .command_journal
-                .lock()
-                .expect("command journal poisoned")
-                .clone();
-            {
+            let previous = {
                 let mut commands = self
                     .command_journal
                     .lock()
                     .expect("command journal poisoned");
                 if let Some(command) = commands.get_mut(&key(&turn.local_task_id, &id)) {
-                    if command.native.is_some() {
-                        return;
+                    if command.turn.reservation_owner() == turn.reservation_owner() {
+                        if command.native.is_some() {
+                            return;
+                        }
+                        let previous = command.clone();
+                        command.finish(None, state).then_some(previous)
+                    } else {
+                        None
                     }
-                    command.finish(None, state);
+                } else {
+                    None
+                }
+            };
+            if let Some(previous) = previous {
+                if let Err(error) = self.persist_changed_command_locked(previous).await {
+                    log_executor_event(
+                        "prepared command result persistence failed",
+                        &[("code", error.code)],
+                    );
                 }
             }
-            let queued = self
-                .turn_scheduler
-                .lock()
-                .expect("turn scheduler poisoned")
-                .queued_turns
-                .clone();
-            if let Err(error) = self.persist_turn_queue(queued, None, &[]).await {
-                *self
-                    .command_journal
-                    .lock()
-                    .expect("command journal poisoned") = previous;
-                log_executor_event(
-                    "prepared command result persistence failed",
-                    &[("code", error.code)],
-                );
-            }
         }
-        self.finish_scheduled_turn_locked(&turn.local_task_id, operation)
-            .await;
+        self.finish_owned_scheduled_turn_locked(
+            &turn.local_task_id,
+            turn.reservation_owner(),
+            operation,
+        )
+        .await;
     }
 }
 

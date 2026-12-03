@@ -23,7 +23,19 @@ export type TelemetryResult = 'success' | 'cancelled' | 'failure'
 export type TelemetryFailureReason = 'network_error' | 'model_error' | 'runtime_error' | 'unknown'
 export type TelemetryDataSource = 'local' | 'cloud' | 'unknown'
 
+const CONVERSATION_ENTRY_POINTS = [
+  'composer',
+  'temporary_chat',
+  'project_task',
+  'project_chat',
+  'board_comment',
+  'board_task',
+  'issue_dispatch',
+  'project_automation',
+] as const
+
 export interface ConversationLaunchProperties {
+  entry_point: (typeof CONVERSATION_ENTRY_POINTS)[number]
   launch_id: string
   execution_target: ExecutionTarget
   mode: 'default' | 'plan' | 'goal'
@@ -188,6 +200,7 @@ export interface AnalyticsEventMap
   }
   delivery_completed: DeliveryAttemptProperties & { delivery_correlation_id?: string }
   delivery_detail_viewed: { delivery_correlation_id: string }
+  delivery_content_copied: { delivery_correlation_id: string; output_kind: 'code_block' | 'table' }
   app_update_install_started: Record<string, never>
   authentication_completed: {
     method: 'password' | 'oidc' | 'admin_setup'
@@ -343,7 +356,14 @@ export interface AnalyticsEventMap
 
 export type AnalyticsEventName = keyof AnalyticsEventMap
 
-const LAUNCH_KEYS = ['execution_target', 'launch_id', 'mode', 'surface', 'has_attachments'] as const
+const LAUNCH_KEYS = [
+  'entry_point',
+  'execution_target',
+  'launch_id',
+  'mode',
+  'surface',
+  'has_attachments',
+] as const
 
 const DELIVERY_ATTEMPT_KEYS = ['delivery_attempt_id', 'asset_count', 'includes_chat'] as const
 
@@ -406,6 +426,7 @@ export const ANALYTICS_EVENT_PROPERTY_KEYS: {
   cloud_connection_changed: ['connected'],
   delivery_completed: [...DELIVERY_ATTEMPT_KEYS, 'delivery_correlation_id'],
   delivery_detail_viewed: ['delivery_correlation_id'],
+  delivery_content_copied: ['delivery_correlation_id', 'output_kind'],
   app_update_install_started: [],
   authentication_completed: ['method', 'result'],
   quick_phrase_used: ['mode'],
@@ -446,6 +467,7 @@ const TELEMETRY_GENERATION_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const LAUNCH_CONSTRAINTS = {
+  entry_point: CONVERSATION_ENTRY_POINTS,
   launch_id: { maxLength: 36, pattern: TELEMETRY_GENERATION_ID_PATTERN },
   execution_target: EXECUTION_TARGETS,
   mode: ['default', 'plan', 'goal'],
@@ -574,6 +596,10 @@ export const ANALYTICS_EVENT_VALUE_CONSTRAINTS: {
     delivery_correlation_id: TELEMETRY_UUID_V4_CONSTRAINT,
   },
   delivery_detail_viewed: { delivery_correlation_id: TELEMETRY_UUID_V4_CONSTRAINT },
+  delivery_content_copied: {
+    delivery_correlation_id: TELEMETRY_UUID_V4_CONSTRAINT,
+    output_kind: ['code_block', 'table'],
+  },
   authentication_completed: {
     method: ['password', 'oidc', 'admin_setup'],
     result: ['success', 'failure'],

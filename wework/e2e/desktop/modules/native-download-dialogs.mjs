@@ -371,11 +371,36 @@ export async function triggerEmbeddedBrowserContextMenuItem({
   const y = Math.round(webviewRect.top + elementRect.top + elementRect.height / 2)
   if (onWindows) {
     assert.ok(windowsMenuLabels?.length, 'The native menu item must have a Windows label')
-    return windowsDownloadDialog(control, 'context-menu', {
-      timeoutMs,
-      args: ['-X', String(x), '-Y', String(y)],
-      env: { WEWORK_E2E_DOWNLOAD_MENU_LABELS: JSON.stringify(windowsMenuLabels) },
+    await bridgeCall({
+      action: 'evaluate',
+      expression: `(() => {
+        window.__e2eDownloadContextTarget = null
+        window.addEventListener('contextmenu', event => {
+          window.__e2eDownloadContextTarget = {
+            id: event.target?.id, tag: event.target?.tagName,
+            x: event.clientX, y: event.clientY, trusted: event.isTrusted,
+          }
+        }, { once: true, capture: true })
+      })()`,
+      timeoutMs: 5_000,
     })
+    try {
+      return await windowsDownloadDialog(control, 'context-menu', {
+        timeoutMs,
+        args: ['-X', String(x), '-Y', String(y)],
+        env: { WEWORK_E2E_DOWNLOAD_MENU_LABELS: JSON.stringify(windowsMenuLabels) },
+      })
+    } catch (error) {
+      const hit = await bridgeCall({
+        action: 'evaluate',
+        expression: 'window.__e2eDownloadContextTarget',
+        timeoutMs: 5_000,
+      }).catch(diagnosticError => ({ error: diagnosticError.message }))
+      throw new Error(
+        `Native menu for ${targetSelector} received guest event ${JSON.stringify(hit)}: ${error.message}`,
+        { cause: error }
+      )
+    }
   }
   const existingPopups = new Set(await listVisiblePopupMenus(pid))
 

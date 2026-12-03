@@ -155,12 +155,15 @@ mod git_source_workspace;
 mod git_webhook_setup;
 mod goal_model_route;
 mod goal_status;
+mod history_inventory;
+mod history_maintenance;
 mod hooks;
 pub(super) mod lifecycle;
 mod mcp_app_source;
 mod mcp_approval_context;
 mod mcp_apps;
 mod notifications;
+mod orphan_archives;
 mod personal_pipeline;
 mod personal_stand_in;
 mod platform_continuation;
@@ -229,7 +232,7 @@ mod stand_in_work;
 mod stand_in_workspace;
 mod submitted_model;
 mod supervisor;
-use concurrency::{RuntimeSettings, RuntimeTaskKind, RuntimeTurnScheduler};
+use concurrency::{ReservationOwner, RuntimeSettings, RuntimeTaskKind, RuntimeTurnScheduler};
 
 mod generated_issue_title;
 mod system;
@@ -242,6 +245,7 @@ mod transcript_search;
 mod transcript_sync;
 mod turn_settlement;
 use turn_settlement::TurnSettlement;
+mod turn_queue_store;
 mod turns;
 mod workspace_read;
 mod workspaces;
@@ -367,7 +371,7 @@ fn worktree_error_code(error: &str) -> &'static str {
     .unwrap_or("worktree_prepare_failed")
 }
 
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SpawnTurnRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -573,7 +577,6 @@ fn hook_rpc_error(error: String) -> AppIpcError {
 
 #[derive(Clone)]
 pub struct RuntimeWorkRpcHandler {
-    transcript_transfer_cleanup: Arc<super::transcript_transport::TransferCleanup>,
     #[cfg(test)]
     transcript_test_workers: Option<Arc<tokio::sync::Semaphore>>,
     device_id: String,
@@ -597,7 +600,12 @@ pub struct RuntimeWorkRpcHandler {
     command_journal: Arc<Mutex<command_journal::CommandJournal>>,
     turn_queue_operation: Arc<AsyncMutex<()>>,
     turn_queue_path: Arc<PathBuf>,
+    history_maintenance_wakeup: Arc<tokio::sync::Notify>,
     quota_wake: Arc<tokio::sync::Notify>,
+    retrying_queue_records: Arc<Mutex<HashSet<turns::QueueRecord>>>,
+    queue_restore_failed: bool,
+    queue_isolation: Arc<turn_queue_store::Isolation>,
+    queue_reconciled: Arc<AtomicBool>,
     quota_waker_started: Arc<AtomicBool>,
     preparing_turns: Arc<Mutex<HashMap<String, PreparingTurn>>>,
     active_local_executions: Arc<Mutex<HashMap<String, ActiveLocalExecution>>>,
@@ -679,6 +687,7 @@ struct ActiveLocalExecution {
 #[derive(Debug, PartialEq, Eq)]
 struct PreparingTurn {
     owner_request: Option<Value>,
+    quota_recheck_key: Option<String>,
     cancellation_requested: bool,
 }
 
@@ -743,6 +752,7 @@ struct ScheduledTurnGuard {
     handler: RuntimeWorkRpcHandler,
     local_task_id: String,
     execution_id: u64,
+    reservation_owner: Option<ReservationOwner>,
     disposition: Mutex<TurnDisposition>,
 }
 
@@ -770,6 +780,7 @@ struct PreparedShell<'a> {
     session: String,
     journal_session: String,
     command: Option<String>,
+    reservation_owner: Option<ReservationOwner>,
     platform: Option<Arc<dyn wegent_execution_contracts::ipc::PlatformTurn>>,
     run: ShellLaunch<'a>,
 }
@@ -779,6 +790,7 @@ impl<'a> PreparedShell<'a> {
         session: String,
         journal_session: String,
         command: Option<String>,
+        reservation_owner: Option<ReservationOwner>,
         platform: Option<Arc<dyn wegent_execution_contracts::ipc::PlatformTurn>>,
         prepare: impl FnOnce(u64, oneshot::Receiver<()>, Arc<ScheduledTurnGuard>) -> F + 'a,
     ) -> Self {
@@ -786,6 +798,7 @@ impl<'a> PreparedShell<'a> {
             session,
             journal_session,
             command,
+            reservation_owner,
             platform,
             run: Box::new(move |generation, rx, guard| Box::pin(prepare(generation, rx, guard))),
         }
@@ -818,11 +831,13 @@ impl ScheduledTurnGuard {
         local_task_id: String,
         execution_id: u64,
         command_id: Option<String>,
+        reservation_owner: Option<ReservationOwner>,
     ) -> Self {
         Self {
             handler,
             local_task_id,
             execution_id,
+            reservation_owner,
             disposition: Mutex::new(TurnDisposition {
                 transferred: false,
                 command_id,
@@ -874,6 +889,7 @@ impl Drop for ScheduledTurnGuard {
         let handler = self.handler.clone();
         let local_task_id = self.local_task_id.clone();
         let execution_id = self.execution_id;
+        let reservation_owner = self.reservation_owner;
         let command_id = disposition.command_id.take();
         let command_outcome = disposition.outcome.take();
         let terminal = disposition.terminal.take();
@@ -885,6 +901,7 @@ impl Drop for ScheduledTurnGuard {
                         execution_id,
                         command_id.as_deref(),
                         command_outcome,
+                        reservation_owner,
                     )
                     .await;
                 if let Some(id) = command_id {
@@ -967,9 +984,22 @@ impl RuntimeWorkRpcHandler {
             log_executor_event("runtime turn queue restore failed", &[("error", error)]);
             turns::RuntimeTurnQueueState::default()
         });
+        for turn in &persisted_turns.queued_turns {
+            if turn.request.extra.contains_key(quota_recovery::MARKER) {
+                log_executor_event(
+                    "quota recovery wait loaded",
+                    &[("task_id", turn.local_task_id.clone())],
+                );
+            }
+        }
         quota_recovery::restore_dispatches(&mut persisted_turns);
         for command in persisted_turns.commands.values_mut() {
+            // The platform engine keeps suspended interactions in process memory.
+            // After restart an awaiting receipt cannot prove that its turn is live.
+            let lost_platform_interaction = command.turn.platform_command.is_some()
+                && command.state == command_journal::CommandState::AwaitingUser;
             if command.is_owner_abandoned()
+                || lost_platform_interaction
                 || matches!(
                     command.state,
                     command_journal::CommandState::Dispatching
@@ -979,7 +1009,34 @@ impl RuntimeWorkRpcHandler {
                 command.state = command_journal::CommandState::RecoveryRequired;
             }
         }
+        // The shared task index also records Goal changes made by a rolled-back executor.
+        // Clearing recovery ownership also updates this index before the queue deletion.
+        // A restart during a failed delete must not resurrect the old recovery request.
+        let goal_is_inactive = |task: &str| {
+            store.read_loaded_task(task, |link| {
+                link.goal_execution_status.is_none()
+                    || link
+                        .goal_status
+                        .as_deref()
+                        .is_some_and(|status| status != "active")
+            }) == Some(true)
+        };
+        persisted_turns.queued_turns.retain(|turn| {
+            let retained = turn.request.extra.get(RESUME_GOAL_ONLY_MARKER)
+                != Some(&Value::Bool(true))
+                || !goal_is_inactive(&turn.local_task_id);
+            if !retained && turn.request.extra.contains_key(quota_recovery::MARKER) {
+                log_executor_event(
+                    "quota recovery wait dropped on startup",
+                    &[("task_id", turn.local_task_id.clone())],
+                );
+            }
+            retained
+        });
         persisted_turns.active_goal_turns.retain(|task, turn| {
+            if goal_is_inactive(task) {
+                return false;
+            }
             let Some(id) = turn
                 .request
                 .extra
@@ -1075,6 +1132,24 @@ impl RuntimeWorkRpcHandler {
                 &[("count", removed_worktree_turn_count.to_string())],
             );
         }
+        let queued_goals: HashSet<_> = queued_turns
+            .iter()
+            .filter(|turn| {
+                turn.request.extra.get(RESUME_GOAL_ONLY_MARKER) == Some(&Value::Bool(true))
+            })
+            .map(|turn| turn.local_task_id.as_str())
+            .collect();
+        store.restore_goal_execution_statuses(|task| match active_goal_turns.get(task) {
+            Some(turn)
+                if turn.request.extra.get(GOAL_NEEDS_ATTENTION_MARKER)
+                    == Some(&Value::Bool(true)) =>
+            {
+                Some("needsAttention")
+            }
+            Some(_) => Some("recovering"),
+            None if queued_goals.contains(task) => Some("recovering"),
+            None => None,
+        });
         let automation_store =
             AutomationStore::new(super::store::runtime_work_dir().join("automations.json"));
         if turn_queue_read {
@@ -1085,7 +1160,6 @@ impl RuntimeWorkRpcHandler {
             );
         }
         let handler = Self {
-            transcript_transfer_cleanup: Arc::default(),
             #[cfg(test)]
             transcript_test_workers: None,
             device_id,
@@ -1114,7 +1188,12 @@ impl RuntimeWorkRpcHandler {
             restore_startup_semaphore: Arc::new(Semaphore::new(restore_startup_concurrency)),
             turn_queue_operation: Arc::new(AsyncMutex::new(())),
             turn_queue_path: Arc::new(turn_queue_path),
+            history_maintenance_wakeup: Arc::default(),
             quota_wake: Arc::new(tokio::sync::Notify::new()),
+            retrying_queue_records: Arc::default(),
+            queue_restore_failed: !turn_queue_read,
+            queue_isolation: Arc::new(persisted_turns.isolation),
+            queue_reconciled: Arc::default(),
             quota_waker_started: Arc::new(AtomicBool::new(false)),
             preparing_turns: Arc::new(Mutex::new(HashMap::new())),
             active_local_executions: Arc::new(Mutex::new(HashMap::new())),
@@ -1156,27 +1235,6 @@ impl RuntimeWorkRpcHandler {
             connection_subscribers: Arc::new(Mutex::new(Default::default())),
             connection_observation_wakeup: Arc::new(tokio::sync::Notify::new()),
         };
-        for (local_task_id, turn) in handler
-            .active_goal_turns
-            .lock()
-            .expect("active Goal turn map lock should not be poisoned")
-            .iter()
-        {
-            handler.set_goal_execution_status(
-                local_task_id,
-                if turn
-                    .request
-                    .extra
-                    .get(GOAL_NEEDS_ATTENTION_MARKER)
-                    .and_then(Value::as_bool)
-                    == Some(true)
-                {
-                    Some("needsAttention")
-                } else {
-                    Some("recovering")
-                },
-            );
-        }
         let queued = handler
             .turn_scheduler
             .lock()
@@ -1255,6 +1313,7 @@ impl RuntimeWorkRpcHandler {
             .store(true, Ordering::Release);
         handler.start_automation_scheduler();
         handler.start_local_issue_scheduler();
+        handler.start_history_maintenance();
         handler.start_connection_dispatcher();
         if has_backend {
             handler.start_backend_services();
@@ -1450,7 +1509,20 @@ impl RuntimeWorkRpcHandler {
             self.reconcile_and_resume_persisted_turns().await;
         }
         let stand_in_operation = self.stand_in_operation(method, &payload);
+        let receipt = self.conversation_receipt(method, &payload);
         let result = self.dispatch_method(method, payload).await;
+        if let Some((user, channel, identity)) = receipt {
+            if result.as_ref().is_ok_and(|v| {
+                v["accepted"] != false && v["success"] != false && v["pending"] != true
+            }) {
+                self.record_message(
+                    user,
+                    crate::task_runtime::stand_in_telemetry::MessageDirection::Received,
+                    channel,
+                    identity,
+                );
+            }
+        }
         if let Some((user, operation, properties)) = stand_in_operation {
             // Successful configuration diffs are recorded in the settings transaction.
             if operation != "configuration" || result.is_err() {
@@ -1507,9 +1579,9 @@ fn should_resume_persisted_turns_before_rpc(method: &str) -> bool {
     )
 }
 
-fn codex_app_server_restart_gate() -> &'static AsyncMutex<()> {
-    static GATE: OnceLock<AsyncMutex<()>> = OnceLock::new();
-    GATE.get_or_init(|| AsyncMutex::new(()))
+fn codex_app_server_restart_gate() -> &'static tokio::sync::RwLock<()> {
+    static GATE: OnceLock<tokio::sync::RwLock<()>> = OnceLock::new();
+    GATE.get_or_init(|| tokio::sync::RwLock::new(()))
 }
 
 include!("handler/helpers.rs");

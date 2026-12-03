@@ -1,4 +1,4 @@
-import { useContext, type ReactNode } from 'react'
+import { useContext, useMemo, type ReactNode } from 'react'
 import { GitAccountConfigurationProvider } from '@wegent/collaboration/controls'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
@@ -18,28 +18,29 @@ export function DesktopGitAccountConfigurationProvider({
   const workbench = useContext(WorkbenchContext)
   const targetDeviceId =
     deviceId ?? (conversation ? workbench?.state.currentRuntimeTask?.deviceId : undefined)
-  const canConfigureDevice = (id: string) => {
-    const device = findWorkbenchDevice(workbench?.state.devices ?? [], id)
-    return Boolean(
-      device?.bind_shell === 'claudecode' &&
-      (device.device_type === 'remote' || device.device_type === 'cloud')
-    )
-  }
-  const supported =
-    (!conversation && !deviceId) || Boolean(targetDeviceId && canConfigureDevice(targetDeviceId))
+  const devices = workbench?.state.devices
+  const { isConnected, webUrl } = cloud
+  const configuration = useMemo(() => {
+    if (!isConnected) return null
+    const canConfigureDevice = (id: string) => {
+      const device = findWorkbenchDevice(devices ?? [], id)
+      return Boolean(
+        device?.bind_shell === 'claudecode' &&
+        (device.device_type === 'remote' || device.device_type === 'cloud')
+      )
+    }
+    if ((conversation || deviceId) && !(targetDeviceId && canConfigureDevice(targetDeviceId))) {
+      return null
+    }
+    return {
+      baseUrl: webUrl,
+      openUrl: (url: string) => openExternalUrl(url, { source: 'git-access-recovery' }),
+      canConfigureDevice,
+    }
+  }, [conversation, deviceId, devices, isConnected, targetDeviceId, webUrl])
 
   return (
-    <GitAccountConfigurationProvider
-      value={
-        cloud.isConnected && supported
-          ? {
-              baseUrl: cloud.webUrl,
-              openUrl: url => openExternalUrl(url, { source: 'git-access-recovery' }),
-              canConfigureDevice,
-            }
-          : null
-      }
-    >
+    <GitAccountConfigurationProvider value={configuration}>
       {children}
     </GitAccountConfigurationProvider>
   )

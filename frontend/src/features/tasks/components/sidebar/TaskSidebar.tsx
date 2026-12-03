@@ -585,7 +585,7 @@ export default function TaskSidebar({
             data-testid="task-sidebar-scroll-container"
           >
             <div
-              className={`${collaborationDesktop ? 'shrink-0' : 'sticky top-0 z-20'} bg-base`}
+              className={`web-task-sidebar-fixed ${collaborationDesktop ? 'shrink-0' : 'sticky top-0 z-20'} bg-base`}
               data-testid="task-sidebar-fixed-section"
               onWheel={createFixedSectionWheelHandler(scrollContainerRef)}
             >
@@ -888,8 +888,7 @@ export default function TaskSidebar({
     <>
       {/* Desktop Sidebar - Hidden on mobile, width controlled by parent ResizableSidebar */}
       <div
-        className="hidden lg:flex lg:flex-col w-full h-full bg-base rounded-3xl shadow-sidebar my-2"
-        style={{ height: 'calc(100% - 24px)' }}
+        className="web-task-sidebar hidden lg:flex lg:flex-col w-full h-[calc(100%_-_24px)] bg-base rounded-3xl shadow-sidebar my-2"
         data-testid="task-sidebar"
         data-tour="task-sidebar"
       >

@@ -8,7 +8,11 @@ import { startResourceBudget } from '../resource-budget-report.mjs'
 import { tmpdir } from 'node:os'
 import { appendFile } from 'node:fs/promises'
 import { startAsyncResourceDiagnostics } from '../../../../.github/scripts/node-async-resource-diagnostics.mjs'
-import { closeExitedProcessOutput, flushProcessOutput } from '../process-output.mjs'
+import {
+  abortProcessOutput,
+  closeExitedProcessOutput,
+  flushProcessOutput,
+} from '../process-output.mjs'
 import { processIsAlive } from '../process-lifecycle.mjs'
 import { launchWindowsOwnedApplication } from '../windows-owned-process.mjs'
 import { simulatedDeviceApplicationId } from './simulated-device-identity.mjs'
@@ -17,6 +21,7 @@ import { waitForColdPackageStartup } from './cold-package-startup.mjs'
 import { nativeCloudAuthorizationFixture } from './native-cloud-authorization-client.mjs'
 import { readInspectorEndpoint } from './inspect-before-start.mjs'
 
+import { submitBlockedPermanentWorktree } from './cloud-permanent-worktree-flow.mjs'
 import { verifyCloudCheckpoint } from './cloud-checkpoint-flows.mjs'
 import { createCloudHistorySearchVerification } from './cloud-history-search.mjs'
 import { verifyLocalBoardUnread } from './local-board-unread.mjs'
@@ -153,7 +158,7 @@ import {
 } from './windows-network-diagnostics.mjs'
 import { collectCodexSqliteDiagnostics } from './codex-sqlite-diagnostics.mjs'
 import { collectPluginRuntimeDiagnostics } from './plugin-runtime-diagnostics.mjs'
-import { captureMacCommandDeliveryStacks } from './startup-native-stack.mjs'
+import { captureCommandDeliveryStacks } from './startup-native-stack.mjs'
 import { captureFailureFollowup, failedWaitCondition } from './failure-followup.mjs'
 import { startRendererCpuProfile } from './renderer-cpu-profile.mjs'
 import { verifyWorkspaceReviewRefresh } from './workspace-review-refresh-flow.mjs'
@@ -346,6 +351,17 @@ const PROJECT_QUICK_PHRASE_TITLE = 'Project constraint review'
 const PROJECT_QUICK_PHRASE_CONTENT = 'Review the project constraints before implementation.'
 const DEFAULT_ISSUE_ADDITIONAL_CONTEXT =
   'WEWORK_DESKTOP_E2E_DEFAULT_ISSUE_CONTEXT: preserve this acceptance criterion.'
+
+function escapeLogPath(filePath) {
+  return filePath
+    .split('\\')
+    .map(segment => segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('\\\\{1,2}')
+}
+
+function startupFailurePattern(dataFile) {
+  return new RegExp(`\\[startup\\] failure[\\s\\S]{0,4000}?${escapeLogPath(dataFile)}`)
+}
 
 async function waitForLocalExecutorRequestCompletion(control, completedCount, message) {
   const deadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
@@ -1343,7 +1359,16 @@ async function main() {
         modelServerUrl: control.url,
         modelCatalogOverrides: desktopScenario?.cloudModelCatalogOverrides ?? [],
         remoteExecutorType: desktopScenario?.remoteExecutorType,
-        scenarioConfigToml: shouldConfigureToolDetailsMcp() ? toolDetailsMcpConfigToml() : '',
+        scenarioConfigToml: [
+          SELECTED_DESKTOP_SEGMENT === 'resilience'
+            ? toolDetailsMcpConfigToml('prompt')
+            : shouldConfigureToolDetailsMcp()
+              ? toolDetailsMcpConfigToml()
+              : '',
+          ['model-routing', 'resilience'].includes(SELECTED_DESKTOP_SEGMENT)
+            ? '[features.multi_agent_v2]\nenabled = true\n'
+            : '',
+        ].join('\n'),
         workspacePath: desktopScenario?.remoteWorkspacePath ?? workspacePath,
       })
       const [builtExecutor] = await Promise.all([buildExecutor(), cloudEnvironment.startBackend()])
@@ -1696,6 +1721,12 @@ async function main() {
     app = await startDesktopAppProcess()
     const restartDesktopApp = async (options = null) => {
       const beforeStart = typeof options === 'function' ? options : options?.afterStop
+      const expectedStartupFailure =
+        typeof options === 'object' && options ? options.expectStartupFailure : undefined
+      const logOffsetBeforeRestart =
+        expectedStartupFailure === undefined
+          ? 0
+          : (await readFile(appLogPath, 'utf8').catch(() => '')).length
       const previousUserDataDirectory =
         activeAppEnvironment.WEWORK_USER_DATA_DIR || electronUserDataDirectory
       const desktopDeviceIdPath = join(previousUserDataDirectory, 'desktop-device-id')
@@ -1737,13 +1768,20 @@ async function main() {
         })
       }
       app = await startDesktopAppProcess(WORKBENCH_READY_TIMEOUT_MS)
-      await withTimeout(
-        control.awaitReadyAfter(readyCountBeforeRestart),
-        ownedApplicationStartupDeadline === null
-          ? WORKBENCH_READY_TIMEOUT_MS
-          : Math.max(0, ownedApplicationStartupDeadline - Date.now()),
-        'The restarted Wework application did not reconnect to the desktop controller'
-      )
+      if (expectedStartupFailure === undefined) {
+        await withTimeout(
+          control.awaitReadyAfter(readyCountBeforeRestart),
+          ownedApplicationStartupDeadline === null
+            ? WORKBENCH_READY_TIMEOUT_MS
+            : Math.max(0, ownedApplicationStartupDeadline - Date.now()),
+          'The restarted Wework application did not reconnect to the desktop controller'
+        )
+      } else {
+        await waitForLogPattern(appLogPath, startupFailurePattern(expectedStartupFailure), {
+          fromOffset: logOffsetBeforeRestart,
+          timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+        })
+      }
       const nextUserDataDirectory =
         activeAppEnvironment.WEWORK_USER_DATA_DIR || electronUserDataDirectory
       const nextDeviceIdPath = join(nextUserDataDirectory, 'desktop-device-id')
@@ -2243,6 +2281,11 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
       })
       await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL)
+      await control.command('click', '[data-testid="new-chat-button"]')
+      await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
+        stableMs: COMPOSER_READY_STABILITY_MS,
+        timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+      })
       await verifyAttachmentComposerClearsOnSubmit({
         composerSelector: ACTIVE_COMPOSER_SELECTOR,
         control,
@@ -4709,6 +4752,16 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
 
       phase = 'permanent-worktree-create'
       const sourceProjectId = projectId
+      const worktreeList = () =>
+        commandOutput('git', ['worktree', 'list', '--porcelain'], { cwd: workspacePath })
+      const worktreesBefore = worktreeList()
+      await submitBlockedPermanentWorktree(
+        control,
+        sourceProjectId,
+        join(executorHome, 'runtime-work'),
+        'Local Worktree Registration Failure'
+      )
+      assert.equal(worktreeList(), worktreesBefore, 'Failed registration left a local Git worktree')
       const sourceProjectMenuTestId = `project-menu-${sourceProjectId}`
       await control.command('waitFor', `[data-testid="${sourceProjectMenuTestId}"]`, {
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -4893,12 +4946,12 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     const finish = finishResourceBudget
     finishResourceBudget = undefined
     await finish?.({ failed: true }).catch(console.error)
-    if (String(error).includes('Timed out delivering UI action')) {
-      await captureMacCommandDeliveryStacks(app)
+    if (/Timed out (delivering|running) UI action/.test(String(error))) {
+      await captureCommandDeliveryStacks(app)
       // Sample the stalled renderer without retrying or relaxing the failed command.
       const stopProfile = await startRendererCpuProfile(
         resultDir,
-        'command-delivery-timeout.cpuprofile',
+        'command-timeout.cpuprofile',
         3000,
         { captureControlDiagnostics: true }
       )
@@ -5051,6 +5104,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         console.error('[desktop-e2e-teardown]', {
           label,
           status: 'failed',
+          error,
           elapsedMs: Date.now() - startedAt,
         })
       }
@@ -5074,6 +5128,8 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         await stopDesktopAppProcess(app)
         applicationStopped = true
       } catch (error) {
+        // A live application can keep its pipes open after a failed stop.
+        abortProcessOutput(appLogPath, error)
         shutdownErrors.push(error)
       }
       if (shutdownErrors.length > 1) {

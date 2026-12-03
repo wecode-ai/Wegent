@@ -974,7 +974,7 @@ async function sampleRapidMarkdownWindowing(command: DesktopControlCommand): Pro
         bounds.top < viewport.bottom &&
         bounds.right > viewport.left &&
         bounds.left < viewport.right
-      const placeholder = Boolean(chunk.querySelector('[data-markdown-window-placeholder]'))
+      const placeholder = chunk.hasAttribute('data-markdown-window-placeholder')
       if (placeholder) placeholderChunkCount += 1
       const previous = previousLayouts.get(chunk)
       if (previous) {
@@ -3075,7 +3075,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
             document.querySelectorAll<HTMLElement>('[data-markdown-window-chunk]')
           ).map(element => ({
             descendantCount: element.getElementsByTagName('*').length,
-            placeholder: Boolean(element.querySelector('[data-markdown-window-placeholder]')),
+            placeholder: element.hasAttribute('data-markdown-window-placeholder'),
             top: element.getBoundingClientRect().top,
             height: element.getBoundingClientRect().height,
           })),
@@ -3747,16 +3747,30 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       })
     }
     case 'chooseWhenEnabled': {
-      return waitForDesktopControlElement(
-        { ...command, enabled: true, visible: true },
+      const target = command.target
+      const result = await waitForDesktopControlElement(
+        { ...command, target: undefined, enabled: true, visible: true },
         element =>
           chooseDesktopControlChoice(
             element,
             command.value ?? '',
-            command.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS
+            command.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS,
+            target
+              ? () => findDesktopControlElements(target).some(desktopControlElementVisible)
+              : undefined
           ),
         desktopControlChoiceEnabled
       )
+      if (target) {
+        await waitForDesktopControlElement({
+          ...command,
+          selector: target,
+          target: undefined,
+          enabled: false,
+          visible: true,
+        })
+      }
+      return result
     }
     case 'setExpanded': {
       const expected = command.value

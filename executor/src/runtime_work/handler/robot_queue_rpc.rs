@@ -362,16 +362,19 @@ impl RuntimeWorkRpcHandler {
         if bound_ids.is_empty() {
             return;
         }
-        for link in self.collect_links(false).await {
-            if bound_ids.contains(&link.local_task_id) {
-                if let Some(status) = self.runtime_link_issue_execution_status(&link) {
-                    self.project_bound_task_status_in(
-                        &store,
-                        &link.local_task_id,
-                        status,
-                        next_runtime_status_observation(),
-                    );
-                }
+        let (links, _) = self
+            .collect_links_catalog(false, Some(CODEX_THREAD_LIST_MAX_ITEMS), |link| {
+                bound_ids.contains(&link.local_task_id)
+            })
+            .await;
+        for link in links {
+            if let Some(status) = self.runtime_link_issue_execution_status(&link) {
+                self.project_bound_task_status_in(
+                    &store,
+                    &link.local_task_id,
+                    status,
+                    next_runtime_status_observation(),
+                );
             }
         }
     }

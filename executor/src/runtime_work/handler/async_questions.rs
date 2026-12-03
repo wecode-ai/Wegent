@@ -312,17 +312,11 @@ fn async_reply_execution_request(
 
 fn pending_async_question(transcript: &Value, response: &Value) -> bool {
     let mut pending = false;
-    for (turn, item) in transcript["turns"]
+    for item in transcript["turns"]
         .as_array()
         .into_iter()
         .flatten()
-        .flat_map(|turn| {
-            turn["items"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(move |item| (turn, item))
-        })
+        .flat_map(|turn| turn["items"].as_array().into_iter().flatten())
     {
         if item["type"] == "user_message" {
             pending = false;
@@ -340,8 +334,8 @@ fn pending_async_question(transcript: &Value, response: &Value) -> bool {
         {
             continue;
         }
-        pending = !matches!(turn["status"].as_str(), Some("error" | "cancelled"))
-            && question["response"].is_null()
+        // Async answers continue the conversation even after the producing turn stops.
+        pending = question["response"].is_null()
             && question["expiresAtUnixMs"]
                 .as_i64()
                 .is_none_or(|deadline| deadline > now_ms())

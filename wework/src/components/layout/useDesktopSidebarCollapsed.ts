@@ -70,9 +70,15 @@ export function requestDesktopSidebarToggle(): boolean {
   return event.defaultPrevented
 }
 
-export function useDesktopSidebarToggleRequest(onToggleSidebar: () => void) {
-  useDOMEvent('window', SIDEBAR_TOGGLE_REQUEST_EVENT, event => {
-    event.preventDefault()
-    onToggleSidebar()
-  })
+export function useDesktopSidebarToggleRequest(onToggleSidebar: () => void, enabled = true) {
+  useDOMEvent(
+    'window',
+    SIDEBAR_TOGGLE_REQUEST_EVENT,
+    event => {
+      if (event.defaultPrevented) return
+      event.preventDefault()
+      onToggleSidebar()
+    },
+    { enabled }
+  )
 }

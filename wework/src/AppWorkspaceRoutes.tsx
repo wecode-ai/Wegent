@@ -61,6 +61,7 @@ import { deviceSurfaceExtension } from '@extensions/device-surface'
 import { createAppRouteSession } from './appRouteSession'
 import { WorkspaceTabsSessionContext } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { useCurrentLocation } from './appLocation'
+import { WEWORK_EMBEDDED_PARAM } from '@wegent/collaboration/workbench-layout'
 
 function buildCloudAppUrl(url: string, token: string | null): string {
   if (!token) return url
@@ -97,7 +98,12 @@ function workspaceTabIframe(
     const requestedCloudPath = tabPath.slice(appPrefix.length)
     const cloudPath = requestedCloudPath || app.cloudPath || ''
     const destination = `${cloudPath}${tabUrl.search}`
-    const src = app.urlSource === 'cloud-web' ? resolveCloudAppUrl(wegentUrl, destination) : app.url
+    let src = app.urlSource === 'cloud-web' ? resolveCloudAppUrl(wegentUrl, destination) : app.url
+    if (src && app.id === 'wegent') {
+      const embedded = new URL(src)
+      embedded.searchParams.set(WEWORK_EMBEDDED_PARAM, '1')
+      src = embedded.toString()
+    }
     return src ? { appKey: app.id, src, title: app.label } : null
   }
   const harnessApp = resolveRunningHarnessApp(appId)
@@ -435,7 +441,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
               <AppIframe
                 active={active && Boolean(iframe)}
                 appKey={renderedIframe.appKey}
-                edgeToEdge={Boolean(harnessAppInstallationId)}
+                edgeToEdge={Boolean(harnessAppInstallationId) || renderedIframe.appKey === 'wegent'}
                 embeddedBrowserLabel={renderedIframe.embeddedBrowserLabel}
                 onReady={
                   harnessAppInstallationId

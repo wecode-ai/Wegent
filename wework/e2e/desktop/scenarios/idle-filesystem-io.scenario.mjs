@@ -1,15 +1,5 @@
 import assert from 'node:assert/strict'
-import {
-  mkdir,
-  mkdtemp,
-  readFile,
-  readdir,
-  realpath,
-  rm,
-  utimes,
-  writeFile,
-} from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile, readdir, realpath, rm, utimes, writeFile } from 'node:fs/promises'
 import { join, toNamespacedPath } from 'node:path'
 import { writeDiagnosticFile } from '../../../scripts/ai-verify-devtools.mjs'
 import { waitForValue } from '../modules/wait.mjs'
@@ -52,8 +42,8 @@ async function readTrace(path) {
 
 export async function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) {
   const directory = await realpath(resultDir)
-  // Chromium creates its singleton socket below TMPDIR, subject to the Unix socket path limit.
-  const temp = await mkdtemp(join(tmpdir(), 'ww-io-'))
+  const temp = join(directory, 'image-cleanup-fixtures')
+  await mkdir(temp)
   const logs = join(executorHome, 'logs')
   const tracePath = join(directory, 'idle-filesystem-raw-trace.json')
   const stale = Array.from({ length: STALE_IMAGES }, (_, index) => `${IMAGE_PREFIX}stale-${index}`)
@@ -77,18 +67,29 @@ export async function createDesktopScenario({ executorHome, resultDir, uiTimeout
 
   return {
     appEnvironment: {
-      TEMP: temp,
-      TMP: temp,
-      TMPDIR: temp,
       WEWORK_E2E_FILESYSTEM_TRACE: tracePath,
       WEWORK_E2E_SYSTEM_PRESSURE: 'idle',
       WEWORK_E2E_BACKGROUND_WINDOW: '0',
     },
     async verify() {
+      // Wait independently for idle scheduling, the serial sweep, and trace finalization.
+      // Observe the cleanup from the runner so its own reads are outside the trace.
+      await waitForValue(
+        () => readdir(temp),
+        remaining => stale.some(name => !remaining.includes(name)),
+        'Electron did not start removing expired fixture directories',
+        uiTimeoutMs
+      )
+      await waitForValue(
+        () => readdir(temp),
+        remaining => stale.every(name => !remaining.includes(name)),
+        'Electron idle cleanup did not remove the expired fixture directories',
+        uiTimeoutMs
+      )
       const events = await waitForValue(
         () => readTrace(tracePath),
         Array.isArray,
-        'Electron did not finish tracing startup log retention and idle image cleanup',
+        'Electron did not finalize the filesystem trace after idle cleanup',
         uiTimeoutMs
       )
       const images = summarizeFilesystemTrace(events, tracedPaths(imagePaths))
@@ -137,7 +138,12 @@ export async function createDesktopScenario({ executorHome, resultDir, uiTimeout
     async cleanup() {
       await Promise.all([
         rm(tracePath, { force: true }),
-        rm(temp, { recursive: true, force: true }),
+        rm(temp, {
+          recursive: true,
+          force: true,
+          maxRetries: process.platform === 'win32' ? 20 : 0,
+          retryDelay: 100,
+        }),
       ])
     },
   }

@@ -239,6 +239,7 @@ impl RuntimeWorkRpcHandler {
         mut request: ExecutionRequest,
         restore_startup: Option<Arc<RestoreStartupGate>>,
     ) -> Option<PreparedShell<'_>> {
+        let owner = ReservationOwner::from_request(&request);
         // Claude does not deliver Codex additionalContext fragments as turn input.
         if let Some(snapshot) = request.extra.get_mut("standInDeliveryContext") {
             snapshot["ghostVersion"] = Value::Null;
@@ -247,7 +248,7 @@ impl RuntimeWorkRpcHandler {
         let backend_connection = match self.backend_connection_snapshot() {
             Ok(connection) => connection,
             Err(error) => {
-                self.fail_local_task_execution_start(&local_task_id, &error);
+                self.fail_local_task_execution_start(&local_task_id, &error, owner);
                 return None;
             }
         };
@@ -261,6 +262,7 @@ impl RuntimeWorkRpcHandler {
                 self.fail_local_task_execution_start(
                     &local_task_id,
                     &AppIpcError::new("invalid_model_configuration", message),
+                    owner,
                 );
                 return None;
             }
@@ -271,6 +273,7 @@ impl RuntimeWorkRpcHandler {
             self.fail_local_task_execution_start(
                 &local_task_id,
                 &AppIpcError::new("invalid_model_configuration", message),
+                owner,
             );
             return None;
         }
@@ -280,6 +283,7 @@ impl RuntimeWorkRpcHandler {
                 self.fail_local_task_execution_start(
                     &local_task_id,
                     &AppIpcError::new("invalid_model_configuration", message),
+                    owner,
                 );
                 return None;
             }
@@ -294,6 +298,7 @@ impl RuntimeWorkRpcHandler {
             session.clone(),
             session,
             command,
+            ReservationOwner::from_request(&request),
             None,
             move |execution_id, cancel_rx, guard| {
                 if let Some(restore_startup) = restore_startup.as_ref() {
@@ -470,9 +475,14 @@ impl RuntimeWorkRpcHandler {
         let Some(settlement) = TurnSettlement::from_outcome(Ok(&outcome)) else {
             return;
         };
-        self.store.update_task_without_snapshot(id, |link| {
+        let published = self.store.update_task_without_snapshot(id, |link| {
             settlement.project_assistant_message(link, request, blocks);
         });
+        if published.is_some()
+            && matches!(&outcome, ExecutionOutcome::Completed {content} if !content.trim().is_empty())
+        {
+            self.record_conversation_output(request, id, json!(request.subtask_id));
+        }
         if self.settle_personal_pipeline(id, request, &outcome) {
             if let ExecutionOutcome::WaitingForUserInput { stop_reason } = &outcome {
                 let _ = sink

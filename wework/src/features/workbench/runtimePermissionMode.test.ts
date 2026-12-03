@@ -35,6 +35,13 @@ describe('runtimePermissionMode', () => {
     expect(runtimePermissionMode({ permissionMode: 'unknown' })).toBe('full-access')
   })
 
+  test('restores the selected turn mode for an unclassified model', () => {
+    const model: UnifiedModel = { name: 'custom-responses', type: 'public' }
+    expect(normalizeModelOptions(model, { collaborationMode: 'plan' })).toMatchObject({
+      collaborationMode: 'plan',
+    })
+  })
+
   test('survives model option normalization and session restoration', () => {
     const model: UnifiedModel = {
       name: 'gpt-test',

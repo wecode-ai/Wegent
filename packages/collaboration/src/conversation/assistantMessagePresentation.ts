@@ -159,29 +159,38 @@ export function getAssistantContentPresentation(message: WorkbenchMessage): {
   };
 }
 
+function visibleProcessingBlocks(
+  blocks: ProcessingBlock[] = [],
+  finalContent = "",
+): ProcessingBlock[] {
+  const finalText = finalContent.trim();
+  return blocks.filter((block) => {
+    if (block.type === "thinking") return false;
+    if (block.type !== "text") return true;
+    const text = block.content.trim();
+    return Boolean(text) && text !== finalText;
+  });
+}
+
+function projectProcessingBlocks(blocks: ProcessingBlock[], cancelled: boolean) {
+  if (!blocks.length) return blocks;
+  return nestWorkbenchProcessingBlocks(
+    projectWorkbenchSubagentActivity(
+      cancelled
+        ? blocks.map((block) => settleWorkbenchProcessingBlock(block))
+        : blocks,
+    ),
+  );
+}
+
 export function getDisplayProcessingBlocks(
   blocks: ProcessingBlock[] | undefined,
   settleForCancelledTurn = false,
   finalContent = "",
 ): ProcessingBlock[] {
-  if (!blocks?.length) return [];
-
-  return nestWorkbenchProcessingBlocks(
-    projectWorkbenchSubagentActivity(
-      blocks
-        .map((block) =>
-          settleForCancelledTurn
-            ? settleWorkbenchProcessingBlock(block)
-            : block,
-        )
-        .filter((block) => {
-          if (block.type === "thinking") return false;
-          if (block.type !== "text") return true;
-
-          const content = block.content.trim();
-          return Boolean(content) && content !== finalContent.trim();
-        }),
-    ),
+  return projectProcessingBlocks(
+    visibleProcessingBlocks(blocks, finalContent),
+    settleForCancelledTurn,
   );
 }
 
@@ -250,16 +259,42 @@ export function hasSameAssistantRenderInputs(
 export function getAssistantRenderProjection(
   message: WorkbenchMessage,
   includeSearchSources = false,
+  previous?: {
+    processingInput: ProcessingBlock[];
+    cancelled: boolean;
+    blocks: ProcessingBlock[];
+  },
 ) {
   const presentation = getAssistantContentPresentation(message);
-  const blocks = getDisplayProcessingBlocks(
+  const processingInput = visibleProcessingBlocks(
     message.blocks,
-    isCancelledAssistantMessage(message),
     presentation.content,
   );
+  const cancelled = isCancelledAssistantMessage(message);
+  // Streaming prose can change without invalidating the immutable tool history.
+  const blocks =
+    previous &&
+    previous.cancelled === cancelled &&
+    previous.processingInput.length === processingInput.length &&
+    processingInput.every(
+      (block, index) => block === previous.processingInput[index],
+    )
+      ? previous.blocks
+      : projectProcessingBlocks(processingInput, cancelled);
   const hasContent = Boolean(presentation.content.trim());
+  const items = message.runtimeDisplayItems;
+  const firstTextIndex =
+    items?.findIndex((item) => item.type === "assistant_text") ?? -1;
+  const firstItem = items?.[firstTextIndex];
+  // Tool history followed by prose already has the default presentation order.
   const ordered =
-    (hasContent && blocks.length) || includeSearchSources
+    (hasContent &&
+      blocks.length &&
+      firstTextIndex >= 0 &&
+      items?.some(
+        (item, index) => index > firstTextIndex && item.type === "block",
+      )) ||
+    includeSearchSources
       ? getOrderedRuntimeDisplaySegments(
           message.runtimeDisplayItems,
           blocks,
@@ -282,9 +317,6 @@ export function getAssistantRenderProjection(
       (segment, index) =>
         index > firstProseIndex && segment.kind === "processing",
     );
-  const firstItem = message.runtimeDisplayItems?.find(
-    (item) => item.type === "assistant_text",
-  );
   const finalRegion: AssistantProseRegion = {
     id: firstItem?.id ?? message.id,
     content: presentation.content,
@@ -321,6 +353,8 @@ export function getAssistantRenderProjection(
       ];
   return {
     ...presentation,
+    processingInput,
+    cancelled,
     blocks,
     segments,
     interleaved,

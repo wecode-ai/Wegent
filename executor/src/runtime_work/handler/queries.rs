@@ -225,11 +225,9 @@ impl RuntimeWorkRpcHandler {
         if prefer_cached && !pending_only {
             self.reconcile_codex_threads_after_cached_list();
         }
-        let mut response = json!({
-            "success": true,
-            "workspaces": workspaces,
-            "coverage": {"authorized_index_complete":catalog_complete,"unavailable_reasons":if catalog_complete {json!({})} else {json!({"native_catalog_unavailable":1})}},
-        });
+        let mut response = json!({"success": true});
+        response["workspaces"] = Value::Array(workspaces);
+        response["coverage"] = json!({"authorized_index_complete":catalog_complete,"unavailable_reasons":if catalog_complete {json!({})} else {json!({"native_catalog_unavailable":1})}});
         if pending_only {
             let users = crate::local::app_ipc::human_request_viewer_ids(
                 payload,
@@ -254,7 +252,10 @@ impl RuntimeWorkRpcHandler {
         let handler = self.clone();
         tokio::spawn(async move {
             let started_at = Instant::now();
-            handler.collect_links(false).await;
+            // The bootstrap event triggers the authoritative list read; only warm the provider here.
+            handler
+                .read_codex_catalog(false, Some(CODEX_THREAD_LIST_MAX_ITEMS))
+                .await;
             log_executor_event(
                 "runtime work cached list reconciliation finished",
                 &[("elapsed_ms", elapsed_ms(started_at))],
@@ -492,10 +493,8 @@ impl RuntimeWorkRpcHandler {
         }
         // A refresh can replace the linked provider session before publishing.
         let directory = snapshot_directory();
-        let cleanup = self.transcript_transfer_cleanup.clone();
         super::super::transcript_work::run(move |cancellation| {
             cancellation.check()?;
-            cleanup.run_if_due(&runtime_directory, Instant::now());
             transcript_transport::encode_cancellable(&directory, response, cancellation)
         })
         .await

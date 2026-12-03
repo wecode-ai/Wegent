@@ -3134,7 +3134,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     clearRuntimeConversationCacheForTests()
   })
 
-  test('publishes background archive cleanup failures outside the settings page', async () => {
+  test('updates background archive cleanup errors outside the settings page', async () => {
     resetArchivedConversationsSettingsStateForTest()
     let onChanged: ChatStreamHandlers['onRuntimeWorkChanged']
     const services = createWorkbenchServices({
@@ -3155,6 +3155,25 @@ describe('WorkbenchProvider runtime tasks', () => {
       })
     )
     expect(getArchivedCleanupError()).toContain('Git metadata missing')
+    act(() =>
+      onChanged?.({
+        taskId: 'task-2',
+        deviceId: 'device-1',
+        archiveCleanup: {
+          workspacePath: '/managed/task-2/repo',
+          errors: ['Worktree still in use'],
+        },
+      })
+    )
+    act(() =>
+      onChanged?.({
+        taskId: 'task-1',
+        deviceId: 'device-1',
+        archiveCleanup: { workspacePath: '/managed/task-1/repo', errors: [] },
+      })
+    )
+    expect(getArchivedCleanupError()).not.toContain('Git metadata missing')
+    expect(getArchivedCleanupError()).toContain('Worktree still in use')
     resetArchivedConversationsSettingsStateForTest()
   })
 
@@ -3198,6 +3217,32 @@ describe('WorkbenchProvider runtime tasks', () => {
       return {}
     })
     localExecutorMocks.subscribeLocalExecutorEvents.mockResolvedValue(vi.fn())
+  })
+
+  test('passes the desktop layout preference to the cloud agent page with its login redirect', () => {
+    render(
+      <WorkspaceTabSurface
+        active
+        cloudWebUrl="https://example.com/login/oidc?access_token=test-token"
+        lifecycleStore={new RuntimeTaskLifecycleStore('agent-tab')}
+        services={createWorkbenchServices()}
+        tab={{
+          id: 'agent',
+          kind: 'agent',
+          title: 'Agent',
+          contentRoute: '/app/wegent/resource-library?type=agent',
+          fixed: true,
+        }}
+        user={{ id: 1, user_name: 'alice', email: 'a@b.c' }}
+      />
+    )
+    const frame = screen.getByTestId('app-iframe-wegent')
+    const url = new URL(frame.getAttribute('data-src')!)
+    expect(url.pathname).toBe('/login/oidc')
+    expect(url.searchParams.get('access_token')).toBe('test-token')
+    expect(url.searchParams.get('redirect')).toBe('/resource-library?type=agent')
+    expect(url.searchParams.get('wework_embed')).toBe('1')
+    expect(frame).not.toHaveClass('app-view-surface')
   })
 
   test('keeps the task tab mounted and refreshes work only on a change event', async () => {
@@ -19566,6 +19611,48 @@ describe('WorkbenchProvider runtime tasks', () => {
     await waitFor(() => expect(screen.getByTestId('assistant-stopped-notice')).toBeInTheDocument())
     expect(screen.getByTestId('assistant-stopped-notice')).toHaveTextContent('已停止')
   })
+
+  test.each([false, true])(
+    'sends a recovering Goal follow-up without a guidance turn (running=%s)',
+    async running => {
+      const work = createRuntimeWork()
+      Object.assign(work.projects[0].deviceWorkspaces[0].tasks[0], {
+        runtime: 'codex',
+        running,
+        goalStatus: 'active',
+        goalExecutionStatus: 'recovering',
+      })
+      const api = createRuntimeWorkApiMock({
+        listRuntimeWork: vi.fn().mockResolvedValue(work),
+        getRuntimeGoal: vi.fn().mockResolvedValue({
+          accepted: true,
+          goal: createRuntimeGoal({ status: 'active' }),
+        }),
+        getRuntimeTranscript: vi.fn().mockResolvedValue({
+          taskId: 'runtime-a',
+          workspacePath: '/workspace/project-alpha',
+          runtime: 'codex',
+          messages: [],
+        }),
+      })
+      renderWorkbench(
+        <>
+          <RuntimeOpenProbe />
+          <FollowUpProbe />
+        </>,
+        createWorkbenchServices({ runtimeWorkApi: api as WorkbenchServices['runtimeWorkApi'] })
+      )
+      await userEvent.click(await screen.findByText('open runtime a'))
+      await waitFor(() =>
+        expect(screen.getByTestId('current-runtime-task-running')).toHaveTextContent('running')
+      )
+      await userEvent.click(screen.getByText('set follow-up'))
+      await userEvent.click(screen.getByTestId('capture-idle-follow-up-send'))
+      await userEvent.click(screen.getByText('send follow-up as guidance'))
+      await waitFor(() => expect(api.sendRuntimeMessage).toHaveBeenCalledTimes(1))
+      expect(api.guideRuntimeTask).not.toHaveBeenCalled()
+    }
+  )
 
   test('sends queued guidance through native runtime guidance without DB task context', async () => {
     let streamHandlers: ChatStreamHandlers = {}

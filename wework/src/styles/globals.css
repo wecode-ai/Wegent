@@ -67,6 +67,20 @@ body[data-wework-debug-panel-expanded] .electron-titlebar-drag-region {
   color: rgb(var(--color-sidebar-text-primary));
 }
 
+/* DSH loads the core app entry independently of its extracted stylesheets. */
+.wework-collaboration-desktop.collaboration-platform-app {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  background: transparent;
+}
+
+.wework-collaboration-desktop .collaboration-platform-sidebar {
+  height: 100%;
+  background: transparent;
+  border: 0;
+}
+
 /* Chromium can omit promoted sidebar overlays from the active dialog's backdrop filter. */
 [data-workspace-tab-content]:not([inert])
   [data-testid='desktop-workbench-surface']:not([aria-hidden='true']):has(
@@ -2224,4 +2238,15 @@ button.plugin-market-card-menu:active {
 .plugin-market-card-install-status svg {
   width: 17px;
   height: 17px;
+}
+
+.sidebar-worklists-viewport[data-show-task-numbers] {
+  counter-reset: sidebar-task;
+}
+
+.sidebar-worklists-viewport[data-show-task-numbers]
+  [data-sidebar-shortcut-task]:not([inert] *, [aria-hidden='true'] *)::before {
+  counter-increment: sidebar-task;
+  content: counter(sidebar-task) / '';
+  @apply mr-1.5 shrink-0 rounded bg-muted px-1 text-xs font-medium tabular-nums text-text-secondary;
 }

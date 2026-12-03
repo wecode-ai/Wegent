@@ -291,7 +291,7 @@ impl LocalTaskStore {
                 | "error"
         );
         let candidate_tasks = {
-            let mut statement = transaction.prepare(
+            let mut statement = transaction.prepare_cached(
                 "UPDATE loop_items
                  SET metadata = json_set(
                          COALESCE(metadata, '{}'),
@@ -333,8 +333,25 @@ impl LocalTaskStore {
                 ],
                 |row| row.get::<_, Option<String>>(0),
             )?;
-            rows.filter_map(Result::transpose)
-                .collect::<Result<std::collections::BTreeSet<_>, _>>()?
+            let candidates = rows
+                .filter_map(Result::transpose)
+                .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+            if std::env::var_os("WEWORK_PROFILE_BOUND_TASK_REFRESH").is_some() {
+                crate::logging::log_executor_event(
+                    "bound task status lookup",
+                    &[
+                        ("task_id", task_id.to_owned()),
+                        ("execution_status", execution_status.to_owned()),
+                        (
+                            "sqlite_vm_steps",
+                            statement
+                                .reset_status(rusqlite::StatementStatus::VmStep)
+                                .to_string(),
+                        ),
+                    ],
+                );
+            }
+            candidates
         };
         let mut changed_tasks = Vec::new();
         for item_id in candidate_tasks {

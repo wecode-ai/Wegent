@@ -1,5 +1,11 @@
 import * as desktopHost from '@/api/dsh/desktopHost'
 import { createModelCatalog } from '@/api/hybrid/modelCatalog'
+import { resolvePluginAssetUrl } from '@/components/plugins/plugin-assets'
+import {
+  consumePluginTrial,
+  pluginTrialInput,
+  queuePluginTrial,
+} from '@/features/plugins/pluginTrial'
 import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { useStandInConversationModel } from '@/features/todo/useStandInConversationModel'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
@@ -9,6 +15,7 @@ import {
   type RunnerModel,
   type WorkspaceStandInSettings,
 } from '@wegent/collaboration'
+import { toInstalledPlugin } from '@wegent/chat-core/codex-installed-plugins'
 import type { ConversationModelControls } from '@/components/layout/workspace-panels/conversationModelControls'
 import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
 import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
@@ -74,17 +81,20 @@ import type {
   ProjectWorkControls,
 } from './ChatInput'
 import { ChatInput } from './ChatInput'
+import { bindComposerAppsSource } from './composer/composerAppsSnapshot'
 
 function ControlledChatInput({
   onSubmit = vi.fn(),
   projectChat,
   variant,
+  initialValue = '',
 }: {
   onSubmit?: (valueOverride?: string, options?: ChatSubmitOptions) => void
   projectChat?: ProjectChatControls
   variant?: 'compact' | 'desktop'
+  initialValue?: string
 }) {
-  const [value, setValue] = useState('')
+  const [value, setValue] = useState(initialValue)
 
   return (
     <ChatInput
@@ -2888,7 +2898,7 @@ describe('ChatInput', () => {
     }
   )
 
-  test('shows three common plugin tasks and keeps additional tasks secondary', async () => {
+  test('shows three common plugin tasks and keeps additional tasks secondary', async context => {
     const dismissTrialGuide = vi.fn()
     const onSubmit = vi.fn()
     const trialTemplates = Array.from({ length: 4 }, (_, index) => ({
@@ -2896,19 +2906,33 @@ describe('ChatInput', () => {
       path: `scenario-${index + 1}`,
       description: `Prompt ${index + 1}`,
     }))
+    const iconPath = '/fixture/plugins/documents/assets/icon.svg'
+    const plugin = toInstalledPlugin(
+      { name: 'local-icons', path: '/fixture/marketplace', plugins: [] },
+      {
+        id: 'documents@local-icons',
+        name: 'documents',
+        installed: true,
+        enabled: true,
+        interface: { displayName: 'Documents', logo: iconPath },
+      },
+      null,
+      key => key
+    )
+    expect(queuePluginTrial(plugin)).toBe(true)
+    const trial = consumePluginTrial()!
+    context.onTestFinished(bindComposerAppsSource(() => [trial.app!]))
+    const input = pluginTrialInput({ ...plugin, spec: { ...plugin.spec, interface: null } })!
+    const iconUrl = `/wework/executor/v1/plugin-image?path=${encodeURIComponent(iconPath)}`
 
     render(
       <ControlledChatInput
         variant="desktop"
+        initialValue={input}
         onSubmit={onSubmit}
         projectChat={projectChatControls({
           trialPluginName: 'Documents',
-          trialPluginApp: {
-            id: 'plugin:documents',
-            name: 'Documents',
-            pluginKey: 'documents',
-            logoUrl: 'https://example.com/documents.png',
-          },
+          trialPluginApp: trial.app,
           trialTemplates,
           dismissTrialGuide,
         })}
@@ -2917,10 +2941,25 @@ describe('ChatInput', () => {
 
     expect(screen.getByTestId('plugin-trial-template-strip')).toBeInTheDocument()
     expect(screen.getByText('Documents 可以这样用')).toBeInTheDocument()
-    expect(screen.getByTestId('plugin-trial-plugin-icon').querySelector('img')).toHaveAttribute(
-      'src',
-      'https://example.com/documents.png'
-    )
+    expect([
+      screen.getByTestId('plugin-trial-plugin-icon').querySelector('img')?.getAttribute('src'),
+      screen
+        .getByTestId('composer-plugin-chip-documents')
+        .querySelector('img')
+        ?.getAttribute('src'),
+    ]).toEqual([iconUrl, iconUrl])
+    expect(resolvePluginAssetUrl(iconUrl)).toBe(iconUrl)
+    for (const source of [
+      '/fixture/plugins/documents/icon.svg',
+      '/wework/executor/v1/plugin-image-other?path=icon.svg',
+      '/wework/executor/v1/plugin-image?other=icon.svg',
+      '/wework/executor/v1/plugin-image?path=',
+      '/wework/executor/v1/plugin-image?path=first.svg&path=second.svg',
+    ]) {
+      expect(resolvePluginAssetUrl(source)).toBe(
+        `/wework/executor/v1/plugin-image?path=${encodeURIComponent(source)}`
+      )
+    }
     expect(screen.getByTestId('plugin-trial-recommendation-title')).toHaveTextContent('Scenario 1')
     expect(screen.getAllByTestId('plugin-trial-template-card')).toHaveLength(2)
     expect(screen.queryByText('Scenario 4')).not.toBeInTheDocument()
@@ -2933,12 +2972,12 @@ describe('ChatInput', () => {
     await userEvent.click(screen.getByText('Scenario 4'))
     expect(
       (screen.getByTestId('chat-message-input') as HTMLElement & { value: string }).value
-    ).toBe('Prompt 4 ')
+    ).toBe(`${input.trim()} Prompt 4 `)
 
     await userEvent.click(screen.getByTestId('plugin-trial-recommendation-apply'))
     expect(
       (screen.getByTestId('chat-message-input') as HTMLElement & { value: string }).value
-    ).toBe('Prompt 1 ')
+    ).toBe(`${input.trim()} Prompt 1 `)
     expect(onSubmit).not.toHaveBeenCalled()
 
     await userEvent.click(screen.getByTestId('plugin-trial-template-dismiss'))

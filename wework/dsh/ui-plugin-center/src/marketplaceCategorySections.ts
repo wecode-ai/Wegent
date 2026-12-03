@@ -7,6 +7,13 @@ export type MarketplaceCategorySection = {
   flat?: boolean
 }
 
+interface CategoryLabels {
+  featured: string
+  other: string
+  all: string
+  builtin?: string
+}
+
 const FLAT_MARKETPLACE_MAX_ITEMS = 8
 const LARGE_MARKETPLACE_MIN_ITEMS = 17
 const MIN_MEANINGFUL_CATEGORY_ITEMS = 2
@@ -56,11 +63,7 @@ export function previewMarketplaceSectionItems(
 
 export function groupMarketplaceItemsByCategory(
   items: PluginMarketplaceItem[],
-  labels: {
-    featured: string
-    other: string
-    all: string
-  }
+  labels: CategoryLabels
 ): MarketplaceCategorySection[] {
   if (items.length === 0) return []
 
@@ -101,7 +104,7 @@ export function groupMarketplaceItemsByCategory(
   for (const category of categoryOrder) {
     sections.push({
       key: categorySectionKey(category),
-      title: category,
+      title: category === 'Built-in Plugins' ? (labels.builtin ?? category) : category,
       items: byCategory.get(category) ?? [],
     })
   }
@@ -121,11 +124,7 @@ function flatMarketplaceSection(
 
 function categorySortedFlatMarketplaceSection(
   items: PluginMarketplaceItem[],
-  labels: {
-    featured: string
-    other: string
-    all: string
-  }
+  labels: CategoryLabels
 ): MarketplaceCategorySection[] {
   const categorySortedItems = groupMarketplaceItemsByCategory(items, labels).flatMap(
     section => section.items
@@ -141,11 +140,7 @@ function categorySortedFlatMarketplaceSection(
  */
 export function groupMarketplaceItemsAdaptively(
   items: PluginMarketplaceItem[],
-  labels: {
-    featured: string
-    other: string
-    all: string
-  },
+  labels: CategoryLabels,
   options: { forceFlat?: boolean } = {}
 ): MarketplaceCategorySection[] {
   if (options.forceFlat) {

@@ -77,6 +77,58 @@ fn cleanup_removes_orphaned_worktree_residue_after_git_removal() {
 }
 
 #[test]
+fn cleanup_handles_pruned_and_reused_registrations() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    super::tests::initialize_repository(&source);
+    super::tests::run_git(&source, &["config", "worktree.useRelativePaths", "true"]);
+    let manager = WorktreeManager::new(root.path().join("runtime-work/worktrees.json"));
+    manager
+        .update_settings(WorktreeSettingsPatch {
+            worktree_root: Some(root.path().join("managed").display().to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    for reuse in [false, true] {
+        let record = manager.prepare(&source, "archived", None, false).unwrap();
+        let path = Path::new(&record.path);
+        let moved = root.path().join("moved");
+        fs::rename(path, &moved).unwrap();
+        super::tests::run_git(&source, &["worktree", "prune", "--expire", "now"]);
+        fs::rename(&moved, path).unwrap();
+        let live = root.path().join("live/source");
+        if reuse {
+            super::tests::run_git(
+                &source,
+                &["worktree", "add", "--detach", live.to_str().unwrap()],
+            );
+            assert_eq!(
+                git_output(&live, &["rev-parse", "--absolute-git-dir"], None).unwrap(),
+                git_output(path, &["rev-parse", "--absolute-git-dir"], None).unwrap()
+            );
+            fs::write(live.join("unsaved"), "keep").unwrap();
+        }
+        assert!(manager.delete(path, true).is_err());
+        assert!(path.is_dir());
+        manager.delete(path, false).unwrap();
+        assert!(!path.exists());
+        assert!(!manager
+            .load()
+            .records
+            .contains_key(&normalized_path_key(path)));
+        if reuse {
+            assert_eq!(fs::read_to_string(live.join("unsaved")).unwrap(), "keep");
+            super::tests::run_git(&live, &["status", "--porcelain"]);
+            super::tests::run_git(
+                &source,
+                &["worktree", "remove", "--force", live.to_str().unwrap()],
+            );
+        }
+    }
+}
+
+#[test]
 fn snapshot_cleanup_preserves_recreated_residue_without_git_metadata() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("source");

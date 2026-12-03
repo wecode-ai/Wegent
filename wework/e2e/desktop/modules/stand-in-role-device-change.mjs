@@ -115,6 +115,13 @@ export async function verifyStandInRoleDeviceChange({
   assert.equal(remainingBindings[0].device_id, originalBindings[0].device_id)
   assert.equal(remainingBindings[0].task_id, existingTask)
   await withCloudRuntimeRequest(environment, async remoteRpc => {
+    const targetTaskId = bindings[0].task_id
+    const targetTask = await until(
+      () => remoteRpc('runtime.tasks.get', { taskId: targetTaskId }, target.device_id),
+      value => value.task?.status === 'done' && !value.task.running && value.task.threadId,
+      'The assigned task must settle on the newly selected cloud device'
+    )
+    assert.equal(targetTask.task.taskId, targetTaskId)
     const readTarget = () =>
       remoteRpc('runtime.stand_in.personal.get', { userId: user.id }, target.device_id)
     const transferred = findRole(await readTarget())

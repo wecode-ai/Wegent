@@ -27,8 +27,10 @@ use super::util::string_field;
 use tools::{parse_tool_spec, resolve_auth_tool, LocalAuthToolSpec};
 
 mod commands;
+pub(crate) use commands::run_configuration_command;
 use commands::run_plugin_command;
 mod resolution;
+pub(crate) use resolution::resolve_installed_plugin_root;
 use resolution::resolve_request;
 mod connection_tools;
 mod diagnostics;

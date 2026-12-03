@@ -11,6 +11,7 @@ import {
 } from '@/features/cloud-connection/cloudConnectionStorage'
 import { installedItem, item } from '@/features/plugins/pluginMarketplaceCache.test-fixtures'
 import { mergeMarketplaceCatalog } from '@/components/plugins/marketplaceCatalogMerge'
+import { isBundledMarketplacePlugin } from '@/components/plugins/pluginSourcePresentation'
 import { mergeInstalledPlugins } from '@/components/plugins/installedPluginMerge'
 import { requiresPluginInstallWarning } from '@/components/plugins/pluginDistribution'
 import {
@@ -33,8 +34,35 @@ vi.mock('@/desktop/localExecutor', async importOriginal => ({
   ...(await importOriginal<typeof import('@/desktop/localExecutor')>()),
   getKnownLocalExecutorDeviceId: () => mocks.device,
   getKnownLocalExecutorRuntimeInstanceId: () => 'test-runtime',
-  getInitializedBundledPluginMarketplace: () => ({ defaultPluginNames: ['bundled'] }),
+  getInitializedBundledPluginMarketplace: () => ({
+    id: 'wework-personal',
+    path: '/personal',
+    defaultPluginNames: ['bundled'],
+  }),
 }))
+
+test('retains a trusted bundled card beside a same-name personal cloud listing', () => {
+  const cloud = item({
+    id: 42,
+    name: 'bundled',
+    latestReleaseId: 7,
+    visibility: 'personal',
+    accessRole: 'owner',
+  })
+  const local = item({
+    id: 'bundled@wework-personal',
+    name: 'bundled',
+    manifest: {
+      marketplaceId: 'wework-personal',
+      marketplacePath: '/bundled',
+    },
+  })
+  const merged = mergeMarketplaceCatalog([cloud], [local], [])
+  expect(merged.map(plugin => plugin.id)).toEqual([42, 'bundled@wework-personal'])
+  expect(merged[0]).toEqual(cloud)
+  expect(isBundledMarketplacePlugin(merged[0])).toBe(false)
+  expect(isBundledMarketplacePlugin(merged[1])).toBe(true)
+})
 
 vi.mock('@/components/plugins/workspace/marketplaceWorkspaceHelpers', async importOriginal => ({
   ...(await importOriginal<
@@ -53,6 +81,62 @@ const first = installedItem('local-first', 'wework-personal', 'first').raw
 const second = installedItem('local-second', 'wework-personal', 'second').raw
 const cloudRelease = (name: string, id: number) =>
   item({ id, name, visibility: 'personal', accessRole: 'owner', latestReleaseId: id + 100 })
+
+test('blocks built-in deletion before confirmation while allowing a same-name cloud record and other source', async () => {
+  const deleteSource = vi.fn()
+  const deleteCloud = vi.fn()
+  const uninstall = vi.fn()
+  const view = renderHook(() =>
+    usePluginWorkspaceDeletion({
+      cloudMarketplaceAvailable: false,
+      cloudToken: null,
+      catalog: {
+        captureScope: () => () => true,
+        getSnapshot: () => ({ installedPlugins: [] }),
+        showNotice: vi.fn(),
+      },
+      localPluginApi: { deletePersonalPlugin: deleteSource, uninstallInstalledPlugin: uninstall },
+      pluginApi: {
+        getMarketplacePluginDeleteImpact: async () => ({ impactRevision: 'current' }),
+        deleteMarketplacePlugin: deleteCloud,
+      },
+      publicationRequests: [],
+      publications: {},
+      setSelectedPluginId: () => {},
+      setSelectedMarketplacePluginId: () => {},
+      refreshLocalMarketplace: () => {},
+      t: (key: string) => key,
+      marketplaceCacheKeyValue: 'personal-install/builtin-delete',
+    } as unknown as Parameters<typeof usePluginWorkspaceDeletion>[0])
+  )
+  const source = { pluginName: 'bundled', displayName: 'Bundled', marketplacePath: '/personal' }
+  await act(async () => view.result.current.requestDeletePersonalPlugin(source))
+  expect(view.result.current.pendingPersonalPluginDelete).toBeNull()
+  expect(deleteSource).not.toHaveBeenCalled()
+  expect(uninstall).not.toHaveBeenCalled()
+  await act(async () =>
+    view.result.current.requestDeletePersonalPlugin({ ...source, cloudPluginId: 42 })
+  )
+  expect(view.result.current.pendingPersonalPluginDelete?.deleteLocalSource).toBe(false)
+  await act(async () => view.result.current.confirmDeletePersonalPlugin())
+  expect(deleteCloud).toHaveBeenCalledOnce()
+  expect(deleteSource).not.toHaveBeenCalled()
+  await act(async () =>
+    view.result.current.requestDeletePersonalPlugin({ ...source, marketplacePath: '/other' })
+  )
+  const pending = view.result.current.pendingPersonalPluginDelete!
+  await act(async () =>
+    view.result.current.setPendingPersonalPluginDelete({ ...pending, marketplacePath: '/personal' })
+  )
+  await act(async () => view.result.current.confirmDeletePersonalPlugin())
+  expect(view.result.current.pendingPersonalPluginDelete).toBeNull()
+  expect(deleteSource).not.toHaveBeenCalled()
+  await act(async () =>
+    view.result.current.requestDeletePersonalPlugin({ ...source, marketplacePath: '/other' })
+  )
+  await act(async () => view.result.current.confirmDeletePersonalPlugin())
+  expect(deleteSource).toHaveBeenCalledExactlyOnceWith('bundled', '/other')
+})
 
 test.each([
   {
@@ -409,6 +493,41 @@ test.each([
     expect(onInstalled).not.toHaveBeenCalled()
   }
 })
+
+test.each(['author_source', 'package'])(
+  'checks %s provenance when repairing a legacy author link',
+  async materialization => {
+    const { local, schedule } = fixture()
+    const source = {
+      ...first,
+      spec: { ...first.spec, sourcePayload: { marketplacePath: '/personal' } },
+    }
+    const store = {
+      ...first,
+      spec: {
+        ...first.spec,
+        sourcePayload: { managedByWegent: true, cloudPluginId: 17, materialization },
+      },
+    }
+    local.listInstalledPlugins.mockResolvedValue({
+      items: [store],
+      sourceReads: {
+        personal: { status: 'fulfilled', items: [source] },
+        store: { status: 'fulfilled', items: [store] },
+      },
+    })
+    mocks.list.mockResolvedValue({ items: [cloudRelease('first', 17)] })
+    expect(
+      await schedule(
+        { marketplacePath: '/personal', pluginName: 'first' },
+        { id: 17, name: 'first' }
+      )
+    ).toBe(materialization === 'author_source')
+    expect(local.linkPersonalPluginRelease).toHaveBeenCalledTimes(
+      materialization === 'author_source' ? 1 : 0
+    )
+  }
+)
 
 test('removal waits for its own in-flight account record and cancels later work', async () => {
   const { schedule, local, onInstalled } = fixture()

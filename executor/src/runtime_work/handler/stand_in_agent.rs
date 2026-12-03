@@ -47,19 +47,14 @@ impl RuntimeWorkRpcHandler {
         config: &mut Value,
     ) -> Result<Value, AppIpcError> {
         let review = config["reviewModel"].clone();
-        if review["model"].is_object() {
-            config["model"] = review["model"].clone();
-        }
-        if review["model"].is_object() || review["modelOptions"].is_object() {
-            config["modelOptions"] = review["modelOptions"].clone();
-        }
+        apply_background_model(config, &review);
         self.prepare_background_stand_in_execution(payload, config)
             .await
     }
 
     pub(super) async fn normalize_stand_in_agent(
         &self,
-        mut agent: Value,
+        agent: Value,
     ) -> Result<Value, AppIpcError> {
         if !matches!(agent["runtime"].as_str(), Some("codex" | "claude_code")) {
             return Err(AppIpcError::new(
@@ -67,6 +62,13 @@ impl RuntimeWorkRpcHandler {
                 "Choose a Codex or Claude Code agent",
             ));
         }
+        self.normalize_stand_in_agent_policy(agent).await
+    }
+
+    async fn normalize_stand_in_agent_policy(
+        &self,
+        mut agent: Value,
+    ) -> Result<Value, AppIpcError> {
         if !agent["execution_policy"].is_object() || !agent["model_policy"].is_object() {
             return Err(AppIpcError::new(
                 "agent_configuration_required",
@@ -102,6 +104,15 @@ impl RuntimeWorkRpcHandler {
             agent["execution_policy"]["environment_id"] = json!(self.device_id);
         }
         Ok(agent)
+    }
+}
+
+pub(super) fn apply_background_model(config: &mut Value, review: &Value) {
+    if review["model"].is_object() {
+        config["model"] = review["model"].clone();
+    }
+    if review["model"].is_object() || review["modelOptions"].is_object() {
+        config["modelOptions"] = review["modelOptions"].clone();
     }
 }
 
@@ -147,11 +158,7 @@ pub(super) fn resolve_stand_in_routing(
 ) -> Result<(), AppIpcError> {
     if let Some(model) = selected_model {
         let fixed = &agent["model_policy"];
-        if fixed["mode"] == "fixed"
-            && ["runtime", "provider", "model_id", "cloud_model"]
-                .iter()
-                .any(|key| model[*key] != fixed["model"][*key])
-        {
+        if fixed["mode"] == "fixed" && !matches_fixed_model(model, &fixed["model"]) {
             return Err(AppIpcError::new(
                 "agent_model_conflict",
                 "The selected agent requires its fixed model",
@@ -165,6 +172,20 @@ pub(super) fn resolve_stand_in_routing(
     payload["runnerSelection"] = json!({"execution_policy":{"mode":"fixed","environment_id":device},"model":selected_model.unwrap_or(default_model)});
     crate::task_runtime::runner_routing::resolve_pending(payload, Some(catalog), device)
         .map_err(settings_error)
+}
+
+fn matches_fixed_model(selected: &Value, fixed: &Value) -> bool {
+    if fixed["source"] == "cloud" {
+        // The picker identifies a cloud resource, while a saved policy also
+        // records its upstream provider and model name.
+        return selected["source"] == "cloud"
+            && selected["runtime"] == fixed["runtime"]
+            && fixed["cloud_model"].is_object()
+            && selected["cloud_model"] == fixed["cloud_model"];
+    }
+    ["runtime", "provider", "model_id", "cloud_model"]
+        .iter()
+        .all(|key| selected[*key] == fixed[*key])
 }
 
 pub(super) fn default_stand_in_model<'a>(catalog: &'a Value, runtime: &str) -> Option<&'a Value> {
@@ -233,6 +254,23 @@ pub(super) fn cloud_agent_profile(row: &Value) -> Result<Value, AppIpcError> {
 #[cfg(test)]
 mod background_model_tests {
     use super::*;
+
+    #[test]
+    fn fixed_cloud_models_match_the_resource_and_runtime() {
+        let fixed = json!({"runtime":"codex","provider":"openai","model_id":"upstream",
+            "source":"cloud","cloud_model":{"name":"project-model","type":"public",
+                "namespace":"default","resource_user_id":0}});
+        let mut selected = fixed.clone();
+        selected["provider"] = json!("cloud_gateway");
+        selected["model_id"] = json!("project-model");
+        assert!(matches_fixed_model(&selected, &fixed));
+
+        selected["cloud_model"]["resource_user_id"] = json!(7);
+        assert!(!matches_fixed_model(&selected, &fixed));
+        selected["cloud_model"] = fixed["cloud_model"].clone();
+        selected["runtime"] = json!("claude_code");
+        assert!(!matches_fixed_model(&selected, &fixed));
+    }
 
     fn catalog() -> Value {
         json!({"models":[
