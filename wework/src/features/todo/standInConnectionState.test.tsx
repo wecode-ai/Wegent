@@ -102,6 +102,50 @@ const makeBindingStore = () => {
   )
 }
 
+it('refreshes source readiness until pending intake becomes active', async () => {
+  const cloudAccount = makeAccount('cloud-1')
+  const profile: PersonalStandInSettings = {
+    userId: 1,
+    executionDeviceId: 'cloud-1',
+    version: 1,
+    roles: [],
+    initializingSources: ['Inbox'],
+  }
+  const personalGet = vi.fn<StandInExecutorApi['personalGet']>().mockResolvedValue(profile)
+  const services = {
+    standInApi: { personalGet, binding: makeBindingStore() },
+    personalAssistantAccountApi: { get: async () => cloudAccount },
+    getLocalRuntimeSidebarIdentity: async () => ({ deviceId: 'local' }),
+  } as unknown as WorkbenchServices
+  const source = createStandInInstanceSource({
+    services,
+    api: services.standInApi,
+    ...account,
+    accountMode: true,
+    accountNavigationOnly: true,
+  })
+  vi.useFakeTimers()
+  const unsubscribe = source.subscribe(
+    { account: cloudAccount, active: true, connected: true, devices: [cloudDevice('cloud-1')] },
+    () => {}
+  )
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    expect(source.getSnapshot().binding?.status).toBe('active')
+    expect(source.getSnapshot().initializingSources).toEqual(['Inbox'])
+
+    personalGet.mockResolvedValue({ ...profile, version: 2, initializingSources: undefined })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(source.getSnapshot().initializingSources).toBeUndefined()
+    const reads = personalGet.mock.calls.length
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(personalGet).toHaveBeenCalledTimes(reads)
+  } finally {
+    unsubscribe()
+    vi.useRealTimers()
+  }
+})
+
 it('restores the saved project draft after undoing scope edits on legacy roles', () => {
   const legacy: ProjectSource = {
     enabled: false,

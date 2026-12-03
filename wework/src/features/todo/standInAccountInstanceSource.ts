@@ -158,13 +158,32 @@ export function createAccountStandInInstanceSource({
     | undefined
   let abandonedActivation: { deviceId: string; binding: StandInInstanceBinding } | undefined
   let pendingSetup: Promise<void> | undefined
+  let readinessRefresh: ReturnType<typeof setTimeout> | undefined
+  const scheduleReadinessRefresh = () => {
+    clearTimeout(readinessRefresh)
+    readinessRefresh = undefined
+    if (
+      listeners.size &&
+      observation?.active &&
+      !snapshot.busy &&
+      snapshot.binding?.status === 'active' &&
+      snapshot.initializingSources?.length
+    ) {
+      readinessRefresh = setTimeout(() => void read(), 5_000)
+    }
+  }
   const publish = (patch: Partial<InstanceSnapshot>) => {
     snapshot = { ...snapshot, ...patch }
+    scheduleReadinessRefresh()
     for (const listener of listeners) listener()
   }
   const publishBinding = (binding: StandInInstanceBinding) =>
     publish({
       binding,
+      initializingSources:
+        binding.status === 'active' && binding.target
+          ? profileFor(binding.target)?.initializingSources
+          : undefined,
       ...(binding.status !== 'unbound' ? { setupTarget: undefined, entryFailure: undefined } : {}),
       ...(binding.status !== 'stopped' || !sameTarget(snapshot.binding?.target, binding.target)
         ? { stoppedProfile: undefined }
@@ -1003,6 +1022,7 @@ export function createAccountStandInInstanceSource({
         stopStateChanged
       if (!previous || previous.active !== owner.active || previous.entry !== owner.entry)
         activation++
+      scheduleReadinessRefresh()
       if (changed) {
         readRevision++
         if (owner.active && !snapshot.busy) void read()
@@ -1011,6 +1031,7 @@ export function createAccountStandInInstanceSource({
       }
       return () => {
         listeners.delete(listener)
+        if (!listeners.size) scheduleReadinessRefresh()
         queueMicrotask(() => {
           if (listeners.size) return
           readRevision++

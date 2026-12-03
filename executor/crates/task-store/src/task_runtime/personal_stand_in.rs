@@ -995,6 +995,7 @@ impl LocalTaskStore {
             object.remove("teamImportVersion");
             object.remove("portableTeam");
             object.remove("autoSelect");
+            object.remove("initializingSources");
         }
         let roles = value["roles"]
             .as_array()

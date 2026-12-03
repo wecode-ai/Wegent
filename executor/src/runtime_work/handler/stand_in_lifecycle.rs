@@ -113,7 +113,7 @@ impl RuntimeWorkRpcHandler {
                 .stand_in_lifecycle_gate
                 .lock()
                 .expect("stand-in lifecycle gate poisoned");
-            let settings = store
+            let mut settings = store
                 .transition_personal_stand_in_with_version(
                     user,
                     &self.device_id,
@@ -122,7 +122,11 @@ impl RuntimeWorkRpcHandler {
                     self.stand_in_binding_instance(),
                 )
                 .map_err(settings_error)?;
-            if operation == "start" || settings["lifecycle"]["status"] == "stopped" {
+            if operation == "start" {
+                self.project_ordered_source_readiness(&mut settings);
+                return Ok(settings);
+            }
+            if settings["lifecycle"]["status"] == "stopped" {
                 return Ok(settings);
             }
             let tasks = self

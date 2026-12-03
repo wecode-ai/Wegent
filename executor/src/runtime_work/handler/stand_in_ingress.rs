@@ -25,6 +25,18 @@ pub(super) struct ConnectionSubscribers {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn project_ordered_source_readiness(&self, settings: &mut Value) {
+        let pending = stand_in_identities(settings)
+            .iter()
+            .filter(|role| self.stand_in_role_runs_here(role))
+            .flat_map(pending_ordered_sources)
+            .filter_map(|source| source["name"].as_str().map(str::to_owned))
+            .collect::<std::collections::BTreeSet<_>>();
+        if !pending.is_empty() {
+            settings["initializingSources"] = json!(pending);
+        }
+    }
+
     pub(super) fn start_connection_dispatcher(&self) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
@@ -134,16 +146,20 @@ impl RuntimeWorkRpcHandler {
             .map_err(settings_error)?
         {
             let user = settings["userId"].as_i64().unwrap_or_default();
-            if stand_in_identities(&settings)
-                .iter()
-                .filter(|identity| self.stand_in_role_runs_here(identity))
-                .any(|identity| pending_ordered_sources(identity).next().is_some())
-            {
-                if let Err(error) = self.reconcile_ordered_connections(&store, user).await {
-                    log_executor_event(
-                        "Stand-in source reconciliation deferred",
-                        &[("code", error.code)],
-                    );
+            for role in stand_in_identities(&settings) {
+                if !self.stand_in_role_runs_here(&role) {
+                    continue;
+                }
+                for source in pending_ordered_sources(&role) {
+                    if let Err(error) = self
+                        .reconcile_ordered_connection(&store, user, &role["id"], source)
+                        .await
+                    {
+                        log_executor_event(
+                            "Stand-in source reconciliation deferred",
+                            &[("code", error.code)],
+                        );
+                    }
                 }
             }
         }
@@ -241,13 +257,15 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
-    async fn reconcile_ordered_connections(
+    async fn reconcile_ordered_connection(
         &self,
         store: &LocalTaskStore,
         user: i64,
+        role_id: &Value,
+        pending: &Value,
     ) -> Result<(), AppIpcError> {
-        // Use the settings lock order and re-read after acquiring both locks. A stop or
-        // settings save cannot race with the remote receiver change for this profile.
+        // Re-read under the settings gates and release them between sources so
+        // one slow provider cannot keep the next stop behind other providers.
         let git = self.task_send_gate(&format!("stand-in-git-settings:{user}"));
         let _git = git.lock().await;
         let processing = self.task_send_gate(&format!("stand-in-processing:{user}"));
@@ -260,64 +278,43 @@ impl RuntimeWorkRpcHandler {
         }
         self.verify_local_stand_in_owner(user)?;
         let version = settings["version"].clone();
-        let mut changed = false;
-        for role in settings["roles"].as_array_mut().into_iter().flatten() {
-            if self.stand_in_role_runs_here(role) {
-                changed |= self
-                    .reconcile_ordered_sources(store, user, &version, role)
-                    .await?;
+        let role = if role_id == "@primary" {
+            settings.get_mut("primary")
+        } else {
+            settings
+                .get_mut("roles")
+                .and_then(Value::as_array_mut)
+                .and_then(|roles| roles.iter_mut().find(|role| role["id"] == *role_id))
+        };
+        let Some(source) = role
+            .filter(|role| role["enabled"] == true && self.stand_in_role_runs_here(role))
+            .and_then(|role| role.get_mut("connections"))
+            .and_then(Value::as_array_mut)
+            .and_then(|connections| connections.iter_mut().find(|source| **source == *pending))
+        else {
+            return Ok(());
+        };
+        let state = read_collection_state(store, user, source)?;
+        if collection_retry_pending(&state, &version) {
+            return Ok(());
+        }
+        let result = async {
+            self.prepare_ordered_connection_transport(source).await?;
+            self.initialize_ordered_connection(source).await
+        }
+        .await;
+        match result {
+            Ok(boundary) => source["boundary"] = boundary,
+            Err(error) => {
+                save_collection_result(store, user, source, &version, &state, Err(error))?
             }
         }
-        if let Some(primary) = settings.get_mut("primary") {
-            changed |= self
-                .reconcile_ordered_sources(store, user, &version, primary)
-                .await?;
-        }
-        if changed {
+        if *source != *pending {
             store
                 .save_personal_stand_in(user, &self.device_id, settings)
                 .map_err(settings_error)?;
         }
         Ok(())
-    }
-
-    async fn reconcile_ordered_sources(
-        &self,
-        store: &LocalTaskStore,
-        user: i64,
-        version: &Value,
-        role: &mut Value,
-    ) -> Result<bool, AppIpcError> {
-        if role["enabled"] != true {
-            return Ok(false);
-        }
-        let mut changed = false;
-        for source in role
-            .get_mut("connections")
-            .and_then(Value::as_array_mut)
-            .into_iter()
-            .flatten()
-            .filter(|source| needs_ordered_connection(source))
-        {
-            let state = read_collection_state(store, user, source)?;
-            if collection_retry_pending(&state, version) {
-                continue;
-            }
-            let previous = source.clone();
-            let result = async {
-                self.prepare_ordered_connection_transport(source).await?;
-                self.initialize_ordered_connection(source).await
-            }
-            .await;
-            match result {
-                Ok(boundary) => source["boundary"] = boundary,
-                Err(error) => {
-                    save_collection_result(store, user, source, version, &state, Err(error))?
-                }
-            }
-            changed |= *source != previous;
-        }
-        Ok(changed)
     }
 
     async fn poll_stand_in_connection_source(

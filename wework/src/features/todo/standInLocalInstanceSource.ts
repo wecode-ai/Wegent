@@ -30,6 +30,7 @@ export interface InstanceSnapshot {
   setupTarget?: StandInBindingTarget
   entryFailure?: { entry: StandInEntry; error: StandInEntryError }
   stoppedProfile?: PersonalStandInSettings
+  initializingSources?: string[]
   localDeviceId: string
   busy: boolean
   error: { cause: unknown; fallback: 'load_settings_failed' | 'save_settings_failed' } | null

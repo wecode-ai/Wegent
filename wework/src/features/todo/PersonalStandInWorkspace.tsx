@@ -608,6 +608,17 @@ function AccountStandInWorkspace({
   })
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="personal-stand-in-workspace">
+      {active && binding?.status === 'active' && Boolean(instance.initializingSources?.length) && (
+        <p
+          role="status"
+          data-testid="stand-in-sources-initializing"
+          className="shrink-0 px-5 py-2 text-sm text-text-secondary"
+        >
+          {t('standIn.instance.sources_initializing', {
+            sources: new Intl.ListFormat(i18n.language).format(instance.initializingSources ?? []),
+          })}
+        </p>
+      )}
       {failure && !entryError && (
         <div
           role="alert"

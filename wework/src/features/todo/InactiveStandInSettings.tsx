@@ -1,10 +1,11 @@
 import type { ComponentProps } from 'react'
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
-import { standInRoleName } from '@/api/personalStandIn'
+import { standInRoleName, type PersonalStandInSettings } from '@/api/personalStandIn'
+import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { StandInPrimaryProfile } from './StandInPrimaryProfile'
 import { StandInSettingsHeader, StandInSettingsError } from './StandInSettingsLayout'
 import { StandInSettingsPage, type StandInSettingsHandle } from './StandInSettingsPage'
@@ -20,15 +21,42 @@ type Props = Pick<
   onClose(): void
 }
 
+function requireInactiveSettings(settings: PersonalStandInSettings) {
+  if (settings.lifecycle?.status !== 'stopped' && settings.lifecycle?.status !== 'stopping') {
+    throw Object.assign(new Error('The Executor has not confirmed the stop'), {
+      code: 'stand_in_stop_unconfirmed',
+    })
+  }
+  return settings
+}
+
 export function InactiveStandInSettings({
   deviceId,
   localDeviceId,
   suspended,
   onClose,
+  services,
   ...props
 }: Props) {
   const { t } = useTranslation('common')
-  const settings = usePersonalStandIn(props.services, props.userId, deviceId)
+  const inactiveServices = useMemo<WorkbenchServices>(() => {
+    const api = services.standInApi
+    if (!api) return services
+    return {
+      ...services,
+      standInApi: {
+        ...api,
+        async personalGet(...args) {
+          return requireInactiveSettings(await api.personalGet(...args))
+        },
+        async personalSave(user, draft, ...args) {
+          // The Executor also checks this draft's profile version before applying it.
+          return api.personalSave(user, requireInactiveSettings(draft), ...args)
+        },
+      },
+    }
+  }, [services])
+  const settings = usePersonalStandIn(inactiveServices, props.userId, deviceId)
   const editor = useRef<StandInSettingsHandle>(null)
   const [selected, select] = useState<string>()
   const returnToList = () => select(undefined)
@@ -66,8 +94,8 @@ export function InactiveStandInSettings({
           settings.draft && (
             <StandInPrimaryProfile
               ref={editor}
-              api={props.services.standInApi}
-              services={props.services}
+              api={inactiveServices.standInApi}
+              services={inactiveServices}
               devices={props.devices}
               projects={props.projects}
               localDeviceId={localDeviceId}
@@ -94,6 +122,7 @@ export function InactiveStandInSettings({
         ) : selected ? (
           <StandInSettingsPage
             {...props}
+            services={inactiveServices}
             ref={editor}
             key={selected}
             initialDeviceId={deviceId}

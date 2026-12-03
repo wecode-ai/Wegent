@@ -671,6 +671,7 @@ impl RuntimeWorkRpcHandler {
                     .bindable_personal_teams(user, workspace_owner)
                     .map_err(settings_error)?);
             }
+            self.project_ordered_source_readiness(&mut settings);
             Ok(settings)
         }
     }

@@ -212,6 +212,7 @@ export interface PersonalStandInSettings {
   }
   bindableTeams?: { id: string; name: string }[]
   cloudDefinitionRevision?: string
+  initializingSources?: string[]
   userId: number
   executionDeviceId: string
   version: number

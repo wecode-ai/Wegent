@@ -6,21 +6,34 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
         let root = tempfile::tempdir().unwrap();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let recorded = calls.clone();
+        let initialization_started = Arc::new(tokio::sync::Notify::new());
+        let allow_initialization = Arc::new(tokio::sync::Notify::new());
+        let started = initialization_started.clone();
+        let proceed = allow_initialization.clone();
         let app = axum::Router::new().route(
                 "/wework/connections/v1/rpc",
                 axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
                     let mut recorded = recorded.lock().unwrap();
                     let method = body["method"].as_str().unwrap().to_owned();
                     recorded.push(method.clone());
+                    let wait_for_stop = body["input"]["id"] == "HOLD";
+                    let started = started.clone();
+                    let proceed = proceed.clone();
                     let response = match method.as_str() {
-                        "initialize" if recorded.len() == 1 => json!({"ok":false,
+                        "initialize" if recorded.len() == 1 && !wait_for_stop => json!({"ok":false,
                             "error":{"code":"email_connection_failed","message":"Mailbox unavailable"}}),
                         "initialize" => json!({"ok":true,"result":{"partition":"mailbox","sequence":50}}),
                         "collectObservation" => json!({"ok":true,"result":{"events":[],
                             "nextCheckpoint":{"cursor":51}}}),
                         _ => panic!("Unexpected connection operation {method}"),
                     };
-                    async move { axum::Json(response) }
+                    async move {
+                        if wait_for_stop {
+                            started.notify_one();
+                            proceed.notified().await;
+                        }
+                        axum::Json(response)
+                    }
                 }),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -68,7 +81,8 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
                 "version":marked["stoppingTargetGenerations"]["7:mac"]}),
             )
             .unwrap();
-        handler.personal_stand_in_lifecycle(start).await.unwrap();
+        let started = handler.personal_stand_in_lifecycle(start).await.unwrap();
+        assert_eq!(started["initializingSources"], json!(["Mailbox"]));
         assert!(calls.lock().unwrap().is_empty());
 
         handler.poll_ordered_connection_activations().await.unwrap();
@@ -78,6 +92,11 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
         assert_eq!(failure["error"]["code"], "email_connection_failed");
         assert_eq!(failure["error"]["retryable"], true);
         assert!(failure.get("checkpoint").is_none());
+        let pending = handler
+            .personal_stand_in_settings(json!({"userId":7}), false)
+            .await
+            .unwrap();
+        assert_eq!(pending["initializingSources"], json!(["Mailbox"]));
 
         handler.poll_ordered_connection_activations().await.unwrap();
         handler.poll_connection_stand_ins().await.unwrap();
@@ -96,6 +115,34 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
             &json!({"position":{"partition":"mailbox","sequence":50}})
         ));
         assert!(store.stand_in_source_errors(7).unwrap().is_empty());
+        let ready = handler
+            .personal_stand_in_settings(json!({"userId":7}), false)
+            .await
+            .unwrap();
+        assert!(ready.get("initializingSources").is_none());
+
+        let mut settings = saved;
+        let mut held_source = source.clone();
+        held_source["id"] = json!("HOLD");
+        let mut second_source = source;
+        second_source["id"] = json!("NEXT");
+        settings["primary"]["connections"] = json!([held_source, second_source]);
+        store.save_personal_stand_in(7, "mac", settings).unwrap();
+        calls.lock().unwrap().clear();
+        let activation = {
+            let handler = handler.clone();
+            tokio::spawn(async move { handler.poll_ordered_connection_activations().await })
+        };
+        tokio::time::timeout(Duration::from_secs(5), initialization_started.notified())
+            .await
+            .expect("The first source must begin initializing");
+        let stop = handler.personal_stand_in_lifecycle(json!({"userId":7,"operation":"stop"}));
+        let mut stop = std::pin::pin!(stop);
+        assert!(futures_util::poll!(stop.as_mut()).is_pending());
+        allow_initialization.notify_one();
+        assert_eq!(stop.await.unwrap()["lifecycle"]["status"], "stopped");
+        activation.await.unwrap().unwrap();
+        assert_eq!(*calls.lock().unwrap(), ["initialize"]);
         server.abort();
     });
 }

@@ -1035,6 +1035,25 @@ export function createDesktopScenario({
         localDevice,
         'Inventory changes never switch the saved primary device'
       )
+      // The recorded request is visible before the Executor applies the stop.
+      await rpc(control, 'runtime.stand_in.binding', {
+        operation: 'markStoppingWithGeneration',
+        target: { userId: USER, deviceId: localDevice },
+      })
+      await reloadMainWindow(control)
+      await control.command('waitFor', testId('stand-in-instance-stopping'), {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('clickWhenEnabled', testId('stand-in-inactive-settings-open'))
+      await control.command('waitFor', testId('stand-in-inactive-settings-reload'), {
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.equal(
+        await control.command('getElementCount', testId('stand-in-inactive-edit-primary')),
+        '0',
+        'An unacknowledged stop must not open device settings for editing'
+      )
+      await control.command('clickWhenEnabled', testId('stand-in-inactive-settings-close'))
       await stop(control)
       const openStoppedRoleSettings = async () => {
         await control.command('clickWhenEnabled', testId('stand-in-inactive-settings-open'))
