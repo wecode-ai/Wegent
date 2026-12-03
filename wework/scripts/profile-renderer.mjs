@@ -41,6 +41,7 @@ import {
 
 import { measureBoundRefresh, seedIssueHistory } from './profile-renderer-bound-refresh.mjs'
 import { concurrentPercent, cpuPercent, cpuSnapshot } from './profile-renderer-cpu.mjs'
+import { startExecutorSample } from './profile-renderer-executor-sample.mjs'
 
 const prompt = 'WEWORK_CPU_BENCHMARK_SINGLE_TASK'
 const prefix = 'RENDERER_CPU_BENCHMARK_STREAM_STARTED'
@@ -424,6 +425,7 @@ async function measureConcurrentTasks({
   startConcurrent,
   finishConcurrent,
   streamMilestones,
+  startPendingSample,
 }) {
   const origin = await control.command('getLocationOrigin', 'body')
   const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs, { origin })
@@ -550,6 +552,7 @@ async function measureConcurrentTasks({
   )
   await mark('concurrent-pending-start')
   const pendingSamples = [await sampleCpu()]
+  const pendingSample = startPendingSample?.()
   const refreshes = []
   const boundIssues = issues.slice(0, taskIds.length)
   const pendingActions = [...pendingGoalUpdatePieces, ...pendingScrollPieces].sort((a, b) => a - b)
@@ -588,6 +591,7 @@ async function measureConcurrentTasks({
   await mark('concurrent-pending-end')
   return {
     boundRefresh: { databaseIssueCount, refreshes },
+    executorPendingSample: pendingSample?.finish() ?? null,
     concurrentCpuSamples: { foreground: foregroundSamples, pending: pendingSamples },
     foregroundWindow: { before: foregroundBefore, after: foregroundAfter },
   }
@@ -655,6 +659,7 @@ export function createDesktopScenario({
   let finished = false
   let start
   let sampleCpu
+  let executorSample
   let readSingleTaskRendererMetrics
   let singleTaskStartMetrics
   let markSingleTask
@@ -704,6 +709,7 @@ export function createDesktopScenario({
       })
     },
     cleanup() {
+      executorSample?.cancel()
       startConcurrent.resolve()
     },
     async handleHttp(request, response, url) {
@@ -911,6 +917,7 @@ export function createDesktopScenario({
         threadTiming ? 'renderer-performance-timing.json' : 'renderer-performance.json'
       )
       let concurrentCpuEvidence = null
+      let executorPendingEvidence = null
       const finishRecording = () =>
         stopPerformanceRecording(
           client,
@@ -921,6 +928,7 @@ export function createDesktopScenario({
             ? (trace, profile) => ({
                 ...formatRendererThreadTiming(trace, pids, profile, rendererOrigin),
                 concurrentCpuSamples: concurrentCpuEvidence,
+                executorPendingSample: executorPendingEvidence ?? executorSample?.finish() ?? null,
               })
             : undefined
         )
@@ -1147,7 +1155,7 @@ export function createDesktopScenario({
         )
         await sampleHeap('settled')
         if (measureProcesses) await sampleProcesses('settled')
-        const { boundRefresh, concurrentCpuSamples, foregroundWindow } =
+        const { boundRefresh, concurrentCpuSamples, foregroundWindow, executorPendingSample } =
           await measureConcurrentTasks({
             control,
             workspacePath,
@@ -1164,7 +1172,12 @@ export function createDesktopScenario({
             startConcurrent,
             finishConcurrent,
             streamMilestones,
+            startPendingSample:
+              capture && threadTiming
+                ? () => (executorSample = startExecutorSample(executorPid))
+                : undefined,
           })
+        executorPendingEvidence = executorPendingSample
         concurrentCpuEvidence = concurrentCpuSamples
         await sampleHeap('ten-tasks')
         const measuredToolsSent = [...measuredBatches.values()].reduce(
@@ -1252,6 +1265,7 @@ export function createDesktopScenario({
           )
         }
       } finally {
+        executorSample?.cancel()
         try {
           if (probingTurnUpdates) await evaluate('window.__weworkProfileTurnUpdates?.stop()')
         } finally {

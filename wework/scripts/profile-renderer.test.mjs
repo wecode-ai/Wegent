@@ -4,6 +4,54 @@ import { expect, test } from 'vitest'
 import { formatRendererThreadTiming, installTurnUpdateProbe } from './profile-renderer.mjs'
 import { concurrentPercent, parseCpuCounters, peakTenSecondCpu } from './profile-renderer-cpu.mjs'
 import { readRendererCatalogActivity } from './renderer-profile-diagnostics.mjs'
+import { summarizeExecutorSample } from './profile-renderer-executor-sample.mjs'
+
+test('retains late executor workers without exporting native sample metadata', () => {
+  const mangled = '_RINvNtCslElat0oqjV8_3std2rt10lang_startuECs6boNw7uFXAy_15wegent_executor'
+  const report = [
+    'Command: private-session-token',
+    'Path: /Users/private-user/wegent-executor',
+    'Call graph:',
+    '    834 Thread_123 DispatchQueue_1: PRIVATE_THREAD',
+    ...Array.from(
+      { length: 257 },
+      (_, index) => `    + 834 tokio::worker_${index}  (in wegent-executor) + 40 [0x1000]`
+    ),
+    `    + 1 ${' '.repeat(64 * 1024)}(in other-program) + 0 [0x1000]`,
+    '    + 834 private::/Users/private-user/secret  (in wegent-executor) + 40 [0x1000]',
+    '    12 Thread_456 PRIVATE_THREAD',
+    `    + 12 ${mangled}  (in wegent-executor) + 40 [0x2000] (/PRIVATE/path.rs:9)`,
+    '    +   3 sqlite3VdbeExec  (in wegent-executor) + 24 [0x3000]',
+    '    +   2 main  (in wegent-executor) + 16 [0x4000]',
+    '    +   1 tokio::worker_0  (in wegent-executor) + 8 [0x5000]',
+    '    + 12 PRIVATE_SYMBOL  (in other-program) + 40 [0x6000]',
+    'Total number in stack (recursive counted multiple, when >=5):',
+    '    + 12 PRIVATE_SYMBOL  (in wegent-executor) + 40 [0x6000]',
+    'Binary Images:',
+    '/PRIVATE/image',
+  ].join('\n')
+  const result = summarizeExecutorSample(report)
+  expect(result.threadCount).toBe(2)
+  expect(result.threadSampleCount).toBe(846)
+  expect(result.executorFrameCount).toBe(261)
+  expect(
+    result.callTree
+      .filter(frame => frame.thread === 1)
+      .map(frame => [result.symbols[frame.symbol], frame.count])
+  ).toEqual([
+    [mangled, 12],
+    ['sqlite3VdbeExec', 3],
+    ['main', 2],
+    ['tokio::worker_0', 1],
+  ])
+  expect(result.symbols.filter(symbol => symbol === 'tokio::worker_0')).toHaveLength(1)
+  expect(JSON.stringify(result)).not.toMatch(/PRIVATE|private-session-token|private-user|0x2000/)
+  expect(() => summarizeExecutorSample('private-session-token')).toThrow()
+  expect(() => summarizeExecutorSample(' '.repeat(4 * 1024 * 1024 + 1))).toThrow()
+  expect(() =>
+    summarizeExecutorSample('Call graph:\n    9007199254740991 Thread_1\n    1 Thread_2')
+  ).toThrow()
+})
 
 test('exports only allowlisted renderer trace timing and preserves missing thread duration', () => {
   const primary = { pid: 10, tid: 2 }
