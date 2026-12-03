@@ -350,37 +350,14 @@ impl RuntimeWorkRpcHandler {
             }
         }
 
-        let issue = match self
-            .read_feedback_issue(store, user, &batch["source"])
-            .await
-        {
-            Ok(issue) => issue,
-            Err(error)
-                if matches!(
-                    error.code.as_str(),
-                    "source_removed" | "permission_denied" | "not_found"
-                ) =>
-            {
-                let unavailable = records
-                    .iter()
-                    .filter_map(|record| record["id"].as_str().map(str::to_owned))
-                    .collect::<Vec<_>>();
-                store
-                    .finish_issue_feedback_batch(id, "released", &unavailable)
-                    .map_err(settings_error)?;
-                return Ok(());
-            }
-            Err(error) => return Err(error),
-        };
         let mut unavailable = Vec::new();
         let mut duplicates = Vec::new();
         let mut terminal = Vec::new();
-        let mut first_witness = None;
-        let mut grants = Vec::new();
+        let mut unsent = Vec::new();
+        // Reconcile confirmed legacy deliveries before checking current Issue
+        // access so revocation cannot overwrite an already-delivered comment.
         for record in &records {
             let member = record["id"].as_str().unwrap_or_default();
-            // The legacy canonical route uses the per-comment command and wake
-            // ledger. Resolve those before creating a new aggregate command.
             if canonical {
                 match self.canonical_feedback_legacy_receipt(&task, record, link.as_ref()) {
                     Some(FeedbackReceipt::Delivered) => {
@@ -395,6 +372,50 @@ impl RuntimeWorkRpcHandler {
                     None => {}
                 }
             }
+            unsent.push(record);
+        }
+        if !duplicates.is_empty() || !terminal.is_empty() {
+            store
+                .finish_issue_feedback_batch(id, "released", &[])
+                .map_err(settings_error)?;
+            for duplicate in duplicates {
+                store
+                    .settle_issue_feedback(&duplicate, "delivered")
+                    .map_err(settings_error)?;
+            }
+            for (member, status) in terminal {
+                store
+                    .settle_issue_feedback(&member, status)
+                    .map_err(settings_error)?;
+            }
+            return Ok(());
+        }
+
+        let issue = match self
+            .read_feedback_issue(store, user, &batch["source"])
+            .await
+        {
+            Ok(issue) => issue,
+            Err(error)
+                if matches!(
+                    error.code.as_str(),
+                    "source_removed" | "permission_denied" | "not_found"
+                ) =>
+            {
+                let unavailable = unsent
+                    .iter()
+                    .filter_map(|record| record["id"].as_str().map(str::to_owned))
+                    .collect::<Vec<_>>();
+                store
+                    .finish_issue_feedback_batch(id, "released", &unavailable)
+                    .map_err(settings_error)?;
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        let mut first_witness = None;
+        let mut grants = Vec::new();
+        for record in unsent {
             let witnesses = admission::active_feedback_witnesses(store, record)?;
             grants.push((record, witnesses));
         }
@@ -422,24 +443,10 @@ impl RuntimeWorkRpcHandler {
                 Err(error) => return Err(error),
             }
         }
-        if !unavailable.is_empty()
-            || !duplicates.is_empty()
-            || !terminal.is_empty()
-            || records.iter().any(|record| record["aggregate"] != true)
-        {
+        if !unavailable.is_empty() || records.iter().any(|record| record["aggregate"] != true) {
             store
                 .finish_issue_feedback_batch(id, "released", &unavailable)
                 .map_err(settings_error)?;
-            for duplicate in duplicates {
-                store
-                    .settle_issue_feedback(&duplicate, "delivered")
-                    .map_err(settings_error)?;
-            }
-            for (member, status) in terminal {
-                store
-                    .settle_issue_feedback(&member, status)
-                    .map_err(settings_error)?;
-            }
             return Ok(());
         }
         let Some(witness) = first_witness else {

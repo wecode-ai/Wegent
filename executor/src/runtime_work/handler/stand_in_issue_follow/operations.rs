@@ -100,13 +100,17 @@ impl RuntimeWorkRpcHandler {
                         .filter(|link| !self.archived_link_is_deleted(link))
                         .map(|link| link.status)
                         .unwrap_or_else(|| "deleted".into()));
-                    record["pendingCount"] =
+                    record["pendingCount"] = if record["status"] == "active" {
                         json!(pending
                             .iter()
                             .filter(|event| event["subscriptions"].as_array().is_some_and(
-                                |items| items.iter().any(|item| item["id"] == record["id"])
+                                |items| items.iter().any(|item| item["id"] == record["id"]
+                                    && item["activation"] == record["activation"])
                             ))
-                            .count());
+                            .count())
+                    } else {
+                        json!(0)
+                    };
                     record
                 })
                 .collect::<Vec<_>>();
@@ -156,6 +160,12 @@ impl RuntimeWorkRpcHandler {
                     "Restore the original conversation to continue its feedback",
                 ));
             }
+            let Some(mut record) = store
+                .observe_deleted_issue_follow(&record, chrono::Utc::now().timestamp_millis())
+                .map_err(settings_error)?
+            else {
+                return Err(invalid("The follow expired past its retention window"));
+            };
             let source = &record["source"];
             let since = if record["cursor"].is_null() {
                 &record["activation"]
@@ -184,7 +194,6 @@ impl RuntimeWorkRpcHandler {
             if !feed_row.is_some_and(|row| row["unavailable"] != true) {
                 return Err(denied("The followed Issue is unavailable"));
             }
-            let mut record = record;
             if record["cursor"].is_null() {
                 if let Some(baseline) = feed_row.and_then(|row| row["cursor"].as_i64()) {
                     store
@@ -277,6 +286,8 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| {
                 AppIpcError::new("source_removed", "The Issue comment source is unavailable")
             })?;
+        self.issue_follow_role(&store, identity, caller_command)
+            .await?;
         spec["cursor"] = json!(baseline);
         let follow = store
             .register_issue_comment_subscription(&spec)

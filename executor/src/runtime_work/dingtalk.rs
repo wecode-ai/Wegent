@@ -79,15 +79,20 @@ pub(crate) mod inquiry_cli_fixture {
         }
     }
     pub(crate) fn install(profile: &str, transport: Transport) -> Guard {
-        let mut map = fixtures().lock().unwrap();
-        match map.entry(profile.into()) {
-            Entry::Vacant(slot) => {
-                slot.insert(transport);
+        let duplicate = {
+            let mut map = fixtures().lock().unwrap();
+            match map.entry(profile.into()) {
+                Entry::Vacant(slot) => {
+                    slot.insert(transport);
+                    false
+                }
+                Entry::Occupied(_) => true,
             }
-            Entry::Occupied(_) => {
-                panic!("Duplicate DingTalk inquiry fixture registration for profile {profile}");
-            }
-        }
+        };
+        assert!(
+            !duplicate,
+            "Duplicate DingTalk inquiry fixture registration for profile {profile}"
+        );
         Guard(profile.into())
     }
     pub(super) fn get(profile: &str) -> Option<Transport> {

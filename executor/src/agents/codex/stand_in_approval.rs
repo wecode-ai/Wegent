@@ -107,6 +107,7 @@ pub(super) fn stand_in_mcp_approval_overrides(
             );
         }
     }
+    let has_stand_in = servers.contains_key(crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME);
     let mut result = Vec::new();
     for (name, tools) in servers {
         if request.owner_stand_in_chat && name != crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME
@@ -192,11 +193,13 @@ pub(super) fn stand_in_mcp_approval_overrides(
             ));
         }
     }
-    for (tool, mode) in stand_in_tool_modes(request) {
-        result.push(format!(
-            "mcp_servers.wework_stand_in.tools.{tool}.approval_mode={}",
-            toml_value(mode)
-        ));
+    if has_stand_in {
+        for (tool, mode) in stand_in_tool_modes(request) {
+            result.push(format!(
+                "mcp_servers.wework_stand_in.tools.{tool}.approval_mode={}",
+                toml_value(mode)
+            ));
+        }
     }
     Ok(result)
 }
@@ -286,8 +289,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let request =
             serde_json::from_value(json!({"origin":{"type":"stand_in_identity"}})).unwrap();
-        let overrides =
-            stand_in_mcp_approval_overrides(&request, root.path(), &[], &Map::new()).unwrap();
+        let overrides = stand_in_mcp_approval_overrides(
+            &request,
+            root.path(),
+            &["mcp_servers.wework_stand_in.url=\"http://127.0.0.1:1/mcp\"".into()],
+            &Map::new(),
+        )
+        .unwrap();
         for name in ["schedule_task", "update_schedule", "cancel_schedule"] {
             assert!(overrides.contains(&format!(
                 "mcp_servers.wework_stand_in.tools.{name}.approval_mode=\"writes\""
@@ -303,6 +311,23 @@ mod tests {
                 "mcp_servers.wework_stand_in.tools.{name}.approval_mode=\"prompt\""
             )));
         }
+        let without_stand_in_mcp: ExecutionRequest = serde_json::from_value(json!({
+            "origin": {"type": "issue_dispatch", "initiatedBy": "stand_in"}
+        }))
+        .unwrap();
+        let no_orphan = stand_in_mcp_approval_overrides(
+            &without_stand_in_mcp,
+            root.path(),
+            &["mcp_servers.wework_space.url=\"http://127.0.0.1:1/mcp\"".into()],
+            &Map::new(),
+        )
+        .unwrap();
+        assert!(
+            no_orphan
+                .iter()
+                .all(|entry| !entry.starts_with("mcp_servers.wework_stand_in.")),
+            "Must not emit transport-less mcp_servers.wework_stand_in overrides: {no_orphan:?}"
+        );
     }
 
     #[test]

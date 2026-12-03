@@ -185,7 +185,11 @@ export function createProvider() {
       validateCollection(source)
       const inquiryAccount =
         source.inquiryScope === true ? await verifyInquiryAccount(ctx, source) : undefined
-      const selfId = await ownIdentity(ctx, source, identities)
+      const selfId = await ownIdentity(
+        ctx,
+        inquiryAccount?.accountId ? { ...source, accountId: inquiryAccount.accountId } : source,
+        identities
+      )
       const start = checkpoint?.after ?? required(source, 'enabledAfter')
       const now = Date.now()
       const boundedGroup = source.collectionKey === 'all-messages'
@@ -918,7 +922,8 @@ async function reviewOwnerId(ctx, source, cache) {
 
 async function ownIdentity(ctx, source, cache) {
   const profile = required(source, 'profile')
-  const cached = cache.get(profile)
+  const cacheKey = source.accountId ? `${profile}:${source.accountId}` : profile
+  const cached = cache.get(cacheKey)
   if (cached && cached.expiresAt > Date.now()) return cached.id
   const account = (await readTool(ctx, 'listProfiles')).profiles?.find(
     row => row.profile === profile
@@ -935,7 +940,7 @@ async function ownIdentity(ctx, source, cache) {
   })
   const user = users.result?.find(row => row.userId === account.userId)
   const id = required(user, 'openDingTalkId')
-  cache.set(profile, { id, expiresAt: Date.now() + 60_000 })
+  cache.set(cacheKey, { id, expiresAt: Date.now() + 60_000 })
   return id
 }
 

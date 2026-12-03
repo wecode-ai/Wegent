@@ -12,7 +12,12 @@ pub(super) fn capture_candidates(
         .filter(|(_, record)| {
             record["observation_id"] == source
                 && record["source"]["kind"] == "direct"
-                && (is_collecting(record) || record["status"] == "expired")
+                && record["send_outcome"] != "not_sent"
+                && (is_collecting(record)
+                    || matches!(
+                        record["status"].as_str(),
+                        Some("expired" | "closed" | "deleted" | "recovered" | "unknown")
+                    ))
         })
         .collect();
     entries

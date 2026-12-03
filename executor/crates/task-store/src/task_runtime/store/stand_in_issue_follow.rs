@@ -619,8 +619,7 @@ impl LocalTaskStore {
             let cursor = match (active["cursor"].as_i64(), next["cursor"].as_i64()) {
                 (Some(a), Some(b)) => json!(a.min(b)),
                 (Some(a), None) => json!(a),
-                (None, Some(b)) => json!(b),
-                (None, None) => Value::Null,
+                (None, _) => Value::Null,
             };
             next = active;
             next["cursor"] = cursor;

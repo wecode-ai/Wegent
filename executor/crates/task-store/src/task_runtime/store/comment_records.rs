@@ -401,7 +401,7 @@ impl LocalTaskStore {
         let connection = self.connection()?;
         connection.execute(
             "UPDATE loop_item_comments SET status='failed', content=?1, updated_at=?2
-             WHERE message_id=?3 AND sender_type='agent' AND deleted_at IS NULL",
+             WHERE message_id=?3 AND sender_type='agent' AND status!='completed' AND deleted_at IS NULL",
             params![error, now(), message_id],
         )?;
         comment_row(&connection, message_id)

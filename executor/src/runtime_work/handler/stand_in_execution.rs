@@ -309,7 +309,12 @@ impl RuntimeWorkRpcHandler {
         } else {
             "assignment"
         };
-        let mut origin = json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":!independent_comment,"runtimeTaskId":self.stand_in_task_id(config, issue),"trigger":trigger,"triggerCommentId":config["triggerCommentId"],"standInId":config["id"],"roleName":config["name"],"userId":config["userId"],"deviceId":self.device_id,"askBeforeAct":config["handlingPolicy"]["askBeforeAct"] == true,"projectStore":config["projectStore"],"cloudProjectId":config["projectId"],"loopItemId":issue["id"],"humanAssignmentId":binding["humanAssignmentId"].as_str().unwrap_or_default(),"assignmentId":binding["assignmentId"],"dispatchId":binding["dispatchId"],"roundId":binding["dispatchRoundId"]});
+        let task_id = self.stand_in_task_id(config, issue);
+        let preserved_public = config["triggerCommentId"].is_string()
+            && self
+                .local_task_link(&task_id)
+                .is_some_and(|link| link.runtime_handle["origin"]["publicConversation"] == true);
+        let mut origin = json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":!independent_comment || preserved_public,"runtimeTaskId":task_id,"trigger":trigger,"triggerCommentId":config["triggerCommentId"],"standInId":config["id"],"roleName":config["name"],"userId":config["userId"],"deviceId":self.device_id,"askBeforeAct":config["handlingPolicy"]["askBeforeAct"] == true,"projectStore":config["projectStore"],"cloudProjectId":config["projectId"],"loopItemId":issue["id"],"humanAssignmentId":binding["humanAssignmentId"].as_str().unwrap_or_default(),"assignmentId":binding["assignmentId"],"dispatchId":binding["dispatchId"],"roundId":binding["dispatchRoundId"]});
         if config["triggerCommentId"].is_string() && config["feedbackScope"].is_string() {
             origin["feedbackScope"] = config["feedbackScope"].clone();
         }

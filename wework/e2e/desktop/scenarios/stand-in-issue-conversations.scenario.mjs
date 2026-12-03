@@ -500,10 +500,8 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
       })
       assert.ok(participantSession.access_token)
       const independent = await request('/v1/personal-issues', {
-        issue: {
-          title: `${MARKER} 独立事项反馈`,
-          participants: [participant.id],
-        },
+        title: `${MARKER} 独立事项反馈`,
+        participants: [participant.id],
       })
       assert.equal(independent.assignee_id, null)
       const beforeComments = await rpc('runtime.stand_in.personal.get', { userId: user.id })

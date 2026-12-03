@@ -300,10 +300,11 @@ def _claim(
     row = db.get(LoopNode, key)
     if row is not None:
         stored_payload = row.metadata_json["payload"]
-        # Pre-change receipts stored only the base payload without source binding.
+        # Only pre-change receipts (without receipt_version) stored the base
+        # payload without automation-source binding.
         legacy_replay = (
             automation_source is not None
-            and not row.metadata_json.get("automation_source_bound")
+            and "receipt_version" not in row.metadata_json
             and stored_payload == base_payload
         )
         if row.kind != "board_operation" or (
@@ -325,12 +326,11 @@ def _claim(
     metadata = {
         "owner": owner,
         "payload": payload,
+        "receipt_version": 2,
         "request": values,
         "results": results,
         "expires_at": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(),
     }
-    if automation_source is not None:
-        metadata["automation_source_bound"] = True
     row = LoopNode(
         id=key,
         kind="board_operation",

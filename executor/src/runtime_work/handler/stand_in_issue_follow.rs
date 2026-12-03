@@ -514,6 +514,7 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) async fn collect_stand_in_issue_events(&self) -> Result<(), AppIpcError> {
         self.collect_local_stand_in_issue_events().await?;
         self.collect_remote_stand_in_issue_events().await
@@ -768,6 +769,50 @@ impl RuntimeWorkRpcHandler {
                 })
                 .collect();
             witnesses.sort_by_key(|subscription| subscription["scope"] != "explicit");
+            // Reconcile an already-submitted command before cancelling for
+            // missing witnesses so a delivered turn is never recorded cancelled.
+            if let Some(link) = self.local_task_link(task) {
+                let source = event_source(&feedback["event"]);
+                let canonical = canonical_source(&link.runtime_handle["origin"], &source);
+                let command = follow_command(task, feedback, canonical);
+                match self
+                    .command_receipt(json!({"taskId":task,"commandId":command,"userId":user}))
+                    .await
+                {
+                    Ok(receipt) => {
+                        match batch::feedback_receipt(&receipt) {
+                            batch::FeedbackReceipt::Delivered => {
+                                if canonical {
+                                    let binding =
+                                        json!({"humanAssignmentId":feedback_binding(feedback)});
+                                    self.record_stand_in_issue_wakeup(task, &binding);
+                                }
+                                store
+                                    .settle_issue_feedback(id, "delivered")
+                                    .map_err(settings_error)?;
+                                dispatched.insert(task.to_owned());
+                            }
+                            batch::FeedbackReceipt::Queued | batch::FeedbackReceipt::Unresolved => {
+                                dispatched.insert(task.to_owned());
+                            }
+                            batch::FeedbackReceipt::Terminal(status) => {
+                                store
+                                    .settle_issue_feedback(id, status)
+                                    .map_err(settings_error)?;
+                            }
+                        }
+                        continue;
+                    }
+                    Err(error) if error.code != "not_found" => {
+                        log_executor_event(
+                            "Issue feedback receipt retry deferred",
+                            &[("code", error.code)],
+                        );
+                        continue;
+                    }
+                    Err(_) => {}
+                }
+            }
             if witnesses.is_empty() {
                 store
                     .settle_issue_feedback(id, "cancelled")
@@ -909,7 +954,22 @@ impl RuntimeWorkRpcHandler {
             )
             .await?
             {
-                Ok(FeedbackDelivery::Delivered)
+                let command = follow_command(task, feedback, true);
+                match self
+                    .command_receipt(json!({"taskId":task,"commandId":command,"userId":user}))
+                    .await
+                {
+                    Ok(receipt) => Ok(match batch::feedback_receipt(&receipt) {
+                        batch::FeedbackReceipt::Delivered => FeedbackDelivery::Delivered,
+                        batch::FeedbackReceipt::Queued | batch::FeedbackReceipt::Unresolved => {
+                            FeedbackDelivery::Queued
+                        }
+                        batch::FeedbackReceipt::Terminal(status) => {
+                            FeedbackDelivery::Terminal(status)
+                        }
+                    }),
+                    Err(_) => Ok(FeedbackDelivery::Queued),
+                }
             } else {
                 Ok(FeedbackDelivery::Deferred)
             };
