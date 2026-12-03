@@ -39,6 +39,16 @@ impl ControlService for RuntimeWorkRpcHandler {
     ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
         self.control_operation(context, operation, arguments)
     }
+
+    fn account_connection<'a>(
+        &'a self,
+        context: &'a ControlContext,
+    ) -> futures_util::future::BoxFuture<'a, Result<Option<ConnectionConfig>, AppIpcError>> {
+        Box::pin(async move {
+            self.validate_control_context(context)?;
+            self.control_account_connection(context).await
+        })
+    }
 }
 
 impl RuntimeWorkRpcHandler {
@@ -275,24 +285,28 @@ impl RuntimeWorkRpcHandler {
     }
 
     fn validate_control_context(&self, context: &ControlContext) -> Result<(), AppIpcError> {
-        if context.device_id != self.device_id
-            || !ControlContext::from_request(&context.request).is_some_and(|bound| {
-                bound.device_id == context.device_id && bound.task_id == context.task_id
-            })
-        {
+        if context.device_id != self.device_id || !context.matches_request() {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Invalid personal control context",
             ));
         }
-        let source = self
+        let restricted = self
             .store
-            .get_task(&context.task_id)
-            .filter(|link| !self.archived_link_is_deleted(link))
+            .read_retained_task(&context.task_id, |link| {
+                use crate::runtime_work::util::{
+                    external_work_kind_from_origin, saved_execution_origin,
+                };
+                let (origin, delegated_or_scheduled) = saved_execution_origin(&link.runtime_handle);
+                workbench_control::restricted_control(
+                    origin,
+                    external_work_kind_from_origin(origin, delegated_or_scheduled),
+                )
+            })
             .ok_or_else(|| {
                 AppIpcError::new("not_found", "Calling conversation no longer exists")
             })?;
-        if workbench_control::restricted_request(&runtime_event_request_from_link(&source)) {
+        if restricted {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Restricted executions cannot control personal conversations",
@@ -408,9 +422,27 @@ impl RuntimeWorkRpcHandler {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, AppIpcError> {
-        let (backend, token) = if context.use_runtime_backend {
-            // Take the URL and token from the same current Runtime connection.
-            let connection = self.require_runtime_connection()?;
+        let connection = self.control_account_connection(context).await?;
+        let proof = connection
+            .as_ref()
+            .filter(|connection| {
+                connection.auth_token.starts_with("wg-")
+                    && !context.use_runtime_backend
+                    && method == reqwest::Method::POST
+                    && matches!(
+                        path,
+                        "/runtime-work/create"
+                            | "/runtime-work/send"
+                            | "/runtime-work/transcript"
+                            | "/runtime-work/rename"
+                            | "/runtime-work/archive"
+                            | "/runtime-work/archived-conversations/unarchive"
+                            | "/runtime-work/cancel"
+                            | "/runtime-work/guidance"
+                    )
+            })
+            .and(context.request.auth_token.as_deref());
+        let (backend, token) = if let Some(connection) = connection {
             (connection.backend_url, connection.auth_token)
         } else {
             let backend =
@@ -452,6 +484,16 @@ impl RuntimeWorkRpcHandler {
             )
             .bearer_auth(token)
             .timeout(Duration::from_secs(timeout));
+        if let Some(proof) = proof {
+            let mut header = reqwest::header::HeaderValue::from_str(proof).map_err(|_| {
+                AppIpcError::new(
+                    "invalid_configuration",
+                    "Invalid personal execution credential",
+                )
+            })?;
+            header.set_sensitive(true);
+            request = request.header("X-Wework-Control-Task", header);
+        }
         if let Some(body) = &body {
             request = request.json(body);
         }
@@ -505,6 +547,44 @@ impl RuntimeWorkRpcHandler {
             .json()
             .await
             .map_err(|_| AppIpcError::new("invalid_response", "Invalid Wework backend response"))
+    }
+
+    async fn control_account_connection(
+        &self,
+        context: &ControlContext,
+    ) -> Result<Option<ConnectionConfig>, AppIpcError> {
+        if context.use_runtime_backend {
+            return self.require_runtime_connection().map(Some);
+        }
+        let Some(credential) = context.task_authority else {
+            return Ok(None);
+        };
+        if credential.delegated {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "A delegated task cannot use the connected account for personal control",
+            ));
+        }
+        let mut connection = self.require_runtime_connection()?;
+        if connection.authenticated_user_id.is_none() {
+            let initialization = self.task_send_gate("stand-in-owner:connection");
+            let _initializing = initialization.lock().await;
+            connection = self.require_runtime_connection()?;
+            if connection.authenticated_user_id.is_none() {
+                self.initialize_connection_service_owner().await?;
+                connection = self.require_runtime_connection()?;
+            }
+        }
+        let owner = Self::local_connection_user(&connection)?;
+        if context.request.extra["user_id"].as_i64() != Some(owner)
+            || credential.user_id != Some(owner)
+        {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "The calling conversation must belong to the connected account",
+            ));
+        }
+        Ok(Some(connection))
     }
 
     async fn control_authorized_links(

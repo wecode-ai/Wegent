@@ -34,8 +34,37 @@ impl RuntimeReader {
             .ok_or_else(|| {
                 AppIpcError::new("cloud_unavailable", "Cloud authorization is required")
             })?;
-        let socket_url = configured_socket_url(&backend, connection)?;
-        let transport = SocketIoTransport::for_namespace("/wework-runtime");
+        Self::connect_with(&backend, token, connection, false, budget).await
+    }
+
+    pub(super) async fn connect_account(
+        connection: &ConnectionConfig,
+        budget: ReadBudget,
+    ) -> Result<Self, AppIpcError> {
+        Self::connect_with(
+            &connection.backend_url,
+            &connection.auth_token,
+            connection,
+            connection.auth_token.starts_with("wg-"),
+            budget,
+        )
+        .await
+    }
+
+    async fn connect_with(
+        backend: &str,
+        token: &str,
+        connection: &ConnectionConfig,
+        device_read: bool,
+        budget: ReadBudget,
+    ) -> Result<Self, AppIpcError> {
+        let socket_url = configured_socket_url(backend, connection)?;
+        let namespace = if device_read {
+            "/wework-runtime-read"
+        } else {
+            "/wework-runtime"
+        };
+        let transport = SocketIoTransport::for_namespace(namespace);
         budget
             .read("devices", "runtime.connect", async {
                 transport
@@ -69,15 +98,7 @@ impl RuntimeReader {
         method: &str,
         params: Value,
     ) -> Result<Value, AppIpcError> {
-        if !matches!(
-            method,
-            "runtime.tasks.list"
-                | "runtime.tasks.get"
-                | "runtime.runner.catalog"
-                | "runtime.tasks.transcript"
-                | "runtime.tasks.transcript.search"
-                | "runtime.archived_conversations.list"
-        ) {
+        if !wegent_protocol::is_runtime_read_method(method) {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Only existing Runtime read operations are allowed",

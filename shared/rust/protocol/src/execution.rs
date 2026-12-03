@@ -451,3 +451,15 @@ mod tests {
         assert!(serialized["stand_in_private_conversation"].is_null());
     }
 }
+/// Native Runtime RPC methods that inspect an owned device without changing it.
+pub fn is_runtime_read_method(method: &str) -> bool {
+    matches!(
+        method,
+        "runtime.tasks.list"
+            | "runtime.tasks.get"
+            | "runtime.runner.catalog"
+            | "runtime.tasks.transcript"
+            | "runtime.tasks.transcript.search"
+            | "runtime.archived_conversations.list"
+    )
+}

@@ -48,6 +48,8 @@ pub async fn verify(base: &str, mysql: &MysqlService) {
         ("GET", OWNER, 401, 200, 401),
         ("GET", PROFILE, 200, 401, 401),
         ("GET", "/api/devices", 200, 200, 401),
+        ("GET", "/api/tasks", 200, 200, 401),
+        ("GET", "/api/tasks/9999999", 404, 404, 401),
         ("GET", "/api/quota/claude/quota", 200, 200, 401),
         ("GET", SHARES, 200, 200, 401),
         ("PUT", SHARES, 200, 200, 401),

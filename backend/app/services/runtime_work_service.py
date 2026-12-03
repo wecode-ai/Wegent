@@ -1492,6 +1492,7 @@ async def create_runtime_task(
         db=db,
         user_id=user_id,
         request=request,
+        allow_personal_runtime_control=True,
     )
     binding = None
     if request.project_space is not None:
@@ -1653,6 +1654,7 @@ def compile_runtime_task_create(
     user_id: int,
     request: RuntimeTaskCreateRequest,
     execution_user_id: int | None = None,
+    allow_personal_runtime_control: bool = False,
 ) -> CompiledRuntimeTaskCreate:
     """Compile a create request for a Backend-owned Executor target."""
 
@@ -1663,6 +1665,7 @@ def compile_runtime_task_create(
         user_id=execution_user_id if execution_user_id is not None else user_id,
         request=request,
         target=target,
+        allow_personal_runtime_control=allow_personal_runtime_control,
     )
 
 
@@ -1691,6 +1694,7 @@ def _compile_runtime_task_create(
     user_id: int,
     request: RuntimeTaskCreateRequest,
     target: RuntimeTaskTarget,
+    allow_personal_runtime_control: bool = False,
 ) -> CompiledRuntimeTaskCreate:
     """Compile one already resolved runtime target."""
 
@@ -1710,6 +1714,7 @@ def _compile_runtime_task_create(
         user_id=user_id,
         request=identity_request,
         target=target,
+        allow_personal_runtime_control=allow_personal_runtime_control,
     )
     return CompiledRuntimeTaskCreate(
         target=target,
@@ -4431,6 +4436,7 @@ def _build_runtime_execution_request(
     user_id: int,
     request: RuntimeTaskCreateRequest,
     target: RuntimeTaskTarget,
+    allow_personal_runtime_control: bool = False,
 ):
     """Compile a Wework task intent without resolving Wegent CRDs."""
     authorize_execution_origin(db, user_id, request.origin, request.cloud_project_id)
@@ -4447,6 +4453,7 @@ def _build_runtime_execution_request(
         user_id=user_id,
         request=request,
         target=target,
+        allow_personal_runtime_control=allow_personal_runtime_control,
     )
 
 
@@ -4571,6 +4578,7 @@ def _build_direct_wework_runtime_execution_request(
     user_id: int,
     request: RuntimeTaskCreateRequest,
     target: RuntimeTaskTarget,
+    allow_personal_runtime_control: bool,
 ) -> ExecutionRequest:
     """Build a direct Wework execution without resolving a Wegent Team."""
 
@@ -4591,6 +4599,13 @@ def _build_direct_wework_runtime_execution_request(
     group_execution = _project_group_execution(request)
     auth_token = create_task_token(
         project_group_execution=group_execution,
+        personal_runtime_control=(
+            allow_personal_runtime_control
+            and not group_execution
+            and request.project_space is None
+            and not request.cloud_project_id
+            and origin.get("type") not in {"connection_work", "dingtalk_work"}
+        ),
         task_id=0,
         subtask_id=0,
         user_id=user.id,
@@ -5266,6 +5281,7 @@ def _build_runtime_send_execution_request(
         user_id=user_id,
         request=request,
         target=target,
+        allow_personal_runtime_control=True,
     )
     execution_request.new_session = False
     return execution_request

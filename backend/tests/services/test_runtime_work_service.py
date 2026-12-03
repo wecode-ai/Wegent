@@ -3385,6 +3385,7 @@ def test_materialize_owned_direct_task_without_remote_dispatch(
 ) -> None:
     from app.schemas.runtime_work import RuntimeTaskMaterializeRequest
     from app.services import runtime_work_service
+    from app.services.auth import verify_task_token
 
     owned = MagicMock(return_value=object())
     monkeypatch.setattr(
@@ -3414,6 +3415,8 @@ def test_materialize_owned_direct_task_without_remote_dispatch(
     assert compiled.payload["taskId"] == "direct-local-task"
     assert compiled.payload["executionRequest"]["new_session"] is new_session
     assert compiled.payload["executionRequest"]["model_config"] == {}
+    token_info = verify_task_token(compiled.payload["executionRequest"]["auth_token"])
+    assert token_info is not None and not token_info.personal_runtime_control
     dispatch.assert_not_awaited()
 
 
@@ -5984,6 +5987,7 @@ def test_build_runtime_send_execution_request_includes_valid_task_token(
     assert token_info.task_id == 0
     assert token_info.subtask_id == 0
     assert token_info.user_id == test_user.id
+    assert token_info.personal_runtime_control
 
 
 def test_build_runtime_send_execution_request_refreshes_task_token(

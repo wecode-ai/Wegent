@@ -961,6 +961,41 @@ fn list_devices_returns_inventory_without_runtime_configuration() {
         });
 }
 
+#[tokio::test]
+async fn personal_account_credentials_require_the_execution_owner() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+    let handler = RuntimeWorkRpcHandler::new("control-test-device", "unused");
+    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+        backend_url: "https://backend.invalid".into(),
+        auth_token: "wg-device-key".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    });
+    let mut caller = context("caller");
+    caller.request.extra.insert("user_id".into(), json!(7));
+    for (task_owner, delegated) in [(7, false), (11, false), (7, true)] {
+        let claims = json!({
+            "type": "task_token",
+            "user_id": task_owner,
+            "project_group_execution": delegated,
+        });
+        // The backend verifies the selected connection key. The local check
+        // ensures an execution can never borrow a different account's key.
+        caller.request.auth_token = Some(format!(
+            "header.{}.signature",
+            URL_SAFE_NO_PAD.encode(claims.to_string())
+        ));
+        let caller = ControlContext::from_request(&caller.request).unwrap();
+        let result = handler.control_account_connection(&caller).await;
+        if task_owner == 7 && !delegated {
+            assert!(result.unwrap().is_some());
+        } else {
+            assert_eq!(result.unwrap_err().code, "permission_denied");
+        }
+    }
+}
+
 #[test]
 fn backend_failures_keep_the_actionable_detail() {
     let _guard = crate::test_env::lock();

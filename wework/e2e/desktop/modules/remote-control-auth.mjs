@@ -10,6 +10,7 @@ import {
 } from './response-protocol.mjs'
 import { waitForScenarioProgress } from './scenario-progress.mjs'
 import {
+  CLOUD_DEVICE_ID,
   CLOUD_PUBLIC_MODEL_NAME,
   CLOUD_PUBLIC_MODEL_OPTIONS,
   REMOTE_DOCKER_DEVICE_ID,
@@ -17,55 +18,100 @@ import {
 
 const CREATE = 'REMOTE_CONTROL_AUTH_LIST_DEVICES'
 const CONTINUE = 'REMOTE_CONTROL_AUTH_LIST_CONVERSATIONS'
+const CHILD = 'REMOTE_CONTROL_AUTH_CHILD'
 const modelSelection = {
   modelName: CLOUD_PUBLIC_MODEL_NAME,
   modelType: 'public',
   options: CLOUD_PUBLIC_MODEL_OPTIONS,
 }
 
+function requestTool(body, operation) {
+  const args = {
+    list_devices: { status: ['online', 'busy'] },
+    list_conversations: { include_archived: true },
+    create_conversation: {
+      message: CHILD,
+      options: {
+        deviceId: CLOUD_DEVICE_ID,
+        standaloneChatWorkspace: true,
+        runtime: 'codex',
+        modelSelection,
+      },
+    },
+  }
+  const projectCatalog = operation === 'list_spaces'
+  const toolCallId = `remote-control-${operation}`
+  return mcpToolRequestEvents(body, {
+    toolName: projectCatalog ? 'list_spaces' : 'invoke_capability',
+    directToolName: projectCatalog
+      ? 'mcp__wework_space__list_spaces'
+      : 'mcp__wework_control__invoke_capability',
+    argumentsValue: projectCatalog ? {} : { name: operation, arguments: args[operation] ?? {} },
+    searchCallId: `${toolCallId}-search`,
+    toolCallId,
+  }).events
+}
+
+function assertToolResult(body, operation, projectId) {
+  const output = readMcpToolOutput(body, `remote-control-${operation}`)
+  const result = JSON.parse(output)
+  if (operation === 'create_conversation') {
+    assert.equal(result.accepted, true, `Remote ${operation} failed: ${output}`)
+    assert.equal(result.device_id, CLOUD_DEVICE_ID)
+    return
+  }
+
+  assert.ok(Array.isArray(result.items), `Remote ${operation} failed: ${output}`)
+  if (operation === 'list_devices') {
+    assert.ok(
+      result.items.some(item => item.device_id === REMOTE_DOCKER_DEVICE_ID && item.current),
+      'The device catalog must identify the Executor running the remote conversation'
+    )
+  } else if (operation === 'list_conversations') {
+    for (const sourceId of [CLOUD_DEVICE_ID, 'cloud_history']) {
+      const source = result.coverage?.sources?.find(item => item.source_id === sourceId)
+      assert.equal(
+        source?.status === 'available' && source.coverage?.authorized_index_complete,
+        true,
+        `Remote conversation source ${sourceId} is unavailable: ${JSON.stringify(result.coverage)}`
+      )
+    }
+  } else {
+    assert.equal(
+      result.coverage?.complete,
+      true,
+      `Remote project coverage is incomplete: ${output}`
+    )
+    assert.ok(
+      result.items.some(item => item.space?.space_id === String(projectId)),
+      'Project discovery must return the seeded cloud project'
+    )
+  }
+}
+
 export function createRemoteControlAuthProbe() {
   const progress = new EventEmitter()
+  const operations = ['list_devices', 'list_conversations', 'list_spaces', 'create_conversation']
   let step = 0
   let error
+  let expectedProject
 
   return {
     respond(body) {
       const message = modelRequestTexts(body, 'user')
-      const operation = message.includes(CONTINUE)
-        ? 'list_conversations'
-        : message.includes(CREATE)
-          ? 'list_devices'
-          : null
+      const continued = message.includes(CONTINUE)
+      if (!continued && !message.includes(CREATE)) return null
+      const operation = operations[continued ? step : 0]
       if (!operation) return null
 
-      const toolCallId = `remote-control-${operation}`
-      if (!requestContainsToolOutput(body, toolCallId)) {
-        return mcpToolRequestEvents(body, {
-          toolName: 'invoke_capability',
-          directToolName: 'mcp__wework_control__invoke_capability',
-          argumentsValue: { name: operation, arguments: {} },
-          searchCallId: `${toolCallId}-search`,
-          toolCallId,
-        }).events
+      if (!requestContainsToolOutput(body, `remote-control-${operation}`)) {
+        return requestTool(body, operation)
       }
-
       try {
-        const output = readMcpToolOutput(body, toolCallId)
-        const result = JSON.parse(output)
-        assert.ok(Array.isArray(result.items), `Remote ${operation} failed: ${output}`)
-        if (operation === 'list_devices') {
-          assert.ok(
-            result.items.some(item => item.device_id === REMOTE_DOCKER_DEVICE_ID && item.current),
-            'The device catalog must identify the Executor running the remote conversation'
-          )
-          step = 1
-        } else {
-          assert.equal(
-            result.coverage?.authorized_index_complete,
-            true,
-            `Remote conversation coverage is incomplete: ${JSON.stringify(result.coverage)}`
-          )
-          step = 2
+        assertToolResult(body, operation, expectedProject)
+        step += 1
+        if (continued && step < operations.length) {
+          return requestTool(body, operations[step])
         }
       } catch (failure) {
         error = failure
@@ -74,7 +120,8 @@ export function createRemoteControlAuthProbe() {
       return [assistantMessage('Remote control probe completed.')]
     },
 
-    async verify({ request, rpc, until, timeoutMs }) {
+    async verify({ request, rpc, until, timeoutMs, projectId }) {
+      expectedProject = projectId
       const task = await request('/runtime-work/create', {
         schemaVersion: 2,
         deviceId: REMOTE_DOCKER_DEVICE_ID,
@@ -105,7 +152,7 @@ export function createRemoteControlAuthProbe() {
         modelSelection,
       })
       assert.equal(continuation.accepted, true, 'The remote personal conversation must continue')
-      await waitForScenarioProgress(progress, read, 2, timeoutMs)
+      await waitForScenarioProgress(progress, read, operations.length, timeoutMs)
     },
   }
 }

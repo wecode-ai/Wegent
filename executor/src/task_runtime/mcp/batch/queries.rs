@@ -87,11 +87,22 @@ pub(super) async fn discovery(
             Err(_) => sources.push(json!({"store":"local","state":"unavailable"})),
         }
     }
-    if let Some((backend_url, auth_token)) = context
-        .backend_url
-        .as_deref()
-        .zip(context.auth_token.as_deref())
-    {
+    let account = match context.personal_project_catalog.as_ref() {
+        Some(source) => crate::workbench_control::personal_account_connection(source)
+            .await
+            .map_err(|error| error.message)?,
+        None => None,
+    };
+    let credentials = account
+        .as_ref()
+        .map(|account| (account.backend_url.as_str(), account.auth_token.as_str()))
+        .or_else(|| {
+            context
+                .backend_url
+                .as_deref()
+                .zip(context.auth_token.as_deref())
+        });
+    if let Some((backend_url, auth_token)) = credentials {
         let backend = BackendToolContext {
             backend_url,
             auth_token,

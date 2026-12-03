@@ -13,6 +13,20 @@ impl RuntimeWorkRpcHandler {
         context: &ControlContext,
         budget: ReadBudget,
     ) -> Result<crate::runtime_work::reader::RuntimeReader, AppIpcError> {
+        let account = budget
+            .read(
+                "devices",
+                "runtime.account",
+                self.control_account_connection(context),
+            )
+            .await?;
+        if let Some(connection) = account {
+            return crate::runtime_work::reader::RuntimeReader::connect_account(
+                &connection,
+                budget,
+            )
+            .await;
+        }
         let connection = self.backend_connection_snapshot()?.ok_or_else(|| {
             AppIpcError::new(
                 "backend_connection_unavailable",

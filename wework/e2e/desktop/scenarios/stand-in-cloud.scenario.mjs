@@ -832,7 +832,13 @@ export function createDesktopScenario({
           '0',
           'Retired secondary role must keep its sidebar badge hidden'
         )
-        await remoteControlAuth.verify({ request, rpc, until, timeoutMs: modelResponseTimeoutMs })
+        await remoteControlAuth.verify({
+          request,
+          rpc,
+          until,
+          timeoutMs: modelResponseTimeoutMs,
+          projectId: project.id,
+        })
       } finally {
         socket.disconnect()
       }
