@@ -1000,7 +1000,7 @@ async fn a_coordinator_wait_started_after_snapshot_cannot_have_its_batch_rotated
 }
 
 #[tokio::test]
-async fn an_approval_started_after_snapshot_never_receives_a_router_reply() {
+async fn a_source_reply_is_recorded_when_approval_starts_after_the_snapshot() {
     let root = tempfile::tempdir().unwrap();
     let (handler, store, _) = fixture(root.path());
     let mut event = connection_event();
@@ -1028,8 +1028,20 @@ async fn an_approval_started_after_snapshot_never_receives_a_router_reply() {
     link.interaction_status = Some("waitingForApproval".into());
     handler.upsert_local_task(link);
     handler.coordination_rpc("runtime.coordination.commit",json!({"contextId":"personal:7","snapshotId":snapshot["id"],"actions":[{"kind":"continue_work","workId":work_id,"eventIds":[event["id"]]}],"nextWakeAt":null})).await.unwrap();
-    assert_eq!(store.stand_in_actions(7).unwrap()[0]["status"], "sending");
+    let messages = store.stand_in_messages(7, work_id).unwrap();
+    assert_eq!(messages.len(), 2);
+    assert!(messages
+        .iter()
+        .any(|message| message["id"] == "late-approval"));
     assert_eq!(store.stand_in_events(7).unwrap()[0]["status"], "pending");
+    assert_eq!(
+        handler
+            .local_task_link(work_id)
+            .unwrap()
+            .interaction_status
+            .as_deref(),
+        Some("waitingForApproval")
+    );
     assert!(handler.local_task_link(&task_id(7)).is_none());
 }
 
