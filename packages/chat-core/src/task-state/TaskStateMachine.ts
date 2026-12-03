@@ -991,10 +991,11 @@ export class TaskStateMachine {
           afterMessageId: maxMessageId,
         })
         if (this.closed || recoveryVersion !== this.recoveryVersion) return
-        if (catchUp.error || !Array.isArray(catchUp.subtasks)) {
+        const catchUpSubtasks = catchUp.subtasks as TaskDetailSubtask[] | undefined
+        if (catchUp.error || !Array.isArray(catchUpSubtasks)) {
           throw new Error(catchUp.error || 'Failed to load missing task messages')
         }
-        const missed = (catchUp.subtasks as TaskDetailSubtask[]).filter(
+        const missed = catchUpSubtasks.filter(
           subtask =>
             subtask.message_id !== undefined &&
             subtask.message_id > maxMessageId &&
