@@ -890,6 +890,10 @@ Opening moves focus into the dialog. Closing restores focus to the trigger when
 it still exists. Escape closes the topmost dismissible dialog. Clicking outside
 must not discard entered data without warning. Do not stack modal dialogs.
 
+A floating drawer closes when the user clicks its exposed backdrop. Route that
+request through the drawer’s existing unsaved-change and pending-operation
+guards. Embedded panes have no backdrop of their own.
+
 ### 6.6 Tooltips
 
 - Default delay is `700ms`; the warm handoff window between nearby tooltips is
