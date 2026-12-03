@@ -7,6 +7,7 @@ use super::context_compaction::context_compaction_outcome;
 use super::context_compaction::wait_for_context_compaction;
 use super::turns::TurnAdmission;
 use super::*;
+use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
 
 #[path = "startup_recovery.rs"]
 mod startup_recovery;
@@ -886,6 +887,18 @@ impl RuntimeWorkRpcHandler {
         ) {
             runtime_handle.insert("origin".to_owned(), origin.clone());
         }
+        if super::super::conversation_sessions::is_identity_conversation(&link)
+            && link.runtime_handle["origin"]["type"] == "issue_dispatch"
+            && side_source.is_none()
+        {
+            if let Some(id) = request
+                .extra
+                .get("runtime_command_id")
+                .and_then(Value::as_str)
+            {
+                link.runtime_handle[PENDING_ISSUE_START] = json!(id);
+            }
+        }
         if let Some(message) = initial_user_message {
             set_runtime_handle_messages(&mut link.runtime_handle, vec![message]);
         }
@@ -1581,11 +1594,18 @@ impl RuntimeWorkRpcHandler {
                 is_codex_runtime(&link.runtime)
                     && stand_in_guidance_during_interaction(link, owner_input)
             });
+        // Source follow-ups belong in the durable automatic queue, which waits
+        // for unresolved interactions and revalidates authorization at launch.
         let automatic_stand_in_waiting = payload["automaticStandIn"] == true
             && existing_link.as_ref().is_some_and(|link| {
                 link.interaction_status
                     .as_deref()
                     .is_some_and(|status| !status.is_empty())
+                    && !(from_event
+                        && matches!(
+                            link.runtime_handle["origin"]["type"].as_str(),
+                            Some("connection_work" | "dingtalk_work")
+                        ))
             });
         if automatic_stand_in_waiting && !active_stand_in {
             return Ok(stand_in_waiting_for_user());
@@ -2552,9 +2572,6 @@ impl RuntimeWorkRpcHandler {
                 if let Some(command) = command {
                     self.persist_guidance_command(&command.key(), None).await?;
                 }
-                if result["code"] == "user_input_pending" && payload["automaticStandIn"] == true {
-                    return Ok(Some(stand_in_waiting_for_user()));
-                }
                 Ok(None)
             }
             _ if result["accepted"] == true => {
@@ -2719,6 +2736,12 @@ impl RuntimeWorkRpcHandler {
             .or_else(|| payload.get("additional_context"))
             .filter(|value| value.is_object())
             .cloned();
+        self.record_guidance_references(
+            &local_task_id,
+            &thread_id,
+            &turn_id,
+            additional_context.as_ref(),
+        );
         let steer_result = self
             .codex_app_server
             .steer_turn(
@@ -2781,6 +2804,12 @@ impl RuntimeWorkRpcHandler {
                         true,
                     );
                 }
+                self.record_guidance_references(
+                    &local_task_id,
+                    &thread_id,
+                    &actual_turn_id,
+                    additional_context.as_ref(),
+                );
                 self.codex_app_server
                     .steer_turn(
                         &thread_id,
