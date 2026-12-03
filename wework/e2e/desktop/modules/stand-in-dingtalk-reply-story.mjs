@@ -330,18 +330,21 @@ export function createDingTalkReplyStory(options) {
         await assertStoryOutcome(
           control,
           rpc,
-          '本次回复已取消，未发送。',
-          options.modelResponseTimeoutMs,
-          ROLE
-        )
-        await assertStoryOutcome(
-          control,
-          rpc,
           FOLLOWUP.outcome,
           options.modelResponseTimeoutMs,
           ROLE
         )
         const continued = await rpc('runtime.tasks.transcript', { taskId: secondWork.taskId })
+        // The assistant can report the newest completion when two turns finish
+        // together. The original work must still record the cancellation.
+        assert.ok(
+          continued.messages.some(
+            message =>
+              message.role === 'assistant' && message.content?.includes('本次回复已取消，未发送。')
+          ),
+          'The original conversation must record the cancelled reply'
+        )
+        assert.equal((await replies()).length, 1, 'Cancelling approval must not send a group reply')
         assert.equal(
           continued.messages.filter(
             message => message.role === 'assistant' && message.content?.includes(FOLLOWUP.outcome)
