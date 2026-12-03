@@ -11,6 +11,7 @@ import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import { verifyCloudAssignmentReceipts } from '../modules/issue-assignment-receipts.mjs'
 import { verifyStandInAssignmentDelivery } from '../modules/stand-in-assignment-delivery.mjs'
 import { verifyRemoteStandInProjectScope } from '../modules/stand-in-project-connections.mjs'
+import { createRemoteControlAuthProbe } from '../modules/remote-control-auth.mjs'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID } from '../modules/shared.mjs'
@@ -79,6 +80,7 @@ export function createDesktopScenario({
   let project
   let workspace
   let remote
+  const remoteControlAuth = createRemoteControlAuthProbe()
   const request = async (path, body, token = authToken, method = body ? 'POST' : 'GET') => {
     const response = await fetch(`${backendUrl}/api${path}`, {
       method,
@@ -195,13 +197,14 @@ export function createDesktopScenario({
       response.end(
         createSse([
           responseCreated(id),
-          ...(actionEvents ?? [
-            assistantMessage(
-              latestModelInputText(body).includes(NOTIFICATION_FOLLOW_UP)
-                ? NOTIFICATION_REPLY
-                : '任务已核对，请检查结果。'
-            ),
-          ]),
+          ...(remoteControlAuth.respond(body) ??
+            actionEvents ?? [
+              assistantMessage(
+                latestModelInputText(body).includes(NOTIFICATION_FOLLOW_UP)
+                  ? NOTIFICATION_REPLY
+                  : '任务已核对，请检查结果。'
+              ),
+            ]),
           responseCompleted(id),
         ])
       )
@@ -683,6 +686,15 @@ export function createDesktopScenario({
           [[cloud.deviceId, cloud.taskId]],
           'Following up after a notification must keep the original Issue binding'
         )
+        await remoteControlAuth.verify({
+          request,
+          rpc,
+          until,
+          timeoutMs: modelResponseTimeoutMs,
+          projectId: project.id,
+          transcriptTask: cloud,
+          expectedReply: NOTIFICATION_REPLY,
+        })
         const requestsBeforeArchive = agentRequests
         await verifyArchivedStandInNotification({
           control,

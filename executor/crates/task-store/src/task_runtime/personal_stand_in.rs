@@ -14,6 +14,7 @@ pub(super) use execution_team::{definition, project_definition};
 mod share_copy;
 #[path = "personal_stand_in_share_sync.rs"]
 mod share_sync;
+pub use super::stand_in_inbox::temporary_assistant_packages;
 pub use share_copy::assistant_share_copy_revision;
 pub use share_sync::AssistantShareCopyReceipt;
 #[path = "personal_stand_in_teams.rs"]
@@ -1196,6 +1197,9 @@ fn persist_personal_settings(
     }
     super::stand_in_ghost_proposals::retire_stale_candidates(connection, user, &value["version"])?;
     super::stand_in_inbox::queue_removed_git_connections(connection, user, previous, &value)?;
+    super::stand_in_inbox::queue_removed_temporary_connections(
+        connection, user, options.backend, previous, &value,
+    )?;
     super::stand_in_processing::update_processing_configuration(
         connection, user, previous, &value,
     )?;

@@ -613,6 +613,9 @@ class RuntimeTranscriptResponse(BaseModel):
     )
     running: Optional[bool] = None
     origin: Optional[dict[str, Any]] = None
+    personal_runtime_control: bool = Field(
+        default=False, alias="personalRuntimeControl", exclude=True
+    )
     accepted_client_user_message_ids: Optional[list[str]] = Field(
         default=None,
         alias="acceptedClientUserMessageIds",

@@ -54,6 +54,12 @@ import {
 } from './personalPluginCloudInstall'
 import type { PluginWorkspaceServices, PendingMarketplaceInstall } from './pluginWorkspaceTypes'
 
+function connectionRelease(item: PluginMarketplaceItem) {
+  const { connectionReleaseSha256: sha256 } = item
+  const version = item.sharedVersion ?? item.version
+  return version && sha256 ? { version, sha256 } : undefined
+}
+
 export function usePluginWorkspaceInstallation({
   selectedMarketplacePlugin,
   selectedMarketplacePluginDetail,
@@ -100,7 +106,9 @@ export function usePluginWorkspaceInstallation({
   syncPersonalPluginInBackground: PersonalPluginCloudInstall
 }) {
   const isPersonalSourceInstall = (item: PluginMarketplaceItem) =>
-    item.accessRole === 'owner' && Boolean(item.localPersonalSource)
+    !item.connectionReleaseSha256 &&
+    item.accessRole === 'owner' &&
+    Boolean(item.localPersonalSource)
   const capturePluginScope = catalog.captureScope
   const [pendingInstall, setPendingInstall] = useState<PendingMarketplaceInstall | null>(null)
   const [pendingPluginUpdate, setPendingPluginUpdate] = useState<PluginMarketplaceItem | null>(null)
@@ -359,7 +367,8 @@ export function usePluginWorkspaceInstallation({
             item.installedPluginId,
             item.latestReleaseId,
             targetDeviceId,
-            catalog.reportLocalProgress(`update-progress-${item.id}`, isCurrent)
+            catalog.reportLocalProgress(`update-progress-${item.id}`, isCurrent),
+            connectionRelease(item)
           )
           .then(plugin => {
             if (!isCurrent()) return
@@ -413,7 +422,10 @@ export function usePluginWorkspaceInstallation({
 
     // Open the confirm dialog immediately. Do not wait on plugin/read, connector-apps,
     // or health probes — that made Install feel broken (no UI for seconds).
-    const requiresConfirmation = !promptAfterInstall || requiresPluginInstallWarning(item)
+    const requiresConfirmation =
+      !promptAfterInstall ||
+      requiresPluginInstallWarning(item) ||
+      Boolean(item.connectionReleaseSha256)
     if (requiresConfirmation) {
       setPendingInstall({
         item,
@@ -436,7 +448,13 @@ export function usePluginWorkspaceInstallation({
         const names = await connectionNamesRequiredForInstall(preparedItem)
         if (!isCurrent()) return
         setPendingInstall(previous => {
-          if (!previous || String(previous.item.id) !== String(item.id)) return previous
+          if (
+            !previous ||
+            String(previous.item.id) !== String(item.id) ||
+            previous.item.latestReleaseId !== item.latestReleaseId ||
+            previous.item.connectionReleaseSha256 !== item.connectionReleaseSha256
+          )
+            return previous
           return {
             item: preparedItem,
             requiredConnectionNames: names,
@@ -594,10 +612,13 @@ export function usePluginWorkspaceInstallation({
             code: 'PLUGIN_DEVICE_ID_UNAVAILABLE',
           })
         }
+        const confirmation = connectionRelease(dialogItem)
+        const releaseId = dialogItem.latestReleaseId
         const response = await pluginApi.installMarketplacePlugin(
           preparedItem.id,
           liveConnection.deviceId,
-          catalog.reportLocalProgress(`install-progress-${preparedItem.id}`, isCurrent)
+          catalog.reportLocalProgress(`install-progress-${preparedItem.id}`, isCurrent),
+          confirmation && releaseId ? { ...confirmation, releaseId } : undefined
         )
         requireCurrentScope()
         return {

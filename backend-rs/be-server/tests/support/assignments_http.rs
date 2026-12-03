@@ -12,6 +12,7 @@ use tokio::{sync::oneshot, task::JoinHandle};
 use wegent_backend_rs::{
     AppState, Application, Gateway, HybridConfig, OriginService, RouteTable,
     auth::AppAuthenticator, bind, build_app_state, config::AuthConfig, serve,
+    task_store::DefaultTaskStore,
 };
 
 const SIGNING_KEY: &str = "assignment-e2e-signing-key";
@@ -101,6 +102,8 @@ async fn application_state(mysql: MysqlService) -> Arc<AppState> {
         );
     }
     let mut state = build_app_state().await.unwrap();
+    // Both task queries and direct SQL must use this server's fixture pool.
+    state.task_store = Arc::new(DefaultTaskStore::new(mysql.clone()));
     state.mysql = mysql;
     state.auth = AuthConfig {
         jwt_key: SIGNING_KEY.into(),

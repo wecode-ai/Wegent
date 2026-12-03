@@ -22,6 +22,7 @@ from socketio.exceptions import TimeoutError as SocketTimeoutError
 from app.core.socketio import get_sio
 from app.db.session import get_db_session
 from app.schemas.device import DeviceType
+from app.services.auth import verify_task_token
 from app.services.device.remote_control_policy import (
     APP_REMOTE_TASK_METHODS,
     REMOTE_CONTROL_DISABLED_MESSAGE,
@@ -365,6 +366,19 @@ class RuntimeRpcService:
             request["appTaskAccessScope"] = "project-session"
         elif app_stand_in_allowed:
             request["appTaskAccessScope"] = "stand-in-conversation"
+        if method in {"runtime.tasks.create", "runtime.tasks.create_from_intent"}:
+            execution = payload.get("executionRequest")
+            token = execution.get("auth_token") if isinstance(execution, dict) else None
+            identity = (
+                verify_task_token(token) if isinstance(token, str) and token else None
+            )
+            if (
+                identity is not None
+                and identity.user_id == user_id
+                and identity.personal_runtime_control
+                and not identity.project_group_execution
+            ):
+                request["personalRuntimeControl"] = True
         request_id = uuid4().hex
         request["request_id"] = request_id
         socket_ref = hashlib.sha256(route.socket_id.encode()).hexdigest()[:12]

@@ -20,7 +20,7 @@ use crate::TaskViewsState;
 async fn detail_response(
     #[inject(state)] state: &Arc<TaskViewsState>,
     task_id: i64,
-    #[auth] current_user: wegent_identity::auth::SessionUser,
+    #[auth] current_user: wegent_identity::auth::RuntimeAccount,
     client_origin: Option<String>,
 ) -> Result<TaskDetailResponse, super::handler::ApiError> {
     task_detail(state, task_id, client_origin.as_deref(), &current_user).await

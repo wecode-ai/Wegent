@@ -21,6 +21,7 @@ enum OwnerMessage {
 pub(super) enum TaskStartInput {
     Owner,
     Activity,
+    PersonalControl,
     Other,
 }
 
@@ -467,6 +468,19 @@ impl RuntimeWorkRpcHandler {
             .await
     }
 
+    pub(super) async fn create_personal_control_task(
+        &self,
+        payload: Value,
+    ) -> Result<Value, AppIpcError> {
+        self.create_task_with_initial_permissions(
+            payload,
+            TaskStartInput::PersonalControl,
+            None,
+            None,
+        )
+        .await
+    }
+
     pub(super) async fn create_task_with_initial_permissions(
         &self,
         mut payload: Value,
@@ -829,6 +843,11 @@ impl RuntimeWorkRpcHandler {
         link.project_instructions = request.system_prompt.clone();
         link.project_plugin_ids = project_plugin_ids(&request);
         set_runtime_handle_model_selection(&mut link.runtime_handle, &payload);
+        if matches!(input, TaskStartInput::PersonalControl)
+            && !crate::workbench_control::restricted_request(&request)
+        {
+            link.runtime_handle["personalRuntimeControl"] = json!(true);
+        }
         store_runtime_execution_request(&mut link.runtime_handle, &request);
         apply_runtime_profile_handle(&mut link.runtime_handle, &payload);
         if is_codex_runtime(&runtime) {
