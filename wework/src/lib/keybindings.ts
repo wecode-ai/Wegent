@@ -137,6 +137,16 @@ export function normalizeKeybinding(value: string): string {
   return [...modifiers, key].join('+')
 }
 
+export function navigationModifierHeld(event: KeyboardEvent): boolean {
+  return getPlatform() === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+}
+
+export function navigationShortcutKey(event: KeyboardEvent): string {
+  if (event.defaultPrevented || event.isComposing || event.altKey || !navigationModifierHeld(event))
+    return ''
+  return keybindingKeyFromPhysicalCode(event.code) || event.key
+}
+
 export function keybindingFromKeyboardEvent(
   event: KeyboardEvent,
   preferPhysicalKey = false

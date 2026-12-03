@@ -362,6 +362,19 @@ class RedisCache:
             deleted = await client.delete(key)
         return deleted > 0
 
+    async def delete_unless_json_field_changed(
+        self, key: str, field: str, expected: str
+    ) -> bool:
+        """Remove the expected owner's record. An expired key is already absent."""
+        script = """
+        local value = redis.call('GET', KEYS[1])
+        if not value then return 1 end
+        if cjson.decode(value)[ARGV[1]] ~= ARGV[2] then return 0 end
+        return redis.call('DEL', KEYS[1])
+        """
+        async with self._client_context() as client:
+            return bool(await client.eval(script, 1, key, field, expected))
+
     async def expire(self, key: str, expire: int) -> bool:
         """Refresh the TTL of an existing key without rewriting its value."""
         try:

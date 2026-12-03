@@ -15,7 +15,7 @@ mod read_regressions;
 #[test]
 fn shared_contract_rejects_nested_ambiguity() {
     let tools = tools();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 17);
     let schema = &tools
         .iter()
         .find(|tool| tool["name"] == "batch_update_board_items")
@@ -359,4 +359,21 @@ async fn cloud_batches_through_api_gateway_recover_lost_responses_by_key() {
     );
     assert_eq!(writes.load(Ordering::SeqCst), 1);
     server.abort();
+}
+
+#[tokio::test]
+async fn local_membership_call_never_contacts_the_backend() {
+    let (_directory, runtime, context, space) = fixture();
+    let result = call(
+        &runtime,
+        "add_space_member",
+        json!({"space": space, "user_id": 1}),
+        &context,
+    )
+    .await;
+    assert_eq!(result["isError"], true);
+    assert!(result["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Local projects"));
 }

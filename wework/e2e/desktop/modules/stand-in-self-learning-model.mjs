@@ -26,6 +26,7 @@ export const DEMONSTRATIONS = [
 
 /** The model proposes and compares answers; collection, evidence, and approvals run in the app. */
 export function createTrainingModel(demonstrations = DEMONSTRATIONS, compare) {
+  const evaluationModels = new Set()
   const sources = new Set()
   const fitted = new Set()
   const replayed = new Map()
@@ -105,6 +106,7 @@ export function createTrainingModel(demonstrations = DEMONSTRATIONS, compare) {
     }
   }
   function offline(body, message, type) {
+    evaluationModels.add(body.model)
     assertMemoryReviewToolBoundary(body)
     const payload = JSON.parse(message.slice(message.indexOf('\n{') + 1))
     if (compare) return compare(type, payload)
@@ -188,7 +190,8 @@ export function createTrainingModel(demonstrations = DEMONSTRATIONS, compare) {
         return review(body)
       return null
     },
-    verify() {
+    verify(expectedModel) {
+      assert.deepEqual([...evaluationModels], [expectedModel])
       assert.ok(reviewComplete)
       assert.equal(fitted.size, 1)
       assert.equal(judged.size, 2)

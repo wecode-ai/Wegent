@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { openExplicitModelMenu } from './stand-in-model-execution.scenario.mjs'
 import { selectWorkbenchTheme } from '../modules/appearance-theme.mjs'
 import { pathExists, until } from '../modules/plugin-regression-fixture.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
@@ -164,10 +165,18 @@ export function createDesktopScenario(options) {
         timeoutMs: options.workbenchReadyTimeoutMs,
       })
       await dingtalk.install(control)
-      const selected = (await rpc('runtime.runner.catalog', {})).models.find(
-        item => item.runtime === 'codex' && item.is_default
-      )
+      const { models } = await rpc('runtime.runner.catalog', {})
+      const selected = models.find(item => item.runtime === 'codex' && item.is_default)
       assert.ok(selected, 'Expected the configured local test model')
+      const selectedExecutionModel = selected.local_model_id || selected.model_id
+      const learningModel = models.find(
+        item =>
+          item.runtime === 'codex' &&
+          item.provider === selected.provider &&
+          item.model_id !== selected.model_id &&
+          (item.local_model_id || item.model_id) !== selectedExecutionModel
+      )
+      assert.ok(learningModel, 'Expected a learning fixture with a distinct execution model')
       const previous = await profile()
       let arrangement
       try {
@@ -217,10 +226,30 @@ export function createDesktopScenario(options) {
         const toggle = testId('stand-in-self-learning-toggle')
         await control.command('waitFor', toggle + '[aria-checked="false"]')
         await control.command('clickWhenEnabled', toggle)
+        await openExplicitModelMenu(control, testId('stand-in-learning-model-select'))
+        const key = JSON.stringify([
+          learningModel.runtime,
+          learningModel.provider,
+          learningModel.model_id,
+        ])
+        const option = `[data-testid=${JSON.stringify('model-option-' + key)}]`
+        if ((await control.command('getElementCount', option, { visible: true })) === '0') {
+          await control.command(
+            'clickWhenEnabled',
+            testId('model-group-codex-provider:' + learningModel.provider)
+          )
+        }
+        await control.command('clickWhenEnabled', option, { timeoutMs: options.uiTimeoutMs })
+        const menu = testId('model-selector-menu')
+        if ((await control.command('getElementCount', menu, { visible: true })) !== '0') {
+          await control.command('press', menu, { key: 'Escape' })
+        }
         await control.command('clickWhenEnabled', testId('stand-in-save'))
         await control.command('waitFor', testId('stand-in-profile-panel'), { visible: false })
         const optedIn = await profile()
         assert.equal(role(optedIn).selfLearningEnabled, true)
+        assert.equal(role(optedIn).selfLearningModel.model.model_id, learningModel.model_id)
+        assert.deepEqual(optedIn.primary.selfLearningModel, base.primary.selfLearningModel)
         assert.deepEqual(role(optedIn).connections, role(base).connections)
         assert.ok(
           role(optedIn).connections.every(connection => connection.policy.automatic === false)
@@ -293,7 +322,7 @@ export function createDesktopScenario(options) {
         )
         assert.equal(finished.status, 'succeeded', JSON.stringify(finished))
         assert.ok(finished.taskId, 'The memory review must retain its original task')
-        model.verify()
+        model.verify(learningModel.local_model_id || learningModel.model_id)
         assert.equal(role(await profile()).prompt, ORIGINAL)
         const quietSince = Date.now()
         await until(

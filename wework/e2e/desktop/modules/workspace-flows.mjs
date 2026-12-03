@@ -900,6 +900,20 @@ async function verifyWorkspaceDocumentTabs(control) {
     `[data-testid="workspace-tab-content-board-${addedBoardTabSuffix}"]`,
     DEFAULT_STEP_TIMEOUT_MS
   )
+  const primary = process.platform === 'darwin' ? 'Meta' : 'Control'
+  const addedTab = `[data-testid="workspace-tab-select-board-${addedBoardTabSuffix}"]`
+  const firstTab = '[data-testid="workspace-tab-strip"] > :first-child [role="tab"]'
+  for (const [from, key, to] of [
+    [addedTab, '1', firstTab],
+    [firstTab, '[', addedTab],
+    [addedTab, ']', firstTab],
+    [firstTab, '[', addedTab],
+  ]) {
+    await control.command('nativePress', from, { key: `${primary}+Shift+${key}` })
+    await control.command('waitFor', `${to}[aria-selected="true"]`, {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+  }
   await captureVerificationScreenshot(control, 'workspace-tabs-01-project-spaces-active.png')
 
   const initialTaskTabId = workspaceTabIds(initialSnapshot, 'task')[0]?.slice(

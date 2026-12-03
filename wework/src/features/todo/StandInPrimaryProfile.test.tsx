@@ -343,6 +343,22 @@ test('saves a background review model independently from the assistant model', a
   expect(primary?.model).toBeUndefined()
 })
 
+test('choosing a learning model preserves the legacy instructions and review model setting', async () => {
+  const { model, save } = openPrimaryProfile()
+  fireEvent.click(screen.getByTestId('stand-in-learning-model-select'))
+  const option = `model-option-${runnerModelKey(model)}`
+  if (!screen.queryByTestId(option)) {
+    fireEvent.click(await screen.findByTestId('model-group-codex-provider:fixture'))
+  }
+  fireEvent.click(await screen.findByTestId(option))
+  const primary = save()
+  expect(primary?.selfLearningModel?.model?.model_id).toBe(model.model_id)
+  expect(primary?.model).toBeUndefined()
+  expect(primary?.reviewModel).toBeUndefined()
+  expect(primary?.prompt).toBe('Ask for evidence')
+  expect(primary?.preferences).toBe('Private context')
+})
+
 test('saves a confirmed task permission with the primary profile', async () => {
   const user = userEvent.setup()
   const { save } = openPrimaryProfile()
