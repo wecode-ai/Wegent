@@ -37,19 +37,21 @@ test('real traffic summary excludes pre-navigation requests and never retains se
     requestId: string,
     timestamp: number,
     path: string,
-    extra: Record<string, unknown> = {}
+    extra: Record<string, unknown> = {},
+    type?: string
   ) => ({
     method: 'Network.requestWillBeSent',
     timestamp,
     params: {
       requestId,
-      request: { url: `http://localhost${path}?token=secret`, ...extra },
+      type,
+      request: { url: `http://localhost${path}`, ...extra },
     },
   })
   const events = [
     request('old', 1, '/wework/executor/v1'),
-    { ...request('nav', 2, '/'), params: { ...request('nav', 2, '/').params, type: 'Document' } },
-    request('rpc', 3, '/wework/executor/v1/rpc', {
+    request('nav', 2, '/', {}, 'Document'),
+    request('rpc', 3, '/wework/executor/v1/rpc?token=secret', {
       headers: { Authorization: 'secret' },
       postData: JSON.stringify({
         method: 'runtime.tasks.list',
@@ -59,10 +61,30 @@ test('real traffic summary excludes pre-navigation requests and never retains se
     { method: 'Network.responseReceived', params: { requestId: 'rpc', response: { status: 200 } } },
     request('describe', 4, '/wework/executor/v1'),
     { method: 'Network.loadingFailed', params: { requestId: 'describe' } },
+    request(
+      'icon',
+      5,
+      '/wework/executor/v1/plugin-image?path=private.svg',
+      { method: 'GET' },
+      'Image'
+    ),
+    {
+      method: 'Network.responseReceived',
+      params: { requestId: 'icon', response: { status: 200 } },
+    },
+    request(
+      'reload',
+      6,
+      '/wework/executor/v1/plugin-image?path=private.svg',
+      { method: 'GET' },
+      'Image'
+    ),
   ]
   assert.deepEqual(summarizeExecutorTraffic(events), [
     row('runtime.tasks.list', 3, { pendingOnly: true, preferCached: true }),
     row('executor.describe', 4, { status: undefined, failed: true }),
+    { resource: 'plugin-image', at: 5, status: 200, failed: false, repeated: false },
+    { resource: 'plugin-image', at: 6, status: undefined, failed: false, repeated: true },
   ])
   assert.doesNotMatch(
     JSON.stringify(summarizeExecutorTraffic(events)),
@@ -74,6 +96,16 @@ test('real traffic summary excludes pre-navigation requests and never retains se
 test('idle contract retains pending discovery and identity fences in both native window states', () => {
   assertIdleExecutorTraffic(fixture(), windows)
   assertIdleExecutorTraffic([...fixture(), row('runtime.codex.models.list', 1200)], windows)
+  const icon = { resource: 'plugin-image', at: 500, status: 200, failed: false, repeated: false }
+  assertIdleExecutorTraffic([...fixture(), icon], windows)
+  assert.throws(() => assertIdleExecutorTraffic([...fixture(), { ...icon, status: 404 }], windows))
+  for (const { start } of windows) {
+    const reload = { ...icon, at: start, repeated: true }
+    assert.throws(
+      () => assertIdleExecutorTraffic([...fixture(), icon, reload], windows),
+      /reloaded plugin images/
+    )
+  }
 })
 
 test('malformed RPCs and unclassified routes fail without printing request contents', () => {
@@ -86,6 +118,7 @@ test('malformed RPCs and unclassified routes fail without printing request conte
     ['/rpc', 'private-invalid-json', /not valid JSON/],
     ['/rpc', '{}', /method is missing/],
     ['/unknown?token=private', undefined, /Unexpected Executor route/],
+    ['/plugin-image?path=private.svg', undefined, /Unexpected plugin image request/],
   ] as const) {
     assert.throws(
       () =>

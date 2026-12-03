@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { buffer } from 'node:stream/consumers'
 import { selectedToolCall } from './model-tool-calls.mjs'
@@ -383,7 +383,8 @@ export function createBuiltinPluginImageChecks({
         0,
         'The image output fixture must remain a non-Git workspace'
       )
-      const output = testId(`conversation-output-item-image:${image.path}`)
+      const imageDisplayPath = image.path.replaceAll(sep, '/')
+      const output = testId(`conversation-output-item-image:${imageDisplayPath}`)
       const binary = testId('workspace-binary-file-preview')
       const outputImage = `${binary} .image-stage > img`
       const assertImageOutput = async () => {
@@ -403,7 +404,7 @@ export function createBuiltinPluginImageChecks({
         )
         await control.command('click', output)
         await control.command('waitFor', testId('workspace-file-path'), {
-          text: image.path,
+          text: imageDisplayPath,
           timeoutMs: uiTimeoutMs,
         })
         await control.command('waitFor', binary, { visible: true, timeoutMs: uiTimeoutMs })
@@ -527,7 +528,8 @@ export function createBuiltinPluginImageChecks({
       await waitForImage(preview)
       await control.command('click', `${lightbox} ${testId('attachment-image-lightbox-close')}`)
       await openSummary(true)
-      const editedOutput = testId(`conversation-output-item-image:${editedImage.path}`)
+      const editedImageDisplayPath = editedImage.path.replaceAll(sep, '/')
+      const editedOutput = testId(`conversation-output-item-image:${editedImageDisplayPath}`)
       await control.command('waitFor', editedOutput, { timeoutMs: uiTimeoutMs })
       assert.equal(Number(await control.command('getElementCount', output)), 1)
       assert.equal(Number(await control.command('getElementCount', editedOutput)), 1)
@@ -543,7 +545,7 @@ export function createBuiltinPluginImageChecks({
       await control.command('scrollIntoView', editedOutput)
       await control.command('click', editedOutput)
       await control.command('waitFor', testId('workspace-file-path'), {
-        text: editedImage.path,
+        text: editedImageDisplayPath,
         timeoutMs: uiTimeoutMs,
       })
       await control.command('waitFor', binary, { visible: true, timeoutMs: uiTimeoutMs })
