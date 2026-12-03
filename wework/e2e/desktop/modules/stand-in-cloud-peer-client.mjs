@@ -135,6 +135,14 @@ export function createStandInCloudPeerClient({
     ) {
       const primaryTaskId = `stand-in-chat-${userId}-primary`
       const primaryConversation = testId('stand-in-conversation')
+      async function reloadCloudPrimary(client) {
+        await reloadMainWindow(client)
+        // Shell readiness precedes account and remote assistant discovery.
+        await client.command('clickWhenEnabled', testId('stand-in-primary-open'), {
+          timeoutMs: CLOUD_ASSISTANT_READY_TIMEOUT_MS,
+        })
+      }
+
       async function verifySavedLocalBinding(control, localDevice) {
         await setPrimaryDevice(localDevice)
         await rpc(control, 'runtime.stand_in.personal.lifecycle', {
@@ -318,11 +326,7 @@ export function createStandInCloudPeerClient({
         await Promise.all(
           [control, peerControl].map(async client => {
             await client.command('navigate', 'body', { value: '/stand-in' })
-            await reloadMainWindow(client)
-            // Shell readiness precedes account and remote assistant discovery on both clients.
-            await client.command('clickWhenEnabled', testId('stand-in-primary-open'), {
-              timeoutMs: CLOUD_ASSISTANT_READY_TIMEOUT_MS,
-            })
+            await reloadCloudPrimary(client)
             await client.command('waitFor', primaryConversation)
           })
         )
@@ -341,8 +345,7 @@ export function createStandInCloudPeerClient({
           localPrimaryThreadId,
           'The cloud primary conversation must have a different native thread from the local primary'
         )
-        await reloadMainWindow(control)
-        await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+        await reloadCloudPrimary(control)
         await control.command('waitFor', testId('stand-in-conversation'), {
           text: PEER_CLOUD_COMPLETE,
           timeoutMs: uiTimeoutMs,
@@ -399,8 +402,7 @@ export function createStandInCloudPeerClient({
 
         // 3. While @primary points to client 1's private localDevice, client 2 (simultaneously signed in)
         // falls back cleanly to CLOUD_DEVICE_ID without overwriting cloud @primary and executes on CLOUD_DEVICE_ID.
-        await reloadMainWindow(peerControl)
-        await peerControl.command('clickWhenEnabled', testId('stand-in-primary-open'))
+        await reloadCloudPrimary(peerControl)
         await peerControl.command('waitFor', testId('stand-in-conversation'), {
           text: PEER_CLOUD_COMPLETE,
           timeoutMs: uiTimeoutMs,
