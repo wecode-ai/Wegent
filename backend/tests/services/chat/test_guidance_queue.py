@@ -1,6 +1,4 @@
 import json
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -13,6 +11,8 @@ class FakeRedis:
         self.expirations: dict[str, int] = {}
         self.closed_queues: set[str] = set()
         self.admitted: set[tuple[str, str]] = set()
+        self.events: list[dict] = []
+        self.publish_error = False
         self.closed = False
 
     async def rpush(self, key: str, value: bytes) -> int:
@@ -27,7 +27,7 @@ class FakeRedis:
 
     async def eval(self, _script, numkeys, key, state, *args):
         assert numkeys == 2
-        if len(args) == 4:
+        if isinstance(args[0], str):
             field, value, ttl, active = args
             if (state, field) in self.admitted:
                 return 2
@@ -37,10 +37,17 @@ class FakeRedis:
             self.admitted.add((state, field))
             self.expirations[key] = ttl
             return 1
-        (ttl,) = args
+        ttl, channel, prefix, suffix = args
         self.closed_queues.add(state)
         self.expirations[state] = ttl
-        return self.lists.pop(key, [])
+        items = self.lists.get(key, [])
+        if items:
+            if self.publish_error:
+                raise ConnectionError("Redis publish failed")
+            assert channel == "socketio"
+            ids = [json.loads(raw)["guidance_id"] for raw in items]
+            self.events.append(json.loads(prefix + json.dumps(ids) + suffix))
+        self.lists.pop(key, None)
 
     async def expire(self, key: str, seconds: int) -> bool:
         self.expirations[key] = seconds
@@ -127,16 +134,20 @@ async def test_embedded_guidance_queue_closes_and_notifies_the_task_room(
         json.dumps({"guidance_id": "g2"}).encode(),
     ]
 
-    emit = AsyncMock()
-    monkeypatch.setattr(
-        "app.services.chat.webpage_ws_chat_emitter.get_webpage_ws_emitter",
-        lambda: SimpleNamespace(emit_guidance_expired=emit),
-    )
+    redis.publish_error = True
+    with pytest.raises(ConnectionError):
+        await queue.expire_and_notify(task_id=1, subtask_id=2, cancelled=True)
+    assert len(redis.lists[key]) == 2
+    redis.publish_error = False
 
     await queue.expire_and_notify(task_id=1, subtask_id=2, cancelled=True)
     await queue.expire_and_notify(task_id=1, subtask_id=2)
 
-    emit.assert_awaited_once_with(1, 2, ["g1", "g2"], cancelled=True)
+    assert len(redis.events) == 1
+    assert redis.events[0]["room"] == "task:1"
+    assert redis.events[0]["data"] == [
+        {"task_id": 1, "subtask_id": 2, "guidance_ids": ["g1", "g2"], "cancelled": True}
+    ]
     assert key not in redis.lists
     assert f"{{{key}}}:state" in redis.closed_queues
     assert await queue.enqueue(

@@ -126,56 +126,55 @@ class GuidanceQueue:
             raw = raw.decode("utf-8")
         return GuidanceQueueItem.from_dict(json.loads(raw))
 
-    async def expire(self, *, task_id: int, subtask_id: int) -> list[str]:
-        """Close admission, drain pending guidance, and report its IDs."""
+    async def expire_and_notify(
+        self, *, task_id: int, subtask_id: int, cancelled: bool = False
+    ) -> None:
+        """Close admission and publish expiration before deleting pending guidance."""
         key = self.key(task_id, subtask_id)
+        event = json.dumps(
+            {
+                "method": "emit",
+                "event": "chat:guidance_expired",
+                "namespace": "/chat",
+                "room": f"task:{task_id}",
+                "host_id": uuid.uuid4().hex,
+                "data": [
+                    {
+                        "task_id": task_id,
+                        "subtask_id": subtask_id,
+                        "guidance_ids": [],
+                        "cancelled": cancelled,
+                    }
+                ],
+            }
+        )
+        prefix, _, suffix = event.partition("[]")
         client = await self._cache._get_client()
         try:
-            raw_items = await client.eval(
+            await client.eval(
                 "redis.call('HSET', KEYS[2], 'closed', '1') "
                 "redis.call('EXPIRE', KEYS[2], ARGV[1]) "
                 "local items = redis.call('LRANGE', KEYS[1], 0, -1) "
-                "redis.call('DEL', KEYS[1]) "
-                "return items",
+                "local ids = {} "
+                "for _, raw in ipairs(items) do "
+                "    local item = cjson.decode(raw) "
+                "    local id = type(item) == 'table' and item.guidance_id "
+                "    if type(id) == 'string' and id ~= '' then ids[#ids + 1] = id end "
+                "end "
+                "if #ids > 0 then "
+                "    redis.call('PUBLISH', ARGV[2], ARGV[3] .. cjson.encode(ids) .. ARGV[4]) "
+                "end "
+                "redis.call('DEL', KEYS[1])",
                 2,
                 key,
                 f"{{{key}}}:state",
                 self.ttl_seconds,
+                "socketio",
+                prefix,
+                suffix,
             )
         finally:
             await client.aclose()
-
-        expired_ids: list[str] = []
-        for raw in raw_items:
-            if isinstance(raw, bytes):
-                raw = raw.decode("utf-8")
-            data = json.loads(raw)
-            guidance_id = data.get("guidance_id")
-            if guidance_id:
-                expired_ids.append(str(guidance_id))
-        return expired_ids
-
-    async def expire_and_notify(
-        self, *, task_id: int, subtask_id: int, cancelled: bool = False
-    ) -> None:
-        """Notify the task room when an embedded turn expires pending guidance."""
-        expired_ids = await self.expire(task_id=task_id, subtask_id=subtask_id)
-        if not expired_ids:
-            return
-        from app.services.chat.webpage_ws_chat_emitter import (
-            get_webpage_ws_emitter,
-            safe_emit_in_main_loop,
-        )
-
-        emitter = get_webpage_ws_emitter()
-        if emitter is not None:
-            await safe_emit_in_main_loop(
-                emitter.emit_guidance_expired,
-                task_id,
-                subtask_id,
-                expired_ids,
-                cancelled=cancelled,
-            )
 
     async def close_if_empty(self, *, task_id: int, subtask_id: int) -> bool:
         """Close admission when the package-mode execution has no more guidance."""

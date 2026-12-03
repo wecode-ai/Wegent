@@ -108,6 +108,19 @@ pub(crate) async fn expire_pending_guidance(
     let queue_state = state_key(&key);
     let ttl = GUIDANCE_TTL_SECONDS.to_string();
     let keys = [key.as_str(), queue_state.as_str()];
+    let data = json!([{
+        "task_id": task_id,
+        "subtask_id": subtask_id,
+        "guidance_ids": [],
+        "cancelled": cancelled,
+    }]);
+    let event = emit_message(
+        "chat:guidance_expired",
+        &data.to_string(),
+        "/chat",
+        &format!("task:{task_id}"),
+    );
+    let (prefix, suffix) = event.split_once("[]").expect("empty guidance ID array");
     let queue_error = |error: brz_redis::RedisError| {
         tracing::error!(%error, task_id, subtask_id, "guidance queue expire failed");
         FastApiError::unhandled()
@@ -118,31 +131,31 @@ pub(crate) async fn expire_pending_guidance(
             "redis.call('HSET', KEYS[2], 'closed', '1')
              redis.call('EXPIRE', KEYS[2], ARGV[1])
              local items = redis.call('LRANGE', KEYS[1], 0, -1)
+             local ids = {}
+             for _, raw in ipairs(items) do
+                 local item = cjson.decode(raw)
+                 local id = type(item) == 'table' and item.guidance_id
+                 if type(id) == 'string' and id ~= '' then
+                     ids[#ids + 1] = id
+                 elseif type(id) == 'number' and id ~= 0 then
+                     ids[#ids + 1] = tostring(id)
+                 elseif id == true then
+                     ids[#ids + 1] = 'True'
+                 elseif type(id) == 'table' and next(id) then
+                     ids[#ids + 1] = cjson.encode(id)
+                 end
+             end
+             if #ids > 0 then
+                 redis.call('PUBLISH', ARGV[2], ARGV[3] .. cjson.encode(ids) .. ARGV[4])
+             end
              redis.call('DEL', KEYS[1])
              return items",
             keys,
-            [ttl.as_str()],
+            [ttl.as_str(), SOCKETIO_CHANNEL, prefix, suffix],
         )
         .await
         .map_err(queue_error)?;
     let expired_ids = parse_expired_ids(raw_items.iter().map(RedisBytes::as_ref))?;
-    if !expired_ids.is_empty() {
-        let data = json!([{
-            "task_id": task_id,
-            "subtask_id": subtask_id,
-            "guidance_ids": expired_ids,
-            "cancelled": cancelled,
-        }]);
-        let event = emit_message(
-            "chat:guidance_expired",
-            &data.to_string(),
-            "/chat",
-            &format!("task:{task_id}"),
-        );
-        if let Err(error) = redis.publish(SOCKETIO_CHANNEL, event).await {
-            tracing::warn!(%error, task_id, subtask_id, "guidance expiration publish failed");
-        }
-    }
     tracing::info!(task_id, subtask_id, ?expired_ids, "guidance queue expired");
     Ok(expired_ids)
 }
