@@ -43,6 +43,24 @@ impl GlobalCapabilityStore {
         account: &super::super::plugin_import::PluginAccountScope,
         package: Option<(&str, &str)>,
     ) -> Result<Value, CapabilitySyncError> {
+        self.read_account_connection_packages(account, package, false)
+    }
+
+    pub fn authorize_account_connection_package(
+        &self,
+        account: &super::super::plugin_import::PluginAccountScope,
+        key: &str,
+        checksum: &str,
+    ) -> Result<Value, CapabilitySyncError> {
+        self.read_account_connection_packages(account, Some((key, checksum)), true)
+    }
+
+    fn read_account_connection_packages(
+        &self,
+        account: &super::super::plugin_import::PluginAccountScope,
+        package: Option<(&str, &str)>,
+        authorize_only: bool,
+    ) -> Result<Value, CapabilitySyncError> {
         let manifest = self.manifest.load()?;
         let scope = serde_json::to_value(account)?;
         let eligible = |entry: &Value| {
@@ -54,7 +72,11 @@ impl GlobalCapabilityStore {
         let plugins = &manifest["plugins"];
         if let Some((key, checksum)) = package {
             let entry = &plugins[key];
-            if !eligible(entry) || entry["checksum"].as_str() != Some(checksum) {
+            let authorized = eligible(entry) && entry["checksum"].as_str() == Some(checksum);
+            if authorize_only {
+                return Ok(json!({"authorized": authorized}));
+            }
+            if !authorized {
                 return Err(CapabilitySyncError::invalid_payload(
                     "Connection package is no longer approved for this device",
                 ));

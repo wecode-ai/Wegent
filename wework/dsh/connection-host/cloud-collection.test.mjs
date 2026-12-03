@@ -48,7 +48,11 @@ test('the DSH host collects through the registered provider and commits with one
   const accountRoot = join(root, 'account-provider')
   const accountKey = 'wework-connection-npm-release@wework-personal'
   const accountDigest = `sha256:${'4'.repeat(64)}`
+  let desiredDigest = accountDigest
   let distributed = false
+  let inventoryUnavailable = false
+  let inventoryRead
+  let packageRead
   const source = {
     providerId: '@test/documents/document',
     profile: 'account',
@@ -97,13 +101,29 @@ test('the DSH host collects through the registered provider and commits with one
       if (method === 'runtime.connections.packages') {
         if (params.accountOnly) return { accountKey: owner }
         assert.equal(params.ownerId, 7)
+        if (inventoryUnavailable) throw new Error('Account inventory unavailable')
+        if (params.authorizeOnly)
+          return {
+            accountKey: owner,
+            authorized:
+              distributed && params.key === accountKey && params.checksum === desiredDigest,
+          }
         if (params.key) {
-          assert.deepEqual(params, { key: accountKey, checksum: accountDigest, ownerId: 7 })
+          assert.deepEqual(params, { key: accountKey, checksum: desiredDigest, ownerId: 7 })
+          if (params.checksum !== accountDigest) throw new Error('Replacement package unavailable')
           assert.ok(distributed)
+          if (packageRead) {
+            packageRead.entered.resolve()
+            await packageRead.release.promise
+          }
           return { root: accountRoot, accountKey: owner }
         }
+        if (inventoryRead) {
+          inventoryRead.entered.resolve()
+          await inventoryRead.release.promise
+        }
         return {
-          items: distributed ? [{ key: accountKey, checksum: accountDigest }] : [],
+          items: distributed ? [{ key: accountKey, checksum: desiredDigest }] : [],
           accountKey: owner,
         }
       }
@@ -270,6 +290,14 @@ test('the DSH host collects through the registered provider and commits with one
     const [temporaryId] = scoped.result.providerIds
     distributed = true
     const accountId = 'wework-connection-npm-release/release'
+    packageRead = { entered: Promise.withResolvers(), release: Promise.withResolvers() }
+    const opening = call('check', undefined, accountId, {}, AbortSignal.timeout(5000))
+    await packageRead.entered.promise
+    distributed = false
+    packageRead.release.resolve()
+    packageRead = undefined
+    assert.equal((await opening).error.code, 'connection_unavailable')
+    distributed = true
     assert.deepEqual(await call('check', undefined, accountId, {}), {
       ok: true,
       result: { status: 'ready' },
@@ -277,6 +305,22 @@ test('the DSH host collects through the registered provider and commits with one
     for (const scope of ['task:release', 'task:other', restoredScope]) {
       const items = (await call('catalog', scope)).result.items
       assert.ok(items.some(item => item.id === accountId && item.availability.status === 'ready'))
+    }
+    inventoryUnavailable = true
+    assert.equal((await call('check', undefined, accountId, {})).ok, false)
+    inventoryUnavailable = false
+    assert.equal((await call('check', undefined, accountId, {})).result.status, 'ready')
+    inventoryRead = { entered: Promise.withResolvers(), release: Promise.withResolvers() }
+    try {
+      await call('catalog', 'task:release')
+      await inventoryRead.entered.promise
+      // Revocation is checked even while the background inventory is still pending.
+      desiredDigest = `sha256:${'5'.repeat(64)}`
+      const rejected = await call('check', undefined, accountId, {}, AbortSignal.timeout(2000))
+      assert.equal(rejected.error.code, 'connection_unavailable')
+    } finally {
+      inventoryRead.release.resolve()
+      inventoryRead = undefined
     }
     distributed = false
     assert.equal((await call('check', undefined, accountId, {})).ok, false)

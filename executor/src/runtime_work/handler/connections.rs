@@ -50,8 +50,19 @@ impl RuntimeWorkRpcHandler {
                     ))
                 }
             };
-            default_plugin_store()
-                .account_connection_packages(&scope, package)
+            let store = default_plugin_store();
+            let result = if payload["authorizeOnly"] == true {
+                let (key, checksum) = package.ok_or_else(|| {
+                    AppIpcError::new(
+                        "invalid_payload",
+                        "Connection authorization requires an identity",
+                    )
+                })?;
+                store.authorize_account_connection_package(&scope, key, checksum)
+            } else {
+                store.account_connection_packages(&scope, package)
+            };
+            result
                 .map(|mut result| {
                     result["accountKey"] = json!(account_key);
                     result

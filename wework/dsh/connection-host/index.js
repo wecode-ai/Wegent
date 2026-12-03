@@ -80,11 +80,16 @@ export async function apply(ctx) {
       ? readDesktopAccount()
       : client.request('runtime.connections.packages', { ...payload, ownerId: boundOwner })
   )
-  const refreshAccount = () =>
+  const refreshAccount = (required = false) =>
     account.refresh().catch(error => {
       console.warn('[wework-connections] account package refresh failed', {
         code: error.code ?? 'connection_package_unavailable',
       })
+      if (required)
+        throw new ConnectionError(
+          'connection_package_unavailable',
+          'Current account connection inventory is unavailable'
+        )
     })
   const remoteApprovals =
     boundOwner === undefined
@@ -177,7 +182,7 @@ export async function apply(ctx) {
   }
   async function collect(providerId, input, signal) {
     if (!registry.entries.has(providerId)) {
-      await refreshAccount()
+      if (!account.has(providerId)) await refreshAccount(true)
       if (account.has(providerId))
         return account.call(providerId, 'collectObservation', input, signal)
     }
@@ -357,7 +362,7 @@ export async function apply(ctx) {
             body.method !== 'collectObservation' &&
             !registry.entries.has(body.providerId)
           ) {
-            await refreshAccount()
+            if (!account.has(body.providerId)) await refreshAccount(true)
             if (account.has(body.providerId))
               return account.call(body.providerId, body.method, body.input, signal)
           }

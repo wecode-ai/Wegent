@@ -125,6 +125,17 @@ async fn connection_bundle_activation_requires_confirmed_content_and_device_acco
         .unwrap();
     let path = Path::new(activated["root"].as_str().unwrap()).join("package.json");
     assert!(path.is_file());
+    for (owner, digest, expected) in [
+        (&account, checksum.as_str(), true),
+        (&other, checksum.as_str(), false),
+        (&account, "sha256:unapproved", false),
+    ] {
+        let authorization = handler
+            .store
+            .authorize_account_connection_package(owner, key, digest)
+            .unwrap();
+        assert_eq!(authorization, json!({"authorized": expected}));
+    }
 
     target["version"] = json!("2.0.0");
     target["confirmed_release"]["version"] = json!("2.0.0");
@@ -138,6 +149,13 @@ async fn connection_bundle_activation_requires_confirmed_content_and_device_acco
     assert_eq!(
         handler.apply_sync(complete(5, vec![])).await.unwrap()["success"],
         true
+    );
+    assert_eq!(
+        handler
+            .store
+            .authorize_account_connection_package(&account, key, &checksum)
+            .unwrap(),
+        json!({"authorized": false})
     );
     assert_eq!(
         handler

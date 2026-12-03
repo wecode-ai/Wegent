@@ -8,6 +8,7 @@ export function createAccountPackages(inventory) {
   const scope = 'account'
   const active = new Map()
   const providers = new Map()
+  let desired = new Map()
   let owner
   let pending
   let disposed = false
@@ -22,15 +23,33 @@ export function createAccountPackages(inventory) {
     return accountKey
   }
 
+  async function isAuthorized(item, accountKey) {
+    let decision
+    try {
+      decision = await inventory({ key: item.key, checksum: item.checksum, authorizeOnly: true })
+    } catch {
+      throw new ConnectionError(
+        'connection_package_unavailable',
+        'Current account connection inventory is unavailable'
+      )
+    }
+    if (decision.accountKey !== accountKey || owner !== accountKey) throw accountChanged()
+    return decision.authorized === true
+  }
+
   async function clear() {
     const previous = [...active.values()]
     active.clear()
     providers.clear()
+    desired.clear()
     await Promise.all(previous.map(item => item.stop()))
   }
 
-  function removeProviders(item) {
+  async function retire(item) {
+    if (active.get(item.key) !== item) return
+    active.delete(item.key)
     for (const id of item.providers) providers.delete(id)
+    await item.stop()
   }
 
   async function prepare(key, checksum, accountKey) {
@@ -45,7 +64,7 @@ export function createAccountPackages(inventory) {
         sha256: checksum.replace(/^sha256:/, ''),
         cleanup,
       })
-      return { ...worker, packages, checksum }
+      return { ...worker, packages, key, checksum }
     } catch (error) {
       await cleanup()
       throw error
@@ -60,30 +79,26 @@ export function createAccountPackages(inventory) {
     }
     const snapshot = await inventory({})
     if (snapshot.accountKey !== owner) throw accountChanged()
-    const desired = new Map(snapshot.items.map(entry => [entry.key, entry.checksum]))
+    desired = new Map(snapshot.items.map(entry => [entry.key, entry.checksum]))
     for (const [key, current] of active) {
-      if (desired.has(key) && current.alive()) continue
-      active.delete(key)
-      removeProviders(current)
-      await current.stop()
+      if (desired.get(key) === current.checksum && current.alive()) continue
+      await retire(current)
     }
     for (const [key, checksum] of desired) {
-      const previous = active.get(key)
-      if (disposed || previous?.checksum === checksum) continue
+      if (disposed || active.has(key)) continue
       try {
         const next = await prepare(key, checksum, accountKey)
         try {
-          if (disposed || (await currentOwner()) !== accountKey) throw accountChanged()
-          if (next.providers.some(id => providers.has(id) && providers.get(id) !== previous))
+          if (!(await isAuthorized(next, accountKey)) || disposed)
+            throw new ConnectionError('connection_unavailable', 'Connection is inactive')
+          if (next.providers.some(id => providers.has(id)))
             throw new ConnectionError('connection_already_active', 'Provider is already active')
         } catch (error) {
           await next.stop()
           throw error
         }
-        if (previous) removeProviders(previous)
         active.set(key, next)
         for (const id of next.providers) providers.set(id, next)
-        await previous?.stop()
       } catch (error) {
         console.warn('[wework-connections] account package could not start', {
           code: error.code ?? 'connection_package_unavailable',
@@ -94,7 +109,7 @@ export function createAccountPackages(inventory) {
 
   function find(id) {
     const item = providers.get(id)
-    return item?.alive() ? item : undefined
+    return item?.alive() && desired.get(item.key) === item.checksum ? item : undefined
   }
 
   return {
@@ -107,14 +122,22 @@ export function createAccountPackages(inventory) {
     },
     async catalog() {
       if ((await currentOwner()) !== owner) return []
-      return [...active.values()].flatMap(item => (item.alive() ? item.catalog : []))
+      return [...active.values()].flatMap(item =>
+        item.alive() && desired.get(item.key) === item.checksum ? item.catalog : []
+      )
     },
     has: id => Boolean(find(id)),
     async call(id, method, input, signal) {
-      if ((await currentOwner()) !== owner) throw accountChanged()
       const item = find(id)
       if (!item) throw new ConnectionError('connection_unavailable', 'Connection is inactive')
-      return item.packages.call(scope, id, method, input, signal)
+      const authorized = await isAuthorized(item, owner)
+      if (!authorized) await retire(item)
+      if (!authorized || find(id) !== item)
+        throw new ConnectionError('connection_unavailable', 'Connection is inactive')
+      const result = await item.packages.call(scope, id, method, input, signal)
+      if (find(id) !== item)
+        throw new ConnectionError('connection_unavailable', 'Connection is inactive')
+      return result
     },
     async dispose() {
       disposed = true
