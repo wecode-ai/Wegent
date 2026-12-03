@@ -6,6 +6,7 @@ import type { ComponentType, ReactNode } from "react";
 import type { ProjectSettingsPagesProps } from "./project-manage/ProjectSettingsPages";
 import type { ProjectAgentConfigurationHost } from "./project-agent-config/types";
 import type { ProjectCreateHostAdapter } from "./project-create/types";
+import type { DialogSurfaceProps } from "./controls/DialogSurface";
 
 export type CollaborationProjectId = string;
 
@@ -136,6 +137,7 @@ export interface IssueCoordination {
 }
 
 export interface CollaborationIssue {
+  detail_loaded?: boolean;
   coordination?: IssueCoordination | null;
   resource_participants?: Array<{
     kind: "agent" | "group";
@@ -600,7 +602,13 @@ export interface CollaborationLocation {
   projectSettingsSection?: ProjectSettingsSectionId | null;
 }
 
+export type IssueCreateDialogOptions = Pick<
+  DialogSurfaceProps,
+  "suspended" | "persistentElements"
+>;
+
 export interface CollaborationHostAdapter {
+  onInvitedIssueViewed?(): void;
   settingsPages?: ComponentType<ProjectSettingsPagesProps>;
   capabilities: CollaborationCapabilities;
   defaultAssistant?: CollaborationDefaultAssistant;
@@ -616,6 +624,7 @@ export interface CollaborationHostAdapter {
     namespace: string;
   };
   projectCreate?: ProjectCreateHostAdapter;
+  issueCreateDialog?: IssueCreateDialogOptions;
   renderBoardToolbarAction?(project: CollaborationProject): ReactNode;
   renderProjectHeaderAction?(project: CollaborationProject): ReactNode;
   projectActions?: Array<{

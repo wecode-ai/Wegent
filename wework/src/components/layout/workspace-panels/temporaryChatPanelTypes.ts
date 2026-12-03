@@ -1,7 +1,8 @@
+import type { ScrollableMessageAreaProps } from '@wegent/collaboration/conversation'
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import type { AssistantInteractionRequest } from '@wegent/collaboration'
 import type { WorkspaceFileOpenOptions } from '@/types/workspace-files'
-import { type PrivateHistorySource } from '@/features/collaboration-exp/private/privateConversationHistory'
+import { type PrivateHistorySource } from '@/lib/privateConversationHistory'
 import type { ConversationModelControls } from './conversationModelControls'
 import { type ReactNode } from 'react'
 import { type RequestUserInputPayload } from '@/components/chat/RequestUserInputCard'
@@ -71,6 +72,7 @@ export interface TemporaryChatPanelProps {
   renderStarter?(composerTarget: HTMLElement | null, visible: boolean): ReactNode
   starterOpen?: boolean
   onValidSubmit?(): void
+  timelineItem?: ScrollableMessageAreaProps['timelineItem']
   contentFooter?: ReactNode
   renderMessageGaps?: (messages: WorkbenchMessage[]) => ReadonlyMap<string, ReactNode>
   onRestoreConversation?: () => void

@@ -8,12 +8,12 @@ import {
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
 import { CloudConnectionDialog } from '@/features/cloud-connection/CloudConnectionDialog'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
-import { COLLABORATION_EXP_PATH } from '@/features/collaboration-exp/collaborationExpFeature'
+import { COLLABORATION_EXP_PATH } from '../../../dsh/ui-collaboration-exp/routing'
 import { DshIcon } from '@/features/dsh-runtime/DshIcon'
 import { resolveDshRoute } from '@/features/dsh-runtime/dshRoutes'
 import { dshWorkspaceTabRoute, dshWorkspaceTabs } from '@/features/dsh-runtime/dshWorkspaceTabs'
 import { ExperimentalBadge } from '@/features/experimental-features/ExperimentalBadge'
-import { useAppPreferenceFeatureState } from '@/features/experimental-features/useAppPreferenceFeatureState'
+import { useAvailableDshRoutes } from '@/features/dsh-runtime/useAvailableDshRoutes'
 import { useExperimentalFeaturesEnabled } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
 import { harnessAppRoute } from '@/features/harness-apps/harnessAppTabs'
 import {
@@ -48,7 +48,7 @@ import {
   fixedWorkspaceWindowLabel,
   saveFixedWorkspaceTabs,
 } from './fixedWorkspaceTabs'
-import type { WorkspaceTab, WorkspaceTabKind } from './workspaceTabs'
+import { WORKSPACE_TAB_LIST_ID, type WorkspaceTab, type WorkspaceTabKind } from './workspaceTabs'
 import { useWorkspaceTabs, useWorkspaceTabsSession } from './workspaceTabsContextValue'
 import {
   closeEmptyWorkspaceWindow,
@@ -296,7 +296,9 @@ export function WorkspaceTabStrip({
   const issueAssignmentCount = useIssueAssignmentCount(cloud, availableKinds.includes('board'))
   const appPreferences = useAppPreferencesState()
   const experimentalFeaturesEnabled = useExperimentalFeaturesEnabled()
-  const collaborationExperience = useAppPreferenceFeatureState('collaborationExperienceEnabled')
+  const experienceAvailable = useAvailableDshRoutes().some(
+    route => route.path === COLLABORATION_EXP_PATH
+  )
   const {
     tabs,
     openTab,
@@ -543,6 +545,7 @@ export function WorkspaceTabStrip({
             appearance="surface"
             render={<div />}
             ref={bindTabStrip}
+            id={WORKSPACE_TAB_LIST_ID}
             data-testid="workspace-tab-strip"
             aria-label={t('workbench.workspace_tabs', '工作区标签页')}
             className="workspace-tab-strip-scrollbar flex h-full min-w-0 max-w-[calc(100%-3rem)] flex-none items-center gap-0.5 overflow-x-auto overflow-y-hidden md:max-w-[calc(100%-2rem)]"
@@ -636,7 +639,7 @@ export function WorkspaceTabStrip({
                   },
                 ]
               : []),
-            ...(availableKindSet.has('auxiliary') && collaborationExperience.enabled
+            ...(availableKindSet.has('auxiliary') && experienceAvailable
               ? [
                   {
                     testId: 'workspace-tab-add-collaboration-exp',

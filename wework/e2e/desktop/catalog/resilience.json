@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 2673,
+      "max": 4010
+    },
+    "mysqlRowsExamined": {
+      "expected": 503,
+      "max": 755
+    },
+    "redisCommands": {
+      "expected": 28514,
+      "max": 42771
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 179000,
   "ci": {
     "core": {
@@ -11,5 +27,10 @@
       "shard": 3,
       "position": 2000
     }
-  }
+  },
+  "paths": [
+    "wework/e2e/desktop/scenarios/subagent-command-approval.scenario.mjs",
+    "wework/e2e/desktop/scenarios/subagent-mcp-approval.scenario.mjs",
+    "wework/e2e/desktop/scenarios/streaming-subagent-interruption.scenario.mjs"
+  ]
 }

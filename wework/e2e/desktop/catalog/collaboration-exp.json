@@ -1,24 +1,34 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 7548,
+      "max": 11322
+    },
+    "mysqlRowsExamined": {
+      "expected": 3841,
+      "max": 5762
+    },
+    "redisCommands": {
+      "expected": 72024,
+      "max": 108036
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 23030,
   "scenario": "./scenarios/collaboration-exp.scenario.mjs",
   "scenarioOnly": true,
   "ci": {
-    "core": {
-      "order": 23030,
-      "shard": 8,
-      "position": 14030
-    }
+    "cloud": { "order": 23030, "shard": 6, "position": 14030 }
   },
   "paths": [
-    "wework/e2e/desktop/modules/collaboration-exp-account-setup.mjs",
     "wework/e2e/desktop/modules/collaboration-exp-assistant-entry.mjs",
-    "wework/e2e/desktop/modules/desktop-scenario-startup.mjs",
     "wework/e2e/desktop/modules/collaboration-exp-rhythm.mjs",
     "wework/e2e/desktop/modules/collaboration-exp-state-motion.mjs",
     "wework/e2e/desktop/modules/collaboration-exp-pane-verification.mjs",
     "wework/e2e/desktop/modules/collaboration-exp-viewport-flows.mjs",
-    "wework/src/features/collaboration-exp/*",
-    "wework/src/features/collaboration-exp/**/*",
+    "wework/dsh/ui-collaboration-exp/*",
+    "wework/dsh/ui-collaboration-exp/**/*",
     "wework/src/features/notifications/WeworkSchemeBridge.tsx",
     "wework/src/features/notifications/scheme.ts"
   ]

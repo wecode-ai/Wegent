@@ -139,11 +139,13 @@ async fn capability_sync_event_returns_ack_and_heartbeat_uses_reporter() {
         "mcps": [],
         "last_sync_at": "2026-06-26T00:00:00Z"
     }));
-    let client = LocalBackendClient::with_capability_reporter(
-        local_backend_config(),
-        transport.clone(),
-        reporter,
-    );
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let mut config = local_backend_config();
+    config.device_type = "cloud".to_owned();
+    config.backend_url =
+        serve_one_http_response(json!({"id":42}).to_string().into_bytes(), requests.clone()).await;
+    let backend_url = config.backend_url.clone();
+    let client = LocalBackendClient::with_capability_reporter(config, transport.clone(), reporter);
     let runner =
         LocalBackendRunner::from_client_and_runner(client.clone(), RecordingTaskRunner::default())
             .with_capability_sync_handler(sync.clone());
@@ -158,6 +160,7 @@ async fn capability_sync_event_returns_ack_and_heartbeat_uses_reporter() {
     .await
     .unwrap();
     assert_eq!(ack["success"], true, "{ack}");
+    assert_eq!(*sync.scopes.lock().unwrap(), vec![(backend_url, 42)]);
     assert_eq!(
         sync.payloads(),
         vec![json!({
@@ -167,6 +170,39 @@ async fn capability_sync_event_returns_ack_and_heartbeat_uses_reporter() {
             "mcps": []
         })]
     );
+    let repeated =
+        transport.handler("device:sync_capabilities").unwrap()(sync.payloads()[0].clone())
+            .await
+            .unwrap();
+    assert_eq!(repeated["success"], true, "{repeated}");
+    let requests = requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("GET /api/devices/runtime-owner "));
+    assert!(requests[0].contains("authorization: Bearer wg-token"));
+    assert_eq!(sync.scopes.lock().unwrap().len(), 1);
+
+    let rejected_transport = RecordingTransport::default();
+    let mut rejected_config = local_backend_config();
+    rejected_config.device_type = "cloud".to_owned();
+    rejected_config.backend_url = serve_one_http_response(
+        json!({"id":0}).to_string().into_bytes(),
+        Arc::new(Mutex::new(Vec::new())),
+    )
+    .await;
+    let rejected = LocalBackendRunner::from_client_and_runner(
+        LocalBackendClient::new(rejected_config, rejected_transport.clone()),
+        RecordingTaskRunner::default(),
+    )
+    .with_capability_sync_handler(sync.clone());
+    rejected.register_handlers();
+    let ack = rejected_transport
+        .handler("device:sync_capabilities")
+        .unwrap()(json!({"accountId":42,"mode":"replace","plugins":[]}))
+    .await
+    .unwrap();
+    assert_eq!(ack["success"], false, "{ack}");
+    assert_eq!(sync.payloads().len(), 2);
+    assert_eq!(sync.scopes.lock().unwrap().len(), 1);
 
     assert!(client.send_heartbeat(Duration::from_secs(1)).await.unwrap());
     let calls = transport.calls();
@@ -176,6 +212,57 @@ async fn capability_sync_event_returns_ack_and_heartbeat_uses_reporter() {
         calls[0].payload["capabilities"]["skills"],
         json!([{"name": "browser", "source": "wegent"}])
     );
+}
+
+#[tokio::test]
+async fn capability_sync_reports_status_on_non_json_runtime_owner_errors() {
+    for (status_line, body, expected_error) in [
+        (
+            "401 Unauthorized",
+            b"".to_vec(),
+            "Device account lookup returned 401 Unauthorized",
+        ),
+        (
+            "502 Bad Gateway",
+            b"<html><body>Bad Gateway</body></html>".to_vec(),
+            "Device account lookup returned 502 Bad Gateway",
+        ),
+        (
+            "401 Unauthorized",
+            br#"{"detail":"Invalid or expired API key"}"#.to_vec(),
+            "Invalid or expired API key",
+        ),
+    ] {
+        let transport = RecordingTransport::default();
+        let sync = RecordingCapabilitySync::default();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let mut config = local_backend_config();
+        config.device_type = "cloud".to_owned();
+        config.backend_url =
+            serve_one_http_status_response(status_line, body, requests.clone()).await;
+        let runner = LocalBackendRunner::from_client_and_runner(
+            LocalBackendClient::new(config, transport.clone()),
+            RecordingTaskRunner::default(),
+        )
+        .with_capability_sync_handler(sync.clone());
+        runner.register_handlers();
+
+        let ack = transport.handler("device:sync_capabilities").unwrap()(json!({
+            "mode": "replace",
+            "skills": [],
+            "plugins": [],
+            "mcps": []
+        }))
+        .await
+        .unwrap();
+        assert_eq!(ack["success"], false, "{ack}");
+        assert_eq!(ack["error"], expected_error, "{ack}");
+        assert!(sync.payloads().is_empty());
+        assert!(sync.scopes.lock().unwrap().is_empty());
+        let recorded = requests.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 1);
+        assert!(recorded[0].starts_with("GET /api/devices/runtime-owner "));
+    }
 }
 
 #[tokio::test]
@@ -189,7 +276,15 @@ async fn default_local_backend_runner_wires_capability_sync_and_code_server_sess
     );
     let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", &codex_home.display().to_string());
     let transport = RecordingTransport::default();
-    let config = local_backend_config();
+    let mut config = local_backend_config();
+    config.auth_token = "session-jwt".to_owned();
+    config.backend_url = serve_one_http_response(
+        json!({"protocolVersion":1,"contractRevision":3,"accountId":42})
+            .to_string()
+            .into_bytes(),
+        Arc::new(Mutex::new(Vec::new())),
+    )
+    .await;
     let session_dir = config.local_workspace_root.join("code-session");
     let runner = LocalBackendRunner::new(config, transport.clone());
     runner.register_handlers();
@@ -1451,6 +1546,7 @@ impl LocalTaskController for FailingCancelTaskController {
 #[derive(Clone, Default)]
 struct RecordingCapabilitySync {
     payloads: Arc<Mutex<Vec<Value>>>,
+    scopes: Arc<Mutex<Vec<(String, i64)>>>,
 }
 
 impl RecordingCapabilitySync {
@@ -1460,6 +1556,13 @@ impl RecordingCapabilitySync {
 }
 
 impl CapabilitySyncRpcHandler for RecordingCapabilitySync {
+    fn bind_account_scope(&self, backend_url: &str, user_id: i64) -> Result<(), String> {
+        self.scopes
+            .lock()
+            .unwrap()
+            .push((backend_url.to_owned(), user_id));
+        Ok(())
+    }
     fn handle_sync_capabilities<'a>(
         &'a self,
         payload: Value,
@@ -1575,6 +1678,7 @@ impl LocalUpgradeService for RecordingUpgradeService {
 
 fn local_backend_config() -> LocalBackendConfig {
     LocalBackendConfig {
+        authenticated_user_id: None,
         backend_url: "http://localhost:8000".to_owned(),
         socket_url: "http://localhost:8000".to_owned(),
         auth_token: "wg-token".to_owned(),
@@ -1622,6 +1726,14 @@ fn test_session_handler_with_terminal(
 }
 
 async fn serve_one_http_response(body: Vec<u8>, requests: Arc<Mutex<Vec<String>>>) -> String {
+    serve_one_http_status_response("200 OK", body, requests).await
+}
+
+async fn serve_one_http_status_response(
+    status_line: &'static str,
+    body: Vec<u8>,
+    requests: Arc<Mutex<Vec<String>>>,
+) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -1633,7 +1745,7 @@ async fn serve_one_http_response(body: Vec<u8>, requests: Arc<Mutex<Vec<String>>
             .unwrap()
             .push(String::from_utf8_lossy(&buffer[..read]).to_string());
         let header = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 {status_line}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
         );
         stream.write_all(header.as_bytes()).await.unwrap();

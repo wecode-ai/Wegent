@@ -31,15 +31,20 @@ const READINESS_ERRORS = new Map([
 
 export function createProvider() {
   const identities = new Map()
+  const displayNames = new Map()
   const readCursors = createReadCursor()
   return {
     async check(ctx, input) {
-      if (input?.readiness === true) return connectionReadiness(ctx, input)
+      if (input?.readiness === true) return connectionReadiness(ctx, input, displayNames)
       let authTarget
       try {
         authTarget = await ctx.cli.describe('dingtalk')
         await requireAuthentication(ctx)
-        const account = activeAccountIdentity(await readTool(ctx, 'listProfiles'))
+        const account = await enrichAccountDisplay(
+          ctx,
+          activeAccountIdentity(await readTool(ctx, 'listProfiles')),
+          displayNames
+        )
         return { status: 'ready', authTarget, ...accountDisplay(account) }
       } catch (error) {
         return {
@@ -142,22 +147,12 @@ export function createProvider() {
         input.cursor === undefined
           ? { ...readWindow(input.query ?? {}), issuedAt: Date.now() }
           : readCursors.decode(source, { ...input.query, cursor: input.cursor })
-      const selfId = await ownIdentity(ctx, source, identities)
       if (state.training) {
-        const result = await trainingHistory(ctx, source, state, selfId, readCursors)
-        return result
+        const selfId = await reviewOwnerId(ctx, source, identities)
+        return trainingHistory(ctx, source, state, selfId, readCursors)
       }
-      const page = await readTool(
-        ctx,
-        source.kind === 'group' ? 'listConversation' : 'listDirectConversation',
-        {
-          [source.kind === 'group' ? 'group' : 'peer']: source.id,
-          profile: source.profile,
-          time: state.time ?? state.end,
-          limit: String(state.limit),
-        }
-      )
-      validateNativePage(page, state.limit)
+      const selfId = await ownIdentity(ctx, source, identities)
+      const page = await readNativePage(ctx, source, state)
       const since = Date.parse(state.start)
       const until = Date.parse(state.end)
       const messages = page.messages.map(message =>
@@ -174,9 +169,7 @@ export function createProvider() {
           item.images = await readImages(ctx, source, original, readTool)
         }
       }
-      const time = hasMore ? required(page.nextPage, 'time') : undefined
-      if (hasMore && (!Number.isFinite(Date.parse(time)) || time === (state.time ?? state.end)))
-        throw invalid('Invalid native conversation pagination')
+      const time = hasMore ? nextNativeTime(page, state) : undefined
       return {
         items,
         range: { since: state.start, until: state.end },
@@ -288,7 +281,25 @@ function readWindow(input) {
   return { start, end: new Date(now).toISOString(), limit, includeImages }
 }
 
-// Read exact, attributed native records separately from the incoming-work collector.
+async function readNativePage(ctx, source, state) {
+  const group = source.kind === 'group'
+  const page = await readTool(ctx, group ? 'listConversation' : 'listDirectConversation', {
+    [group ? 'group' : 'peer']: source.id,
+    profile: source.profile,
+    time: state.time ?? state.end,
+    limit: String(state.limit),
+  })
+  validateNativePage(page, state.limit)
+  return page
+}
+
+function nextNativeTime(page, state) {
+  const time = required(page.nextPage, 'time')
+  if (!Number.isFinite(Date.parse(time)) || time === (state.time ?? state.end))
+    throw invalid('Invalid native conversation pagination')
+  return time
+}
+
 async function trainingHistory(ctx, source, state, ownId, readCursors) {
   const mentions = source.kind === 'group' && source.collectionKey !== 'all-messages'
   const coverage = {
@@ -297,99 +308,128 @@ async function trainingHistory(ctx, source, state, ownId, readCursors) {
   }
   if (Date.parse(state.start) >= Date.parse(state.end))
     return { items: [], hasMore: false, ...coverage }
-  let conversationId = state.conversationId
-  if (!conversationId && source.kind === 'direct') {
-    const page = await readTool(ctx, 'listDirectConversation', {
-      profile: source.profile,
-      peer: source.id,
-      time: state.end,
-      limit: '1',
-    })
-    validateNativePage(page, 1)
-    if (!page.messages.length) {
-      if (page.hasMore) throw invalid('Missing peer conversation identity')
-      return { items: [], hasMore: false, ...coverage }
-    }
-    conversationId = page.messages[0].conversationId
+  const { rows, conversationId, continuation } = mentions
+    ? await trainingMentions(ctx, source, state)
+    : await trainingConversation(ctx, source, state)
+  const budget = Math.min(20000, Math.floor(24000 / Math.max(1, rows.length)))
+  const items = rows.map(message =>
+    trainingItem(message, source, state, ownId, conversationId, budget)
+  )
+  return {
+    items,
+    hasMore: Boolean(continuation),
+    ...coverage,
+    ...(continuation
+      ? { nextCursor: readCursors.encode(source, { ...state, ...continuation }) }
+      : {}),
   }
-  if (source.kind === 'group') conversationId = source.id
-  if (typeof conversationId !== 'string' || !conversationId || /[,\r\n]/.test(conversationId))
-    throw invalid('Invalid training conversation identity')
-  const response = await readTool(ctx, mentions ? 'listMentions' : 'searchMessages', {
+}
+
+async function trainingConversation(ctx, source, state) {
+  const page = await readNativePage(ctx, source, state)
+  const start = Date.parse(state.start)
+  const end = Date.parse(state.end)
+  const conversationId =
+    source.kind === 'group' ? source.id : (page.messages[0]?.conversationId ?? state.conversationId)
+  if (state.conversationId && conversationId !== state.conversationId)
+    throw invalid('Native conversation changed between review pages')
+  const ids = new Set()
+  let reachedStart = false
+  for (const message of page.messages) {
+    if (!conversationId || message.conversationId !== conversationId)
+      throw invalid('Native message belongs to another conversation')
+    const at = Date.parse(messageSentAt(message))
+    if (at < start) reachedStart = true
+    if (at < start || at >= end) continue
+    const id = required(message, 'messageId')
+    if (/[,\r\n]/.test(id) || ids.has(id)) throw invalid('Invalid native message identity')
+    ids.add(id)
+  }
+  const continuation =
+    page.hasMore && !reachedStart ? { time: nextNativeTime(page, state), conversationId } : null
+  if (!ids.size) return { rows: [], conversationId, continuation }
+  const response = await readTool(ctx, 'listMessagesByIds', {
     profile: source.profile,
-    [mentions ? 'group' : 'conversationIds']: conversationId,
+    ids: [...ids].join(','),
+  })
+  const details = response.result?.messages
+  if (!Array.isArray(details) || details.length !== ids.size)
+    throw invalid('Incomplete native message details')
+  for (const message of details) {
+    if (message.openConversationId !== conversationId || !ids.delete(message.openMessageId))
+      throw invalid('Message details do not match the native page')
+  }
+  return { rows: details, conversationId, continuation }
+}
+
+async function trainingMentions(ctx, source, state) {
+  const cursor = state.nativeCursor ?? '0'
+  const response = await readTool(ctx, 'listMentions', {
+    group: source.id,
+    profile: source.profile,
     start: state.start,
     end: state.end,
     limit: String(state.limit),
-    cursor: state.nativeCursor ?? '0',
+    cursor,
   })
   const { conversationMessagesList, hasMore, nextCursor } = response.result ?? {}
-  if (
-    conversationMessagesList === undefined &&
-    response.success === true &&
-    hasMore === false &&
-    typeof nextCursor === 'string'
-  )
-    return { items: [], hasMore: false, ...coverage }
+  if (conversationMessagesList === undefined && response.success === true && hasMore === false)
+    return { rows: [], conversationId: source.id, continuation: null }
   if (
     typeof hasMore !== 'boolean' ||
     !Array.isArray(conversationMessagesList) ||
-    (hasMore &&
-      (!nextCursor || typeof nextCursor !== 'string' || nextCursor === state.nativeCursor))
+    (hasMore && (typeof nextCursor !== 'string' || !nextCursor || nextCursor === cursor))
   )
-    throw invalid('Incomplete attributed history')
-  const items = []
+    throw invalid('Incomplete attributed mention history')
+  const rows = []
   for (const conversation of conversationMessagesList) {
     if (
-      conversation.openConversationId !== conversationId ||
-      conversation.singleChat !== (source.kind === 'direct') ||
+      conversation.openConversationId !== source.id ||
+      conversation.singleChat !== false ||
       !Array.isArray(conversation.messages)
     )
-      throw invalid('Attributed history belongs to another conversation')
-    for (const message of conversation.messages) {
-      const at = Date.parse(message.createTime)
-      if (
-        !Number.isFinite(at) ||
-        typeof message.openMessageId !== 'string' ||
-        typeof message.content !== 'string'
-      )
-        throw invalid('Invalid training message')
-      if (at < Date.parse(state.start) || at >= Date.parse(state.end)) continue
-      const own = message.senderOpenDingTalkId === ownId
-      const tagged = message.messageAiSendFlag !== undefined
-      let author = 'unknown'
-      if (own && tagged) author = 'accountAutomation'
-      else if (!tagged && message.sendType === 'user' && message.senderOpenDingTalkId)
-        author = own ? 'owner' : 'participant'
-      const budget = Math.min(20000, Math.floor(24000 / state.limit))
-      items.push({
-        id: message.openMessageId,
-        at: message.createTime,
-        text: message.content.slice(0, budget),
-        truncated: message.content.length > budget,
-        author,
-        ...(author === 'participant' ? { participantId: message.senderOpenDingTalkId } : {}),
-        conversationId,
-        isSelfConversation: source.kind === 'direct' && source.id === ownId,
-        quotedMessageId: message.quotedMessage?.openMessageId ?? null,
-        topicId: message.openConvThreadId ?? null,
+      throw invalid('Attributed mentions belong to another conversation')
+    rows.push(
+      ...conversation.messages.filter(message => {
+        const at = Date.parse(messageSentAt(message))
+        return at >= Date.parse(state.start) && at < Date.parse(state.end)
       })
-    }
+    )
   }
-  if (items.length > state.limit) throw invalid('Training page exceeds its declared limit')
+  if (rows.length > state.limit) throw invalid('Training page exceeds its declared limit')
   return {
-    items,
-    hasMore,
-    ...coverage,
-    ...(hasMore
-      ? {
-          nextCursor: readCursors.encode(source, {
-            ...state,
-            conversationId,
-            nativeCursor: nextCursor,
-          }),
-        }
-      : {}),
+    rows,
+    conversationId: source.id,
+    continuation: hasMore ? { nativeCursor: nextCursor } : null,
+  }
+}
+
+function trainingItem(message, source, state, ownId, conversationId, budget) {
+  const at = Date.parse(messageSentAt(message))
+  if (at < Date.parse(state.start) || at >= Date.parse(state.end))
+    throw invalid('Attributed message lies outside the native review window')
+  const own = message.senderOpenDingTalkId === ownId
+  const tagged = message.messageAiSendFlag !== undefined
+  let author = 'unknown'
+  if (own && tagged) author = 'accountAutomation'
+  else if (
+    !tagged &&
+    message.sendType === 'user' &&
+    typeof message.senderOpenDingTalkId === 'string'
+  )
+    author = own ? 'owner' : 'participant'
+  if (typeof message.content !== 'string') throw invalid('Missing attributed message content')
+  return {
+    id: required(message, 'openMessageId'),
+    at: new Date(at).toISOString(),
+    text: message.content.slice(0, budget),
+    truncated: message.content.length > budget,
+    author,
+    ...(author === 'participant' ? { participantId: message.senderOpenDingTalkId } : {}),
+    conversationId,
+    isSelfConversation: source.kind === 'direct' && source.id === ownId,
+    quotedMessageId: message.quotedMessage?.openMessageId ?? null,
+    topicId: message.openConvThreadId ?? null,
   }
 }
 
@@ -667,7 +707,43 @@ function accountDisplay({ profile, accountId, accountName, organizationId, organ
   return { profile, accountId, accountName, organizationId, organizationName }
 }
 
-async function connectionReadiness(ctx, { profile, sources }) {
+function nonEmptyDisplayText(value) {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
+
+async function enrichAccountDisplay(ctx, account, cache) {
+  if (!account?.profile || (account.accountName && account.organizationName)) return account
+  const cached = cache?.get(account.profile)
+  if (cached && cached.expiresAt > Date.now()) {
+    return {
+      ...account,
+      accountName: account.accountName ?? cached.accountName,
+      organizationName: account.organizationName ?? cached.organizationName,
+    }
+  }
+  try {
+    const result = await readTool(ctx, 'getSelf', { profile: account.profile })
+    const employee = Array.isArray(result?.result) ? result.result[0]?.orgEmployeeModel : undefined
+    const accountName =
+      account.accountName ??
+      nonEmptyDisplayText(employee?.orgUserName) ??
+      nonEmptyDisplayText(employee?.name) ??
+      nonEmptyDisplayText(employee?.nick)
+    const organizationName = account.organizationName ?? nonEmptyDisplayText(employee?.orgName)
+    if (cache && (accountName || organizationName)) {
+      cache.set(account.profile, {
+        accountName,
+        organizationName,
+        expiresAt: Date.now() + 5 * 60_000,
+      })
+    }
+    return { ...account, accountName, organizationName }
+  } catch {
+    return account
+  }
+}
+
+async function connectionReadiness(ctx, { profile, sources }, displayNames) {
   const details = {}
   try {
     details.authTarget = await ctx.cli.describe('dingtalk')
@@ -699,6 +775,8 @@ async function connectionReadiness(ctx, { profile, sources }) {
       }
     details.identity = readinessIdentity(selected.identity)
     await verifyAccountToken(ctx, selected.identity, readTool)
+    const enriched = await enrichAccountDisplay(ctx, selected.identity, displayNames)
+    details.identity = readinessIdentity(enriched)
     const read = await verifyMessageRead(ctx, selected.identity, sources)
     if (read === 'verified') await verifyAccountToken(ctx, selected.identity, readTool)
     return { ...details, status: 'ready', permissions: { read, reply: 'unverified' } }
@@ -770,6 +848,18 @@ async function requireAuthentication(ctx) {
   return response
 }
 
+async function reviewOwnerId(ctx, source, cache) {
+  const profile = required(source, 'profile')
+  const cached = cache.get(profile)
+  if (cached && cached.expiresAt > Date.now()) return cached.id
+  const result = await readTool(ctx, 'getSelf', { profile })
+  if (!Array.isArray(result.result) || result.result.length !== 1)
+    throw invalid('Cannot verify the connected DingTalk account')
+  const id = required(result.result[0].orgEmployeeModel, 'openDingTalkId')
+  cache.set(profile, { id, expiresAt: Date.now() + 60_000 })
+  return id
+}
+
 async function ownIdentity(ctx, source, cache) {
   const profile = required(source, 'profile')
   const cached = cache.get(profile)
@@ -781,8 +871,10 @@ async function ownIdentity(ctx, source, cache) {
     throw Object.assign(new Error('Authorize the account'), {
       code: 'connector_auth_required',
     })
+  if (typeof account.userName !== 'string' || !account.userName.trim())
+    return reviewOwnerId(ctx, source, cache)
   const users = await readTool(ctx, 'searchUsers', {
-    query: required(account, 'userName'),
+    query: account.userName,
     profile,
   })
   const user = users.result?.find(row => row.userId === account.userId)

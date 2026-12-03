@@ -1,8 +1,11 @@
 import { Button as ControlButton } from '../markdown/Button'
-import { createBodyFlagRef } from '../dom-events'
+import { DialogSurface } from '../controls/DialogSurface'
+import { useMarkdownServices } from '../markdown/MarkdownServices'
+import { useDeadlineExpired } from '../clock'
+import { useRef, useState } from 'react'
 import { IssueHeaderContext } from './IssueHeaderContext'
 import { PopoverClose } from '../controls/Popover'
-import { Copy, Folder, Maximize2, Minimize2, X } from 'lucide-react'
+import { Check, CircleAlert, Copy, Folder, Maximize2, Minimize2, X } from 'lucide-react'
 import { IssuePropertiesPopover } from './IssuePropertiesPopover'
 import { IssueSaveButton } from './IssueSaveButton'
 import { cn } from './issueEditorSupport'
@@ -11,7 +14,55 @@ import { createIssueDetailProperties } from './issueDetailProperties'
 import { IssueDetailExecutionRail } from './IssueDetailExecutionRail'
 import { IssueDetailDocumentView } from './IssueDetailDocumentView'
 
-const markIssueCreateOpen = createBodyFlagRef('data-collaboration-issue-create-open')
+function IssueCopyIdButton({ id, t }: { id: string; t: IssueDetailModel['t'] }) {
+  const { copyText } = useMarkdownServices()
+  const [feedback, setFeedback] = useState<{
+    status: 'copied' | 'failed'
+    until?: number
+  } | null>(null)
+  const request = useRef(0)
+  const expired = useDeadlineExpired(feedback?.until)
+  const status = expired ? null : feedback?.status
+  const label =
+    status === 'copied'
+      ? t('todo.copied', '已复制')
+      : status === 'failed'
+        ? t('todo.copy_failed', '复制失败，请重试')
+        : t('todo.copy_issue_id', '复制任务编号')
+
+  async function copy() {
+    const current = ++request.current
+    try {
+      await copyText(id)
+      if (current === request.current) setFeedback({ status: 'copied', until: Date.now() + 1500 })
+    } catch {
+      if (current === request.current) setFeedback({ status: 'failed' })
+    }
+  }
+
+  return (
+    <ControlButton
+      variant="unstyled"
+      type="button"
+      data-testid="issue-copy-id"
+      aria-label={label}
+      title={label}
+      onClick={() => void copy()}
+      className="flex h-6 w-6 items-center justify-center rounded-md text-text-secondary transition hover:bg-muted hover:text-text-primary"
+    >
+      {status === 'copied' ? (
+        <Check className="h-3.5 w-3.5" aria-hidden="true" />
+      ) : status === 'failed' ? (
+        <CircleAlert className="h-3.5 w-3.5 text-destructive" aria-hidden="true" />
+      ) : (
+        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+      )}
+      <span className="sr-only" role="status">
+        {status ? label : ''}
+      </span>
+    </ControlButton>
+  )
+}
 
 export type IssueDetailViewModel = IssueDetailModel & ReturnType<typeof createIssueDetailProperties>
 export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
@@ -24,6 +75,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
     createProps,
     editProps,
     isCreate,
+    createModal,
     editable,
     workspacePanel,
     showPanelControls,
@@ -79,29 +131,44 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
   }
   const panelExpanded = props.panelExpansion?.expanded ?? fullScreen
   return (
-    <div
-      className={cn(
-        'flex items-start justify-center',
-        workspacePanel
-          ? cn(
-              'task-detail-workspace-panel-shell relative z-10 h-full min-h-0 shrink-0',
-              props.workspacePanelFill && 'task-detail-workspace-panel-fill w-full min-w-0',
-              fullScreen && 'is-expanded'
-            )
-          : embedded
-            ? 'h-full min-h-0 w-full'
-            : fullScreen
-              ? 'fixed inset-0 z-modal bg-black/35 p-3 backdrop-blur-sm'
-              : twoColumn
-                ? 'fixed bottom-0 right-0 top-[38px] z-modal w-[min(760px,calc(100vw-48px))]'
-                : 'fixed inset-0 z-modal bg-black/35 px-6 pb-6 pt-[6vh] backdrop-blur-sm'
-      )}
-      onMouseDown={event => {
-        if (!workspacePanel && !embedded && event.currentTarget === event.target) onClose()
-      }}
+    <DialogSurface
+      {...createProps?.dialogOptions}
+      active={createModal}
+      onClose={props.onEscape ?? onClose}
+      initialFocus={() => titleRef.current}
+      render={
+        <div
+          aria-label={
+            createModal
+              ? (draftForm?.heading ??
+                (createProps?.initialParent
+                  ? t('todo.new_sub_issue', '新建子任务')
+                  : t('todo.new_issue', '新建任务')))
+              : undefined
+          }
+          className={cn(
+            'flex items-start justify-center',
+            workspacePanel
+              ? cn(
+                  'task-detail-workspace-panel-shell relative z-10 h-full min-h-0 shrink-0',
+                  props.workspacePanelFill && 'task-detail-workspace-panel-fill w-full min-w-0',
+                  fullScreen && 'is-expanded'
+                )
+              : embedded
+                ? 'h-full min-h-0 w-full'
+                : fullScreen
+                  ? 'fixed inset-0 z-modal bg-black/35 p-3 backdrop-blur-sm'
+                  : twoColumn
+                    ? 'fixed bottom-0 right-0 top-[38px] z-modal w-[min(760px,calc(100vw-48px))]'
+                    : 'fixed inset-0 z-modal bg-black/35 px-6 pb-6 pt-[6vh] backdrop-blur-sm'
+          )}
+          onMouseDown={event => {
+            if (!workspacePanel && !embedded && event.currentTarget === event.target) onClose()
+          }}
+        />
+      }
     >
       <section
-        ref={isCreate && !draftForm ? markIssueCreateOpen : undefined}
         data-testid={isCreate ? 'cloud-todo-create-panel' : 'cloud-todo-detail'}
         data-field-save-state={fieldSaves.pending ? 'pending' : 'idle'}
         aria-busy={fieldSaves.pending || undefined}
@@ -160,18 +227,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
               </span>
             </span>
           </IssueHeaderContext>
-          {item && (
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              aria-label={t('todo.copy_issue_id', '复制任务编号')}
-              title={t('todo.copy_issue_id', '复制任务编号')}
-              onClick={() => void navigator.clipboard?.writeText(item.id)}
-              className="flex h-6 w-6 items-center justify-center rounded-md text-text-secondary transition hover:bg-muted hover:text-text-primary"
-            >
-              <Copy className="h-3.5 w-3.5" />
-            </ControlButton>
-          )}
+          {item && <IssueCopyIdButton key={item.id} id={item.id} t={t} />}
           {!isCreate &&
           (issueDirty || fieldSaves.pending || fieldSaves.saved || fieldSaves.error) ? (
             <span
@@ -333,7 +389,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
         {!twoColumn ? (
           <>
             {isCreate && extensions?.renderCreateOptions ? (
-              <div className={cn('shrink-0 border-t border-border py-3', fullScreenSectionPadding)}>
+              <div className={cn('task-detail-create-options shrink-0', fullScreenSectionPadding)}>
                 <div data-testid="cloud-todo-create-options" className={fullScreenReadingColumn}>
                   {extensions.renderCreateOptions({ saving })}
                 </div>
@@ -425,6 +481,6 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
           }) ?? null)
         : null}
       {viewModel.outsideAssigneeDialog}
-    </div>
+    </DialogSurface>
   )
 }

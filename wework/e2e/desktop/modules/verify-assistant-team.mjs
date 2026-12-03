@@ -48,9 +48,11 @@ export async function verifyAssistantTeam(
     control.command('clickWhenEnabled', `[data-testid="${id}"]`, { timeoutMs: 5000 })
   const read = async () =>
     (await rpc('runtime.stand_in.personal.get', { userId })).roles.find(row => row.id === role.id)
+  const promptEditor = '[data-testid="stand-in-prompt"]'
   const open = async () => {
     await click(`stand-in-overview-role-${role.id}`)
     await openStandInSettings(control)
+    await control.command('waitFor', promptEditor, { visible: true, timeoutMs: 5000 })
   }
   const openEnvironment = async () => {
     await click('stand-in-advanced-open')
@@ -61,7 +63,7 @@ export async function verifyAssistantTeam(
     )
   }
   await open()
-  await control.command('fill', '[data-testid="stand-in-prompt"]', { value: instruction })
+  await control.command('fill', promptEditor, { value: instruction })
   await openEnvironment()
   await captureScreenshot(control, 'assistant-team-environment.png')
   await control.command(
@@ -80,7 +82,7 @@ export async function verifyAssistantTeam(
   assert.equal(saved.taskPermissions.permissionMode, permission)
   assert.equal(saved.prompt, instruction)
   await open()
-  assert.equal(await control.command('getValue', '[data-testid="stand-in-prompt"]'), instruction)
+  assert.equal(await control.command('getValue', promptEditor), instruction)
   await openEnvironment()
   await captureScreenshot(control, 'assistant-team-saved.png')
   await click('stand-in-back')

@@ -6,6 +6,20 @@ sidebar_position: 33
 
 Wework 内置一个默认关闭的前端性能诊断开关，用于定位 release 包中“运行一段时间后变卡”的问题。诊断代码只在显式开启后运行；关闭时不会安装 React Profiler，也不会采集定时样本。
 
+## 桌面 E2E 数据库预算
+
+每个可执行 checkpoint 在 `e2e/desktop/catalog/` 声明 `resourceBudget`。分组读取成员的预算。纯本地用例填写 `"local"`，MySQL 语句数、扫描行数和 Redis 命令数的预算均为零。云端用例给 `mysqlStatements`、`mysqlRowsExamined`、`redisCommands` 分别填写整数 `expected` 和 `max`，并在 `reason` 说明预计操作和数据规模。
+
+runner 从桌面控制器就绪后测到 checkpoint 结束。窗口内的后台操作和测试辅助操作也会计入。结果目录的 `resource-budget-<checkpoint>.json` 包含预算、实测、差值、SQL digest、归一化 SQL 模板和 Redis 命令。托管子用例有独立报告，其消耗也计入宿主。采集错误会使通过功能断言的用例失败。
+
+初始预算使用 `"observe"` 报告超限。用稳定的 CI 数据校准后设为 `"enforce"`，超过 `max` 会让现有 E2E job 失败。提高上限时在 PR 附实测结果和新增工作量。对集合处理，用固定的分页或批次上限验证更大的候选集合。
+
+## 本地 SQLite 操作预算
+
+Executor 本地任务库和 DSH 会话同步队列的 CI 测试在真实 SQLite 上执行相同操作，分别断言读语句和写语句的次数上限。夹具初始化和事务控制语句在预算之外。每条批量更新计一次写入，受影响的行数和磁盘字节数需要单独分析。
+
+`board_operations_have_bounded_sqlite_io` 覆盖看板列表、重排和归档分页。`dsh/transcript-sync/outbox.test.mjs` 覆盖已有会话的离线追加和分叉。两组用例均使用 2 条和 64 条记录。为新的热点设置预算时，在已有测试中用实际业务入口测量，并同时验证返回结果和持久化状态。
+
 ## 多实例调试
 
 使用 `pnpm --filter wework dev:mac` 启动日常 debug 应用时，各 worktree 共享 `~/.wegent/development/workbench` 下的开发历史，与正式版数据隔离；窗口状态、日志、设备身份和 IPC 按 worktree 分开。`--executor-isolation` 是保留的参数，开发数据隔离始终启用。
@@ -45,6 +59,10 @@ Cargo target 按组件和 worktree 隔离，编译缓存通过 sccache 共享。
 - Electron 主进程采样的系统 CPU、可用内存和系统空闲时间未达到压力阈值。
 
 同一任务 ID 的待执行请求会合并，所有闲时任务串行启动。用户重新操作时，尚未开始的任务会延后；压力探测失败时也不会执行任务。调度器只决定何时开始，不允许任务在 renderer 主线程执行同步重活：文件扫描和复制必须进入 Executor 的 blocking 线程池，目录清理使用 Electron 主进程异步 I/O，网络同步保持异步。
+
+系统压力采样与维护任务共用一次执行资格，采样期间的新请求只入队。临时图片清理一次只处理一个目录，日志保留扫描在读取元数据前按文件名筛选。
+
+桌面 E2E 的 `idle-filesystem-io` 检查点用真实 Electron 的文件系统 trace 统计请求次数和峰值并发。在隔离目录中，图片清理必须只扫描一次临时目录，每个受管理目录只做一次年龄检查，并串行删除过期图片。日志保留必须保留新日志且不读取无关文件的元数据。CI 保留计数摘要 `idle-filesystem-io.json`。这些计数反映 Electron 发出的文件系统请求，物理磁盘吞吐和系统级 I/O 压力需单独采样。
 
 内置插件市场在首屏后计算确定性的内容 SHA-256。目标目录中的 `.wework-content-sha256` 与当前内容一致时不再复制；内容变化时才通过 staging 目录替换，并把 hash 纳入 Codex 本地市场注册键。这样 Wework 升级后仍会及时刷新内置插件，而相同版本启动不会重复复制整个市场。
 

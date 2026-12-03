@@ -107,7 +107,7 @@ function CollaborationWebShell({
   const { t } = useTranslation('common')
 
   return (
-    <div className="flex smart-h-screen bg-base text-text-primary box-border">
+    <div className="web-workbench-layout flex smart-h-screen bg-base text-text-primary box-border">
       {mobileNavigation?.open ? (
         <div className="fixed inset-0 z-50 flex lg:hidden">
           <button
@@ -131,7 +131,7 @@ function CollaborationWebShell({
           <CollaborationContextSidebar workspaceTree={sidebar} />
         </ResizableSidebar>
       )}
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="web-workbench-main flex min-w-0 flex-1 flex-col overflow-hidden">
         <div className="lg:hidden">
           <TopNavigation
             variant="with-sidebar"

@@ -111,27 +111,21 @@ fn skill_payload_writes_runtime_bind_shells() {
     // `bind_shells` from `get_runtime_skill_shells`, null when the package
     // declares none. The recorded `device:sync_capabilities` payload proves
     // `"bind_shells": ["ClaudeCode"]` for the installed `projects` skill.
-    let skill_row = |json: Value| InstalledKindRow {
+    let skill_row = |json: Value| ResolvedSkill {
         id: 253867,
         user_id: 157,
-        kind: "Skill".to_string(),
+        installed_id: 253869,
         name: "projects".to_string(),
         namespace: "default".to_string(),
         json: brz_mysql::Json(brz_json::OpaqueJson::from_serializable(json)),
-        is_active: true,
-        created_at: chrono::NaiveDateTime::default(),
-        updated_at: chrono::NaiveDateTime::default(),
     };
-    let declared = skill_payload(
-        &skill_row(json!({"spec": {"bindShells": ["ClaudeCode"]}})),
-        Some(253869),
-    );
+    let declared = skill_payload(&skill_row(json!({"spec": {"bindShells": ["ClaudeCode"]}})));
     assert_eq!(declared["bind_shells"], json!(["ClaudeCode"]));
-    let undeclared = skill_payload(&skill_row(json!({"spec": {}})), None);
+    let undeclared = skill_payload(&skill_row(json!({"spec": {}})));
     assert_eq!(undeclared["bind_shells"], Value::Null);
     assert!(undeclared.get("bind_shells").is_some());
     // An explicit empty list stays `[]`; only an absent key becomes null.
-    let empty = skill_payload(&skill_row(json!({"spec": {"bindShells": []}})), None);
+    let empty = skill_payload(&skill_row(json!({"spec": {"bindShells": []}})));
     assert_eq!(empty["bind_shells"], json!([]));
     assert!(empty.get("bind_shells").is_some());
 }

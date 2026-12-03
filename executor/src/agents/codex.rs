@@ -145,6 +145,7 @@ mod native_roles;
 use native_roles::{coordinate_role_overrides, coordinate_team};
 mod plugin_cache;
 mod provider_migration;
+pub(crate) use provider_migration::{existing_rollout_path, is_rollout_path, read_rollout_header};
 mod stand_in_approval;
 mod stand_in_plugin_cli;
 #[path = "codex/writer_diagnostics.rs"]
@@ -174,8 +175,6 @@ pub(crate) use diagnostics::redact_diagnostic_text;
 use diagnostics::{json_scalar_field, json_string_field};
 #[cfg(test)]
 use home::prepare_wework_codex_home;
-#[cfg(all(test, unix))]
-use home::prepare_wework_codex_home_with_auth;
 use home::WEGENT_CODEX_HOME_ENV;
 #[cfg(test)]
 use home::WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV;
@@ -224,6 +223,7 @@ pub struct CodexAppServerTurnOptions {
     pub event_goal: Option<EventGoalAdmission>,
     pub recover_usage_limits: bool,
     pub quota_resume: Option<CodexQuotaRecovery>,
+    pub interrupted_turn: Option<String>,
     pub direct_thread_id: Option<String>,
     pub fork_thread_id: Option<String>,
     pub fork_thread_path: Option<String>,
@@ -473,8 +473,33 @@ impl CodexAppServerClient {
         })
     }
 
+    pub(crate) async fn executor_shutdown_requested(&self) -> bool {
+        self.state.lock().await.executor_shutdown_requested
+    }
+
+    pub(crate) fn history_clients(&self) -> Vec<(PathBuf, Self)> {
+        skill_config::registered_clients()
+            .into_iter()
+            .filter(|client| client.binary == self.binary)
+            .map(|client| {
+                (
+                    client.home.clone().unwrap_or_else(wework_codex_home),
+                    client,
+                )
+            })
+            .collect()
+    }
+
     pub(crate) fn has_dedicated_home(&self) -> bool {
         self.home.is_some()
+    }
+
+    pub(crate) fn binary(&self) -> &str {
+        &self.binary
+    }
+
+    pub(crate) async fn binary_available(&self) -> bool {
+        Path::new(&self.binary).is_file() || self.state.lock().await.process.is_some()
     }
 
     fn process_environment(
@@ -559,9 +584,8 @@ impl CodexAppServerClient {
     /// cloud-config refresh failure blocks a request.
     ///
     /// Codex caches that failure for the lifetime of the app-server, so a
-    /// simple retry cannot recover. Dropping the auth link makes the next
-    /// process use the WeWork router/provider config only, which keeps cloud
-    /// and local models usable while ChatGPT is unreachable.
+    /// simple retry cannot recover. The router process uses an in-memory
+    /// credential store so it can initialize without loading the saved account.
     async fn degrade_auth_after_cloud_config_failure(
         &self,
         method: &str,
@@ -1782,6 +1806,7 @@ struct CodexNotificationHub {
     mcp_recovery: Arc<mcp_recovery::McpRecovery>,
     pending_server_interactions: Arc<StdMutex<HashMap<String, PendingServerInteraction>>>,
     thread_activity_changed: Arc<tokio::sync::Notify>,
+    closed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl CodexNotificationHub {
@@ -1808,7 +1833,12 @@ impl CodexNotificationHub {
             mcp_recovery: Arc::new(mcp_recovery::McpRecovery::default()),
             pending_server_interactions: Arc::default(),
             thread_activity_changed,
+            closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::Acquire)
     }
 
     fn subscribe_all(&self) -> broadcast::Receiver<CodexNotification> {
@@ -1955,7 +1985,7 @@ impl CodexAppServerProcess {
     }
 
     fn has_exited(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(Some(_)))
+        matches!(self.child.try_wait(), Ok(Some(_))) || self.notifications.is_closed()
     }
 }
 
@@ -2106,6 +2136,14 @@ async fn start_persistent_codex_app_server(
     } else {
         Some(auth_mode)
     };
+    if private_turn.is_none()
+        && auth_mode == CodexAuthMode::WeworkRouter
+        && home::codex_subscription_enabled()
+    {
+        launch_config
+            .config_overrides
+            .push(r#"cli_auth_credentials_store="ephemeral""#.to_owned());
+    }
     let (home, auth_lease) = acquire_codex_app_server_home(&launch_config, requested_auth)?;
     let catalog = if private_turn.is_some() {
         None
@@ -2413,6 +2451,9 @@ fn log_codex_mcp_startup_status(message: &Value, process_generation: u64) {
 
 async fn notify_shared_process_closed(notifications: &CodexNotificationHub, message: &str) {
     notifications
+        .closed
+        .store(true, std::sync::atomic::Ordering::Release);
+    notifications
         .pending_server_interactions
         .lock()
         .unwrap()
@@ -2680,6 +2721,7 @@ async fn drive_codex_turn(
         gateway_credentials,
         recover_usage_limits,
         quota_resume,
+        interrupted_turn,
         direct_thread_id,
         fork_thread_id,
         fork_thread_path,
@@ -2801,8 +2843,14 @@ async fn drive_codex_turn(
                     &response,
                     launch_config.model_provider.as_deref(),
                 )?;
-                if external_work::applies(request) {
-                    log_executor_event("codex source sandbox applied", &[
+                let external_review = external_work::applies(request);
+                if external_review || request.owner_stand_in_chat {
+                    let event = if external_review {
+                        "codex source sandbox applied"
+                    } else {
+                        "codex private assistant sandbox applied"
+                    };
+                    log_executor_event(event, &[
                         ("task_id", request.task_id.clone()),
                         ("thread_id", thread_id.clone()),
                         ("profile", response["activePermissionProfile"].to_string()),
@@ -2810,8 +2858,9 @@ async fn drive_codex_turn(
                         ("reviewer", response["approvalsReviewer"].to_string()),
                         ("workspace_roots", response["runtimeWorkspaceRoots"].to_string()),
                     ]);
-                    if response["activePermissionProfile"]["id"] != codex_runtime_permission_profile(request)
-                        || response["approvalsReviewer"] != external_work::reviewer(request)
+                    if external_review
+                        && (response["activePermissionProfile"]["id"] != codex_runtime_permission_profile(request)
+                            || response["approvalsReviewer"] != external_work::reviewer(request))
                     {
                         return Err("Codex did not apply the required source permissions and reviewer".into());
                     }
@@ -2991,8 +3040,22 @@ async fn drive_codex_turn(
         let runtime_notifications = client.existing_process().await?.notifications;
         let wait_for_goal_continuation = state.goal_is_active();
         let expected_client_user_message_id = request_client_user_message_id(request);
-        let auto_approve_mcp_tool_calls = codex_auto_approve_mcp_tool_calls(request);
+        let mcp_tool_approval = codex_mcp_tool_approval(request);
 
+        if let Some(previous_turn) = interrupted_turn.as_deref() {
+            let settled = startup::wait_for_shared_startup(
+                client,
+                &thread_id,
+                &mut startup_deadline,
+                startup_timeout_seconds,
+                &mut cancellation,
+                turn_recovery::verify_interrupted_turn(client, &thread_id, previous_turn),
+            ).await?;
+            if let Some(settled) = settled {
+                return Ok(settled);
+            }
+        }
+        let continuation = quota_resume.is_some() || interrupted_turn.is_some();
         let mut turn_fields = codex_turn_fields(request, &thread_id);
         let active_turn_id = if awaits_initial_goal_turn || awaits_event_goal_turn || resume_goal_only || restored_quota_goal {
             log_executor_event("codex shared goal turn awaiting", &turn_fields);
@@ -3012,7 +3075,7 @@ async fn drive_codex_turn(
                 turn_request_context.request(
                     client,
                     "turn/start",
-                    if quota_resume.is_some() {
+                    if continuation {
                         turn_recovery::continuation_params(turn_start_params(
                             &thread_id, request, &launch_config, Vec::new(),
                         ))
@@ -3024,7 +3087,7 @@ async fn drive_codex_turn(
             )
             .await?;
             let native_turn = turn_start_response_id(&turn_start_response);
-            if let Some(id) = native_turn.as_deref().filter(|_| quota_resume.is_none()) {
+            if let Some(id) = native_turn.as_deref().filter(|_| !continuation) {
                 crate::task_runtime::mcp::bind_stand_in_turn_context(request, id);
             }
             native_turn
@@ -3065,7 +3128,7 @@ async fn drive_codex_turn(
                 active_turn_finished,
                 overload_turn_recovering,
                 wait_for_goal_continuation,
-                auto_approve_mcp_tool_calls,
+                mcp_tool_approval,
                 auto_approve_commands: codex_auto_approve_commands(request),
                 stand_in_single_approval: crate::runtime_work::stand_in_requires_confirmation(request),
             },
@@ -3222,7 +3285,7 @@ struct SharedTurnNotificationOptions {
     active_turn_started: Option<CodexActiveTurnCallback>,
     active_turn_finished: Option<CodexActiveTurnFinishedCallback>,
     wait_for_goal_continuation: bool,
-    auto_approve_mcp_tool_calls: bool,
+    mcp_tool_approval: McpToolApproval,
     auto_approve_commands: bool,
     stand_in_single_approval: bool,
 }
@@ -3414,7 +3477,7 @@ async fn read_shared_turn_notifications(
         };
         let executor_shutdown_requested =
             matches!(received, Err(broadcast::error::RecvError::Closed))
-                && client.state.lock().await.executor_shutdown_requested;
+                && client.executor_shutdown_requested().await;
         let notification = shared_notification_result(
             received,
             last_outcome.clone(),
@@ -3443,7 +3506,7 @@ async fn read_shared_turn_notifications(
         if message.get("method").and_then(Value::as_str) == Some("codex/app-server/exited") {
             return stopped_shared_turn_outcome(
                 last_outcome,
-                client.state.lock().await.executor_shutdown_requested,
+                client.executor_shutdown_requested().await,
                 state.goal_is_active(),
                 message
                     .get("params")
@@ -3636,11 +3699,11 @@ async fn read_shared_turn_notifications(
                 .await?;
             continue;
         }
-        if prepare_runtime_notification(
-            &mut message,
-            options.auto_approve_mcp_tool_calls,
-            options.stand_in_single_approval,
-        ) {
+        let auto_approve_mcp_tool_calls = options.mcp_tool_approval.auto_approve(&message);
+        let single_approval = options.stand_in_single_approval
+            && options.mcp_tool_approval.requires_single_approval(&message);
+        if prepare_runtime_notification(&mut message, auto_approve_mcp_tool_calls, single_approval)
+        {
             if let Some(sender) = &options.notifications {
                 let _ = sender.send(message.clone());
             }
@@ -3684,7 +3747,7 @@ async fn read_shared_turn_notifications(
                 &message,
                 request_user_input_answers.clone(),
                 response_error_tx.clone(),
-                options.auto_approve_mcp_tool_calls,
+                auto_approve_mcp_tool_calls,
             )?;
             continue;
         }
@@ -3721,7 +3784,7 @@ async fn read_shared_turn_notifications(
                 &message,
                 request_user_input_answers.clone(),
                 response_error_tx.clone(),
-                options.auto_approve_mcp_tool_calls,
+                auto_approve_mcp_tool_calls,
                 options
                     .notifications
                     .as_ref()
@@ -6305,7 +6368,7 @@ fn append_managed_mcp_config(
 }
 
 fn embedded_browser_label(request: &ExecutionRequest) -> Option<String> {
-    let task_id = request.task_id.trim();
+    let task_id = super::task_identity::effective_local_task_id(request);
     if task_id.is_empty() {
         return None;
     }
@@ -6979,9 +7042,10 @@ pub(crate) const CODEX_WORKSPACE_PERMISSION_PROFILE: &str = ":workspace";
 
 pub(crate) fn codex_runtime_approval_policy(request: &ExecutionRequest) -> Value {
     let sandbox_approval = external_work::applies(request)
-        || crate::runtime_work::stand_in_requires_confirmation(request)
+        || (!request.owner_stand_in_chat
+            && crate::runtime_work::stand_in_requires_confirmation(request))
         || codex_full_access_command_approval(request).is_some();
-    if sandbox_approval || codex_has_full_access(request) {
+    if sandbox_approval {
         json!({
             "granular": {
                 "sandbox_approval": sandbox_approval,
@@ -7000,8 +7064,38 @@ fn codex_has_full_access(request: &ExecutionRequest) -> bool {
     codex_runtime_permission_profile(request) == CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
 }
 
-fn codex_auto_approve_mcp_tool_calls(request: &ExecutionRequest) -> bool {
-    codex_has_full_access(request) && !external_work::applies(request)
+#[derive(Clone, Copy)]
+enum McpToolApproval {
+    Native,
+    Automatic,
+    AutomaticExceptAssistant,
+}
+
+impl McpToolApproval {
+    fn auto_approve(self, message: &Value) -> bool {
+        match self {
+            Self::Native => false,
+            Self::Automatic => true,
+            Self::AutomaticExceptAssistant => message_params(message)["serverName"]
+                .as_str()
+                .is_some_and(|server| server != crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME),
+        }
+    }
+
+    fn requires_single_approval(self, message: &Value) -> bool {
+        !matches!(self, Self::AutomaticExceptAssistant)
+            || (is_mcp_tool_call_approval_request(message) && !self.auto_approve(message))
+    }
+}
+
+fn codex_mcp_tool_approval(request: &ExecutionRequest) -> McpToolApproval {
+    if !codex_has_full_access(request) || external_work::applies(request) {
+        McpToolApproval::Native
+    } else if request.owner_stand_in_chat {
+        McpToolApproval::AutomaticExceptAssistant
+    } else {
+        McpToolApproval::Automatic
+    }
 }
 
 fn codex_full_access_command_approval(request: &ExecutionRequest) -> Option<&str> {
@@ -7021,9 +7115,7 @@ fn codex_full_access_command_approval(request: &ExecutionRequest) -> Option<&str
         .and_then(Value::as_str)
     {
         Some(mode @ ("manual" | "ai" | "automatic")) => Some(mode),
-        _ => (requested_codex_permission_profile(request)
-            == Some(CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE))
-        .then_some("manual"),
+        _ => Some("ai"),
     }
 }
 
@@ -7061,12 +7153,12 @@ pub(crate) fn prepare_codex_runtime_notification(
     request: &ExecutionRequest,
     message: &mut Value,
 ) -> bool {
+    let mcp_approval = codex_mcp_tool_approval(request);
+    let auto_approve_mcp_tool_calls = mcp_approval.auto_approve(message);
+    let single_approval = crate::runtime_work::stand_in_requires_confirmation(request)
+        && mcp_approval.requires_single_approval(message);
     automatic_command_approval_id(message, codex_auto_approve_commands(request)).is_none()
-        && prepare_runtime_notification(
-            message,
-            codex_auto_approve_mcp_tool_calls(request),
-            crate::runtime_work::stand_in_requires_confirmation(request),
-        )
+        && prepare_runtime_notification(message, auto_approve_mcp_tool_calls, single_approval)
 }
 
 fn prepare_runtime_notification(
@@ -7084,7 +7176,8 @@ fn codex_runtime_permission_profile(request: &ExecutionRequest) -> &'static str 
     if let Some(profile) = external_work::profile(request) {
         return profile;
     }
-    if crate::runtime_work::stand_in_requires_confirmation(request) {
+    if !request.owner_stand_in_chat && crate::runtime_work::stand_in_requires_confirmation(request)
+    {
         return CODEX_READ_ONLY_PERMISSION_PROFILE;
     }
     match requested_codex_permission_profile(request) {

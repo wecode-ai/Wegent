@@ -103,7 +103,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   workspaceTarget,
   workspaceFileApi,
   cloudMentionCandidates = [],
-  conversationMentionCandidates = [],
+  getConversationMentionCandidates,
   externalMentionCandidates = [],
   mentionScope = 'all',
   cloudProjectCandidates = [],
@@ -216,6 +216,11 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     })
   const canPickNativeWorkspacePaths = Boolean(onPickWorkspacePaths && onPasteFiles)
 
+  const showConversationMentions = activeMenu?.kind === 'mention' && mentionScope === 'all'
+  const conversationMentionCandidates = useMemo(
+    () => (showConversationMentions ? getConversationMentionCandidates?.() : undefined),
+    [getConversationMentionCandidates, showConversationMentions]
+  )
   const { appCandidates, skillCandidates, mentionCandidates, filteredMentionCandidates } =
     useComposerMentionCandidates(
       apps,
@@ -486,9 +491,10 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       if (autocompleteState.isRestored(current.value)) return
       autocompleteState.clearRestoredValue()
 
+      const previousMenu = autocompleteState.getSnapshot().activeMenu
       const { nextTrigger: resolvedTrigger, triggerUnchanged } = resolveComposerAutocompleteTrigger(
         current,
-        autocompleteState.getSnapshot().activeMenu,
+        previousMenu,
         Boolean(onListLocalSkills),
         cloudProjectScopeLabels,
         mentionScope === 'external'
@@ -515,6 +521,8 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       if (
         mentionScope === 'all' &&
         nextTrigger &&
+        (nextTrigger.kind !== previousMenu?.kind ||
+          nextTrigger.start !== previousMenu.trigger.start) &&
         (nextTrigger.kind === 'skill' ||
           nextTrigger.kind === 'mention' ||
           onListLocalSkills ||

@@ -3,15 +3,19 @@
 assert_desktop_case "runtime reminder changes retain goal and stand-in notification coverage" \
   'wework_desktop_e2e=true
 wework_desktop_core_e2e=true
-wework_desktop_core_e2e_matrix={"include":[{"id":"core-3","name":"Core / shard 3","segments":"stand-in-notifications"},{"id":"core-8","name":"Core / shard 8","segments":"goal-lifecycle,stand-in-cloud,stand-in-assignment-notifications"}]}
+wework_desktop_core_e2e_matrix={"include":[{"id":"core-8","name":"Core / shard 8","segments":"goal-lifecycle"}]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-3","name":"Cloud / shard 3","segments":"stand-in-assignment-notifications"},{"id":"cloud-5","name":"Cloud / shard 5","segments":"stand-in-cloud"},{"id":"cloud-6","name":"Cloud / shard 6","segments":"stand-in-notifications"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
   "wework/src/features/workbench/runtimeTaskReminders.ts"
 
 assert_desktop_case "stand-in inherited permissions scenario is covered by CI" \
   'wework_desktop_e2e=true
-wework_desktop_core_e2e=true
-wework_desktop_core_e2e_matrix={"include":[{"id":"core-7","name":"Core / shard 7","segments":"stand-in-permissions"}]}
+wework_desktop_core_e2e=false
+wework_desktop_core_e2e_matrix={"include":[]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-7","name":"Cloud / shard 7","segments":"stand-in-permissions"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
   "wework/e2e/desktop/scenarios/stand-in-permissions.scenario.mjs"
@@ -30,8 +34,10 @@ do
   fi
   assert_desktop_case "stand-in workspace changes select all stand-in checkpoints: $stand_in_path" \
     'wework_desktop_e2e=true
-wework_desktop_core_e2e=true
-wework_desktop_core_e2e_matrix={"include":[{"id":"core-3","name":"Core / shard 3","segments":"stand-in,stand-in-identities'"$welcome_segment"',stand-in-connections,stand-in-mcp,stand-in-cli,stand-in-plugin-bridge,stand-in-alternate-source,stand-in-action-confirmation,stand-in-email,stand-in-list-confirmation,stand-in-profile,stand-in-telemetry,stand-in-controls,stand-in-git"},{"id":"core-5","name":"Core / shard 5","segments":"stand-in-personal-task"},{"id":"core-7","name":"Core / shard 7","segments":"stand-in-permissions,stand-in-workspace"},{"id":"core-8","name":"Core / shard 8","segments":"stand-in-cloud,stand-in-assignment-notifications"}]}
+wework_desktop_core_e2e=false
+wework_desktop_core_e2e_matrix={"include":[]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-1","name":"Cloud / shard 1","segments":"stand-in-plugin-bridge,stand-in-action-confirmation,stand-in-git,stand-in-workspace"},{"id":"cloud-2","name":"Cloud / shard 2","segments":"stand-in,stand-in-identities,stand-in-alternate-source,stand-in-profile"},{"id":"cloud-3","name":"Cloud / shard 3","segments":"stand-in-list-confirmation,stand-in-assignment-notifications"},{"id":"cloud-4","name":"Cloud / shard 4","segments":"stand-in-mcp,stand-in-cli"},{"id":"cloud-5","name":"Cloud / shard 5","segments":"stand-in-cloud"},{"id":"cloud-6","name":"Cloud / shard 6","segments":"stand-in-connections"},{"id":"cloud-7","name":"Cloud / shard 7","segments":"stand-in-telemetry,stand-in-controls,stand-in-permissions"},{"id":"cloud-8","name":"Cloud / shard 8","segments":"stand-in-email,stand-in-personal-task'"$welcome_segment"'"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
     "$stand_in_path"
@@ -42,8 +48,10 @@ for stand_in_work_path in \
   "wework/src/features/todo/StandInWorkConfirmation.tsx"; do
   assert_desktop_case "stand-in work surfaces retain workspace and conversation coverage" \
     'wework_desktop_e2e=true
-wework_desktop_core_e2e=true
-wework_desktop_core_e2e_matrix={"include":[{"id":"core-3","name":"Core / shard 3","segments":"stand-in,stand-in-identities,stand-in-connections,stand-in-mcp,stand-in-cli,stand-in-plugin-bridge,stand-in-alternate-source,stand-in-action-confirmation,stand-in-email,stand-in-list-confirmation,stand-in-profile,stand-in-telemetry,stand-in-git"},{"id":"core-7","name":"Core / shard 7","segments":"stand-in-workspace"}]}
+wework_desktop_core_e2e=false
+wework_desktop_core_e2e_matrix={"include":[]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-1","name":"Cloud / shard 1","segments":"stand-in-plugin-bridge,stand-in-action-confirmation,stand-in-git,stand-in-workspace"},{"id":"cloud-2","name":"Cloud / shard 2","segments":"stand-in,stand-in-identities,stand-in-alternate-source,stand-in-profile"},{"id":"cloud-3","name":"Cloud / shard 3","segments":"stand-in-list-confirmation"},{"id":"cloud-4","name":"Cloud / shard 4","segments":"stand-in-mcp,stand-in-cli"},{"id":"cloud-6","name":"Cloud / shard 6","segments":"stand-in-connections"},{"id":"cloud-7","name":"Cloud / shard 7","segments":"stand-in-telemetry"},{"id":"cloud-8","name":"Cloud / shard 8","segments":"stand-in-email"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
     "$stand_in_work_path"
@@ -51,8 +59,10 @@ done
 
 assert_desktop_case "stand-in work list also retains DingTalk delegation coverage" \
   'wework_desktop_e2e=true
-wework_desktop_core_e2e=true
-wework_desktop_core_e2e_matrix={"include":[{"id":"core-3","name":"Core / shard 3","segments":"stand-in,stand-in-identities,stand-in-connections,stand-in-mcp,stand-in-cli,stand-in-plugin-bridge,stand-in-alternate-source,stand-in-action-confirmation,stand-in-email,stand-in-list-confirmation,stand-in-profile,stand-in-telemetry,stand-in-git"},{"id":"core-7","name":"Core / shard 7","segments":"stand-in-workspace"}]}
+wework_desktop_core_e2e=false
+wework_desktop_core_e2e_matrix={"include":[]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-1","name":"Cloud / shard 1","segments":"stand-in-plugin-bridge,stand-in-action-confirmation,stand-in-git,stand-in-workspace"},{"id":"cloud-2","name":"Cloud / shard 2","segments":"stand-in,stand-in-identities,stand-in-alternate-source,stand-in-profile"},{"id":"cloud-3","name":"Cloud / shard 3","segments":"stand-in-list-confirmation"},{"id":"cloud-4","name":"Cloud / shard 4","segments":"stand-in-mcp,stand-in-cli"},{"id":"cloud-6","name":"Cloud / shard 6","segments":"stand-in-connections"},{"id":"cloud-7","name":"Cloud / shard 7","segments":"stand-in-telemetry"},{"id":"cloud-8","name":"Cloud / shard 8","segments":"stand-in-email"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
   "wework/src/features/todo/StandInWorkList.tsx"
@@ -60,7 +70,9 @@ wework_desktop_other_e2e_matrix={"include":[]}' \
 assert_desktop_case "stand-in conversation retains workspace coverage and delegated delivery loops" \
   'wework_desktop_e2e=true
 wework_desktop_core_e2e=true
-wework_desktop_core_e2e_matrix={"include":[{"id":"core-3","name":"Core / shard 3","segments":"stand-in,stand-in-identities,stand-in-sessions,stand-in-connections,stand-in-mcp,stand-in-cli,stand-in-plugin-bridge,stand-in-alternate-source,stand-in-action-confirmation,stand-in-email,stand-in-list-confirmation,stand-in-profile,dots-closed-loops,stand-in-telemetry,stand-in-git"},{"id":"core-7","name":"Core / shard 7","segments":"stand-in-workspace"}]}
+wework_desktop_core_e2e_matrix={"include":[{"id":"core-3","name":"Core / shard 3","segments":"dots-closed-loops"}]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-1","name":"Cloud / shard 1","segments":"stand-in-plugin-bridge,stand-in-action-confirmation,stand-in-git,stand-in-workspace"},{"id":"cloud-2","name":"Cloud / shard 2","segments":"stand-in,stand-in-identities,stand-in-alternate-source,stand-in-profile"},{"id":"cloud-3","name":"Cloud / shard 3","segments":"stand-in-list-confirmation"},{"id":"cloud-4","name":"Cloud / shard 4","segments":"stand-in-mcp,stand-in-cli"},{"id":"cloud-5","name":"Cloud / shard 5","segments":"stand-in-sessions"},{"id":"cloud-6","name":"Cloud / shard 6","segments":"stand-in-connections"},{"id":"cloud-7","name":"Cloud / shard 7","segments":"stand-in-telemetry"},{"id":"cloud-8","name":"Cloud / shard 8","segments":"stand-in-email"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
   "wework/src/features/todo/StandInConversation.tsx"
@@ -68,7 +80,9 @@ wework_desktop_other_e2e_matrix={"include":[]}' \
 assert_desktop_case "shared collaboration package selects its desktop checkpoint" \
   'wework_desktop_e2e=true
 wework_desktop_core_e2e=true
-wework_desktop_core_e2e_matrix={"include":[{"id":"core-1","name":"Core / shard 1","segments":"collaboration-remote-group-coordinate"},{"id":"core-2","name":"Core / shard 2","segments":"project-assignment-notification,collaboration-runtime-reconciliation,project-member-overrides,collaboration-issue-comment-attachments"},{"id":"core-3","name":"Core / shard 3","segments":"stand-in,stand-in-identities,stand-in-connections,stand-in-mcp,stand-in-cli,stand-in-plugin-bridge,stand-in-alternate-source,stand-in-action-confirmation,stand-in-email,stand-in-list-confirmation,stand-in-profile,stand-in-telemetry,collaboration-human-round-resume,stand-in-controls,stand-in-git"},{"id":"core-4","name":"Core / shard 4","segments":"collaboration-board-move-recovery,collaboration-local-group-coordinate"},{"id":"core-5","name":"Core / shard 5","segments":"transcript-sync,collaboration-local-agent-dispatch,collaboration-worktree-policy,stand-in-personal-task"},{"id":"core-6","name":"Core / shard 6","segments":"collaboration-milestones"},{"id":"core-7","name":"Core / shard 7","segments":"collaboration-remote-agent-dispatch,collaboration-issue-assignment-activity,stand-in-permissions,stand-in-workspace"},{"id":"core-8","name":"Core / shard 8","segments":"collaboration-issue-comment-notification,stand-in-cloud,stand-in-assignment-notifications,collaboration-local-group-cancellation,collaboration-personal-issues"},{"id":"core-10","name":"Core / shard 10","segments":"collaboration-shared-core"}]}
+wework_desktop_core_e2e_matrix={"include":[{"id":"core-1","name":"Core / shard 1","segments":"collaboration-remote-group-coordinate"},{"id":"core-2","name":"Core / shard 2","segments":"project-assignment-notification,collaboration-runtime-reconciliation,project-member-overrides,collaboration-issue-comment-attachments"},{"id":"core-3","name":"Core / shard 3","segments":"collaboration-human-round-resume"},{"id":"core-4","name":"Core / shard 4","segments":"collaboration-board-move-recovery,collaboration-local-group-coordinate"},{"id":"core-5","name":"Core / shard 5","segments":"transcript-sync,collaboration-local-agent-dispatch,collaboration-worktree-policy"},{"id":"core-6","name":"Core / shard 6","segments":"collaboration-milestones"},{"id":"core-7","name":"Core / shard 7","segments":"collaboration-remote-agent-dispatch,collaboration-issue-assignment-activity"},{"id":"core-8","name":"Core / shard 8","segments":"collaboration-issue-comment-notification,collaboration-local-group-cancellation,collaboration-personal-issues"},{"id":"core-10","name":"Core / shard 10","segments":"collaboration-shared-core"}]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-1","name":"Cloud / shard 1","segments":"stand-in-plugin-bridge,stand-in-action-confirmation,stand-in-git,stand-in-workspace"},{"id":"cloud-2","name":"Cloud / shard 2","segments":"stand-in,stand-in-identities,stand-in-alternate-source,stand-in-profile"},{"id":"cloud-3","name":"Cloud / shard 3","segments":"stand-in-list-confirmation,stand-in-assignment-notifications"},{"id":"cloud-4","name":"Cloud / shard 4","segments":"stand-in-mcp,stand-in-cli"},{"id":"cloud-5","name":"Cloud / shard 5","segments":"stand-in-cloud"},{"id":"cloud-6","name":"Cloud / shard 6","segments":"stand-in-connections"},{"id":"cloud-7","name":"Cloud / shard 7","segments":"stand-in-telemetry,stand-in-controls,stand-in-permissions"},{"id":"cloud-8","name":"Cloud / shard 8","segments":"stand-in-email,stand-in-personal-task"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
   "packages/collaboration/src/CollaborationApp.tsx"
@@ -277,9 +291,9 @@ done
 assert_desktop_case "collaboration execution environment changes select onboarding and lifecycle coverage" \
   'wework_desktop_e2e=true
 wework_desktop_core_e2e=true
-wework_desktop_core_e2e_matrix={"include":[{"id":"core-1","name":"Core / shard 1","segments":"collaboration-remote-group-coordinate"},{"id":"core-2","name":"Core / shard 2","segments":"project-assignment-notification,collaboration-runtime-reconciliation,project-member-overrides"},{"id":"core-3","name":"Core / shard 3","segments":"stand-in,stand-in-identities,stand-in-connections,stand-in-mcp,stand-in-cli,stand-in-plugin-bridge,stand-in-alternate-source,stand-in-action-confirmation,stand-in-email,stand-in-list-confirmation,stand-in-profile,stand-in-telemetry,collaboration-human-round-resume,stand-in-controls,stand-in-git"},{"id":"core-4","name":"Core / shard 4","segments":"collaboration-local-group-coordinate"},{"id":"core-5","name":"Core / shard 5","segments":"collaboration-local-agent-dispatch,collaboration-worktree-policy,stand-in-personal-task"},{"id":"core-6","name":"Core / shard 6","segments":"remote-device-onboarding,collaboration-milestones,collaboration-delivery-editing"},{"id":"core-7","name":"Core / shard 7","segments":"collaboration-remote-agent-dispatch,stand-in-permissions,stand-in-workspace"},{"id":"core-8","name":"Core / shard 8","segments":"stand-in-cloud,stand-in-assignment-notifications,collaboration-local-group-cancellation,collaboration-personal-issues"},{"id":"core-10","name":"Core / shard 10","segments":"collaboration-shared-core,collaboration-templates,collaboration-template-app-device-routing"}]}
+wework_desktop_core_e2e_matrix={"include":[{"id":"core-1","name":"Core / shard 1","segments":"collaboration-remote-group-coordinate"},{"id":"core-2","name":"Core / shard 2","segments":"project-assignment-notification,collaboration-runtime-reconciliation,project-member-overrides"},{"id":"core-3","name":"Core / shard 3","segments":"collaboration-human-round-resume"},{"id":"core-4","name":"Core / shard 4","segments":"collaboration-local-group-coordinate"},{"id":"core-5","name":"Core / shard 5","segments":"collaboration-local-agent-dispatch,collaboration-worktree-policy"},{"id":"core-6","name":"Core / shard 6","segments":"remote-device-onboarding,collaboration-milestones,collaboration-delivery-editing"},{"id":"core-7","name":"Core / shard 7","segments":"collaboration-remote-agent-dispatch"},{"id":"core-8","name":"Core / shard 8","segments":"collaboration-local-group-cancellation,collaboration-personal-issues"},{"id":"core-10","name":"Core / shard 10","segments":"collaboration-shared-core,collaboration-templates,collaboration-template-app-device-routing"}]}
 wework_desktop_cloud_e2e=true
-wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-3","name":"Cloud / shard 3","segments":"cloud-device-lifecycle"}]}
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-1","name":"Cloud / shard 1","segments":"stand-in-plugin-bridge,stand-in-action-confirmation,stand-in-git,stand-in-workspace"},{"id":"cloud-2","name":"Cloud / shard 2","segments":"stand-in,stand-in-identities,stand-in-alternate-source,stand-in-profile"},{"id":"cloud-3","name":"Cloud / shard 3","segments":"cloud-device-lifecycle,stand-in-list-confirmation,stand-in-assignment-notifications"},{"id":"cloud-4","name":"Cloud / shard 4","segments":"stand-in-mcp,stand-in-cli"},{"id":"cloud-5","name":"Cloud / shard 5","segments":"stand-in-cloud"},{"id":"cloud-6","name":"Cloud / shard 6","segments":"stand-in-connections"},{"id":"cloud-7","name":"Cloud / shard 7","segments":"stand-in-telemetry,stand-in-controls,stand-in-permissions"},{"id":"cloud-8","name":"Cloud / shard 8","segments":"stand-in-email,stand-in-personal-task"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
   "packages/collaboration/src/platform/WorkspaceResourceConfiguration.tsx" \
@@ -331,11 +345,11 @@ wework_desktop_other_e2e_matrix={"include":[]}' \
 done
 
 for personal_version_implementation_path in \
-  wework/src/components/plugins/PluginVersionSubmitDrawer.tsx \
-  wework/src/components/plugins/pluginVersionSubmission.ts \
-  wework/src/components/plugins/hooks/usePluginDetailSelection.ts \
-  wework/src/components/plugins/hooks/usePluginDetailSelection.test.ts \
-  wework/src/components/plugins/hooks/usePluginVersionSubmission.tsx; do
+  wework/dsh/ui-plugin-center/src/PluginVersionSubmitDrawer.tsx \
+  wework/dsh/ui-plugin-center/src/pluginVersionSubmission.ts \
+  wework/dsh/ui-plugin-center/src/hooks/usePluginDetailSelection.ts \
+  wework/dsh/ui-plugin-center/src/hooks/usePluginDetailSelection.test.ts \
+  wework/dsh/ui-plugin-center/src/hooks/usePluginVersionSubmission.tsx; do
   assert_desktop_case "Personal plugin version implementation retains lifecycle and publication coverage: $personal_version_implementation_path" \
     'wework_desktop_e2e=true
 wework_desktop_core_e2e=true

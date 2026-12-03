@@ -175,7 +175,7 @@ export function TodoAttachmentSection({
   downloadingId?: string | null
   onAdd: (files: FileList | null) => Promise<void>
   onReadPreview?: (attachmentId: string) => Promise<Blob>
-  onOpen?: (attachment: AttachmentRow) => Promise<void>
+  onOpen?: (attachment: AttachmentRow, attachments: AttachmentRow[]) => Promise<void>
   onDownload?: (attachment: AttachmentRow) => Promise<void>
   onRemove: (attachment: AttachmentRow) => Promise<void>
   translate: (key: string, fallback?: string, options?: Record<string, string | number>) => string
@@ -230,7 +230,7 @@ export function TodoAttachmentSection({
         onOpen
           ? async attachment => {
               const original = byId.get(attachment.id)
-              if (original) await onOpen(original)
+              if (original) await onOpen(original, attachments)
             }
           : undefined
       }

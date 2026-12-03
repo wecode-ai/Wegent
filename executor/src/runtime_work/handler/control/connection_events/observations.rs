@@ -226,12 +226,44 @@ impl RuntimeWorkRpcHandler {
             && (force || observation["next_poll_at"].as_i64().unwrap_or_default() <= now_ms())
         {
             let source = observation["source"].clone();
+            let review_feedback_since =
+                if wegent_protocol::connection_events::is_git_status_observation(&source) {
+                    event_store::read(
+                        &self.event_subscription_path(),
+                        event_store::Scope::SourceConsumers(id),
+                        |state| {
+                            Ok(state["operations"]
+                                .as_object()
+                                .unwrap()
+                                .values()
+                                .filter(|record| {
+                                    record["status"] == "armed"
+                                    && wegent_protocol::connection_events::requests_review_feedback(
+                                        &record["match"],
+                                    )
+                                })
+                                .filter_map(|record| {
+                                    let at = record["source"]["enabledAfter"].as_str()?;
+                                    let parsed = chrono::DateTime::parse_from_rfc3339(at).ok()?;
+                                    Some((parsed, at.to_owned()))
+                                })
+                                .min_by_key(|(at, _)| *at)
+                                .map(|(_, raw)| raw))
+                        },
+                    )?
+                } else {
+                    None
+                };
             let previous_error = observation["error_code"].as_str().map(str::to_owned);
             let result = self
                 .connection_call(
                     "collectObservation",
                     source["providerId"].as_str(),
-                    json!({"source":source,"checkpoint":observation["checkpoint"],"force":force}),
+                    {
+                        let mut input = json!({"observationId":id,"source":source,"checkpoint":observation["checkpoint"],"force":force});
+                        if let Some(since) = review_feedback_since { input["includeReviewFeedback"] = json!(true); input["reviewFeedbackSince"] = json!(since); }
+                        input
+                    },
                 )
                 .await
                 .and_then(|page| {
@@ -249,8 +281,7 @@ impl RuntimeWorkRpcHandler {
             match result {
                 Ok(page) => {
                     // An explicit deadline starts another cycle only after this page is committed.
-                    if source["providerId"] == "@wegent/dsh-connection-git/github"
-                        && source["observeCurrentStatus"] == true
+                    if wegent_protocol::connection_events::is_git_status_observation(&source)
                         && page["errorCode"].is_null()
                     {
                         if let Some(deadline) = page["nextPollAt"].as_i64() {
@@ -460,6 +491,33 @@ mod tests {
         let captured = state.clone();
         assert!(!capture_consumers(&mut state, "shared", &observation));
         assert_eq!(state, captured);
+    }
+
+    #[test]
+    fn same_second_review_feedback_reaches_the_local_waiting_consumer_once() {
+        let source = json!({"providerId":"@wegent/dsh-connection-git/github","enabledAfter":"2026-11-15T00:00:01.500Z"});
+        let external = json!({"eventType":"tracked.review_feedback","timestampPrecision":"second"});
+        let observation = json!({"sequence":2,"events":[
+            {"sequence":1,"key":"old","event":{"id":"old","at":"2026-11-15T00:00:00Z","external":external}},
+            {"sequence":2,"key":"comment","event":{"id":"comment","at":"2026-11-15T00:00:01Z","external":external}}
+        ]});
+        let baseline =
+            wegent_protocol::connection_events::activation_sequence(&source, &observation, |v| {
+                chrono::DateTime::parse_from_rfc3339(v.as_str()?)
+                    .ok()
+                    .map(|v| v.timestamp_millis())
+            });
+        assert_eq!(baseline, 1);
+        let mut state = json!({"operations":{"waiting":{"observation_id":"shared","source":source,
+            "status":"armed","initial_sequence":baseline,"after_sequence":baseline,
+            "match":{"/external/eventType":"tracked.review_feedback"}}}});
+        assert!(capture_consumers(&mut state, "shared", &observation));
+        assert_eq!(
+            state["operations"]["waiting"]["resource_event_keys"],
+            json!(["comment"])
+        );
+        assert_eq!(state["operations"]["waiting"]["status"], "pending");
+        assert!(!capture_consumers(&mut state, "shared", &observation));
     }
 
     #[test]

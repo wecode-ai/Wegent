@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
   CHECKPOINT_RESOURCES,
+  CHECKPOINT_RESOURCE_BUDGETS,
   SCENARIO_ONLY_CHECKPOINTS,
   DESKTOP_CHECKPOINTS,
   DESKTOP_CHECKPOINT_GROUPS,
@@ -26,7 +27,10 @@ import {
   compactInactiveDesktopE2EResults,
   resolveDesktopE2EResultRoot,
 } from './result-retention.mjs'
-import { prepareDesktopE2EBuild } from '../../scripts/lib/desktop-e2e-build.mjs'
+import {
+  prepareDesktopE2EBuild,
+  resolvePackagedDesktopE2EBuild,
+} from '../../scripts/lib/desktop-e2e-build.mjs'
 import { runCommandToLog } from '../../scripts/lib/command-log.mjs'
 import { prepareBundledRuntimeCache } from './modules/bundled-runtime-cache.mjs'
 
@@ -43,8 +47,26 @@ const isolatedXvfbPath = join(scriptDir, 'run-with-xvfb.sh')
 const openboxPath = join(scriptDir, 'run-with-openbox.sh')
 const keyringPath = join(scriptDir, 'run-with-keyring.sh')
 const cliArgs = process.argv.slice(2)
-const requestedArgs = cliArgs[0] === '--' ? cliArgs.slice(1) : cliArgs
+const args = cliArgs[0] === '--' ? cliArgs.slice(1) : cliArgs
+const requestedArgs = []
+const realModels = []
+for (let index = 0; index < args.length; index++) {
+  if (args[index] === '--real-model') {
+    const model = args[++index]?.trim()
+    if (!model || model.startsWith('--')) throw new Error('--real-model requires a model ID')
+    realModels.push(model)
+  } else {
+    requestedArgs.push(args[index])
+  }
+}
+if (
+  realModels.length &&
+  (requestedArgs.join(' ') !== '--segment model-compatibility' || process.env.CI)
+) {
+  throw new Error('Use --segment model-compatibility --real-model MODEL_ID on a local machine')
+}
 const allocateXvfbDisplay = createXvfbDisplayAllocator()
+let realModelInterrupted = false
 
 function formatDuration(durationMs) {
   const totalSeconds = Math.max(0, Math.floor(durationMs / 1000))
@@ -89,9 +111,23 @@ function runTaskFlow(args, env, label) {
       const text = chunk.toString()
       destination.write(text)
       outputTail = `${outputTail}${text}`.slice(-12_000)
-      const resultDirMatch = outputTail.match(/\[desktop-e2e] result directory: ([^\r\n]+)/)
+      const resultDirMatch = outputTail.match(
+        /\[desktop-e2e] (?:temporary )?result directory: ([^\r\n]+)/
+      )
       if (resultDirMatch) resultDir = resultDirMatch[1].trim()
       if (captureStderr) stderrTail = `${stderrTail}${text}`.slice(-12_000)
+    }
+    const interrupt = signal => {
+      realModelInterrupted = true
+      child.kill(signal)
+    }
+    if (realModels.length) {
+      process.on('SIGINT', interrupt)
+      process.on('SIGTERM', interrupt)
+      child.once('close', () => {
+        process.off('SIGINT', interrupt)
+        process.off('SIGTERM', interrupt)
+      })
     }
     child.stdout.on('data', chunk => forward(chunk, process.stdout))
     child.stderr.on('data', chunk => forward(chunk, process.stderr, true))
@@ -340,18 +376,35 @@ async function runParallelCheckpoints(checkpoints) {
   const sharedRuntimeDirectory = await mkdtemp(join(tmpdir(), 'wework-e2e-shared-'))
   try {
     const baseEnvironment = await sharedBuildEnvironment(process.env, checkpoints)
-    const sharedHarnessRuntime = checkpoints.every(checkpoint =>
-      UPGRADE_DIAGNOSTIC_CHECKPOINTS.includes(checkpoint)
-    )
-      ? null
-      : baseEnvironment.WEWORK_E2E_HARNESS_RUNTIME_ROOT?.trim() ||
-        (await prepareSharedHarnessRuntime(
-          baseEnvironment.WEWORK_E2E_APP_BIN,
-          sharedRuntimeDirectory
-        ))
+    const prepareBackend =
+      process.platform === 'linux' &&
+      baseEnvironment.CI === 'true' &&
+      ['core', 'cloud'].includes(baseEnvironment.WEWORK_E2E_PARALLEL_SCOPE) &&
+      checkpoints.filter(checkpoint => CHECKPOINT_RESOURCE_BUDGETS.get(checkpoint) !== 'local')
+        .length > 1
+    const prepared = await Promise.allSettled([
+      checkpoints.every(checkpoint => UPGRADE_DIAGNOSTIC_CHECKPOINTS.includes(checkpoint))
+        ? null
+        : baseEnvironment.WEWORK_E2E_HARNESS_RUNTIME_ROOT?.trim() ||
+          prepareSharedHarnessRuntime(baseEnvironment.WEWORK_E2E_APP_BIN, sharedRuntimeDirectory),
+      prepareBackend
+        ? runDesktopBuild({
+            command: 'uv',
+            args: ['sync', '--project', resolve(weworkDir, '..', 'backend'), '--locked'],
+            environment: baseEnvironment,
+            label: 'Shared Backend Python environment',
+            logPath: join(sharedRuntimeDirectory, 'backend-python.log'),
+          })
+        : null,
+    ])
+    for (const result of prepared) {
+      if (result.status === 'rejected') throw result.reason
+    }
+    const sharedHarnessRuntime = prepared[0].value
     const sharedEnv = {
       ...baseEnvironment,
       ...(sharedHarnessRuntime ? { WEWORK_E2E_HARNESS_RUNTIME_ROOT: sharedHarnessRuntime } : {}),
+      ...(prepareBackend ? { WEWORK_E2E_BACKEND_DEPENDENCIES_READY: 'true' } : {}),
       WEWORK_E2E_PORT_REGISTRY_DIR: sharedRuntimeDirectory,
     }
     const failures = []
@@ -430,8 +483,8 @@ async function runParallelCheckpoints(checkpoints) {
   }
 }
 
-async function runCheckpoints(checkpoints) {
-  const sharedEnv = await sharedBuildEnvironment(process.env, checkpoints)
+async function runCheckpoints(checkpoints, environment = process.env) {
+  const sharedEnv = await sharedBuildEnvironment(environment, checkpoints)
   const failures = []
 
   for (const checkpoint of checkpoints) {
@@ -484,7 +537,118 @@ if (previousResults.compacted > 0) {
   console.log(`[desktop-e2e] compacted ${previousResults.compacted} previous result directories`)
 }
 
-if (requestedArgs.length > 0) {
+function collectModelReportRows(report) {
+  const failures = []
+  const rows = report.map(({ failure, ...row }) => {
+    if (failure) {
+      const label = row.check ? row.model + ' / ' + row.check : row.model
+      failures.push(label + ': ' + failure.split('\n')[0])
+    }
+    return row
+  })
+  return { rows, failures }
+}
+
+function cacheHitPercent(inputTokens, cachedInputTokens) {
+  return inputTokens > 0 ? Number(((100 * cachedInputTokens) / inputTokens).toFixed(2)) : null
+}
+
+if (realModels.length) {
+  const resultRoot = await mkdtemp(join(tmpdir(), 'wework-model-compatibility-'))
+  const report = new Map()
+  const checkReport = []
+  try {
+    const environment = {
+      ...process.env,
+      WEWORK_E2E_REAL_MODEL_PROFILE: resolve(
+        process.env.WEWORK_USER_DATA_DIR ||
+          join(
+            process.env.WEGENT_WORKBENCH_HOME || join(homedir(), '.wegent', 'workbench'),
+            'wework',
+            'default',
+            'user-data'
+          )
+      ),
+      WEWORK_E2E_REAL_MODEL_CODEX_HOME: resolve(
+        process.env.WEGENT_NATIVE_CODEX_HOME || join(homedir(), '.codex')
+      ),
+      WEWORK_E2E_RESULT_ROOT: resultRoot,
+      WEWORK_E2E_BACKGROUND_WINDOW: '0',
+    }
+    if (!environment.WEWORK_E2E_APP_BIN && !environment.WEWORK_E2E_EXECUTOR_BIN) {
+      const { appBinary, executorBinary } = resolvePackagedDesktopE2EBuild(weworkDir)
+      const built = await Promise.all([access(appBinary), access(executorBinary)]).then(
+        () => true,
+        () => false
+      )
+      if (built)
+        Object.assign(environment, {
+          WEWORK_E2E_APP_BIN: appBinary,
+          WEWORK_E2E_EXECUTOR_BIN: executorBinary,
+        })
+    }
+    const checkpoint = 'model-compatibility'
+    const shared = await sharedBuildEnvironment(environment, [checkpoint])
+    for (const model of new Set(realModels)) {
+      const env = checkpointScenarioEnv({ ...shared, WEWORK_E2E_REAL_MODEL: model }, checkpoint)
+      const result = await runTaskFlow(desktopCheckpointArgs(checkpoint), env, model)
+      let inputTokens = 0
+      let cachedInputTokens = 0
+      let measuredTurns = 0
+      let totalTokens = 0
+      if (result.resultDir) {
+        const checks = await readFile(
+          join(result.resultDir, 'model-compatibility-checks.json'),
+          'utf8'
+        ).then(JSON.parse, error => {
+          if (error.code !== 'ENOENT') throw error
+          return []
+        })
+        for (const { usage, ...check } of checks) {
+          if (usage) {
+            inputTokens += usage.input_tokens
+            cachedInputTokens += usage.cached_input_tokens
+            measuredTurns++
+            totalTokens += usage.total_tokens
+          }
+          checkReport.push({
+            model,
+            ...check,
+            ...usage,
+            cacheHitPercent: cacheHitPercent(usage?.input_tokens, usage?.cached_input_tokens),
+          })
+        }
+      }
+      report.set(model, {
+        model,
+        status: result.code === 0 ? 'passed' : 'failed',
+        seconds: Math.round(result.durationMs / 1000),
+        measuredTurns,
+        inputTokens,
+        cachedInputTokens,
+        totalTokens,
+        cacheHitPercent: cacheHitPercent(inputTokens, cachedInputTokens),
+        ...(result.code === 0 ? {} : { failure: await readFailureSummary(result) }),
+      })
+      if (realModelInterrupted || result.signal) break
+    }
+  } catch (error) {
+    for (const model of realModels) {
+      if (!report.has(model))
+        report.set(model, { model, status: 'blocked', failure: String(error) })
+    }
+  } finally {
+    for (const model of realModels) {
+      if (!report.has(model)) report.set(model, { model, status: 'cancelled' })
+    }
+    const { rows, failures } = collectModelReportRows([...checkReport, ...report.values()])
+    if (checkReport.length) console.table(rows.slice(0, checkReport.length))
+    console.table(rows.slice(checkReport.length))
+    if (failures.length) console.error(failures.join('\n'))
+    if ([...report.values()].some(entry => entry.status !== 'passed')) process.exitCode = 1
+    await rm(resultRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+} else if (requestedArgs.length > 0) {
   await runRequestedArgs()
 } else {
   await runAllCheckpoints()

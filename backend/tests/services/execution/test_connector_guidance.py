@@ -6,6 +6,7 @@
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from sqlalchemy.orm import Session
 
 from app.models.user import User
@@ -291,6 +292,48 @@ def test_lazy_pending_app_is_listed_when_keywords_match(
     assert unmatched == ""
 
 
+@pytest.mark.parametrize("sheet_slug", ["dingtalk_sheet", "published-sheet"])
+def test_dingtalk_table_guidance_distinguishes_ai_table_from_spreadsheet(
+    test_db: Session, test_admin_user: User, test_user: User, sheet_slug: str
+) -> None:
+    _create_app(
+        test_db,
+        test_admin_user,
+        slug=sheet_slug,
+        mcp_url="https://mcp-gw.dingtalk.com/oauth/server/sheet/",
+        tool_loading_mode="lazy",
+        keywords=["钉钉表格", "钉钉\t表格", "dingtalk  table", "spreadsheet"],
+    )
+    _create_app(
+        test_db,
+        test_admin_user,
+        slug="dingtalk_aitable",
+        tool_loading_mode="lazy",
+        keywords=["钉钉 ai 表格", "dingtalk ai table"],
+    )
+    for message, expected in [
+        ("构建一个钉钉 AI 表格", {"dingtalk_aitable"}),
+        ("Create a DingTalk AI Table", {"dingtalk_aitable"}),
+        ("打开钉钉表格", {sheet_slug}),
+        ("打开钉钉 表格", {sheet_slug}),
+        ("Open a DingTalk table", {sheet_slug}),
+        ("打开钉钉  表格", {sheet_slug}),
+        ("Open a DingTalk\t table", {sheet_slug}),
+        (
+            "Compare a DingTalk AI Table with a DingTalk table",
+            {"dingtalk_aitable", sheet_slug},
+        ),
+    ]:
+        section = connector_guidance.build_connector_guidance_section(
+            test_db, test_user, mention=message
+        )
+        assert {
+            slug
+            for slug in (sheet_slug, "dingtalk_aitable")
+            if f"slug={slug}" in section
+        } == expected, message
+
+
 def test_lazy_pending_app_is_listed_when_a_provider_selects_its_skill(
     test_db: Session, test_admin_user: User, test_user: User
 ) -> None:
@@ -329,6 +372,55 @@ def test_apps_sharing_an_endpoint_are_listed_once(
     )
 
     assert section.count("wegent://modal/connector-oauth") == 1
+
+
+@pytest.mark.parametrize("connected", [False, True])
+def test_selected_provider_alias_owns_its_endpoint_guidance(
+    test_db: Session, test_admin_user: User, test_user: User, connected: bool
+) -> None:
+    endpoint = "https://mcp-gw.dingtalk.com/oauth/server/aitable"
+    chosen, duplicate = "published-ai-table", "published_ai_table"
+    for slug, url in [(chosen, endpoint), (duplicate, endpoint + "/")]:
+        _create_app(
+            test_db,
+            test_admin_user,
+            slug=slug,
+            mcp_url=url,
+            tool_loading_mode="lazy",
+            keywords=["ai table"],
+        )
+    if connected:
+        _connect(test_db, chosen, test_user.id)
+
+    guidance = connector_guidance.build_connector_guidance_section(
+        test_db,
+        test_user,
+        mention="Create a DingTalk AI Table",
+        provider_skills={"dingtalk-ai-table"},
+    )
+    assert f"connector-oauth?slug={duplicate}" not in guidance
+    assert (f"connector-oauth?slug={chosen}" in guidance) is not connected
+
+
+def test_selected_provider_alias_preserves_endpoint_path_case(
+    test_db: Session, test_admin_user: User, test_user: User
+) -> None:
+    for slug, url in [
+        ("case-sensitive-path", "https://mcp-gw.dingtalk.com/oauth/server/AITABLE"),
+        ("correct-path", "https://MCP-GW.DINGTALK.COM/oauth/server/aitable/"),
+    ]:
+        _create_app(
+            test_db, test_admin_user, slug=slug, mcp_url=url, tool_loading_mode="lazy"
+        )
+
+    guidance = connector_guidance.build_connector_guidance_section(
+        test_db,
+        test_user,
+        mention="导出本周数据",
+        provider_skills={"dingtalk-ai-table"},
+    )
+    assert "connector-oauth?slug=correct-path" in guidance
+    assert "connector-oauth?slug=case-sensitive-path" not in guidance
 
 
 def test_apps_with_a_personal_url_are_not_prompted_for_oauth(

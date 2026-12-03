@@ -73,22 +73,22 @@ export default function LeaderModeEditor({
     return map
   }, [shells])
 
-  // Filter member bots based on Leader's shell type
-  // Members must have the same shell type as the Leader
-  const filteredMemberBots = useMemo(() => {
-    if (!leaderBotId) return bots
-
+  const { memberBots, incompatibleMembers } = useMemo(() => {
     const leaderBot = bots.find(bot => bot.id === leaderBotId)
-    if (!leaderBot) return bots
+    if (!leaderBot) return { memberBots: bots, incompatibleMembers: [] }
 
-    const leaderShellType = getActualShellType(leaderBot.shell_type, shellMap)
-
-    // Filter bots to only include those with the same shell type as the leader
-    return bots.filter(bot => {
-      const botShellType = getActualShellType(bot.shell_type, shellMap)
-      return botShellType === leaderShellType
+    const leaderShellType = getActualShellType(leaderBot.shell_type, shellMap).toLowerCase()
+    const selectedIds = new Set(selectedBotKeys.map(Number))
+    const incompatibleMembers: Bot[] = []
+    const memberBots = bots.filter(bot => {
+      const botShellType = getActualShellType(bot.shell_type, shellMap).toLowerCase()
+      if (botShellType === leaderShellType) return true
+      if (!selectedIds.has(bot.id)) return false
+      incompatibleMembers.push(bot)
+      return true
     })
-  }, [bots, leaderBotId, shellMap])
+    return { memberBots, incompatibleMembers }
+  }, [bots, leaderBotId, selectedBotKeys, shellMap])
 
   return (
     <div className="rounded-md border border-border bg-base p-4 flex flex-col flex-1 min-h-0">
@@ -212,9 +212,15 @@ export default function LeaderModeEditor({
         </Select>
       </div>
 
-      {/* Bots Transfer */}
+      {incompatibleMembers.length > 0 && (
+        <p role="status" className="mb-2 text-sm text-text-muted">
+          {t('common:team.member_shell_mismatch', {
+            members: incompatibleMembers.map(bot => bot.name).join(', '),
+          })}
+        </p>
+      )}
       <BotTransfer
-        bots={filteredMemberBots}
+        bots={memberBots}
         selectedBotKeys={selectedBotKeys}
         setSelectedBotKeys={setSelectedBotKeys}
         leaderBotId={leaderBotId}

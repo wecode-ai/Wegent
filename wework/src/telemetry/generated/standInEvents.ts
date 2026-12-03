@@ -231,6 +231,33 @@ export interface StandInGeneratedEventMap {
       | 'interrupted'
       | 'permission'
       | 'unknown'
+    error_code:
+      | 'agent_device_conflict'
+      | 'agent_model_conflict'
+      | 'assignment_already_handled'
+      | 'assignment_claimed'
+      | 'bad_request'
+      | 'cloud_request_failed'
+      | 'cloud_response_invalid'
+      | 'cloud_unavailable'
+      | 'forbidden'
+      | 'invalid_assignment'
+      | 'model_reasoning_unavailable'
+      | 'model_unavailable'
+      | 'permission_denied'
+      | 'runtime_task_save_failed'
+      | 'source_removed'
+      | 'stand_in_agent_unavailable'
+      | 'stand_in_busy'
+      | 'stand_in_settings'
+      | 'stand_in_start_failed'
+      | 'stand_in_team_missing'
+      | 'stand_in_workspace_unavailable'
+      | 'task_device_mismatch'
+      | 'unauthorized'
+      | 'unknown'
+      | 'workspace_unavailable'
+      | 'wrong_device'
   }
 }
 
@@ -333,6 +360,7 @@ export const STAND_IN_EVENT_PROPERTY_KEYS = {
     'action',
     'executor_location',
     'failure_stage',
+    'error_code',
   ],
 } as const
 
@@ -496,6 +524,34 @@ export const STAND_IN_EVENT_VALUE_CONSTRAINTS = {
       'interrupted',
       'permission',
       'unknown',
+    ],
+    error_code: [
+      'agent_device_conflict',
+      'agent_model_conflict',
+      'assignment_already_handled',
+      'assignment_claimed',
+      'bad_request',
+      'cloud_request_failed',
+      'cloud_response_invalid',
+      'cloud_unavailable',
+      'forbidden',
+      'invalid_assignment',
+      'model_reasoning_unavailable',
+      'model_unavailable',
+      'permission_denied',
+      'runtime_task_save_failed',
+      'source_removed',
+      'stand_in_agent_unavailable',
+      'stand_in_busy',
+      'stand_in_settings',
+      'stand_in_start_failed',
+      'stand_in_team_missing',
+      'stand_in_workspace_unavailable',
+      'task_device_mismatch',
+      'unauthorized',
+      'unknown',
+      'workspace_unavailable',
+      'wrong_device',
     ],
   },
 } as const

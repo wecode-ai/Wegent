@@ -9,10 +9,11 @@ import { expect, test } from 'vitest'
 import {
   formatRendererThreadTiming,
   installTurnUpdateProbe,
-  peakTenSecondCpu,
   stopRendererThreadTiming,
   summarizeRendererFunctions,
 } from './profile-renderer.mjs'
+import { concurrentPercent, parseCpuCounters, peakTenSecondCpu } from './profile-renderer-cpu.mjs'
+import { readRendererCatalogActivity } from './renderer-profile-diagnostics.mjs'
 
 test('preserves the idle window without exporting the gap before the task', () => {
   const event = { pid: 10, tid: 2 }
@@ -73,11 +74,21 @@ test('exports only allowlisted renderer trace timing and preserves missing threa
       { ...primary, ph: 'I', name: 'wework-profile:single-task-end', ts: 25 },
       { ...primary, ph: 'I', name: 'wework-profile:turn-settled', ts: 30 },
       { ...primary, ph: 'X', name: 'RunTask', ts: 31, dur: 8, tdur: 7 },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-start', ts: 40, args },
+      { ...primary, ph: 'X', name: 'RunTask', ts: 42, dur: 8, tdur: 7, args },
+      { ...primary, ph: 'X', name: 'ResourceSendRequest', ts: 42, dur: 2, args },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-end', ts: 55 },
+      { ...primary, ph: 'X', name: 'RunTask', ts: 56, dur: 3, tdur: 2 },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-start', ts: 60 },
+      { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 61, dur: 3, args },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-end', ts: 70 },
     ],
   }
   expect(formatRendererThreadTiming(trace, [10])).toEqual({
     idleWindowUs: { start: 1, end: 4 },
     singleTaskWindowUs: { start: 15, end: 25 },
+    concurrentConversationWindowUs: { start: 40, end: 55 },
+    concurrentPendingWindowUs: { start: 60, end: 70 },
     traceEvents: [
       { ...primary, ph: 'M', name: 'thread_name', ts: 0, args: { name: 'CrRendererMain' } },
       { ...worker, ph: 'M', name: 'thread_name', ts: 0, args: { name: 'V8Worker' } },
@@ -100,8 +111,140 @@ test('exports only allowlisted renderer trace timing and preserves missing threa
       { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 15, dur: 5 },
       { ...primary, ph: 'I', name: 'wework-profile:single-task-end', ts: 25, s: 't' },
       { ...primary, ph: 'I', name: 'wework-profile:turn-settled', ts: 30, s: 't' },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-start', ts: 40, s: 't' },
+      { ...primary, ph: 'X', name: 'RunTask', ts: 42, dur: 8, tdur: 7 },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-end', ts: 55, s: 't' },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-start', ts: 60, s: 't' },
+      { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 61, dur: 3 },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-end', ts: 70, s: 't' },
     ],
   })
+})
+
+test('retains CPU counters and only packaged renderer asset locations', () => {
+  const origin = 'http://127.0.0.1:4100'
+  const frame = (url, functionName = 'private-dynamic-name') => ({
+    url,
+    functionName,
+    lineNumber: 12,
+    columnNumber: 34,
+    scriptId: 'private-script',
+  })
+  const urls = [
+    `${origin}/wework/app/assets/Workload-A1b2C3d4.js?token=private-token#private-fragment`,
+    'https://private-external.test/wework/app/assets/Workload-A1b2C3d4.js',
+    'http://127.0.0.1:4101/wework/app/assets/Workload-A1b2C3d4.js',
+    `${origin}/wework/app/assets/private-without-hash.js`,
+    'file:///Users/private-user/secret.js',
+    'data:text/javascript,private-source',
+  ]
+  const profile = {
+    startTime: 100,
+    endTime: 200,
+    nodes: [
+      { id: 1, callFrame: frame('', '(root)'), children: [2], hitCount: 0 },
+      ...urls.map((url, index) => ({
+        id: index + 2,
+        callFrame: frame(url),
+        hitCount: 1,
+        args: { authorization: 'private-authorization' },
+      })),
+    ],
+    samples: [2, 3],
+    timeDeltas: [10, 20],
+    privateField: 'private-profile',
+  }
+
+  const result = formatRendererThreadTiming({ traceEvents: [] }, [10], profile, origin)
+
+  expect(result.cpuProfile).toEqual({
+    startTime: 100,
+    endTime: 200,
+    nodes: [
+      { id: 1, callFrame: { category: 'root' }, children: [2], hitCount: 0 },
+      {
+        id: 2,
+        callFrame: {
+          category: 'application',
+          asset: 'Workload-A1b2C3d4.js',
+          lineNumber: 12,
+          columnNumber: 34,
+        },
+        children: [],
+        hitCount: 1,
+      },
+      ...urls.slice(1).map((_, index) => ({
+        id: index + 3,
+        callFrame: { category: 'non-application' },
+        children: [],
+        hitCount: 1,
+      })),
+    ],
+    samples: [2, 3],
+    timeDeltas: [10, 20],
+  })
+  expect(JSON.stringify(result)).not.toContain('private')
+  expect(JSON.stringify(result)).not.toContain('127.0.0.1')
+})
+
+test('reads E2E counters without scanning retained marks or importing renderer helpers', () => {
+  const state = { total: { started: 3, completed: 1, failed: 0, pending: 2 } }
+  const read = () =>
+    runInNewContext(`(${readRendererCatalogActivity.toString()})()`, {
+      [Symbol.for('wework:e2e:plugin-activity')]: state,
+      performance: {
+        getEntriesByName: () => {
+          throw new Error('Counter reads must not scan historical marks')
+        },
+      },
+    })
+
+  expect(read()).toEqual({ started: 3, completed: 1, failed: 0, pending: 2 })
+  state.total.failed++
+  state.total.pending--
+  expect(read()).toEqual({ started: 3, completed: 1, failed: 1, pending: 1 })
+  state.total.completed++
+  state.total.pending--
+  expect(read()).toEqual({ started: 3, completed: 2, failed: 1, pending: 0 })
+  expect(runInNewContext(`(${readRendererCatalogActivity.toString()})()`)).toEqual({
+    started: 0,
+    completed: 0,
+    failed: 0,
+    pending: 0,
+  })
+})
+
+test('separates executor CPU from multiple renderers regardless of ps row order', () => {
+  const rows = [
+    '30 1:00.25 0:50.00 0:10.25',
+    '20 0:02.00 0:01.50 0:00.50',
+    '10 0:01.50 0:01.00 0:00.50',
+  ]
+  expect(parseCpuCounters(rows.join('\n'), [10, 20], 30)).toEqual({
+    seconds: 3.5,
+    userSeconds: 2.5,
+    systemSeconds: 1,
+    executorSeconds: 60.25,
+  })
+  expect(() => parseCpuCounters(rows.slice(1).join('\n'), [10, 20], 30)).toThrow(
+    'Missing CPU sample for PID(s): 30'
+  )
+})
+
+test('measures executor concurrency against the same windows as the renderer', () => {
+  const foreground = [
+    { time: 0, seconds: 0, executorSeconds: 2 },
+    { time: 10000, seconds: 1, executorSeconds: 2 },
+    { time: 20000, seconds: 2, executorSeconds: 4 },
+  ]
+  const samples = { foreground, pending: foreground.slice(0, 2) }
+  expect(concurrentPercent(samples, 'executorSeconds')).toEqual({
+    foregroundConversation: 10,
+    foregroundPeakTenSecondCpu: 20,
+    pendingIssues: 0,
+    pendingPeakTenSecondCpu: 0,
+  })
+  expect(concurrentPercent(samples).foregroundPeakTenSecondCpu).toBe(10)
 })
 
 test('uses full ten-second windows to measure the concurrent CPU peak', () => {
@@ -285,11 +428,25 @@ test('exports a safe sidecar through the existing recorder stop seam and cleans 
         credentials: 'PRIVATE_CANARY',
       })
     )
+  const concurrentCpuSamples = { foreground: [idle.start, idle.end], pending: [] }
   try {
     await state()
-    await stopRendererThreadTiming(client, directory, 1, output, [10], idle)
+    await stopRendererThreadTiming(
+      client,
+      directory,
+      1,
+      output,
+      [10],
+      idle,
+      undefined,
+      'http://127.0.0.1:4100/wework/app/',
+      concurrentCpuSamples
+    )
     const report = JSON.parse(await readFile(output, 'utf8'))
     expect(report.idleCpuWindow).toEqual(idle)
+    expect(report.concurrentCpuSamples).toEqual(concurrentCpuSamples)
+    expect(report.cpuProfile.samples).toEqual(profile.samples)
+    expect(report.cpuProfile.nodes[1].callFrame).toEqual({ category: 'non-application' })
     expect(report.traceDataLoss).toBe(true)
     expect(report.evidence).toEqual({
       protocolLostEvents: 6,

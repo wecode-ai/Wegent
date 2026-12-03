@@ -209,6 +209,19 @@ mod git_operation_tests {
         assert!(!store
             .git_sent_event(8, "account", "git-canonical:sent")
             .unwrap());
+        let candidates = vec!["git-canonical:sent".into(), "git-canonical:edited".into()];
+        assert_eq!(
+            store.git_sent_events(7, "account", &candidates).unwrap(),
+            vec!["git-canonical:sent"]
+        );
+        assert!(store
+            .git_sent_events(8, "account", &candidates)
+            .unwrap()
+            .is_empty());
+        assert!(store
+            .git_sent_events(7, "another-account", &candidates)
+            .unwrap()
+            .is_empty());
     }
 }
 
@@ -515,6 +528,31 @@ impl LocalTaskStore {
         let connection = self.connection()?;
         let found:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM loop_items WHERE resource_type='stand_in_git_operation' AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.status')='succeeded' AND json_extract(metadata,'$.action.profile')=?2 AND json_extract(metadata,'$.result.canonicalEventId')=?3)",params![user,profile,event],|row|row.get(0))?;
         Ok(found)
+    }
+
+    pub fn git_sent_events(
+        &self,
+        user: i64,
+        profile: &str,
+        events: &[String],
+    ) -> Result<Vec<String>, TaskRuntimeError> {
+        if events.is_empty() {
+            return Ok(Vec::new());
+        }
+        let connection = self.connection()?;
+        let candidates = json!(events).to_string();
+        let mut statement = connection.prepare(
+            "SELECT DISTINCT json_extract(metadata,'$.result.canonicalEventId')
+             FROM loop_items
+             WHERE resource_type='stand_in_git_operation'
+               AND json_extract(metadata,'$.status')='succeeded'
+               AND json_extract(metadata,'$.userId')=?1
+               AND json_extract(metadata,'$.action.profile')=?2
+               AND json_extract(metadata,'$.result.canonicalEventId') IN (SELECT value FROM json_each(?3))"
+        )?;
+        let rows = statement.query_map(params![user, profile, candidates], |row| row.get(0))?;
+        rows.map(|row| row.map_err(TaskRuntimeError::from))
+            .collect()
     }
 
     pub fn stand_in_source_errors(&self, user: i64) -> Result<Vec<Value>, TaskRuntimeError> {

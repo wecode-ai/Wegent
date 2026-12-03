@@ -1,5 +1,6 @@
 //! Shared connected-account verification and runtime owner selectors.
 use super::*;
+use crate::agents::backend_url::backend_identity_path;
 use sha2::{Digest, Sha256};
 
 pub(super) fn connection_owner_key(connection: &ConnectionConfig) -> [u8; 32] {
@@ -67,7 +68,11 @@ impl RuntimeWorkRpcHandler {
         let mut request = client
             .request(
                 method,
-                format!("{}/api{path}", connection.backend_url.trim_end_matches('/')),
+                crate::agents::runtime_capabilities::api_url(
+                    &connection.backend_url,
+                    &format!("/api{path}"),
+                )
+                .map_err(|error| AppIpcError::new("invalid_configuration", error))?,
             )
             .bearer_auth(&connection.auth_token)
             .timeout(Duration::from_secs(10));
@@ -108,6 +113,16 @@ impl RuntimeWorkRpcHandler {
         if !response.status().is_success() {
             let status = response.status();
             let reason = response.json::<Value>().await.ok();
+            let detail = reason.as_ref().and_then(|body| body["detail"].as_str());
+            if status == reqwest::StatusCode::NOT_FOUND
+                && path.starts_with("/v1/assistant-shares/")
+                && detail == Some("Assistant share not found")
+            {
+                return Err(AppIpcError::new(
+                    "assistant_share_unavailable",
+                    "This assistant share is no longer available",
+                ));
+            }
             let version_conflict = method == reqwest::Method::PATCH
                 && status == reqwest::StatusCode::CONFLICT
                 && reason
@@ -116,10 +131,7 @@ impl RuntimeWorkRpcHandler {
                     .and_then(Value::as_str)
                     == Some("version_conflict");
             // Only known server messages are safe to include in diagnostics.
-            let reason = match (
-                version_conflict,
-                reason.as_ref().and_then(|body| body["detail"].as_str()),
-            ) {
+            let reason = match (version_conflict, detail) {
                 (true, _) => "version_conflict",
                 (_, Some("Stand-in conversations require an active owned device")) => {
                     "active_owned_device_required"
@@ -179,7 +191,7 @@ impl RuntimeWorkRpcHandler {
             Self::runtime_http_on(
                 connection,
                 reqwest::Method::GET,
-                "/devices/runtime-owner",
+                backend_identity_path(&connection.auth_token),
                 None,
             )
             .await?["id"]
@@ -199,11 +211,39 @@ impl RuntimeWorkRpcHandler {
     /// Runtimes receive an authenticated identity in the connection snapshot.
     pub(super) async fn initialize_connection_service_owner(&self) -> Result<i64, AppIpcError> {
         let connection = self.require_runtime_connection()?;
-        let owner = if !connection.auth_token.starts_with("wg-")
-            && connection.authenticated_user_id.is_none()
-        {
-            Self::runtime_http_on(&connection, reqwest::Method::GET, "/users/me", None).await?["id"]
+        let needs_identity = connection.authenticated_user_id.is_none()
+            || connection.authenticated_user_name.is_none();
+        let mut discovered_name = None;
+        let owner = if connection.auth_token.starts_with("wg-") {
+            let identity = Self::runtime_http_on(
+                &connection,
+                reqwest::Method::GET,
+                backend_identity_path(&connection.auth_token),
+                None,
+            )
+            .await?;
+            discovered_name = connection_user_name(&identity);
+            identity["id"]
                 .as_i64()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| {
+                    AppIpcError::new(
+                        "permission_denied",
+                        "Connected account identity is unavailable",
+                    )
+                })?
+        } else if needs_identity {
+            let identity = Self::runtime_http_on(
+                &connection,
+                reqwest::Method::GET,
+                backend_identity_path(&connection.auth_token),
+                None,
+            )
+            .await?;
+            discovered_name = connection_user_name(&identity);
+            connection
+                .authenticated_user_id
+                .or_else(|| identity["id"].as_i64())
                 .filter(|id| *id > 0)
                 .ok_or_else(|| {
                     AppIpcError::new(
@@ -225,7 +265,21 @@ impl RuntimeWorkRpcHandler {
             .filter(|current| **current == connection)
             .ok_or_else(|| AppIpcError::new("cloud_unavailable", "Runtime connection changed"))?;
         current.authenticated_user_id = Some(owner);
+        if let Some(name) = discovered_name {
+            current.authenticated_user_name = Some(name);
+        }
         Ok(owner)
+    }
+
+    /// Display name of the connected account, exposed only for its own executions.
+    pub(super) fn authenticated_user_name_for(&self, user: Option<i64>) -> Option<String> {
+        let user = user?;
+        let connection = self.backend_connection_snapshot().ok().flatten()?;
+        (connection.authenticated_user_id == Some(user))
+            .then_some(connection.authenticated_user_name)
+            .flatten()
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty())
     }
 
     pub(super) fn verify_local_stand_in_owner(&self, user: i64) -> Result<(), AppIpcError> {
@@ -258,6 +312,33 @@ pub(super) fn runtime_user(payload: &Value) -> Result<i64, AppIpcError> {
         .as_i64()
         .filter(|user| *user >= 0)
         .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))
+}
+
+/// Owner carried by Runtime-created execution requests.
+pub(super) fn request_user_id(request: &ExecutionRequest) -> Option<i64> {
+    request
+        .extra
+        .get("user_id")
+        .and_then(|value| {
+            value
+                .as_i64()
+                .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+        })
+        .or_else(|| {
+            request
+                .extra
+                .get("user")
+                .and_then(|user| user.get("id"))
+                .and_then(Value::as_i64)
+        })
+}
+
+fn connection_user_name(identity: &Value) -> Option<String> {
+    identity["user_name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
 }
 
 #[cfg(test)]

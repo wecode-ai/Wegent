@@ -640,6 +640,29 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     await rm(directory, { recursive: true, force: true })
   })
 
+  test('skips cursor arrival wait when the embedded browser is hidden', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
+    const manager = new EmbeddedBrowserManager(directory)
+    const contents = new FakeWebContents()
+    contents.loadURL.mockImplementation(async url => {
+      contents.commitUrl(url)
+    })
+    manager.attach('workspace-browser', contents as unknown as WebContents)
+    await manager.open({
+      label: 'workspace-browser',
+      url: 'https://example.test/',
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      visible: false,
+      navigateExisting: true,
+    })
+
+    const moveSequence = manager.showAgentCursor('workspace-browser', 120, 80)
+    await expect(
+      manager.waitForAgentCursorArrival('workspace-browser', moveSequence, 50)
+    ).resolves.toBe(true)
+    await rm(directory, { recursive: true, force: true })
+  })
+
   test('completes a close without a replacement and waits for attachment only on reopen', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
     const events: BrowserHostEvent[] = []
@@ -752,7 +775,7 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     vi.advanceTimersByTime(2_000)
 
     manager.emitAgentState('workspace-browser', 'running', { action: 'click' })
-    vi.advanceTimersByTime(4_000)
+    vi.advanceTimersByTime(5_000)
 
     expect(events.filter(event => event.type === 'agent-cursor').at(-1)?.payload).toMatchObject({
       visible: true,
@@ -796,6 +819,68 @@ describe('EmbeddedBrowserManager lifecycle', () => {
         status: 'paused',
       },
     })
+    await rm(directory, { recursive: true, force: true })
+  })
+
+  test('reloadAndWait stays pending until did-finish-load, rejects on load failure, and rejects when superseded', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
+    const manager = new EmbeddedBrowserManager(directory)
+    const contents = new FakeWebContents()
+    contents.loadURL.mockImplementation(async url => {
+      contents.commitUrl(url)
+    })
+    manager.attach('workspace-browser', contents as unknown as WebContents)
+    await manager.open({
+      label: 'workspace-browser',
+      url: 'https://example.test/',
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      visible: true,
+      navigateExisting: true,
+    })
+
+    let reloadSettled = false
+    const reloadPromise = manager.reloadAndWait('workspace-browser', 1_000).then(() => {
+      reloadSettled = true
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(reloadSettled).toBe(false)
+    expect(contents.reload).toHaveBeenCalledTimes(1)
+    contents.emit('did-start-navigation', {}, 'https://example.test/', false, true)
+    contents.emit('did-redirect-navigation', {}, 'https://example.test/redirected', false, true)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(reloadSettled).toBe(false)
+    contents.emit('did-finish-load')
+    await expect(reloadPromise).resolves.toBeUndefined()
+    expect(reloadSettled).toBe(true)
+
+    const supersededPromise = manager.reloadAndWait('workspace-browser', 1_000)
+    contents.emit('did-start-navigation', {}, 'https://example.test/', false, true)
+    contents.emit('did-start-navigation', {}, 'https://other.test/', false, true)
+    contents.emit('did-finish-load')
+    await expect(supersededPromise).rejects.toThrow('superseded')
+
+    const failedPromise = manager.reloadAndWait('workspace-browser', 1_000)
+    contents.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'https://example.test/', true)
+    await expect(failedPromise).rejects.toThrow('ERR_NAME_NOT_RESOLVED')
+
+    const provisionalAborted = manager.reloadAndWait('workspace-browser', 1_000)
+    contents.emit('did-fail-provisional-load', {}, -3, 'ERR_ABORTED', 'https://example.test/', true)
+    await expect(provisionalAborted).rejects.toThrow('aborted')
+
+    // Cancelled navigation must not invoke loadURL or stop a superseding navigation.
+    contents.loadURL.mockClear()
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await expect(
+      manager.navigate('workspace-browser', 'https://cancelled.test/', {
+        signal: preAborted.signal,
+      })
+    ).rejects.toThrow('Browser operation cancelled')
+    expect(contents.loadURL).not.toHaveBeenCalled()
+
+    await manager.searchHistory({ text: '' })
     await rm(directory, { recursive: true, force: true })
   })
 

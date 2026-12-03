@@ -379,12 +379,13 @@ async function verifyNativeLogoutAfterLeaseTimeout({
   proxy,
   installedId,
   connectionFor,
+  mailWithDeviceGrants,
   resultDir,
 }) {
   const executorLog = join(resultDir, 'executor.log')
   await openNativePluginDetail(control, installedId)
   assert.equal(await openMailSource(control, '退出登录'), '退出登录')
-  const before = await connectionFor('mail')
+  const before = await mailWithDeviceGrants()
   assert.equal(before?.status, 'connected')
   assert.ok((await readNativeGrantCount(cloud, before.id)) > 0)
 
@@ -470,6 +471,7 @@ export async function verifyPluginNativeAuth({
   installedId,
   signalAutomaticRetry,
   connectionFor,
+  mailWithDeviceGrants,
   invokeLocal,
   resultDir,
   timeoutMs,
@@ -557,6 +559,28 @@ export async function verifyPluginNativeAuth({
       false
     )
 
+    // The independent row-lock scenario can intentionally leave an uncertain
+    // write fenced until its Redis lease expires. Exercise logout first.
+    await verifyContendedNativeLogout({
+      cloud,
+      control,
+      proxy,
+      installedId,
+      connectionFor,
+      resultDir,
+    })
+    await grantMailLocally()
+    await verifyNativeLogoutAfterLeaseTimeout({
+      cloud,
+      control,
+      proxy,
+      installedId,
+      connectionFor,
+      mailWithDeviceGrants,
+      resultDir,
+    })
+    await grantMailLocally()
+
     // Installation uses the existing unified installer independently of both
     // the rejected registration and the managed authentication exchange.
     const slug = 'native-registration-rejected'
@@ -603,23 +627,6 @@ export async function verifyPluginNativeAuth({
     } finally {
       await backgroundRow.release()
     }
-    await verifyContendedNativeLogout({
-      cloud,
-      control,
-      proxy,
-      installedId,
-      connectionFor,
-      resultDir,
-    })
-    await grantMailLocally()
-    await verifyNativeLogoutAfterLeaseTimeout({
-      cloud,
-      control,
-      proxy,
-      installedId,
-      connectionFor,
-      resultDir,
-    })
     assert.equal(
       (await requestPluginExecutor(control, 'executor.backend.status')).payload.result.connected,
       false

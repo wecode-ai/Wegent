@@ -15,6 +15,7 @@ BOARD_LABEL = "看板"
 RUNTIME_REPLY_HINT = (
     "在助理模式下引用本通知回复，可交给当前助理处理。发送 /standin 可进入。"
 )
+MAX_DETAIL_CHARS = 240
 COMMENT_PREVIEW_MAX_CHARS = 200
 WEWORK_LINK_LABEL = "在 Wework 中打开"
 WEB_LINK_LABEL = "查看任务"
@@ -33,13 +34,16 @@ COLLABORATION_NOTIFICATION_KINDS = (
 )
 
 
+def detail_preview(detail: str, limit: int = MAX_DETAIL_CHARS) -> str:
+    if len(detail) <= limit:
+        return detail
+    return f"{detail[: limit - 1]}…"
+
+
 def comment_preview(content: str, limit: int = COMMENT_PREVIEW_MAX_CHARS) -> str:
     """Collapse a comment into the one-line excerpt a notification shows."""
 
-    collapsed = " ".join(content.split())
-    if len(collapsed) <= limit:
-        return collapsed
-    return f"{collapsed[: limit - 1]}…"
+    return detail_preview(" ".join(content.split()), limit)
 
 
 def fact_block(

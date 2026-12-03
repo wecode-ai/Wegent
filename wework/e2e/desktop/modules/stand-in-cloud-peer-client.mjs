@@ -13,7 +13,7 @@ import {
   closeStandInSettingsAfterBinding,
   openStandInSettings,
 } from './stand-in-profile-navigation.mjs'
-import { bindStoppedStandIn } from './stand-in-instance-flows.mjs'
+import { bindStoppedStandIn, verifyStandInDeviceTurn } from './stand-in-instance-flows.mjs'
 import { findRuntimeWorkTask } from './runtime-task-evidence.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import { reloadMainWindow } from './workspace-flows.mjs'
@@ -129,6 +129,7 @@ export function createStandInCloudPeerClient({
         observeDevice,
         sendChat,
         localPrimaryThreadId,
+        reopenTeam,
       }
     ) {
       const primaryTaskId = `stand-in-chat-${userId}-primary`
@@ -170,42 +171,15 @@ export function createStandInCloudPeerClient({
         await setPrimaryDevice(localDevice)
       }
 
-      async function verifyDeviceTurn(request, taskId, prompt, completion, owner) {
-        const transcript = await until(
-          () => request('runtime.tasks.transcript', { taskId, limit: 20, refresh: true }),
-          value => {
-            const user = value.messages?.find(
-              message => message.role === 'user' && message.content === prompt
-            )
-            return Boolean(
-              user?.turnId &&
-              value.messages.some(
-                message =>
-                  message.role === 'assistant' &&
-                  message.content?.includes(completion) &&
-                  message.turnId === user.turnId
-              )
-            )
-          },
-          `${owner} must persist the new request and response in the same turn: ${prompt}`,
-          modelResponseTimeoutMs
-        )
-        const finished = await until(
-          () => request('runtime.tasks.get', { taskId }),
-          result => result.task?.status === 'done' && result.task.running === false,
-          `${owner} must finish the new turn: ${prompt}`,
-          modelResponseTimeoutMs
-        )
-        assert.ok(transcript.threadId, `${owner} transcript must expose a native thread`)
-        assert.equal(finished.task.threadId, transcript.threadId)
-        const turnId = transcript.messages.find(
-          message => message.role === 'user' && message.content === prompt
-        ).turnId
-        return { turnId, threadId: transcript.threadId }
-      }
-
       async function verifyPeerCloudTurn(taskId, prompt, completion) {
-        const turn = await verifyDeviceTurn(remoteRpc, taskId, prompt, completion, 'Cloud Executor')
+        const turn = await verifyStandInDeviceTurn(
+          remoteRpc,
+          taskId,
+          prompt,
+          completion,
+          'Cloud Executor',
+          modelResponseTimeoutMs
+        )
         const peerLocalTasks = await rpc(peerControl, 'runtime.tasks.list', {})
         assert.equal(peerLocalTasks.coverage.authorized_index_complete, true)
         assert.equal(
@@ -278,12 +252,13 @@ export function createStandInCloudPeerClient({
           text: OFFLINE_SWITCH_COMPLETE,
           timeoutMs: modelResponseTimeoutMs,
         })
-        const offlineTurn = await verifyDeviceTurn(
+        const offlineTurn = await verifyStandInDeviceTurn(
           (method, params) => rpc(control, method, params),
           primaryTaskId,
           OFFLINE_SWITCH_PROMPT,
           OFFLINE_SWITCH_COMPLETE,
-          'Local Executor'
+          'Local Executor',
+          modelResponseTimeoutMs
         )
         assert.equal(offlineTurn.threadId, localPrimaryThreadId)
         assert.equal(await readPrimaryDevice(), localDevice)
@@ -374,6 +349,8 @@ export function createStandInCloudPeerClient({
           text: PEER_CLOUD_COMPLETE,
           timeoutMs: uiTimeoutMs,
         })
+
+        await reopenTeam()
 
         // 2. Stop confirmation race: opening stop confirm on client 1 while client 2 switches @primary to localDevice
         // must refuse stopping the newly selected device.

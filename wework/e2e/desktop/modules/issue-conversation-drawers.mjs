@@ -12,7 +12,7 @@ async function mainRendererTarget(client) {
   )?.id
 }
 
-async function clickWithNativeMouse(control, selector, timeoutMs) {
+export async function clickWithNativeMouse(control, selector, timeoutMs) {
   const bounds = await getSingleElementMetrics(control, selector, selector)
   assert.ok(bounds.width > 0 && bounds.height > 0, `${selector} must be visible`)
   assert.ok(bounds.hitTestVisible, `${selector} must not be covered`)

@@ -99,6 +99,32 @@ async function publishHistory(root, populated) {
         },
       })
     )
+    const messages = populated ? [response, inquiry] : []
+    const native = {
+      contractVersion: 'im.message-list.v1',
+      paginationKnown: true,
+      hasMore: false,
+      failedCount: 0,
+      messages: messages.map(row => ({
+        conversationId: group,
+        messageId: row.openMessageId,
+        createTime: row.createTime,
+      })),
+    }
+    const details = {
+      success: true,
+      result: { messages: messages.map(row => ({ ...row, openConversationId: group })) },
+    }
+    for (const [name, data] of [
+      ['native', native],
+      ['details', details],
+    ]) {
+      await writeFile(join(root, group + '.' + name + '.tmp'), JSON.stringify(data))
+      await rename(
+        join(root, group + '.' + name + '.tmp'),
+        join(root, group + '.' + name + '.json')
+      )
+    }
     await rename(join(root, group + '.tmp'), join(root, group + '.json'))
   }
 }
@@ -202,14 +228,14 @@ export function createDesktopScenario(options) {
           options.captureScreenshot,
           '01-empty',
           {
-            status: '还没有完成评测',
+            status: '已采集 0 个独立案例',
             metrics: { iterations: '0', current_score: '暂无', candidate_score: '暂无' },
           },
           { keepOpen: true }
         )
         await control.command('clickWhenEnabled', testId('stand-in-learning-run-now'))
-        await control.command('waitFor', testId('stand-in-learning-run-status'), {
-          text: '当前助理还没有足够的独立案例可供评估',
+        await control.command('waitFor', testId('stand-in-history-review'), {
+          text: 'No recorded cases yet.',
           timeoutMs: 10_000,
         })
         await publishHistory(history, true)
@@ -353,9 +379,9 @@ export function createDesktopScenario(options) {
         for (const period of ['today', 'week']) {
           await control.command('clickWhenEnabled', testId('stand-in-review-' + period))
           await control.command('waitFor', review + ' h4', { text: '我的示范' })
-          for (const [, scene] of DEMONSTRATIONS)
+          for (const [, , expected] of DEMONSTRATIONS)
             await control.command('waitFor', review, {
-              text: 'Ask about onset when handling ' + scene,
+              text: expected,
             })
           assert.equal(await control.command('getElementCount', review + ' li'), '3')
         }

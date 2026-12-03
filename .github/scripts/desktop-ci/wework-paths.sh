@@ -2,21 +2,21 @@ classify_wework_path() {
   local path="$1"
 
   case "$path" in
-    wework/src/components/plugins/PluginDetailView* | \
-      wework/src/components/plugins/PluginsWorkspace* | \
-      wework/src/components/plugins/pluginOwnerActions.ts | \
-      wework/src/components/plugins/pluginOwnerLocalPackage.ts | \
-      wework/src/components/plugins/pluginUninstall.ts | \
+    wework/dsh/ui-plugin-center/src/PluginDetailView* | \
+      wework/dsh/ui-plugin-center/src/PluginsWorkspace* | \
+      wework/dsh/ui-plugin-center/src/pluginOwnerActions.ts | \
+      wework/dsh/ui-plugin-center/src/pluginOwnerLocalPackage.ts | \
+      wework/dsh/ui-plugin-center/src/pluginUninstall.ts | \
       wework/src/api/local/codexPlugins.ts | \
       wework/src/features/plugins/pluginMarketplaceCache.ts | \
       wework/src/components/plugins/findMarketplaceItemForInstalled.ts | \
       wework/src/components/plugins/marketplaceCatalogMerge.ts | \
-      wework/src/components/plugins/plugin-dialogs/InstallPluginDialog.tsx | \
-      wework/src/components/plugins/plugin-dialogs/UninstallPluginDialog.tsx | \
-      wework/src/components/plugins/PluginVersionSubmit* | \
-      wework/src/components/plugins/pluginVersionSubmission* | \
-      wework/src/components/plugins/hooks/usePluginDetailSelection* | \
-      wework/src/components/plugins/hooks/usePluginVersionSubmission*)
+      wework/dsh/ui-plugin-center/src/plugin-dialogs/InstallPluginDialog.tsx | \
+      wework/dsh/ui-plugin-center/src/plugin-dialogs/UninstallPluginDialog.tsx | \
+      wework/dsh/ui-plugin-center/src/PluginVersionSubmit* | \
+      wework/dsh/ui-plugin-center/src/pluginVersionSubmission* | \
+      wework/dsh/ui-plugin-center/src/hooks/usePluginDetailSelection* | \
+      wework/dsh/ui-plugin-center/src/hooks/usePluginVersionSubmission*)
       select_target "cloud:plugin-workspace-publication"
       select_target "cloud:plugin-toggle-persistence"
       ;;
@@ -78,7 +78,7 @@ classify_wework_path() {
       wework/e2e/desktop/modules/plugin-python-mcp.mjs | \
       wework/electron/src/runtime/python-runtime* | \
       wework/src/desktop/executionEnvironments* | \
-      wework/src/components/settings/ExecutionEnvironmentsSettingsPage*)
+      wework/dsh/ui-core-settings/src/ExecutionEnvironmentsSettingsPage*)
       select_target "core:python-runtime"
       select_target "core:plugin-development"
       select_target "cloud:plugin-account-auth-password"
@@ -104,7 +104,7 @@ classify_wework_path() {
     # System proxy resolution spans Electron, local runtime request routing,
     # and the proxy settings surface.
     wework/electron/src/host/system-proxy* | \
-      wework/src/components/settings/ProxySettingsPage* | \
+      wework/dsh/ui-core-settings/src/ProxySettingsPage* | \
       wework/src/desktop/systemProxy* | \
       wework/src/api/local/runtimeModelProxy* | \
       wework/src/api/local/codexProviderProxy* | \
@@ -127,8 +127,9 @@ classify_wework_path() {
       return
       ;;
     # Cloud device restart and upgrade actions use the sandbox process fixture.
-    wework/src/components/settings/ConnectionsSettingsPage* | \
-      wework/src/components/settings/DeviceVersionBadge* | \
+    wework/dsh/ui-cloud-work/src/ConnectionsDeviceSettingsPage* | \
+      wework/src/components/settings/ConnectionsSettingsPage* | \
+      wework/dsh/ui-cloud-work/src/DeviceVersionBadge* | \
       wework/src/features/cloud-devices/* | \
       wework/e2e/desktop/modules/cloud-device-lifecycle-flow.mjs | \
       wework/e2e/desktop/support/cloud-restart-backend.py)
@@ -222,7 +223,7 @@ classify_wework_path() {
     wework/src/api/local/codexPlugins.ts | \
       wework/src/api/local/codexPlugins.install.test.ts | \
       wework/src/api/local/codexPluginInstallation.ts | \
-      wework/src/components/settings/ExternalContentImportDialog.tsx | \
+      wework/dsh/ui-core-settings/src/ExternalContentImportDialog.tsx | \
       wework/e2e/desktop/scenarios/external-content-import.scenario.mjs)
       select_target "core:workbench-mode"
       if [[ "$path" == wework/src/api/local/codexPlugin* ]]; then
@@ -239,7 +240,7 @@ classify_wework_path() {
       executor/src/local/plugin_cache.rs | \
       executor/src/runtime_work/handler/plugin_install.rs | \
       wework/src/desktop/localExecutor* | \
-      wework/src/components/plugins/BundledPluginUpdateNotice* | \
+      wework/dsh/ui-plugin-center/src/BundledPluginUpdateNotice* | \
       wework/e2e/desktop/scenarios/plugin-development.scenario.mjs | \
       wework/electron/src/runtime/plugin-development-manager* | \
       wework/resources/bundled-plugins/wework-personal/plugins/wework-plugin-developer/* | \
@@ -263,24 +264,14 @@ classify_wework_path() {
       return
       ;;
 
-    # DSH UI composition verifies that Wework starts empty and gains each
-    # application, route, settings page, and navigation item from plugins.
-    wework/dsh/app-wework/* | \
-      wework/dsh/examples/ui-extension-demo/* | \
-      wework/dsh/ui-*/* | \
-      wework/src/features/dsh-runtime/*)
-      select_target "plugins:core-dsh-ui-plugin-composition"
-      return
-      ;;
-
     # Core DSH plugin management owns an Electron-backed desktop checkpoint.
-    wework/src/components/plugins/CoreDshPluginManagementSection* | \
+    wework/dsh/ui-plugin-center/src/CoreDshPluginManagementSection* | \
       wework/src/features/dsh-plugins/* | \
       wework/electron/src/runtime/core-dsh-plugin-manager*)
       select_target "core:plugin-development"
       return
       ;;
-    wework/src/components/plugins/PluginManagementWorkspace*)
+    wework/dsh/ui-plugin-center/src/PluginManagementWorkspace*)
       select_target "core:plugin-development"
       select_target "core:project-ai-settings"
       select_target "plugins:plugin-lifecycle"
@@ -291,9 +282,9 @@ classify_wework_path() {
     wework/src/features/plugins/localConnectorAuthGate* | \
       wework/src/features/plugins/codexConnectorAuthorization* | \
       wework/src/components/plugins/GithubCliAuthDialog* | \
-      wework/src/components/plugins/PluginConnectorSection* | \
+      wework/dsh/ui-plugin-center/src/PluginConnectorSection* | \
       wework/src/components/plugins/LocalConnectorAuthDialog* | \
-      wework/src/components/plugins/PluginsWorkspace* | \
+      wework/dsh/ui-plugin-center/src/PluginsWorkspace* | \
       wework/src/components/layout/DesktopEmptyTaskLauncher* | \
       wework/src/features/plugins/useLocalConnectorAuthGate* | \
       wework/src/features/plugins/prefetchLocalConnectorAuth* | \
@@ -309,18 +300,19 @@ classify_wework_path() {
       ;;
 
     # Plugin features have independently bootstrapped desktop segments.
-    wework/src/components/plugins/* | \
+    wework/dsh/ui-plugin-center/src/* | \
+      wework/src/components/plugins/* | \
       wework/src/features/plugins/* | \
       wework/src/pages/Plugin*)
       select_target "plugins:plugin-lifecycle"
       select_target "core:project-ai-settings"
       return
       ;;
-    wework/src/components/sites/* | \
-      wework/src/pages/SitesPage.tsx)
-      select_target "plugins:core-dsh-ui-plugin-composition"
+    wework/dsh/ui-core-apps/src/DesktopWorkbenchLayout.tsx)
+      select_all_desktop_suites
       return
       ;;
+
     wework/src/features/workbench/useWorkbenchSkills.ts | \
       wework/src/components/chat/composer/ComposerMentionMenu.tsx | \
       wework/src/components/chat/composer/composerMentionCandidates*)
@@ -422,9 +414,9 @@ classify_wework_path() {
       wework/e2e/desktop/modules/human-interaction-*.mjs | \
       wework/src/features/notifications/* | \
       wework/e2e/desktop/scenarios/stand-in-notifications.scenario.mjs)
-      select_target "core:stand-in-assignment-notifications"
-      select_target "core:stand-in-notifications"
-      select_target "core:stand-in-cloud"
+      select_target "cloud:stand-in-assignment-notifications"
+      select_target "cloud:stand-in-notifications"
+      select_target "cloud:stand-in-cloud"
       select_target "core:project-assignment-notification"
       select_target "core:core-task-flow"
       select_target "core:human-interactions"
@@ -453,9 +445,9 @@ classify_wework_path() {
       wework/src/features/workbench/runtimeTaskReminders*)
       select_target "core:goal-lifecycle"
       if [[ "$path" == wework/src/features/workbench/runtimeTaskReminders* ]]; then
-        select_target "core:stand-in-assignment-notifications"
-        select_target "core:stand-in-notifications"
-        select_target "core:stand-in-cloud"
+        select_target "cloud:stand-in-assignment-notifications"
+        select_target "cloud:stand-in-notifications"
+        select_target "cloud:stand-in-cloud"
       fi
       return
       ;;

@@ -1,3 +1,4 @@
+import { selectRiskyCommandApproval } from './risky-command-approval-flow.mjs'
 import assert from 'node:assert/strict'
 import { requestExecutor } from './executor-rpc.mjs'
 import { execFileSync } from 'node:child_process'
@@ -6,6 +7,7 @@ import { join } from 'node:path'
 import { modelRequestTexts } from './model-tool-output.mjs'
 import { setNativeCatalogOverride } from './model-catalog-recovery.mjs'
 import { selectedToolCall } from './model-tool-calls.mjs'
+import { until } from './plugin-regression-fixture.mjs'
 import { withTimeout } from './wait.mjs'
 import {
   assistantMessage,
@@ -35,6 +37,7 @@ const RESULTS = ['Bug report prepared for review', 'Source fix verified']
 const SKILL_SOURCE = 'git clone --no-checkout https://github.com/wecode-ai/Wegent.git'
 const CARD = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="request-user-input-card"]`
 const STEP_TIMEOUT = 10_000
+const SOURCE_DIAGNOSTICS_TIMEOUT = 50_000
 
 export async function verifyRepairCodexProcess(control, taskId, timeoutMs = STEP_TIMEOUT) {
   const deadline = Date.now() + timeoutMs
@@ -82,6 +85,7 @@ export function createRepairWeWorkFlow(workspacePath) {
   let questionSent = false
   let fixture
   let revision
+  let sourceRepairVerified = false
   const git = (...args) => execFileSync('git', args, { cwd: fixture, encoding: 'utf8' }).trim()
 
   return {
@@ -223,6 +227,7 @@ export function createRepairWeWorkFlow(workspacePath) {
           toolOutputText(body, 'repair-wework-checkout').includes(`Repair verified at ${revision}`),
           'The real Executor must reproduce and verify the patch in the isolated checkout'
         )
+        sourceRepairVerified = true
         events = [assistantMessage(RESULTS[mode])]
       }
       questionSent = true
@@ -274,6 +279,7 @@ console.log('Repair verified at ' + git('-C', 'repair-worktree', 'rev-parse', 'H
         for (const [index, label] of MODES.entries()) {
           mode = index
           questionSent = false
+          sourceRepairVerified = false
           await control.command('clickWhenEnabled', '[data-testid="topnav-feedback-button"]', {
             timeoutMs: STEP_TIMEOUT,
           })
@@ -327,6 +333,7 @@ console.log('Repair verified at ' + git('-C', 'repair-worktree', 'rev-parse', 'H
           })
 
           await selectE2EModel(control)
+          if (index === 1) await selectRiskyCommandApproval(control, 'automatic')
           await control.command(
             'clickWhenEnabled',
             `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`,
@@ -346,9 +353,17 @@ console.log('Repair verified at ' + git('-C', 'repair-worktree', 'rev-parse', 'H
           const option = `${CARD} [data-testid^="request-user-input-option-"][data-testid$="-${index}"]`
           assert.ok((await control.command('getText', option)).includes(label))
           await control.command('clickWhenEnabled', option, { timeoutMs: STEP_TIMEOUT })
+          if (index === 1) {
+            await until(
+              () => sourceRepairVerified,
+              Boolean,
+              'The real Executor did not finish renderer diagnostics and verify the source repair',
+              SOURCE_DIAGNOSTICS_TIMEOUT
+            )
+          }
           await control.command('waitFor', ACTIVE_WORKBENCH_SELECTOR, {
             text: RESULTS[index],
-            timeoutMs: index === 0 ? STEP_TIMEOUT : 30_000,
+            timeoutMs: STEP_TIMEOUT,
           })
           if (index === 0) {
             await assert.rejects(access(join(fixture, 'checkout')), { code: 'ENOENT' })

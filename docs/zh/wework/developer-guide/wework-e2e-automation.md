@@ -32,7 +32,8 @@ Backend 身份校验在 HTTP 计时范围外完成，避免把串行存储等待
 错误分类，可区分描述请求超时，不记录凭据或下载地址。
 Linux Core 分片平衡使用同机运行的超时证据来隔离 Python 启动，包括避免与 `stand-in-cli`、
 `quota-recovery`、`permission-modes`、`model-routing`、`human-interactions` 和
-`runtime-task-queue` 同机运行。
+`runtime-task-queue` 同机运行。Core shard 5 的响应头超时发生时，`desktop-device-identity`、
+`stand-in` 和 `goal-state-sync` 三个检查点均在运行，分片平衡也会将它们与 Python 启动分开。
 
 协议专用用例先确认新会话已激活，再打开选择器并实际点选目标模型，不能把旧会话仍可见的输入框或临时默认标签当成配置完成。独立目录可能稍后恢复已配置的默认模型；只有显式选择才能固定协议用例的模型意图。模型目录可能在菜单打开后继续发布推理能力；已经打开的模型列表保持当前面板，显式选中模型后再进入强度面板。Catalog 保存等待器同时观察原生目录重载、编辑器关闭和重启确认框，不能仅凭后台重载日志判定保存交互结束。提及分页的测试任务使用共享批处理器清理，每批最多 8 个请求；清理失败必须显式报错，避免并发清理耗尽 Backend 连接池后污染下一条用例。
 
@@ -683,6 +684,20 @@ GitHub Actions 的 Executor E2E job 会在恢复 Python、Node.js 和 Playwright
 内存场景仅支持 macOS。它会保持底部 Terminal 挂载，通过真实 Codex 工具调用执行一个开发任务，再向真实 Electron renderer 流式发送包含 Markdown、表格和 TypeScript 代码的长回复。测试先等待 Web Content 内存基线稳定，再每 500 毫秒采集 Wework 关联的全部 Electron renderer 进程的聚合 physical footprint；同一次采样会通过 Electron DevTools Protocol 强制执行 renderer GC，并读取实际 JS heap 使用量。采样、DOM 节点数、当前 assistant 内容摘要和汇总指标写入 `memory-growth.json`；门禁不包含 Wework 主进程。默认门禁为 physical footprint 峰值增长不超过 384 MiB、完成后的稳定态增长不超过 232 MiB、稳定窗口内最大波动范围不超过 16 MiB，以及整个输出阶段强制 GC 后的 JS heap 峰值不超过 200 MiB。DOM 门禁检查虚拟列表收敛后的稳定窗口，默认相对基线不得新增超过 576 个节点；流式渲染期间的瞬时峰值仍会记录在诊断中，但不会把收敛前的短暂渲染误判为泄漏。各阈值可分别通过 `WEWORK_E2E_MEMORY_MAX_PEAK_GROWTH_KIB`、`WEWORK_E2E_MEMORY_MAX_SETTLED_GROWTH_KIB`、`WEWORK_E2E_MEMORY_MAX_SETTLED_DOM_NODE_GROWTH` 和 `WEWORK_E2E_MEMORY_MAX_JS_HEAP_BYTES` 调整。聚焦复现超长流时，可通过 `WEWORK_E2E_MEMORY_SECTION_COUNT` 和 `WEWORK_E2E_MEMORY_CHUNK_DELAY_MS` 调整回复段数和分段间隔；完成预算固定为 30 秒，不能通过环境变量放宽。
 
 并发内存场景同样仅支持 macOS。它会创建并同时保持 10 个 Responses 流，采集 Wework 主进程、Electron renderer/GPU/network、Executor 和 Codex app-server 的进程组 physical footprint，并将证据写入 `concurrent-memory.json`。相对于稳定基线，峰值和活跃稳定平台的增长都不得超过 320 MiB，稳定采样窗口内的波动不得超过 64 MiB；可分别通过 `WEWORK_E2E_CONCURRENT_MEMORY_MAX_PEAK_GROWTH_KIB`、`WEWORK_E2E_CONCURRENT_MEMORY_MAX_SETTLED_GROWTH_KIB` 和 `WEWORK_E2E_CONCURRENT_MEMORY_MAX_SETTLED_SAMPLE_RANGE_KIB` 调整。场景还会在首尾任务之间切换，并等待各自的 prompt 内容重新出现。
+
+### 使用真实模型验证桌面会话
+
+在本机有图形界面的终端执行：
+
+```bash
+pnpm --filter wework e2e:desktop --segment model-compatibility --real-model MODEL_ID
+```
+
+将 `MODEL_ID` 替换为模型选择器使用的模型 ID。命令启动隔离的 Wework 实例，使用当前设备已保存的 ChatGPT 登录、自定义模型配置或 Wegent 云端连接。主实例可以关闭。macOS 首次可能提示测试应用访问钥匙串。选择「始终允许」后，同一份测试应用后续运行会复用授权。应用签名发生变化时，macOS 可能重新询问。
+
+测试使用隔离工作区和随机值，验证对话、续轮、MCP 工具调用、Skill、文件编辑、手动上下文压缩后的记忆和图片理解。所选服务会收到测试提示词和合成测试素材，并可能消耗额度。重复传入 `--real-model MODEL_ID` 可以一次验证多个模型。
+
+终端报告每项检查的结果、输入、缓存输入、输出和推理 token，以及缓存命中率。每轮命中率为缓存输入 token 除以输入 token，模型汇总按所有已计量轮次的输入 token 加权。运行时将缺失的缓存明细记为零。未取得用量的轮次会在报告中列出，模型汇总包含已计量的轮次数。命令汇总报告后清理临时结果目录。macOS 上签名验证通过的测试应用保留在缓存中。省略 `--real-model` 即可运行 CI 使用的 mock 模型版本。
 
 ## Responses API Mock
 

@@ -2,6 +2,19 @@
 use super::*;
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn active_backend_connection(&self) -> Option<ConnectionConfig> {
+        self.backend_connection_snapshot()
+            .ok()
+            .flatten()
+            .filter(|value| !value.backend_url.is_empty() && !value.auth_token.is_empty())
+    }
+
+    pub(super) async fn default_cloud_codex_model(&self) -> Option<Value> {
+        let connection = self.active_backend_connection()?;
+        let models = fetch_cloud_models(&connection).await.ok()?;
+        select_default_cloud_codex_model(&models)
+    }
+
     pub(super) async fn materialize_runner_cloud_models(
         &self,
         payload: &mut Value,
@@ -14,45 +27,98 @@ impl RuntimeWorkRpcHandler {
             .backend_connection_snapshot()?
             .filter(|value| !value.backend_url.is_empty() && !value.auth_token.is_empty())
             .ok_or_else(|| cloud_error("Connect to the cloud before using a cloud model"))?;
-        let response = crate::agents::backend_url::backend_http_client()
-            .map_err(|_| cloud_error("Cannot configure the backend connection"))?
-            .get(
-                crate::agents::runtime_capabilities::api_url(
-                    &connection.backend_url,
-                    "/api/models/unified",
-                )
-                .map_err(|_| cloud_error("Invalid backend API URL"))?,
-            )
-            .query(&[
-                ("scope", "all"),
-                ("include_config", "false"),
-                ("model_category_type", "llm"),
-                ("client_origin", "wework"),
-            ])
-            .bearer_auth(&connection.auth_token)
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await
-            .map_err(|_| cloud_error("Cannot load the authorized cloud model catalog"))?;
-        if !response.status().is_success() {
-            return Err(cloud_error(
-                "Cloud model access failed; check your connection and permissions",
-            ));
-        }
-        let catalog: Value = response
-            .json()
-            .await
-            .map_err(|_| cloud_error("Cloud model catalog response is invalid"))?;
-        let models = catalog["data"]
-            .as_array()
-            .ok_or_else(|| cloud_error("Cloud model catalog response is invalid"))?;
+        let models = fetch_cloud_models(&connection).await?;
         materialize_cloud_payload(
             payload,
-            models,
+            &models,
             &connection.backend_url,
             &connection.auth_token,
         )
     }
+}
+
+pub(super) async fn fetch_cloud_models(
+    connection: &ConnectionConfig,
+) -> Result<Vec<Value>, AppIpcError> {
+    let response = crate::agents::backend_url::backend_http_client()
+        .map_err(|_| cloud_error("Cannot configure the backend connection"))?
+        .get(
+            crate::agents::runtime_capabilities::api_url(
+                &connection.backend_url,
+                "/api/models/unified",
+            )
+            .map_err(|_| cloud_error("Invalid backend API URL"))?,
+        )
+        .query(&[
+            ("scope", "all"),
+            ("include_config", "false"),
+            ("model_category_type", "llm"),
+            ("client_origin", "wework"),
+        ])
+        .bearer_auth(&connection.auth_token)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|_| cloud_error("Cannot load the authorized cloud model catalog"))?;
+    if !response.status().is_success() {
+        return Err(cloud_error(
+            "Cloud model access failed; check your connection and permissions",
+        ));
+    }
+    let catalog: Value = response
+        .json()
+        .await
+        .map_err(|_| cloud_error("Cloud model catalog response is invalid"))?;
+    catalog["data"]
+        .as_array()
+        .cloned()
+        .ok_or_else(|| cloud_error("Cloud model catalog response is invalid"))
+}
+
+pub(super) fn select_default_cloud_codex_model(models: &[Value]) -> Option<Value> {
+    models
+        .iter()
+        .enumerate()
+        .filter_map(|(index, model)| {
+            let name = model["name"].as_str().filter(|v| !v.trim().is_empty())?;
+            let model_type = model["type"].as_str()?;
+            let tier_rank: u8 = match model_type {
+                "user" => 0,
+                "group" => 1,
+                "public" => 2,
+                _ => return None,
+            };
+            let namespace = model["namespace"]
+                .as_str()
+                .filter(|v| !v.trim().is_empty())?;
+            let owner = model["resourceUserId"].as_u64()?;
+            if model["isActive"] == false || model["compatibilityDisabled"] == true {
+                return None;
+            }
+            let protocol_rank: u8 = match cloud_protocol(model)? {
+                "openai-responses" => 0,
+                "openai-chat-completions" => 1,
+                "anthropic-messages" => 2,
+                _ => return None,
+            };
+            Some((
+                (tier_rank, protocol_rank, index),
+                json!({
+                    "runtime": "codex",
+                    "provider": "cloud_gateway",
+                    "model_id": name,
+                    "source": "cloud",
+                    "cloud_model": {
+                        "name": name,
+                        "type": model_type,
+                        "namespace": namespace,
+                        "resource_user_id": owner,
+                    }
+                }),
+            ))
+        })
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, selected)| selected)
 }
 
 fn cloud_error(message: &str) -> AppIpcError {
@@ -353,5 +419,80 @@ mod tests {
             payload["executionRequest"]["model_config"]["model_id"],
             "old-native-model"
         );
+    }
+
+    #[test]
+    fn select_default_cloud_codex_model_ranks_tier_protocol_and_filters_invalid() {
+        let invalid = vec![
+            json!({"name":"","type":"user","namespace":"default","resourceUserId":1,"config":{"protocol":"openai-responses"}}),
+            json!({"name":"inactive","type":"user","namespace":"default","resourceUserId":1,"isActive":false,"config":{"protocol":"openai-responses"}}),
+            json!({"name":"disabled","type":"user","namespace":"default","resourceUserId":1,"compatibilityDisabled":true,"config":{"protocol":"openai-responses"}}),
+            json!({"name":"unsupported","type":"user","namespace":"default","resourceUserId":1,"config":{"protocol":"unknown"}}),
+            json!({"name":"bad-tier","type":"other","namespace":"default","resourceUserId":1,"config":{"protocol":"openai-responses"}}),
+        ];
+        assert!(select_default_cloud_codex_model(&invalid).is_none());
+
+        let models = vec![
+            json!({"name":"pub-responses","type":"public","namespace":"default","resourceUserId":0,"config":{"protocol":"openai-responses"}}),
+            json!({"name":"group-claude","type":"group","namespace":"team-a","resourceUserId":9,"config":{"protocol":"anthropic-messages"}}),
+            json!({"name":"group-chat","type":"group","namespace":"team-a","resourceUserId":9,"config":{"protocol":"openai-chat-completions"}}),
+            json!({"name":"user-chat","type":"user","namespace":"default","resourceUserId":7,"config":{"protocol":"openai-chat-completions"}}),
+            json!({"name":"user-responses-first","type":"user","namespace":"default","resourceUserId":7,"config":{"protocol":"openai-responses"}}),
+            json!({"name":"user-responses-second","type":"user","namespace":"default","resourceUserId":7,"config":{"protocol":"openai-responses"}}),
+        ];
+        assert_eq!(
+            select_default_cloud_codex_model(&models).unwrap(),
+            json!({
+                "runtime": "codex",
+                "provider": "cloud_gateway",
+                "model_id": "user-responses-first",
+                "source": "cloud",
+                "cloud_model": {
+                    "name": "user-responses-first",
+                    "type": "user",
+                    "namespace": "default",
+                    "resource_user_id": 7
+                }
+            })
+        );
+
+        // Without user models, prefers group over public and chat-completions over anthropic.
+        assert_eq!(
+            select_default_cloud_codex_model(&models[..3]).unwrap()["model_id"],
+            "group-chat"
+        );
+    }
+
+    #[tokio::test]
+    async fn default_cloud_codex_model_queries_unified_catalog_with_device_key() {
+        use axum::{http::HeaderMap, routing::get, Json, Router};
+
+        let router = Router::new().route(
+            "/api/models/unified",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer wg-cloud-device-key");
+                Json(json!({"data":[
+                    model("anthropic-messages"),
+                    json!({"name":"preferred-public","type":"public","namespace":"default","resourceUserId":0,"config":{"protocol":"openai-responses"}})
+                ]}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let handler = RuntimeWorkRpcHandler::new("cloud-device", "unused").with_backend_connection(
+            Arc::new(Mutex::new(Some(ConnectionConfig {
+                backend_url: url,
+                auth_token: "wg-cloud-device-key".into(),
+                ..Default::default()
+            }))),
+        );
+
+        let selected = handler.default_cloud_codex_model().await.unwrap();
+        server.abort();
+        assert_eq!(selected["runtime"], "codex");
+        assert_eq!(selected["provider"], "cloud_gateway");
+        assert_eq!(selected["source"], "cloud");
+        assert_eq!(selected["model_id"], "preferred-public");
     }
 }

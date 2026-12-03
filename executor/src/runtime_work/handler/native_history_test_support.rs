@@ -3,6 +3,19 @@
 
 use super::*;
 
+pub(in crate::runtime_work::handler) fn install_native_model_discovery(
+    handler: &mut RuntimeWorkRpcHandler,
+    root: &std::path::Path,
+) {
+    install_native_history(handler, root, vec![], None);
+    fs::write(
+        root.join("config_read.json"),
+        json!({"config":{"model":"gpt-test","model_provider":"openai"}}).to_string(),
+    )
+    .unwrap();
+    fs::write(root.join("model_list.json"), json!({"data":[{"id":"gpt-test","model":"gpt-test","isDefault":true,"defaultReasoningEffort":"none","supportedReasoningEfforts":[]}]}).to_string()).unwrap();
+}
+
 pub(in crate::runtime_work::handler) fn install_native_history(
     handler: &mut RuntimeWorkRpcHandler,
     root: &std::path::Path,
@@ -114,7 +127,12 @@ pub(in crate::runtime_work::handler) fn install_native_history(
   if (Test-Path $notificationFile) {
     foreach ($notification in [IO.File]::ReadLines($notificationFile)) { [Console]::WriteLine($notification) }
   }
-  $result = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $PSScriptRoot ($method + '.json'))))
+  $resultFile = Join-Path $PSScriptRoot ($method + '.json')
+  if (-not (Test-Path $resultFile)) {
+    [Console]::WriteLine((@{id=$request.id;error=@{code=-32601;message="missing fixture $method.json"}} | ConvertTo-Json -Depth 100 -Compress))
+    continue
+  }
+  $result = ConvertFrom-Json ([IO.File]::ReadAllText($resultFile))
   [Console]::WriteLine((@{id=$request.id;result=$result} | ConvertTo-Json -Depth 100 -Compress))
 }"#,
         )

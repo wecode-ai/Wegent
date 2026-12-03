@@ -63,7 +63,7 @@ async function verifyMemberReply(cloud, issue, rootId) {
     method: 'POST',
     body: JSON.stringify({ user_name: userName, password }),
   })
-  const memberCloud = { ...cloud, authToken: login.access_token }
+  const memberCloud = { ...cloud, ownerAuthToken: cloud.authToken, authToken: login.access_token }
   const agents = await requestJson(
     memberCloud,
     `/api/v1/cloud-projects/${cloud.projectId}/chat-agents`
@@ -132,7 +132,7 @@ async function verifyMemberReply(cloud, issue, rootId) {
 }
 
 async function readPersistedExecutions(
-  { backendUrl, authToken, projectId },
+  { backendUrl, authToken, ownerAuthToken, projectId, queryDatabase },
   taskId,
   prompts,
   timeoutMs,
@@ -191,12 +191,22 @@ async function readPersistedExecutions(
     }
     const cloud = { backendUrl, authToken }
     const [devices, executions] = await Promise.all([
-      requestJson(cloud, '/api/devices/online'),
+      requestJson({ ...cloud, authToken: ownerAuthToken ?? authToken }, '/api/devices/online'),
       requestJson(cloud, `/api/v1/cloud-projects/${projectId}/executions?include_terminal=true`),
     ])
+    const queueRows = queryDatabase
+      ? await queryDatabase(
+          `SELECT id, executor_owner_user_id, assigner_user_id, execution_environment,
+                  execution_device_id, runtime_device_id, dispatch_device_id, next_dispatch_at,
+                  status, error_message, observed_state, sync_state
+           FROM loop_item_executions WHERE loop_item_id = ? ORDER BY id`,
+          [taskId]
+        ).catch(error => ({ error: String(error) }))
+      : null
     console.error(
       '[board-reply-model] Runtime delivery diagnostics',
       JSON.stringify({
+        queueRows,
         devices: devices.items.map(device => ({
           id: device.id,
           deviceId: device.device_id,

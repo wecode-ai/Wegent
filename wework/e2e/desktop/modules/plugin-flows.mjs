@@ -20,6 +20,11 @@ import { waitForBlankConversation } from './memory-tool-flows.mjs'
 import { telemetryEvents } from './response-protocol.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { verifyGitMarketplaceVersions } from './plugin-git-marketplace-versions.mjs'
+import { verifyBundledPluginSourceDeletion } from './plugin-source-protection.mjs'
+import {
+  preparePluginConfigurationFixture,
+  verifyPluginConfiguration,
+} from './plugin-configuration.mjs'
 import {
   PLUGIN_REMOTE_CATALOG_TIMEOUT_MS,
   withHeldComposerAppCatalog,
@@ -708,6 +713,9 @@ async function installOfficialPluginFixture({
   await control.command('waitFor', '[data-testid="install-plugin-dialog-confirm"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
+  await control.command('waitFor', '[data-testid="plugin-install-unofficial-warning"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   // Reproduce a background local-only reconciliation after the shared catalog
   // item was selected. Installation must keep the selected item's identity.
   const scopedCatalogIds = JSON.parse(
@@ -1005,6 +1013,10 @@ async function verifyMarketplacePluginLifecycle({
   marketplacePath,
   workspacePath,
 }) {
+  const configurationFixture = await preparePluginConfigurationFixture(
+    marketplacePath,
+    executorHome
+  )
   let bootstrap = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
   if (!bootstrap.workbench?.currentProject?.id) {
     await control.command('waitFor', '[data-testid="projects-create-button"]', {
@@ -1187,6 +1199,8 @@ async function verifyMarketplacePluginLifecycle({
     blockingNetworkProxy.release()
     await control.command('setLocalProxyUrl', 'body', { value: '' })
   }
+
+  await verifyBundledPluginSourceDeletion(control, marketplacePath)
 
   await control.command('click', '[data-testid="plugins-create-button"]')
   await control.command('waitFor', '[data-testid="plugins-create-menu"]', {
@@ -1470,6 +1484,12 @@ async function verifyMarketplacePluginLifecycle({
     false,
     'Marketplace manage opened the management list instead of the plugin detail'
   )
+  await verifyPluginConfiguration({
+    control,
+    fixture: configurationFixture,
+    codexHome,
+    authMarker: join(executorHome, CONNECTOR_AUTH_MARKER_NAME),
+  })
   const detailActionMenuSelector =
     '[data-testid^="plugin-detail-actions-"]:not([data-testid="plugin-detail-actions-bar"])'
   const detailPrimaryActionSelector = '[data-testid^="plugin-detail-toggle-"]'

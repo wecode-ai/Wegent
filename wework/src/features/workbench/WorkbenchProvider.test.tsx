@@ -28,7 +28,7 @@ import {
   getArchivedCleanupError,
   resetArchivedConversationsSettingsStateForTest,
 } from '@/components/settings/archivedConversationsSettingsState'
-import { buildAutomationTaskOptions } from '@/features/automations/automationDraft'
+import { buildAutomationTaskOptions } from '../../../dsh/ui-automations/src/automationDraft'
 import {
   CloudConnectionContext,
   DISCONNECTED_STATE,
@@ -59,6 +59,7 @@ import {
 } from '@/lib/local-runtime-sidebar-identity'
 import {
   buildRuntimeTaskRoute,
+  navigateTo,
   parseRuntimeTaskRoute,
   WORKSPACE_NAVIGATION_EVENT,
 } from '@/lib/navigation'
@@ -67,6 +68,7 @@ import {
   appendRuntimeTerminalContext,
   resetRuntimeTerminalContextForTests,
 } from '@/lib/runtime-terminal-context'
+import { requestWorkbenchNewChat } from '@/lib/workbenchComposerFocus'
 import type { ChatStreamHandlers } from '@/stream/chatStream'
 import type {
   Attachment,
@@ -3132,7 +3134,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     clearRuntimeConversationCacheForTests()
   })
 
-  test('publishes background archive cleanup failures outside the settings page', async () => {
+  test('updates background archive cleanup errors outside the settings page', async () => {
     resetArchivedConversationsSettingsStateForTest()
     let onChanged: ChatStreamHandlers['onRuntimeWorkChanged']
     const services = createWorkbenchServices({
@@ -3153,6 +3155,25 @@ describe('WorkbenchProvider runtime tasks', () => {
       })
     )
     expect(getArchivedCleanupError()).toContain('Git metadata missing')
+    act(() =>
+      onChanged?.({
+        taskId: 'task-2',
+        deviceId: 'device-1',
+        archiveCleanup: {
+          workspacePath: '/managed/task-2/repo',
+          errors: ['Worktree still in use'],
+        },
+      })
+    )
+    act(() =>
+      onChanged?.({
+        taskId: 'task-1',
+        deviceId: 'device-1',
+        archiveCleanup: { workspacePath: '/managed/task-1/repo', errors: [] },
+      })
+    )
+    expect(getArchivedCleanupError()).not.toContain('Git metadata missing')
+    expect(getArchivedCleanupError()).toContain('Worktree still in use')
     resetArchivedConversationsSettingsStateForTest()
   })
 
@@ -3196,6 +3217,32 @@ describe('WorkbenchProvider runtime tasks', () => {
       return {}
     })
     localExecutorMocks.subscribeLocalExecutorEvents.mockResolvedValue(vi.fn())
+  })
+
+  test('passes the desktop layout preference to the cloud agent page with its login redirect', () => {
+    render(
+      <WorkspaceTabSurface
+        active
+        cloudWebUrl="https://example.com/login/oidc?access_token=test-token"
+        lifecycleStore={new RuntimeTaskLifecycleStore('agent-tab')}
+        services={createWorkbenchServices()}
+        tab={{
+          id: 'agent',
+          kind: 'agent',
+          title: 'Agent',
+          contentRoute: '/app/wegent/resource-library?type=agent',
+          fixed: true,
+        }}
+        user={{ id: 1, user_name: 'alice', email: 'a@b.c' }}
+      />
+    )
+    const frame = screen.getByTestId('app-iframe-wegent')
+    const url = new URL(frame.getAttribute('data-src')!)
+    expect(url.pathname).toBe('/login/oidc')
+    expect(url.searchParams.get('access_token')).toBe('test-token')
+    expect(url.searchParams.get('redirect')).toBe('/resource-library?type=agent')
+    expect(url.searchParams.get('wework_embed')).toBe('1')
+    expect(frame).not.toHaveClass('app-view-surface')
   })
 
   test('keeps the task tab mounted and refreshes work only on a change event', async () => {
@@ -7735,58 +7782,73 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
   })
 
-  test('starts a new task in the destination tab when requested from the plugin tab', async () => {
-    let activeTabId = 'task'
-    const user = { id: 1, user_name: 'alice', email: 'a@b.c' }
-    const taskServices = createWorkbenchServices()
-    const pluginServices = createWorkbenchServices()
-    render(
-      <WorkspaceTabActivityContext.Provider value={tabId => tabId === activeTabId}>
-        <section data-testid="destination-task-tab">
-          <WorkbenchProvider
-            taskRouteActive
-            user={user}
-            services={taskServices}
-            workspaceTabId="task"
-          >
-            <WorkbenchProbeSessionProvider>
-              <ProjectSendProbe />
-            </WorkbenchProbeSessionProvider>
-          </WorkbenchProvider>
-        </section>
-        <section data-testid="source-plugin-tab">
-          <WorkbenchProvider
-            taskRouteActive
-            user={user}
-            services={pluginServices}
-            workspaceTabId="plugins"
-          >
-            <WorkbenchProbeSessionProvider>
-              <ProjectSendProbe />
-            </WorkbenchProbeSessionProvider>
-          </WorkbenchProvider>
-        </section>
-      </WorkspaceTabActivityContext.Provider>
-    )
-    const taskTab = within(screen.getByTestId('destination-task-tab'))
-    const pluginTab = within(screen.getByTestId('source-plugin-tab'))
-    await userEvent.click(await taskTab.findByText('open project runtime task'))
-    expect(taskTab.getByTestId('current-runtime-task-address')).toHaveTextContent(
-      'device-1:runtime-a'
-    )
-    activeTabId = 'plugins'
-    const selectDestination = () => {
-      activeTabId = 'task'
+  test.each(['regular', 'local troubleshooting'])(
+    'opens a %s chat in the destination task tab',
+    async mode => {
+      let activeTabId = 'task'
+      const user = { id: 1, user_name: 'alice', email: 'a@b.c' }
+      const taskServices = createWorkbenchServices()
+      const pluginServices = createWorkbenchServices()
+      render(
+        <WorkspaceTabActivityContext.Provider value={tabId => tabId === activeTabId}>
+          <section data-testid="destination-task-tab">
+            <WorkbenchProvider
+              taskRouteActive
+              user={user}
+              services={taskServices}
+              workspaceTabId="task"
+            >
+              <WorkbenchProbeSessionProvider>
+                <ProjectSendProbe />
+              </WorkbenchProbeSessionProvider>
+            </WorkbenchProvider>
+          </section>
+          <section data-testid="source-plugin-tab">
+            <WorkbenchProvider
+              taskRouteActive
+              user={user}
+              services={pluginServices}
+              workspaceTabId="plugins"
+            >
+              <WorkbenchProbeSessionProvider>
+                <ProjectSendProbe />
+              </WorkbenchProbeSessionProvider>
+            </WorkbenchProvider>
+          </section>
+        </WorkspaceTabActivityContext.Provider>
+      )
+      const taskTab = within(screen.getByTestId('destination-task-tab'))
+      const pluginTab = within(screen.getByTestId('source-plugin-tab'))
+      await userEvent.click(await taskTab.findByText('open project runtime task'))
+      expect(taskTab.getByTestId('current-runtime-task-address')).toHaveTextContent(
+        'device-1:runtime-a'
+      )
+      activeTabId = 'plugins'
+      const selectDestination = () => {
+        activeTabId = 'task'
+      }
+      window.addEventListener(WORKSPACE_NAVIGATION_EVENT, selectDestination)
+      try {
+        if (mode === 'local troubleshooting') {
+          const initialInput = 'Troubleshoot this desktop problem'
+          act(() => {
+            navigateTo('/')
+            requestWorkbenchNewChat({ initialInput, localDeviceId: 'device-1' })
+          })
+          expect(taskTab.getByTestId('current-project-name')).toHaveTextContent('none')
+          expect(taskTab.getByTestId('standalone-device-id')).toHaveTextContent('device-1')
+          expect(taskTab.getByTestId('composer-input')).toHaveTextContent(initialInput)
+          expect(pluginTab.getByTestId('composer-input')).toBeEmptyDOMElement()
+        } else {
+          await userEvent.click(pluginTab.getByText('start new chat'))
+          expect(taskTab.getByTestId('current-project-name')).toHaveTextContent('Wegent')
+        }
+        expect(taskTab.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
+      } finally {
+        window.removeEventListener(WORKSPACE_NAVIGATION_EVENT, selectDestination)
+      }
     }
-    window.addEventListener(WORKSPACE_NAVIGATION_EVENT, selectDestination)
-    try {
-      await userEvent.click(pluginTab.getByText('start new chat'))
-      expect(taskTab.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
-      expect(taskTab.getByTestId('current-project-name')).toHaveTextContent('Wegent')
-    } finally {
-      window.removeEventListener(WORKSPACE_NAVIGATION_EVENT, selectDestination)
-    }
-  })
+  )
 
   test('keeps a standalone new task unassigned when starting another new task', async () => {
     renderWorkbench(<ProjectSendProbe />)
@@ -19939,7 +20001,7 @@ describe('WorkbenchProvider runtime tasks', () => {
           method: 'skills/list',
           params: {
             cwds: ['/workspace/runtime-device'],
-            forceReload: false,
+            forceReload: true,
           },
         }
       )

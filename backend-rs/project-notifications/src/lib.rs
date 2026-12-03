@@ -207,6 +207,13 @@ pub async fn target(
     Ok(payload)
 }
 
+fn detail_preview(text: &str) -> String {
+    match text.char_indices().nth(239) {
+        Some((end, last)) if end + last.len_utf8() < text.len() => format!("{}…", &text[..end]),
+        _ => text.to_owned(),
+    }
+}
+
 fn direct_human_id(issue: &str, assignment: &str) -> String {
     use sha1::{Digest, Sha1};
     let namespace = [
@@ -297,7 +304,7 @@ pub async fn direct_human_on(
             actor,
             "issue_dispatch_assignment",
             &format!("新任务：{title}"),
-            "这个事项已分配给你。打开后可直接处理，或按需使用 AI 辅助。",
+            &detail_preview(issue.description.trim()),
             payload,
         )
         .await?,

@@ -58,6 +58,7 @@ test('renderer performance runs for affected inputs and explicit full regression
     ['.github/workflows/wework-e2e.yml', false, false],
     ['wework/src/components/chat/ChatMessage.tsx', false, true],
     ['wework/scripts/profile-renderer.mjs', false, true],
+    ['executor/crates/execution-stream/src/lib.rs', false, true],
     ['.github/workflows/wework-e2e.yml', true, true],
   ]) {
     const output = outputPath(path.replaceAll('/', '-') + '-' + forceAll)

@@ -69,6 +69,7 @@ function tool(status: ToolBlock['status'] = 'done'): ToolBlock {
 describe('processing clock render isolation', () => {
   it('keeps tool presentation stable while separate reasoning updates remain visible', () => {
     const project = vi.spyOn(presentation, 'getAssistantRenderProjection')
+    const showThinking = vi.spyOn(presentation, 'shouldShowAssistantThinkingIndicator')
     const images = { identity: () => '', load: vi.fn(), download: vi.fn() }
     const command = tool()
     const thinking = {
@@ -97,14 +98,17 @@ describe('processing clock render isolation', () => {
     }
     update(thinking.content)
     project.mockClear()
+    showThinking.mockClear()
 
     update('Checking the workspace and tests')
     expect(project).not.toHaveBeenCalled()
+    expect(showThinking).not.toHaveBeenCalled()
     expect(container.textContent).toContain('Checking the workspace and tests')
     expect(container.textContent).not.toContain('Searched code')
 
     update('Checking the workspace and tests', { ...command, toolInput: { command: 'ls' } })
     expect(project).toHaveBeenCalledTimes(1)
+    expect(showThinking).toHaveBeenCalledTimes(1)
     expect(container.textContent).toContain('Searched code')
   })
 
@@ -113,50 +117,65 @@ describe('processing clock render isolation', () => {
     const collectReferences = vi.spyOn(references, 'getAssistantReferences')
     const images = { identity: () => '', load: vi.fn(), download: vi.fn() }
     const command = tool()
-    const update = (content: string, block = command) => {
+    const history = Array.from({ length: 179 }, (_, index) => ({
+      ...command,
+      id: `history-${index}`,
+    }))
+    const followup = [0, 1].map(index => ({ ...command, id: `followup-${index}` }))
+    const update = (content: string, interleaved: boolean, block = command) => {
+      const blocks = [block, ...history]
       const message: WorkbenchMessage = {
         id: 'reply',
         role: 'assistant',
         status: 'streaming',
-        content,
+        content: interleaved ? `Earlier response\n\n${content}` : content,
         createdAt: new Date().toISOString(),
-        blocks: [block],
+        blocks: [...blocks, ...(interleaved ? followup : [])],
         runtimeDisplayItems: [
-          { id: block.id, type: 'block' },
+          ...blocks.map(({ id }) => ({ id, type: 'block' as const })),
+          ...(interleaved
+            ? [
+                { id: 'earlier', type: 'assistant_text' as const, content: 'Earlier response' },
+                ...followup.map(({ id }) => ({ id, type: 'block' as const })),
+              ]
+            : []),
           { id: 'answer', type: 'assistant_text', content },
         ],
       }
       render(<AssistantMessage message={message} imageServices={images} devices={[]} />)
     }
-    update('The workspace is ready')
-    act(() =>
-      container
-        .querySelector<HTMLButtonElement>('[data-testid="processing-summary-toggle"]')!
-        .click()
-    )
-    const detail = container.querySelector<HTMLButtonElement>('[data-tool-detail-toggle]')!
-    act(() => detail.click())
-    expect(container.textContent).toContain('result')
-    classify.mockClear()
-    collectReferences.mockClear()
+    for (const interleaved of [false, true]) {
+      update('The workspace is ready', interleaved)
+      const summary = container.querySelector<HTMLButtonElement>(
+        '[data-testid="processing-summary-toggle"]'
+      )!
+      if (summary.getAttribute('aria-expanded') !== 'true') act(() => summary.click())
+      const detail = container.querySelector<HTMLButtonElement>('[data-tool-detail-toggle]')!
+      if (detail.getAttribute('aria-expanded') !== 'true') act(() => detail.click())
+      expect(container.textContent).toContain('result')
+      classify.mockClear()
+      collectReferences.mockClear()
 
-    update('The workspace is ready for review')
+      update('The workspace is ready for review', interleaved)
 
-    expect(container.textContent).toContain('The workspace is ready for review')
-    expect(collectReferences).toHaveBeenCalledTimes(1)
-    expect(classify).not.toHaveBeenCalled()
-    expect(container.querySelector('[data-tool-detail-toggle]')).toBe(detail)
+      expect(container.textContent).toContain('The workspace is ready for review')
+      if (interleaved) expect(container.textContent).toContain('Earlier response')
+      expect(collectReferences).toHaveBeenCalledTimes(1)
+      expect(classify).not.toHaveBeenCalled()
+      expect(container.querySelector('[data-tool-detail-toggle]')).toBe(detail)
 
-    update('The workspace is ready for review', {
-      ...command,
-      toolInput: { command: 'printf updated' },
-      toolOutput: 'updated output',
-    })
-    expect(classify).toHaveBeenCalled()
-    expect(container.textContent).toContain('printf updated')
-    expect(container.querySelector('[data-testid="shell-tool-output"]')?.textContent).toContain(
-      'updated output'
-    )
+      update('The workspace is ready for review', interleaved, {
+        ...command,
+        toolInput: { command: 'printf updated' },
+        toolOutput: 'updated output',
+      })
+      expect(classify).toHaveBeenCalledTimes(1)
+      expect(classify.mock.calls[0][0]).toHaveLength(180)
+      expect(container.textContent).toContain('printf updated')
+      expect(container.querySelector('[data-testid="shell-tool-output"]')?.textContent).toContain(
+        'updated output'
+      )
+    }
   })
 
   it('follows a burst of tool rows with one layout read in the next frame', () => {

@@ -45,7 +45,7 @@ The desktop CI `plugin-toggle-persistence` scenario verifies three real turns in
 
 ### Desktop Bundled Plugin Upgrades and Recovery
 
-After startup becomes ready, macOS and Windows asynchronously check `wework-space`, `smart-app-builder`, and `wework-plugin-developer`; entering the workbench does not wait for upgrades. Checks compare both the version and complete file contents, so script fixes within the same version also reach the installed cache. Current plugins with existing configuration remain usable during unrelated work. Only cache or configuration mutations wait for active tasks and Codex requests to finish.
+After startup becomes ready, macOS and Windows asynchronously check plugins selected by the bundled marketplace's default-install policy, including `wework-space`, `smart-app-builder`, `wework-plugin-developer`, and `wework-image-generation-builtin`; entering the workbench does not wait for upgrades. Checks compare both the version and complete file contents, so script fixes within the same version also reach the installed cache. Current plugins with existing configuration remain usable during unrelated work. Only cache or configuration mutations wait for active tasks and Codex requests to finish.
 
 Upgrades copy and validate a staging directory and retain the previous cache until configuration commits. Failure restores the previous cache, and existing disabled state is preserved. Plugin details display update status and offer retry after failure. Manual uninstall stops background synchronization in the current window and waits for admitted synchronization requests to finish; an explicit reinstall resumes synchronization.
 
@@ -98,21 +98,19 @@ Local custom and OpenAI official marketplace uninstall continues through Codex a
 
 Wework uses a separate Codex home so it does not write directly into the user's command-line Codex config directory. By default this is the `codex` child directory under the executor home, and it can be overridden with `WEGENT_CODEX_HOME`.
 
-To reuse the user's existing login, Wework links the user's `~/.codex/auth.json` into the Wework Codex home. If the target is a stale symlink, it is removed and recreated; on non-Unix systems the auth file is copied. Plugins, marketplace caches, and Wework runtime config remain under Wework's own Codex home.
+Wework uses its own Codex home on first launch. Startup and configuration imports skip native Codex credentials.
 
-When no reusable Codex login exists on the device, the user can select **Sign in** under **Settings → Model settings → Codex Settings → Authentication**. Wework asks the local Executor to start Codex app-server's ChatGPT browser-login protocol, opens the authorization page in the system browser, and detects completion from the changed `auth.json` digest. After sign-in, authentication remains stored in the separate Wework Codex home. The login callback uses Codex app-server's local success page and does not redirect into the Codex application. Cancelling, timing out, leaving the page, or failing to open the browser cancels the matching login session; the frontend never reads or displays tokens, authentication file paths, or file digests.
+Select **Sign in** under **Settings → Personal → Models → Codex subscription → Manage account**. Wework asks the local Executor to start Codex app-server's ChatGPT browser-login protocol, opens the authorization page in the system browser, and detects completion from the changed `auth.json` digest. After sign-in, authentication remains stored in the separate Wework Codex home. The login callback uses Codex app-server's local success page and does not redirect into the Codex application. Cancelling, timing out, leaving the page, or failing to open the browser cancels the matching login session; the frontend never reads or displays tokens, authentication file paths, or file digests.
+
+If a Codex cloud configuration failure blocks a local or cloud custom model, the executor restarts the router process with an in-memory credential store. The saved Wework account stays available when the subscription recovers.
 
 After sign-in, the Authentication section lists the Codex accounts saved on the current device. Selecting **Add account** first saves a private snapshot of the current `auth.json`, then starts another browser login; after it completes, both the previous and new accounts remain in the list. Selecting **Switch** atomically replaces only the active `auth.json` and restarts the Codex app-server process. It does not create, resume, or switch a Wework conversation, and it does not modify the Codex thread ID saved by a task. To prevent an in-flight request from continuing under another account, switching is rejected while a turn or app-server request is active and can be retried after the work finishes.
 
 Account metadata is read directly from non-secret JWT claims in `auth.json` instead of relying on `account/read`, which may omit the account when a custom model provider is active. The account index and authentication snapshots are stored under `wework-account-profiles` in the Wework Codex home; files use mode `0600` on Unix. If the Wework Codex home's `auth.json` is a symlink to the user's native Codex home, switching updates the symlink target and preserves the symlink itself.
 
-On first startup, if the Wework Codex home has not been initialized and a native `~/.codex` directory exists, the app shows a migration choice during startup. The user can choose to:
+On desktop, use **Settings → General → Import work from other AI apps → Import** to import Codex configuration, plugins, and skills. With Codex selected, the same dialog links to model settings for sign-in.
 
-- Create a new Wework Codex home and only reuse the auth link.
-- Migrate config from the native Codex home into the Wework Codex home.
-- Enable or disable Codex remote app fetching. This switch only controls remote app initialization and does not refer to any specific bundled capability.
-
-Initial migration and subsequent manual Codex configuration imports remove the source configuration's top-level `model` field so the destination runtime's model catalog determines the default model. The native Codex source configuration file is unchanged.
+Codex configuration imports remove the source configuration's top-level `model` field so the destination runtime's model catalog determines the default model. The native Codex source configuration file is unchanged.
 
 After initialization, the state is written into the Wework Codex home, and both the plugin pages and chat runtime read plugin state from the same Codex app-server. The settings page also exposes the remote apps switch so users can later update their Wework Codex config.
 
@@ -148,13 +146,13 @@ The Wework composer provides three permission modes for local Codex tasks and pe
 | --------------- | ------------------------ | --------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | Read only       | `:read-only`             | `on-request`    | Reads the workspace; file writes, commands outside the permission boundary, and additional permission requests require approval |
 | Workspace       | `:workspace`             | `on-request`    | Reads and writes inside the workspace; access outside it or permission expansion requires approval                              |
-| Full access     | `:danger-full-access`    | granular        | Risky commands can use manual confirmation, AI review, or automatic execution. MCP business forms can still request input. |
+| Full access     | `:danger-full-access`    | granular        | Risky commands can use manual confirmation, AI review, or automatic execution. MCP business forms can still request input.      |
 
 The frontend sends `runtime_permission_profile` with every local runtime request. The Executor applies the corresponding `permissions` and `approvalPolicy` to `thread/start`, `thread/resume`, `thread/fork`, and `turn/start`. Resuming or continuing from a task runtime handle must reconstruct the same profile from the persisted permission mode and must not fall back to a more permissive profile.
 
-Requests that explicitly select Full access use granular approval policy. That policy enables `sandbox_approval` and `mcp_elicitations` and disables `rules`, `skill_approval`, and `request_permissions`. MCP elicitation is plugin-initiated business interaction rather than an execution-safety approval for commands, files, or permission escalation, so it must not be disabled by setting `approvalPolicy: "never"`.
+Full access uses granular approval policy. That policy enables `sandbox_approval` and `mcp_elicitations` and disables `rules`, `skill_approval`, and `request_permissions`. MCP elicitation is plugin-initiated business interaction rather than an execution-safety approval for commands, files, or permission escalation, so it must not be disabled by setting `approvalPolicy: "never"`.
 
-Risky command handling is saved in `modelSelection.options.commandApproval`. Manual confirmation is the default, and AI review uses native Codex `auto_review`. Automatic execution grants one-time approval for command requests from the Codex risk check. Explicit rules and additional permission requests still follow the native policy.
+Risky command handling is saved in `modelSelection.options.commandApproval`. The default uses native Codex `auto_review` for risky commands. Automatic execution grants one-time approval for command requests from the Codex risk check. Explicit rules and additional permission requests still follow the native policy.
 
 Ordinary Wework Claude Code conversations run as non-interactive child processes and cannot display or complete Claude CLI approval prompts. On this execution path, the Claude Code `default` setting therefore maps to `bypassPermissions`; explicit `acceptEdits`, `plan`, `auto`, and `bypassPermissions` selections are still passed through unchanged. Interactive local terminals do not use this mapping.
 

@@ -108,6 +108,25 @@ my-plugin/
 - `interface.logo` / `logoDark` / `composerIcon` 指向包内 `assets/`；暗色不可读时必须提供 `logoDark`，细则见 [插件图标指南](./wework-plugin-icons.md)。
 - 单 Skill 插件投稿时，系统可识别为 `listing_type=skill`。
 
+### 独立插件配置入口
+
+在插件根目录添加 `wework.configuration.json`，声明由插件自己实现的设置入口。它独立于原生 `plugin.json` 和 `connectors.localAuth`；Codex、Claude 无需识别这个文件。
+
+```json
+{
+  "title": "图片服务默认配置",
+  "description": "设置图片服务与默认参数，配置保留在本机。",
+  "command": ["node", "scripts/settings.mjs", "start"],
+  "timeoutSeconds": 300
+}
+```
+
+`command` 是必填的非空参数数组；`title`、`description` 和 `timeoutSeconds` 可选，超时默认 300 秒，可设置为 1 至 600 秒的整数。执行目录是权威的已安装插件根目录，脚本等路径相对该目录解析。命令实现本机设置页面或其他配置流程，并负责安全保存设置；持久配置应存放在安装缓存之外，避免升级覆盖。命令完成时输出简短 JSON 状态，例如 `{"status":"configured"}`，不得输出密钥或私有配置正文。
+
+详情组件仅接收 `components.configuration` 的标题和说明。点击“默认配置”时，前端只向 `executor.plugins.configuration.open` 传 `pluginKey`、`marketplaceId`；命令从当前已安装包重新解析，不能由渲染进程传入任意命令。每次点击都执行配置流程；不调用应用授权的 health、logout 或登录缓存。缺少声明时隐藏该区域，未安装或执行中不可点击，失败只影响当前操作。
+
+内置插件需同时注册 Codex `.agents/plugins/marketplace.json` 和 Claude `.claude-plugin/marketplace.json`，保持名称、源目录和版本一致。默认安装由 Codex 市场条目的 `INSTALLED_BY_DEFAULT` 策略提供；内置不意味着禁止用户停用或卸载。图片生成插件只在公开默认配置中提供公共服务，公司网关和认证留在私有配置或私有分发包中。
+
 ### `SKILL.md` 示例
 
 ```markdown
@@ -395,4 +414,4 @@ Wework 官方公开插件的最终方案。
 | Release 服务抽象        | `backend/app/services/official_plugin_publisher.py`    |
 | 统一扫描                | `backend/app/services/plugin_package_scanner.py`       |
 | 市场控制面              | `backend/app/services/plugin_marketplace_service.py`   |
-| Wework 市场 UI          | `wework/src/components/plugins/`                       |
+| Wework 市场 UI          | `wework/dsh/ui-plugin-center/src/`                       |

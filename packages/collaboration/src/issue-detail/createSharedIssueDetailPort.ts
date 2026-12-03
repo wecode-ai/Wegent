@@ -77,6 +77,7 @@ export interface SharedIssueDetailDelivery {
   version?: number;
   source_task_snapshot?: Record<string, unknown> | null;
   created_by_user_id?: number | null;
+  delivery_correlation_id?: string | null;
   markdown?: string;
   chat?: Record<string, unknown> | null;
   id: string;
@@ -283,6 +284,7 @@ function toDelivery(
     version: delivery.version,
     source_task_snapshot: delivery.sourceTaskSnapshot,
     created_by_user_id: delivery.createdByUserId,
+    delivery_correlation_id: delivery.deliveryCorrelationId,
     markdown: delivery.markdown,
     chat: delivery.chat,
     loop_item_id: delivery.issueId,

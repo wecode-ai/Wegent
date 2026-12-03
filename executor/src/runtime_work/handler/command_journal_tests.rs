@@ -51,6 +51,33 @@ fn turn(task: &str, id: Value, prompt: &str) -> SpawnTurnRequest {
 }
 
 #[test]
+fn interrupted_continuation_prefers_the_native_start_committed_before_the_receipt() {
+    let mut command = RuntimeCommand::from_turn(
+        &turn("task", json!("command"), "original input"),
+        CommandState::RecoveryRequired,
+    )
+    .unwrap()
+    .unwrap();
+    command.native = Some((0, "thread".to_owned(), "original-turn".to_owned()));
+    let link = RuntimeTaskLink {
+        thread_id: Some("thread".to_owned()),
+        status: "running".to_owned(),
+        runtime_handle: json!({
+            "executionRequest": {
+                "runtime_command_id": "command",
+                (CONTINUATION_BINDING): {"threadId":"thread","turnId":"resumed-turn"},
+            },
+            "turnIdsBySubtask": {"task-input": "original-turn"},
+        }),
+        ..Default::default()
+    };
+    assert_eq!(
+        interrupted_native_binding(&link, &command),
+        Some(("thread".to_owned(), "resumed-turn".to_owned()))
+    );
+}
+
+#[test]
 fn invalid_command_ids_are_rejected_instead_of_disabling_deduplication() {
     for id in [
         Value::Null,

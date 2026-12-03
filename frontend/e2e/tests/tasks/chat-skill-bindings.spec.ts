@@ -292,22 +292,25 @@ test('Chat consumes Ghost skills and automatic bindings with legacy shell metada
     await test.step('Keep slash autocomplete in view in the new task composer', async () => {
       await page.setViewportSize({ width: 1280, height: 1440 })
       await page.goto(`/chat?teamId=${team.id}`, { waitUntil: 'domcontentloaded' })
-      await expect(input, 'The new task composer should use the fixture team').toHaveAttribute(
-        'data-team-id',
-        String(team.id),
-        { timeout: 10_000 }
-      )
+      const newTaskInput = input.and(page.locator(`[data-team-id="${team.id}"]`))
+      await expect(newTaskInput, 'The fixture team composer should be editable').toBeEditable({
+        timeout: 10_000,
+      })
       const command = `/${ghostOnDemand.name}`
-      await input.pressSequentially(command, { timeout: LAYOUT_TIMEOUT })
+      await newTaskInput.pressSequentially(command, { timeout: LAYOUT_TIMEOUT })
       await expect(option, 'The fixture skill should be offered on a new task').toBeVisible({
         timeout: LAYOUT_TIMEOUT,
       })
       await expectSlashMenuPlacement(menu, 'New task', 'below')
 
       await page.setViewportSize({ width: 360, height: 760 })
+      await expect(page.getByTestId('mobile-input-more-actions-button')).toBeVisible({
+        timeout: LAYOUT_TIMEOUT,
+      })
       const draft = Array.from({ length: 24 }, () => 'Draft text').join('\n')
-      await input.fill(`\n${draft}`, { timeout: LAYOUT_TIMEOUT })
-      await input.evaluate(editor => {
+      await newTaskInput.fill(`\n${draft}`, { timeout: LAYOUT_TIMEOUT })
+      await expect(newTaskInput).toContainText('Draft text', { timeout: LAYOUT_TIMEOUT })
+      await newTaskInput.evaluate(editor => {
         const range = document.createRange()
         range.selectNodeContents(editor)
         range.collapse(true)
@@ -316,14 +319,14 @@ test('Chat consumes Ghost skills and automatic bindings with legacy shell metada
         selection.addRange(range)
         editor.closest('.custom-scrollbar')!.scrollTop = 0
       })
-      await input.pressSequentially(command, { timeout: LAYOUT_TIMEOUT })
+      await newTaskInput.pressSequentially(command, { timeout: LAYOUT_TIMEOUT })
       await expect(option, 'The fixture skill should be offered on a narrow viewport').toBeVisible({
         timeout: LAYOUT_TIMEOUT,
       })
       await expectSlashMenuPlacement(menu, 'Narrow viewport')
 
       const scrollEditor = (toEnd: boolean) =>
-        input.evaluate((editor, toEnd) => {
+        newTaskInput.evaluate((editor, toEnd) => {
           const viewport = editor.closest('.custom-scrollbar')!
           viewport.scrollTop = toEnd ? viewport.scrollHeight : 0
           const caret = window.getSelection()!.getRangeAt(0).getBoundingClientRect()

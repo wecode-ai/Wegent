@@ -17,8 +17,10 @@ impl RuntimeWorkRpcHandler {
             self.save_event_subscription(id, record)?;
             return Ok(true);
         }
-        // An event needs its own turn on tasks with owner-configured permissions.
+        // An event needs its own turn when the active turn can have owner permissions.
         if task_permissions(link).is_some()
+            || crate::runtime_work::util::runtime_origin(&link.runtime_handle)
+                .is_some_and(crate::runtime_work::util::private_stand_in_chat)
             || !is_codex_runtime(&link.runtime)
             || !(self.is_busy_local_task(task) || self.native_task_holds_capacity(task))
         {

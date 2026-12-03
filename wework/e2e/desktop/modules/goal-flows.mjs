@@ -1,6 +1,8 @@
 import { waitForNewTaskRow, waitForSnapshot } from './conversation-layout.mjs'
 
 import {
+  activeTranscriptSelector,
+  assertConversationTextOrder,
   assertConversationTextNotDuplicated,
   assertConversationTextOccurrences,
   ensurePlanMode,
@@ -63,6 +65,7 @@ import { runtimeTransportGates } from './runtime-transport-gates.mjs'
 import { verifyGoalDraftNavigation } from './goal-draft-flows.mjs'
 
 const SUPERVISOR_MODEL_KEY = `public:${CLOUD_PUBLIC_MODEL_NAME}:default:0`
+const NOTIFICATIONS_BUTTON = '[data-testid="wework-notifications-button"]'
 
 async function verifyMissingGoalSnapshotReconciliation({ composerSelector, control }) {
   control.setScenario('goal_snapshot_reconciliation')
@@ -203,6 +206,8 @@ async function getSelectedSupervisorModel(control) {
 }
 
 async function verifyActiveGoalIdleUnreadLifecycle({
+  newChatSelector = '[data-testid="new-chat-button"]',
+  verifyTaskOwner,
   composerSelector,
   control,
   executorLogPath,
@@ -215,7 +220,7 @@ async function verifyActiveGoalIdleUnreadLifecycle({
       testId.startsWith('runtime-local-task-row-')
     )
   )
-  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('click', newChatSelector)
   await waitForBlankConversation(control, composerSelector)
   await selectE2EModel(control)
   await control.command('click', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="add-context-button"]`)
@@ -230,6 +235,7 @@ async function verifyActiveGoalIdleUnreadLifecycle({
     'WEWORK_DESKTOP_E2E_GOAL_IDLE'
   )
   const goalTaskId = goalTaskRowTestId.replace('runtime-local-task-row-', '')
+  await verifyTaskOwner?.(goalTaskId)
   const goalUnreadTestId = `runtime-local-task-unread-dot-${goalTaskId}`
   const goalRunningTestId = `runtime-local-task-running-${goalTaskId}`
   const goalDotTestId = `runtime-local-task-goal-dot-${goalTaskId}`
@@ -634,10 +640,16 @@ async function verifyActiveGoalIdleUnreadLifecycle({
   await verifyGoalDraftNavigation({ composerSelector, control, taskRowTestId: goalTaskRowTestId })
 }
 
-async function verifyBusyTurnGoalHandoff({ composerSelector, control, executorLogPath }) {
+async function verifyBusyTurnGoalHandoff({
+  newChatSelector = '[data-testid="new-chat-button"]',
+  verifyTaskOwner,
+  composerSelector,
+  control,
+  executorLogPath,
+}) {
   control.setScenario('goal_busy_handoff')
   const executorLogOffset = (await readFile(executorLogPath, 'utf8').catch(() => '')).length
-  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('click', newChatSelector)
   await waitForBlankConversation(control, composerSelector)
   await selectE2EModel(control)
   await ensurePlanMode(control)
@@ -662,6 +674,7 @@ async function verifyBusyTurnGoalHandoff({ composerSelector, control, executorLo
     'The busy Goal handoff did not expose its runtime task ID'
   )
   const goalTaskId = runningDebugSnapshot.workbench?.currentRuntimeTask?.taskId
+  await verifyTaskOwner?.(goalTaskId)
   assert.ok(goalTaskId, 'The busy Goal handoff did not expose its runtime task ID')
   const goalTaskRowTestId = `runtime-local-task-row-${goalTaskId}`
   const goalRunningTestId = `runtime-local-task-running-${goalTaskId}`
@@ -748,7 +761,27 @@ async function verifyBusyTurnGoalHandoff({ composerSelector, control, executorLo
   )
 }
 
-async function verifyTaskSupervisorLifecycle({ composerSelector, control, readRuntimeTask }) {
+async function openTaskCompletionNotifications(control) {
+  await control.command('clickWhenEnabled', NOTIFICATIONS_BUTTON)
+  await control.command('clickWhenEnabled', '[data-testid="wework-notifications-category-tasks"]')
+  await control.command('waitFor', '[data-testid="wework-notifications-task-list"]')
+}
+
+async function assertNoTaskCompletionNotification(control, selector, message) {
+  assert.equal(Number(await control.command('getElementCount', selector)), 0, message)
+  await control.command('waitFor', selector, {
+    visible: false,
+    stableMs: COMPOSER_READY_STABILITY_MS,
+  })
+}
+
+async function verifyTaskSupervisorLifecycle({
+  newChatSelector = '[data-testid="new-chat-button"]',
+  verifyTaskOwner,
+  composerSelector,
+  control,
+  readRuntimeTask,
+}) {
   await ensureExperimentalFeaturesEnabled(control)
   control.setScenario('supervisor')
   const taskRowsBeforeSupervisor = new Set(
@@ -756,7 +789,7 @@ async function verifyTaskSupervisorLifecycle({ composerSelector, control, readRu
       testId.startsWith('runtime-local-task-row-')
     )
   )
-  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('click', newChatSelector)
   await waitForBlankConversation(control, composerSelector)
   await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL)
   await control.command('click', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="add-context-button"]`)
@@ -800,24 +833,50 @@ async function verifyTaskSupervisorLifecycle({ composerSelector, control, readRu
   await control.command('click', '[data-testid="task-supervisor-close-button"]')
   await captureVerificationScreenshot(control, 'supervisor-pending-context.png')
   await sendPromptUntilScenarioRequest(control, composerSelector, SUPERVISOR_PROMPT, 'supervisor')
-  control.releaseSupervisorInitialResponse()
-  await control.command('waitFor', '[data-testid="message-assistant"]', {
-    text: SUPERVISOR_COMPLETION_TEXT,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
+  const supervisorTaskRowTestId = await waitForNewTaskRow(
+    control,
+    taskRowsBeforeSupervisor,
+    'WEWORK_DESKTOP_E2E_SUPERVISOR'
+  )
+  const supervisorTaskId = supervisorTaskRowTestId.replace('runtime-local-task-row-', '')
+  await verifyTaskOwner?.(supervisorTaskId)
+  const runningSelector = `[data-testid="runtime-local-task-running-${supervisorTaskId}"]`
+  const notificationSelector = `[data-testid="wework-notification-task-${supervisorTaskId}"]`
   await waitForSnapshot(
     control,
     snapshot => !snapshot.testIds.includes('pending-supervisor-indicator'),
     'The pre-task supervisor indicator remained after the task was created'
   )
+  await control.command('click', '[data-testid="new-chat-button"]')
+  await waitForBlankConversation(control, composerSelector)
+  await control.command('waitFor', runningSelector, { visible: true })
+  control.releaseSupervisorInitialResponse()
 
   // Scheduled cloud evaluations include transcript reads and a model request.
   // Use the shared model budget for both waits, including the counter's deadline.
-  await withTimeout(
-    control.awaitScenarioRequestCount('supervisor', 2, MODEL_REQUEST_TIMEOUT_MS),
-    MODEL_REQUEST_TIMEOUT_MS,
-    'The supervisor evaluator did not inspect the completed task'
-  )
+  try {
+    await withTimeout(
+      control.awaitScenarioRequestCount('supervisor', 2, MODEL_REQUEST_TIMEOUT_MS),
+      MODEL_REQUEST_TIMEOUT_MS,
+      'The supervisor evaluator did not inspect the completed task'
+    )
+    await control.command('waitFor', runningSelector, { visible: false })
+    await openTaskCompletionNotifications(control)
+    await assertNoTaskCompletionNotification(
+      control,
+      notificationSelector,
+      'The notification center reported completion while the first review was pending'
+    )
+    await control.command('click', NOTIFICATIONS_BUTTON)
+    await control.command('clickWhenEnabled', `[data-testid="${supervisorTaskRowTestId}"]`)
+  } finally {
+    control.releaseSupervisorReview('initial')
+  }
+  await control.command('waitFor', '[data-testid="message-assistant"]', {
+    text: SUPERVISOR_COMPLETION_TEXT,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+
   await withTimeout(
     control.awaitScenarioRequestCount('supervisor', 3, MODEL_REQUEST_TIMEOUT_MS),
     MODEL_REQUEST_TIMEOUT_MS,
@@ -828,14 +887,7 @@ async function verifyTaskSupervisorLifecycle({ composerSelector, control, readRu
     MODEL_REQUEST_TIMEOUT_MS,
     'The supervisor correction response did not start'
   )
-  const supervisorTaskRowTestId = await waitForNewTaskRow(
-    control,
-    taskRowsBeforeSupervisor,
-    'WEWORK_DESKTOP_E2E_SUPERVISOR'
-  )
-  const supervisorTaskId = supervisorTaskRowTestId.replace('runtime-local-task-row-', '')
-  const supervisorRunningTestId = `runtime-local-task-running-${supervisorTaskId}`
-  await control.command('waitFor', `[data-testid="${supervisorRunningTestId}"]`, {
+  await control.command('waitFor', runningSelector, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
   const readOwnerTask =
@@ -892,9 +944,45 @@ async function verifyTaskSupervisorLifecycle({ composerSelector, control, readRu
       'The supervisor correction had a live executor response but task execution was idle'
     )
     await captureVerificationScreenshot(control, 'supervisor-01-correction-running.png')
+    await control.command('click', '[data-testid="new-chat-button"]')
+    await waitForBlankConversation(control, composerSelector)
+    await control.command('waitFor', runningSelector, { visible: true })
+    await openTaskCompletionNotifications(control)
+    await assertNoTaskCompletionNotification(
+      control,
+      notificationSelector,
+      'The notification center reported completion while the auto-correction was running'
+    )
   } finally {
     control.releaseSupervisorCorrectionResponse()
   }
+  try {
+    await withTimeout(
+      control.awaitScenarioRequestCount('supervisor', 4, MODEL_REQUEST_TIMEOUT_MS),
+      MODEL_REQUEST_TIMEOUT_MS,
+      'The supervisor did not inspect the completed auto-correction'
+    )
+    await control.command('waitFor', runningSelector, { visible: false })
+    await assertNoTaskCompletionNotification(
+      control,
+      notificationSelector,
+      'The notification center reported completion before the final review cleared the task'
+    )
+  } finally {
+    control.releaseSupervisorReview('final')
+  }
+  await control.command('waitFor', notificationSelector, { text: '任务已完成' })
+  assert.equal(
+    Number(await control.command('getElementCount', notificationSelector)),
+    1,
+    'The notification center did not show exactly one approved completion'
+  )
+  await control.command('clickWhenEnabled', notificationSelector)
+  await waitForWorkbenchDebugState(
+    control,
+    snapshot => snapshot.workbench?.currentRuntimeTask?.taskId === supervisorTaskId,
+    'The completion notification did not open the supervised task'
+  )
   await control.command('waitFor', '[data-testid="message-user"]', {
     text: SUPERVISOR_CORRECTION,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -918,11 +1006,6 @@ async function verifyTaskSupervisorLifecycle({ composerSelector, control, readRu
     await getSelectedSupervisorModel(control),
     SUPERVISOR_MODEL_KEY,
     'The active supervisor did not retain its selected model'
-  )
-  await withTimeout(
-    control.awaitScenarioRequestCount('supervisor', 4, MODEL_REQUEST_TIMEOUT_MS),
-    MODEL_REQUEST_TIMEOUT_MS,
-    'The supervisor did not inspect the completed auto-correction'
   )
   const supervisorStatusSelector = '[data-testid="task-supervisor-status"]'
   await control.command('clickWhenEnabled', '[data-testid="task-supervisor-run-now-button"]')
@@ -1296,6 +1379,8 @@ function releaseGoalRestartTask(control, taskId, blockerTaskId) {
 }
 
 async function verifyCloudGoalRestartRecoveryLifecycle({
+  newChatSelector = '[data-testid="new-chat-button"]',
+  verifyTaskOwner,
   composerSelector,
   control,
   executorProcessId,
@@ -1307,7 +1392,7 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
       testId.startsWith('runtime-local-task-row-')
     )
   )
-  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('click', newChatSelector)
   await waitForBlankConversation(control, composerSelector)
   await selectE2EModel(control)
   await control.command('click', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="add-context-button"]`)
@@ -1327,6 +1412,7 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
     'WEWORK_DESKTOP_E2E_GOAL_RESTART'
   )
   const goalTaskId = goalTaskRowTestId.replace('runtime-local-task-row-', '')
+  await verifyTaskOwner?.(goalTaskId)
   const goalUnreadTestId = `runtime-local-task-unread-dot-${goalTaskId}`
   const goalRunningTestId = `runtime-local-task-running-${goalTaskId}`
   await withTimeout(
@@ -1341,6 +1427,12 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
     'The cloud Goal was not visibly running before Wework restarted'
   )
 
+  const draft = 'Unsent follow-up to the cloud Goal'
+  await control.command('fill', composerSelector, { value: draft })
+  await control.command('waitFor', composerSelector, {
+    text: draft,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   await control.command('click', '[data-testid="new-chat-button"]')
   await waitForBlankConversation(control, composerSelector)
   assert.equal(
@@ -1348,7 +1440,7 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
     true,
     'The cloud executor was not alive before Wework restarted'
   )
-  await restartDesktopApp()
+  await restartDesktopApp({ forceStop: true })
   assert.equal(
     processIsAlive(executorProcessId),
     true,
@@ -1373,20 +1465,30 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
     control,
     snapshot =>
       snapshot.testIds.includes('goal-status-bar') &&
-      snapshot.testIds.includes('pause-response-button') &&
+      snapshot.testIds.includes('send-mode-menu-button') &&
       snapshotHasAssistantActivity(snapshot) &&
-      !snapshot.testIds.includes('send-message-button') &&
       snapshot.text.includes(GOAL_RESTART_INITIAL_TEXT),
     'Wework did not reconnect to the running cloud Goal after restart',
     WORKBENCH_READY_TIMEOUT_MS,
     ACTIVE_WORKBENCH_SELECTOR
   )
+  await control.command('waitFor', composerSelector, {
+    text: draft,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(await control.command('getValue', composerSelector), draft)
+  await control.command('fill', composerSelector, { value: '' })
+  await control.command('waitFor', '[data-testid="pause-response-button"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   const runningDebugSnapshot = await waitForWorkbenchDebugState(
     control,
     snapshot =>
       snapshot.workbench?.currentRuntimeTask?.taskId === goalTaskId &&
       snapshot.workbench?.lifecycleCurrentTaskRunning === true &&
-      snapshot.pane?.goal?.status === 'active',
+      snapshot.pane?.goal?.status === 'active' &&
+      snapshot.workbench?.activeLifecycle?.goalStatus === 'active',
     'The running cloud Goal did not finish hydrating after Wework restarted'
   )
   assert.equal(
@@ -1422,6 +1524,23 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
     DEFAULT_STEP_TIMEOUT_MS,
     ACTIVE_WORKBENCH_SELECTOR
   )
+  await waitForWorkbenchDebugState(
+    control,
+    snapshot =>
+      snapshot.workbench?.currentRuntimeTask?.taskId === goalTaskId &&
+      snapshot.workbench?.activeLifecycle?.task?.goalStatus === 'complete' &&
+      snapshot.workbench?.activeLifecycle?.task?.goalExecutionStatus === null &&
+      snapshot.pane?.goal === null,
+    'The completed cloud Goal must release autonomous execution and clear the active pane Goal'
+  )
+  await assertConversationTextOccurrences(control, {
+    [GOAL_RESTART_INITIAL_TEXT]: 1,
+    [GOAL_RESTART_COMPLETION_TEXT]: 1,
+  })
+  assertConversationTextOrder(await control.command('getText', activeTranscriptSelector()), [
+    GOAL_RESTART_INITIAL_TEXT,
+    GOAL_RESTART_COMPLETION_TEXT,
+  ])
 }
 
 export {

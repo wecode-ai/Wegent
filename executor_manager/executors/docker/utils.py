@@ -10,13 +10,21 @@
 Utility functions for Docker executor
 """
 
+import asyncio
+import json
 import os
 import re
 import subprocess
+from contextlib import suppress
 from typing import Optional
 from urllib.parse import urlparse
 
-from executor_manager.common.config import ROUTE_PREFIX
+from executor_manager.clients.executor_binding import CALLBACK_TOKEN
+from executor_manager.common.config import ROUTE_PREFIX, get_config
+from executor_manager.executors.docker.constants import (
+    CONTAINER_OWNER,
+    DOCKER_CLEANUP_TIMEOUT_SECONDS,
+)
 from shared.logger import setup_logger
 from shared.models.openai_converter import get_metadata_field
 from shared.utils.ip_util import get_host_ip, is_ip_address
@@ -34,9 +42,14 @@ def build_callback_url(task: dict) -> str:
     Returns:
         str: Callback URL
     """
-    callback_url = get_metadata_field(
-        task, "callback_url", os.getenv("CALLBACK_URL", "")
-    )
+    callback_url = os.getenv("CALLBACK_URL", "")
+    if get_metadata_field(task, CALLBACK_TOKEN):
+        # The Docker-facing address takes precedence over the Manager's URL,
+        # which may only be reachable from its own host.
+        if not callback_url and not os.getenv("CALLBACK_HOST"):
+            callback_url = os.getenv("EXECUTOR_MANAGER_CALLBACK_URL", "")
+    else:
+        callback_url = get_metadata_field(task, "callback_url", callback_url)
     if not callback_url:
         # Get the host IP that's accessible from containers
         # 127.0.0.1 won't work for container-to-container communication
@@ -65,37 +78,38 @@ def build_callback_url(task: dict) -> str:
 
 
 def check_container_ownership(container_name: str) -> bool:
-    """
-    Check if container exists and is owned by executor_manager.
-
-    Args:
-        container_name (str): Name of the container to check
-
-    Returns:
-        bool: True if container exists and is owned by executor_manager, False otherwise
-    """
+    """Check whether the exact container name belongs to this manager."""
     try:
-        check_cmd = [
-            "docker",
-            "ps",
-            "-a",
-            "--filter",
-            f"name={container_name}",
-            "--filter",
-            "label=owner=executor_manager",
-            "--format",
-            "{{.Names}}",
-        ]
-        check_result = subprocess.run(
-            check_cmd, check=True, capture_output=True, text=True
-        )
-        return container_name in check_result.stdout
-    except subprocess.CalledProcessError as e:
-        logger.error(f"Error checking container ownership: {e.stderr}")
+        return find_owned_container_id(container_name) is not None
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        logger.warning("Docker ownership lookup failed: %s", type(error).__name__)
         return False
-    except Exception as e:
-        logger.error(f"Unexpected error checking container ownership: {e}")
-        return False
+
+
+def find_owned_container_id(container_name: str) -> Optional[str]:
+    """Resolve an owned container's immutable ID from its exact name."""
+    check_cmd = [
+        "docker",
+        "ps",
+        "-a",
+        "--no-trunc",
+        "--filter",
+        f"name={container_name}",
+        "--filter",
+        "label=owner=executor_manager",
+        "--format",
+        "{{.Names}}|{{.ID}}",
+    ]
+    check_result = subprocess.run(
+        check_cmd, check=True, capture_output=True, text=True, timeout=15
+    )
+    for line in check_result.stdout.splitlines():
+        name, _, container_id = line.partition("|")
+        if name == container_name:
+            if not re.fullmatch(r"[0-9a-f]{64}", container_id):
+                raise RuntimeError("Docker returned incomplete container identity")
+            return container_id
+    return None
 
 
 def delete_container(container_name: str) -> dict:
@@ -109,17 +123,45 @@ def delete_container(container_name: str) -> dict:
         dict: Result with status and optional error message
     """
     try:
-        # Stop and remove container in one command
-        cmd = f"docker stop {container_name} && docker rm {container_name}"
-        subprocess.run(cmd, shell=True, check=True, capture_output=True)
+        subprocess.run(
+            ["docker", "stop", "--", container_name],
+            capture_output=True,
+            text=True,
+            timeout=DOCKER_CLEANUP_TIMEOUT_SECONDS,
+        )
+        subprocess.run(
+            ["docker", "rm", "--", container_name],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=DOCKER_CLEANUP_TIMEOUT_SECONDS,
+        )
         logger.info(f"Deleted Docker container '{container_name}'")
         return {"status": "success"}
     except subprocess.CalledProcessError as e:
+        if _container_absent_after_delete(container_name):
+            return {"status": "not_found"}
         logger.error(f"Docker error deleting container '{container_name}': {e.stderr}")
         return {"status": "failed", "error_msg": f"Docker error: {e.stderr}"}
     except Exception as e:
         logger.error(f"Error deleting Docker container '{container_name}': {e}")
         return {"status": "failed", "error_msg": f"Error: {e}"}
+
+
+def _container_absent_after_delete(container_name: str) -> bool:
+    if not re.fullmatch(r"[0-9a-f]{64}", container_name):
+        return get_container_status(container_name).get("status") == "not_found"
+    try:
+        result = subprocess.run(
+            ["docker", "ps", "-aq", "--no-trunc", "--filter", f"id={container_name}"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return not result.stdout.strip()
 
 
 def pause_container(container_name: str) -> dict:
@@ -235,7 +277,12 @@ def count_running_containers(label_selector: str = None) -> dict:
         return {"status": "failed", "error_msg": f"Error: {error_msg}", "count": 0}
 
 
-def get_running_task_details(label_selector: str = None) -> dict:
+def get_running_task_details(
+    label_selector: str = None,
+    *,
+    include_stopped: bool = False,
+    container_id: Optional[str] = None,
+) -> dict:
     """
     Get detailed information about running tasks from Docker containers.
 
@@ -244,6 +291,8 @@ def get_running_task_details(label_selector: str = None) -> dict:
 
     Args:
         label_selector (str, optional): Additional label selector for filtering
+        include_stopped: Include exited containers for runtime cleanup.
+        container_id: Limit the lookup to a specific container.
 
     Returns:
         dict: Result with status, task_details and optional error message
@@ -251,10 +300,14 @@ def get_running_task_details(label_selector: str = None) -> dict:
     try:
         # Base command with owner filter
         cmd = ["docker", "ps", "--filter", "label=owner=executor_manager"]
+        if include_stopped:
+            cmd.extend(["--all", "--no-trunc"])
 
         # Add additional label selector if provided
         if label_selector:
             cmd.extend(["--filter", f"label={label_selector}"])
+        if container_id:
+            cmd.extend(["--filter", f"id={container_id}"])
 
         # Format to get task_id, subtask_id, subtask_next_id and container name
         # Using go template formatting to get multiple fields
@@ -264,8 +317,16 @@ def get_running_task_details(label_selector: str = None) -> dict:
                 '{{.Label "task_id"}}|{{.Label "subtask_id"}}|{{.Label "subtask_next_id"}}|{{.Label "aigc.weibo.com/task-type"}}|{{.Names}}',
             ]
         )
+        if include_stopped:
+            cmd[-1] += "|{{.ID}}"
 
-        result = subprocess.run(cmd, check=True, capture_output=True, text=True)
+        result = subprocess.run(
+            cmd,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=DOCKER_CLEANUP_TIMEOUT_SECONDS,
+        )
 
         # Process container information
         containers = []
@@ -277,6 +338,15 @@ def get_running_task_details(label_selector: str = None) -> dict:
 
             parts = line.strip().split("|")
 
+            if include_stopped and (
+                len(parts) != 6
+                or not parts[4]
+                or not re.fullmatch(r"[0-9a-f]{64}", parts[5])
+            ):
+                return {
+                    "status": "failed",
+                    "error_msg": "Docker returned incomplete container identity",
+                }
             if len(parts) >= 5:
                 task_id = parts[0]
                 subtask_id = parts[1]
@@ -291,6 +361,8 @@ def get_running_task_details(label_selector: str = None) -> dict:
                     "subtask_next_id": subtask_next_id,
                     "task_type": task_type,
                 }
+                if include_stopped:
+                    container_info["container_id"] = parts[5]
 
                 containers.append(container_info)
 
@@ -433,7 +505,9 @@ def get_container_status(container_name: str) -> dict:
 
         if result.returncode != 0:
             # Container doesn't exist or other error
-            if "No such object" in result.stderr or "Error: No such" in result.stderr:
+            if "no such object" in result.stderr.lower() or "no such container" in (
+                result.stderr.lower()
+            ):
                 return {
                     "exists": False,
                     "status": "not_found",
@@ -488,16 +562,124 @@ def get_container_status(container_name: str) -> dict:
         }
 
 
+async def renew_running_docker_callback_bindings() -> None:
+    """Reconcile Redis leases from running, locally managed Docker executors."""
+    ttl = get_config().executor.executor_binding_ttl
+    # Scheduled at most every TTL / 3. Leave enough time for a second pass
+    # within the original lease when one scheduled pass runs out of time.
+    try:
+        await asyncio.wait_for(
+            _renew_running_docker_callback_bindings(), min(60, ttl / 4)
+        )
+    except asyncio.TimeoutError:
+        logger.warning("Docker callback lease renewal exceeded its time budget")
+
+
+async def _renew_running_docker_callback_bindings() -> None:
+    from executor_manager.services.sandbox.repository import get_sandbox_repository
+
+    try:
+        listing = await _read_docker_renewal_output(
+            ["docker", "ps", "--filter", f"label=owner={CONTAINER_OWNER}", "--quiet"],
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        logger.warning(
+            "Could not list Docker executors for callback renewal: %s",
+            type(error).__name__,
+        )
+        return
+
+    containers = listing.split()
+    if not containers:
+        return
+    repository = get_sandbox_repository()
+    for offset in range(0, len(containers), 100):
+        bindings = await _inspect_docker_callback_bindings(
+            containers[offset : offset + 100]
+        )
+        if bindings:
+            await repository.renew_docker_callback_bindings(bindings)
+
+
+async def _read_docker_renewal_output(
+    command: list[str], *, check: bool = False
+) -> str:
+    process = await asyncio.create_subprocess_exec(
+        *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
+    )
+    try:
+        stdout, _ = await process.communicate()
+    except asyncio.CancelledError:
+        with suppress(ProcessLookupError):
+            process.kill()
+        await process.communicate()
+        raise
+    if check and process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, command)
+    return stdout.decode(errors="replace")
+
+
+async def _inspect_docker_callback_bindings(
+    containers: list[str],
+) -> list[tuple[int, str, str, str, bool]]:
+    template = (
+        '{{.State.Running}} {{.Id}} {{.Name}} {{index .Config.Labels "owner"}} '
+        '{{index .Config.Labels "task_id"}} {{json .Config.Env}}'
+    )
+    try:
+        stdout = await _read_docker_renewal_output(
+            ["docker", "container", "inspect", "--format", template, *containers],
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        logger.warning(
+            "Could not inspect Docker executors for callback renewal: %s",
+            type(error).__name__,
+        )
+        return []
+
+    bindings = []
+    for line in stdout.splitlines():
+        fields = line.split(maxsplit=5)
+        if len(fields) != 6:
+            continue
+        running, container_id, name, owner, task_id, environment = fields
+        if (
+            running != "true"
+            or owner != CONTAINER_OWNER
+            or not re.fullmatch(r"[0-9a-f]{64}", container_id)
+            or not task_id.removeprefix("-").isdecimal()
+        ):
+            continue
+        try:
+            entries = json.loads(environment) or []
+        except json.JSONDecodeError:
+            continue
+        # The heartbeat type identifies sandboxes created before the scope marker.
+        sandbox = "EXECUTOR_CALLBACK_SCOPE=sandbox" in entries or (
+            "EXECUTOR_CALLBACK_SCOPE=task" not in entries
+            and "HEARTBEAT_TYPE=sandbox" in entries
+        )
+        for entry in entries:
+            key, _, token = entry.partition("=")
+            if key == "EXECUTOR_CALLBACK_TOKEN" and re.fullmatch(
+                r"[0-9a-f]{64}", token
+            ):
+                bindings.append(
+                    (
+                        int(task_id),
+                        name.removeprefix("/"),
+                        token,
+                        container_id,
+                        sandbox,
+                    )
+                )
+                break
+    return bindings
+
+
 def get_container_task_id(container_name: str) -> Optional[str]:
-    """
-    Get task_id from container label.
-
-    Args:
-        container_name: Name of the container
-
-    Returns:
-        task_id string if found, None otherwise
-    """
+    """Read the task ID from the container label."""
     try:
         cmd = [
             "docker",

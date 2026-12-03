@@ -6,7 +6,13 @@ import { MarkdownLinkScope } from './markdownLinkScope'
 import { Fragment, createContext, memo, useContext, useMemo, useState } from 'react'
 import type { HTMLAttributes, OlHTMLAttributes, ReactNode } from 'react'
 import { Folder, Link2 } from 'lucide-react'
-import { Streamdown, defaultRemarkPlugins, type ExtraProps, type StreamdownProps } from 'streamdown'
+import {
+  Streamdown,
+  defaultRehypePlugins,
+  defaultRemarkPlugins,
+  type ExtraProps,
+  type StreamdownProps,
+} from 'streamdown'
 import remarkBreaks from 'remark-breaks'
 import 'streamdown/styles.css'
 import { Tooltip } from "../controls/Tooltip"
@@ -57,6 +63,8 @@ const tableMarkdownRehypePlugins = [
   ...createTableMarkdownRehypePlugins()!,
   rehypeAssistantAnnotations,
 ]
+// Only source containing an opening angle bracket can produce raw HTML nodes.
+const htmlMarkdownRehypePlugins = [defaultRehypePlugins.raw, ...tableMarkdownRehypePlugins]
 const STREAMING_DIAGRAM_LANGUAGES = new Map([
   ['weworkstreamingmermaid', 'mermaid'],
   ['weworkstreamingmmd', 'mmd'],
@@ -390,10 +398,16 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
         }
         return <AssistantMarkdownLink href={href}>{children}</AssistantMarkdownLink>
       },
-      img: ({ src, alt, node }: { src?: string | Blob; alt?: string } & ExtraProps) => (
+      img: ({
+        src,
+        alt,
+        title,
+        node,
+      }: { src?: string | Blob; alt?: string; title?: string } & ExtraProps) => (
         <AssistantMarkdownImage
           src={typeof src === 'string' ? src.trim() : undefined}
           alt={alt}
+          title={title}
           sourceLine={sourceLineAnchors ? node?.position?.start?.line : undefined}
         />
       ),
@@ -429,7 +443,11 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
                   lineNumbers={false}
                   urlTransform={transformMarkdownUrl}
                   components={components}
-                  rehypePlugins={tableMarkdownRehypePlugins}
+                  rehypePlugins={
+                    part.content.includes('<')
+                      ? htmlMarkdownRehypePlugins
+                      : tableMarkdownRehypePlugins
+                  }
                   remarkPlugins={remarkPlugins}
                 >
                   {variant === 'user'

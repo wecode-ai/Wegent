@@ -1655,7 +1655,7 @@ fn mcp_business_form_is_not_treated_as_tool_call_approval() {
 }
 
 #[test]
-fn prepare_wework_codex_home_links_user_auth() {
+fn prepare_wework_codex_home_does_not_import_native_auth() {
     let _lock = crate::test_env::lock();
     let root = unique_test_path("wework-codex-home-auth");
     let user_codex_home = root.join("user-codex");
@@ -1670,66 +1670,9 @@ fn prepare_wework_codex_home_links_user_auth() {
 
     prepare_wework_codex_home(&codex_home).expect("Codex home should be prepared");
 
-    let linked_auth = codex_home.join("auth.json");
-    assert!(linked_auth.is_file());
-    #[cfg(unix)]
-    assert_eq!(
-        fs::read_link(&linked_auth).expect("auth should be a symlink"),
-        source_auth
-    );
-
-    let _ = fs::remove_dir_all(root);
-}
-
-#[cfg(unix)]
-#[test]
-fn prepare_wework_codex_home_replaces_stale_auth_link() {
-    let _lock = crate::test_env::lock();
-    let root = unique_test_path("wework-codex-home-stale-auth");
-    let user_codex_home = root.join("user-codex");
-    let codex_home = root.join("wework-codex");
-    let source_auth = user_codex_home.join("auth.json");
-    let stale_source = root.join("missing-auth.json");
-    let linked_auth = codex_home.join("auth.json");
-    let _codex_home = EnvRestore::capture(CODEX_HOME_ENV);
-
-    fs::create_dir_all(source_auth.parent().expect("auth parent should exist"))
-        .expect("user Codex home should be created");
-    fs::create_dir_all(&codex_home).expect("WeWork Codex home should be created");
-    fs::write(&source_auth, br#"{"token":"shared"}"#).expect("auth should be written");
-    std::os::unix::fs::symlink(&stale_source, &linked_auth)
-        .expect("stale auth link should be created");
-    env::set_var(CODEX_HOME_ENV, &user_codex_home);
-
-    prepare_wework_codex_home(&codex_home).expect("Codex home should be prepared");
-
-    assert_eq!(
-        fs::read_link(&linked_auth).expect("auth should be a symlink"),
-        source_auth
-    );
-
-    let _ = fs::remove_dir_all(root);
-}
-
-#[test]
-fn prepare_wework_codex_home_skips_auth_link_when_subscription_disabled() {
-    let _lock = crate::test_env::lock();
-    let root = unique_test_path("wework-codex-home-subscription-off");
-    let user_codex_home = root.join("user-codex");
-    let codex_home = root.join("wework-codex");
-    let source_auth = user_codex_home.join("auth.json");
-    let _codex_home = EnvRestore::capture(CODEX_HOME_ENV);
-    let _subscription_env = EnvRestore::capture(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV);
-
-    fs::create_dir_all(source_auth.parent().expect("auth parent should exist"))
-        .expect("user Codex home should be created");
-    fs::write(&source_auth, br#"{"token":"shared"}"#).expect("auth should be written");
-    env::set_var(CODEX_HOME_ENV, &user_codex_home);
-    env::set_var(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV, "false");
-
-    prepare_wework_codex_home(&codex_home).expect("Codex home should be prepared");
-
     assert!(!codex_home.join("auth.json").exists());
+    assert!(source_auth.is_file());
+
     let _ = fs::remove_dir_all(root);
 }
 
@@ -1757,39 +1700,6 @@ fn prepare_wework_codex_home_removes_existing_link_when_subscription_disabled() 
     prepare_wework_codex_home(&codex_home).expect("Codex home should be prepared");
 
     assert!(!linked_auth.exists());
-    let _ = fs::remove_dir_all(root);
-}
-
-#[cfg(unix)]
-#[test]
-fn prepare_wework_codex_home_with_auth_removes_managed_link_for_router_mode() {
-    let _lock = crate::test_env::lock();
-    let root = unique_test_path("wework-codex-home-router-only");
-    let user_codex_home = root.join("user-codex");
-    let codex_home = root.join("wework-codex");
-    let source_auth = user_codex_home.join("auth.json");
-    let linked_auth = codex_home.join("auth.json");
-    let _codex_home = EnvRestore::capture(CODEX_HOME_ENV);
-    let _subscription_env = EnvRestore::capture(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV);
-
-    fs::create_dir_all(source_auth.parent().expect("auth parent should exist"))
-        .expect("user Codex home should be created");
-    fs::write(&source_auth, br#"{"token":"shared"}"#).expect("auth should be written");
-    env::set_var(CODEX_HOME_ENV, &user_codex_home);
-    env::set_var(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV, "true");
-
-    prepare_wework_codex_home_with_auth(&codex_home, true)
-        .expect("Codex home should link managed auth");
-    assert_eq!(
-        fs::read_link(&linked_auth).expect("auth should be a symlink"),
-        source_auth
-    );
-
-    prepare_wework_codex_home_with_auth(&codex_home, false)
-        .expect("Codex home should remove managed auth");
-    assert!(!linked_auth.exists());
-    assert!(source_auth.is_file());
-
     let _ = fs::remove_dir_all(root);
 }
 
@@ -3440,7 +3350,7 @@ fn thread_launch_params_always_include_space_routing() {
 }
 
 #[test]
-fn codex_full_access_permission_profile_is_applied_by_default() {
+fn codex_defaults_to_full_access_with_ai_review() {
     let request = ExecutionRequest::default();
     let launch_config = CodexLaunchConfig::default();
     let thread_start = thread_start_params(&request, &launch_config);
@@ -3453,11 +3363,12 @@ fn codex_full_access_permission_profile_is_applied_by_default() {
             params["permissions"],
             CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
         );
+        assert_eq!(params["approvalsReviewer"], "auto_review");
         assert_eq!(
             params["approvalPolicy"],
             json!({
                 "granular": {
-                    "sandbox_approval": false,
+                    "sandbox_approval": true,
                     "rules": false,
                     "skill_approval": false,
                     "request_permissions": false,
@@ -4107,6 +4018,29 @@ fn codex_launch_config_uses_persistent_browser_mcp_endpoint() {
     assert_eq!(
         config["mcp_servers"]["wework_browser"]["http_headers"]["X-Wework-Browser-Label"],
         "workspace-browser-task-123"
+    );
+    let mut local_only = ExecutionRequest {
+        task_id: String::new(),
+        ..ExecutionRequest::default()
+    };
+    local_only.extra.insert(
+        "runtimeLocalTaskId".into(),
+        json!("stand-in-chat-2300-role-worker"),
+    );
+    assert_eq!(
+        embedded_browser_label(&local_only).as_deref(),
+        Some("workspace-browser-stand-in-chat-2300-role-worker")
+    );
+    let mut bridged = ExecutionRequest {
+        task_id: "999".into(),
+        ..ExecutionRequest::default()
+    };
+    bridged
+        .extra
+        .insert("runtimeLocalTaskId".into(), json!("local-pane-1"));
+    assert_eq!(
+        embedded_browser_label(&bridged).as_deref(),
+        Some("workspace-browser-local-pane-1")
     );
     assert!(!launch_config
         .env
@@ -5019,6 +4953,35 @@ fn owner_identity_uses_native_guardian_without_bypassing_tool_review() {
         .unwrap()
         .contains(external_work::SOURCE_CONTENT_INSTRUCTIONS));
     assert!(!codex_has_full_access(&request));
+    let owner_request = ExecutionRequest {
+        owner_stand_in_chat: true,
+        ..request.clone()
+    };
+    assert_eq!(
+        codex_runtime_permission_profile(&owner_request),
+        codex_runtime_permission_profile(&ExecutionRequest::default()),
+    );
+    assert_eq!(
+        codex_runtime_approval_policy(&owner_request),
+        codex_runtime_approval_policy(&ExecutionRequest::default()),
+    );
+    assert_eq!(
+        turn_start_params("thread", &owner_request, &launch, Vec::new())["approvalsReviewer"],
+        "auto_review"
+    );
+    let mcp_approval = codex_mcp_tool_approval(&owner_request);
+    assert!(mcp_approval.auto_approve(&json!({"params":{"serverName":"wework_browser"}})));
+    assert!(!mcp_approval.auto_approve(&json!({"params":{"serverName":"wework_stand_in"}})));
+    assert!(!mcp_approval.auto_approve(&json!({"params":{}})));
+    let mut explicit_request = owner_request.clone();
+    explicit_request.extra.insert(
+        "runtime_permission_profile".into(),
+        json!(CODEX_WORKSPACE_PERMISSION_PROFILE),
+    );
+    assert_eq!(
+        codex_runtime_permission_profile(&explicit_request),
+        CODEX_WORKSPACE_PERMISSION_PROFILE,
+    );
     assert!(launch.config_overrides.contains(
         &"mcp_servers.wework_stand_in.tools.schedule_task.approval_mode=\"writes\"".into()
     ));

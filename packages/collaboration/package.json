@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./weworkLinks": "./src/weworkLinks.ts",
     "./platform-task-continuation": "./src/platform-task-continuation.ts",
+    "./workbench-layout": "./src/workbench-layout.ts",
     "./tailwind-preset": "./tailwind-preset.js",
     ".": {
       "types": "./src/index.ts",

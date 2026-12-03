@@ -35,11 +35,7 @@ const getAssistantMarks = () =>
   evaluate(`performance.getEntriesByType('mark').map(entry => entry.name)
     .filter(name => name.startsWith('wework:assistant-'))`)
 
-export async function verifyAssistantPreferenceGate(
-  control,
-  preferencesFile,
-  completeAccountSetup
-) {
+export async function verifyAssistantPreferenceGate(control, preferencesFile) {
   const gates = runtimeTransportGates(control)
   const original = `${preferencesFile}.assistant-e2e-original`
   const preferencesRead = {
@@ -106,7 +102,6 @@ export async function verifyAssistantPreferenceGate(
     await gates.wait(preferencesRead.id)
     await assertGateClosed(loading)
     await gates.reset(retain)
-    await completeAccountSetup?.()
     await control.command('waitFor', workspace, { visible: true })
   } finally {
     try {

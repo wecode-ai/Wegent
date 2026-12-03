@@ -1,3 +1,4 @@
+import type { ScrollableMessageAreaProps } from '@wegent/collaboration/conversation'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
 import { standInConversationTaskId, type StandInConversationScope } from '@/api/personalStandIn'
 import { useWorkbenchTaskReminders } from '@/features/workbench/runtimeTaskReminders'
@@ -6,7 +7,10 @@ import type { StandInExecutorApi } from '@/api/standIn'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
-import { applyRuntimeConversationAction } from '@/features/workbench/runtimeConversationCache'
+import {
+  applyRuntimeConversationAction,
+  removeRuntimeConversationTurn,
+} from '@/features/workbench/runtimeConversationCache'
 import { useRuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
 import { WorkbenchContext } from '@/features/workbench/useWorkbench'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
@@ -53,6 +57,7 @@ export function StandInConversation({
   hasPendingWork = false,
   draftRequest,
   onDraftRequestConsumed,
+  timelineItem,
   contentFooter,
   templates,
   showTemplates,
@@ -75,6 +80,7 @@ export function StandInConversation({
   hasPendingWork?: boolean
   draftRequest?: { id: number; text: string }
   onDraftRequestConsumed?(id: number): void
+  timelineItem?: ScrollableMessageAreaProps['timelineItem']
   contentFooter?: ReactNode
   templates?(composerTarget: HTMLElement | null, visible: boolean): ReactNode
   showTemplates?: boolean
@@ -91,15 +97,15 @@ export function StandInConversation({
   const [recordOpened] = useState(createStandInOpenedReceipt)
   const openedIdentity = roleId ? 'role' : 'primary'
   const { t } = useTranslation('common')
-  const taskId = standInConversationTaskId(userId, roleId, scope)
-  const [owner, setOwner] = useState(() => createConversationSource(api, deviceId, taskId))
-  if (owner.api !== api || owner.deviceId !== deviceId || owner.taskId !== taskId) {
-    const sameConversation = owner.deviceId === deviceId && owner.taskId === taskId
+  const identityTaskId = standInConversationTaskId(userId, roleId, scope)
+  const [owner, setOwner] = useState(() => createConversationSource(api, deviceId, identityTaskId))
+  if (owner.api !== api || owner.deviceId !== deviceId || owner.taskId !== identityTaskId) {
+    const sameConversation = owner.deviceId === deviceId && owner.taskId === identityTaskId
     setOwner(
       createConversationSource(
         api,
         deviceId,
-        taskId,
+        identityTaskId,
         sameConversation ? owner.resource.getSnapshot().data : undefined
       )
     )
@@ -129,10 +135,13 @@ export function StandInConversation({
           error: t('standIn.errors.conversation_profile_model_unavailable'),
         }
       : modelControls
-  const aliases = getUnambiguousWorkbenchDeviceAliases(workbench?.state.devices ?? [])
+  const devices = workbench?.state.devices
+  const aliases = useMemo(() => getUnambiguousWorkbenchDeviceAliases(devices ?? []), [devices])
+  const chatStream = (services ?? workbench?.services)?.chatStream
+  const observedTaskId = resource.getSnapshot().data?.taskId ?? identityTaskId
   const pipelineTask = taskReminderItems.find(
     item =>
-      item.address.taskId === taskId &&
+      item.address.taskId === observedTaskId &&
       (aliases.get(item.address.deviceId) ?? item.address.deviceId) ===
         (aliases.get(deviceId) ?? deviceId)
   )
@@ -140,13 +149,42 @@ export function StandInConversation({
   const subscribe = useCallback(
     (listener: () => void) => {
       const release = resource.subscribe(listener, persistedTaskExists)
+      const releaseWorkChanged = chatStream?.subscribe({
+        onRuntimeWorkChanged: event => {
+          const current = resource.getSnapshot().data?.taskId ?? identityTaskId
+          if (event.taskId !== current) return
+          if (
+            event.deviceId &&
+            (aliases.get(event.deviceId) ?? event.deviceId) !== (aliases.get(deviceId) ?? deviceId)
+          )
+            return
+          void resource.reload()
+        },
+      })
       recordOpened('conversation', openedIdentity, active)
-      return release
+      return () => {
+        releaseWorkChanged?.()
+        release()
+      }
     },
-    [resource, persistedTaskExists, recordOpened, openedIdentity, active]
+    [
+      resource,
+      persistedTaskExists,
+      chatStream,
+      aliases,
+      deviceId,
+      identityTaskId,
+      recordOpened,
+      openedIdentity,
+      active,
+    ]
   )
   const snapshot = useSyncExternalStore(subscribe, resource.getSnapshot, resource.getSnapshot)
-  const address = snapshot.data
+  const taskId = snapshot.data?.taskId ?? identityTaskId
+  const address =
+    snapshot.status !== 'ready' && !persistedTaskExists && snapshot.data?.address
+      ? null
+      : snapshot.data?.address
   const roleBranches = useMemo(
     () =>
       createAsyncResource(
@@ -175,9 +213,14 @@ export function StandInConversation({
   const error = snapshot.status === 'error' ? getStandInErrorMessage(snapshot.error) : null
   const setAddress = useCallback(
     (value: RuntimeTaskAddress | null) => {
-      resource.update(() => value)
+      const previousAddress = resource.getSnapshot().data?.address
+      resource.update(previous => ({
+        taskId: value?.taskId ?? previous?.taskId ?? identityTaskId,
+        address: value,
+      }))
+      if (!value && previousAddress) void resource.reload()
     },
-    [resource]
+    [resource, identityTaskId]
   )
   const failureNotice = error ? (
     <div role="alert" className="p-5 text-sm text-error">
@@ -251,12 +294,13 @@ export function StandInConversation({
       )
     ) : (
       <TemporaryChatPanel
-        key={taskId}
+        key={identityTaskId}
         currentProject={null}
         source={null}
-        instanceId={`stand-in:${deviceId}:${taskId}`}
+        instanceId={`stand-in:${deviceId}:${identityTaskId}`}
         testId="stand-in-conversation"
         draftRequest={draftRequest}
+        timelineItem={timelineItem}
         contentFooter={
           <>
             {address && (
@@ -382,7 +426,18 @@ export function StandInConversation({
               attachments: localRuntimeAttachments(options.attachments),
               clientUserMessageId: options.optimisticUserMessage.id,
             })
-            lifecycleStore.sendAccepted(target)
+            if (result.taskId !== target.taskId) {
+              removeRuntimeConversationTurn(target, {
+                clientUserMessageId: options.optimisticUserMessage.id,
+              })
+              lifecycleStore.sendRejected(target)
+              applyRuntimeConversationAction(result, {
+                type: 'user_added',
+                message: options.optimisticUserMessage,
+              })
+              lifecycleStore.sendRequested(result)
+            }
+            lifecycleStore.sendAccepted(result)
             setAddress(result)
             return result
           } catch (cause) {
@@ -424,23 +479,27 @@ function createConversationSource(
   api: StandInExecutorApi,
   deviceId: string,
   taskId: string,
-  initialData?: RuntimeTaskAddress | null
+  initialData?: { taskId: string; address: RuntimeTaskAddress | null }
 ) {
-  const resource = createAsyncResource<RuntimeTaskAddress | null>(
+  const resource = createAsyncResource<{ taskId: string; address: RuntimeTaskAddress | null }>(
     JSON.stringify(['stand-in-conversation', deviceId, taskId]),
     async () => {
-      const result = await api.readTask(deviceId, taskId)
-      return result.task
-        ? {
-            deviceId: result.deviceId ?? deviceId,
-            taskId,
-            runtime: result.task.runtime,
-            threadId: result.task.threadId,
-            workspacePath: result.task.workspacePath,
-            workspaceKind: result.task.workspaceKind,
-            runtimeHandle: result.task.runtimeHandle,
-          }
-        : null
+      const result = await api.readTask(deviceId, taskId, { resolveIdentityConversation: true })
+      const resolvedTaskId = result.task?.taskId ?? result.conversationTaskId ?? taskId
+      return {
+        taskId: resolvedTaskId,
+        address: result.task
+          ? {
+              deviceId: result.deviceId ?? deviceId,
+              taskId: resolvedTaskId,
+              runtime: result.task.runtime,
+              threadId: result.task.threadId,
+              workspacePath: result.task.workspacePath,
+              workspaceKind: result.task.workspaceKind,
+              runtimeHandle: result.task.runtimeHandle,
+            }
+          : null,
+      }
     },
     { initialData }
   )

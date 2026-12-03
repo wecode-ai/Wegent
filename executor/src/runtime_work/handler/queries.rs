@@ -9,11 +9,20 @@ impl RuntimeWorkRpcHandler {
     pub(super) fn get_task(&self, payload: &Value) -> Result<Value, AppIpcError> {
         let task_id = runtime_task_id(payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+        let resolve_identity = payload["resolveIdentityConversation"] == true;
+        let task_id = if resolve_identity {
+            self.store.identity_conversation_target(&task_id)
+        } else {
+            task_id
+        };
         let link = self
             .store
             .get_task_summary(&task_id)
             .filter(|link| !self.archived_link_is_deleted(link));
         let Some(mut link) = link else {
+            if resolve_identity {
+                return Ok(json!({"success": true, "task": null, "conversationTaskId": task_id}));
+            }
             return Ok(json!({
                 "success": false,
                 "code": "task_not_found",
@@ -56,12 +65,15 @@ impl RuntimeWorkRpcHandler {
                         | "modelSelection"
                         | "model_selection"
                         | "origin"
+                        | "cloudProjectId"
+                        | "cloud_project_id"
                         | "changeRequests"
                         | "queuePosition"
                         | "modelProviderRouting"
                         | "quotaWait"
                         | "connectionEventSubscriptions"
                         | "startupFailure"
+                        | "standInIdentityHistorical"
                         | super::stand_in_task_permissions::TASK_PERMISSIONS
                 )
             });
@@ -213,11 +225,9 @@ impl RuntimeWorkRpcHandler {
         if prefer_cached && !pending_only {
             self.reconcile_codex_threads_after_cached_list();
         }
-        let mut response = json!({
-            "success": true,
-            "workspaces": workspaces,
-            "coverage": {"authorized_index_complete":catalog_complete,"unavailable_reasons":if catalog_complete {json!({})} else {json!({"native_catalog_unavailable":1})}},
-        });
+        let mut response = json!({"success": true});
+        response["workspaces"] = Value::Array(workspaces);
+        response["coverage"] = json!({"authorized_index_complete":catalog_complete,"unavailable_reasons":if catalog_complete {json!({})} else {json!({"native_catalog_unavailable":1})}});
         if pending_only {
             let users = crate::local::app_ipc::human_request_viewer_ids(
                 payload,
@@ -480,10 +490,8 @@ impl RuntimeWorkRpcHandler {
         }
         // A refresh can replace the linked provider session before publishing.
         let directory = snapshot_directory();
-        let cleanup = self.transcript_transfer_cleanup.clone();
         super::super::transcript_work::run(move |cancellation| {
             cancellation.check()?;
-            cleanup.run_if_due(&runtime_directory, Instant::now());
             transcript_transport::encode_cancellable(&directory, response, cancellation)
         })
         .await
@@ -910,7 +918,7 @@ impl RuntimeWorkRpcHandler {
         )
         .await;
         let CodexTranscriptPage {
-            thread,
+            mut thread,
             before_cursor: page_before_cursor,
             after_cursor: page_after_cursor,
         } = match transcript_page {
@@ -1003,6 +1011,19 @@ impl RuntimeWorkRpcHandler {
                 return Err(error.0);
             }
         };
+        for turn in thread["turns"].as_array_mut().into_iter().flatten() {
+            let children = super::super::transcript::unsettled_children_of_interrupted_turn(turn);
+            for id in children {
+                if let Ok(snapshot) = self
+                    .read_codex_recent_turns_with_client(&codex_client, &id)
+                    .await
+                {
+                    if let Some(status) = snapshot.inactive_subagent_status() {
+                        turn["childTerminalStatuses"][id] = json!(status);
+                    }
+                }
+            }
+        }
         let handler = self.clone();
         let input = super::queries_projection::TranscriptProjectionInput {
             payload,

@@ -751,6 +751,7 @@ async function change(
 }
 
 function PlatformHarness({
+  onInvitedIssueViewed,
   accountScope = 'backend:account-7',
   templateStore,
   projectTemplateRequest,
@@ -780,6 +781,7 @@ function PlatformHarness({
   loadProjectCollaborationGroupGenerationModels,
   capabilities = { automation: false, dingtalkAitable: false },
 }: {
+  onInvitedIssueViewed?(): void
   accountScope?: string
   templateStore?: CollaborationPlatformHostAdapter['templateStore']
   projectTemplateRequest?: CollaborationPlatformHostAdapter['projectTemplateRequest']
@@ -811,6 +813,7 @@ function PlatformHarness({
 }) {
   const [location, setLocation] = useState(start)
   const host: CollaborationPlatformHostAdapter = {
+    onInvitedIssueViewed,
     accountScope,
     templateStore,
     projectTemplateRequest,
@@ -1952,6 +1955,49 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(api.projects.list).toHaveBeenCalledTimes(2)
   })
 
+  it.each(['Owner', 'project-only'])(
+    'keeps the resolved project workspace scope while navigation results arrive separately (%s)',
+    async role => {
+      const sharedProject = {
+        ...project,
+        workspace_context: { id: workspace.id, public_id: 'workspace-public', name: workspace.name },
+      }
+      const { api } = createApi({
+        initialProjects: [sharedProject],
+        initialWorkspaces: role === 'Owner' ? [workspace] : [],
+      })
+      const start = { ...initialLocation, workspaceId: workspace.id, projectId: project.id }
+      const renderProject = ({ workspace: context }: CollaborationProjectRendererContext) => (
+        <output data-testid="project-workspace-role">
+          {context && 'access_role' in context ? context.access_role : 'project-only'}
+        </output>
+      )
+      const page = (refreshKey: string) => (
+        <PlatformHarness api={api} start={start} renderProject={renderProject} refreshKey={refreshKey} />
+      )
+      await render(page('initial'))
+      const renderedProject = byTestId('project-workspace-role')
+      expect(renderedProject.textContent).toBe(role)
+
+      let finishProjectLoad!: (value: CollaborationProject[]) => void
+      vi.mocked(api.projects.list).mockImplementationOnce(
+        () => new Promise(resolve => (finishProjectLoad = resolve))
+      )
+      let finishWorkspaceLoad!: (value: CollaborationWorkspace[]) => void
+      vi.mocked(api.workspaces!.list).mockImplementationOnce(
+        () => new Promise(resolve => (finishWorkspaceLoad = resolve))
+      )
+      await render(page('refresh'))
+      expect(byTestId('project-workspace-role')).toBe(renderedProject)
+
+      await act(async () => finishProjectLoad([sharedProject]))
+      expect(byTestId('project-workspace-role').textContent).toBe(role)
+
+      await act(async () => finishWorkspaceLoad([]))
+      expect(byTestId('project-workspace-role').textContent).toBe('project-only')
+    }
+  )
+
   it('closes compact navigation after selecting a destination or pressing Escape', async () => {
     const { api } = createApi()
     await render(<PlatformHarness api={api} />)
@@ -2404,7 +2450,6 @@ describe('CollaborationPlatformApp real component flow', () => {
     await click(byTestId('collaboration-project-create-add-collaborator'))
     await click(portalByTestId('collaboration-project-create-member-' + member.user_id))
     expect(container.querySelector('[aria-label="取消 ' + member.user_name + '"]')).toBeTruthy()
-    await click(byTestId('collaboration-project-create-add-collaborator'))
     expect(
       document.body.querySelector(
         '[data-testid="collaboration-project-create-member-' + member.user_id + '"]'
@@ -2470,7 +2515,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     await click(byTestId('collaboration-project-create-add-collaborator'))
     await click(portalByTestId('collaboration-project-create-member-' + member.user_id))
     await change(byTestId('collaboration-project-name-input') as HTMLInputElement, project.name)
-    await click(byTestId('collaboration-project-create-add-collaborator'))
+    expect(portalByTestId('collaboration-project-create-collaborator-menu')).toBeTruthy()
     await click(byTestId('collaboration-project-create-confirm'))
     expect(api.projects.create).toHaveBeenCalledOnce()
     expect(byTestId('collaboration-project-create-add-collaborator').matches(':disabled')).toBe(
@@ -5677,6 +5722,22 @@ describe('CollaborationPlatformApp real component flow', () => {
   it.each(['pending', 'denied'])(
     'opens an invited Issue while project navigation is %s',
     async mode => {
+      const onInvitedIssueViewed = vi.fn()
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+      const intersections = new Map<Element, IntersectionObserverCallback>()
+      vi.stubGlobal(
+        'IntersectionObserver',
+        class {
+          constructor(private callback: IntersectionObserverCallback) {}
+          observe(element: Element) {
+            intersections.set(element, this.callback)
+          }
+          unobserve(element: Element) {
+            intersections.delete(element)
+          }
+          disconnect() {}
+        }
+      )
       const invited = { ...issue, invited_only: true, can_edit: true }
       const { api } = createApi({
         initialWorkspaces: [],
@@ -5694,6 +5755,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       await render(
         <PlatformHarness
           api={api}
+          onInvitedIssueViewed={onInvitedIssueViewed}
           start={{
             ...initialLocation,
             workspaceId: workspace.id,
@@ -5705,6 +5767,15 @@ describe('CollaborationPlatformApp real component flow', () => {
       expect(byTestId('cloud-todo-add-collaborator').hasAttribute('disabled')).toBe(false)
       expect(byTestId('collaboration-issue-comment')).toBeTruthy()
       expect(api.issues.get).toHaveBeenCalledWith(issue.id)
+      const panel = byTestId('collaboration-root')
+      const intersect = intersections.get(panel)
+      expect(intersect).toBeDefined()
+      expect(onInvitedIssueViewed).not.toHaveBeenCalled()
+      const entry = { isIntersecting: true, intersectionRatio: 1 } as IntersectionObserverEntry
+      intersect!([entry], {} as IntersectionObserver)
+      intersect!([entry], {} as IntersectionObserver)
+      expect(onInvitedIssueViewed).toHaveBeenCalledExactlyOnceWith()
+      visibility.mockRestore()
       expect(api.executions.list).not.toHaveBeenCalled()
     }
   )

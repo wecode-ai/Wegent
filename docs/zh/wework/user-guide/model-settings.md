@@ -6,13 +6,15 @@ sidebar_position: 19
 
 在 **设置 → 模型** 中管理任务使用的模型。
 
-<!-- ui-source: src/components/settings/ModelSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/ModelSettingsPage.tsx -->
 
 <a id="model-controls"></a>
 
 ## 模型页逐项操作
 
 从 **左下角账户菜单 → 设置 → 个人 → 模型** 进入；任务输入区的模型选择器只选择模型，不是服务商配置表单。
+
+新设备上的 Codex 账号需在 **Codex 订阅 → 管理账号 → 登录** 中手动登录。选择“登录”后，在系统浏览器中完成授权。
 
 在已有会话中，通过 **任务输入区 → 模型选择器 → 选择模型 → 切换模型** 确认后，下一条消息使用新模型。
 OpenAI 账号、自定义和云端模型之间切换也保留原会话、草稿及工作区面板，不会另建引用会话。

@@ -11,7 +11,7 @@ export function conversationReferenceReadEvents(request, callId) {
   const selection = selectMcpToolRequest(
     request,
     'read_conversation',
-    { conversation_id: id, limit: 50 },
+    { conversation_id: id, count: 50 },
     'mcp__wework_control__read_conversation'
   )
   if (selection.mode === 'search') return toolSearchResponseEvents(`${callId}-search`, selection)

@@ -388,7 +388,9 @@ safe failure categories under `parent-python-downloads-failed`, including descri
 without credentials or download addresses.
 Linux Core balancing avoids colocating Python startup with checkpoints observed during descriptor
 timeouts, including `stand-in-cli`, `quota-recovery`, `permission-modes`, `model-routing`,
-`human-interactions`, and `runtime-task-queue`.
+`human-interactions`, and `runtime-task-queue`. Core shard 5 hit a response-header timeout
+while `desktop-device-identity`, `stand-in`, and `goal-state-sync` were running. Balancing
+also separates those checkpoints from Python startup.
 Long history hydration polls use `performanceSnapshot` with `collectMemory: false`
 to avoid forced GC on every poll; final memory assertions retain full sampling.
 Timeout diagnostics include the last snapshot. After upstream #4146 bounded isolated
@@ -835,6 +837,20 @@ The plugin scenario dynamically creates an isolated local Codex marketplace and 
 The memory scenario is macOS-only. It keeps the bottom Terminal mounted, executes a development task through a real Codex tool call, then streams a long response containing Markdown, tables, and TypeScript code into the real Electron renderer. The test first waits for the renderer-process memory baseline to stabilize, then samples the aggregate physical footprint of associated Electron renderer processes every 500 milliseconds. Each sample also forces renderer garbage collection through the Electron DevTools Protocol and reads actual JS heap usage. It writes the samples, DOM node counts, active-assistant content summary, and aggregate metrics to `memory-growth.json`; the gate does not include the main Wework process. The default gates limit physical-footprint peak growth to 384 MiB, settled growth after completion to 232 MiB, the full physical-footprint range within the settled window to 16 MiB, and the post-GC JS heap peak across the workload to 200 MiB. The DOM gate checks the settled window after virtual-list convergence and allows at most 576 additional nodes relative to baseline by default. Transient peaks during streaming remain in the diagnostics but do not treat pre-convergence rendering as a leak. The limits can be adjusted with `WEWORK_E2E_MEMORY_MAX_PEAK_GROWTH_KIB`, `WEWORK_E2E_MEMORY_MAX_SETTLED_GROWTH_KIB`, `WEWORK_E2E_MEMORY_MAX_SETTLED_DOM_NODE_GROWTH`, and `WEWORK_E2E_MEMORY_MAX_JS_HEAP_BYTES`. For focused very-long-stream reproduction, use `WEWORK_E2E_MEMORY_SECTION_COUNT` and `WEWORK_E2E_MEMORY_CHUNK_DELAY_MS` to configure response sections and chunk delay. The completion budget remains fixed at 30 seconds and cannot be relaxed through an environment variable.
 
 The concurrent-memory scenario is also macOS-only. It creates and holds 10 Responses streams at the same time, samples the process-group physical footprint for the Wework main process, Electron renderer/GPU/network processes, Executor processes, and the Codex app-server, and writes the evidence to `concurrent-memory.json`. Relative to the stable baseline, both the peak and active settled plateau may grow by at most 320 MiB, while the settled sampling window may vary by at most 64 MiB. The limits can be adjusted with `WEWORK_E2E_CONCURRENT_MEMORY_MAX_PEAK_GROWTH_KIB`, `WEWORK_E2E_CONCURRENT_MEMORY_MAX_SETTLED_GROWTH_KIB`, and `WEWORK_E2E_CONCURRENT_MEMORY_MAX_SETTLED_SAMPLE_RANGE_KIB`. The scenario also switches between the first and last tasks and waits for each task's prompt content to reappear.
+
+### Verify a desktop conversation with a real model
+
+Run this from a local terminal with a visible desktop.
+
+```bash
+pnpm --filter wework e2e:desktop --segment model-compatibility --real-model MODEL_ID
+```
+
+Replace `MODEL_ID` with the model ID used by the model picker. The command starts an isolated Wework instance using the ChatGPT sign-in, custom model configuration, or Wegent cloud connection saved on this device. The main instance can be closed. On the first run, macOS may ask whether the test application can access Keychain. Choose **Always Allow** to reuse that authorization for the same test application. macOS may ask again if the application signature changes.
+
+The test uses an isolated workspace and random values to verify conversation, follow-ups, MCP tool calls, skills, file editing, context recall after manual compaction, and image understanding. The selected service receives the test prompts and synthetic fixtures and may charge against its quota. Repeat `--real-model MODEL_ID` to verify multiple models in one run.
+
+The terminal reports each check, input, cached input, output, and reasoning tokens, and the cache hit rate. The per-turn rate divides cached input tokens by input tokens. The model summary weights all measured turns by input tokens. The runtime records missing cache details as zero. The report lists turns without usage data and counts measured turns in the model summary. The runner removes its temporary result directory after printing the report. On macOS it keeps the signature-verified test application in its cache. Omit `--real-model` to run the mock-model version used by CI.
 
 ## Responses API Mock
 

@@ -11,7 +11,7 @@ import { newStandInRole, type PersonalStandInSettings } from '@/api/personalStan
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { DeviceInfo } from '@/types/api'
 import type { CloudWorkCheckStatus } from '@/types/workbench'
-import { createAssistantSourcesModel } from '@/features/collaboration-exp/assistant/assistantSourcesModel'
+import { createAssistantSourcesModel } from '../../../dsh/ui-collaboration-exp/src/assistant/assistantSourcesModel'
 import { PersonalAssistantAccountSetup } from './PersonalAssistantAccountSetup'
 import {
   collectPersonalAssistantDefinitionBackups,
@@ -833,3 +833,138 @@ test.each([false, true])(
     ])
   }
 )
+
+test('proposal projection aligns local drafts with cloud definitions without phantom add/remove diffs', async () => {
+  const devRole = {
+    ...newStandInRole('dev-mac', 'dev-role'),
+    name: 'Dev Role',
+    prompt: 'Local dev prompt',
+    enabled: true,
+  }
+  const orphanRole = {
+    ...newStandInRole('stale-unknown-device', 'orphan-role'),
+    name: 'Orphan Legacy Role',
+    prompt: 'Old orphan prompt',
+    enabled: true,
+  }
+  const createdRole = {
+    ...newStandInRole('dev-mac', 'created-role'),
+    name: 'Created Role',
+    prompt: 'Fresh role prompt',
+    enabled: true,
+  }
+  const rawDevice: PersonalStandInSettings = {
+    userId: 7,
+    executionDeviceId: 'dev-mac',
+    version: 10,
+    primary: { enabled: true, prompt: 'Stale local primary prompt', preferences: '' },
+    roles: [devRole, orphanRole],
+  }
+  const currentAccount: PersonalAssistantAccount = {
+    ...account,
+    definitions: [
+      {
+        roleId: '@primary',
+        team: makeTeam('Default'),
+        bot: {
+          metadata: account.defaultTeamRef,
+          spec: { execution_policy: { mode: 'local', environment_id: 'dev-mac' } },
+        },
+        ghost: { spec: { systemPrompt: 'Cloud primary prompt' } },
+      },
+      {
+        roleId: devRole.id,
+        team: makeTeam('Dev Role'),
+        bot: {
+          metadata: { name: 'dev-role-bot', namespace: 'default' },
+          spec: { execution_policy: { mode: 'local', environment_id: 'dev-mac' } },
+        },
+        ghost: { spec: { systemPrompt: 'Cloud dev prompt' } },
+      },
+      {
+        roleId: 'prod-role',
+        team: makeTeam('Prod Role'),
+        bot: {
+          metadata: { name: 'prod-role-bot', namespace: 'default' },
+          spec: { execution_policy: { mode: 'local', environment_id: 'prod-mac' } },
+        },
+        ghost: { spec: { systemPrompt: 'Prod duties' } },
+      },
+    ],
+  }
+  const workspaceProposal = {
+    id: 'proposal-workspace',
+    summary: 'Update Dev Role workspace',
+    status: 'pending' as const,
+    settings: {
+      ...rawDevice,
+      roles: [
+        {
+          ...devRole,
+          workspace: {
+            projectKey: 'demo-repo',
+            executionMode: 'git_worktree' as const,
+            branch: 'main',
+          },
+        },
+        orphanRole,
+      ],
+    },
+  }
+  const addRemoveProposal = {
+    id: 'proposal-add-remove',
+    summary: 'Replace Dev Role with Created Role',
+    status: 'pending' as const,
+    settings: {
+      ...rawDevice,
+      roles: [orphanRole, createdRole],
+    },
+  }
+  const rawPersonalGet = vi.fn(async () => rawDevice)
+  const rawProposal = vi
+    .fn()
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce(workspaceProposal)
+    .mockResolvedValueOnce(addRemoveProposal)
+  const api = personalAssistantDeviceSettings(
+    {
+      personalAssistantAccountApi: { updateDefinitions: vi.fn() },
+      standInApi: {
+        personalGet: rawPersonalGet,
+        proposal: rawProposal,
+      },
+    } as unknown as WorkbenchServices,
+    () => currentAccount,
+    vi.fn(),
+    '',
+    deviceId => deviceId === 'dev-mac' || deviceId === 'prod-mac'
+  ).standInApi!
+
+  expect(await api.proposal(7, 'dev-mac')).toBeNull()
+  expect(rawPersonalGet).not.toHaveBeenCalled()
+
+  const projectedCurrent = await api.personalGet(7, 'dev-mac')
+  const projectedWorkspaceProposal = await api.proposal(7, 'dev-mac')
+  expect(projectedWorkspaceProposal).not.toBeNull()
+  expect(projectedWorkspaceProposal!.settings.primary).toEqual(projectedCurrent.primary)
+  expect(projectedWorkspaceProposal!.settings.roles.map(r => r.id)).toEqual([
+    'dev-role',
+    'prod-role',
+  ])
+  expect(projectedWorkspaceProposal!.settings.roles.find(r => r.id === 'prod-role')).toEqual(
+    projectedCurrent.roles.find(r => r.id === 'prod-role')
+  )
+  expect(
+    projectedWorkspaceProposal!.settings.roles.find(r => r.id === 'dev-role')?.workspace
+  ).toEqual({
+    projectKey: 'demo-repo',
+    executionMode: 'git_worktree',
+    branch: 'main',
+  })
+
+  const projectedAddRemove = await api.proposal(7, 'dev-mac')
+  expect(projectedAddRemove!.settings.roles.map(r => r.id)).toEqual(['created-role', 'prod-role'])
+  expect(projectedAddRemove!.settings.roles.find(r => r.id === 'prod-role')).toEqual(
+    projectedCurrent.roles.find(r => r.id === 'prod-role')
+  )
+})

@@ -16,8 +16,13 @@ pub(super) fn manual_proposal_on(
     role: Option<&str>,
 ) -> Result<Value, TaskRuntimeError> {
     let mut proposal = get_item_from(connection, &proposal_key(user, role), "stand_in_proposal")?
-        .map(|row| row.metadata)
-        .filter(|value| value["status"] == "pending")
+        .filter(|row| row.metadata["status"] == "pending")
+        .map(|row| {
+            let mut proposal = row.metadata;
+            // The same slot is overwritten for each new proposal.
+            proposal["createdAt"] = json!(row.updated_at);
+            proposal
+        })
         .unwrap_or(Value::Null);
     if proposal.is_object() {
         super::personal_stand_in::migrate_personal_settings(&mut proposal["settings"])?;
@@ -26,7 +31,7 @@ pub(super) fn manual_proposal_on(
 }
 
 fn preserve_owner_choices(before: &Value, draft: &mut Value) {
-    const OWNER_CHOICES: &[&str] = &["selfLearningEnabled", "taskPermissions"];
+    const OWNER_CHOICES: &[&str] = &["selfLearningEnabled", "taskPermissions", "reviewModel"];
     fn preserve(before: &Value, draft: &mut Value) {
         if let Some(fields) = draft.as_object_mut() {
             for key in OWNER_CHOICES {
@@ -145,8 +150,9 @@ impl LocalTaskStore {
         connection.execute_batch(
             "ROLLBACK TO validate_stand_in_proposal; RELEASE validate_stand_in_proposal",
         )?;
-        let proposal = json!({"id":Uuid::new_v4().to_string(),"userId":user,"roleId":role,"summary":summary,"settings":settings,"status":"pending","continuation":continuation});
-        connection.execute("INSERT INTO loop_items (id,resource_type,metadata,created_at,updated_at) VALUES (?1,'stand_in_proposal',?2,?3,?3) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,updated_at=excluded.updated_at", params![proposal_key(user,role),proposal.to_string(),now()])?;
+        let created_at = now();
+        let proposal = json!({"createdAt":created_at,"id":Uuid::new_v4().to_string(),"userId":user,"roleId":role,"summary":summary,"settings":settings,"status":"pending","continuation":continuation});
+        connection.execute("INSERT INTO loop_items (id,resource_type,metadata,created_at,updated_at) VALUES (?1,'stand_in_proposal',?2,?3,?3) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,updated_at=excluded.updated_at", params![proposal_key(user,role),proposal.to_string(),created_at])?;
         connection.commit()?;
         Ok(proposal)
     }
@@ -517,5 +523,123 @@ mod tests {
         assert!(store
             .propose_stand_in_settings(7, "mac", None, "Change main preferences", settings)
             .is_ok());
+    }
+
+    #[test]
+    fn workspace_proposals_validate_fields_and_preserve_legacy_primary_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
+        let mut initial = store.personal_stand_in(7, "mac").unwrap();
+        initial["primary"] = json!({
+            "enabled": true,
+            "prompt": "",
+            "preferences": "",
+            "workspace": {
+                "projectKey": "legacy-primary",
+                "workspacePath": "/legacy/path",
+                "executionMode": "current_workspace"
+            },
+            "model": null,
+            "modelOptions": null,
+            "goalMode": null
+        });
+        let mut role_a = crate::task_runtime::personal_stand_in::empty_role("dev", "mac");
+        role_a["name"] = json!("Dev");
+        let mut role_b = crate::task_runtime::personal_stand_in::empty_role("review", "mac");
+        role_b["name"] = json!("Review");
+        initial["roles"] = json!([role_a, role_b]);
+        let saved = store.save_personal_stand_in(7, "mac", initial).unwrap();
+        assert_eq!(
+            saved["primary"]["workspace"],
+            json!({"projectKey": "legacy-primary", "executionMode": "current_workspace"})
+        );
+
+        let mut draft = saved.clone();
+        draft["primary"]["workspace"] = Value::Null;
+        draft["roles"][0]["workspace"] = json!({
+            "projectKey": "local-worktree-repo",
+            "executionMode": "git_worktree",
+            "branch": "develop"
+        });
+        draft["roles"][0]["modelOptions"] = json!({"reasoningEffort": "high"});
+        draft["roles"][0]["taskPermissions"] = json!({"permissionMode": "full-access"});
+        draft["roles"][1]["workspace"] = json!({
+            "projectKey": "local-worktree-repo",
+            "executionMode": "git_worktree",
+            "branch": null
+        });
+        draft["roles"][1]["modelOptions"] = json!({"reasoning": null});
+        let rejected = store
+            .propose_stand_in_settings(7, "mac", None, "Switch worktree", draft.clone())
+            .unwrap();
+        store
+            .resolve_stand_in_proposal(7, "mac", rejected["id"].as_str().unwrap(), false, None)
+            .unwrap();
+        assert_eq!(store.personal_stand_in(7, "mac").unwrap(), saved);
+
+        let accepted = store
+            .propose_stand_in_settings(7, "mac", None, "Switch worktree", draft)
+            .unwrap();
+        let applied = store
+            .resolve_stand_in_proposal(7, "mac", accepted["id"].as_str().unwrap(), true, None)
+            .unwrap();
+        assert_eq!(applied["primary"]["workspace"], Value::Null);
+        assert_eq!(
+            applied["roles"][0]["workspace"],
+            json!({"projectKey": "local-worktree-repo", "executionMode": "git_worktree", "branch": "develop"})
+        );
+        assert_eq!(
+            applied["roles"][0]["modelOptions"],
+            json!({"reasoning": "high"})
+        );
+        assert!(applied["roles"][0].get("taskPermissions").is_none());
+        assert_eq!(
+            applied["roles"][1]["workspace"],
+            json!({"projectKey": "local-worktree-repo", "executionMode": "git_worktree", "branch": null})
+        );
+        assert_eq!(applied["roles"][1]["modelOptions"], json!({}));
+
+        let invalid_cases = [
+            (json!("/raw/path"), "expected an object"),
+            (
+                json!({"executionMode": "current_workspace"}),
+                "workspace.projectKey",
+            ),
+            (
+                json!({"projectKey": " ", "executionMode": "current_workspace"}),
+                "workspace.projectKey",
+            ),
+            (
+                json!({"projectKey": "repo", "executionMode": "local_path"}),
+                "workspace.executionMode",
+            ),
+            (
+                json!({"projectKey": "repo", "executionMode": "git_worktree", "branch": 123}),
+                "workspace.branch",
+            ),
+        ];
+        for (bad_workspace, expected_fragment) in invalid_cases {
+            let mut bad_role = applied.clone();
+            bad_role["roles"][0]["workspace"] = bad_workspace.clone();
+            let err = store
+                .propose_stand_in_settings(7, "mac", None, "Invalid role workspace", bad_role)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("invalid Stand-in workspace") && err.contains(expected_fragment),
+                "unexpected role error: {err}"
+            );
+
+            let mut bad_primary = applied.clone();
+            bad_primary["primary"]["workspace"] = bad_workspace;
+            let err = store
+                .propose_stand_in_settings(7, "mac", None, "Invalid primary workspace", bad_primary)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("invalid Stand-in workspace") && err.contains(expected_fragment),
+                "unexpected primary error: {err}"
+            );
+        }
     }
 }

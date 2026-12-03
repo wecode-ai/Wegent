@@ -476,6 +476,69 @@ for (const platform of ['github', 'gitlab']) {
   )
 }
 
+test('GitHub reads inline comments and paginated review resolution through the authorized source', async () => {
+  const f = fixture('github', input =>
+    input.operation === 'change_request_review_threads'
+      ? {
+          number: 17,
+          reviewThreads: {
+            nodes: [
+              { id: input.cursor ? 'thread-2' : 'thread-1', isResolved: Boolean(input.cursor) },
+            ],
+            pageInfo: {
+              hasNextPage: !input.cursor,
+              endCursor: input.cursor ? null : 'thread-cursor',
+            },
+          },
+        }
+      : [{ id: 7, body: 'Inline feedback' }]
+  )
+  const feedback = await f.provider.readSource(f.ctx, {
+    source: f.source,
+    query: query('review_comments'),
+  })
+  assert.equal(feedback.items[0].data.body, 'Inline feedback')
+  assert.equal(f.calls.at(-1).path, 'pulls/17/comments?per_page=100&page=1')
+  const first = await f.provider.readSource(f.ctx, {
+    source: f.source,
+    query: query('review_threads'),
+  })
+  assert.equal(first.items[0].data.isResolved, false)
+  const next = await f.provider.readSource(f.ctx, { source: f.source, cursor: first.nextCursor })
+  assert.equal(f.calls.at(-1).cursor, 'thread-cursor')
+  assert.equal(next.items[0].data.isResolved, true)
+  assert.equal(next.hasMore, false)
+})
+
+test('GitLab exposes public MR discussions and resolution state through its bound repository', async () => {
+  const f = fixture('gitlab', input =>
+    input.path?.endsWith('/reviewers')
+      ? [{ user: { id: 3 }, state: 'reviewed' }]
+      : [
+          {
+            id: 'discussion',
+            notes: [
+              { id: 1, body: 'Review', resolvable: true, resolved: false },
+              { id: 2, body: 'Private', internal: true },
+            ],
+          },
+        ]
+  )
+  const result = await f.provider.readSource(f.ctx, {
+    source: f.source,
+    query: query('review_threads'),
+  })
+  assert.equal(f.calls.at(-1).path, 'merge_requests/17/discussions?per_page=100&page=1')
+  assert.equal(result.items[0].data.notes.length, 1)
+  assert.equal(result.items[0].data.notes[0].resolved, false)
+  const reviewers = await f.provider.readSource(f.ctx, {
+    source: f.source,
+    query: query('reviewers'),
+  })
+  assert.equal(f.calls.at(-1).path, 'merge_requests/17/reviewers')
+  assert.equal(reviewers.items[0].data.state, 'reviewed')
+})
+
 test('both provider manifests expose schemas through the unchanged connection registry', async t => {
   const manifest = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'))
   const parsed = parseConnections(manifest)

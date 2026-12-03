@@ -961,8 +961,18 @@ impl RuntimeWorkRpcHandler {
         } else {
             TurnAdmission::Normal
         };
+        let owner_stand_in_chat = matches!(input, TaskStartInput::Owner)
+            && turn
+                .request
+                .extra
+                .get("origin")
+                .is_some_and(super::super::util::private_stand_in_chat);
         if let Err(error) = self
-            .schedule_turn(turn, admission, !claude && initial_permissions.is_some())
+            .schedule_turn(
+                turn,
+                admission,
+                !claude && (owner_stand_in_chat || initial_permissions.is_some()),
+            )
             .await
         {
             self.retain_failed_runtime_task(&local_task_id, &error);
@@ -1427,6 +1437,24 @@ impl RuntimeWorkRpcHandler {
                 .unwrap_or_else(|| json!(uuid::Uuid::new_v4().to_string()));
         }
         let existing_link = self.local_task_link(&local_task_id);
+        if existing_link
+            .as_ref()
+            .is_some_and(|link| link.status == "archived" || self.archived_link_is_deleted(link))
+        {
+            // An ordinary retry with an accepted command ID must return the original receipt.
+            // Keep question replies and coordinator refresh side effects behind the archive guard.
+            if request_user_input_response(&payload).is_none()
+                && execution_request(&payload).is_some()
+            {
+                if let Some(receipt) = self.existing_payload_command(&payload, from_event).await? {
+                    return Ok(receipt);
+                }
+            }
+            return Err(AppIpcError::new(
+                "task_archived",
+                "Restore the archived task before continuing it",
+            ));
+        }
         let mut payload = if let Some(link) = existing_link.as_ref().filter(|_| !from_event) {
             self.refresh_project_coordinator_payload(payload, link)
                 .await?
@@ -1535,7 +1563,13 @@ impl RuntimeWorkRpcHandler {
             && !activity
             && existing_link.as_ref().is_some_and(|link| {
                 match link.runtime_handle["origin"]["type"].as_str() {
-                    Some("stand_in_identity") => owner_input,
+                    Some("stand_in_identity") => {
+                        owner_input
+                            && (payload["source"]["source"] != "im"
+                                || !super::super::util::private_stand_in_chat(
+                                    &link.runtime_handle["origin"],
+                                ))
+                    }
                     Some("connection_work" | "dingtalk_work") => from_event,
                     _ => false,
                 }
@@ -1901,8 +1935,11 @@ impl RuntimeWorkRpcHandler {
             activity,
             direct_owner_input,
         )?;
-        let use_saved_stand_in_permissions =
-            (owner_message.is_some() && !reply_input) || role_retry_attempt.is_some();
+        // An owner's answer may start a new turn in an already authorized task.
+        // Keep that task's grant without treating the answer as a new owner request.
+        let use_saved_stand_in_permissions = matches!(owner_message, Some(OwnerMessage::Direct))
+            || (matches!(owner_message, Some(OwnerMessage::Interrupt)) && !reply_input)
+            || role_retry_attempt.is_some();
         let turn = SpawnTurnRequest {
             // A verified retry already restored its origin and advanced only the attempt.
             // Rebinding at admission would replace it with the preceding attempt.
@@ -3185,8 +3222,9 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         let local_task_id = self.canonical_local_task_id(&requested_task_id);
         // A preparation can own the send gate while awaiting cancellable provider I/O.
-        let stopped_preparation =
-            self.stop_preparing_turn_before_send_gate(&local_task_id, role_attempt)?;
+        let stopped_preparation = self
+            .stop_preparing_turn_before_send_gate(&local_task_id, role_attempt)
+            .await?;
         if stopped_preparation {
             // The notified owner cleans up its own preparation and queue reservation.
             // Acknowledgement must not wait behind another send or touch its state.
@@ -3948,7 +3986,10 @@ fn stand_in_waiting_for_user() -> Value {
 fn stand_in_guidance_during_interaction(link: &RuntimeTaskLink, owner_input: bool) -> bool {
     // A result turn acts for its originating delegation. Queue a new owner
     // message with its own command identity so it can start independent work.
-    !(owner_input && link.runtime_handle["executionRequest"]["standInRoleResultRoot"].is_string())
+    let request = &link.runtime_handle["executionRequest"];
+    let result_turn = request["standInRoleResultRoot"].is_string()
+        || super::stand_in_task_results::is_stand_in_result_command(&request["runtime_command_id"]);
+    !(owner_input && result_turn)
         && matches!(
             link.interaction_status.as_deref(),
             None | Some(INTERACTION_WAITING_FOR_USER_INPUT)
@@ -3965,6 +4006,18 @@ mod tests {
         apply_local_task_failure, context_compaction_outcome, normalize_friendly_title,
         prune_reverted_turn_handle,
     };
+
+    #[test]
+    fn ordinary_delegation_result_queues_owner_input_for_its_own_turn() {
+        let mut link =
+            RuntimeTaskLink::new_pending("primary".into(), "/work".into(), "Primary".into());
+        link.runtime_handle =
+            json!({"executionRequest": {"runtime_command_id": "stand-in-result:abc"}});
+        assert!(!super::stand_in_guidance_during_interaction(&link, true));
+        assert!(super::stand_in_guidance_during_interaction(&link, false));
+        link.runtime_handle["executionRequest"]["runtime_command_id"] = json!("owner-message");
+        assert!(super::stand_in_guidance_during_interaction(&link, true));
+    }
 
     #[test]
     fn pruning_a_reverted_turn_removes_its_runtime_handle_bindings() {

@@ -692,7 +692,7 @@ fn answered_interactive_form_tool_use_id(request: &ExecutionRequest) -> Option<S
         .map(ToOwned::to_owned)
 }
 
-/// Build a copy of the Claude command spec without `--resume` and `--input-format`.
+/// Build a fresh-session retry with the original input protocol and role setup.
 ///
 /// Used when the saved Claude session is no longer present in the sandbox and the
 /// initial `--resume` execution fails with "No conversation found with session ID".
@@ -704,7 +704,7 @@ fn claude_spec_without_resume(base_spec: &CommandSpec) -> CommandSpec {
             skip_next = false;
             continue;
         }
-        if arg == "--resume" || arg == "--input-format" {
+        if arg == "--resume" {
             skip_next = true;
             continue;
         }
