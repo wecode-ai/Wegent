@@ -19,6 +19,7 @@ pub use share_copy::assistant_share_copy_revision;
 pub use share_sync::AssistantShareCopyReceipt;
 #[path = "personal_stand_in_boundaries.rs"]
 pub(super) mod boundaries;
+pub use boundaries::{project_stand_in_source_readiness, source_needs_ordered_boundary};
 #[path = "personal_stand_in_teams.rs"]
 mod teams;
 pub use connections::{
@@ -240,7 +241,7 @@ pub(super) fn read_personal(
     device: &str,
 ) -> Result<Value, TaskRuntimeError> {
     let (mut settings, _) = read_personal_state(connection, user, device)?;
-    boundaries::project(connection, user, &mut settings)?;
+    boundaries::project(connection, user, &mut settings, None)?;
     execution_team::bind(&mut settings, user)?;
     Ok(settings)
 }
@@ -249,6 +250,15 @@ pub(super) fn personal_snapshot(
     connection: &Connection,
     user: i64,
     device: &str,
+) -> Result<(Value, bool), TaskRuntimeError> {
+    personal_snapshot_with_readiness(connection, user, device, None)
+}
+
+fn personal_snapshot_with_readiness(
+    connection: &Connection,
+    user: i64,
+    device: &str,
+    readiness: Option<&mut boundaries::OrderedReadiness<'_>>,
 ) -> Result<(Value, bool), TaskRuntimeError> {
     let (mut settings, original) = read_personal_state(connection, user, device)?;
     bind_personal_device(&mut settings, device);
@@ -260,7 +270,7 @@ pub(super) fn personal_snapshot(
                 .any(|role| role["version"].as_i64().unwrap_or(0) > 0)
         }),
     };
-    boundaries::project(connection, user, &mut settings)?;
+    boundaries::project(connection, user, &mut settings, readiness)?;
     execution_team::bind(&mut settings, user)?;
     Ok((settings, needs_persistence))
 }
@@ -815,9 +825,32 @@ impl LocalTaskStore {
         user: i64,
         device: &str,
     ) -> Result<Value, TaskRuntimeError> {
+        self.read_personal_stand_in_snapshot(user, device, None)
+    }
+
+    pub fn read_personal_stand_in_with_readiness(
+        &self,
+        user: i64,
+        device: &str,
+        route: Option<&str>,
+    ) -> Result<Value, TaskRuntimeError> {
+        let mut readiness = boundaries::OrderedReadiness::new(device, route);
+        let mut settings =
+            self.read_personal_stand_in_snapshot(user, device, Some(&mut readiness))?;
+        readiness.apply(&mut settings);
+        Ok(settings)
+    }
+
+    fn read_personal_stand_in_snapshot(
+        &self,
+        user: i64,
+        device: &str,
+        readiness: Option<&mut boundaries::OrderedReadiness<'_>>,
+    ) -> Result<Value, TaskRuntimeError> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
-        let (settings, _) = personal_snapshot(&transaction, user, device)?;
+        let (settings, _) =
+            personal_snapshot_with_readiness(&transaction, user, device, readiness)?;
         transaction.commit()?;
         Ok(settings)
     }

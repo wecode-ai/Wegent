@@ -94,6 +94,9 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
         assert_eq!(failure["error"]["code"], "email_connection_failed");
         assert_eq!(failure["error"]["retryable"], true);
         assert!(failure.get("checkpoint").is_none());
+        assert!(failure["retryAt"].as_i64().unwrap() > chrono::Utc::now().timestamp_millis());
+        handler.poll_connection_stand_ins(&profiles).await.unwrap();
+        assert_eq!(*calls.lock().unwrap(), ["initialize"]);
         let pending = handler
             .personal_stand_in_settings(json!({"userId":7}), false)
             .await

@@ -123,7 +123,11 @@ impl RuntimeWorkRpcHandler {
                 )
                 .map_err(settings_error)?;
             if operation == "start" {
-                self.project_ordered_source_readiness(&mut settings);
+                crate::task_runtime::personal_stand_in::project_stand_in_source_readiness(
+                    &mut settings,
+                    &self.device_id,
+                    self.cloud_device_id().ok().as_deref(),
+                );
                 return Ok(settings);
             }
             if settings["lifecycle"]["status"] == "stopped" {

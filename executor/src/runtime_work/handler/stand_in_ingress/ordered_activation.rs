@@ -6,6 +6,29 @@ use std::collections::hash_map::Entry;
 
 type ReceiverBoundaryKey = (Option<String>, Option<String>, bool);
 
+fn ordered_retry_result(
+    source: &Value,
+    version: &Value,
+    state: &Value,
+    mut error: AppIpcError,
+) -> Option<Value> {
+    // An authoritative identity mismatch cannot be repaired by another lookup.
+    let blocked = matches!(
+        error.code.as_str(),
+        "git_binding_changed" | "git_repository_changed"
+    );
+    if blocked {
+        error.retry_after_ms = None;
+    } else if error.retry_after_ms.is_none() {
+        error.retry_after_ms = Some(30_000);
+    }
+    let mut result = collection_result(source, version, state, Err(error))?;
+    if blocked {
+        result["error"]["retryable"] = json!(false);
+    }
+    Some(result)
+}
+
 pub(super) struct OrderedConnectionPass<'a> {
     receivers: &'a GitReceiverIndex,
     boundaries: HashMap<ReceiverBoundaryKey, Result<Value, AppIpcError>>,
@@ -77,7 +100,7 @@ impl RuntimeWorkRpcHandler {
         let state = store
             .stand_in_ordered_retry(user, role_id.as_str().unwrap_or_default(), pending, version)
             .map_err(settings_error)?;
-        if collection_retry_pending(&state, version) {
+        if state["error"]["retryable"] == false || collection_retry_pending(&state, version) {
             return Ok(None);
         }
         let mut pending = pending.clone();
@@ -278,7 +301,7 @@ impl RuntimeWorkRpcHandler {
                 let state = store
                     .stand_in_ordered_retry(user, role, pending, &version)
                     .map_err(settings_error)?;
-                if let Some(retry) = collection_result(pending, &version, &state, Err(error)) {
+                if let Some(retry) = ordered_retry_result(pending, &version, &state, error) {
                     store
                         .save_stand_in_ordered_retry(user, role, pending, &version, retry)
                         .map_err(settings_error)?;

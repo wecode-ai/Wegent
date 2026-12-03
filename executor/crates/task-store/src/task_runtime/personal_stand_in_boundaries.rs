@@ -1,5 +1,6 @@
 //! Ordered intake readiness belongs to the current configuration revision, not to a new edit.
 use super::*;
+use std::collections::BTreeSet;
 
 pub(in crate::task_runtime) const BOUNDARY_TYPE: &str = "stand_in_ordered_boundary";
 const RECEIVER_TYPE: &str = "stand_in_receiver_binding";
@@ -52,10 +53,78 @@ fn needs_boundary(source: &Value) -> bool {
         && ordered_boundary_position(&source["boundary"]).is_none()
 }
 
+pub fn source_needs_ordered_boundary(source: &Value) -> bool {
+    source_uses_ordered_boundary(source)
+        && (source["pendingTakeover"] == true
+            || ordered_boundary_position(&source["boundary"]).is_none())
+}
+
+pub(super) struct OrderedReadiness<'a> {
+    device: &'a str,
+    route: Option<&'a str>,
+    names: BTreeSet<String>,
+}
+
+impl<'a> OrderedReadiness<'a> {
+    pub(super) fn new(device: &'a str, route: Option<&'a str>) -> Self {
+        Self {
+            device,
+            route,
+            names: BTreeSet::new(),
+        }
+    }
+
+    fn includes_role(&self, profile_device: Option<&str>, identity: &Value) -> bool {
+        let device = &identity["executionDeviceId"];
+        let device = if device.is_null() {
+            profile_device
+        } else {
+            device.as_str()
+        };
+        identity["enabled"] == true
+            && device
+                .filter(|device| !device.is_empty())
+                .is_none_or(|device| device == self.device || Some(device) == self.route)
+    }
+
+    fn observe_source(&mut self, source: &Value) {
+        if source_needs_ordered_boundary(source) {
+            if let Some(name) = source["name"].as_str() {
+                self.names.insert(name.to_owned());
+            }
+        }
+    }
+
+    pub(super) fn apply(self, settings: &mut Value) {
+        if !self.names.is_empty() {
+            settings["initializingSources"] = json!(self.names);
+        }
+    }
+}
+
+pub fn project_stand_in_source_readiness(settings: &mut Value, device: &str, route: Option<&str>) {
+    if !settings["lifecycle"]["status"].is_null() {
+        return;
+    }
+    let mut readiness = OrderedReadiness::new(device, route);
+    let profile_device = settings["executionDeviceId"].as_str();
+    for role in std::iter::once(&settings["primary"])
+        .chain(settings["roles"].as_array().into_iter().flatten())
+    {
+        if readiness.includes_role(profile_device, role) {
+            for source in role["connections"].as_array().into_iter().flatten() {
+                readiness.observe_source(source);
+            }
+        }
+    }
+    readiness.apply(settings);
+}
+
 pub(super) fn project(
     connection: &Connection,
     user: i64,
     settings: &mut Value,
+    mut readiness: Option<&mut OrderedReadiness<'_>>,
 ) -> Result<(), TaskRuntimeError> {
     let Some(version) = settings["version"].as_i64() else {
         return Ok(());
@@ -79,10 +148,17 @@ pub(super) fn project(
     let mut statement = connection.prepare_cached(
         "SELECT resource_type, name, metadata FROM loop_items
          WHERE parent_id=?1 AND version=?2 AND resource_type IN (?3,?4)
-           AND (resource_type=?4 OR json_type(metadata,'$.boundary')='object')",
+           AND (resource_type=?4 OR json_type(metadata,'$.boundary')='object'
+                OR (?5 AND json_extract(metadata,'$.error.retryable')=0))",
     )?;
     let rows = statement.query_map(
-        params![personal_key(user), version, BOUNDARY_TYPE, RECEIVER_TYPE],
+        params![
+            personal_key(user),
+            version,
+            BOUNDARY_TYPE,
+            RECEIVER_TYPE,
+            readiness.is_some()
+        ],
         |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -101,8 +177,14 @@ pub(super) fn project(
             boundaries.insert(key, metadata);
         }
     }
-    let apply = |role: &str, identity: &mut Value| {
+    let profile_device = readiness
+        .as_ref()
+        .and_then(|_| settings["executionDeviceId"].as_str().map(str::to_owned));
+    let mut apply = |role: &str, identity: &mut Value| {
         let apply_boundary = active && identity["enabled"] == true;
+        let mut local_readiness = readiness.as_deref_mut().filter(|readiness| {
+            active && readiness.includes_role(profile_device.as_deref(), identity)
+        });
         for source in identity
             .get_mut("connections")
             .and_then(Value::as_array_mut)
@@ -119,11 +201,20 @@ pub(super) fn project(
                     *source = record["bound"].clone();
                 }
             }
-            if apply_boundary && needs_boundary(source) {
-                if let Some(record) = matching_record(boundaries.get(&key), source) {
-                    source["boundary"] = record["boundary"].clone();
-                    source.as_object_mut().unwrap().remove("resumePending");
-                }
+            let record = if apply_boundary && source_needs_ordered_boundary(source) {
+                matching_record(boundaries.get(&key), source)
+            } else {
+                None
+            };
+            if let Some(boundary) = record.as_ref().and_then(|record| record.get("boundary")) {
+                source["boundary"] = boundary.clone();
+                source.as_object_mut().unwrap().remove("resumePending");
+            }
+            if let Some(readiness) = local_readiness
+                .as_deref_mut()
+                .filter(|_| !record.is_some_and(|record| record["error"]["retryable"] == false))
+            {
+                readiness.observe_source(source);
             }
         }
     };

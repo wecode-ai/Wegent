@@ -4,8 +4,8 @@ use super::*;
 use crate::runtime_work::connection_host::{assistant_scope, call_scoped, is_temporary_provider};
 use crate::task_runtime::personal_stand_in::{
     ordered_boundary_position, requires_dingtalk_delegation, source_collection_namespace,
-    source_provider, source_uses_ordered_boundary, stand_in_collection_connection,
-    stand_in_connection, stand_in_identities,
+    source_needs_ordered_boundary, source_provider, source_uses_ordered_boundary,
+    stand_in_collection_connection, stand_in_connection, stand_in_identities,
 };
 use crate::task_runtime::stand_in_projection::project_visible_work;
 use std::borrow::{Borrow, Cow};
@@ -29,18 +29,6 @@ pub(super) struct ConnectionSubscribers {
 }
 
 impl RuntimeWorkRpcHandler {
-    pub(super) fn project_ordered_source_readiness(&self, settings: &mut Value) {
-        let pending = stand_in_identities(settings)
-            .iter()
-            .filter(|role| self.stand_in_role_runs_here(role))
-            .flat_map(pending_ordered_sources)
-            .filter_map(|source| source["name"].as_str().map(str::to_owned))
-            .collect::<std::collections::BTreeSet<_>>();
-        if !pending.is_empty() {
-            settings["initializingSources"] = json!(pending);
-        }
-    }
-
     pub(super) fn start_connection_dispatcher(&self) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
@@ -621,7 +609,7 @@ fn collection_sources<'a>(
             ])
             .to_string();
             let group = sources.entry(key).or_default();
-            if needs_ordered_connection(source) {
+            if source_needs_ordered_boundary(source) {
                 group.pending.push((identity, source));
             } else {
                 group.add_ready(source, Cow::Borrowed(identity));
@@ -629,20 +617,6 @@ fn collection_sources<'a>(
         }
     }
     sources
-}
-
-fn needs_ordered_connection(source: &Value) -> bool {
-    source_uses_ordered_boundary(source)
-        && (source["pendingTakeover"] == true
-            || ordered_boundary_position(&source["boundary"]).is_none())
-}
-
-fn pending_ordered_sources(identity: &Value) -> impl Iterator<Item = &Value> {
-    identity["connections"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|source| identity["enabled"] == true && needs_ordered_connection(source))
 }
 
 fn read_collection_state(

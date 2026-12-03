@@ -357,10 +357,63 @@ async fn resumed_git_transfer_uses_confirmed_cursor_until_its_boundary_commits()
     };
     let resumed = resume();
     let pending = &resumed["primary"]["connections"][0];
+    let version = &resumed["version"];
+    let role = json!({"id":"@primary","executionDeviceId":"mac"});
+    let read = || {
+        store
+            .read_personal_stand_in_with_readiness(7, "mac", None)
+            .unwrap()
+    };
+    assert_eq!(read()["initializingSources"], json!(["owner/repo"]));
+    handler
+        .apply_ordered_boundary_result(
+            &store,
+            7,
+            &role["id"],
+            pending,
+            version,
+            Err(AppIpcError::new(
+                "git_binding_changed",
+                "Subscription unavailable",
+            )),
+        )
+        .await
+        .unwrap();
+    let blocked = store
+        .stand_in_ordered_retry(7, "@primary", pending, version)
+        .unwrap();
+    assert_eq!(blocked["error"]["retryable"], false);
+    assert!(blocked.get("retryAt").is_none());
+    assert!(read().get("initializingSources").is_none());
+
+    let receivers = GitReceiverIndex::default();
+    handler
+        .reconcile_ordered_connection(
+            &store,
+            7,
+            &role,
+            pending,
+            version,
+            &mut OrderedConnectionPass::new(&receivers),
+        )
+        .await
+        .unwrap();
+    // The fixture's shorthand account cannot be resolved. A new attempt would
+    // overwrite the original binding error with an invalid account error.
+    assert_eq!(
+        store
+            .stand_in_ordered_retry(7, "@primary", pending, version)
+            .unwrap(),
+        blocked
+    );
+    handler
+        .retry_connection_source(json!({"userId":7,"source":pending}))
+        .unwrap();
+    assert_eq!(read()["initializingSources"], json!(["owner/repo"]));
+
     let mut prepared = pending.clone();
     prepared["generation"] = json!("new");
     prepared.as_object_mut().unwrap().remove("pendingTakeover");
-    let role = json!({"id":"@primary","executionDeviceId":"mac"});
     assert!(store
         .current_pending_stand_in_receiver(7, "@primary", pending, &resumed["version"])
         .unwrap());

@@ -854,7 +854,11 @@ impl RuntimeWorkRpcHandler {
             Ok(saved)
         } else {
             let mut settings = store
-                .read_personal_stand_in(user, &self.device_id)
+                .read_personal_stand_in_with_readiness(
+                    user,
+                    &self.device_id,
+                    self.cloud_device_id().ok().as_deref(),
+                )
                 .map_err(settings_error)?;
             if payload["checkTeamCopy"] == true {
                 settings["teamCopyVersion"] = json!(1);
@@ -906,7 +910,6 @@ impl RuntimeWorkRpcHandler {
                     .bindable_personal_teams(user, workspace_owner)
                     .map_err(settings_error)?);
             }
-            self.project_ordered_source_readiness(&mut settings);
             Ok(settings)
         }
     }
