@@ -373,7 +373,9 @@ async fn check_marketplace_write_at(
             install_marketplace = string_field(params, "remoteMarketplaceName");
         }
     }
-    if marketplace_write_conflicts(method, params, install_marketplace.as_deref(), &cleaning) {
+    if !cleaning.is_empty()
+        && marketplace_write_conflicts(method, params, install_marketplace.as_deref(), &cleaning)
+    {
         return Err(AppIpcError::new(
             "marketplace_removal_in_progress",
             "The plugin marketplace is being removed",
