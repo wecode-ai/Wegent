@@ -3747,26 +3747,30 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       })
     }
     case 'chooseWhenEnabled': {
-      const selected = command.waitForSelector
-      return waitForDesktopControlElement(
-        { ...command, enabled: true, visible: true },
+      const target = command.target
+      const result = await waitForDesktopControlElement(
+        { ...command, target: undefined, enabled: true, visible: true },
         element =>
           chooseDesktopControlChoice(
             element,
             command.value ?? '',
             command.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS,
-            selected
-              ? async () => {
-                  await waitForDesktopControlElement({
-                    ...command,
-                    selector: selected,
-                    visible: true,
-                  })
-                }
+            target
+              ? () => findDesktopControlElements(target).some(desktopControlElementVisible)
               : undefined
           ),
         desktopControlChoiceEnabled
       )
+      if (target) {
+        await waitForDesktopControlElement({
+          ...command,
+          selector: target,
+          target: undefined,
+          enabled: false,
+          visible: true,
+        })
+      }
+      return result
     }
     case 'setExpanded': {
       const expected = command.value

@@ -3235,8 +3235,9 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         let local_task_id = self.canonical_local_task_id(&requested_task_id);
         // A preparation can own the send gate while awaiting cancellable provider I/O.
-        let stopped_preparation =
-            self.stop_preparing_turn_before_send_gate(&local_task_id, role_attempt)?;
+        let stopped_preparation = self
+            .stop_preparing_turn_before_send_gate(&local_task_id, role_attempt)
+            .await?;
         if stopped_preparation {
             // The notified owner cleans up its own preparation and queue reservation.
             // Acknowledgement must not wait behind another send or touch its state.

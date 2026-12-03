@@ -9,5 +9,6 @@
       "shard": 6,
       "position": 17000
     }
-  }
+  },
+  "paths": ["wework/e2e/desktop/modules/task-project-move.mjs"]
 }

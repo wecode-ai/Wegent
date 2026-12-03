@@ -1,7 +1,27 @@
 {
-  "resourceBudget": "local",
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 2165,
+      "max": 3248
+    },
+    "mysqlRowsExamined": {
+      "expected": 420,
+      "max": 630
+    },
+    "redisCommands": {
+      "expected": 24818,
+      "max": 37227
+    },
+    "reason": "Initial estimate from the goal-lifecycle observations in Wework E2E runs 46483107072 and 46487411607. Measure quota-recovery with both executors before enforcing."
+  },
   "order": 151100,
   "scenario": "./scenarios/quota-recovery.scenario.mjs",
   "scenarioOnly": true,
+  "paths": [
+    "wework/e2e/desktop/modules/cloud-interrupted-task-recovery.mjs",
+    "wework/e2e/desktop/modules/cloud-quota-goal-recovery.mjs",
+    "wework/e2e/desktop/scenarios/reply-prediction-official.scenario.mjs"
+  ],
   "ci": { "core": { "order": 105100, "shard": 5, "position": 16100 } }
 }

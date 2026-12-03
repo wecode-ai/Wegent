@@ -12,7 +12,12 @@ import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 
 const MARKER = 'WEWORK_GOAL_STATE_SYNC'
 
-export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchReadyTimeoutMs }) {
+export function createDesktopScenario({
+  workspacePath,
+  uiTimeoutMs,
+  workbenchReadyTimeoutMs,
+  cloudProject,
+}) {
   let active = false
   let release
   let requests = 0
@@ -51,21 +56,28 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
     },
 
     async verify(control) {
-      await waitForValue(
-        async () => JSON.parse(await control.command('getBundledPluginUpdates', 'body')),
-        snapshot =>
-          snapshot.marketplace?.defaultPluginNames?.length > 0 &&
-          snapshot.marketplace.defaultPluginNames.every(
-            name => snapshot.states[name]?.status === 'ready'
-          ),
-        'The initial model fixture requires the bundled plugins to finish preparing',
-        workbenchReadyTimeoutMs
-      )
+      if (!cloudProject) {
+        await waitForValue(
+          async () => JSON.parse(await control.command('getBundledPluginUpdates', 'body')),
+          snapshot =>
+            snapshot.marketplace?.defaultPluginNames?.length > 0 &&
+            snapshot.marketplace.defaultPluginNames.every(
+              name => snapshot.states[name]?.status === 'ready'
+            ),
+          'The initial model fixture requires the bundled plugins to finish preparing',
+          workbenchReadyTimeoutMs
+        )
+      }
       active = true
       let address
-      const gates = runtimeTransportGates(control)
-      const origin = await control.command('getLocationOrigin', 'body')
+      const gates = cloudProject ? null : runtimeTransportGates(control)
+      const origin = cloudProject ? null : await control.command('getLocationOrigin', 'body')
       const rpc = async (method, params) => {
+        if (cloudProject) {
+          const result = await cloudProject.rpc(method, params)
+          assert.equal(result.accepted, true, result.error)
+          return result
+        }
         const response = await fetchLocalRuntime(control, `${origin}/wework/executor/v1/rpc`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -79,7 +91,8 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         return payload.result
       }
       try {
-        await createSingleRootLocalProject(control, workspacePath, 'goal-state-sync')
+        if (cloudProject) await cloudProject.openProject()
+        else await createSingleRootLocalProject(control, workspacePath, 'goal-state-sync')
         await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: MARKER })
         await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
         await control.command(
@@ -92,11 +105,16 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         address = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body')).workbench
           .currentRuntimeTask
         assert.ok(address?.taskId)
+        if (cloudProject) {
+          const owner = await cloudProject.readTask()
+          assert.equal(owner.deviceId, address.deviceId)
+          assert.equal(owner.taskId, address.taskId)
+        }
 
         let update = 0
         for (const status of ['active', 'paused', 'active', 'blocked', 'active']) {
           const lookup = `goal-point-snapshot-${++update}`
-          await gates.arm({
+          await gates?.arm({
             id: lookup,
             kind: 'response',
             name: 'runtime.tasks.get',
@@ -112,9 +130,11 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
               snapshot.workbench?.activeLifecycle?.goalStatus === status,
             `The Goal bar and lifecycle did not agree on ${status}`
           )
-          const snapshot = await gates.wait(lookup)
-          assert.equal(snapshot.value.result.success, true)
-          assert.equal(snapshot.value.result.task.taskId, address.taskId)
+          if (gates) {
+            const snapshot = await gates.wait(lookup)
+            assert.equal(snapshot.value.result.success, true)
+            assert.equal(snapshot.value.result.task.taskId, address.taskId)
+          }
           await control.command(
             'waitFor',
             `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="${status === 'active' ? 'pause-goal-button' : 'resume-goal-button'}"]`
@@ -147,7 +167,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         )
         await control.command('waitFor', '[data-testid="goal-status-bar"]', { visible: false })
       } finally {
-        await gates.reset()
+        await gates?.reset()
         release()
         if (address) await rpc('runtime.tasks.goal.clear', { address })
       }

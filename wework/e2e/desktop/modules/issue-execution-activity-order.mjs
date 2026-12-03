@@ -26,3 +26,33 @@ export async function verifyExecutionActivityOrder(control, scope, phase, timeou
     `The ${phase} execution activity appeared before its status transition: ${order}`
   )
 }
+
+async function ensureReplyComposer(control, scoped, activityId, timeoutMs) {
+  const composer = scoped(
+    '[data-testid="issue-reply-composer"] [data-testid="cloud-task-activity-composer"]'
+  )
+  const replyToggle = scoped(`[data-testid="cloud-task-activity-reply-toggle-${activityId}"]`)
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (Number(await control.command('getElementCount', composer)) > 0) {
+      await control.command('waitFor', composer, { visible: true, timeoutMs })
+      return composer
+    }
+    if ((await control.command('clickIfPresent', replyToggle)) === 'clicked') {
+      await control.command('waitFor', composer, { visible: true, timeoutMs })
+      return composer
+    }
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.fail(`Unable to find the Issue reply composer or reply action for activity ${activityId}`)
+}
+
+export async function sendIssueReply(control, scoped, activityId, content, timeoutMs) {
+  const composer = await ensureReplyComposer(control, scoped, activityId, timeoutMs)
+  await control.command('fill', composer, { value: content })
+  await control.command('press', composer, { key: 'Enter' })
+  await control.command('waitFor', scoped('[data-testid="cloud-task-activity-list"]'), {
+    text: content,
+    timeoutMs,
+  })
+}

@@ -10,9 +10,12 @@ export async function startRendererCpuProfile(
 ) {
   let client
   let target
+  let phase = 'control-registry'
   try {
     client = await createDevtoolsClient(directory, timeoutMs)
+    phase = 'enumerate-targets'
     const targets = await client({ action: 'targets' })
+    phase = 'select-main-window'
     target = targets.find(
       entry =>
         entry.type === 'window' &&
@@ -20,11 +23,17 @@ export async function startRendererCpuProfile(
         !entry.url.includes('startup-splash')
     )?.id
     assert.ok(target, 'The main renderer is unavailable for CPU sampling')
+    phase = 'enable-profiler'
     await client({ action: 'command', target, method: 'Profiler.enable' })
+    phase = 'start-profiler'
     await client({ action: 'command', target, method: 'Profiler.start' })
-  } catch {
+  } catch (error) {
     if (target) await client({ action: 'detach', target }).catch(() => {})
-    console.info('[desktop-e2e-profile] CPU profile unavailable', { phase: 'start' })
+    console.info('[desktop-e2e-profile] CPU profile unavailable', {
+      phase,
+      name: error.name,
+      code: error.code,
+    })
     return async () => {}
   }
   const startedAt = Date.now()

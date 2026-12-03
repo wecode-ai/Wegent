@@ -461,11 +461,15 @@ async function verifyModelServiceConnectionError({ composerSelector, control }) 
   assert.equal(recollapsedSnapshot.testIds.includes('assistant-error-details'), false)
 }
 
-async function verifyAnthropicEmptyResponseRecovery({ composerSelector, control }) {
+async function verifyAnthropicEmptyResponseRecovery({
+  composerSelector,
+  control,
+  newChatSelector = '[data-testid="new-chat-button"]',
+}) {
   const anthropicModel = CLOUD_MODEL_CASES.find(model => model.protocol === 'anthropic')
   assert.ok(anthropicModel, 'The Anthropic cloud model fixture is missing')
   control.setScenario('anthropic_empty_response')
-  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('click', newChatSelector)
   await waitForWorkbenchDebugState(
     control,
     snapshot =>

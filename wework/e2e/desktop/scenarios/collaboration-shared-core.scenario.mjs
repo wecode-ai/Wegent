@@ -1081,6 +1081,7 @@ export function createDesktopScenario({
           authToken,
           projectId: project.id,
           agentId: agent.id,
+          queryDatabase: (sql, params) => cloudEnvironment.queryDatabase(sql, params),
         })
         await verifyCommentExecutionStatus(control, scoped, uiTimeoutMs)
         await verifyIssueConversationDrawers(control, scoped, uiTimeoutMs)

@@ -305,8 +305,11 @@ export function createRuntimeWorkApi(client: HttpClient) {
       return client.post('/runtime-work/rename', data)
     },
     listArchivedConversations(
-      data: ArchivedConversationsListRequest = {}
+      data: ArchivedConversationsListRequest = {},
+      options?: { forceRefresh?: boolean }
     ): Promise<ArchivedConversationsListResponse> {
+      // This transport always fetches fresh results. Only the hybrid cache uses the option.
+      void options
       return client.post('/runtime-work/archived-conversations/list', data)
     },
     archiveConversation(address: RuntimeTaskArchiveRequest): Promise<RuntimeTaskArchiveResponse> {

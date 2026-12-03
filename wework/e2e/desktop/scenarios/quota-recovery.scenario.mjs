@@ -1,7 +1,14 @@
+import { createOfficialPredictionStory } from './reply-prediction-official.scenario.mjs'
 import assert from 'node:assert/strict'
 import { createCloudConfigModelService } from '../modules/cloud-config-model-service.mjs'
+import { verifyCloudInterruptedTaskRecovery } from '../modules/cloud-interrupted-task-recovery.mjs'
+import { queueCloudQuotaGoals } from '../modules/cloud-quota-goal-recovery.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
-import { createSingleRootLocalProject, DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
+import {
+  createSingleRootLocalProject,
+  DEFAULT_STEP_TIMEOUT_MS,
+  fetchJson,
+} from '../modules/shared.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 
 const MODEL = 'gpt-6.1-sol'
@@ -12,6 +19,8 @@ export function createDesktopScenario({ workspacePath }) {
   let holdQuota = false
   let usageHold
   let restartDesktopApp
+  let cloud
+  let prediction
   const model = createCloudConfigModelService({
     readUsage: async () => {
       const held = usageHold
@@ -40,15 +49,32 @@ export function createDesktopScenario({ workspacePath }) {
     },
   })
   return {
+    requiresCloudEnvironment: true,
+    modelProviderId: 'openai',
+    modelId: MODEL,
+    prepareRemoteEnvironment({ modelServerUrl, ...options }) {
+      return model.prepareApp({ ...options, control: { url: modelServerUrl }, target: 'cloud' })
+    },
+    setCloudEnvironment(environment) {
+      cloud = environment
+    },
     prepareApp: model.prepareApp,
     attachServer: model.attachServer,
-    handleHttp: model.handleHttp,
+    get handlesReplyPredictions() {
+      return Boolean(prediction)
+    },
+    handleHttp(...args) {
+      return (prediction ?? model).handleHttp(...args)
+    },
     close: model.close,
     diagnostics: model.diagnostics,
     setRestartDesktopApp(restart) {
       restartDesktopApp = restart
     },
     async verify(control) {
+      const owner = await fetchJson(cloud.backendUrl + '/api/users/me', {
+        headers: { Authorization: 'Bearer ' + cloud.authToken },
+      })
       await createSingleRootLocalProject(control, workspacePath, 'quota-recovery')
       const rpc = (method, params) =>
         requestExecutor(control, method, params, DEFAULT_STEP_TIMEOUT_MS)
@@ -89,7 +115,7 @@ export function createDesktopScenario({ workspacePath }) {
         const executionRequest = {
           task_id: taskId,
           subtask_id: `${taskId}-initial`,
-          user_id: 9001,
+          user_id: owner.id,
           prompt: marker,
           new_session: true,
           project_workspace_path: workspacePath,
@@ -120,12 +146,15 @@ export function createDesktopScenario({ workspacePath }) {
         const waiting = await waitForValue(
           () => task(taskId),
           value =>
-            value?.status === 'queued' && value.running === false && value.runtimeHandle?.quotaWait,
+            value?.status === 'queued' &&
+            value.running === false &&
+            Boolean(value.runtimeHandle?.quotaWait),
           'The subscription error did not enter durable quota waiting',
           RECOVERY_TIMEOUT_MS
         )
+        const { resumeAt } = waiting.runtimeHandle.quotaWait
         assert.equal(
-          waiting.resumeAt,
+          resumeAt,
           expectedResetAt * 1000,
           `The first queued quota deadline for ${taskId} differs from its initial limit response`
         )
@@ -136,7 +165,7 @@ export function createDesktopScenario({ workspacePath }) {
           taskId,
           marker,
           executionRequest,
-          resumeAt: waiting.resumeAt,
+          resumeAt,
           address: { deviceId: created.deviceId, taskId },
         }
       }
@@ -232,7 +261,20 @@ export function createDesktopScenario({ workspacePath }) {
       await control.command('waitFor', `[data-testid="runtime-local-task-row-${taskId}"]`)
       await control.command('click', `[data-testid="runtime-local-task-row-${taskId}"]`)
       await control.command('waitFor', '[data-testid="runtime-quota-wait-status"]')
-      await restartDesktopApp()
+      const cloudGoals = await queueCloudQuotaGoals({
+        cloud,
+        control,
+        model,
+        modelId: MODEL,
+        enterQuotaWait() {
+          holdQuota = true
+          resetAt = Math.max(resetAt, Math.floor(Date.now() / 1000) + 5)
+          return resetAt
+        },
+        workspacePath,
+      })
+      await Promise.all([restartDesktopApp(), cloud.restartCloudExecutor()])
+      await cloudGoals.verifyDurableWait()
       const restored = await waitForRestoredQuota(taskId)
       assert.equal(restored.threadId, beforeRestart.threadId)
       assert.equal(plan.count, 1, 'Recovery ran before the restored wait was observed')
@@ -414,6 +456,7 @@ export function createDesktopScenario({ workspacePath }) {
         'The cancellation observation window did not finish',
         15_000
       )
+      await cloudGoals.verifyAfterReset()
       assert.equal((await task('quota-cancel')).runtimeHandle?.quotaWait, undefined)
       const finalSuccessor = await task(stoppedPreparation.taskId)
       assert.equal(finalSuccessor.status, 'done', 'A late cancellation stopped the successor')
@@ -422,6 +465,27 @@ export function createDesktopScenario({ workspacePath }) {
         assert.equal((await task(fixture.taskId)).runtimeHandle?.quotaWait, undefined)
         const goal = (await rpc('runtime.tasks.goal.get', { address: fixture.address })).goal
         assert.equal(goal?.status ?? null, fixture.action === 'clear' ? null : 'paused')
+      }
+      prediction = createOfficialPredictionStory({
+        workspacePath,
+        modelResponseTimeoutMs: RECOVERY_TIMEOUT_MS,
+        cloudProject: cloudGoals.predictionProject,
+      })
+      try {
+        await prediction.verify(control)
+      } finally {
+        prediction = undefined
+      }
+      // The recovery story uses POSIX Executor exit signals.
+      if (process.platform !== 'win32') {
+        await verifyCloudInterruptedTaskRecovery({
+          cloud,
+          control,
+          model,
+          modelId: MODEL,
+          project: cloudGoals.predictionProject,
+          userId: owner.id,
+        })
       }
     },
   }

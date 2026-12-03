@@ -3134,7 +3134,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     clearRuntimeConversationCacheForTests()
   })
 
-  test('publishes background archive cleanup failures outside the settings page', async () => {
+  test('updates background archive cleanup errors outside the settings page', async () => {
     resetArchivedConversationsSettingsStateForTest()
     let onChanged: ChatStreamHandlers['onRuntimeWorkChanged']
     const services = createWorkbenchServices({
@@ -3155,6 +3155,25 @@ describe('WorkbenchProvider runtime tasks', () => {
       })
     )
     expect(getArchivedCleanupError()).toContain('Git metadata missing')
+    act(() =>
+      onChanged?.({
+        taskId: 'task-2',
+        deviceId: 'device-1',
+        archiveCleanup: {
+          workspacePath: '/managed/task-2/repo',
+          errors: ['Worktree still in use'],
+        },
+      })
+    )
+    act(() =>
+      onChanged?.({
+        taskId: 'task-1',
+        deviceId: 'device-1',
+        archiveCleanup: { workspacePath: '/managed/task-1/repo', errors: [] },
+      })
+    )
+    expect(getArchivedCleanupError()).not.toContain('Git metadata missing')
+    expect(getArchivedCleanupError()).toContain('Worktree still in use')
     resetArchivedConversationsSettingsStateForTest()
   })
 

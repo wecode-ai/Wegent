@@ -40,7 +40,12 @@ export function createArchivedConversationsResource(
     }
     listeners.forEach(listener => listener())
   }
-  const readRuntime = async () => [...(await api.listArchivedConversations()).items]
+  let refreshOnOpen = true
+  const readRuntime = async () => {
+    const forceRefresh = refreshOnOpen
+    refreshOnOpen = false
+    return [...(await api.listArchivedConversations({}, { forceRefresh })).items]
+  }
   const readHarness = async () =>
     (await listArchivedLocalHarnessSessions()).map(localHarnessArchivedItem)
   const query = createAsyncResource('settings/archived-conversations', async signal => {

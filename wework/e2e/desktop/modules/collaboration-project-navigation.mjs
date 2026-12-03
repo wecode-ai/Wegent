@@ -26,18 +26,14 @@ export async function selectCollaborationProjectView(
   timeoutMs = DEFAULT_STEP_TIMEOUT_MS
 ) {
   const compact = `${contentSelector} [data-testid="collaboration-project-view-select"]`
-  const tabId = projectViewTabId(view)
-  // ResizeObserver can replace the navigation between controller round trips.
-  await control.command(
-    'chooseWhenEnabled',
-    `${compact}, ${contentSelector} [data-testid="${tabId}"]`,
-    {
-      value: view,
-      waitForSelector: collaborationProjectViewSelector(contentSelector, view, true),
-      visible: true,
-      timeoutMs,
-    }
-  )
+  const tab = `${contentSelector} [data-testid="${projectViewTabId(view)}"]`
+  // Selecting a view can also cause ResizeObserver to replace the navigation.
+  await control.command('chooseWhenEnabled', `${compact}, ${tab}`, {
+    value: view,
+    target: collaborationProjectViewSelector(contentSelector, view, true),
+    visible: true,
+    timeoutMs,
+  })
 }
 
 export async function waitForProjectIdentity(
