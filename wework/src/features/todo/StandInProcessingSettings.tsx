@@ -30,7 +30,7 @@ export function StandInProcessingSettings({
     name: string
     testId: string
     policy: StandInHandlingPolicy
-    outbound?: boolean
+    outbound?: boolean | 'email'
     onChange(policy: StandInHandlingPolicy): void
   }[]
   disabled: boolean
@@ -181,6 +181,7 @@ export function StandInProcessingSettings({
                   policy={row.policy}
                   disabled={disabled}
                   testId={row.testId}
+                  email={row.outbound === 'email'}
                   onChange={row.onChange}
                 />
               )}
