@@ -1,11 +1,14 @@
+import { createContext, useContext } from "react";
 import { useConversationTranslation } from "./ConversationTranslation";
 import { activityClassNames as cn } from "../issue-detail/activityClassNames";
 import { ActivityShimmerText } from "../issue-card/ActivityShimmerText";
 
+export const AssistantThinkingContent = createContext("");
+
 const THINKING_PREVIEW_MAX_LENGTH = 96;
 
 export function AssistantThinkingIndicator({
-  content = "",
+  content,
   testId = "thinking-indicator",
   className,
   variant,
@@ -15,6 +18,7 @@ export function AssistantThinkingIndicator({
   className?: string;
   variant?: "dots";
 }) {
+  const liveContent = useContext(AssistantThinkingContent);
   const { t } = useConversationTranslation();
   if (variant === "dots") {
     return (
@@ -42,7 +46,7 @@ export function AssistantThinkingIndicator({
       </div>
     );
   }
-  const preview = buildThinkingPreview(content);
+  const preview = buildThinkingPreview(content ?? liveContent);
   const text = preview
     ? `${t("thinking.running")} · ${preview}`
     : t("thinking.running");
