@@ -142,18 +142,22 @@ export async function createDesktopScenario({
     })
 
   async function rows(testCase) {
-    const [executions, activities, issues] = await Promise.all([
-      cloud.queryDatabase(
-        'SELECT id, status, last_event_seq, completed_at, runtime_instance_id FROM loop_item_executions WHERE loop_item_id = %s ORDER BY id',
-        [testCase.issue.id]
-      ),
-      cloud.queryDatabase(
-        'SELECT message_id, content, status, metadata FROM project_chat_messages WHERE project_id = %s AND task_id = %s AND sender_type = %s ORDER BY id',
-        [project.id, testCase.issue.id, 'agent']
-      ),
-      cloud.queryDatabase('SELECT status, version, metadata FROM loop_items WHERE id = %s', [
-        testCase.issue.id,
-      ]),
+    // Reconciliation commits all three rows together. Read them from one snapshot
+    // so the assertions cannot mix state from before and after that commit.
+    const [, executions, activities, issues] = await cloud.executeDatabaseTransaction([
+      { sql: 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ' },
+      {
+        sql: 'SELECT id, status, last_event_seq, completed_at, runtime_instance_id FROM loop_item_executions WHERE loop_item_id = %s ORDER BY id',
+        params: [testCase.issue.id],
+      },
+      {
+        sql: 'SELECT message_id, content, status, metadata FROM project_chat_messages WHERE project_id = %s AND task_id = %s AND sender_type = %s ORDER BY id',
+        params: [project.id, testCase.issue.id, 'agent'],
+      },
+      {
+        sql: 'SELECT status, version, metadata FROM loop_items WHERE id = %s',
+        params: [testCase.issue.id],
+      },
     ])
     return {
       executions,
