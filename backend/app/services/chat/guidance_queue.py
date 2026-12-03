@@ -66,8 +66,9 @@ class GuidanceQueue:
         user_id: int,
         message: str,
         guidance_id: Optional[str] = None,
-    ) -> GuidanceQueueItem:
-        """Append a guidance item to the queue."""
+        active: bool = True,
+    ) -> tuple[GuidanceQueueItem | None, bool]:
+        """Return the admitted item and whether this submission appended it."""
         item = GuidanceQueueItem(
             task_id=task_id,
             subtask_id=subtask_id,
@@ -80,11 +81,35 @@ class GuidanceQueue:
         key = self.key(task_id, subtask_id)
         client = await self._cache._get_client()
         try:
-            await client.rpush(key, json.dumps(item.to_dict()).encode("utf-8"))
-            await client.expire(key, self.ttl_seconds)
+            outcome = await client.eval(
+                "if redis.call('HEXISTS', KEYS[2], ARGV[1]) == 1 then return 2 end "
+                "if ARGV[4] == '0' or redis.call('HEXISTS', KEYS[2], 'closed') == 1 "
+                "then return 0 end "
+                "redis.call('RPUSH', KEYS[1], ARGV[2]) "
+                "redis.call('HSET', KEYS[2], ARGV[1], '1') "
+                "redis.call('EXPIRE', KEYS[1], ARGV[3]) "
+                "redis.call('EXPIRE', KEYS[2], ARGV[3]) "
+                "return 1",
+                2,
+                key,
+                f"{{{key}}}:state",
+                f"g:{user_id}:{item.guidance_id}",
+                json.dumps(item.to_dict()).encode("utf-8"),
+                self.ttl_seconds,
+                int(active),
+            )
         finally:
             await client.aclose()
-        return item
+        return (item if outcome else None, outcome == 1)
+
+    async def reopen(self, *, task_id: int, subtask_id: int) -> None:
+        """Reopen admission for a retry that reuses the same subtask ID."""
+        key = self.key(task_id, subtask_id)
+        client = await self._cache._get_client()
+        try:
+            await client.hdel(f"{{{key}}}:state", "closed")
+        finally:
+            await client.aclose()
 
     async def consume(
         self, *, task_id: int, subtask_id: int

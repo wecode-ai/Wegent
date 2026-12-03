@@ -450,14 +450,23 @@ class ChatNamespace(socketio.AsyncNamespace):
             if not subtask:
                 return ChatGuideAck(error="Subtask not found").model_dump()
 
-            item = await guidance_queue.enqueue(
+            item, inserted = await guidance_queue.enqueue(
                 task_id=payload.task_id,
                 subtask_id=payload.subtask_id,
                 team_id=payload.team_id,
                 user_id=user_id,
                 message=payload.message,
                 guidance_id=payload.client_guidance_id,
+                active=subtask.status in (SubtaskStatus.PENDING, SubtaskStatus.RUNNING),
             )
+            if item is None:
+                return {
+                    "guidance_id": None,
+                    "error": "No active turn to guide",
+                    "code": "no_active_turn",
+                }
+            if not inserted:
+                return ChatGuideAck(guidance_id=item.guidance_id).model_dump()
             logger.info(
                 "[guidance] enqueued: task_id=%s subtask_id=%s guidance_id=%s",
                 payload.task_id,
@@ -1738,6 +1747,16 @@ class ChatNamespace(socketio.AsyncNamespace):
 
         if "error" in dispatch_args_or_error:
             return dispatch_args_or_error
+
+        try:
+            await guidance_queue.reopen(
+                task_id=payload.task_id,
+                subtask_id=dispatch_args_or_error["assistant_subtask"].id,
+            )
+        except Exception:
+            logger.warning(
+                "Could not reopen guidance admission for retry", exc_info=True
+            )
 
         try:
             await trigger_ai_response_unified(

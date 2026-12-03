@@ -12,6 +12,7 @@ class FakeRedis:
         self.lists: dict[str, list[bytes]] = {}
         self.expirations: dict[str, int] = {}
         self.closed_queues: set[str] = set()
+        self.admitted: set[tuple[str, str]] = set()
         self.closed = False
 
     async def rpush(self, key: str, value: bytes) -> int:
@@ -24,8 +25,19 @@ class FakeRedis:
             return None
         return values.pop(0)
 
-    async def eval(self, _script, numkeys, key, state, ttl):
+    async def eval(self, _script, numkeys, key, state, *args):
         assert numkeys == 2
+        if len(args) == 4:
+            field, value, ttl, active = args
+            if (state, field) in self.admitted:
+                return 2
+            if not active or state in self.closed_queues:
+                return 0
+            await self.rpush(key, value)
+            self.admitted.add((state, field))
+            self.expirations[key] = ttl
+            return 1
+        (ttl,) = args
         self.closed_queues.add(state)
         self.expirations[state] = ttl
         return self.lists.pop(key, [])
@@ -48,7 +60,7 @@ async def test_guidance_queue_consumes_fifo(monkeypatch) -> None:
 
     monkeypatch.setattr(queue._cache, "_get_client", get_client)
 
-    first = await queue.enqueue(
+    first, first_inserted = await queue.enqueue(
         task_id=1,
         subtask_id=2,
         team_id=3,
@@ -56,7 +68,7 @@ async def test_guidance_queue_consumes_fifo(monkeypatch) -> None:
         message="first",
         guidance_id="g1",
     )
-    second = await queue.enqueue(
+    second, second_inserted = await queue.enqueue(
         task_id=1,
         subtask_id=2,
         team_id=3,
@@ -65,8 +77,17 @@ async def test_guidance_queue_consumes_fifo(monkeypatch) -> None:
         guidance_id="g2",
     )
 
-    assert first.guidance_id == "g1"
-    assert second.guidance_id == "g2"
+    assert first and first.guidance_id == "g1" and first_inserted
+    assert second and second.guidance_id == "g2" and second_inserted
+    duplicate, inserted = await queue.enqueue(
+        task_id=1,
+        subtask_id=2,
+        team_id=3,
+        user_id=4,
+        message="duplicate",
+        guidance_id="g1",
+    )
+    assert duplicate and duplicate.guidance_id == "g1" and not inserted
     assert redis.expirations["chat:guidance:1:2"] == 60
 
     consumed_first = await queue.consume(task_id=1, subtask_id=2)
@@ -118,3 +139,6 @@ async def test_embedded_guidance_queue_closes_and_notifies_the_task_room(
     emit.assert_awaited_once_with(1, 2, ["g1", "g2"], cancelled=True)
     assert key not in redis.lists
     assert f"{{{key}}}:state" in redis.closed_queues
+    assert await queue.enqueue(
+        task_id=1, subtask_id=2, team_id=3, user_id=4, message="after close"
+    ) == (None, False)
