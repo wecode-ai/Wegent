@@ -798,8 +798,14 @@ async fn guidance_steer_race_preserves_question_published_during_steer() {
 
     let receipt = send_task.await.unwrap().unwrap();
     assert_eq!(receipt["accepted"], true);
-    handler.finish_local_task_execution("task-1", execution);
 
+    assert_eq!(
+        handler
+            .store
+            .read_task("task-1", |link| link.interaction_status.clone()),
+        Some(Some(INTERACTION_AWAITING_USER_REPLY.to_owned())),
+        "Question published concurrently during steer must preserve awaitingUserReply status"
+    );
     assert!(
         !handler
             .has_pending_async_question(
@@ -820,6 +826,42 @@ async fn guidance_steer_race_preserves_question_published_during_steer() {
             .unwrap(),
         "Question published concurrently during steer must remain pending"
     );
+
+    // Answering q-during without another concurrent question settles both the index and awaitingUserReply.
+    fs::remove_file(&steer_fifo).unwrap();
+    fs::write(&steer_fifo, br#"{"turnId":"turn-1"}"#).unwrap();
+    let second_receipt = handler
+        .send_message(json!({
+            "taskId": "task-1",
+            "message": "A",
+            "requestUserInputResponse": {
+                "delivery": "async",
+                "itemId": "q-during",
+                "interactionScope": "turn-1",
+                "answers": {"question_1": {"answers": ["A"]}}
+            }
+        }))
+        .await
+        .unwrap();
+    assert_eq!(second_receipt["accepted"], true);
+    assert_eq!(
+        handler
+            .store
+            .read_task("task-1", |link| link.interaction_status.clone()),
+        Some(None),
+        "Settling the latest async question without concurrent arrivals must clear awaitingUserReply"
+    );
+    assert!(
+        !handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"q-during","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap(),
+        "q-during must be settled after its accepted answer"
+    );
+    handler.finish_local_task_execution("task-1", execution);
     handler
         .codex_app_server
         .request("test/stop", json!({}))

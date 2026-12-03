@@ -2874,19 +2874,7 @@ impl RuntimeWorkRpcHandler {
                     );
                 }
                 if !preserve_interaction && event_operation.is_none() && issue_comment.is_none() {
-                    if self.store.read_task(&local_task_id, |link| {
-                        link.interaction_status.as_deref()
-                            == Some(INTERACTION_WAITING_FOR_USER_INPUT)
-                    }) != Some(true)
-                    {
-                        self.set_interaction_status(&local_task_id, None);
-                    }
-                    if let Some(settled_through) = settled_through {
-                        self.settle_pending_async_questions_through(
-                            &local_task_id,
-                            settled_through,
-                        );
-                    }
+                    self.settle_guidance_interaction_through(&local_task_id, settled_through);
                 }
                 if owner_input {
                     self.resume_goal_after_owner_input(&local_task_id, &thread_id);

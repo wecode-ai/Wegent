@@ -61,26 +61,47 @@ impl RuntimeWorkRpcHandler {
         settled_through: u64,
     ) {
         let needs_update = self.store.read_task(task_id, |link| {
-            let Some(index) = link
-                .runtime_handle
-                .get("pendingAsyncQuestions")
-                .and_then(Value::as_object)
-            else {
-                return true;
-            };
-            let current_seq = index.get("seq").and_then(Value::as_u64).unwrap_or(0);
-            let existing_settled = index.get("settledSeq").and_then(Value::as_u64).unwrap_or(0);
-            let next_settled = existing_settled.max(settled_through);
-            let has_items = index
-                .get("items")
-                .and_then(Value::as_object)
-                .is_some_and(|items| !items.is_empty());
-            next_settled > existing_settled || (next_settled >= current_seq && has_items)
+            pending_async_questions_need_settlement(link, settled_through)
         }) == Some(true);
         if needs_update {
             self.store.update_task(task_id, |link| {
                 settle_pending_async_questions_in_link(link, settled_through);
             });
+        }
+    }
+
+    pub(super) fn settle_guidance_interaction_through(
+        &self,
+        task_id: &str,
+        settled_through: Option<u64>,
+    ) {
+        let mut interaction_changed = false;
+        {
+            let _guard = self
+                .stand_in_lifecycle_gate
+                .lock()
+                .expect("turn lifecycle gate poisoned");
+            let needs_update = self.store.read_task(task_id, |link| {
+                should_clear_guidance_interaction(link, settled_through)
+                    || settled_through.is_some_and(|watermark| {
+                        pending_async_questions_need_settlement(link, watermark)
+                    })
+            }) == Some(true);
+            if needs_update {
+                self.store.update_task(task_id, |link| {
+                    if should_clear_guidance_interaction(link, settled_through) {
+                        link.interaction_status = None;
+                        link.updated_at = now_ms().max(link.updated_at);
+                        interaction_changed = true;
+                    }
+                    if let Some(watermark) = settled_through {
+                        settle_pending_async_questions_in_link(link, watermark);
+                    }
+                });
+            }
+        }
+        if interaction_changed {
+            emit_runtime_work_changed(&self.event_tx, &self.device_id, task_id);
         }
     }
 
@@ -469,6 +490,48 @@ fn record_pending_async_question(
         entry["expiresAtUnixMs"] = json!(deadline);
     }
     link.runtime_handle["pendingAsyncQuestions"]["items"][key] = entry;
+}
+
+fn pending_async_questions_need_settlement(link: &RuntimeTaskLink, settled_through: u64) -> bool {
+    let Some(index) = link
+        .runtime_handle
+        .get("pendingAsyncQuestions")
+        .and_then(Value::as_object)
+    else {
+        return true;
+    };
+    let current_seq = index.get("seq").and_then(Value::as_u64).unwrap_or(0);
+    let existing_settled = index.get("settledSeq").and_then(Value::as_u64).unwrap_or(0);
+    let next_settled = existing_settled.max(settled_through);
+    let has_items = index
+        .get("items")
+        .and_then(Value::as_object)
+        .is_some_and(|items| !items.is_empty());
+    next_settled > existing_settled || (next_settled >= current_seq && has_items)
+}
+
+fn should_clear_guidance_interaction(link: &RuntimeTaskLink, settled_through: Option<u64>) -> bool {
+    let Some(status) = link.interaction_status.as_deref() else {
+        return false;
+    };
+    if status == INTERACTION_WAITING_FOR_USER_INPUT {
+        return false;
+    }
+    if status == INTERACTION_AWAITING_USER_REPLY {
+        let Some(watermark) = settled_through else {
+            return false;
+        };
+        let current_seq = link
+            .runtime_handle
+            .get("pendingAsyncQuestions")
+            .and_then(|index| index.get("seq"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if current_seq > watermark {
+            return false;
+        }
+    }
+    true
 }
 
 fn settle_pending_async_questions_in_link(link: &mut RuntimeTaskLink, settled_through: u64) {
