@@ -75,7 +75,9 @@ The full source message is shown with the selection highlighted. Only highlighte
 
 Messages retain transcript order. An empty checkbox means excluded, a minus means only the selected fragment, and a check means the whole message. Click a message to deselect or reselect it. Use the button in its top right to switch between the selected fragment and the whole message.
 
-In a desktop task, select **Share as issue** above the composer. It opens the same creation view as the collaboration sidebar. Edit the title at the top. On the left, choose participants, assign the issue and optionally link a project. You are the default assignee. On the right, choose what to share and enter a **Description**. Sign in to your team's Wework service if prompted.
+In a desktop task, select **Share as issue** above the composer. It opens the same creation view as the collaboration sidebar. Edit the title at the top. On the left, choose participants, assign the issue and optionally link a project. On the right, choose what to share and enter a **Description**. Sign in to your team's Wework service if prompted.
+
+You start as the assignee. The first person you invite directly becomes the assignee. If you remove them, the next person in invitation order takes over. When no invitees remain other than groups or agents, the assignment returns to you. Choosing or clearing the assignee manually overrides this default for the rest of the draft. Removing a manually chosen assignee leaves the issue unassigned.
 
 Tasks in the same local project preselect the last project you chose for sharing, even if you canceled. Choose the independent issue option to clear that preference.
 
