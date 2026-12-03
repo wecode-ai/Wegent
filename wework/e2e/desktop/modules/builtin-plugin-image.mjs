@@ -7,8 +7,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { buffer } from 'node:stream/consumers'
-import { hoverControlWithMouse } from './collaboration-board-issue.mjs'
-import { withProjectRenderer } from './project-create-test-utils.mjs'
 import { selectedToolCall } from './model-tool-calls.mjs'
 import {
   assistantMessage,
@@ -137,18 +135,6 @@ export function createBuiltinPluginImageChecks({
   }
 
   async function verify(control) {
-    const verifyImageTooltip = async (selector, text) => {
-      await control.command('scrollIntoViewAsUser', selector)
-      await withProjectRenderer(async (client, target) => {
-        const send = (method, params) => client({ action: 'command', target, method, params })
-        await hoverControlWithMouse(control, send, selector)
-        await control.command('waitFor', '[role="tooltip"]', {
-          text,
-          visible: true,
-          timeoutMs: uiTimeoutMs,
-        })
-      })
-    }
     const waitForImage = (selector, sourceProtocol = 'blob:') =>
       waitForValue(
         async () => JSON.parse(await control.command('getImageLoadState', selector)),
@@ -304,8 +290,8 @@ export function createBuiltinPluginImageChecks({
           0,
           'The same generated file must not render again as an ordinary Markdown image'
         )
-        assert.equal(Number(await control.command('getElementCount', `${message} img`)), 1)
         await waitForImage(`${message} ${testId('generated-image')}`)
+        assert.equal(Number(await control.command('getElementCount', `${message} img`)), 1)
         assert.equal(
           await control.command('getAttribute', thumbnail, { value: 'aria-label' }),
           REVISED
@@ -314,7 +300,13 @@ export function createBuiltinPluginImageChecks({
       await assertSingleGallery()
       assert.ifError(providerFailure)
       assert.equal(modelRequests, 1)
-      await verifyImageTooltip(thumbnail, REVISED)
+      await control.command('scrollIntoViewAsUser', thumbnail)
+      await control.command('hover', thumbnail)
+      await control.command('waitFor', '[role="tooltip"]', {
+        text: REVISED,
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('click', thumbnail)
       const lightbox = testId('attachment-image-lightbox')
       const preview = `${lightbox} ${testId('attachment-image-lightbox-image')}`
@@ -521,9 +513,15 @@ export function createBuiltinPluginImageChecks({
         ),
         0
       )
-      assert.equal(Number(await control.command('getElementCount', `${editedMessage} img`)), 1)
       await waitForImage(`${editedMessage} ${testId('generated-image')}`)
-      await verifyImageTooltip(editedThumbnail, EDIT_REVISED)
+      assert.equal(Number(await control.command('getElementCount', `${editedMessage} img`)), 1)
+      await control.command('scrollIntoViewAsUser', editedThumbnail)
+      await control.command('hover', editedThumbnail)
+      await control.command('waitFor', '[role="tooltip"]', {
+        text: EDIT_REVISED,
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('click', editedThumbnail)
       await control.command('waitFor', preview, { visible: true, timeoutMs: uiTimeoutMs })
       await waitForImage(preview)

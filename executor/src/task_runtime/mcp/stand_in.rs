@@ -1020,6 +1020,26 @@ async fn reply_to_work(
             message["id"].as_str().unwrap_or_default(),
         )
     };
+    let sent = if email {
+        result["status"] == "sent"
+    } else {
+        result["success"] == true
+    };
+    if sent {
+        if let Some(id) = native_id.or_else(|| result["result"]["openTaskId"].as_str()) {
+            if store
+                .record_stand_in_message(
+                    identity.user,
+                    crate::task_runtime::stand_in_telemetry::MessageDirection::Sent,
+                    if email { "email" } else { "dingtalk" },
+                    json!([source["profile"], id]),
+                )
+                .is_err()
+            {
+                crate::logging::log_executor_event("Stand-in message receipt unavailable", &[]);
+            }
+        }
+    }
     if accepted
         && role["selfLearningEnabled"] == true
         && store

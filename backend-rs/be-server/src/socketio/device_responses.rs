@@ -800,7 +800,7 @@ pub(super) async fn forward_local_task_callbacks(
     local_task_id: &str,
     source: Option<&Value>,
     event: &crate::internal_callback::event::ExecutionEvent,
-) {
+) -> bool {
     let card = crate::internal_callback::dingtalk_card::from_process(&state.mysql);
     forward_local_task_callbacks_with_transport(
         state,
@@ -810,7 +810,7 @@ pub(super) async fn forward_local_task_callbacks(
         event,
         &card,
     )
-    .await;
+    .await
 }
 
 async fn forward_local_task_callbacks_with_transport(
@@ -820,16 +820,16 @@ async fn forward_local_task_callbacks_with_transport(
     source: Option<&Value>,
     event: &crate::internal_callback::event::ExecutionEvent,
     card: &impl crate::internal_callback::dingtalk_card::CardStream,
-) {
+) -> bool {
     if source
         .and_then(|source| source.get("source"))
         .and_then(Value::as_str)
         != Some("im")
     {
-        return;
+        return false;
     }
     let Some(redis) = state.redis.as_ref() else {
-        return;
+        return false;
     };
     let source = source.cloned().unwrap_or(Value::Null);
     let task_key = channel::runtime_local_task_callback_key(
@@ -845,7 +845,7 @@ async fn forward_local_task_callbacks_with_transport(
         && !channel::accepts_runtime_source(redis, channel, &task_key, &source).await
     {
         tracing::info!(task_key, "skipping stale IM runtime event");
-        return;
+        return false;
     }
     let telegram = crate::internal_callback::dingtalk_card::ChannelCredentials(&state.mysql);
     let delivery = channel::RuntimeChannelDelivery {
@@ -858,7 +858,7 @@ async fn forward_local_task_callbacks_with_transport(
             .map(crate::json_compat::python_str),
     };
     if is_terminal(&event.event_type) {
-        channel::handle_task_completed(
+        return channel::handle_task_completed(
             redis,
             &delivery,
             &task_key,
@@ -868,7 +868,6 @@ async fn forward_local_task_callbacks_with_transport(
             event.error.as_deref(),
         )
         .await;
-        return;
     }
     channel::forward_event_to_channel_callbacks_for_key(
         redis,
@@ -878,6 +877,7 @@ async fn forward_local_task_callbacks_with_transport(
         event,
     )
     .await;
+    false
 }
 
 /// `local_task_terminal_status`.

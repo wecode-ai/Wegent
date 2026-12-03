@@ -357,6 +357,23 @@ impl RuntimeWorkRpcHandler {
                         return;
                     }
                     self.persist_async_question_interaction(&local_task_id, &message);
+                    let native = codex_notification(&message);
+                    if native.method == "item/completed" {
+                        let item = &native.params["item"];
+                        if item["type"] == "agentMessage"
+                            && item["text"]
+                                .as_str()
+                                .is_some_and(|text| !text.trim().is_empty())
+                        {
+                            if let Some(id) = item["id"].as_str() {
+                                self.record_conversation_output(
+                                    &route_request,
+                                    &local_task_id,
+                                    json!([thread_id, native.params["turnId"], id]),
+                                );
+                            }
+                        }
+                    }
                     self.persist_public_issue_reply_for_request(
                         &local_task_id,
                         &message,

@@ -24,7 +24,13 @@ Stand-ins share the Wework telemetry client, receiver, field policy and consent.
 
 Dispatch acceptance is distinct from execution completion and business acceptance. A single configuration write can emit several distinct actions, so configuration action counts are not save-request counts. Failure stages use explicit error-code mappings, never model output or raw error text.
 
-Event dimensions are bounded enums for domain, identity, surface, source, trigger, action, executor location, failure stage and result, plus bounded nonnegative duration. Identity is `unknown` when the operation cannot establish it. Executor location reuses the device catalog classification. Source distinguishes local projects, cloud projects, DingTalk, other connections and identity conversations. Account, device, task and identity IDs, names, messages, prompts, code, paths and credentials are excluded. Transport UUIDs are randomly generated rather than derived from business identifiers.
+Execution starts also carry a stable `assistant_key`, a SHA-256 digest of the owner and assistant identity that survives device changes. Message events carry only `domain` and `channel`. Other event dimensions are bounded enums for domain, identity, surface, source, trigger, action, executor location, failure stage and result, plus bounded nonnegative duration. Identity is `unknown` when the operation cannot establish it. Executor location reuses the device catalog classification. Source distinguishes local projects, cloud projects, DingTalk, other connections and identity conversations. Account, device, task and identity IDs, names, messages, prompts, code, paths and credentials are excluded. Transport UUIDs are randomly generated rather than derived from business identifiers.
+
+## Daily PostHog metrics
+
+Group by event `timestamp` in `Asia/Shanghai`. Count distinct nonempty `assistant_key` values on `stand_in_execution_started` for daily active assistants. Older events lack this property. Sum `duration_ms` on `stand_in_execution_completed` by completion date across successful, failed and cancelled turns.
+
+Count `uniqExact(uuid)` separately for `stand_in_message_received` and `stand_in_message_sent`, grouped by `channel`. Identity conversations, project comments, DingTalk, email, GitHub, GitLab, Telegram and Weibo have separate channel values. Receipt counts one logical message per receiving assistant. Sending counts publication to the destination conversation or acceptance by the provider. Streaming updates to one IM card share one receipt. Git comments count as messages. CI status, Issue assignment and timers contribute only to execution metrics. Existing conversation operation events remain available for success-rate analysis.
 
 ## Durable handoff
 
