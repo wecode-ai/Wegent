@@ -4,8 +4,8 @@
 
 //! One shared projection for pooled and transaction-local plugin payloads.
 use super::{
-    cloud_plugin_id, json_truthy, object_or_empty, plugin_payload_name, presign_download,
-    value_or_name, BuildError, InstalledKindRow, PluginReleaseRow,
+    BuildError, InstalledKindRow, PluginReleaseRow, cloud_plugin_id, json_truthy, object_or_empty,
+    plugin_payload_name, presign_download, value_or_name,
 };
 use serde_json::{Map, Value};
 
