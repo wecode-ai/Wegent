@@ -17,6 +17,11 @@ import type {
 } from '@/types/api'
 import { type InstalledPluginItem } from '@/components/plugins/PluginManagementRows'
 import { marketplaceItemMarketplaceId } from '@/components/plugins/pluginDistribution'
+import {
+  isBundledInstalledPlugin,
+  isBundledMarketplacePlugin,
+  isBundledPluginSource,
+} from '@/components/plugins/pluginSourcePresentation'
 import { toInstalledPluginItem } from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
 import {
   cancelPersonalPluginCloudInstall,
@@ -66,6 +71,16 @@ export function usePluginWorkspaceDeletion({
     publication: PluginPublicationRequestItem | null
   } | null>(null)
   const [isDeletingPersonalPlugin, setIsDeletingPersonalPlugin] = useState(false)
+  const showProtectedSourceNotice = (pluginName: string) => {
+    catalog.showNotice({
+      id: `delete-protected-${pluginName}`,
+      kind: 'error',
+      message: t(
+        'workbench.plugins_builtin_delete_protected',
+        '内置插件不能删除，你可以卸载或停用。'
+      ),
+    })
+  }
 
   const requestDeletePersonalPlugin = async (input: {
     pluginName: string
@@ -78,6 +93,19 @@ export function usePluginWorkspaceDeletion({
     const isCurrent = capturePluginScope()
     const normalizedPluginName = input.pluginName.trim().toLowerCase()
     const cloudPluginId = input.cloudPluginId ?? null
+    const protectedSource =
+      input.deleteLocalSource !== false &&
+      isBundledPluginSource(input.pluginName, input.marketplacePath)
+    if (protectedSource && cloudPluginId === null) {
+      showProtectedSourceNotice(input.pluginName)
+      return
+    }
+    const installedTarget =
+      input.installedId == null
+        ? null
+        : catalog
+            .getSnapshot()
+            .installedPlugins.find(plugin => String(plugin.id) === String(input.installedId))
     const publication = matchingPublicationRequests(
       publicationRequests,
       cloudPluginId === null ? null : Number(cloudPluginId),
@@ -87,11 +115,14 @@ export function usePluginWorkspaceDeletion({
       pluginName: input.pluginName,
       displayName: input.displayName,
       marketplacePath: input.marketplacePath?.trim() || null,
-      installedId: input.installedId ?? null,
+      installedId:
+        installedTarget && isBundledInstalledPlugin(installedTarget.raw)
+          ? null
+          : (input.installedId ?? null),
       cloudPluginId,
       verifyMarketplaceOwner:
         cloudPluginId === null && cloudMarketplaceAvailable && Boolean(cloudToken),
-      deleteLocalSource: input.deleteLocalSource ?? true,
+      deleteLocalSource: !protectedSource && (input.deleteLocalSource ?? true),
       impact: null,
       publication: publication ?? null,
     }
@@ -120,6 +151,14 @@ export function usePluginWorkspaceDeletion({
     const isCurrent = capturePluginScope()
     if (!isCurrent() || !pendingPersonalPluginDelete || isDeletingPersonalPlugin) return
     const pending = pendingPersonalPluginDelete
+    if (
+      pending.deleteLocalSource &&
+      isBundledPluginSource(pending.pluginName, pending.marketplacePath)
+    ) {
+      setPendingPersonalPluginDelete(null)
+      showProtectedSourceNotice(pending.pluginName)
+      return
+    }
     if (pending.cloudPluginId !== null && !pending.impact) return
     setIsDeletingPersonalPlugin(true)
     const attempt = beginOperation('plugin.delete')
@@ -197,14 +236,16 @@ export function usePluginWorkspaceDeletion({
       attempt.succeed()
       const normalizedName = pending.pluginName.trim().toLowerCase()
       const matchesInstalled = (plugin: InstalledPluginItem) =>
+        !isBundledInstalledPlugin(plugin.raw) &&
         plugin.distribution === 'personal' &&
         [plugin.raw.spec.source.pluginKey, plugin.raw.spec.manifest.name, plugin.name]
           .filter(Boolean)
           .some(name => String(name).trim().toLowerCase() === normalizedName)
       const matchesMarketplace = (item: PluginMarketplaceItem) =>
-        (pending.cloudPluginId !== null && String(item.id) === String(pending.cloudPluginId)) ||
-        (isPersonalMarketplaceId(marketplaceItemMarketplaceId(item) || '') &&
-          item.name.trim().toLowerCase() === normalizedName)
+        !isBundledMarketplacePlugin(item) &&
+        ((pending.cloudPluginId !== null && String(item.id) === String(pending.cloudPluginId)) ||
+          (isPersonalMarketplaceId(marketplaceItemMarketplaceId(item) || '') &&
+            item.name.trim().toLowerCase() === normalizedName))
       const cached = getPluginMarketplaceCache(marketplaceCacheKeyValue)
       if (cached) {
         setPluginMarketplaceCache(

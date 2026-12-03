@@ -91,6 +91,9 @@ const PYTHON_AUTH_REQUEST_TIMEOUT_SECONDS: u64 =
 
 fn app_ipc_request_timeout_seconds(method: Option<&str>) -> u64 {
     match method {
+        Some("executor.plugins.configuration.open") => {
+            crate::plugin_configuration::REQUEST_TIMEOUT_SECONDS
+        }
         Some(
             "executor.plugin_auth.migrate" | "executor.plugin_auth.run" | "runtime.connections.cli",
         ) => PYTHON_AUTH_REQUEST_TIMEOUT_SECONDS,
@@ -178,6 +181,7 @@ const APP_IPC_RENDERER_METHODS: &[&str] = &[
     "executor.plugins.personal.rollback_copy",
     "executor.plugins.store.list",
     "executor.plugins.manifest.read",
+    "executor.plugins.configuration.open",
     "executor.plugins.image.read",
     "executor.plugins.example.save",
     "external_attachments.*",
@@ -814,6 +818,10 @@ impl AppIpcServer {
                 .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
         }
 
+        if method == "executor.plugins.configuration.open" {
+            return crate::plugin_configuration::open(params).await;
+        }
+
         if method == "executor.plugins.manifest.read" {
             let request = serde_json::from_value::<ReadPluginManifestRequest>(params)
                 .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
@@ -1323,7 +1331,7 @@ impl AppIpcServer {
         let receive_events = receive_events && self.private_endpoint_scope().is_none();
         self.event_hub.ensure_started();
         let (priority_write_tx, mut priority_write_rx) =
-            mpsc::channel::<serde_json::Result<Vec<u8>>>(APP_IPC_WRITE_BUFFER_CAPACITY);
+            mpsc::channel::<Result<Vec<u8>, serde_json::Error>>(APP_IPC_WRITE_BUFFER_CAPACITY);
         let (event_write_tx, mut event_write_rx) =
             mpsc::channel::<Value>(bulk_write_buffer_capacity);
         let mut writer_task = tokio::spawn(async move {
@@ -1335,9 +1343,7 @@ impl AppIpcServer {
                     Some(message) = event_write_rx.recv() => serde_json::to_vec(&message),
                     else => break,
                 };
-                let bytes = message
-                    .map_err(|error| format!("failed to encode app IPC message: {error}"))?;
-                write_message_bytes(&mut writer, bytes)
+                write_encoded_message(&mut writer, message)
                     .await
                     .map_err(|error| format!("failed to write app IPC message: {error}"))?;
             }
@@ -1410,7 +1416,11 @@ impl AppIpcServer {
                     let (mut read_guard, mut cancellation) = match admission {
                         Some(Ok((guard, receiver))) => (Some(guard), Some(receiver)),
                         Some(Err(error)) => {
-                            response_tx.send(serde_json::to_vec(&error_message(request_id.as_deref(), &error)))
+                            response_tx
+                                .send(serde_json::to_vec(&error_message(
+                                    request_id.as_deref(),
+                                    &error,
+                                )))
                                 .await
                                 .map_err(|error| format!("failed to reject history read: {error}"))?;
                             continue;
@@ -1491,6 +1501,8 @@ impl AppIpcServer {
                         if let Some(response) = outcome {
                             let ok = response.get("ok").and_then(Value::as_bool);
                             let elapsed_ms = started_at.elapsed().as_millis();
+                            let encoded_response = serde_json::to_vec(&response);
+                            let response_bytes = encoded_response.as_ref().map_or(0, Vec::len);
                             log_app_ipc_request(
                                 "app IPC request finished",
                                 request_id.as_deref(),
@@ -1507,11 +1519,9 @@ impl AppIpcServer {
                                     &response,
                                 );
                             }
-                            let bytes = serde_json::to_vec(&response);
-                            let response_bytes = bytes.as_ref().map_or(0, Vec::len);
                             drop(response);
                             let queue_started_at = Instant::now();
-                            if response_tx.send(bytes).await.is_err() {
+                            if response_tx.send(encoded_response).await.is_err() {
                                 log_app_ipc_request(
                                     "app IPC response dropped",
                                     request_id.as_deref(),
@@ -3992,7 +4002,11 @@ fn request_id_from(message: &serde_json::Map<String, Value>) -> Result<String, A
 }
 
 fn response_message(request_id: &str, result: Value) -> Value {
-    let mut response = json!({"type": "response", "id": request_id, "ok": true});
+    let mut response = json!({
+        "type": "response",
+        "id": request_id,
+        "ok": true,
+    });
     response["result"] = encode_app_ipc_response("app_ipc_request", result);
     response
 }
@@ -4154,13 +4168,17 @@ async fn write_message<W>(writer: &mut W, message: &Value) -> std::io::Result<()
 where
     W: AsyncWrite + Unpin,
 {
-    write_message_bytes(writer, serde_json::to_vec(message)?).await
+    write_encoded_message(writer, serde_json::to_vec(message)).await
 }
 
-async fn write_message_bytes<W>(writer: &mut W, mut bytes: Vec<u8>) -> std::io::Result<()>
+async fn write_encoded_message<W>(
+    writer: &mut W,
+    message: Result<Vec<u8>, serde_json::Error>,
+) -> std::io::Result<()>
 where
     W: AsyncWrite + Unpin,
 {
+    let mut bytes = message?;
     bytes.push(b'\n');
     writer.write_all(&bytes).await?;
     writer.flush().await

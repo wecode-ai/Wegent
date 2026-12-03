@@ -56,6 +56,7 @@ import { SharedIssueSourceButton } from './SharedIssueSourceButton'
 import { getRuntimeWorkDeviceNamesById, getWorkbenchDeviceNamesById } from '@/lib/workbench-device'
 import { runtimeConversationKey } from '@/features/workbench/runtimeConversationCache'
 import { findRuntimeTask } from '@/features/workbench/workbenchRuntimeHelpers'
+import { WORKSPACE_TAB_LIST_ID } from '@/features/workspace-tabs/workspaceTabs'
 import { isRuntimeTaskExecutionRunning } from '@/features/workbench/runtimeTaskLifecycle/projection'
 import { AiChatModal } from './AiChatModal'
 import { CloudTodoBoardCard, type CloudTodoBoardTaskBinding } from './CloudTodoBoardCard'
@@ -241,6 +242,10 @@ export function WeworkSharedProject({
   const projectHost = useMemo<CollaborationHostAdapter>(
     () => ({
       settingsPages: DesktopProjectSettingsPages,
+      issueCreateDialog: {
+        suspended: workspaceActive === false,
+        persistentElements: [`#${WORKSPACE_TAB_LIST_ID}`],
+      },
       onInvitedIssueViewed: reportInvitedIssueViewed,
       renderBoardToolbarAction: onOpenProjectConversation
         ? () => (
@@ -352,6 +357,7 @@ export function WeworkSharedProject({
     }),
     [
       session,
+      workspaceActive,
       personalIssue,
       focusedItemId,
       devices,
@@ -742,6 +748,7 @@ export function WeworkSharedProject({
       label={createCollaborationTranslator(locale)('todo.issue_details')}
       conversation={taskComposer?.issue.id === context.issue.id ? conversationPanel : null}
       conversationKey={taskComposer?.conversationKey}
+      openRequestKey={focusedItemId === context.issue.id ? focusedCommentRequestKey : undefined}
       onClose={() => {
         closeTaskConversation()
         context.onClose()

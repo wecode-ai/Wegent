@@ -254,6 +254,12 @@ pub(super) enum TurnAdmission {
     Continuation,
 }
 
+#[derive(Clone, Copy)]
+enum ReservationRelease {
+    TaskControl,
+    Owned(Option<ReservationOwner>),
+}
+
 pub(super) struct RemovedTurn {
     delivery: Option<((String, String), Arc<platform_turns::Delivery>)>,
 }
@@ -1810,13 +1816,15 @@ impl RuntimeWorkRpcHandler {
             .validate_stand_in_lifecycle(&turn.request, &turn.local_task_id)
             .and_then(|()| self.restore_personal_bot_grants(&turn.local_task_id, &mut turn.request))
         {
-            self.retain_failed_runtime_task(&turn.local_task_id, &error);
+            let _ =
+                self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
+                    self.retain_failed_runtime_task(&turn.local_task_id, &error);
+                });
             let handler = self.clone();
             tokio::spawn(async move {
                 handler
                     .finish_prepared_command(&turn, command_journal::CommandState::Failed)
                     .await;
-                handler.finish_scheduled_turn(&turn.local_task_id).await;
             });
             return None;
         }
@@ -1833,7 +1841,6 @@ impl RuntimeWorkRpcHandler {
                 handler
                     .finish_prepared_command(&turn, command_journal::CommandState::Cancelled)
                     .await;
-                handler.finish_scheduled_turn(&turn.local_task_id).await;
             });
             return None;
         }
@@ -1955,6 +1962,7 @@ impl RuntimeWorkRpcHandler {
                 self.fail_local_task_execution_start(
                     &turn.local_task_id,
                     &AppIpcError::new("invalid_execution_context", message),
+                    turn.reservation_owner(),
                 );
                 return None;
             }
@@ -2038,6 +2046,7 @@ impl RuntimeWorkRpcHandler {
             session.clone(),
             session,
             command,
+            ReservationOwner::from_request(&request),
             None,
             move |execution_id, cancel_rx, guard| {
                 if let Some(mut preparing) = preparing {
@@ -2798,6 +2807,7 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) async fn finish_scheduled_turn(&self, local_task_id: &str) {
         let operation = self.turn_queue_operation.clone().lock_owned().await;
         self.finish_scheduled_turn_locked(local_task_id, operation)
@@ -2809,6 +2819,66 @@ impl RuntimeWorkRpcHandler {
         local_task_id: &str,
         operation: tokio::sync::OwnedMutexGuard<()>,
     ) {
+        self.release_scheduled_turn_locked(
+            local_task_id,
+            ReservationRelease::TaskControl,
+            operation,
+        )
+        .await;
+    }
+
+    pub(super) async fn finish_owned_scheduled_turn(
+        &self,
+        local_task_id: &str,
+        owner: Option<ReservationOwner>,
+    ) {
+        let operation = self.turn_queue_operation.clone().lock_owned().await;
+        self.finish_owned_scheduled_turn_locked(local_task_id, owner, operation)
+            .await;
+    }
+
+    pub(super) async fn finish_owned_scheduled_turn_locked(
+        &self,
+        local_task_id: &str,
+        owner: Option<ReservationOwner>,
+        operation: tokio::sync::OwnedMutexGuard<()>,
+    ) {
+        self.release_scheduled_turn_locked(
+            local_task_id,
+            ReservationRelease::Owned(owner),
+            operation,
+        )
+        .await;
+    }
+
+    async fn release_scheduled_turn_locked(
+        &self,
+        local_task_id: &str,
+        release: ReservationRelease,
+        operation: tokio::sync::OwnedMutexGuard<()>,
+    ) {
+        let current = self
+            .turn_scheduler
+            .lock()
+            .expect("turn scheduler poisoned")
+            .reservation_owner(local_task_id);
+        let already_released = match release {
+            ReservationRelease::Owned(expected) if expected != current => {
+                if current.is_some() {
+                    log_executor_event(
+                        "runtime stale reservation release skipped",
+                        &[
+                            ("task_id", local_task_id.to_owned()),
+                            ("owner", format!("{expected:?}")),
+                            ("current_owner", format!("{current:?}")),
+                        ],
+                    );
+                    return;
+                }
+                true
+            }
+            _ => false,
+        };
         // A native Goal can outlive the local request that admitted it. Its
         // task keeps the reservation until native execution actually settles.
         if self.native_task_holds_capacity(local_task_id) {
@@ -2825,7 +2895,12 @@ impl RuntimeWorkRpcHandler {
             }
             let previous = scheduler.clone();
             scheduler.refresh_automatic_waits(&self.store, None);
-            let turns = scheduler.finish(local_task_id);
+            // Parking already released its reservation. Wake the queue without releasing a successor.
+            let turns = if already_released {
+                scheduler.take_available()
+            } else {
+                scheduler.finish(local_task_id)
+            };
             let remaining_turns = scheduler.queued_turns.clone();
             (previous, turns, remaining_turns)
         };
@@ -2846,6 +2921,20 @@ impl RuntimeWorkRpcHandler {
             return;
         }
         self.dispatch_queued_turns(operation, turns);
+    }
+
+    pub(super) fn with_reservation_owner<T>(
+        &self,
+        task: &str,
+        owner: Option<ReservationOwner>,
+        apply: impl FnOnce() -> T,
+    ) -> Option<T> {
+        // Admission cannot replace the owner while its task metadata is being updated.
+        let scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
+        if scheduler.reservation_owner(task) != owner {
+            return None;
+        }
+        Some(apply())
     }
 
     pub(super) async fn update_concurrency_settings(&self, settings: RuntimeSettings) {
@@ -2989,22 +3078,27 @@ impl RuntimeWorkRpcHandler {
             Ok(turn) => {
                 let status = settlement.status;
                 let thread_id = turn.thread_id.clone();
-                if active_turn.is_none()
+                let finished = if active_turn.is_none()
                     && request
                         .extra
                         .contains_key(command_journal::INTERRUPTED_TURN)
                 {
                     // A terminal native turn found during recovery produces no new lifecycle events.
-                    self.store.update_task(local_task_id, |link| {
-                        super::execution_control::settle_local_execution_link(link, None, status);
-                    });
-                }
-                if !self.finish_local_task(
-                    local_task_id,
-                    execution_id,
-                    Some(thread_id.clone()),
-                    status,
-                ) {
+                    self.finish_recovered_local_task(
+                        local_task_id,
+                        execution_id,
+                        Some(thread_id.clone()),
+                        status,
+                    )
+                } else {
+                    self.finish_local_task(
+                        local_task_id,
+                        execution_id,
+                        Some(thread_id.clone()),
+                        status,
+                    )
+                };
+                if !finished {
                     log_executor_event(
                         "runtime work terminal result ignored for stale execution",
                         &[

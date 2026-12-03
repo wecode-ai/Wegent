@@ -1,5 +1,5 @@
-import { join } from 'node:path'
-import { mkdir, writeFile, readdir } from 'node:fs/promises'
+import { basename, join, resolve } from 'node:path'
+import { mkdir, readFile, realpath, writeFile, readdir } from 'node:fs/promises'
 import {
   VISUALIZATION_MARKER,
   COMPOSER_SELECTOR,
@@ -11,6 +11,7 @@ import {
   GENERATED_IMAGE_PROMPT,
   ASSISTANT_CONTENT_SELECTOR,
   GENERATED_IMAGE_COMPLETION,
+  ATTACHMENT_BASE64,
   expandCompletedProcessing,
   PROCESS_TEXT_SELECTOR,
   RECLASSIFIED_COMMENTARY_PROMPT,
@@ -18,6 +19,7 @@ import {
   RECLASSIFIED_COMMENTARY_FINAL,
 } from './streaming-text-fixture.mjs'
 import assert from 'node:assert/strict'
+import { readNativeToolCallId } from './native-tool-call-id.mjs'
 
 export function createStreamingContentChecks({
   workspacePath,
@@ -105,6 +107,72 @@ export function createStreamingContentChecks({
       false,
       'The generated image tool exposed an empty generic tool result'
     )
+    const address = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body')).workbench
+      .currentRuntimeTask
+    let nativeImageSource
+    const imageCallId = await readNativeToolCallId(
+      control,
+      address,
+      block => {
+        const source = block.renderPayload?.source
+        if (
+          block.toolName !== 'image_generation' ||
+          source?.type !== 'workspace_file' ||
+          !source.workspacePath ||
+          !source.path
+        )
+          return false
+        nativeImageSource = source
+        return true
+      },
+      'materialized native image_generation output',
+      uiTimeoutMs
+    )
+    assert.equal(nativeImageSource.deviceId, address.deviceId)
+    const nativeImagePath = resolve(nativeImageSource.workspacePath, nativeImageSource.path)
+    assert.equal(
+      await realpath(nativeImagePath),
+      await realpath(join(generatedImageDirectory, basename(nativeImagePath))),
+      'The output summary must use the native artifact materialized in this task workspace'
+    )
+    assert.deepEqual(await readFile(nativeImagePath), Buffer.from(ATTACHMENT_BASE64, 'base64'))
+    if (
+      Number(
+        await control.command('getElementCount', '[data-testid="environment-info-popover"]', {
+          visible: true,
+        })
+      ) === 0
+    ) {
+      await control.command('click', '[data-testid="environment-info-button"]', { visible: true })
+    }
+    await control.command('waitFor', '[data-testid="environment-git-section"]', {
+      visible: true,
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('waitFor', '[data-testid="environment-changes-button"]', {
+      enabled: true,
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('waitFor', '[data-testid="conversation-output-summary"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    const nativeImageOutput = `[data-testid=${JSON.stringify(`conversation-output-item-image:${imageCallId}`)}]`
+    await control.command('waitFor', nativeImageOutput, { timeoutMs: uiTimeoutMs })
+    await control.command('scrollIntoView', nativeImageOutput)
+    await control.command('waitFor', nativeImageOutput, { visible: true, timeoutMs: uiTimeoutMs })
+    assert.equal(Number(await control.command('getElementCount', nativeImageOutput)), 1)
+    assert.equal(
+      Number(
+        await control.command('getElementCount', '[data-testid^="conversation-output-item-image:"]')
+      ),
+      1,
+      'The native image must appear once beside the Git summary without another generation'
+    )
+    await control.command('click', '[data-testid="environment-info-button"]', { visible: true })
+    await control.command('waitFor', '[data-testid="environment-info-popover"]', {
+      visible: false,
+      timeoutMs: uiTimeoutMs,
+    })
     await capture(control, 'streaming-text-00-generated-image.png')
     if (process.env.WEWORK_E2E_GENERATED_IMAGE_ONLY === 'true') {
       return
