@@ -771,21 +771,9 @@ fn manifest_connector_matches(item: &Value, slug: &str) -> bool {
         && matches!(policy.as_str(), "on_install" | "on_use" | "optional")
 }
 
-/// Build the advanced release document while preserving its runtime preferences.
-fn installed_payload(
-    plugin: &PluginRow,
-    release: &PluginReleaseRow,
-    current: &InstalledSpec,
-) -> Value {
-    let scan_report = release.scan_report_json.0.to_value();
-    let mut components = scan_report
-        .get("components")
-        .filter(|value| value.is_object())
-        .cloned()
-        .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+pub(super) fn apply_manifest_account_auth(components: &mut Value, manifest: &Value) {
     // Historical scans omitted accountAuth. The immutable target manifest is
     // authoritative, including when a release removes an auth declaration.
-    let manifest = release.manifest_json.0.to_value();
     if let Some(connectors) = components
         .get_mut("connectors")
         .and_then(Value::as_array_mut)
@@ -812,6 +800,21 @@ fn installed_payload(
             }
         }
     }
+}
+
+/// Build the advanced release document while preserving its runtime preferences.
+fn installed_payload(
+    plugin: &PluginRow,
+    release: &PluginReleaseRow,
+    current: &InstalledSpec,
+) -> Value {
+    let scan_report = release.scan_report_json.0.to_value();
+    let mut components = scan_report
+        .get("components")
+        .filter(|value| value.is_object())
+        .cloned()
+        .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+    apply_manifest_account_auth(&mut components, &release.manifest_json.0.to_value());
     let interface = release.interface_json.0.to_value();
 
     let mut spec = serde_json::Map::new();
