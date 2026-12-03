@@ -18,12 +18,13 @@ impl RuntimeWorkRpcHandler {
             .map(|id| self.canonical_local_task_id(&id))
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         let link = self.local_task_link(&task_id);
-        let key = json!([
-            link.as_ref().and_then(runtime_session_id_from_link),
-            response["interactionScope"],
-            response["itemId"]
-        ])
-        .to_string();
+        let key = async_question_key(
+            link.as_ref()
+                .and_then(runtime_session_id_from_link)
+                .as_deref(),
+            &response["interactionScope"],
+            &response["itemId"],
+        );
         if link.is_some_and(|link| link.runtime_handle["answeredAsyncQuestions"][&key] == true) {
             return Err(AppIpcError::new(
                 "stale_request_user_input",
@@ -33,40 +34,47 @@ impl RuntimeWorkRpcHandler {
         Ok(Some((task_id, key)))
     }
 
+    pub(super) fn clear_pending_async_questions_if_needed(&self, task_id: &str) {
+        let needs_clear = self.store.read_task(task_id, |link| {
+            !link
+                .runtime_handle
+                .get("pendingAsyncQuestions")
+                .and_then(Value::as_object)
+                .is_some_and(serde_json::Map::is_empty)
+        }) == Some(true);
+        if needs_clear {
+            self.store
+                .update_task(task_id, clear_pending_async_questions);
+        }
+    }
+
     async fn has_pending_async_question(
         &self,
         task_id: &str,
         response: &Value,
     ) -> Result<bool, AppIpcError> {
-        let mut before_cursor: Option<String> = None;
-        let mut seen_cursors = HashSet::new();
-        loop {
-            let mut request = json!({"taskId":task_id,"limit":20,"includeFullContent":true});
-            if let Some(cursor) = &before_cursor {
-                request["beforeCursor"] = json!(cursor);
-            }
-            let transcript = self.transcript(request).await?;
-            match pending_async_question_scan(&transcript, response) {
-                AsyncQuestionScan::Pending => return Ok(true),
-                AsyncQuestionScan::Settled => return Ok(false),
-                AsyncQuestionScan::NotFound => {}
-            }
-            if transcript["hasMoreBefore"] != true {
-                return Ok(false);
-            }
-            let Some(cursor) = transcript["beforeCursor"]
-                .as_str()
-                .map(str::trim)
-                .filter(|cursor| !cursor.is_empty())
-                .map(str::to_owned)
-            else {
-                return Ok(false);
-            };
-            if !seen_cursors.insert(cursor.clone()) {
-                return Ok(false);
-            }
-            before_cursor = Some(cursor);
+        let Some(link) = self.local_task_link(task_id) else {
+            return Ok(false);
+        };
+        let key = async_question_key(
+            runtime_session_id_from_link(&link).as_deref(),
+            &response["interactionScope"],
+            &response["itemId"],
+        );
+        if let Some(pending) = link
+            .runtime_handle
+            .get("pendingAsyncQuestions")
+            .and_then(Value::as_object)
+        {
+            return Ok(pending
+                .get(&key)
+                .is_some_and(pending_async_question_entry_is_active));
         }
+        // Fallback only for pre-upgrade tasks or fixtures that never initialized the index.
+        let transcript = self
+            .transcript(json!({"taskId": task_id, "limit": 1, "includeFullContent": true}))
+            .await?;
+        Ok(pending_async_question(&transcript, response))
     }
 
     pub(super) async fn prepare_async_question_answer(
@@ -197,8 +205,11 @@ impl RuntimeWorkRpcHandler {
                     thread.as_deref(),
                     turn.as_deref(),
                     message.process_generation(),
-                ) || link.interaction_status.as_deref() == Some(INTERACTION_AWAITING_USER_REPLY)
-                {
+                ) {
+                    return;
+                }
+                record_pending_async_question(link, thread.as_deref(), turn.as_deref(), &payload);
+                if link.interaction_status.as_deref() == Some(INTERACTION_AWAITING_USER_REPLY) {
                     return;
                 }
                 link.interaction_status = Some(INTERACTION_AWAITING_USER_REPLY.to_owned());
@@ -340,72 +351,127 @@ fn async_reply_execution_request(
     Ok(request)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AsyncQuestionScan {
-    Pending,
-    Settled,
-    NotFound,
+fn async_question_key(session: Option<&str>, interaction_scope: &Value, item_id: &Value) -> String {
+    json!([session, interaction_scope, item_id]).to_string()
 }
 
-fn is_automated_user_message_item(item: &Value) -> bool {
+fn pending_async_question_entry_is_active(entry: &Value) -> bool {
+    if entry == &Value::Bool(true) {
+        return true;
+    }
+    entry.as_object().is_some_and(|meta| {
+        meta.get("expiresAtUnixMs")
+            .and_then(Value::as_i64)
+            .is_none_or(|deadline| deadline > now_ms())
+    })
+}
+
+fn record_pending_async_question(
+    link: &mut RuntimeTaskLink,
+    thread: Option<&str>,
+    turn: Option<&str>,
+    payload: &Value,
+) {
+    let Some(item_id) = payload.get("itemId").filter(|id| id.is_string()) else {
+        return;
+    };
+    let session = runtime_session_id_from_link(link).or_else(|| thread.map(str::to_owned));
+    let scope = payload
+        .get("interactionScope")
+        .filter(|value| !value.is_null())
+        .cloned()
+        .or_else(|| turn.map(|turn| json!(turn)))
+        .unwrap_or(Value::Null);
+    let key = async_question_key(session.as_deref(), &scope, item_id);
+    if !link.runtime_handle["pendingAsyncQuestions"].is_object() {
+        link.runtime_handle["pendingAsyncQuestions"] = json!({});
+    }
+    let mut entry = json!({});
+    if let Some(deadline) = payload.get("expiresAtUnixMs").and_then(Value::as_i64) {
+        entry["expiresAtUnixMs"] = json!(deadline);
+    }
+    link.runtime_handle["pendingAsyncQuestions"][key] = entry;
+}
+
+pub(super) fn clear_pending_async_questions(link: &mut RuntimeTaskLink) {
+    link.runtime_handle["pendingAsyncQuestions"] = json!({});
+}
+
+fn is_automated_source(source: &Value) -> bool {
     matches!(
-        item["message"]["source"]["source"].as_str(),
+        source
+            .get("source")
+            .or_else(|| source.get("type"))
+            .and_then(Value::as_str),
         Some("connection_event" | "connection_work" | "stand_in_activity")
     )
 }
 
-fn pending_async_question_scan(transcript: &Value, response: &Value) -> AsyncQuestionScan {
-    let turns = transcript["turns"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    for turn in turns.iter().rev() {
-        let items = turn["items"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        for item in items.iter().rev() {
-            if item["type"] == "user_message" {
-                if !is_automated_user_message_item(item) {
-                    return AsyncQuestionScan::Settled;
-                }
-                continue;
-            }
-            let block = &item["block"];
-            let Some(question) = block
-                .get("render_payload")
-                .or_else(|| block.get("renderPayload"))
-            else {
-                continue;
-            };
-            if question["delivery"] != "async"
-                || question["itemId"] != response["itemId"]
-                || question["interactionScope"] != response["interactionScope"]
-            {
-                continue;
-            }
-            // Async answers continue the conversation even after the producing turn stops.
-            let is_pending = question["response"].is_null()
-                && question["expiresAtUnixMs"]
-                    .as_i64()
-                    .is_none_or(|deadline| deadline > now_ms())
-                && !matches!(
-                    question["interactionStatus"].as_str(),
-                    Some("answered" | "cancelled" | "expired")
-                );
-            return if is_pending {
-                AsyncQuestionScan::Pending
-            } else {
-                AsyncQuestionScan::Settled
-            };
-        }
+pub(super) fn payload_settles_pending_async_questions(
+    payload: &Value,
+    from_event: bool,
+    activity: bool,
+) -> bool {
+    if from_event
+        || activity
+        || payload["automaticStandIn"] == true
+        || payload.get("resourceEventKeys").is_some()
+        || payload.get("issueCommentId").is_some()
+    {
+        return false;
     }
-    AsyncQuestionScan::NotFound
+    // Blocking approval/question responses settle a live tool call rather than a human message.
+    if request_user_input_response(payload).is_some_and(|response| response["delivery"] != "async")
+    {
+        return false;
+    }
+    let automated_source = payload.get("source").is_some_and(is_automated_source)
+        || payload
+            .get("userMessagePresentation")
+            .and_then(|presentation| presentation.get("source"))
+            .is_some_and(is_automated_source);
+    !automated_source
 }
 
-#[cfg(test)]
+fn is_automated_user_message_item(item: &Value) -> bool {
+    is_automated_source(&item["message"]["source"])
+}
+
 fn pending_async_question(transcript: &Value, response: &Value) -> bool {
-    pending_async_question_scan(transcript, response) == AsyncQuestionScan::Pending
+    let mut pending = false;
+    for item in transcript["turns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|turn| turn["items"].as_array().into_iter().flatten())
+    {
+        if item["type"] == "user_message" && !is_automated_user_message_item(item) {
+            pending = false;
+        }
+        let block = &item["block"];
+        let Some(question) = block
+            .get("render_payload")
+            .or_else(|| block.get("renderPayload"))
+        else {
+            continue;
+        };
+        if question["delivery"] != "async"
+            || question["itemId"] != response["itemId"]
+            || question["interactionScope"] != response["interactionScope"]
+        {
+            continue;
+        }
+        // Async answers continue the conversation even after the producing turn stops.
+        pending = question["response"].is_null()
+            && question["expiresAtUnixMs"]
+                .as_i64()
+                .is_none_or(|deadline| deadline > now_ms())
+            && !matches!(
+                question["interactionStatus"].as_str(),
+                Some("answered" | "cancelled" | "expired")
+            );
+    }
+    pending
 }
 
 pub(super) fn is_permanent_question_rejection(status: reqwest::StatusCode) -> bool {
@@ -581,5 +647,140 @@ mod reply_tests {
                 }));
             assert!(!pending_async_question(&with_source_followup, &response));
         }
+    }
+
+    #[tokio::test]
+    async fn pending_async_question_index_resolves_without_history_scan_and_survives_reload() {
+        let root = tempfile::tempdir().unwrap();
+        let store_path = root.path().join("runtime.json");
+        let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+        handler.store = RuntimeWorkStore::new(store_path.clone());
+        let mut link =
+            RuntimeTaskLink::new_pending("task-1".into(), "/tmp/project".into(), "Task".into());
+        link.thread_id = Some("thread-1".into());
+        link.runtime_handle = json!({"lastTurnId": "turn-1"});
+        handler.upsert_local_task(link);
+
+        for item_id in ["q-1", "q-2"] {
+            handler.persist_async_question_interaction(
+                "task-1",
+                &json!({
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": "thread-1",
+                        "turnId": "turn-1",
+                        "item": {
+                            "id": item_id,
+                            "type": "agentMessage",
+                            "questions": [{"title": "Continue?", "options": ["Yes", "No"]}]
+                        }
+                    }
+                })
+                .into(),
+            );
+        }
+
+        // Reloading from disk must retain both indexed pending questions.
+        let reloaded = RuntimeWorkStore::new(store_path);
+        let persisted = reloaded.get_task("task-1").unwrap();
+        assert_eq!(
+            persisted.runtime_handle["pendingAsyncQuestions"]
+                .as_object()
+                .map(serde_json::Map::len),
+            Some(2)
+        );
+
+        // No native transcript exists at all: O(1) index lookup must still resolve both questions.
+        assert!(handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"q-1","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap());
+        assert!(handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"q-2","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap());
+        assert!(!handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"unknown","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap());
+
+        // Expired index entries are rejected in O(1).
+        let q1_key = async_question_key(Some("thread-1"), &json!("turn-1"), &json!("q-1"));
+        handler.store.update_task("task-1", |link| {
+            link.runtime_handle["pendingAsyncQuestions"][&q1_key]["expiresAtUnixMs"] =
+                json!(now_ms() - 1);
+        });
+        assert!(!handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"q-1","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap());
+        assert!(handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"q-2","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap());
+
+        // Automated follow-ups and blocking approvals must not settle pending async questions.
+        for source in ["connection_work", "connection_event", "stand_in_activity"] {
+            assert!(!payload_settles_pending_async_questions(
+                &json!({"message":"auto","source":{"source":source}}),
+                false,
+                false,
+            ));
+            assert!(!payload_settles_pending_async_questions(
+                &json!({"message":"auto","userMessagePresentation":{"source":{"type":source}}}),
+                false,
+                false,
+            ));
+        }
+        assert!(!payload_settles_pending_async_questions(
+            &json!({"message":"auto"}),
+            true,
+            false,
+        ));
+        assert!(!payload_settles_pending_async_questions(
+            &json!({"message":"auto"}),
+            false,
+            true,
+        ));
+        assert!(!payload_settles_pending_async_questions(
+            &json!({"message":"auto","automaticStandIn":true}),
+            false,
+            false,
+        ));
+        assert!(!payload_settles_pending_async_questions(
+            &json!({"message":"Approve","requestUserInputResponse":{"requestId":1,"interactionScope":"turn-1"}}),
+            false,
+            false,
+        ));
+        assert!(payload_settles_pending_async_questions(
+            &json!({"message":"Human reply"}),
+            false,
+            false,
+        ));
+
+        // Clearing on human message settles all pending questions in O(1).
+        handler.clear_pending_async_questions_if_needed("task-1");
+        assert!(!handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"q-2","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap());
     }
 }

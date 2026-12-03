@@ -1369,6 +1369,11 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         // All callers hold the task send gate until acceptance is recorded.
         let question = self.unanswered_async_question_reply(&payload)?;
+        let settles_async_questions =
+            super::async_questions::payload_settles_pending_async_questions(
+                &payload, from_event, activity,
+            );
+        let target_task_id = runtime_task_id(&payload).map(|id| self.canonical_local_task_id(&id));
         let result = self
             .dispatch_message_with_activity_checks(
                 payload,
@@ -1379,14 +1384,21 @@ impl RuntimeWorkRpcHandler {
                 role_retry_attempt,
             )
             .await;
-        if let (Some((task_id, key)), Ok(receipt)) = (question, &result) {
+        if let Ok(receipt) = &result {
             if receipt["accepted"] == true {
-                self.store.update_task(&task_id, |link| {
-                    if !link.runtime_handle["answeredAsyncQuestions"].is_object() {
-                        link.runtime_handle["answeredAsyncQuestions"] = json!({});
+                if let Some((task_id, key)) = question {
+                    self.store.update_task(&task_id, |link| {
+                        if !link.runtime_handle["answeredAsyncQuestions"].is_object() {
+                            link.runtime_handle["answeredAsyncQuestions"] = json!({});
+                        }
+                        link.runtime_handle["answeredAsyncQuestions"][key] = json!(true);
+                        super::async_questions::clear_pending_async_questions(link);
+                    });
+                } else if settles_async_questions {
+                    if let Some(task_id) = target_task_id {
+                        self.clear_pending_async_questions_if_needed(&task_id);
                     }
-                    link.runtime_handle["answeredAsyncQuestions"][key] = json!(true);
-                });
+                }
             }
         }
         result
@@ -2833,15 +2845,19 @@ impl RuntimeWorkRpcHandler {
                         attachments,
                     );
                 }
-                if !preserve_interaction
-                    && event_operation.is_none()
-                    && issue_comment.is_none()
-                    && self.store.read_task(&local_task_id, |link| {
+                if !preserve_interaction && event_operation.is_none() && issue_comment.is_none() {
+                    if self.store.read_task(&local_task_id, |link| {
                         link.interaction_status.as_deref()
                             == Some(INTERACTION_WAITING_FOR_USER_INPUT)
                     }) != Some(true)
-                {
-                    self.set_interaction_status(&local_task_id, None);
+                    {
+                        self.set_interaction_status(&local_task_id, None);
+                    }
+                    if super::async_questions::payload_settles_pending_async_questions(
+                        &payload, false, false,
+                    ) {
+                        self.clear_pending_async_questions_if_needed(&local_task_id);
+                    }
                 }
                 if owner_input {
                     self.resume_goal_after_owner_input(&local_task_id, &thread_id);
