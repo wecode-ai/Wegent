@@ -1525,16 +1525,17 @@ impl RuntimeWorkRpcHandler {
         let receipt = self.conversation_receipt(method, &payload);
         let result = match method {
             "runtime.tasks.create" if personal_control => {
-                self.create_personal_control_task(payload).await
+                dispatch::boxed_rpc(|| async { self.create_personal_control_task(payload).await })
             }
             "runtime.tasks.create_from_intent" if personal_control => {
-                match self.compile_creation_intent(payload).await {
-                    Ok(compiled) => self.create_personal_control_task(compiled).await,
-                    Err(error) => Err(error),
-                }
+                dispatch::boxed_rpc(|| async {
+                    let compiled = self.compile_creation_intent(payload).await?;
+                    self.create_personal_control_task(compiled).await
+                })
             }
-            _ => self.dispatch_method(method, payload).await,
-        };
+            _ => self.dispatch_method(method, payload),
+        }
+        .await;
         if let Some((user, channel, identity)) = receipt {
             if result.as_ref().is_ok_and(|v| {
                 v["accepted"] != false && v["success"] != false && v["pending"] != true
