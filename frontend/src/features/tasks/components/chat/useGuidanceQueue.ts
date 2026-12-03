@@ -74,7 +74,9 @@ export function useGuidanceQueue({
 
   const markGuidanceFailed = useCallback(
     (guidanceId: string, error?: string) => {
-      updateGuidance(guidanceId, item => ({ ...item, status: 'failed', error }))
+      updateGuidance(guidanceId, item =>
+        item.status === 'sending' ? { ...item, status: 'failed', error } : item
+      )
     },
     [updateGuidance]
   )

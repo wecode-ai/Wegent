@@ -52,6 +52,26 @@ describe('useGuidanceQueue', () => {
     expect(result.current.guidanceQueue).toEqual([])
   })
 
+  it('preserves a cancellation receipt when the original send fails later', () => {
+    const { result } = renderHook(() => useGuidanceQueue({ taskId: 42 }))
+
+    act(() => {
+      result.current.enqueue(guidance('stopped'))
+      result.current.markSending('guidance-stopped')
+      result.current.markExpired('guidance-stopped', 'stopped', true)
+      result.current.markFailed('guidance-stopped', 'ack disconnected')
+    })
+
+    expect(result.current.expiredGuidance).toEqual([
+      expect.objectContaining({
+        guidanceId: 'guidance-stopped',
+        status: 'expired',
+        error: 'stopped',
+        requiresManualSend: true,
+      }),
+    ])
+  })
+
   it('recovers applied guidance and keeps unknown outcomes manual after switching tasks', () => {
     const messages = new Map<string, UnifiedMessage>()
     const initial = { taskId: 42, turnSettled: false, messages }

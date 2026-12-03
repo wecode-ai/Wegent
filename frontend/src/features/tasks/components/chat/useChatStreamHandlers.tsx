@@ -1027,12 +1027,23 @@ export function useChatStreamHandlers({
     [expiredGuidance]
   )
 
+  const dismissGuidance = useCallback(
+    (id: string) => {
+      if (expiredGuidance.some(item => item.guidanceId === id)) {
+        removeExpiredGuidance(id)
+      } else {
+        cancelGuidance(id)
+      }
+    },
+    [cancelGuidance, expiredGuidance, removeExpiredGuidance]
+  )
+
   const editGuidanceMessage = useCallback(
     (id: string) => {
       const guidance = activeGuidanceQueue.find(message => message.guidanceId === id)
       if (!guidance || guidance.status === 'sending') return
 
-      cancelGuidance(id)
+      dismissGuidance(id)
       const currentInput = taskInputMessage.trim()
       setTaskInputMessage(
         currentInput && currentInput !== guidance.content
@@ -1040,7 +1051,7 @@ export function useChatStreamHandlers({
           : guidance.content
       )
     },
-    [activeGuidanceQueue, cancelGuidance, setTaskInputMessage, taskInputMessage]
+    [activeGuidanceQueue, dismissGuidance, setTaskInputMessage, taskInputMessage]
   )
 
   const mergePreparedChatSend = useCallback(
@@ -1847,7 +1858,7 @@ export function useChatStreamHandlers({
     canSendGuidance,
     guidanceMessages,
     expiredGuidanceMessages,
-    cancelGuidance,
+    cancelGuidance: dismissGuidance,
     editGuidanceMessage,
     handleSendGuidance,
     sendExpiredGuidanceAsMessage,
