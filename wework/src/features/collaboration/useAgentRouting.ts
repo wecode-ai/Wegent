@@ -240,6 +240,11 @@ export function useAgentRouting(
     [candidates, runtime, executionPolicy, cloudModels, cloudOnly]
   )
   // Allocation policies can use cloud models before device inventory arrives.
+  const selectedDevice = selectedEnvironment
+    ? findWorkbenchDevice(workbench?.state.devices ?? [], selectedEnvironment.device_key)
+    : null
+  const selectedDevicePending =
+    selectedEnvironment && !selectedDevice && !cloudOnly && workbench?.state.isBootstrapping
   const loading =
     (executionPolicy?.mode === 'fixed' && environmentLoading) ||
     (cloudLoading && models.length === 0)
@@ -249,14 +254,11 @@ export function useAgentRouting(
     environmentSelected &&
     !loading &&
     !cloudLoading &&
+    !selectedDevicePending &&
     !(recent?.modelType === 'runtime' && nativeLoading)
   ) {
     const remote = selectedEnvironment
-      ? usesRemoteModelDefaults(
-          findWorkbenchDevice(workbench?.state.devices ?? [], selectedEnvironment.device_key)
-        ) ||
-        cloudOnly ||
-        (!workbench && Boolean(connected))
+      ? cloudOnly || (selectedDevice ? usesRemoteModelDefaults(selectedDevice) : Boolean(connected))
       : Boolean(connected || workbench?.services.recentRuntimeModel)
     const eligible = remote
       ? runnerModelCatalog(

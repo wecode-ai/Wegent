@@ -30,6 +30,7 @@ import type {
   LocalDeviceApp,
   ModelOptions,
   ModelSelectionConfig,
+  RecentRuntimeModel,
   RuntimeContextUsage,
   RuntimeTaskAddress,
   UnifiedModel,
@@ -127,6 +128,9 @@ const mocks = vi.hoisted(() => ({
   devices: [] as DeviceInfo[],
   readCatalog: vi.fn(),
   readTask: vi.fn(),
+  readRunnerModels: vi.fn(),
+  recentModel: null as RecentRuntimeModel | null,
+  availableModels: [] as UnifiedModel[],
   mainListApps: vi.fn(),
   usageHandlers: [] as Array<{ onContextUsageUpdated?: (usage: RuntimeContextUsage) => void }>,
   resetAttachments: vi.fn(),
@@ -499,7 +503,7 @@ vi.mock('@/components/layout/BufferedChatInput', async importOriginal => {
 
 vi.mock('@/features/workbench/useWorkbench', async importOriginal => {
   const services = {
-    standInApi: { readTask: mocks.readTask },
+    standInApi: { readTask: mocks.readTask, catalog: mocks.readRunnerModels },
     deviceApi: { readWorkspaceFileChunk: vi.fn() },
     composerCatalogApi: { readCatalog: mocks.readCatalog },
   }
@@ -528,7 +532,7 @@ vi.mock('@/features/workbench/useWorkbench', async importOriginal => {
         trialPluginName: 'Main plugin',
         trialTemplates: [{ name: 'Main task', path: 'main' }],
         contextUsage: { last: { totalTokens: 999 } },
-        models: [],
+        models: mocks.availableModels,
         skills: [],
         selectedSkills: [],
         isOptionsLocked: false,
@@ -582,6 +586,10 @@ vi.mock('@/features/workbench/useWorkbench', async importOriginal => {
     }),
   }
 })
+
+vi.mock('@/features/workbench/useRecentRuntimeModel', () => ({
+  useRecentRuntimeModel: () => mocks.recentModel,
+}))
 
 vi.mock('@/features/workbench/useWorkbenchAttachments', () => ({
   useWorkbenchAttachments: () => ({
@@ -1102,6 +1110,9 @@ describe('TemporaryChatPanel', () => {
     mocks.mainListApps.mockClear()
     mocks.readCatalog.mockReset()
     mocks.readTask.mockReset()
+    mocks.readRunnerModels.mockReset().mockResolvedValue({ models: [] })
+    mocks.recentModel = null
+    mocks.availableModels = []
     mocks.readCatalog.mockImplementation(async (target: RuntimeTaskAddress) => ({
       taskId: target.taskId,
       workspacePath: '/side',
@@ -1946,6 +1957,72 @@ describe('TemporaryChatPanel', () => {
       })
     )
     expect(mocks.loadRuntimeTranscriptForPane).not.toHaveBeenCalled()
+  })
+
+  it('admits the first message before the remote model directory responds', async () => {
+    const deviceId = 'cloud-runner'
+    mocks.devices = [{ device_id: deviceId, device_type: 'cloud' } as DeviceInfo]
+    mocks.recentModel = { modelName: 'target-model', modelType: 'runtime', options: {}, usedAt: 1 }
+    const catalog = Promise.withResolvers<unknown>()
+    mocks.readRunnerModels.mockReturnValueOnce(catalog.promise)
+    mocks.createTemporaryRuntimeTask.mockResolvedValue({ ...address, deviceId })
+
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={null}
+        executionDeviceId={deviceId}
+        instanceId="pending-target-model"
+      />
+    )
+
+    expect(screen.getByTestId('mock-send')).toBeEnabled()
+    fireEvent.click(screen.getByTestId('mock-send'))
+    expect(screen.getByTestId('mock-message-list')).toHaveTextContent('发送附件')
+    expect(mocks.createTemporaryRuntimeTask).not.toHaveBeenCalled()
+
+    catalog.resolve({
+      models: [
+        { runtime: 'codex', provider: 'company', model_id: 'target-model', label: 'Target' },
+      ],
+    })
+    await waitFor(() =>
+      expect(mocks.createTemporaryRuntimeTask).toHaveBeenCalledWith(
+        '发送附件',
+        expect.objectContaining({
+          executionModel: expect.objectContaining({
+            modelId: 'target-model',
+            modelType: 'runtime',
+          }),
+        })
+      )
+    )
+  })
+
+  it('selects the new target default when a temporary pane changes devices', () => {
+    const deviceA = 'cloud-a'
+    const deviceB = 'cloud-b'
+    mocks.devices = [deviceA, deviceB].map(
+      device_id => ({ device_id, device_type: 'cloud' }) as DeviceInfo
+    )
+    mocks.availableModels = [{ name: 'company-default', type: 'public' }]
+    const panel = (executionDeviceId: string) => (
+      <TemporaryChatPanel
+        currentProject={null}
+        source={null}
+        executionDeviceId={executionDeviceId}
+        instanceId="change-target-model"
+      />
+    )
+    const { rerender } = render(panel(deviceA))
+    fireEvent.click(screen.getByTestId('mock-switch-model'))
+    expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-selected-model', 'side-model')
+
+    rerender(panel(deviceB))
+    expect(screen.getByTestId('mock-composer')).toHaveAttribute(
+      'data-selected-model',
+      'company-default'
+    )
   })
 
   it.each(['formal', 'temporary'] as const)(

@@ -306,7 +306,8 @@ export function TemporaryChatPanel({
   ) {
     setConfirmedSession(null)
   }
-  const [draftModel, setDraftModel] = useState<{
+  const [storedDraftModel, setDraftModel] = useState<{
+    scope: string
     model: UnifiedModel | null
     options: ModelOptions
   } | null>(null)
@@ -325,6 +326,13 @@ export function TemporaryChatPanel({
       currentProject,
       standaloneDeviceId: projectWork?.currentStandaloneDeviceId ?? state.standaloneDeviceId,
     })
+  const draftModelScope = JSON.stringify([
+    instanceId,
+    currentProject?.id,
+    draftDeviceId,
+    source?.taskId,
+  ])
+  const draftModel = storedDraftModel?.scope === draftModelScope ? storedDraftModel : null
   const remoteDraft =
     !address && usesRemoteModelDefaults(findWorkbenchDevice(state.devices, draftDeviceId))
   const draftProject =
@@ -335,16 +343,16 @@ export function TemporaryChatPanel({
     draftProject && isDeviceRuntimeProject(draftProject)
       ? draftProject.aiSettings?.modelSelection
       : undefined
-  const remoteCatalog = useRemoteModelCatalog(
-    services.standInApi,
-    draftDeviceId,
-    remoteDraft && (projectModel ?? recentModel)?.modelType === 'runtime'
-  )
-  const automaticModel = remoteDraft
-    ? projectModel?.modelName
-      ? (findModelForSelection(remoteCatalog.data ?? [], projectModel) ??
+  const needsTargetModel = (projectModel ?? recentModel)?.modelType === 'runtime'
+  const remoteCatalog = useRemoteModelCatalog(services.standInApi, draftDeviceId, remoteDraft)
+  const { reload: reloadTargetModels, status: targetCatalogStatus } = remoteCatalog
+  const resolveRemoteDraftModel = (nativeModels?: UnifiedModel[]) =>
+    projectModel?.modelName
+      ? (findModelForSelection(nativeModels ?? [], projectModel) ??
         findModelForSelection(projectChat.models, projectModel))
-      : remoteDefaultModel(projectChat.models, recentModel, remoteCatalog.data)
+      : remoteDefaultModel(projectChat.models, recentModel, nativeModels)
+  const automaticModel = remoteDraft
+    ? resolveRemoteDraftModel(remoteCatalog.data)
     : projectChat.selectedModel
   const draftSelectedModel = draftModel ? draftModel.model : automaticModel
   const draftSelectedOptions = useMemo(
@@ -366,8 +374,7 @@ export function TemporaryChatPanel({
       Boolean(modelControls.unavailable) ||
       needsSessionConfirmation ||
       (activeProviderPending && !explicitNewSession)
-    : Boolean(address && !taskModelSelection?.selectionResolved) ||
-      (remoteDraft && !draftModel && remoteCatalog.pending)
+    : Boolean(address && !taskModelSelection?.selectionResolved)
   const modelError = modelControls?.unavailableReason
     ? t(`standIn.errors.${modelControls.unavailableReason}`)
     : (modelControls?.error ??
@@ -379,7 +386,9 @@ export function TemporaryChatPanel({
           )
         : needsSessionConfirmation
           ? t('standIn.errors.conversation_profile_provider_changed')
-          : null))
+          : targetCatalogStatus === 'error'
+            ? t('workbench.device_model_catalog_failed')
+            : null))
   const [trialGuide, setTrialGuide] = useState<PluginTrialGuide | null>(null)
   const sideChatProjectChat = useMemo(
     () => ({
@@ -406,10 +415,11 @@ export function TemporaryChatPanel({
             models: mergeTargetNativeModels(projectChat.models, remoteCatalog.data),
             selectedModelOptions: draftSelectedOptions,
             isModelSelectionReady: remoteDraft
-              ? Boolean(draftSelectedModel) && !taskModelIdentityPending
+              ? remoteCatalog.pending || Boolean(draftSelectedModel)
               : projectChat.isModelSelectionReady,
             setSelectedModel: (model: UnifiedModel | null) =>
               setDraftModel({
+                scope: draftModelScope,
                 model,
                 options:
                   model &&
@@ -419,14 +429,22 @@ export function TemporaryChatPanel({
                     : getDefaultModelOptions(model),
               }),
             setSelectedModelAndOptions: (model: UnifiedModel, options: ModelOptions) =>
-              setDraftModel({ model, options }),
+              setDraftModel({ scope: draftModelScope, model, options }),
             setSelectedModelOption: (optionId: string, value: string) =>
-              setDraftModel(current => ({
-                model: current ? current.model : draftSelectedModel,
-                options: { ...(current?.options ?? draftSelectedOptions), [optionId]: value },
-              })),
+              setDraftModel(current => {
+                const scoped = current?.scope === draftModelScope ? current : null
+                return {
+                  scope: draftModelScope,
+                  model: scoped ? scoped.model : draftSelectedModel,
+                  options: { ...(scoped?.options ?? draftSelectedOptions), [optionId]: value },
+                }
+              }),
             getSelectedModel: () => draftSelectedModel,
             getSelectedModelOptions: () => draftSelectedOptions,
+            onModelSelectorOpenChange: (open: boolean) => {
+              projectChat.onModelSelectorOpenChange?.(open)
+              if (open && targetCatalogStatus === 'error') void reloadTargetModels?.()
+            },
           }),
       ...(modelControls
         ? {
@@ -475,9 +493,13 @@ export function TemporaryChatPanel({
       attachmentSelection,
       contextUsage,
       projectChat,
+      draftModelScope,
       draftSelectedModel,
       draftSelectedOptions,
       remoteCatalog.data,
+      remoteCatalog.pending,
+      reloadTargetModels,
+      targetCatalogStatus,
       remoteDraft,
       taskPermissions,
       taskModelSelection,
@@ -737,6 +759,10 @@ export function TemporaryChatPanel({
     )
   }
 
+  const waitForDraftModels =
+    remoteDraft && needsTargetModel && !draftModel && !modelControls && remoteCatalog.pending
+      ? remoteCatalog.waitForModels
+      : undefined
   const send = (
     valueOverride?: string,
     options: ChatSubmitOptions & Pick<RuntimePaneSendOptions, 'standaloneAttachments'> = {}
@@ -774,6 +800,18 @@ export function TemporaryChatPanel({
           remoteDraft && sideChatProjectChat.selectedModel
             ? inferRuntimeName(sideChatProjectChat.selectedModel)
             : undefined,
+        prepareDraftExecution: waitForDraftModels
+          ? async () => {
+              const model = resolveRemoteDraftModel(await waitForDraftModels())
+              return {
+                executionModel: selectedModelExecutionFields(model, {
+                  ...getDefaultModelOptions(model),
+                  ...projectModel?.options,
+                }),
+                runtime: model ? inferRuntimeName(model) : undefined,
+              }
+            }
+          : undefined,
         runtimeContext,
         sendQueuedMessageAsGuidance,
         sendRuntimePaneMessage,

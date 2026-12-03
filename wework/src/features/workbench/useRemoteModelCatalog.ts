@@ -5,6 +5,7 @@ import {
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
 import { runnerModelCatalog } from '@wegent/collaboration'
+import type { UnifiedModel } from '@/types/api'
 import type { WorkbenchServices } from './workbenchServices'
 
 type RunnerCatalogApi = Pick<NonNullable<WorkbenchServices['standInApi']>, 'catalog'>
@@ -19,9 +20,24 @@ export async function readTargetNativeModels(api: RunnerCatalogApi, deviceId: st
 }
 
 function createRemoteModelCatalog(api: RunnerCatalogApi, deviceId: string) {
-  return createAsyncResource(deviceId, () => readTargetNativeModels(api, deviceId), {
+  const resource = createAsyncResource(deviceId, () => readTargetNativeModels(api, deviceId), {
     refreshOnSubscribe: true,
   })
+  return {
+    ...resource,
+    waitForModels() {
+      const initial = resource.getSnapshot()
+      if (initial.settled) return Promise.resolve(initial.data)
+      return new Promise<UnifiedModel[] | undefined>(resolve => {
+        const unsubscribe = resource.subscribe(() => {
+          const current = resource.getSnapshot()
+          if (!current.settled) return
+          unsubscribe()
+          resolve(current.data)
+        })
+      })
+    },
+  }
 }
 
 function remoteModelCatalog(api: RunnerCatalogApi, deviceId: string) {
@@ -46,5 +62,10 @@ export function useRemoteModelCatalog(
     catalog?.subscribe ?? subscribeIdleResource,
     catalog?.getSnapshot ?? getIdleResourceSnapshot
   )
-  return { ...snapshot, pending: Boolean(catalog && !snapshot.settled) }
+  return {
+    ...snapshot,
+    pending: Boolean(catalog && !snapshot.settled),
+    waitForModels: catalog?.waitForModels,
+    reload: catalog?.reload,
+  }
 }

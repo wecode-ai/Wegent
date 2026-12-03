@@ -76,6 +76,10 @@ interface TemporaryChatSendContext extends Pick<
   selectedModelFields: ReturnType<typeof selectedModelExecutionFields>
   temporaryExecutionModel?: ReturnType<typeof selectedModelExecutionFields>
   temporaryRuntime?: 'codex' | 'claude_code'
+  prepareDraftExecution?(): Promise<{
+    executionModel: ReturnType<typeof selectedModelExecutionFields>
+    runtime?: 'codex' | 'claude_code'
+  }>
   runtimeContext: TemporaryChatPanelProps['runtimeContext']
   sendQueuedMessageAsGuidance(
     message: RuntimePaneQueuedMessage,
@@ -295,6 +299,7 @@ export async function sendTemporaryChatMessage(
       id: queuedMessage.id,
     })
     setMessages(current => [...current, optimisticUserMessage])
+    const prepared = context.prepareDraftExecution ? await context.prepareDraftExecution() : null
     const handleOptimisticOpen = (nextAddress: RuntimeTaskAddress) => {
       if (!sessionCommands.isCurrent()) return
       optimisticAddress = nextAddress
@@ -302,12 +307,13 @@ export async function sendTemporaryChatMessage(
       setMessages(getRuntimeConversationMessages(nextAddress))
       setAddress(nextAddress)
     }
+    const runtime = prepared ? prepared.runtime : temporaryRuntime
     targetAddress = createTask
       ? await createTask(message, {
           attachments: messageAttachments,
           ...(additionalContext ? { additionalContext } : {}),
           initialGoal,
-          executionModel: selectedModelFields,
+          executionModel: prepared ? prepared.executionModel : selectedModelFields,
           optimisticUserMessage,
           onError: handleError,
           onRuntimeTaskOptimisticOpen: handleOptimisticOpen,
@@ -315,8 +321,8 @@ export async function sendTemporaryChatMessage(
       : await createTemporaryRuntimeTask(message, {
           project: currentProject,
           source,
-          executionModel: temporaryExecutionModel,
-          ...(temporaryRuntime && { runtime: temporaryRuntime }),
+          executionModel: prepared ? prepared.executionModel : temporaryExecutionModel,
+          ...(runtime && { runtime }),
           attachments: messageAttachments,
           ...(additionalContext ? { additionalContext } : {}),
           optimisticUserMessage,

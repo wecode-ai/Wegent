@@ -328,7 +328,6 @@ export function OwnedWorkbenchProvider({
   const [trialPluginAppByScope, setTrialPluginAppByScope] = useState<
     Record<string, LocalDeviceApp>
   >({})
-  const composerError = composerErrorByScope[projectChatScopeKey] ?? null
   const trialTemplates = trialTemplatesByScope[projectChatScopeKey] ?? EMPTY_PLUGIN_TRIAL_TEMPLATES
   const trialPluginName = trialPluginNameByScope[projectChatScopeKey] ?? ''
   const trialPluginApp = trialPluginAppByScope[projectChatScopeKey]
@@ -439,13 +438,18 @@ export function OwnedWorkbenchProvider({
   )
   const remoteModelPolicy = activeModelDeviceIsRemote && !state.currentRuntimeTask
   const recentRuntimeModel = useRecentRuntimeModel(resolvedServices.recentRuntimeModel)
+  const needsTargetModel =
+    (savedTaskModelSelection ?? projectModelSelection ?? recentRuntimeModel)?.modelType ===
+    'runtime'
   const draftRemoteCatalog = useRemoteModelCatalog(
     resolvedServices.standInApi,
     activeModelDeviceId,
-    activeModelDeviceIsRemote &&
-      (savedTaskModelSelection ?? projectModelSelection ?? recentRuntimeModel)?.modelType ===
-        'runtime'
+    remoteModelPolicy || (activeModelDeviceIsRemote && needsTargetModel)
   )
+  const { reload: reloadTargetModels, status: targetCatalogStatus } = draftRemoteCatalog
+  const composerError =
+    composerErrorByScope[projectChatScopeKey] ??
+    (targetCatalogStatus === 'error' ? t('workbench.device_model_catalog_failed') : null)
   const modelSelectionConfig = useMemo(() => {
     if (state.currentRuntimeTask) {
       return savedTaskModelSelection
@@ -510,13 +514,19 @@ export function OwnedWorkbenchProvider({
     selectionConfig: modelSelectionConfig,
     defaultSelectionConfig: defaultModelSelectionConfig,
     fallbackWhenConfiguredModelUnavailable: !state.currentRuntimeTask,
-    selectionReady: !state.isBootstrapping && !draftRemoteCatalog.pending,
+    selectionReady: !state.isBootstrapping && !(needsTargetModel && draftRemoteCatalog.pending),
     onSelectionChange: persistNewChatModelSelection,
     onScopedCommandApprovalChange: persistNewChatCommandApproval,
     onSelectionBlocked: handleBlockedModelSelection,
   })
   const { refreshModels } = modelSelection
-  const handleModelSelectorOpenChange = useHandleModelSelectorOpenChange({ refreshModels })
+  const refreshComposerModels = useCallback(() => {
+    refreshModels()
+    if (targetCatalogStatus === 'error') void reloadTargetModels?.()
+  }, [refreshModels, reloadTargetModels, targetCatalogStatus])
+  const handleModelSelectorOpenChange = useHandleModelSelectorOpenChange({
+    refreshModels: refreshComposerModels,
+  })
   const activeModel = useMemo(() => {
     if (!state.currentRuntimeTask) return null
     const configuredModel = findModelForSelection(modelSelection.models, modelSelectionConfig)

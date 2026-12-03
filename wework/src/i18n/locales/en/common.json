@@ -154,6 +154,7 @@
     }
   },
   "workbench": {
+    "device_model_catalog_failed": "Could not load models from this device. Reopen the model picker to retry.",
     "dismiss_attachment_error": "Dismiss attachment error",
     "reply_prediction_generating": "Generating a suggestion…",
     "reply_prediction_accept": "Accept suggestion",
