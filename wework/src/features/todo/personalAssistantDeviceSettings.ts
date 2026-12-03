@@ -7,6 +7,8 @@ import { newStandInRole, type PersonalStandInSettings } from '@/api/personalStan
 import type { StandInExecutorApi } from '@/api/standIn'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import {
+  acknowledgeRetirement,
+  readRetirements,
   commitLocalStorageValue,
   readCommittedLocalStorageValue,
 } from '@/desktop/localStoragePersistence'
@@ -336,17 +338,10 @@ export function personalAssistantDeviceSettings(
     account: PersonalAssistantAccount,
     prefix: string
   ) => {
-    const keys: string[] = []
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i)
-      if (key?.startsWith(prefix)) keys.push(key)
-    }
-    for (const key of keys) {
+    for (const [key, raw] of Object.entries(await readRetirements(prefix))) {
       const roleId = key.slice(prefix.length)
       if (!account.retiredRoleIds.includes(roleId)) {
         if (settings.roles.some(role => role.id === roleId)) continue
-        const raw = await readCommittedLocalStorageValue(key)
-        if (!raw) continue
         const intent: {
           version: number
           cloudRevision: string
@@ -364,7 +359,7 @@ export function personalAssistantDeviceSettings(
         await syncDefinitions(account, settings, definitions, roleId)
         account = readAccount() ?? account
       }
-      if (account.retiredRoleIds.includes(roleId)) localStorage.removeItem(key)
+      if (account.retiredRoleIds.includes(roleId)) await acknowledgeRetirement(key, raw)
     }
     return account
   }
@@ -517,18 +512,19 @@ export function personalAssistantDeviceSettings(
           settings.version === device.version
             ? retirementPrefix(userId, deviceId) + definitionChange.roleId
             : undefined
-        if (retirementKey && definitionChange) {
-          await commitLocalStorageValue(
-            retirementKey,
-            JSON.stringify({
-              version: device.version,
-              cloudRevision: account.revision,
-              hadCloudDefinition: account.definitions.some(
-                role => role.roleId === definitionChange.roleId
-              ),
-            })
-          )
-        }
+        const retirementIntent =
+          retirementKey && definitionChange
+            ? JSON.stringify({
+                requestId: crypto.randomUUID(),
+                version: device.version,
+                cloudRevision: account.revision,
+                hadCloudDefinition: account.definitions.some(
+                  role => role.roleId === definitionChange.roleId
+                ),
+              })
+            : undefined
+        if (retirementKey && retirementIntent)
+          await commitLocalStorageValue(retirementKey, retirementIntent)
         // Keep the source grants and existing device-side workers on their owning Executor.
         const saved = await executor.personalSave(
           userId,
@@ -548,8 +544,8 @@ export function personalAssistantDeviceSettings(
           updateDefinitionInputs(account, settings, definitionChange),
           definitionChange?.kind === 'delete' ? definitionChange.roleId : undefined
         )
-        if (definitionChange?.kind === 'delete')
-          localStorage.removeItem(retirementPrefix(userId, deviceId) + definitionChange.roleId)
+        if (retirementKey && retirementIntent)
+          await acknowledgeRetirement(retirementKey, retirementIntent)
         return result
       },
     },
