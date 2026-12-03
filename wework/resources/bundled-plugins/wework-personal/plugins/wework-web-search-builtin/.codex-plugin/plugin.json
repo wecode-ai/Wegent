@@ -19,9 +19,6 @@
     "defaultPrompt": [
       "搜索 SearXNG 的最新版本，并给出官方来源链接。",
       "搜索这个主题的近期报道，注明来源和发布时间。"
-    ],
-    "composerIcon": "./assets/icon.svg",
-    "logo": "./assets/icon.svg",
-    "logoDark": "./assets/icon-dark.svg"
+    ]
   }
 }
