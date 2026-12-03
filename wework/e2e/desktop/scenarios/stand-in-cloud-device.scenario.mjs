@@ -917,7 +917,10 @@ export function createDesktopScenario({
         completion: REOPEN_COMPLETE,
         reopenAndSend: async message => {
           await reloadMainWindow(control)
-          await control.command('waitFor', testId('stand-in-overview'))
+          // Renderer readiness does not cover reloading the assistant and its device profile.
+          await control.command('waitFor', testId('stand-in-overview'), {
+            timeoutMs: workbenchReadyTimeoutMs,
+          })
           await chat(control, role.id, message)
         },
         modelResponseTimeoutMs,
@@ -1042,7 +1045,7 @@ export function createDesktopScenario({
       })
       await reloadMainWindow(control)
       await control.command('waitFor', testId('stand-in-instance-stopping'), {
-        timeoutMs: uiTimeoutMs,
+        timeoutMs: workbenchReadyTimeoutMs,
       })
       await control.command('clickWhenEnabled', testId('stand-in-inactive-settings-open'))
       await control.command('waitFor', testId('stand-in-inactive-settings-reload'), {
