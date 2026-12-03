@@ -618,9 +618,7 @@ export function createDesktopScenario({
       await control.command('waitFor', testId('stand-in-overview'), {
         timeoutMs: workbenchReadyTimeoutMs,
       })
-      await control.command('clickWhenEnabled', testId('stand-in-primary-open'), {
-        timeoutMs: uiTimeoutMs,
-      })
+      await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
       await control.command('waitFor', testId('stand-in-conversation'))
       await sendChat(control, testId('stand-in-conversation'), LOCAL_PROMPT)
       await control.command('waitFor', testId('stand-in-conversation'), {

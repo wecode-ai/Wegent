@@ -732,6 +732,13 @@ async function resolveWindowsExecutable(
     if (executable) return executable
   }
 
+  if (opener.executableNames.length === 0) return null
+  const shortcuts = await getShortcuts()
+  for (const executableName of opener.executableNames) {
+    const target = shortcuts.get(executableName.toLowerCase())
+    if (target) return target
+  }
+
   for (const command of opener.commands) {
     try {
       const { stdout } = await execFileAsync('where.exe', [command])
@@ -745,12 +752,6 @@ async function resolveWindowsExecutable(
     }
   }
 
-  if (opener.executableNames.length === 0) return null
-  const shortcuts = await getShortcuts()
-  for (const executableName of opener.executableNames) {
-    const target = shortcuts.get(executableName.toLowerCase())
-    if (target) return target
-  }
   return null
 }
 
