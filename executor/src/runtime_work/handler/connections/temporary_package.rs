@@ -212,6 +212,23 @@ pub(super) fn approved(
     }
 }
 
+fn save_request(root: &Path, request: &ApprovalRequest) -> Result<(), AppIpcError> {
+    let error = || {
+        AppIpcError::new(
+            "connection_package_unavailable",
+            "Could not save the pending approval",
+        )
+    };
+    let directory = pending_dir(root, &request.owner, &request.task_id);
+    fs::create_dir_all(&directory).map_err(|_| error())?;
+    let mut file = tempfile::NamedTempFile::new_in(&directory).map_err(|_| error())?;
+    serde_json::to_writer(file.as_file_mut(), request).map_err(|_| error())?;
+    file.as_file().sync_all().map_err(|_| error())?;
+    file.persist_noclobber(directory.join(format!("{}.json", request.id)))
+        .map_err(|_| error())?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,21 +328,4 @@ mod tests {
         );
         assert_eq!(approved(&store, &owner, &list).unwrap(), json!([]));
     }
-}
-
-fn save_request(root: &Path, request: &ApprovalRequest) -> Result<(), AppIpcError> {
-    let error = || {
-        AppIpcError::new(
-            "connection_package_unavailable",
-            "Could not save the pending approval",
-        )
-    };
-    let directory = pending_dir(root, &request.owner, &request.task_id);
-    fs::create_dir_all(&directory).map_err(|_| error())?;
-    let mut file = tempfile::NamedTempFile::new_in(&directory).map_err(|_| error())?;
-    serde_json::to_writer(file.as_file_mut(), request).map_err(|_| error())?;
-    file.as_file().sync_all().map_err(|_| error())?;
-    file.persist_noclobber(directory.join(format!("{}.json", request.id)))
-        .map_err(|_| error())?;
-    Ok(())
 }
