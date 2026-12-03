@@ -4,7 +4,9 @@ use crate::{local::app_ipc::AppIpcError, runtime_work::local_connector_auth};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
-use wegent_plugin_packages::plugin_configuration::{read_configuration, PluginConfiguration};
+use wegent_plugin_packages::plugin_configuration::{
+    read_configuration, PluginConfiguration, PluginConfigurationMode,
+};
 
 pub(crate) const REQUEST_TIMEOUT_SECONDS: u64 =
     crate::python_runtime::PYTHON_RUNTIME_ENSURE_TIMEOUT_SECONDS
@@ -72,12 +74,24 @@ async fn open_installed(
             "Invalid plugin configuration declaration",
         )
     })?;
-    let result = local_connector_auth::run_configuration_command(
-        &root,
-        &descriptor.command,
-        descriptor.timeout_seconds,
-    )
-    .await
+    let result = match descriptor.mode {
+        PluginConfigurationMode::Command => {
+            local_connector_auth::run_configuration_command(
+                &root,
+                &descriptor.command,
+                descriptor.timeout_seconds,
+            )
+            .await
+        }
+        PluginConfigurationMode::Interactive => {
+            local_connector_auth::open_interactive_configuration(
+                &root,
+                &descriptor.command,
+                descriptor.timeout_seconds,
+            )
+            .await
+        }
+    }
     .map_err(|_| {
         AppIpcError::new(
             "plugin_configuration_failed",
@@ -85,6 +99,9 @@ async fn open_installed(
         )
     })?;
     match result["status"].as_str() {
+        Some("opened") if descriptor.mode == PluginConfigurationMode::Interactive => {
+            Ok(json!({"status":"opened"}))
+        }
         Some("configured") => Ok(json!({"status":"configured"})),
         Some("cancelled") => Ok(json!({"status":"cancelled"})),
         Some("expired") => Ok(json!({"status":"expired"})),
@@ -188,6 +205,16 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, "plugin_configuration_failed");
         assert!(!error.message.contains("synthetic-private"));
+
+        fs::write(
+            root.join("settings.sh"),
+            "printf '{\"status\":\"opened\"}\\n'\n",
+        )
+        .unwrap();
+        let error = open_installed(&target, &installation, temp.path())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "plugin_configuration_failed");
     }
 
     #[cfg(unix)]

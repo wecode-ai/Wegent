@@ -48,6 +48,10 @@ test('bundled search plugin is independently runnable with private configuration
 
     // Importing a plugin must not depend on another installed plugin or repository files.
     await cp(sourceRoot, pluginRoot, { recursive: true })
+    const configuration = JSON.parse(
+      await readFile(join(pluginRoot, 'wework.configuration.json'), 'utf8')
+    )
+    expect(configuration.mode).toBe('interactive')
     const { stdout } = await execute(
       process.execPath,
       [

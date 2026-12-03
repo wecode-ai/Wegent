@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { createInterface } from 'node:readline'
 import { test } from 'node:test'
 import { loadConfig, resolveProvider } from '../mcp/config.mjs'
 import { settingsHealth, startSettings } from './settings.mjs'
@@ -14,7 +16,7 @@ async function fixture(t) {
   return { directory, configFile }
 }
 
-async function session(t, files) {
+async function session(t, files, options = {}) {
   let opened
   const ready = new Promise(resolve => {
     opened = resolve
@@ -23,6 +25,7 @@ async function session(t, files) {
     configFile: files.configFile,
     openBrowser: opened,
     timeoutMs: 10_000,
+    ...options,
   })
   const url = new URL(await ready)
   const token = url.hash.slice(1)
@@ -59,6 +62,244 @@ const profile = overrides => ({
   request: { query_param: 'query', limit_param: 'limit', extra_params: { language: 'zh-CN' } },
   response: { items_path: 'results', fields: { title: 'title', url: 'url', snippet: 'snippet' } },
   ...overrides,
+})
+
+async function bounded(promise, description) {
+  let timer
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(description)), 3000)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function mailbox() {
+  const queued = []
+  const waiting = []
+  return {
+    push(value) {
+      const receiver = waiting.shift()
+      if (receiver) receiver(value)
+      else queued.push(value)
+    },
+    next(description) {
+      const value = queued.length
+        ? Promise.resolve(queued.shift())
+        : new Promise(resolve => waiting.push(resolve))
+      return bounded(value, description)
+    },
+  }
+}
+
+async function settingsProcess(t, files, { managed = true, failOpen = 0, holdOpen = false } = {}) {
+  const entry = path.join(files.directory, 'settings-entry.mjs')
+  await writeFile(
+    entry,
+    `
+import { writeFile } from 'node:fs/promises'
+import { runSettingsCommand } from ${JSON.stringify(new URL('./settings.mjs', import.meta.url).href)}
+let opening = false
+let count = 0
+try {
+  await runSettingsCommand({ openBrowser: async (url, signal) => {
+    if (opening) throw new Error('SYNTHETIC concurrent browser launch')
+    opening = true
+    try {
+      count += 1
+      await writeFile(${JSON.stringify(path.join(files.directory, 'browser-open'))}, String(count), { mode: 0o600 })
+      process.send({ browserUrl: url })
+      if (count === ${failOpen}) throw new Error('SYNTHETIC private browser error ' + url)
+      if (${holdOpen}) await new Promise((_, reject) => {
+        const cancel = () => reject(new Error('SYNTHETIC cancelled browser launch'))
+        signal.addEventListener('abort', cancel, { once: true })
+        if (signal.aborted) cancel()
+      })
+    } finally { opening = false }
+  } })
+} finally { process.disconnect() }
+`,
+    { mode: 0o600 }
+  )
+  const allowed = new Set([
+    'PATH',
+    'PATHEXT',
+    'SYSTEMROOT',
+    'SystemRoot',
+    'WINDIR',
+    'TEMP',
+    'TMP',
+    'TMPDIR',
+  ])
+  const child = spawn(process.execPath, [entry, 'start'], {
+    env: {
+      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => allowed.has(key))),
+      HOME: files.directory,
+      USERPROFILE: files.directory,
+      WEWORK_SEARCH_CONFIG: files.configFile,
+      ...(managed ? { WEWORK_PLUGIN_CONFIGURATION_SESSION: '1' } : {}),
+    },
+    stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+  })
+  const results = mailbox()
+  const browsers = mailbox()
+  let address
+  let output = ''
+  let stderr = ''
+  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
+  lines.on('line', line => {
+    output += `${line}\n`
+    try {
+      results.push(JSON.parse(line))
+    } catch {
+      results.push({ invalidOutput: true })
+    }
+  })
+  child.stderr.setEncoding('utf8').on('data', chunk => {
+    stderr += chunk
+  })
+  child.on('message', message => {
+    address = new URL(message.browserUrl)
+    browsers.push(address.href)
+  })
+  const exited = new Promise(resolve => {
+    child.once('close', (code, signal) => resolve({ code, signal }))
+    child.once('error', error => resolve({ error: error.code }))
+  })
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.stdin.end()
+    try {
+      await bounded(exited, 'Settings process did not stop after ownership ended')
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      lines.close()
+    }
+  })
+  return {
+    child,
+    next: () => results.next('Settings process did not return a protocol result'),
+    browser: () => browsers.next('Settings process did not open a browser'),
+    exited: () => bounded(exited, 'Settings process did not exit'),
+    output: () => output,
+    stderr: () => stderr,
+    request: (route, body) =>
+      fetch(new URL(route, address), {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: {
+          Origin: address.origin,
+          'X-Search-Settings-Token': address.hash.slice(1),
+          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+  }
+}
+
+test('managed settings reopen one private session serially and stop after explicit cancellation', async t => {
+  const current = await settingsProcess(t, await fixture(t))
+  assert.deepEqual(await current.next(), { status: 'opened' })
+  const address = await current.browser()
+  current.child.stdin.write('open\nopen\n')
+  for (let index = 0; index < 2; index += 1) {
+    assert.deepEqual(await current.next(), { status: 'opened' })
+    assert.equal(await current.browser(), address)
+  }
+  assert.equal((await current.request('/api/config')).status, 200)
+  assert.equal((await current.request('/api/cancel', {})).status, 200)
+  assert.deepEqual(await current.next(), { status: 'cancelled' })
+  assert.deepEqual(await current.exited(), { code: 0, signal: null })
+  assert.equal(current.output().includes(address), false)
+  assert.equal(current.output().includes(new URL(address).hash.slice(1)), false)
+  assert.equal(current.stderr(), '')
+  await assert.rejects(current.request('/api/config'))
+})
+
+test('managed settings finish through HTTP and cancel when the owner pipe ends', async t => {
+  const finished = await settingsProcess(t, await fixture(t))
+  assert.deepEqual(await finished.next(), { status: 'opened' })
+  await finished.browser()
+  assert.equal((await finished.request('/api/provider', profile())).status, 200)
+  assert.equal((await finished.request('/api/finish', {})).status, 200)
+  assert.deepEqual(await finished.next(), { status: 'configured' })
+  assert.deepEqual(await finished.exited(), { code: 0, signal: null })
+  const abandoned = await settingsProcess(t, await fixture(t))
+  assert.deepEqual(await abandoned.next(), { status: 'opened' })
+  await abandoned.browser()
+  abandoned.child.stdin.end()
+  assert.deepEqual(await abandoned.next(), { status: 'cancelled' })
+  assert.deepEqual(await abandoned.exited(), { code: 0, signal: null })
+  await assert.rejects(abandoned.request('/api/config'))
+  const disconnected = await settingsProcess(t, await fixture(t))
+  disconnected.child.stdin.end()
+  assert.deepEqual(await disconnected.next(), { status: 'cancelled' })
+  assert.deepEqual(await disconnected.exited(), { code: 0, signal: null })
+  const opening = await settingsProcess(t, await fixture(t), { holdOpen: true })
+  await opening.browser()
+  opening.child.stdin.end()
+  assert.deepEqual(await opening.next(), { status: 'cancelled' })
+  assert.deepEqual(await opening.exited(), { code: 0, signal: null })
+  assert.equal(opening.output().includes('opened'), false)
+  await assert.rejects(opening.request('/api/config'))
+})
+
+test('managed browser failures end the session with a safe error result', async t => {
+  for (const failOpen of [1, 2]) {
+    const current = await settingsProcess(t, await fixture(t), { failOpen })
+    if (failOpen === 2) {
+      assert.deepEqual(await current.next(), { status: 'opened' })
+      await current.browser()
+      current.child.stdin.write('open\n')
+    }
+    const result = await current.next()
+    const address = await current.browser()
+    assert.equal(result.status, 'error')
+    assert.match(result.hint, /could not be opened/)
+    assert.deepEqual(await current.exited(), { code: 1, signal: null })
+    assert.equal(current.output().includes(address), false)
+    assert.equal(current.output().includes('SYNTHETIC'), false)
+    assert.equal(current.stderr(), '')
+    await assert.rejects(current.request('/api/config'))
+  }
+  const invalid = await settingsProcess(t, await fixture(t))
+  assert.deepEqual(await invalid.next(), { status: 'opened' })
+  await invalid.browser()
+  invalid.child.stdin.write('SYNTHETIC invalid control request')
+  const result = await invalid.next()
+  assert.equal(result.status, 'error')
+  assert.match(result.hint, /control request is invalid/)
+  assert.deepEqual(await invalid.exited(), { code: 1, signal: null })
+  assert.equal(invalid.output().includes('SYNTHETIC'), false)
+})
+
+test('standalone settings report only the final result without managed protocol notifications', async t => {
+  const current = await settingsProcess(t, await fixture(t), { managed: false })
+  await current.browser()
+  assert.equal((await current.request('/api/cancel', {})).status, 200)
+  assert.deepEqual(await current.next(), { status: 'cancelled' })
+  assert.deepEqual(await current.exited(), { code: 0, signal: null })
+  assert.deepEqual(current.output().trim().split('\n'), ['{"status":"cancelled"}'])
+})
+
+test('default search settings outlive timed sessions and still close on completion or cancellation', async t => {
+  const files = await fixture(t)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const unbounded = await session(t, files, { timeoutMs: undefined })
+  const bounded = await session(t, files, { timeoutMs: 100 })
+  t.mock.timers.tick(24 * 60 * 60 * 1000)
+  assert.equal((await bounded.outcome).status, 'expired')
+  assert.equal((await unbounded.request('/api/config')).status, 200)
+  assert.equal((await unbounded.request('/api/provider', profile())).status, 200)
+  assert.equal((await unbounded.request('/api/finish', {})).status, 200)
+  assert.equal((await unbounded.outcome).status, 'configured')
+  const cancelled = await session(t, files, { timeoutMs: null })
+  t.mock.timers.tick(24 * 60 * 60 * 1000)
+  assert.equal((await cancelled.request('/api/config')).status, 200)
+  assert.equal((await cancelled.request('/api/cancel', {})).status, 200)
+  assert.equal((await cancelled.outcome).status, 'cancelled')
 })
 
 test('settings save private credentials, preserve blank keys, rotate owned files and complete', async t => {

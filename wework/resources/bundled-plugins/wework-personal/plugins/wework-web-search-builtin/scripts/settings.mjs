@@ -15,7 +15,13 @@ import {
 } from '../mcp/config.mjs'
 import { runSearch, searchFailure } from '../search/engine.mjs'
 import { persistConfig, privateFile, removeOwnedCredential } from './shared/private-storage.mjs'
-import { readBody, sendJson, SettingsRequestError, startLocalSettings } from './shared/session.mjs'
+import {
+  readBody,
+  runManagedSettings,
+  sendJson,
+  SettingsRequestError,
+  startLocalSettings,
+} from './shared/session.mjs'
 
 const ADAPTERS = new Set(['searxng', 'generic_json'])
 const STORAGE_ERRORS = new Set([
@@ -276,8 +282,9 @@ async function handleRequest(request, response, session, configFile, mutate) {
 
 export async function startSettings({
   openBrowser,
-  timeoutMs = 5 * 60 * 1000,
+  timeoutMs = null,
   configFile = configPath(),
+  signal,
 } = {}) {
   const filename = path.resolve(configFile)
   const [html, client, messages] = await Promise.all([
@@ -297,6 +304,7 @@ export async function startSettings({
     headerName: 'x-search-settings-token',
     openBrowser,
     timeoutMs,
+    signal,
     error: publicError,
     onRequest: (request, response, session) =>
       handleRequest(request, response, session, filename, mutate),
@@ -304,18 +312,20 @@ export async function startSettings({
   })
 }
 
-async function main() {
+export async function runSettingsCommand({ openBrowser } = {}) {
   const action = process.argv[2]
   const result =
     action === 'start'
-      ? await startSettings()
+      ? process.env.WEWORK_PLUGIN_CONFIGURATION_SESSION === '1'
+        ? await runManagedSettings(startSettings, { openBrowser })
+        : await startSettings({ openBrowser })
       : { status: 'error', hint: 'Use start to open search settings.' }
   process.stdout.write(`${JSON.stringify(result)}\n`)
-  if (!['configured', 'cancelled', 'expired'].includes(result.status)) process.exitCode = 1
+  if (!['configured', 'cancelled'].includes(result.status)) process.exitCode = 1
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  main().catch(() => {
+  runSettingsCommand().catch(() => {
     process.stdout.write('{"status":"error","hint":"Local search settings are unavailable."}\n')
     process.exitCode = 1
   })

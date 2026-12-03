@@ -6,6 +6,9 @@ use super::*;
 use crate::agents::replace_config;
 use toml_edit::{value, DocumentMut};
 
+mod configuration_sessions;
+pub(super) use configuration_sessions::begin_plugin_configuration_mutation;
+
 const WEWORK_PERSONAL_MARKETPLACE: &str = "wework-personal";
 #[derive(Clone, Debug)]
 struct LocalPluginInstallTarget {
@@ -105,9 +108,17 @@ impl RuntimeWorkRpcHandler {
         let result = self
             .codex_app_server
             .mutate_configuration_if_idle(|| async move {
-                tokio::task::spawn_blocking(move || sync_bundled_plugin_files(&target))
-                    .await
-                    .map_err(|error| error.to_string())?
+                let configuration = begin_plugin_configuration_mutation(
+                    target.cache_root.parent().expect("Versioned plugin cache"),
+                )
+                .await
+                .map_err(|error| error.message)?;
+                tokio::task::spawn_blocking(move || {
+                    let _configuration = configuration;
+                    sync_bundled_plugin_files(&target)
+                })
+                .await
+                .map_err(|error| error.to_string())?
             })
             .await;
         match result {
@@ -148,15 +159,22 @@ impl RuntimeWorkRpcHandler {
         let _configuration = self.bundled_plugin_marketplace_reconciliation.lock().await;
         let plugin_key = target.plugin_key.clone();
         let started_at = Instant::now();
-        tokio::task::spawn_blocking(move || install_local_plugin_files(&target))
-            .await
-            .map_err(|error| {
-                AppIpcError::new(
-                    "local_plugin_install_failed",
-                    format!("failed to join local plugin installation: {error}"),
-                )
-            })?
-            .map_err(|error| AppIpcError::new("local_plugin_install_failed", error))?;
+        let configuration = begin_plugin_configuration_mutation(
+            target.cache_root.parent().expect("Versioned plugin cache"),
+        )
+        .await?;
+        tokio::task::spawn_blocking(move || {
+            let _configuration = configuration;
+            install_local_plugin_files(&target)
+        })
+        .await
+        .map_err(|error| {
+            AppIpcError::new(
+                "local_plugin_install_failed",
+                format!("failed to join local plugin installation: {error}"),
+            )
+        })?
+        .map_err(|error| AppIpcError::new("local_plugin_install_failed", error))?;
         crate::services::capability_activation::notify_changed();
         log_executor_event(
             "local plugin install committed",
@@ -180,11 +198,15 @@ impl RuntimeWorkRpcHandler {
         let started_at = Instant::now();
         let _configuration = self.bundled_plugin_marketplace_reconciliation.lock().await;
         super::super::connection_host::assert_dependency_unused(&target.plugin_key)?;
+        let configuration =
+            Arc::new(begin_plugin_configuration_mutation(&target.cache_root).await?);
         // Catalog RPCs can launch copies that outlive their responses. Revoke
         // first, drain those workers, then remove the cache under the same gate.
         let _restart_guard = codex_app_server_restart_gate().write().await;
         let revoke_target = target.clone();
+        let revoke_configuration = configuration.clone();
         tokio::task::spawn_blocking(move || {
+            let _configuration = revoke_configuration;
             let _lock = crate::local::personal_marketplace_lock::acquire_personal_marketplace_lock(
                 &revoke_target
                     .codex_home
@@ -200,15 +222,18 @@ impl RuntimeWorkRpcHandler {
             .await
             .map_err(|error| AppIpcError::new("local_plugin_uninstall_failed", error))?;
         let plugin_key = target.plugin_key.clone();
-        tokio::task::spawn_blocking(move || uninstall_local_plugin_files(&target))
-            .await
-            .map_err(|error| {
-                AppIpcError::new(
-                    "local_plugin_uninstall_failed",
-                    format!("failed to join local plugin uninstall: {error}"),
-                )
-            })?
-            .map_err(|error| AppIpcError::new("local_plugin_uninstall_failed", error))?;
+        tokio::task::spawn_blocking(move || {
+            let _configuration = configuration;
+            uninstall_local_plugin_files(&target)
+        })
+        .await
+        .map_err(|error| {
+            AppIpcError::new(
+                "local_plugin_uninstall_failed",
+                format!("failed to join local plugin uninstall: {error}"),
+            )
+        })?
+        .map_err(|error| AppIpcError::new("local_plugin_uninstall_failed", error))?;
         log_executor_event(
             "local plugin uninstall committed",
             &[
@@ -505,6 +530,8 @@ mod tests {
         fs::write(&manifest, r#"{"name":"wework-personal","plugins":[{"name":"example","source":{"source":"local","path":"./plugins/example"}}]}"#).unwrap();
         let source = marketplace.join("plugins/example");
         write_plugin_fixture(&source, "Python package");
+        #[cfg(unix)]
+        write_configuration_fixture(&source);
         fs::write(source.join("script.py"), "print('unused')").unwrap();
         let payload = json!({"marketplacePath":manifest,"pluginName":"example"});
         let target = resolve_local_plugin_install_target(&payload).unwrap();
@@ -544,6 +571,15 @@ mod tests {
                     .contains("native-source"));
                 assert!(crate::python_runtime::prewarm::has_demand().await.unwrap());
 
+                #[cfg(unix)]
+                let configuration_pid = {
+                    let pid_path = root.path().join("configuration.pid");
+                    let previous = open_configuration_fixture(&target.cache_root, &pid_path).await;
+                    handler.install_local_plugin(payload.clone()).await.unwrap();
+                    assert_configuration_reaped(previous);
+                    open_configuration_fixture(&target.cache_root, &pid_path).await
+                };
+
                 let transaction = handler
                     .bundled_plugin_marketplace_reconciliation
                     .lock()
@@ -570,6 +606,8 @@ mod tests {
                     .unwrap()
                     .contains("updated-native-source"));
                 assert!(!crate::python_runtime::prewarm::has_demand().await.unwrap());
+                #[cfg(unix)]
+                assert_configuration_reaped(configuration_pid);
             });
     }
 
@@ -622,6 +660,8 @@ mod tests {
         let source = root.path().join("source");
         let codex_home = root.path().join("codex");
         write_plugin_fixture(&source, "new");
+        #[cfg(unix)]
+        write_configuration_fixture(&source);
         let target = LocalPluginInstallTarget {
             plugin_key: "example@wework-personal".to_owned(),
             source_root: source,
@@ -629,6 +669,10 @@ mod tests {
             codex_home,
         };
         install_local_plugin_files(&target).unwrap();
+        #[cfg(unix)]
+        let configuration_pid =
+            open_configuration_fixture(&target.cache_root, &root.path().join("configuration.pid"))
+                .await;
         let mut handler = RuntimeWorkRpcHandler::new("background-plugin-test", "/bin/false");
         handler.store = RuntimeWorkStore::new(root.path().join("index.json"));
         let mut link =
@@ -648,6 +692,8 @@ mod tests {
                 .unwrap(),
             json!({"status": "ready", "updated": false})
         );
+        #[cfg(unix)]
+        assert_eq!(unsafe { libc::kill(configuration_pid, 0) }, 0);
         fs::write(target.cache_root.join("skills/example/SKILL.md"), "old").unwrap();
         assert_eq!(
             handler
@@ -656,6 +702,8 @@ mod tests {
                 .unwrap(),
             json!({"status": "deferred", "updated": false})
         );
+        #[cfg(unix)]
+        assert_eq!(unsafe { libc::kill(configuration_pid, 0) }, 0);
         assert_eq!(
             fs::read_to_string(target.cache_root.join("skills/example/SKILL.md")).unwrap(),
             "old"
@@ -673,6 +721,8 @@ mod tests {
                 .unwrap(),
             json!({"status": "ready", "updated": true})
         );
+        #[cfg(unix)]
+        assert_configuration_reaped(configuration_pid);
         assert_eq!(
             fs::read_to_string(target.cache_root.join("skills/example/SKILL.md")).unwrap(),
             "new"
@@ -688,6 +738,39 @@ mod tests {
         )
         .unwrap();
         fs::write(root.join("skills/example/SKILL.md"), content).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn write_configuration_fixture(root: &Path) {
+        fs::write(
+            root.join("settings.sh"),
+            "printf '%s' \"$$\" > \"$1\"\nprintf '{\"status\":\"opened\"}\\n'\nwhile IFS= read -r request; do\n  [ \"$request\" = open ] || exit 1\n  printf '{\"status\":\"opened\"}\\n'\ndone\n",
+        )
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    async fn open_configuration_fixture(root: &Path, pid: &Path) -> i32 {
+        assert_eq!(
+            super::super::super::local_connector_auth::open_interactive_configuration(
+                root,
+                &["settings.sh".to_owned(), pid.to_str().unwrap().to_owned()],
+                5,
+            )
+            .await
+            .unwrap(),
+            json!({"status":"opened"})
+        );
+        fs::read_to_string(pid).unwrap().parse().unwrap()
+    }
+
+    #[cfg(unix)]
+    fn assert_configuration_reaped(pid: i32) {
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
     }
 
     #[tokio::test]

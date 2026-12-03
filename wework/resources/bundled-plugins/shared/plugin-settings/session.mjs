@@ -72,6 +72,91 @@ export async function launchBrowser(url, signal) {
   })
 }
 
+function listenForOpenCommands(input, reopen, cancel, invalid) {
+  const command = Buffer.from('open\n')
+  let offset = 0
+  const receive = chunk => {
+    for (const byte of chunk) {
+      if (byte !== command[offset]) {
+        invalid()
+        return
+      }
+      offset += 1
+      if (offset === command.length) {
+        offset = 0
+        reopen()
+      }
+    }
+  }
+  input.on('data', receive)
+  input.once('end', cancel)
+  input.once('close', cancel)
+  input.once('error', cancel)
+  return () => {
+    input.removeListener('data', receive)
+    input.removeListener('end', cancel)
+    input.removeListener('close', cancel)
+    input.removeListener('error', cancel)
+    input.destroy()
+  }
+}
+
+export async function runManagedSettings(
+  startSettings,
+  { openBrowser = launchBrowser, input = process.stdin } = {}
+) {
+  const owner = new AbortController()
+  let failure
+  let ready
+  const endpoint = new Promise(resolve => {
+    ready = resolve
+  })
+  let opening = Promise.resolve()
+  const open = (url, signal) => {
+    const work = opening.then(async () => {
+      if (owner.signal.aborted || signal.aborted) return
+      await openBrowser(url, signal)
+      if (!owner.signal.aborted && !signal.aborted) {
+        process.stdout.write('{"status":"opened"}\n')
+      }
+    })
+    opening = work.catch(() => {})
+    return work.catch(error => {
+      if (!signal.aborted) {
+        failure = 'The local settings page could not be opened. Reopen settings from Wework.'
+        owner.abort()
+      }
+      throw error
+    })
+  }
+  const stopControl = listenForOpenCommands(
+    input,
+    () => {
+      void endpoint.then(({ url, signal }) => open(url, signal)).catch(() => {})
+    },
+    () => owner.abort(),
+    () => {
+      failure = 'The local settings control request is invalid. Reopen settings from Wework.'
+      owner.abort()
+    }
+  )
+  try {
+    const result = await startSettings({
+      signal: owner.signal,
+      openBrowser: (url, signal) => {
+        const work = open(url, signal)
+        ready({ url, signal })
+        return work
+      },
+    })
+    return failure ? { status: 'error', hint: failure } : result
+  } finally {
+    stopControl()
+    owner.abort()
+    await opening
+  }
+}
+
 async function handleRequest(request, response, session) {
   const expected = new URL(session.origin)
   if (
@@ -121,12 +206,13 @@ export async function startLocalSettings({
   error,
   openBrowser = launchBrowser,
   timeoutMs = 5 * 60 * 1000,
+  signal,
   settled = () => {},
   messages = {},
 }) {
   const token = randomBytes(32).toString('hex')
   const nonce = randomBytes(18).toString('base64')
-  const expiresAt = Date.now() + timeoutMs
+  const expiresAt = timeoutMs === null ? null : Date.now() + timeoutMs
   const browser = new AbortController()
   const sockets = new Set()
   let finish
@@ -172,13 +258,22 @@ export async function startLocalSettings({
   })
   const cancel = () =>
     finish({ status: 'cancelled', ...(messages.cancelled ? { hint: messages.cancelled } : {}) })
-  const timer = setTimeout(
-    () => finish({ status: 'expired', ...(messages.expired ? { hint: messages.expired } : {}) }),
-    timeoutMs
-  )
+  const timer =
+    timeoutMs === null
+      ? undefined
+      : setTimeout(
+          () =>
+            finish({ status: 'expired', ...(messages.expired ? { hint: messages.expired } : {}) }),
+          timeoutMs
+        )
   process.once('SIGTERM', cancel)
   process.once('SIGINT', cancel)
+  signal?.addEventListener('abort', cancel, { once: true })
   try {
+    if (signal?.aborted) {
+      cancel()
+      return await outcome
+    }
     await new Promise((resolve, reject) => {
       server.once('error', reject)
       server.listen(0, '127.0.0.1', resolve)
@@ -202,6 +297,7 @@ export async function startLocalSettings({
     browser.abort()
     process.removeListener('SIGTERM', cancel)
     process.removeListener('SIGINT', cancel)
+    signal?.removeEventListener('abort', cancel)
     server.close()
     for (const socket of sockets) socket.destroy()
     await settled()

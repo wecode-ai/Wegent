@@ -255,7 +255,8 @@ impl RuntimeWorkRpcHandler {
             .cloned()
             .filter(Value::is_object)
             .unwrap_or_else(|| json!({}));
-        super::plugin_marketplace::check_marketplace_write(&method, &params).await?;
+        let install_marketplace =
+            super::plugin_marketplace::check_marketplace_write(&method, &params).await?;
         if method == "app/list" {
             log_executor_event(
                 "codex app catalog read started",
@@ -288,11 +289,33 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
-        if method == "plugin/uninstall" {
+        let configuration_target = if method == "plugin/uninstall" {
             if let Some(id) = params["pluginId"].as_str() {
                 super::super::connection_host::assert_dependency_unused(id)?;
+                id.rsplit_once('@')
+            } else {
+                None
             }
-        }
+        } else if method == "plugin/install" {
+            params["pluginName"]
+                .as_str()
+                .zip(install_marketplace.as_deref())
+        } else {
+            None
+        };
+        let _plugin_configuration = if let Some((name, marketplace)) =
+            configuration_target.filter(|(name, marketplace)| {
+                crate::local::plugin_cache::native_cache_segment(name)
+                    && crate::local::plugin_cache::native_cache_segment(marketplace)
+            }) {
+            let cache = crate::agents::wework_codex_home()
+                .join("plugins/cache")
+                .join(marketplace)
+                .join(name);
+            Some(super::plugin_install::begin_plugin_configuration_mutation(&cache).await?)
+        } else {
+            None
+        };
         let response = if let Some(activation) = &_activation {
             self.codex_app_server
                 .write_skill_configuration(params, activation)

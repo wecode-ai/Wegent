@@ -69,7 +69,6 @@ export async function initializeSettingsPage(window) {
   let currentMessage = null
   const drafts = new Map()
   const token = readSessionToken(window)
-  const expiresAt = Number(document.querySelector('meta[name="settings-expires-at"]')?.content)
   const t = (key, values = {}) => {
     let value = messages[language][key] ?? messages[language].settings_error
     for (const [name, item] of Object.entries(values))
@@ -444,29 +443,9 @@ export async function initializeSettingsPage(window) {
         updateControls()
       })
   })
-  const expire = () => {
-    if (!closed) {
-      closed = true
-      drafts.clear()
-      clearSessionToken(window)
-      element('api_key').value = ''
-      notify('expired', true)
-      updateControls()
-    }
-  }
-  let timer
-  const scheduleExpiration = () => {
-    window.clearTimeout(timer)
-    timer = window.setTimeout(expire, Math.max(0, expiresAt - Date.now()))
-  }
-  scheduleExpiration()
   window.addEventListener('pagehide', () => {
-    window.clearTimeout(timer)
     drafts.clear()
     element('api_key').value = ''
-  })
-  window.addEventListener('pageshow', event => {
-    if (event.persisted && !closed) scheduleExpiration()
   })
   translate()
   await action(async () => {
@@ -481,7 +460,6 @@ export async function initializeSettingsPage(window) {
   })
   return {
     close: () => {
-      window.clearTimeout(timer)
       drafts.clear()
     },
   }

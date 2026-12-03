@@ -3,7 +3,6 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="settings-expires-at" content="__EXPIRES_AT__" />
     <title>联网搜索设置 · Web search settings</title>
     <style nonce="__NONCE__">
       :root {
@@ -13,21 +12,26 @@
         --text-base: 14px;
         --text-sm: 13px;
         --heading-medium: 20px;
+        --text-lg: 16px;
+        --canvas: #f7f7f7;
         --surface: #ffffff;
-        --muted-surface: #f5f5f5;
+        --muted-surface: #f6f6f6;
         --text: #242424;
         --muted: #666666;
-        --stroke: #d8d8d8;
+        --stroke: #e2e2e2;
+        --control-stroke: #d4d4d4;
         --focus: #2669b8;
         --danger: #a32525;
       }
       @media (prefers-color-scheme: dark) {
         :root {
+          --canvas: #181818;
           --surface: #202020;
           --muted-surface: #292929;
           --text: #eeeeee;
           --muted: #aaaaaa;
           --stroke: #505050;
+          --control-stroke: #606060;
           --focus: #89baff;
           --danger: #ffb0ac;
         }
@@ -37,23 +41,29 @@
       }
       body {
         margin: 0;
-        background: var(--surface);
+        background: var(--canvas);
         color: var(--text);
         font-family: var(--font-ui);
         font-size: var(--text-base);
         line-height: 1.5;
       }
       main {
-        max-width: 840px;
-        margin: 0 auto;
-        padding: 32px 24px;
+        width: calc(100% - 48px);
+        max-width: 896px;
+        margin: 32px auto;
+        padding: 32px;
+        background: var(--surface);
+        border: 1px solid var(--stroke);
+        border-radius: 16px;
       }
       header {
         display: flex;
         gap: 16px;
         align-items: start;
         justify-content: space-between;
+        padding-bottom: 24px;
         margin-bottom: 24px;
+        border-bottom: 1px solid var(--stroke);
       }
       h1 {
         font-size: var(--heading-medium);
@@ -62,7 +72,7 @@
       }
       h2,
       legend {
-        font-size: var(--text-base);
+        font-size: var(--text-lg);
         font-weight: 500;
       }
       p {
@@ -72,22 +82,29 @@
         color: var(--muted);
         font-size: var(--text-sm);
         margin-top: 4px;
+        overflow-wrap: anywhere;
       }
       .row {
-        display: flex;
-        gap: 12px;
-        align-items: end;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        column-gap: 24px;
+        align-items: start;
       }
       .row > .field {
-        flex: 1;
         min-width: 0;
       }
       .field {
-        margin-bottom: 16px;
+        min-width: 0;
+        margin-bottom: 20px;
       }
       label {
         display: block;
-        margin-bottom: 4px;
+        margin-bottom: 6px;
+        font-weight: 500;
+      }
+      .language {
+        flex-shrink: 0;
+        min-width: 124px;
       }
       .language label {
         font-size: var(--text-sm);
@@ -104,10 +121,33 @@
       textarea {
         width: 100%;
         background: var(--surface);
-        border: 1px solid var(--stroke);
+        border: 1px solid var(--control-stroke);
         border-radius: 8px;
-        padding: 8px 12px;
+        padding: 7px 12px;
         min-height: 36px;
+      }
+      .select-control {
+        position: relative;
+        min-width: 0;
+      }
+      .select-control::after {
+        content: '';
+        position: absolute;
+        width: 6px;
+        height: 6px;
+        inset-inline-end: 16px;
+        top: calc(50% - 5px);
+        border-inline-end: 1.5px solid currentColor;
+        border-bottom: 1.5px solid currentColor;
+        transform: rotate(45deg);
+        pointer-events: none;
+        color: var(--muted);
+      }
+      select {
+        appearance: none;
+        padding-inline-end: 40px;
+        text-overflow: ellipsis;
+        cursor: pointer;
       }
       select option {
         background: var(--surface);
@@ -136,7 +176,9 @@
         align-items: start;
       }
       .check input {
+        flex-shrink: 0;
         margin-top: 4px;
+        accent-color: var(--text);
       }
       .check label {
         margin: 0;
@@ -145,9 +187,10 @@
         min-height: 36px;
         border: 1px solid var(--stroke);
         border-radius: 8px;
-        padding: 8px 12px;
+        padding: 7px 12px;
         background: var(--surface);
         cursor: pointer;
+        white-space: nowrap;
       }
       button:hover:not(:disabled) {
         background: var(--muted-surface);
@@ -166,23 +209,53 @@
         cursor: default;
       }
       fieldset {
+        min-width: 0;
         border: 0;
-        border-top: 1px solid var(--stroke);
-        padding: 20px 0 0;
-        margin: 16px 0 0;
+        padding: 0;
+        margin: 28px 0 0;
       }
       legend {
-        padding: 0 8px 0 0;
+        padding: 0;
+        margin-bottom: 20px;
       }
       details {
-        margin: 8px 0 20px;
+        margin: 4px 0 24px;
+        border: 1px solid var(--stroke);
+        border-radius: 10px;
+        background: var(--muted-surface);
       }
       summary {
+        display: flex;
+        align-items: center;
+        gap: 12px;
         cursor: pointer;
-        padding: 8px 0;
+        padding: 12px 16px;
+        font-weight: 500;
+        list-style: none;
+        border-radius: 10px;
+      }
+      summary::-webkit-details-marker {
+        display: none;
+      }
+      summary::before {
+        content: '';
+        width: 6px;
+        height: 6px;
+        flex-shrink: 0;
+        border-inline-end: 1.5px solid currentColor;
+        border-bottom: 1.5px solid currentColor;
+        transform: rotate(-45deg);
+        color: var(--muted);
+      }
+      details[open] summary::before {
+        transform: translateY(-2px) rotate(45deg);
       }
       .advanced {
-        padding-top: 12px;
+        padding: 20px 16px 0;
+        border-top: 1px solid var(--stroke);
+      }
+      #generic-fields > .hint {
+        margin: 0 0 16px;
       }
       .actions {
         display: flex;
@@ -191,26 +264,55 @@
         align-items: center;
       }
       .profile-row {
-        margin-bottom: 12px;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: end;
+        gap: 12px;
+      }
+      .profile-section {
+        padding: 16px;
+        background: var(--muted-surface);
+        border-radius: 10px;
+      }
+      .profile-row > .field,
+      .test-row > .field {
+        margin: 0;
+      }
+      #profile-status {
+        margin-top: 8px;
       }
       .status {
-        min-height: 24px;
-        margin: 16px 0;
+        padding: 12px 16px;
+        margin: 20px 0 0;
+        background: var(--muted-surface);
+        border-radius: 8px;
         overflow-wrap: anywhere;
+      }
+      .status:empty {
+        display: none;
       }
       .status[data-error='true'] {
         color: var(--danger);
       }
       .test-section {
-        margin: 24px 0;
+        margin: 28px 0;
         border-top: 1px solid var(--stroke);
-        padding-top: 20px;
+        padding-top: 24px;
       }
       .test-section h2 {
         margin: 0 0 8px;
       }
       .results {
+        margin: 20px 0 0;
         padding-left: 20px;
+      }
+      .results:empty {
+        display: none;
+      }
+      .test-row {
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: end;
+        gap: 12px;
+        margin-top: 16px;
       }
       .results li {
         margin-bottom: 12px;
@@ -231,15 +333,22 @@
       }
       @media (max-width: 767px) {
         main {
+          width: 100%;
+          margin: 0;
           padding: 20px 16px;
+          border: 0;
+          border-radius: 0;
         }
         header {
           flex-wrap: wrap;
         }
         .row {
-          flex-direction: column;
-          align-items: stretch;
+          grid-template-columns: minmax(0, 1fr);
           gap: 0;
+        }
+        .profile-row,
+        .test-row {
+          gap: 12px;
         }
         input:not([type='checkbox']),
         select,
@@ -258,6 +367,12 @@
         .actions button {
           flex-grow: 1;
         }
+        footer {
+          flex-wrap: wrap;
+        }
+        footer button {
+          flex-grow: 1;
+        }
       }
     </style>
   </head>
@@ -269,18 +384,22 @@
           <p class="hint" data-i18n="intro">选择搜索服务并保存到本机，供智能体查询实时信息。</p>
         </div>
         <div class="language">
-          <label for="language" data-i18n="language">语言</label
-          ><select id="language" data-testid="search-settings-language">
-            <option value="zh-CN">简体中文</option>
-            <option value="en">English</option>
-          </select>
+          <label for="language" data-i18n="language">语言</label>
+          <div class="select-control">
+            <select id="language" data-testid="search-settings-language">
+              <option value="zh-CN">简体中文</option>
+              <option value="en">English</option>
+            </select>
+          </div>
         </div>
       </header>
-      <section aria-labelledby="profile-label">
+      <section class="profile-section" aria-labelledby="profile-label">
         <div class="row profile-row">
           <div class="field">
-            <label id="profile-label" for="profile" data-i18n="profile">服务配置</label
-            ><select id="profile" data-testid="search-settings-profile"></select>
+            <label id="profile-label" for="profile" data-i18n="profile">服务配置</label>
+            <div class="select-control">
+              <select id="profile" data-testid="search-settings-profile"></select>
+            </div>
           </div>
           <div class="field">
             <button id="add" type="button" data-testid="search-settings-add" data-i18n="add">
@@ -318,11 +437,13 @@
             </div>
           </div>
           <div class="field">
-            <label for="adapter" data-i18n="adapter">接口类型</label
-            ><select id="adapter" data-testid="search-settings-adapter">
-              <option value="searxng">SearXNG</option>
-              <option value="generic_json" data-i18n="generic">通用 JSON 搜索 API</option>
-            </select>
+            <label for="adapter" data-i18n="adapter">接口类型</label>
+            <div class="select-control">
+              <select id="adapter" data-testid="search-settings-adapter">
+                <option value="searxng">SearXNG</option>
+                <option value="generic_json" data-i18n="generic">通用 JSON 搜索 API</option>
+              </select>
+            </div>
           </div>
           <div class="field">
             <label for="base_url" data-i18n="base_url">完整搜索接口地址</label
@@ -348,12 +469,14 @@
             >
           </div>
           <div class="field">
-            <label for="auth_mode" data-i18n="auth_mode">认证方式</label
-            ><select id="auth_mode" data-testid="search-settings-auth-mode">
-              <option value="none" data-i18n="auth_none">无需认证</option>
-              <option value="bearer">Bearer API key</option>
-              <option value="header" data-i18n="auth_header">自定义认证请求头</option>
-            </select>
+            <label for="auth_mode" data-i18n="auth_mode">认证方式</label>
+            <div class="select-control">
+              <select id="auth_mode" data-testid="search-settings-auth-mode">
+                <option value="none" data-i18n="auth_none">无需认证</option>
+                <option value="bearer">Bearer API key</option>
+                <option value="header" data-i18n="auth_header">自定义认证请求头</option>
+              </select>
+            </div>
             <p class="hint" data-i18n="auth_hint">
               SearXNG 默认无需 API key。网关认证由部署方提供。
             </p>
@@ -535,7 +658,7 @@
       <section class="test-section" aria-labelledby="test-heading">
         <h2 id="test-heading" data-i18n="test_heading">测试已保存的搜索服务</h2>
         <p class="hint" data-i18n="test_hint">点击后将向当前已保存的服务发送此搜索词。</p>
-        <div class="row">
+        <div class="row test-row">
           <div class="field">
             <label for="test_query" data-i18n="test_query">测试搜索词</label
             ><input
@@ -561,7 +684,13 @@
       <footer>
         <button id="cancel" type="button" data-testid="search-settings-cancel" data-i18n="cancel">
           取消并关闭设置</button
-        ><button id="finish" type="button" data-testid="search-settings-finish" data-i18n="finish">
+        ><button
+          id="finish"
+          class="primary"
+          type="button"
+          data-testid="search-settings-finish"
+          data-i18n="finish"
+        >
           完成设置
         </button>
       </footer>

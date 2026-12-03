@@ -2,5 +2,6 @@
   "title": "搜索服务默认配置",
   "description": "设置搜索服务、接口地址、认证和默认结果数。配置与密钥保留在本机。",
   "command": ["scripts/settings.sh", "start"],
-  "timeoutSeconds": 330
+  "mode": "interactive",
+  "timeoutSeconds": 30
 }
