@@ -71,6 +71,7 @@ export interface StandInIdentity extends Partial<
   configuredEnabled?: boolean
   teamRef?: string | null
   selfLearningEnabled?: boolean
+  selfLearningModel?: Pick<WorkspaceStandInSettings, 'model' | 'modelOptions'>
   reviewModel?: Pick<WorkspaceStandInSettings, 'model' | 'modelOptions'>
   prompt: string
   preferences: string
@@ -98,6 +99,7 @@ export interface StandInRole extends WorkspaceStandInSettings {
   teamRef?: string | null
   id: string
   selfLearningEnabled?: boolean
+  selfLearningModel?: Pick<WorkspaceStandInSettings, 'model' | 'modelOptions'>
   name: string
   taskPermissions?: StandInTaskPermissions
   migrationSource?: string

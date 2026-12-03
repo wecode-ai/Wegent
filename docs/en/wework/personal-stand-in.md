@@ -180,7 +180,9 @@ Assess related events together and consult recent notifications across batches; 
 
 <a id="assistant-learning"></a>
 
-Under **Default assistant → Assistant details → Manage assistant → Execution environment → Review model**, select an available Codex model and save. The next background memory review and the default assistant’s learning evaluations use this model. Select the default option to use the assistant’s model.
+Under **Default assistant → Assistant details → Manage assistant → Execution environment → Review model**, select an available Codex model and save. The next background memory review and learning evaluations for the default assistant when it has no separate learning model use this model. Select the default option to use the assistant’s model.
+
+On desktop and mobile, choose a learning model in each assistant’s learning settings. Once saved, the next manual or scheduled evaluation uses that model. Restoring the default uses the review model settings for the default assistant and the assistant’s own runtime model for other assistants. Turning learning off retains the selection.
 
 **Assistant learning** is an experimental setting for each identity and is off by default. Show experimental features in **Settings → General → Experimental features**, then open **My assistants → select an assistant → Assistant details → Manage assistant**. The **Assistant learning** section at the bottom contains the switch and **Assistant learning report**. Save after changing the switch. You can view existing reports after turning learning off. Hiding experimental features hides the whole section and keeps the saved learning setting. Manage source scope, automatic replies and send approvals in connection settings.
 

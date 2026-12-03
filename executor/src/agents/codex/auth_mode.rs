@@ -109,7 +109,7 @@ impl CodexAppServerClient {
     }
 }
 
-fn request_is_read_only(method: &str) -> bool {
+pub(super) fn request_is_read_only(method: &str) -> bool {
     matches!(
         method,
         "account/read"

@@ -31,7 +31,12 @@ pub(super) fn manual_proposal_on(
 }
 
 fn preserve_owner_choices(before: &Value, draft: &mut Value) {
-    const OWNER_CHOICES: &[&str] = &["selfLearningEnabled", "taskPermissions", "reviewModel"];
+    const OWNER_CHOICES: &[&str] = &[
+        "selfLearningEnabled",
+        "taskPermissions",
+        "reviewModel",
+        "selfLearningModel",
+    ];
     fn preserve(before: &Value, draft: &mut Value) {
         if let Some(fields) = draft.as_object_mut() {
             for key in OWNER_CHOICES {
@@ -478,15 +483,30 @@ mod tests {
         )]);
         settings["primary"] =
             json!({"enabled":true,"selfLearningEnabled":true,"prompt":"","preferences":""});
+        let selection =
+            json!({"model":{"runtime":"codex","provider":"fixture","model_id":"learning"}});
+        settings["primary"]["selfLearningModel"] = selection.clone();
         let mut draft = store.save_personal_stand_in(7, "mac", settings).unwrap();
         draft["primary"]
             .as_object_mut()
             .unwrap()
             .remove("selfLearningEnabled");
         draft["roles"][0]["selfLearningEnabled"] = json!(true);
+        draft["primary"]
+            .as_object_mut()
+            .unwrap()
+            .remove("selfLearningModel");
+        draft["roles"][0]["selfLearningModel"] = selection.clone();
         let proposal = store
             .propose_stand_in_settings(7, "mac", None, "Edit role", draft)
             .unwrap();
+        assert_eq!(
+            proposal["settings"]["primary"]["selfLearningModel"],
+            selection
+        );
+        assert!(proposal["settings"]["roles"][0]
+            .get("selfLearningModel")
+            .is_none());
         assert_eq!(proposal["settings"]["primary"]["selfLearningEnabled"], true);
         assert!(proposal["settings"]["roles"][0]
             .get("selfLearningEnabled")

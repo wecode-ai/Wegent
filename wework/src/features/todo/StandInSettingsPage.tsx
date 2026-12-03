@@ -917,7 +917,11 @@ function StandInSettingsEditor({
           )}
           {experimental && (view === 'main' || (view === 'create' && !initialProject)) && (
             <StandInSelfLearningSetting
-              enabled={role.selfLearningEnabled}
+              role={role}
+              services={services}
+              onModelChange={selfLearningModel =>
+                updateRole(role.id, current => ({ ...current, selfLearningModel }))
+              }
               disabled={saving}
               onChange={selfLearningEnabled =>
                 updateRole(role.id, current => ({ ...current, selfLearningEnabled }))
