@@ -305,6 +305,8 @@ export function personalAssistantDeviceSettings(
         [...definitions.values()],
         ...(retireRoleId ? ([retireRoleId] as const) : [])
       )
+      if (retireRoleId && !updated.retiredRoleIds.includes(retireRoleId))
+        throw new Error('Cloud assistant retirement was not confirmed')
       publish(updated)
       return applyDefinitions(saved, updated, isKnownDevice, false, bindingDevice)
     } catch (cause) {
@@ -326,6 +328,45 @@ export function personalAssistantDeviceSettings(
         conflict
       )
     }
+  }
+  const retirementPrefix = (userId: number, deviceId: string) =>
+    `wework.assistant-retirement.${JSON.stringify([backendUrl, userId, deviceId])}.`
+  const recoverRetirements = async (
+    settings: PersonalStandInSettings,
+    account: PersonalAssistantAccount,
+    prefix: string
+  ) => {
+    const keys: string[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)
+      if (key?.startsWith(prefix)) keys.push(key)
+    }
+    for (const key of keys) {
+      const roleId = key.slice(prefix.length)
+      if (!account.retiredRoleIds.includes(roleId)) {
+        if (settings.roles.some(role => role.id === roleId)) continue
+        const raw = await readCommittedLocalStorageValue(key)
+        if (!raw) continue
+        const intent: {
+          version: number
+          cloudRevision: string
+          hadCloudDefinition: boolean
+        } = JSON.parse(raw)
+        const definitions = definitionInputs(account)
+        // A concurrent edit to this role requires a fresh deletion confirmation.
+        if (
+          settings.version <= intent.version ||
+          (account.revision !== intent.cloudRevision &&
+            (intent.hadCloudDefinition || definitions.has(roleId)))
+        )
+          continue
+        definitions.delete(roleId)
+        await syncDefinitions(account, settings, definitions, roleId)
+        account = readAccount() ?? account
+      }
+      if (account.retiredRoleIds.includes(roleId)) localStorage.removeItem(key)
+    }
+    return account
   }
   return {
     ...services,
@@ -383,6 +424,8 @@ export function personalAssistantDeviceSettings(
           }
         }
         if (!account) return settings
+        if (!options?.deviceSettingsOnly && !options?.roleDirectory)
+          account = await recoverRetirements(settings, account, retirementPrefix(userId, deviceId))
         await preserveConflictingDefinitions(
           settings,
           account,
@@ -465,6 +508,24 @@ export function personalAssistantDeviceSettings(
           (!device.primary && dequal(settings.primary, projectedSettings.primary))
             ? device.primary
             : deviceSettings.primary
+        const retirementKey =
+          definitionChange?.kind === 'delete' &&
+          configured.has(definitionChange.roleId) &&
+          settings.version === device.version
+            ? retirementPrefix(userId, deviceId) + definitionChange.roleId
+            : undefined
+        if (retirementKey && definitionChange) {
+          await commitLocalStorageValue(
+            retirementKey,
+            JSON.stringify({
+              version: device.version,
+              cloudRevision: account.revision,
+              hadCloudDefinition: account.definitions.some(
+                role => role.roleId === definitionChange.roleId
+              ),
+            })
+          )
+        }
         // Keep the source grants and existing device-side workers on their owning Executor.
         const saved = await executor.personalSave(
           userId,
@@ -478,12 +539,15 @@ export function personalAssistantDeviceSettings(
           definitionChange,
           portableTeam
         )
-        return syncDefinitions(
+        const result = await syncDefinitions(
           account,
           saved,
           updateDefinitionInputs(account, settings, definitionChange),
           definitionChange?.kind === 'delete' ? definitionChange.roleId : undefined
         )
+        if (definitionChange?.kind === 'delete')
+          localStorage.removeItem(retirementPrefix(userId, deviceId) + definitionChange.roleId)
+        return result
       },
     },
   }

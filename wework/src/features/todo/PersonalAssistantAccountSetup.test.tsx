@@ -609,6 +609,56 @@ test('saving and retrying a new shared role never uploads a device-only profile'
   ])
 })
 
+test('reopening a stopped profile completes a locally committed deletion after cloud failure', async () => {
+  const role = newStandInRole('mac', 'local-only')
+  let device: PersonalStandInSettings = {
+    ...blank,
+    roles: [role],
+    lifecycle: { status: 'stopped' },
+  }
+  let current = account
+  const updateDefinitions = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('Offline'))
+    .mockResolvedValue({ ...account, revision: 'retired', retiredRoleIds: [role.id] })
+  const personalSave = vi.fn(async () => {
+    device = { ...device, version: device.version + 1, roles: [] }
+    return device
+  })
+  const services = {
+    personalAssistantAccountApi: { updateDefinitions, get: async () => current },
+    standInApi: { personalGet: async () => device, personalSave },
+  } as unknown as WorkbenchServices
+  const reopen = (backend = 'https://retirement.example') =>
+    personalAssistantDeviceSettings(
+      services,
+      () => current,
+      updated => {
+        current = updated
+      },
+      backend
+    ).standInApi!
+  const settings = await reopen().personalGet(7, 'mac')
+  await expect(
+    reopen().personalSave(7, { ...settings, roles: [] }, 'mac', undefined, {
+      kind: 'delete',
+      roleId: role.id,
+    })
+  ).rejects.toMatchObject({ code: 'cloud_definition_save_unconfirmed' })
+  await reopen('https://other.example').personalGet(7, 'mac')
+  expect(updateDefinitions).toHaveBeenCalledTimes(1)
+  const recovered = await reopen().personalGet(7, 'mac')
+  expect(recovered).toMatchObject({
+    roles: [],
+    lifecycle: { status: 'stopped' },
+    cloudDefinitionRevision: 'retired',
+  })
+  expect(updateDefinitions).toHaveBeenLastCalledWith(account.revision, [], role.id)
+  await reopen().personalGet(7, 'mac')
+  expect(updateDefinitions).toHaveBeenCalledTimes(2)
+  expect(personalSave).toHaveBeenCalledTimes(1)
+})
+
 test('applying a conversation proposal publishes only the changed shared definition', async () => {
   const local = newStandInRole('mac', 'local')
   const shared = { ...newStandInRole('mac', 'shared'), name: 'Device name', prompt: 'Old duties' }
