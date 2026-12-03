@@ -36,7 +36,8 @@ interface ChunkLayout {
   scope: MarkdownWindowingScope | null
 }
 
-interface PlaceholderLayout extends ChunkLayout {
+interface PlaceholderLayout extends Omit<ChunkLayout, 'height'> {
+  height?: number
   measuredRowWidth?: number
 }
 
@@ -57,13 +58,21 @@ export function WindowedMarkdownChunk({
   // Keep indivisible long chunks mounted across streaming completion and reopening.
   // Search expands chunks in place so existing Markdown and code DOM stay mounted.
   const effectiveEager = eager || windowingDisabled || isOversizedAtomicMarkdownChunk(content)
-  const fixedDistance = useMemo(
+  const blocks = useMemo(
+    () => (effectiveEager ? [] : splitMarkdownCodeBlocks(content)),
+    [effectiveEager, content]
+  )
+  const fixedDistance = blocks.some(block => block.kind === 'code' && block.diagram)
+    ? DIAGRAM_PRE_RENDER_DISTANCE
+    : undefined
+  // Unmeasured prose wraps at the actual column width in the placeholder.
+  // Only fenced content needs an estimate for its non-prose layout.
+  const estimatedHeight = useMemo(
     () =>
-      !effectiveEager &&
-      splitMarkdownCodeBlocks(content).some(block => block.kind === 'code' && block.diagram)
-        ? DIAGRAM_PRE_RENDER_DISTANCE
+      blocks.some(block => block.kind === 'code')
+        ? estimateMarkdownChunkHeight(blocks, scope?.rootFontSize)
         : undefined,
-    [content, effectiveEager]
+    [blocks, scope?.rootFontSize]
   )
   const [nearViewport, setNearViewport] = useState(
     () => typeof IntersectionObserver === 'undefined' || effectiveEager
@@ -96,7 +105,7 @@ export function WindowedMarkdownChunk({
       ? undefined
       : retainedLayout?.content === content
         ? retainedLayout.height
-        : estimateMarkdownChunkHeight(content, scope?.rootFontSize)
+        : estimatedHeight
 
   const saveRenderedLayout = useCallback(
     (rect: DOMRect) => {
@@ -134,8 +143,7 @@ export function WindowedMarkdownChunk({
       const layout: PlaceholderLayout = {
         content,
         width: rect.width,
-        height:
-          cached ?? previousHeight ?? estimateMarkdownChunkHeight(content, scope?.rootFontSize),
+        height: cached ?? previousHeight ?? estimatedHeight,
         scope,
         measuredRowWidth: rowWidth && rowWidth > 0 ? rowWidth : undefined,
       }
@@ -150,7 +158,7 @@ export function WindowedMarkdownChunk({
       )
       return layout
     },
-    [scope]
+    [estimatedHeight, scope]
   )
   const attachChunk = useCallback((chunk: HTMLDivElement | null) => {
     chunkRef.current = chunk
@@ -172,7 +180,7 @@ export function WindowedMarkdownChunk({
     // Capture range loss before restoring the width-matched height for the owning row.
     scope?.captureNativeScrollRange()
     const layout = retainPlaceholderLayout(chunk.getBoundingClientRect(), content, chunk)
-    chunk.style.height = layout.height + 'px'
+    chunk.style.height = layout.height === undefined ? '' : layout.height + 'px'
     if (layout.measuredRowWidth === undefined) delete chunk.dataset.markdownPlaceholderRowWidth
     else chunk.dataset.markdownPlaceholderRowWidth = String(layout.measuredRowWidth)
   }, [shouldRender, content, retainPlaceholderLayout, scope])
@@ -234,7 +242,7 @@ export function WindowedMarkdownChunk({
       nearViewport,
       rendered: shouldRender,
       reservedHeight: reservedHeight ?? 0,
-      retainedHeight: retainedLayout?.content === content ? retainedLayout.height : 0,
+      retainedHeight: retainedLayout?.content === content ? (retainedLayout.height ?? 0) : 0,
       height: rect.height,
       previousHeight: previous?.height ?? rect.height,
       heightDelta: rect.height - (previous?.height ?? rect.height),
@@ -365,10 +373,13 @@ export function WindowedMarkdownChunk({
   )
 }
 
-function estimateMarkdownChunkHeight(content: string, rootFontSize = 16): number {
+function estimateMarkdownChunkHeight(
+  blocks: ReturnType<typeof splitMarkdownCodeBlocks>,
+  rootFontSize = 16
+): number {
   let diagramHeight = 0
   let textLines = 0
-  for (const block of splitMarkdownCodeBlocks(content)) {
+  for (const block of blocks) {
     if (block.kind === 'code' && block.diagram) diagramHeight += diagramPreviewHeight(rootFontSize)
     else textLines += block.kind === 'text' ? block.content.split('\n').length : block.lineCount
   }
