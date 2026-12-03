@@ -366,6 +366,9 @@ it('restores the bottom immediately after width changes even while streaming', (
 
   scrollHeight = 2000
   state.update({ ...input, messages: [{ ...message, content: 'Start and continue' }] }, ports)
+  state.handleVirtualLayoutChange()
+  expect(requestFrame).not.toHaveBeenCalled()
+  notifyResize()
   requestFrame.mock.lastCall?.[0](16)
   expect(scrollTo).toHaveBeenLastCalledWith({ top: 1360, behavior: 'smooth' })
 
@@ -398,6 +401,8 @@ it('restores the bottom immediately after width changes even while streaming', (
     },
     ports
   )
+  expect(requestFrame).toHaveBeenCalledTimes(previousFrameCount)
+  notifyResize()
   expect(requestFrame).toHaveBeenCalledTimes(previousFrameCount + 1)
   requestFrame.mock.calls[previousFrameCount][0](32)
   expect(scrollTo).toHaveBeenLastCalledWith({ top: 2960, behavior: 'smooth' })
