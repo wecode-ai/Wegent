@@ -1462,6 +1462,10 @@ impl RuntimeWorkRpcHandler {
         }
         self.bind_stand_in_owner_command(&mut payload, activity);
         normalize_user_message_presentation(&mut payload)?;
+        let settles_async_questions =
+            super::async_questions::payload_settles_pending_async_questions(
+                &payload, from_event, activity,
+            );
         if payload.get("resourceEventKeys").is_some() && payload.get("commandId").is_none() {
             payload["commandId"] = payload
                 .get("clientUserMessageId")
@@ -1647,7 +1651,15 @@ impl RuntimeWorkRpcHandler {
                 .filter(|binding| binding.task_id.is_some())
                 .map(|binding| (link, binding))
         }) {
-            return self.send_platform_message(link, binding, &payload).await;
+            let settled_through =
+                settles_async_questions.then(|| self.current_async_question_seq(&local_task_id));
+            let receipt = self.send_platform_message(link, binding, &payload).await?;
+            if receipt["accepted"] == true {
+                if let Some(settled_through) = settled_through {
+                    self.settle_pending_async_questions_through(&local_task_id, settled_through);
+                }
+            }
+            return Ok(receipt);
         }
         let workspace_path = existing_link
             .as_ref()
@@ -1816,10 +1828,20 @@ impl RuntimeWorkRpcHandler {
             .unwrap_or_else(|| "codex".to_owned());
         if active_stand_in && !start_fresh_native_session {
             if let Some(link) = existing_link.as_ref() {
+                let settled_through = settles_async_questions
+                    .then(|| self.current_async_question_seq(&local_task_id));
                 if let Some(receipt) = self
                     .guide_stand_in_input(link, &payload, &request, owner_input)
                     .await?
                 {
+                    if receipt["accepted"] == true {
+                        if let Some(settled_through) = settled_through {
+                            self.settle_pending_async_questions_through(
+                                &local_task_id,
+                                settled_through,
+                            );
+                        }
+                    }
                     return Ok(receipt);
                 }
             }
@@ -1866,7 +1888,12 @@ impl RuntimeWorkRpcHandler {
             } else {
                 TurnAdmission::Normal
             };
+            let settled_through =
+                settles_async_questions.then(|| self.current_async_question_seq(&local_task_id));
             self.schedule_turn(turn, admission, false).await?;
+            if let Some(settled_through) = settled_through {
+                self.settle_pending_async_questions_through(&local_task_id, settled_through);
+            }
             let queue_position = self
                 .queued_local_task_position(&local_task_id)
                 .map(|position| position + 1);
@@ -1994,12 +2021,17 @@ impl RuntimeWorkRpcHandler {
             resume_thread_id,
             initial_thread_goal,
         };
+        let settled_through =
+            settles_async_questions.then(|| self.current_async_question_seq(&local_task_id));
         if was_busy && !completed_native_turn {
             self.submit_continuation(turn, use_saved_stand_in_permissions)
                 .await?;
         } else {
             self.schedule_turn(turn, TurnAdmission::Normal, use_saved_stand_in_permissions)
                 .await?;
+        }
+        if let Some(settled_through) = settled_through {
+            self.settle_pending_async_questions_through(&local_task_id, settled_through);
         }
         let queue_position = self
             .queued_local_task_position(&local_task_id)
@@ -2770,6 +2802,14 @@ impl RuntimeWorkRpcHandler {
             &turn_id,
             additional_context.as_ref(),
         );
+        let settles_async_questions = !preserve_interaction
+            && event_operation.is_none()
+            && issue_comment.is_none()
+            && super::async_questions::payload_settles_pending_async_questions(
+                &payload, false, false,
+            );
+        let settled_through =
+            settles_async_questions.then(|| self.current_async_question_seq(&local_task_id));
         let steer_result = self
             .codex_app_server
             .steer_turn(
@@ -2861,15 +2901,8 @@ impl RuntimeWorkRpcHandler {
                         attachments,
                     );
                 }
-                if !preserve_interaction
-                    && event_operation.is_none()
-                    && issue_comment.is_none()
-                    && self.store.read_task(&local_task_id, |link| {
-                        link.interaction_status.as_deref()
-                            == Some(INTERACTION_WAITING_FOR_USER_INPUT)
-                    }) != Some(true)
-                {
-                    self.set_interaction_status(&local_task_id, None);
+                if !preserve_interaction && event_operation.is_none() && issue_comment.is_none() {
+                    self.settle_guidance_interaction_through(&local_task_id, settled_through);
                 }
                 if owner_input {
                     self.resume_goal_after_owner_input(&local_task_id, &thread_id);
