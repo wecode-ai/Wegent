@@ -1,4 +1,4 @@
-import { useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import {
   createTemporaryConnectionApprovalSource,
@@ -54,16 +54,15 @@ function ConversationApprovals({
 }) {
   const { t } = useTranslation('common')
   const source = useMemo(
-    () =>
-      createTemporaryConnectionApprovalSource(
-        api,
-        deviceId,
-        taskId,
-        !waiting || Boolean(completedReply)
-      ),
-    [api, deviceId, taskId, waiting, completedReply]
+    () => createTemporaryConnectionApprovalSource(api, deviceId, taskId),
+    [api, deviceId, taskId]
   )
-  const { requests, failed, loading } = useSyncExternalStore(source.subscribe, source.getSnapshot)
+  const refreshKey = completedReply ?? (waiting ? undefined : null)
+  const subscribe = useCallback(
+    (listener: () => void) => source.subscribe(listener, refreshKey !== undefined),
+    [source, refreshKey]
+  )
+  const { requests, failed, loading } = useSyncExternalStore(subscribe, source.getSnapshot)
   const [confirming, setConfirming] = useState(false)
   const [error, setError] = useState(false)
   const [resolved, setResolved] = useState(false)

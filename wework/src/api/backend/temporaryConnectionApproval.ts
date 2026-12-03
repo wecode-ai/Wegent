@@ -19,8 +19,7 @@ export interface TemporaryConnectionApprovalApi {
 export function createTemporaryConnectionApprovalSource(
   api: TemporaryConnectionApprovalApi,
   deviceId: string,
-  taskId: string,
-  enabled: boolean
+  taskId: string
 ) {
   let snapshot = {
     requests: [] as TemporaryConnectionApproval[],
@@ -34,15 +33,15 @@ export function createTemporaryConnectionApprovalSource(
     listeners.forEach(listener => listener())
   }
   const refresh = async () => {
-    if (!enabled || listeners.size === 0) return
+    if (listeners.size === 0) return
     const current = ++revision
     publish({ ...snapshot, loading: true })
     try {
       const next = await api.list(deviceId, taskId)
-      if (revision !== current || listeners.size === 0) return
+      if (revision !== current) return
       publish({ requests: next, failed: false, loading: false })
     } catch (error) {
-      if (revision !== current || listeners.size === 0) return
+      if (revision !== current) return
       // Older executors have no temporary connection approval endpoint.
       const unsupported =
         error instanceof Error && 'code' in error && error.code === 'unsupported_method'
@@ -55,12 +54,11 @@ export function createTemporaryConnectionApprovalSource(
   }
   return {
     getSnapshot: () => snapshot,
-    subscribe(listener: () => void) {
+    subscribe(listener: () => void, refreshOnSubscribe: boolean) {
       listeners.add(listener)
-      if (listeners.size === 1) void refresh()
+      if (refreshOnSubscribe) void refresh()
       return () => {
         listeners.delete(listener)
-        if (!listeners.size) revision += 1
       }
     },
     refresh,
