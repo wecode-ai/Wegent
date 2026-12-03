@@ -4,6 +4,8 @@ sidebar_position: 5
 
 # 代码工作台
 
+在 macOS 上，按住 `⌘` 可在左侧任务列表查看编号。`⌘1` 至 `⌘9` 打开对应任务。在顶导中，`⌘⇧1` 至 `⌘⇧9` 按位置切换标签，`⌘⇧[` 和 `⌘⇧]` 切换上一个和下一个可用标签。编号从 1 开始，按当前显示顺序计算。
+
 <a id="workspace-controls"></a>
 
 <!-- ui-source: dsh/ui-core-apps/src/app-surface.tsx -->

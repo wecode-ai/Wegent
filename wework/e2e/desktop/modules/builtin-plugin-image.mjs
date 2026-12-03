@@ -271,7 +271,6 @@ export function createBuiltinPluginImageChecks({
           text: COMPLETE,
           timeoutMs: workbenchReadyTimeoutMs,
         })
-        await waitForImage(`${message} ${testId('generated-image')}`)
         assert.equal(
           Number(
             await control.command(
@@ -291,6 +290,7 @@ export function createBuiltinPluginImageChecks({
           0,
           'The same generated file must not render again as an ordinary Markdown image'
         )
+        await waitForImage(`${message} ${testId('generated-image')}`)
         assert.equal(Number(await control.command('getElementCount', `${message} img`)), 1)
         assert.equal(
           await control.command('getAttribute', thumbnail, { value: 'aria-label' }),
@@ -300,6 +300,7 @@ export function createBuiltinPluginImageChecks({
       await assertSingleGallery()
       assert.ifError(providerFailure)
       assert.equal(modelRequests, 1)
+      await control.command('scrollIntoViewAsUser', thumbnail)
       await control.command('hover', thumbnail)
       await control.command('waitFor', '[role="tooltip"]', {
         text: REVISED,
@@ -512,9 +513,9 @@ export function createBuiltinPluginImageChecks({
         ),
         0
       )
-      assert.equal(Number(await control.command('getElementCount', `${editedMessage} img`)), 1)
       await waitForImage(`${editedMessage} ${testId('generated-image')}`)
-      await control.command('scrollIntoView', editedThumbnail)
+      assert.equal(Number(await control.command('getElementCount', `${editedMessage} img`)), 1)
+      await control.command('scrollIntoViewAsUser', editedThumbnail)
       await control.command('hover', editedThumbnail)
       await control.command('waitFor', '[role="tooltip"]', {
         text: EDIT_REVISED,
