@@ -170,7 +170,9 @@ export function createCloudTemporaryConnectionStory({
         })
       const decide = async (phase, taskId, allow) => {
         await waitForPrompt(phase)
-        const [pending] = await request(pendingMethod, { taskId })
+        const {
+          items: [pending],
+        } = await request(pendingMethod, { taskId })
         assert.deepEqual(pending, awaiting.get(phase))
         assert.equal(pending.version, '1.0.0')
         await assert.rejects(
@@ -193,7 +195,7 @@ export function createCloudTemporaryConnectionStory({
           }
         )
         await control.command('waitFor', confirm, { visible: false, timeoutMs: uiTimeoutMs })
-        assert.deepEqual(await request(pendingMethod, { taskId }), [])
+        assert.deepEqual(await request(pendingMethod, { taskId }), { items: [] })
         return pending
       }
 
@@ -233,7 +235,7 @@ export function createCloudTemporaryConnectionStory({
             firstTask = taskId
             continue
           }
-          assert.deepEqual(await request(pendingMethod, { taskId: firstTask }), [])
+          assert.deepEqual(await request(pendingMethod, { taskId: firstTask }), { items: [] })
           await send('task-reuse')
           await waitForReuse('task-reuse')
         }

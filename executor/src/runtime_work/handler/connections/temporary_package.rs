@@ -97,7 +97,9 @@ pub(super) fn pending(
 ) -> Result<Value, AppIpcError> {
     let entries = match fs::read_dir(pending_dir(root, owner, task_id)) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(json!([])),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(json!({"items":[]}))
+        }
         Err(_) => return Err(unavailable()),
     };
     let requests = entries
@@ -108,7 +110,7 @@ pub(super) fn pending(
             (request.owner == *owner && request.task_id == task_id).then(|| request.preview())
         })
         .collect::<Vec<_>>();
-    Ok(json!(requests))
+    Ok(json!({"items":requests}))
 }
 
 pub(super) fn resolve(
@@ -278,15 +280,15 @@ mod tests {
         let other = PluginAccountScope::new("https://example.test", 12).unwrap();
         assert_eq!(
             super::pending(&store, &other, "conversation").unwrap(),
-            json!([])
+            json!({"items":[]})
         );
         assert_eq!(
             super::pending(&store, &owner, "other-task").unwrap(),
-            json!([])
+            json!({"items":[]})
         );
         assert_eq!(
             super::pending(&store, &owner, "conversation").unwrap(),
-            json!([pending])
+            json!({"items":[pending]})
         );
 
         let mut decision = pending.clone();
