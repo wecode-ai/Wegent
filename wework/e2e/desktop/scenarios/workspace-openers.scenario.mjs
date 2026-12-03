@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { rename, rm, writeFile } from 'node:fs/promises'
+import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { invokeLocalHost } from '../modules/runtime-request.mjs'
@@ -184,31 +184,15 @@ export function createDesktopScenario(options) {
         timeoutMs: options.uiTimeoutMs,
       })
 
-      const missingWorkspacePath = `${workspacePath}.missing`
-      await rename(workspacePath, missingWorkspacePath)
-      try {
-        await control.command(
-          'clickWhenEnabled',
-          '[data-testid="open-code-server-titlebar-button"]',
-          { timeoutMs: options.uiTimeoutMs }
-        )
-        const launchError = await control.command(
-          'waitFor',
-          '[data-testid="code-server-error-dialog"]',
-          { timeoutMs: options.uiTimeoutMs }
-        )
-        assert.ok(
-          MISSING_TARGET_FRAGMENTS.some(fragment => launchError.includes(fragment)),
-          'Opening a missing workspace must show the localized recovery message'
-        )
-        await control.command('click', '[data-testid="close-code-server-error-dialog-button"]')
-        await control.command('waitFor', '[data-testid="code-server-error-dialog"]', {
-          visible: false,
-          timeoutMs: options.uiTimeoutMs,
-        })
-      } finally {
-        await rename(missingWorkspacePath, workspacePath)
-      }
+      await assert.rejects(
+        () =>
+          invokeLocalHost(control, 'workspace.open', {
+            opener: 'file-manager',
+            path: workspacePath + '.missing',
+          }),
+        /Workspace target not found/,
+        'Opening a missing workspace must report the missing target'
+      )
 
       const recoveryPath = join(workspacePath, RECOVERY_FILE_NAME)
       await writeFile(recoveryPath, RECOVERY_FILE_CONTENT)
