@@ -234,6 +234,7 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
   await control.command('waitFor', id('stand-in-primary-cancel'), { text: '放弃', enabled: true })
   await captureScreenshot(control, 'connection-dingtalk-all-groups-before-discard.png', panel)
   await control.command('clickWhenEnabled', id('stand-in-connections-back'))
+  await control.command('clickWhenEnabled', id('stand-in-scope-discard'))
   await control.command('waitFor', dingtalk('add-scope'))
   await control.command('waitFor', dingtalk('open-scope-group-*'), { visible: false })
   assert.deepEqual((await load()).primary, beforeGroup, 'Back discards the new all-groups scope')

@@ -2478,15 +2478,24 @@ impl RuntimeWorkRpcHandler {
         use super::command_journal::{CommandState, RuntimeCommand};
 
         let task = &link.local_task_id;
-        // Turn permissions are fixed at launch. A stricter input needs its own turn.
-        if (payload["origin"]["askBeforeAct"] == true
+        // Turn permissions and confirmation reviewers are fixed at launch. If confirmation
+        // policy changed in either direction, queue a new turn instead of steering.
+        let incoming_ask = payload["origin"]["askBeforeAct"] == true
             || request
                 .extra
                 .get("origin")
-                .is_some_and(|origin| origin["askBeforeAct"] == true))
-            && link.runtime_handle["executionRequest"]["origin"]["askBeforeAct"] != true
+                .is_some_and(|origin| origin["askBeforeAct"] == true);
+        let running_ask = link.runtime_handle["executionRequest"]["origin"]["askBeforeAct"] == true;
+        if (incoming_ask
+            && !running_ask
             && link.runtime_handle["executionRequest"]["runtime_permission_profile"]
-                != CODEX_READ_ONLY_PERMISSION_PROFILE
+                != CODEX_READ_ONLY_PERMISSION_PROFILE)
+            || (!incoming_ask
+                && running_ask
+                && matches!(
+                    link.runtime_handle["origin"]["type"].as_str(),
+                    Some("connection_work" | "dingtalk_work")
+                ))
         {
             return Ok(None);
         }

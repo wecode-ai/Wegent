@@ -1,5 +1,6 @@
 import { STAND_IN_DINGTALK_PROVIDER, type StandInRole } from '@/api/personalStandIn'
 import type { ConnectionProviderDescriptor, StandInExecutorApi } from '@/api/standIn'
+import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { SettingsRow, SettingsSwitch } from '@/components/settings/settings-ui'
 import {
   EmbeddedAutomations,
@@ -42,6 +43,7 @@ export interface StandInConnectionNavigationHandle extends AutomationNavigationH
   /** True means the source editor already confirmed discarding unsaved changes. */
   requestLeave(action: (discarded?: boolean) => void): void
   back(): void
+  discardScope(): void
   returnToScopeList(): void
 }
 
@@ -159,6 +161,7 @@ export function StandInConnectionSettings({
   const projectRef = useRef<StandInProjectNavigationHandle>(null)
   const scopeList = useRef<(() => void) | null>(null)
   const wizardStart = useRef<{ view: string; role: StandInRole } | null>(null)
+  const [pendingBackDiscard, setPendingBackDiscard] = useState<(() => void) | null>(null)
   const scopeNavigation = {
     list: scopeList,
     setTitle(title: string | null) {
@@ -181,10 +184,32 @@ export function StandInConnectionSettings({
     else if (editor) editor.requestLeave(() => action(false))
     else action(false)
   }
+  const leaveScopeWizard = () => {
+    scopeList.current?.()
+  }
+  const leaveProviderView = () => {
+    requestLeave(() => {
+      if (view && savedConfiguration && hasConnectionDraft(role, savedConfiguration, view)) {
+        onChange({ ...role, ...connectionConfigurationChanges(role, savedConfiguration, view) })
+      }
+      setView(null)
+    })
+  }
   useImperativeHandle(ref, () => ({
     returnToScopeList() {
       wizardStart.current = null
       scopeList.current?.()
+    },
+    discardScope() {
+      if (scheduleEditorOpen && calendarRef.current?.returnToList) {
+        calendarRef.current.returnToList()
+        return
+      }
+      if (scopeList.current) {
+        leaveScopeWizard()
+        return
+      }
+      leaveProviderView()
     },
     back() {
       if (scheduleEditorOpen && calendarRef.current?.returnToList) {
@@ -192,15 +217,29 @@ export function StandInConnectionSettings({
         return
       }
       if (scopeList.current) {
-        scopeList.current()
+        const start = wizardStart.current
+        const dirtyScope =
+          Boolean(start && hasConnectionDraft(role, start.role, start.view)) ||
+          Boolean(tagDraft?.getDirtySnapshot())
+        if (dirtyScope) {
+          setPendingBackDiscard(() => leaveScopeWizard)
+          return
+        }
+        leaveScopeWizard()
         return
       }
-      requestLeave(() => {
-        if (view && savedConfiguration && hasConnectionDraft(role, savedConfiguration, view)) {
-          onChange({ ...role, ...connectionConfigurationChanges(role, savedConfiguration, view) })
-        }
-        setView(null)
-      })
+      if (
+        !projectRef.current &&
+        !calendarRef.current &&
+        !emailRef.current &&
+        view &&
+        savedConfiguration &&
+        hasConnectionDraft(role, savedConfiguration, view)
+      ) {
+        setPendingBackDiscard(() => leaveProviderView)
+        return
+      }
+      leaveProviderView()
     },
     requestLeave(action) {
       requestLeave(action)
@@ -500,6 +539,22 @@ export function StandInConnectionSettings({
             </ControlButton>
           </div>
         )}
+        <ConfirmDialog
+          open={pendingBackDiscard !== null}
+          destructive
+          title={t('standIn.personal.discard_help')}
+          description={t('standIn.personal.discard_description')}
+          cancelLabel={t('standIn.personal.keep_editing')}
+          confirmLabel={t('standIn.personal.discard')}
+          confirmTestId="stand-in-scope-discard"
+          cancelTestId="stand-in-scope-keep-editing"
+          onClose={() => setPendingBackDiscard(null)}
+          onConfirm={() => {
+            const action = pendingBackDiscard
+            setPendingBackDiscard(null)
+            action?.()
+          }}
+        />
       </section>
     </ConnectionScopeNavigation>
   )

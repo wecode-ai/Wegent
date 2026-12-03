@@ -507,9 +507,20 @@ impl RuntimeWorkRpcHandler {
                 .insert(USE_SAVED_STAND_IN_PERMISSIONS.into(), Value::Bool(true));
         }
         turn.bind_task_kind(&self.store);
-        // Binding restores immutable origin; recompute the host's per-run manual fact
-        // before the admission snapshot drops transient confirmation metadata.
-        if turn.request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true)) {
+        // Binding restores the task's immutable creation origin, including its initial
+        // askBeforeAct flag. Recompute live source confirmation so both manual confirmation
+        // and newly granted continuous reply scopes take effect on existing conversations.
+        let refresh_connection_confirmation =
+            turn.request.extra.get("origin").is_some_and(|origin| {
+                origin["initiatedBy"] == "stand_in"
+                    && matches!(
+                        origin["type"].as_str(),
+                        Some("connection_work" | "dingtalk_work")
+                    )
+            }) && turn.request.extra.contains_key("standInSourceBindings");
+        if turn.request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true))
+            || refresh_connection_confirmation
+        {
             self.refresh_stand_in_confirmation(&turn.local_task_id, &mut turn.request)?;
         }
         self.apply_project_workspace_roots(&mut turn.request);
@@ -1900,6 +1911,32 @@ impl RuntimeWorkRpcHandler {
                             )
                     })
             });
+        let resumed = !turn.request.new_session
+            && (turn.resume_thread_id.is_some() || turn.direct_thread_id.is_some());
+        if turn.request.extra.get("standInAutomatic") != Some(&Value::Bool(true))
+            && turn.request.extra.contains_key("standInSourceBindings")
+            && turn.request.extra.get("origin").is_some_and(|origin| {
+                origin["initiatedBy"] == "stand_in"
+                    && matches!(
+                        origin["type"].as_str(),
+                        Some("connection_work" | "dingtalk_work")
+                    )
+            })
+        {
+            if let Err(error) =
+                self.refresh_stand_in_confirmation(&turn.local_task_id, &mut turn.request)
+            {
+                self.retain_failed_runtime_task(&turn.local_task_id, &error);
+                let handler = self.clone();
+                tokio::spawn(async move {
+                    handler
+                        .finish_prepared_command(&turn, command_journal::CommandState::Failed)
+                        .await;
+                    handler.finish_scheduled_turn(&turn.local_task_id).await;
+                });
+                return None;
+            }
+        }
         if let Some(payload) = turn.send_payload.as_ref() {
             if !turn.request.new_session {
                 if let Some(link) = self
@@ -1951,7 +1988,13 @@ impl RuntimeWorkRpcHandler {
                 })
             })
             .map_err(|error| error.message)
-            .and_then(|_| self.refresh_stand_in_context(&mut turn.request));
+            .and_then(|_| {
+                self.refresh_stand_in_context_for_turn(
+                    &turn.local_task_id,
+                    resumed,
+                    &mut turn.request,
+                )
+            });
         crate::runtime_work::api_context::inject_current_session(
             &mut turn.request,
             &self.device_id,

@@ -318,6 +318,7 @@ export function createDesktopScenario({
         text: accounts[0].email,
       })
       await control.command('clickWhenEnabled', '[data-testid="stand-in-connections-back"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-scope-discard"]')
       await control.command('waitFor', mailboxScope)
       await control.command('waitFor', `[data-testid="stand-in-email-open-scope-${accountId}"]`, {
         visible: false,
