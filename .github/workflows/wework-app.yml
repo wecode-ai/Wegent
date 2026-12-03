@@ -645,6 +645,7 @@ jobs:
       diagnostic_checkpoint: ${{ steps.inputs.outputs.diagnostic_checkpoint }}
       published_release_tag: ${{ steps.inputs.outputs.published_release_tag }}
       verification_matrix: ${{ steps.plan.outputs.matrix || steps.inputs.outputs.verification_matrix }}
+      upgrade_plan_artifact_id: ${{ steps.upload-plan.outputs.artifact-id }}
       source_run_id: ${{ steps.inputs.outputs.source_run_id }}
       source_version: ${{ steps.inputs.outputs.source_version }}
     steps:
@@ -685,6 +686,7 @@ jobs:
         run: node .github/scripts/plan-wework-upgrade-shards.mjs
 
       - name: Retain frozen source upgrade plans
+        id: upload-plan
         if: steps.inputs.outputs.diagnostic_checkpoint == ''
         uses: actions/upload-artifact@v4
         with:
@@ -737,9 +739,9 @@ jobs:
         run: node .github/scripts/verify-wework-upgrade-duration.mjs --report-only
       - name: Download frozen source upgrade plans
         if: needs.prepare-upgrade-inputs.outputs.diagnostic_checkpoint == ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v6
         with:
-          name: wework-upgrade-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.prepare-upgrade-inputs.outputs.upgrade_plan_artifact_id }}
           path: ${{ runner.temp }}/upgrade-plan
 
       - name: Prefetch historical inputs alongside the target artifact
@@ -855,9 +857,9 @@ jobs:
             /wework/electron/src/runtime/release-block-map.mjs
             /wework/electron/src/runtime/release-preparation-progress.mjs
       - name: Download frozen source upgrade plans
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v6
         with:
-          name: wework-upgrade-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.prepare-upgrade-inputs.outputs.upgrade_plan_artifact_id }}
           path: upgrade-plan
       - name: Download every source verification result
         uses: actions/download-artifact@v4
