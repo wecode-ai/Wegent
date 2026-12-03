@@ -1059,6 +1059,31 @@ export function createDesktopScenario({
         )
       }
       await verifyUnreachableSourceInitialization(control, readInitialAssistant)
+      const cloudRequest = (path, body) =>
+        fetchJson(`${cloud.backendUrl}/api/v1/${path}`, {
+          headers: {
+            Authorization: `Bearer ${cloud.authToken}`,
+            'Content-Type': 'application/json',
+          },
+          signal: AbortSignal.timeout(uiTimeoutMs),
+          ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
+        })
+      const workspace = await cloudRequest('workspaces', { name: 'Assistant retirement E2E' })
+      const project = await cloudRequest('cloud-projects', {
+        name: 'Assistant retirement E2E',
+        workspace_id: workspace.id,
+        task_provider: 'local',
+      })
+      const rosterPath = `cloud-projects/${project.id}/assistant-roster`
+      const enrollment = {
+        userId: USER,
+        roleId: role.id,
+        endpointRef: `cloud_device:${USER}:${role.id}`,
+        displayName: role.name,
+        enabled: true,
+      }
+      const rosterEntry = await cloudRequest(rosterPath, enrollment)
+      assert.equal(rosterEntry.enabled, true)
       await control.command('waitFor', testId('stand-in-instance-stopped'))
       const deleteStoppedRole = testId(`stand-in-stopped-delete-${role.id}`)
       await control.command('clickWhenEnabled', deleteStoppedRole)
@@ -1081,6 +1106,23 @@ export function createDesktopScenario({
         true
       )
       assert.equal((await remoteRpc('runtime.tasks.get', { taskId })).success, true)
+      const retiredEntry = (await cloudRequest(rosterPath)).find(row => row.id === rosterEntry.id)
+      assert.equal(retiredEntry?.enabled, false)
+      await assert.rejects(
+        cloudRequest(rosterPath, { ...enrollment, version: retiredEntry.version }),
+        /Assistant roster entry changed/
+      )
+      await assert.rejects(
+        cloudRequest(`cloud-projects/${project.id}/assistant-dispatches`, {
+          intentId: randomUUID(),
+          goal: 'Verify the deleted assistant cannot receive new work',
+          confirmationState: 'confirmed',
+          assignments: [
+            { userId: USER, rosterEntryId: rosterEntry.id, brief: 'Verify retirement' },
+          ],
+        }),
+        /Assistant assignment is not in the authorized roster/
+      )
       await verifyRegularBinding(control, localDevice, localTeam.id)
       const coldStartEvidence = await verifyCloudDeviceKeySyncAndColdStart({
         cloud,

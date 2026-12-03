@@ -291,12 +291,20 @@ export function personalAssistantDeviceSettings(
   const syncDefinitions = async (
     account: PersonalAssistantAccount,
     saved: PersonalStandInSettings,
-    definitions: ReturnType<typeof definitionInputs>
+    definitions: ReturnType<typeof definitionInputs>,
+    retireRoleId?: string
   ) => {
-    if (matchesDefinitions(account, definitions))
+    const matches = (candidate: PersonalAssistantAccount) =>
+      matchesDefinitions(candidate, definitions) &&
+      (!retireRoleId || candidate.retiredRoleIds.includes(retireRoleId))
+    if (matches(account))
       return applyDefinitions(saved, account, isKnownDevice, false, bindingDevice)
     try {
-      const updated = await cloud.updateDefinitions(account.revision, [...definitions.values()])
+      const updated = await cloud.updateDefinitions(
+        account.revision,
+        [...definitions.values()],
+        ...(retireRoleId ? ([retireRoleId] as const) : [])
+      )
       publish(updated)
       return applyDefinitions(saved, updated, isKnownDevice, false, bindingDevice)
     } catch (cause) {
@@ -306,7 +314,7 @@ export function personalAssistantDeviceSettings(
         Boolean(latest && latest.revision !== account.revision)
       if (latest) {
         publish(latest)
-        if (matchesDefinitions(latest, definitions))
+        if (matches(latest))
           return applyDefinitions(saved, latest, isKnownDevice, false, bindingDevice)
       }
       if (conflict && (!latest || latest.revision === account.revision)) {
@@ -473,7 +481,8 @@ export function personalAssistantDeviceSettings(
         return syncDefinitions(
           account,
           saved,
-          updateDefinitionInputs(account, settings, definitionChange)
+          updateDefinitionInputs(account, settings, definitionChange),
+          definitionChange?.kind === 'delete' ? definitionChange.roleId : undefined
         )
       },
     },
