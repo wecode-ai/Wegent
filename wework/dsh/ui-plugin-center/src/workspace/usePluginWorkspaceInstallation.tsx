@@ -55,8 +55,9 @@ import {
 import type { PluginWorkspaceServices, PendingMarketplaceInstall } from './pluginWorkspaceTypes'
 
 function connectionRelease(item: PluginMarketplaceItem) {
-  const { version, connectionReleaseSha256: sha256, latestReleaseId: releaseId } = item
-  return version && sha256 && releaseId ? { version, sha256, releaseId } : undefined
+  const { connectionReleaseSha256: sha256 } = item
+  const version = item.sharedVersion ?? item.version
+  return version && sha256 ? { version, sha256 } : undefined
 }
 
 export function usePluginWorkspaceInstallation({
@@ -367,9 +368,7 @@ export function usePluginWorkspaceInstallation({
             item.latestReleaseId,
             targetDeviceId,
             catalog.reportLocalProgress(`update-progress-${item.id}`, isCurrent),
-            item.connectionReleaseSha256 && item.version
-              ? { version: item.version, sha256: item.connectionReleaseSha256 }
-              : undefined
+            connectionRelease(item)
           )
           .then(plugin => {
             if (!isCurrent()) return
@@ -613,11 +612,13 @@ export function usePluginWorkspaceInstallation({
             code: 'PLUGIN_DEVICE_ID_UNAVAILABLE',
           })
         }
+        const confirmation = connectionRelease(dialogItem)
+        const releaseId = dialogItem.latestReleaseId
         const response = await pluginApi.installMarketplacePlugin(
           preparedItem.id,
           liveConnection.deviceId,
           catalog.reportLocalProgress(`install-progress-${preparedItem.id}`, isCurrent),
-          connectionRelease(dialogItem)
+          confirmation && releaseId ? { ...confirmation, releaseId } : undefined
         )
         requireCurrentScope()
         return {

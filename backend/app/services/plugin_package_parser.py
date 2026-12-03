@@ -241,22 +241,27 @@ class PluginPackageParser:
 
     def _detect_plugin_root(self, archive: zipfile.ZipFile) -> tuple[str, str]:
         names = set(archive.namelist())
-        if DSH_PACKAGE_MANIFEST_PATH in names and names.isdisjoint(
-            PLUGIN_MANIFEST_PATHS
-        ):
-            manifest = self._read_json(archive, DSH_PACKAGE_MANIFEST_PATH)
-            wework = manifest.get("wework")
-            if isinstance(wework, dict) and "connections" in wework:
-                self._validate_connection_package(
-                    wework["connections"], manifest, names
-                )
-                return "", DSH_PACKAGE_MANIFEST_PATH
         candidates = [
             (name, manifest_path)
             for name in names
             for manifest_path in PLUGIN_MANIFEST_PATHS
             if name.endswith(manifest_path)
         ]
+        if DSH_PACKAGE_MANIFEST_PATH in names and names.isdisjoint(
+            PLUGIN_MANIFEST_PATHS
+        ):
+            try:
+                manifest = self._read_json(archive, DSH_PACKAGE_MANIFEST_PATH)
+            except HTTPException as exc:
+                if not candidates or exc.status_code != 400:
+                    raise
+                manifest = {}
+            wework = manifest.get("wework")
+            if isinstance(wework, dict) and "connections" in wework:
+                self._validate_connection_package(
+                    wework["connections"], manifest, names
+                )
+                return "", DSH_PACKAGE_MANIFEST_PATH
         if not candidates:
             raise HTTPException(
                 status_code=400,

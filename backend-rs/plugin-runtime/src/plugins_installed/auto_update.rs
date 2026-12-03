@@ -167,6 +167,10 @@ fn eligible_rows(rows: &[InstalledKindRow]) -> Vec<EligibleRow<'_>> {
         let release_id = spec.release_id.as_ref().and_then(Value::as_i64);
         if source_ok
             && update_policy == Some("auto")
+            && !spec.source_payload.as_ref().is_some_and(|payload| {
+                payload["connectionBundle"] == Value::Bool(true)
+                    || !payload["confirmedRelease"].is_null()
+            })
             && let (Some(plugin_id), Some(release_id)) = (plugin_id, release_id)
         {
             eligible.push(EligibleRow {
@@ -199,6 +203,8 @@ struct InstalledSpec {
     enabled: Option<Value>,
     #[serde(rename = "componentStates")]
     component_states: Option<Value>,
+    #[serde(rename = "sourcePayload")]
+    source_payload: Option<Value>,
     source: Option<InstalledSource>,
 }
 
@@ -491,6 +497,7 @@ fn candidates<'a>(
         if release.plugin_id == plugin.id
             && release.status == "ready"
             && release.scan_status == "passed"
+            && release.scan_report_json.0.to_value()["connectionBundle"] != Value::Bool(true)
         {
             candidates.push((row.installed, plugin, release));
         }

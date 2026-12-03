@@ -3351,12 +3351,17 @@ class PluginMarketplaceService:
             confirmation = (spec.get("sourcePayload") or {}).get("confirmedRelease")
             if confirmation is not None and (
                 target_release is None
-                or target_release.id != release_id
                 or confirmation
                 != {
                     "version": target_release.version,
                     "sha256": target_release.sha256,
                 }
+            ):
+                target_release = None
+            if (
+                confirmation is None
+                and target_release is not None
+                and self._is_connection_release(target_release)
             ):
                 target_release = None
             if not target_release:

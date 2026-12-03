@@ -254,7 +254,14 @@ fn eligible_rows_require_marketplace_auto_and_integer_ids() {
         "pluginId": "17",
         "releaseId": 129,
     }));
-    let rows = vec![eligible, manual, upload, string_id];
+    let confirmed = make(serde_json::json!({
+        "source": {"type": "marketplace"},
+        "sourcePayload": {"confirmedRelease": {"version": "1.0.0", "sha256": "abc"}},
+        "updatePolicy": "auto",
+        "pluginId": 17,
+        "releaseId": 129,
+    }));
+    let rows = vec![eligible, manual, upload, string_id, confirmed];
     let selected = eligible_rows(&rows);
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[0].plugin_id, 17);
@@ -384,6 +391,7 @@ fn candidate_selection_requires_access_and_a_valid_new_release() {
         ("latest_release_wrong_plugin", false),
         ("latest_release_not_ready", false),
         ("latest_release_not_scanned", false),
+        ("latest_release_requires_confirmation", false),
     ] {
         let installed = [auto_installation(1)];
         let eligible = eligible_rows(&installed);
@@ -416,6 +424,15 @@ fn candidate_selection_requires_access_and_a_valid_new_release() {
             }
             "latest_release_not_scanned" => {
                 catalog.releases_by_id.get_mut(&12).unwrap().scan_status = "failed".into();
+            }
+            "latest_release_requires_confirmation" => {
+                catalog
+                    .releases_by_id
+                    .get_mut(&12)
+                    .unwrap()
+                    .scan_report_json = Json(OpaqueJson::from_serializable(
+                    serde_json::json!({"connectionBundle": true}),
+                ));
             }
             "ready" => {}
             _ => unreachable!(),

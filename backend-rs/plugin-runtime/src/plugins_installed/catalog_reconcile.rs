@@ -458,15 +458,14 @@ where
         {
             target = Some(release.clone());
         }
-        if let Some(confirmation) = json.pointer("/spec/sourcePayload/confirmedRelease")
-            && !target.as_ref().is_some_and(|target| {
-                Some(target.id) == release_id
-                    && confirmation["version"].as_str() == Some(target.version.as_str())
+        let confirmation = json.pointer("/spec/sourcePayload/confirmedRelease");
+        target = target.filter(|target| match confirmation {
+            Some(confirmation) if !confirmation.is_null() => {
+                confirmation["version"].as_str() == Some(target.version.as_str())
                     && confirmation["sha256"].as_str() == Some(target.sha256.as_str())
-            })
-        {
-            target = None;
-        }
+            }
+            _ => target.scan_report_json.0.to_value()["connectionBundle"] != Value::Bool(true),
+        });
         let Some(target) = target else {
             deactivate_orphaned_catalog_install(mysql, row).await?;
             clear_device_installations(mysql, row.id).await?;

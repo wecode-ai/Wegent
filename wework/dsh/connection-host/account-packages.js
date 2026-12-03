@@ -65,8 +65,11 @@ export function createAccountPackages(inventory) {
     call: (id, method, input, signal) => packages.call(scope, id, method, input, signal),
     async dispose() {
       disposed = true
-      await pending
-      await packages.dispose()
+      try {
+        await pending
+      } finally {
+        await packages.dispose()
+      }
     },
   }
 }

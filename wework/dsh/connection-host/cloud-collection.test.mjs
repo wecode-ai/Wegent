@@ -113,7 +113,8 @@ test('the DSH host collects through the registered provider and commits with one
       if (name !== 'weworkDesktop') return undefined
       return {
         runtime: {
-          approveTemporaryConnection: async source => {
+          approveTemporaryConnection: async (source, scope) => {
+            assert.equal(scope, 'task:release')
             assert.equal(source, temporaryRoot)
             return { root: temporaryRoot, home, sha256: '2'.repeat(64) }
           },

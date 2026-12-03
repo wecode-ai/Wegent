@@ -193,7 +193,7 @@ export function renderPluginWorkspaceDialogs({
         description={
           pendingPluginUpdate?.connectionReleaseSha256
             ? t('workbench.plugins_connection_release_confirmation', {
-                version: pendingPluginUpdate.version,
+                version: pendingPluginUpdate.sharedVersion ?? pendingPluginUpdate.version,
                 sha256: pendingPluginUpdate.connectionReleaseSha256,
               })
             : t(
@@ -218,7 +218,7 @@ export function renderPluginWorkspaceDialogs({
             id: pendingInstall.item.id,
             name: pendingInstall.item.displayName || pendingInstall.item.name,
             publisher: pendingInstall.item.author || pendingInstall.item.sourceLabel,
-            version: pendingInstall.item.version,
+            version: pendingInstall.item.sharedVersion ?? pendingInstall.item.version,
             connectionReleaseSha256: pendingInstall.item.connectionReleaseSha256,
             logoUrl: pendingInstallLogo?.url,
             logoContrastPad: pendingInstallLogo?.contrastPad,

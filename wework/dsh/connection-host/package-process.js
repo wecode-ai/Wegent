@@ -57,13 +57,28 @@ export async function startConnectionPackage(root, { home, request }) {
   const ready = Promise.withResolvers()
   let started = false
   let startupError
+  let missingModule
   child.stderr.on('data', chunk => {
     // Report only known runtime categories. Provider output may contain private data.
-    if (!started && !startupError) {
-      startupError =
-        /ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|error while loading shared libraries|Running as root without --no-sandbox|GLIBC_[0-9.]+/.exec(
-          chunk.toString()
-        )?.[0]
+    if (started) return
+    const message = chunk.toString()
+    startupError ??=
+      /ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|error while loading shared libraries|Running as root without --no-sandbox|GLIBC_[0-9.]+/.exec(
+        message
+      )?.[0]
+    const missing = /Cannot find (?:package|module) ['"]([^'"]+)['"]/.exec(message)?.[1]
+    if (missing && !missingModule) {
+      missingModule =
+        ['semver', '@wegent/dsh-plugin-runtime', 'ajv', 'ajv-formats'].find(
+          name => name === missing
+        ) ??
+        [
+          'package-worker-process.js',
+          'package-worker.js',
+          'connection-runtime.js',
+          'connection-observations.js',
+        ].find(name => missing.endsWith(`/${name}`) || missing.endsWith(`\\${name}`)) ??
+        'other'
     }
   })
   const die = () => {
@@ -81,6 +96,7 @@ export async function startConnectionPackage(root, { home, request }) {
         code,
         signal,
         startupError,
+        missingModule,
       })
     die()
   })

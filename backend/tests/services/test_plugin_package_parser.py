@@ -46,6 +46,18 @@ def _skill_plugin_zip(case: dict, prefix: str = "") -> bytes:
     return buffer.getvalue()
 
 
+@pytest.mark.parametrize("root_manifest", ["{", "[]"])
+def test_nested_plugin_ignores_unrelated_invalid_root_manifest(
+    root_manifest: str,
+) -> None:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("package.json", root_manifest)
+        archive.writestr("nested/.codex-plugin/plugin.json", '{"name":"nested"}')
+
+    assert PluginPackageParser().parse_package(buffer.getvalue()).name == "nested"
+
+
 @pytest.mark.parametrize("case", SKILL_CASES, ids=lambda case: case["name"])
 @pytest.mark.parametrize("prefix", ["", "package/", "package/./"])
 def test_plugin_skill_discovery_matches_manifest_and_single_skill_layouts(

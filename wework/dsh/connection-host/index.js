@@ -320,7 +320,9 @@ export async function apply(ctx) {
       runtime.dispose()
       unregister()
       void temporary.dispose()
-      void account.dispose()
+      account.dispose().catch(() => {
+        console.warn('[wework-connections] account package disposal failed')
+      })
       unprovide()
       void client.stop()
     }

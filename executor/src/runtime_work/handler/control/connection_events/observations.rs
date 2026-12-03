@@ -91,10 +91,12 @@ impl RuntimeWorkRpcHandler {
         let expected = wegent_protocol::connection_events::initialized_source(source, &initialized)
             .map_err(|_| invalid("Provider returned an invalid observation activation"))?;
         *source = expected;
-        let id = format!(
-            "{:x}",
-            Sha256::digest(canonical_json(&observation_identity(source)))
-        );
+        let identity = observation_identity(source);
+        let identity = match scope {
+            Some(scope) => json!([scope, identity]),
+            None => identity,
+        };
+        let id = format!("{:x}", Sha256::digest(canonical_json(&identity)));
         let gate = self.task_send_gate(&format!("connection-observation:{id}"));
         let _guard = gate.lock().await;
         let existing = event_store::read(
@@ -167,23 +169,30 @@ impl RuntimeWorkRpcHandler {
                     });
                 Ok(sidebar
                     .chain(conversations)
-                    .filter_map(|row| row["observation_id"].as_str().map(str::to_owned))
-                    .filter(|id| {
-                        state["observations"][id]["next_poll_at"]
-                            .as_i64()
-                            .unwrap_or_default()
-                            <= now
+                    .filter_map(|row| {
+                        let id = row["observation_id"].as_str()?;
+                        let observation = &state["observations"][id];
+                        let task = observation["source"]["providerId"]
+                            .as_str()
+                            .filter(|id| is_temporary_provider(id))
+                            .and_then(|_| row["task_id"].as_str());
+                        (observation["next_poll_at"].as_i64().unwrap_or_default() <= now)
+                            .then(|| (id.to_owned(), task.map(str::to_owned)))
                     })
                     .collect::<std::collections::BTreeSet<_>>())
             },
         )?;
         let cycle = uuid::Uuid::new_v4().to_string();
         let mut collection = stream::iter(sources)
-            .map(|source| {
+            .map(|(source, task)| {
                 let cycle = cycle.clone();
                 async move {
-                    self.read_event_observation(&json!({"observation_id":source}), &cycle, false)
-                        .await
+                    self.read_event_observation(
+                        &json!({"observation_id":source,"task_id":task}),
+                        &cycle,
+                        false,
+                    )
+                    .await
                 }
             })
             .buffer_unordered(4);

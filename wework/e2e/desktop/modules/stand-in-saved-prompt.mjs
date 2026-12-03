@@ -23,10 +23,16 @@ export function currentSavedAssistantInstructions(body) {
     ),
   ]
   const revision = parts.at(-1)?.[1]
-  return parts
-    .filter(part => part[1] === revision)
-    .sort((a, b) => Number(a[2]) - Number(b[2]))
-    .map(part => part[3])
+  const byPart = new Map()
+  for (const [, partRevision, index, content] of parts) {
+    if (partRevision !== revision) continue
+    const previous = byPart.get(Number(index))
+    if (previous !== undefined) assert.equal(previous, content, 'Conflicting instruction parts')
+    byPart.set(Number(index), content)
+  }
+  return [...byPart]
+    .sort(([a], [b]) => a - b)
+    .map(([, content]) => content)
     .join('')
 }
 
