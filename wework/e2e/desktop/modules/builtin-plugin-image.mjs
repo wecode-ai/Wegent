@@ -290,8 +290,8 @@ export function createBuiltinPluginImageChecks({
           0,
           'The same generated file must not render again as an ordinary Markdown image'
         )
-        assert.equal(Number(await control.command('getElementCount', `${message} img`)), 1)
         await waitForImage(`${message} ${testId('generated-image')}`)
+        assert.equal(Number(await control.command('getElementCount', `${message} img`)), 1)
         assert.equal(
           await control.command('getAttribute', thumbnail, { value: 'aria-label' }),
           REVISED
