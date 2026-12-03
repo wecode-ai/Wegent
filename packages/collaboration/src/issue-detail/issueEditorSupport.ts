@@ -1,3 +1,4 @@
+import type { MarkdownOutputKind } from '../markdown/MarkdownServices'
 import { type CommentIssueActions, type IssueCommentBoardContext } from './issueCommentActions'
 import { type ReactNode } from 'react'
 import { localizeStandardStatuses, type CollaborationTranslate } from '../i18n'
@@ -61,6 +62,7 @@ export interface SharedIssueDetailExtensionContext {
 }
 export interface SharedIssueDetailExtensions {
   onSaveError?(error: unknown): void
+  onDeliveryContentCopied?(correlationId: string, kind: MarkdownOutputKind): void
   onDeliveryDetailViewed?(correlationId: string): void
   normalizeDescription?(value: string): string
   normalizePastedFiles?(files: File[]): Promise<File[]>

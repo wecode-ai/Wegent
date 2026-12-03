@@ -1,3 +1,5 @@
+import { captureOwnedProcessSnapshot, readNativeProcessIdentity } from '../process-identity.mjs'
+import { crashOwnedProcessTree } from '../process-lifecycle.mjs'
 import { parseRedisUsage } from '../resource-usage.mjs'
 import { writeCodexConfig, setMatrixUpstreamProtocol } from './desktop-build-flows.mjs'
 import { remoteDeviceE2EExtension } from '../remote-device-extension.mjs'
@@ -1049,8 +1051,10 @@ class RealCloudEnvironment {
       await this.provisionLifecycleSandbox()
     }
     await prepareEnvironment?.({
+      modelServerUrl: this.modelServerUrl,
       codexHome: this.remoteCodexHome,
       appEnvironment: this.remoteExecutorEnv,
+      dockerEnvironment: this.remoteDockerExecutorEnv,
     })
     this.remoteExecutor = await this.spawnExecutor(
       this.remoteExecutorEnv,
@@ -1279,26 +1283,6 @@ class RealCloudEnvironment {
       `Cloud runtime task ${address.taskId} did not expose its workspace ` +
         `(device_status=${device?.status ?? 'unknown'})`
     )
-  }
-
-  async sendPluginWorkspaceResult(address, marker) {
-    const result = await fetchJson(`${this.backendUrl}/api/runtime-work/send`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.authToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        address,
-        message: marker,
-        modelSelection: {
-          modelName: CLOUD_PUBLIC_MODEL_NAME,
-          modelType: 'public',
-          options: CLOUD_PUBLIC_MODEL_OPTIONS,
-        },
-      }),
-    })
-    assert.equal(result.accepted, true, `Cloud Plugin Creator result was rejected: ${result.error}`)
   }
 
   async spawnExecutor(env, logPath) {
@@ -1582,12 +1566,29 @@ class RealCloudEnvironment {
     )
   }
 
-  async restartCloudExecutor({ beforeSpawn, version } = {}) {
+  async restartCloudExecutor({ beforeSpawn, version, shutdown } = {}) {
     assert.ok(this.remoteExecutorEnv, 'The cloud Executor environment is not initialized')
     const previousDevice = await this.device(CLOUD_DEVICE_ID)
     const previousInstanceId = previousDevice?.runtime_instance_id
     const previousLog = await readFile(this.remoteExecutorLogPath, 'utf8').catch(() => '')
-    await stopProcessGroup(this.remoteExecutor)
+    if (shutdown === 'forced') {
+      // Codex owns a separate process group. Freeze its stdin reader before
+      // killing the Executor so it cannot settle the turn while the pipe closes.
+      const identity = readNativeProcessIdentity(this.remoteExecutor.pid)
+      assert.ok(identity, 'The cloud Executor exited before the injected crash')
+      const snapshot = captureOwnedProcessSnapshot(identity)
+      await crashOwnedProcessTree(this.remoteExecutor, snapshot)
+    } else {
+      if (shutdown === 'graceful') {
+        await stopProcess(this.remoteExecutor, { gracefulOnly: true })
+        assert.equal(
+          this.remoteExecutor.exitCode,
+          0,
+          'The cloud Executor did not shut down cleanly'
+        )
+      }
+      await stopProcessGroup(this.remoteExecutor)
+    }
     await this.waitForDeviceStatus(CLOUD_DEVICE_ID, 'offline', this.remoteExecutorLogPath)
     await beforeSpawn?.()
     this.remoteExecutor = await this.spawnExecutor(

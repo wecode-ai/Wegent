@@ -49,22 +49,6 @@ impl<'a> SharedConversation<'a> {
 }
 
 impl RuntimeWorkRpcHandler {
-    pub(super) async fn assistant_share_request_on(
-        connection: &ConnectionConfig,
-        method: reqwest::Method,
-        path: &str,
-        body: Option<&Value>,
-    ) -> Result<Value, AppIpcError> {
-        let response = Self::runtime_request_on(connection, method.clone(), path, body).await?;
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
-            return Err(AppIpcError::new(
-                "assistant_share_unavailable",
-                "This assistant share is no longer available",
-            ));
-        }
-        Self::read_runtime_response(method, path, response).await
-    }
-
     pub(super) async fn shared_conversation_snapshot(
         &self,
         user: i64,
@@ -77,13 +61,9 @@ impl RuntimeWorkRpcHandler {
                 "Share recipient must match the connected account",
             ));
         }
-        let snapshot = Self::assistant_share_request_on(
-            &connection,
-            reqwest::Method::GET,
-            &reference.path(),
-            None,
-        )
-        .await?;
+        let snapshot =
+            Self::runtime_http_on(&connection, reqwest::Method::GET, &reference.path(), None)
+                .await?;
         let snapshot: AssistantShareSnapshot = serde_json::from_value(snapshot)
             .map_err(|_| AppIpcError::new("server_error", "Invalid assistant share snapshot"))?;
         if snapshot.owner_user_id != reference.owner

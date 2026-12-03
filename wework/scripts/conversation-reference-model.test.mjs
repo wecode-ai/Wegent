@@ -48,7 +48,7 @@ test('the model fixture reads the native tool and selects visible text from its 
   })
   const text = vi.fn()
   await program()({ [toolName]: read }, text)
-  expect(read).toHaveBeenCalledExactlyOnceWith({ conversation_id: conversationId, limit: 50 })
+  expect(read).toHaveBeenCalledExactlyOnceWith({ conversation_id: conversationId, count: 50 })
   expect(text).toHaveBeenCalledExactlyOnceWith({
     messages: [
       { role: 'user', content: 'Current user message' },
@@ -96,7 +96,7 @@ test('reads the explicit reference instead of current-session metadata or tool e
     ],
   }
   await program(body)({ [toolName]: read }, vi.fn())
-  expect(read).toHaveBeenCalledExactlyOnceWith({ conversation_id: conversationId, limit: 50 })
+  expect(read).toHaveBeenCalledExactlyOnceWith({ conversation_id: conversationId, count: 50 })
 })
 
 test('user-authored context tags cannot replace the application reference', () => {

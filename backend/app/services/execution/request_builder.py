@@ -246,6 +246,7 @@ class TaskRequestBuilder:
         use_secondary_model_for_generation_chat: Optional[bool] = None,
         team_member_prompt: Optional[str] = None,
         web_runtime_guidance: bool = False,
+        include_runner_policies: bool = False,
         user_generation: Optional[dict[str, Any]] = None,
     ) -> ExecutionRequest:
         """Build ExecutionRequest from database models.
@@ -284,6 +285,7 @@ class TaskRequestBuilder:
                 while Chat mode uses the secondary model.
             team_member_prompt: Optional additional prompt from team member
             web_runtime_guidance: Whether to inject Wegent web UI runtime guidance
+            include_runner_policies: Return lead Bot routing for executor materialization
 
         Returns:
             ExecutionRequest ready for dispatch
@@ -454,6 +456,7 @@ class TaskRequestBuilder:
                 if model_resolution.get("used_secondary_model")
                 else runtime_model_config
             ),
+            **({"include_runner_policies": True} if include_runner_policies else {}),
             **({"stage_member": stage_member} if stage_member else {}),
         )
 
@@ -2358,6 +2361,7 @@ class TaskRequestBuilder:
         user_name: str = "",
         task_id: int | None = None,
         stage_member: TeamMember | None = None,
+        include_runner_policies: bool = False,
     ) -> list[dict]:
         """Build bot configuration list.
 
@@ -2519,6 +2523,12 @@ class TaskRequestBuilder:
                 "role": member.role if member and member.role else "worker",
                 "base_image": base_image,
             }
+            if include_runner_policies and not bot_configs:
+                # The coordinator resolves routing from the lead Bot on the selected executor.
+                for key in ("execution_policy", "model_policy"):
+                    policy = getattr(bot_spec, key)
+                    if policy is not None:
+                        bot_config[key] = policy.model_dump(exclude_none=True)
             bot_configs.append(bot_config)
 
         # If no members, create default bot config

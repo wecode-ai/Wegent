@@ -84,6 +84,7 @@ export function useMessageRowMeasure(
 interface MeasurementBatch {
   rows: Set<HTMLElement>
   completions: Set<() => void>
+  beforeYield: Set<() => void>
 }
 
 export function useMessageRowMeasurements(
@@ -95,17 +96,19 @@ export function useMessageRowMeasurements(
   const scheduledFrame = useRef<SafeAnimationFrameHandle | null>(null)
   const initializedList = useRef<HTMLDivElement | null>(null)
   const measureRows = useCallback(
-    (rows: HTMLElement[], onComplete?: () => void) => {
+    (rows: HTMLElement[], onComplete?: () => void, onBeforeYield?: () => void) => {
       if (!enabled) return
       const queued = pending.current
       if (queued) {
         rows.forEach(row => queued.rows.add(row))
         if (onComplete) queued.completions.add(onComplete)
+        if (onBeforeYield) queued.beforeYield.add(onBeforeYield)
         return
       }
       const batch: MeasurementBatch = {
         rows: new Set(rows),
         completions: new Set(onComplete ? [onComplete] : []),
+        beforeYield: new Set(onBeforeYield ? [onBeforeYield] : []),
       }
       pending.current = batch
       let frameStartedAt: number
@@ -126,8 +129,8 @@ export function useMessageRowMeasurements(
               measureAttachedRows(attached, list, virtualizer)
               return
             }
-            // A column resize has one viewport correction after all row
-            // sizes commit. Disable per-row compensation so TanStack's
+            // A column resize corrects the viewport before yielding or after
+            // the final commit. Disable per-row compensation so TanStack's
             // notifications can also commit together in this flush.
             const adjust = virtualizer.shouldAdjustScrollPositionOnItemSizeChange
             const threshold = virtualizer.options.scrollEndThreshold
@@ -164,6 +167,10 @@ export function useMessageRowMeasurements(
       }
       const scheduleBatch = () => {
         if (performance.now() - frameStartedAt >= MEASUREMENT_FRAME_BUDGET_MS) {
+          // Incomplete geometry can be painted while the next frame waits.
+          // Reconcile its viewport without completing the measurement batch.
+          batch.beforeYield.forEach(reconcile => reconcile())
+          if (pending.current !== batch) return
           scheduledFrame.current = requestSafeAnimationFrame(beginFrame)
         } else queueMicrotask(measureBatch)
       }

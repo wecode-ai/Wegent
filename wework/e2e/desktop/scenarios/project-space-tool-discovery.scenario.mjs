@@ -5,8 +5,13 @@ import {
   createSingleRootLocalProject,
   selectE2EModel,
 } from '../modules/shared.mjs'
+import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
+import { requestJson } from '../modules/collaboration-cloud-story-checks.mjs'
+import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
+import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
+import { waitForTranscriptState } from '../modules/transcript-restoration.mjs'
 import {
   assistantMessage,
   createSse,
@@ -22,27 +27,42 @@ const PROMPT = 'WEWORK_E2E_SPACE_DISCOVERY: find the project spaces and inspect 
 const PRIVATE_DESCRIPTION = 'SPACE_DISCOVERY_DESCRIPTION_FETCHED_ON_DEMAND'
 const COMMENT = 'SPACE_DISCOVERY_COMMENT_PERSISTED'
 const COMPLETE = 'SPACE_DISCOVERY_COMPLETE'
+const FOLLOWUP =
+  'WEWORK_E2E_SPACE_FOLLOWUP: re-read the same Issue and use its current description.'
+const EDITED_DESCRIPTION = 'SPACE_DISCOVERY_DESCRIPTION_AFTER_EDIT'
+const FOLLOWUP_COMPLETE = 'SPACE_FOLLOWUP_COMPLETE'
+const CONTEXT_GATE = 'cloud-follow-up-background-context'
+const BOARD_TAB = '[data-testid="workspace-tab-select-fixed-board"]'
+const TASK_TAB = '[data-testid="workspace-tab-select-fixed-task"]'
+const ASSISTANTS = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`
 
 // A standalone personal session: only model responses are synthetic.
-export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelResponseTimeoutMs }) {
+function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
   let project
   let issue
   let steps
   let stepIndex = 0
   let firstRequest = true
+  let followup = false
+  let firstFollowupRequest = true
+  let completedFollowups = 0
   const assertUnbound = value => assert.equal(value.bound, false)
   const args = () => ({ space_id: project.id, item_id: issue.id })
 
   return {
-    requiresCloudEnvironment: true,
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(request)
       if (handleEmptyReplyPrediction(body, response)) return true
-      assert.ok(JSON.stringify(body).includes(PROMPT))
-      if (firstRequest) {
-        assert.equal(JSON.stringify(body).includes(PRIVATE_DESCRIPTION), false)
+      const input = JSON.stringify(body)
+      if (!followup) {
+        assert.ok(input.includes(PROMPT))
+        if (firstRequest) assert.equal(input.includes(PRIVATE_DESCRIPTION), false)
+      } else if (firstFollowupRequest) {
+        assert.ok(input.includes(FOLLOWUP))
+        assert.equal(input.includes(EDITED_DESCRIPTION), false)
+        firstFollowupRequest = false
       }
       const callId = () => `space-discovery-${stepIndex}`
       if (requestContainsToolOutput(body, callId())) {
@@ -51,6 +71,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
         steps[stepIndex].verify(JSON.parse(result))
         stepIndex++
       }
+      const responseId = followup ? 'space-followup' : 'space-discovery'
       const step = steps[stepIndex]
       let events
       if (step) {
@@ -65,21 +86,22 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
           assert.equal(selection.mode, 'search', 'Project-space tools must be deferred')
           firstRequest = false
         }
-        events = [...selection.events, responseCompleted('space-discovery')]
+        events = [...selection.events, responseCompleted(responseId)]
       } else {
-        events = [assistantMessage(COMPLETE), responseCompleted('space-discovery')]
+        if (followup) completedFollowups++
+        events = [
+          assistantMessage(followup ? FOLLOWUP_COMPLETE : COMPLETE),
+          responseCompleted(responseId),
+        ]
       }
       response.writeHead(200, { 'content-type': 'text/event-stream' })
-      response.end(createSse([responseCreated('space-discovery'), ...events]))
+      response.end(createSse([responseCreated(responseId), ...events]))
       return true
     },
-    async verify(control) {
-      const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
-      project = await rpc('projects.create', { name: 'On-demand project discovery' })
-      issue = await rpc('todos.create', {
-        project_id: project.id,
-        todo: { title: 'On-demand Issue', description: PRIVATE_DESCRIPTION },
-      })
+    async verify(control, { prepareIssue, openProject, readComments, cloudFollowup }) {
+      const target = await prepareIssue()
+      project = target.project
+      issue = target.issue
       steps = [
         { name: 'get_current_context', args: () => ({}), verify: assertUnbound },
         {
@@ -108,30 +130,185 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
         },
         { name: 'get_current_context', args: () => ({}), verify: assertUnbound },
       ]
-      await createSingleRootLocalProject(control, workspacePath, 'project-space-discovery')
-      await selectE2EModel(control)
-      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: PROMPT })
-      await control.command(
-        'waitFor',
-        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`,
-        { enabled: true, timeoutMs: uiTimeoutMs }
-      )
-      await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
-      await control.command(
-        'waitFor',
-        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
-        {
-          text: COMPLETE,
-          timeoutMs: modelResponseTimeoutMs,
+      async function sendAndWait(prompt, completion) {
+        await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: prompt })
+        await control.command(
+          'waitFor',
+          `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`,
+          { enabled: true, timeoutMs: uiTimeoutMs }
+        )
+        await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+        if (prompt === FOLLOWUP) {
+          assert.ok(
+            (
+              await control.command(
+                'getText',
+                `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-user"]`
+              )
+            ).includes(FOLLOWUP),
+            'The cloud follow-up must appear immediately while its background context is pending'
+          )
         }
-      )
+        await control.command('waitFor', ASSISTANTS, {
+          text: completion,
+          timeoutMs: modelResponseTimeoutMs,
+        })
+      }
+      await openProject()
+      await sendAndWait(PROMPT, COMPLETE)
       assert.equal(stepIndex, steps.length)
-      const comments = await rpc('todos.comment.list', {
-        project_id: project.id,
-        task_id: issue.id,
-      })
-      assert.equal(comments.filter(comment => comment.content === COMMENT).length, 1)
+      const comments = await readComments(project, issue)
+      assert.equal(comments.filter(comment => comment === COMMENT).length, 1)
+      if (cloudFollowup) {
+        await waitForTranscriptState(
+          control,
+          snapshot => snapshot.pane?.status?.isBusy === false,
+          'The original cloud task did not become idle before the source edit',
+          uiTimeoutMs
+        )
+        const original = await cloudFollowup.readTask()
+        steps.push({
+          name: 'get_board_item',
+          args,
+          verify: value => {
+            assert.equal(value.id, issue.id)
+            assert.equal(value.description, EDITED_DESCRIPTION)
+          },
+        })
+        followup = true
+        await cloudFollowup.duringPendingContext(issue, original, async () => {
+          await cloudFollowup.editIssue(issue, EDITED_DESCRIPTION)
+          await sendAndWait(FOLLOWUP, FOLLOWUP_COMPLETE)
+        })
+        await waitForTranscriptState(
+          control,
+          snapshot => snapshot.pane?.status?.isBusy === false,
+          'The follow-up did not settle on its original cloud task',
+          uiTimeoutMs
+        )
+        assert.deepEqual(await cloudFollowup.readTask(), original)
+        assert.equal(stepIndex, steps.length)
+        assert.equal(completedFollowups, 1, 'The cloud follow-up must complete exactly once')
+        const transcript = await control.command('getText', ASSISTANTS)
+        assert.equal(transcript.split(FOLLOWUP_COMPLETE).length - 1, 1)
+      }
       // The checkpoint runner discards its isolated Executor home and workspace.
+    },
+  }
+}
+
+export function createDesktopScenario(options) {
+  let cloud
+  let story = createDiscoveryStory(options)
+  const { resultDir, workspacePath, uiTimeoutMs } = options
+  return {
+    requiresCloudEnvironment: true,
+    setCloudEnvironment(environment) {
+      cloud = environment
+    },
+    handleHttp(...args) {
+      return story.handleHttp(...args)
+    },
+    async verify(control) {
+      const local = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
+      await story.verify(control, {
+        async prepareIssue() {
+          const project = await local('projects.create', { name: 'On-demand project discovery' })
+          const issue = await local('todos.create', {
+            project_id: project.id,
+            todo: { title: 'On-demand Issue', description: PRIVATE_DESCRIPTION },
+          })
+          return { project, issue }
+        },
+        async openProject() {
+          await createSingleRootLocalProject(control, workspacePath, 'project-space-discovery')
+          await selectE2EModel(control)
+        },
+        async readComments(project, issue) {
+          const comments = await local('todos.comment.list', {
+            project_id: project.id,
+            task_id: issue.id,
+          })
+          return comments.map(comment => comment.content)
+        },
+      })
+      story = createDiscoveryStory(options)
+      const backend = (path, body, method = 'POST') =>
+        requestJson(
+          cloud.backendUrl,
+          cloud.authToken,
+          path,
+          body && {
+            method,
+            body: JSON.stringify(body),
+          }
+        )
+      await story.verify(control, {
+        async prepareIssue() {
+          const workspace = await backend('/api/v1/workspaces', {
+            name: 'On-demand discovery workspace',
+          })
+          const project = await backend(`/api/v1/workspaces/${workspace.id}/projects`, {
+            name: 'On-demand cloud project discovery',
+            task_provider: 'local',
+            visibility: 'private',
+          })
+          const issue = await backend(`/api/v1/cloud-projects/${project.id}/loop-items`, {
+            title: 'On-demand cloud Issue',
+            description: PRIVATE_DESCRIPTION,
+          })
+          return { project: { id: String(project.id) }, issue: { id: String(issue.id) } }
+        },
+        openProject: () => createCloudProjectFixture(control, workspacePath),
+        cloudFollowup: {
+          readTask: () => readCloudProjectTask(control, cloud, workspacePath),
+          async duringPendingContext(issue, address, followup) {
+            const binding = await backend('/api/v1/loop-items/' + issue.id + '/tasks', {
+              deviceId: address.deviceId,
+              taskId: address.taskId,
+              executionContext: { workspacePath: address.workspacePath },
+            })
+            assert.equal(binding.task_id, address.taskId)
+            const gates = runtimeTransportGates(control)
+            await control.command('clickWhenEnabled', BOARD_TAB)
+            await gates.arm({
+              id: CONTEXT_GATE,
+              kind: 'response',
+              name: 'runtime_tasks.cloud_context',
+              where: [
+                { path: 'params.device_id', equals: address.deviceId },
+                { path: 'params.task_id', equals: address.taskId },
+              ],
+            })
+            try {
+              await control.command('clickWhenEnabled', TASK_TAB)
+              const held = await gates.wait(CONTEXT_GATE, undefined, uiTimeoutMs)
+              assert.equal(String(held.value.result.loop_item?.id), issue.id)
+              await followup()
+              assert.equal(
+                (await gates.read(CONTEXT_GATE)).deliveries,
+                0,
+                'Cloud follow-up must complete while the original Issue context is pending'
+              )
+              await gates.save(resultDir, 'cloud-follow-up-background-context.json', [CONTEXT_GATE])
+            } finally {
+              await gates.reset()
+            }
+          },
+          async editIssue(issue, description) {
+            const path = '/api/v1/loop-items/' + issue.id
+            const current = await backend(path)
+            const updated = await backend(path, { description, version: current.version }, 'PATCH')
+            assert.equal(updated.description, description)
+          },
+        },
+        async readComments(project, issue) {
+          const comments = await backend(
+            `/api/v1/cloud-projects/${project.id}/loop-items/${issue.id}/activity-comments`
+          )
+          return comments.map(comment => comment.body)
+        },
+      })
     },
   }
 }

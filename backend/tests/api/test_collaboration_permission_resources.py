@@ -11,6 +11,7 @@ from app.models.kind import Kind
 from app.models.loop_item_execution import LoopItemExecution
 from app.models.resource_member import ResourceMember
 from app.schemas.cloud_project import CloudProjectMemberResponse
+from app.services.api_key_service import create_api_key_for_remote_device
 from app.services.cloud_projects.service import cloud_project_service
 from app.services.collaboration_permissions import collaboration_permission_service
 from app.services.collaboration_revocation import (
@@ -871,8 +872,9 @@ def test_cp05_runner_catalog_uses_valid_space_membership(
 
 
 @pytest.mark.parametrize("role,expected", [("Developer", 201), ("Viewer", 403)])
+@pytest.mark.parametrize("credential", ["jwt", "device_api_key"])
 def test_cp11_cp12_cp15_personal_issue_task_needs_no_project_device_binding(
-    test_client, scope, role, expected
+    test_client, test_db, scope, role, expected, credential
 ):
     invite(test_client, scope, role)
     pid = scope["project"]["id"]
@@ -882,9 +884,38 @@ def test_cp11_cp12_cp15_personal_issue_task_needs_no_project_device_binding(
         json={"title": "Personal execution without project preparation"},
     )
     assert created.status_code == 201, created.text
+    headers = scope["member"]
+    device_id = "personal-executor"
+    task_id = "personal-task"
+    payload: dict[str, str | bool] = {"deviceId": device_id, "taskId": task_id}
+    if credential == "device_api_key":
+        user = scope["user"]
+        test_db.add(
+            Kind(
+                kind="Device",
+                name=device_id,
+                namespace="default",
+                user_id=user.id,
+                is_active=True,
+                json={"spec": {"deviceType": "remote"}},
+            )
+        )
+        _, key = create_api_key_for_remote_device(test_db, user.id, user.user_name)
+        headers = {"Authorization": f"Bearer {key}"}
+        payload.update(standInConversationId=task_id, standInPending=True)
+
     response = test_client.post(
         f"/api/v1/loop-items/{created.json()['id']}/tasks",
-        headers=scope["member"],
-        json={"deviceId": "personal-executor", "taskId": "personal-task"},
+        headers=headers,
+        json=payload,
     )
     assert response.status_code == expected, response.text
+    if expected == 201 and credential == "device_api_key":
+        assert response.json()["task_user_id"] == scope["user"].id
+        assert response.json()["stand_in_pending"] is True
+        collaborators = test_client.get(
+            f"/api/v1/loop-items/{created.json()['id']}/collaborators",
+            headers=headers,
+        )
+        assert collaborators.status_code == 200, collaborators.text
+        assert any(row["user_id"] == scope["user"].id for row in collaborators.json())
