@@ -15,6 +15,21 @@ const REQUEST = 'STAND_IN_SAVED_PROMPT'
 const ORIGINAL = 'For status updates, answer with STATUS_ORIGINAL.'
 const UPDATED = `For status updates, answer with STATUS_NEW. ${'保留工单编号和后续安排。'.repeat(120)} End with STATUS_NEW_END.`
 
+export function currentSavedAssistantInstructions(body) {
+  const developer = modelRequestTexts(body, 'developer')
+  const parts = [
+    ...developer.matchAll(
+      /<wework\.stand-in\.instructions\.\d+>Current saved assistant instructions \(revision ([a-f\d]+), part (\d+)\)\.[^\n]*\n([\s\S]*?)<\/wework\.stand-in\.instructions\.\d+>/g
+    ),
+  ]
+  const revision = parts.at(-1)?.[1]
+  return parts
+    .filter(part => part[1] === revision)
+    .sort((a, b) => Number(a[2]) - Number(b[2]))
+    .map(part => part[3])
+    .join('')
+}
+
 export function createSavedPromptStory({ modelResponseTimeoutMs }) {
   let phase
   return {
@@ -34,18 +49,7 @@ export function createSavedPromptStory({ modelResponseTimeoutMs }) {
       const user = modelRequestTexts(body, 'user')
       if (!user.includes(`${REQUEST}:${phase}`)) return false
 
-      const developer = modelRequestTexts(body, 'developer')
-      const parts = [
-        ...developer.matchAll(
-          /<wework\.stand-in\.instructions\.\d+>Current saved assistant instructions \(revision ([a-f\d]+), part (\d+)\)\.[^\n]*\n([\s\S]*?)<\/wework\.stand-in\.instructions\.\d+>/g
-        ),
-      ]
-      const revision = parts.at(-1)?.[1]
-      const current = parts
-        .filter(part => part[1] === revision)
-        .sort((a, b) => Number(a[2]) - Number(b[2]))
-        .map(part => part[3])
-        .join('')
+      const current = currentSavedAssistantInstructions(body)
       const expected = phase === 'before' ? ORIGINAL : UPDATED
       assert.equal(
         current.split('\nUser preferences:')[0],
