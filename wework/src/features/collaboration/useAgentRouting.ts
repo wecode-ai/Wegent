@@ -6,6 +6,7 @@ import {
   usesRemoteModelDefaults,
 } from '@/features/workbench/remoteModelDefaults'
 import { findWorkbenchDevice } from '@/lib/workbench-device'
+import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
 import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
 import {
   createAsyncResource,
@@ -257,8 +258,16 @@ export function useAgentRouting(
     !selectedDevicePending &&
     !(recent?.modelType === 'runtime' && nativeLoading)
   ) {
+    const knownLocalDeviceId = selectedEnvironment ? getKnownLocalExecutorDeviceId() : null
+    const isLocalEnvironment =
+      knownLocalDeviceId &&
+      (selectedEnvironment?.device_key === knownLocalDeviceId ||
+        selectedEnvironment?.app_device_id === knownLocalDeviceId)
     const remote = selectedEnvironment
-      ? cloudOnly || (selectedDevice ? usesRemoteModelDefaults(selectedDevice) : Boolean(connected))
+      ? cloudOnly ||
+        (selectedDevice
+          ? usesRemoteModelDefaults(selectedDevice)
+          : Boolean(connected && !isLocalEnvironment))
       : Boolean(connected || workbench?.services.recentRuntimeModel)
     const eligible = remote
       ? runnerModelCatalog(

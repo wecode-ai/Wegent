@@ -12,28 +12,37 @@ type RunnerCatalogApi = Pick<NonNullable<WorkbenchServices['standInApi']>, 'cata
 type CatalogResource = ReturnType<typeof createRemoteModelCatalog>
 const catalogs = new WeakMap<RunnerCatalogApi, Map<string, CatalogResource>>()
 
+async function readTargetNativeCatalog(api: RunnerCatalogApi, deviceId: string) {
+  const { models, errors } = await api.catalog(deviceId)
+  const available = (['codex', 'claude_code'] as const).flatMap(runtime => {
+    const prefix = runtime === 'codex' ? 'codex_' : 'claude_'
+    return errors?.some(error => error.startsWith(prefix))
+      ? []
+      : runnerModelCatalog(models, [], runtime).map(entry => entry.model)
+  })
+  return { models: available, incomplete: Boolean(errors?.length) }
+}
+
 export async function readTargetNativeModels(api: RunnerCatalogApi, deviceId: string) {
-  const { models } = await api.catalog(deviceId)
-  return (['codex', 'claude_code'] as const).flatMap(runtime =>
-    runnerModelCatalog(models, [], runtime).map(entry => entry.model)
-  )
+  return (await readTargetNativeCatalog(api, deviceId)).models
 }
 
 function createRemoteModelCatalog(api: RunnerCatalogApi, deviceId: string) {
-  const resource = createAsyncResource(deviceId, () => readTargetNativeModels(api, deviceId), {
+  const resource = createAsyncResource(deviceId, () => readTargetNativeCatalog(api, deviceId), {
     refreshOnSubscribe: true,
   })
   return {
     ...resource,
     waitForModels() {
       const initial = resource.getSnapshot()
-      if (initial.settled) return Promise.resolve(initial.data)
+      if (initial.settled)
+        return Promise.resolve(initial.error === undefined ? initial.data?.models : undefined)
       return new Promise<UnifiedModel[] | undefined>(resolve => {
         const unsubscribe = resource.subscribe(() => {
           const current = resource.getSnapshot()
           if (!current.settled) return
           unsubscribe()
-          resolve(current.data)
+          resolve(current.error === undefined ? current.data?.models : undefined)
         })
       })
     },
@@ -62,8 +71,11 @@ export function useRemoteModelCatalog(
     catalog?.subscribe ?? subscribeIdleResource,
     catalog?.getSnapshot ?? getIdleResourceSnapshot
   )
+  const data = snapshot.error === undefined ? snapshot.data : undefined
   return {
     ...snapshot,
+    data: data?.models,
+    status: data?.incomplete && snapshot.status === 'ready' ? 'error' : snapshot.status,
     pending: Boolean(catalog && !snapshot.settled),
     waitForModels: catalog?.waitForModels,
     reload: catalog?.reload,

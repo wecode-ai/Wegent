@@ -300,6 +300,15 @@ export async function sendTemporaryChatMessage(
     })
     setMessages(current => [...current, optimisticUserMessage])
     const prepared = context.prepareDraftExecution ? await context.prepareDraftExecution() : null
+    if (prepared && !sessionCommands.isDraftTargetCurrent()) {
+      if (sessionCommands.isCurrent()) {
+        setMessages(current => current.filter(message => message.id !== queuedMessage.id))
+        setSending(false)
+        restoreInput()
+        restoreAttachments()
+      }
+      return false
+    }
     const handleOptimisticOpen = (nextAddress: RuntimeTaskAddress) => {
       if (!sessionCommands.isCurrent()) return
       optimisticAddress = nextAddress

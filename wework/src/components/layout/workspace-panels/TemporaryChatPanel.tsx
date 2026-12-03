@@ -527,6 +527,7 @@ export function TemporaryChatPanel({
   const storedDraft = useScopedDraft(projectChat.draftStore, `pane:${instanceId}`)
   const observation = chatSession.observe({
     instanceId,
+    draftTargetKey: draftModelScope,
     address,
     initialAddress,
     initialInput,
