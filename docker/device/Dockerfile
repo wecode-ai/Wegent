@@ -162,6 +162,27 @@ RUN node scripts/package-connection-runtime.mjs \
 FROM scratch AS connection-runtime-export
 COPY --from=connection-runtime-builder /opt/wegent/connection-runtime /connection-runtime
 
+# Extract the platform-matched DingTalk Workspace CLI (dws) outside the final image.
+FROM node-runtime AS dws-builder
+WORKDIR /build/dws
+COPY wework/package.json ./package.json
+COPY wework/scripts/prepare-dws-binary.mjs ./scripts/prepare-dws-binary.mjs
+RUN set -e; \
+    case "$DEVICE_IMAGE_PLATFORM" in \
+        linux/amd64) dws_target=x86_64-unknown-linux-gnu ;; \
+        linux/arm64) dws_target=aarch64-unknown-linux-gnu ;; \
+        *) echo "Unsupported DEVICE_IMAGE_PLATFORM=$DEVICE_IMAGE_PLATFORM" >&2; exit 1 ;; \
+    esac; \
+    dws_version="$(node -p "require('./package.json').devDependencies['dingtalk-workspace-cli']")"; \
+    jszip_version="$(node -p "require('./package.json').dependencies['jszip']")"; \
+    test -n "$dws_version" && test -n "$jszip_version"; \
+    npm install --prefix /build/dws --ignore-scripts --no-audit --no-fund --no-package-lock \
+      --registry "$NPM_REGISTRY" \
+      "dingtalk-workspace-cli@${dws_version}" "jszip@${jszip_version}"; \
+    WEWORK_DWS_TARGET="$dws_target" node ./scripts/prepare-dws-binary.mjs; \
+    install -d /opt/wegent; \
+    install -m 0755 "./resources/binaries/dws-${dws_target}" /opt/wegent/dws
+
 FROM node-runtime AS device-runtime
 
 # Install the agent CLIs from the selected npm registry.
@@ -262,7 +283,9 @@ RUN groupadd -r wegent \
 WORKDIR /app
 
 COPY --from=connection-runtime-builder /opt/wegent/connection-runtime /opt/wegent/connection-runtime
-RUN ln -s /opt/wegent/connection-runtime /app/connection-runtime
+COPY --from=dws-builder --chown=wegent:wegent /opt/wegent/dws /opt/wegent/dws
+RUN ln -s /opt/wegent/connection-runtime /app/connection-runtime \
+    && ln -s /opt/wegent/dws /app/dws
 
 # Keep both paths available:
 # - /app/executor is the executor-manager entrypoint-compatible path.
@@ -270,21 +293,31 @@ RUN ln -s /opt/wegent/connection-runtime /app/connection-runtime
 COPY --from=builder --chown=wegent:wegent /build/executor/target/release/wegent-executor /app/executor
 RUN set -e; \
     executor_type="$(file /app/executor)"; \
+    dws_type="$(file /opt/wegent/dws)"; \
     case "$DEVICE_IMAGE_PLATFORM" in \
-        linux/amd64) echo "$executor_type" | grep -q "ELF 64-bit.*x86-64" ;; \
-        linux/arm64) echo "$executor_type" | grep -Eq "ELF 64-bit.*(ARM aarch64|aarch64)" ;; \
+        linux/amd64) \
+            echo "$executor_type" | grep -q "ELF 64-bit.*x86-64" \
+            && echo "$dws_type" | grep -q "ELF 64-bit.*x86-64" \
+            ;; \
+        linux/arm64) \
+            echo "$executor_type" | grep -Eq "ELF 64-bit.*(ARM aarch64|aarch64)" \
+            && echo "$dws_type" | grep -Eq "ELF 64-bit.*(ARM aarch64|aarch64)" \
+            ;; \
         *) echo "Unsupported DEVICE_IMAGE_PLATFORM=$DEVICE_IMAGE_PLATFORM" >&2; exit 1 ;; \
     esac \
-    || { echo "$executor_type" >&2; echo "Built executor binary does not match DEVICE_IMAGE_PLATFORM=$DEVICE_IMAGE_PLATFORM" >&2; exit 1; } \
+    || { echo "$executor_type" >&2; echo "$dws_type" >&2; echo "Built executor or dws binary does not match DEVICE_IMAGE_PLATFORM=$DEVICE_IMAGE_PLATFORM" >&2; exit 1; } \
     && mkdir -p \
         /home/wegent/.wecode/wegent-executor/bin \
         /home/wegent/.wegent/workspace \
     && cp /app/executor /home/wegent/.wecode/wegent-executor/bin/wegent-executor \
-    && chmod 0755 /app/executor /home/wegent/.wecode/wegent-executor/bin/wegent-executor \
+    && chmod 0755 /app/executor /opt/wegent/dws /home/wegent/.wecode/wegent-executor/bin/wegent-executor \
     && ln -sf /home/wegent/.wecode/wegent-executor/bin/wegent-executor /usr/local/bin/wegent-executor \
+    && ln -sf /opt/wegent/dws /usr/local/bin/dws \
     && ln -s /opt/wegent/connection-runtime /home/wegent/.wecode/wegent-executor/bin/connection-runtime \
+    && ln -s /opt/wegent/dws /home/wegent/.wecode/wegent-executor/bin/dws \
     && test "$(/app/executor --version)" = "${APP_VERSION}" \
-    && chown -R wegent:wegent /app /home/wegent
+    && /opt/wegent/dws version --format json | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0, "utf8")); if (typeof d?.version !== "string" || !d.version.length) process.exit(1);' \
+    && chown -R wegent:wegent /app /home/wegent /opt/wegent/dws
 
 ENV PATH="/home/wegent/.wegent/workbench/executor/bin:/home/wegent/.wecode/wegent-executor/bin:/home/wegent/.wecode/bin:/home/wegent/.local/bin:${PATH}"
 ENV WEGENT_BACKEND_URL=http://localhost:8000
@@ -472,6 +505,7 @@ printf 'ok' >"$_write_probe"
 rm -f "$_write_probe"
 install -m 0755 /app/executor "$WEGENT_EXECUTOR_HOME/bin/wegent-executor"
 ln -sfn /opt/wegent/connection-runtime "$WEGENT_EXECUTOR_HOME/bin/connection-runtime"
+ln -sfn /opt/wegent/dws "$WEGENT_EXECUTOR_HOME/bin/dws"
 
 pids=()
 

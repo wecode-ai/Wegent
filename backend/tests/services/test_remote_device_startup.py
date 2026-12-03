@@ -4,6 +4,11 @@
 
 """Contracts for stable Remote Docker device identity and storage."""
 
+import os
+import stat
+import subprocess
+from pathlib import Path
+
 from app.core.config import settings
 from app.services.device.remote_device_startup import (
     DefaultRemoteDeviceCommandProvider,
@@ -61,3 +66,71 @@ def test_remote_docker_command_binds_device_identity_to_stable_home(monkeypatch)
     assert (
         "WEGENT_WORKTREE_PERSISTENT_STORAGE_VERIFIED=true" in first.commands[1].command
     )
+    assert (
+        "$EXECUTOR_HOME/bin/connection-runtime/connection-runtime.json"
+        in first.commands[1].command
+    )
+    assert "$EXECUTOR_HOME/bin/dws" in first.commands[1].command
+
+
+def test_remote_process_command_repairs_missing_connection_runtime_or_dws(
+    monkeypatch,
+    tmp_path: Path,
+):
+    monkeypatch.delenv("REMOTE_DEVICE_BACKEND_URL", raising=False)
+    monkeypatch.delenv("REMOTE_DEVICE_DOCKER_IMAGE", raising=False)
+    monkeypatch.delenv("REMOTE_DEVICE_EXECUTOR_INSTALL_URL", raising=False)
+    monkeypatch.setattr(settings, "WEGENT_BACKEND_PUBLIC_URL", "")
+    monkeypatch.setattr(settings, "WEGENT_SOCKET_URL", "")
+
+    command = DefaultRemoteDeviceCommandProvider().build(_context()).commands[1].command
+    stub_bin = tmp_path / "stub-bin"
+    stub_bin.mkdir()
+    install_marker = tmp_path / "installer-ran"
+    executor_home = tmp_path / "executor-home"
+    (executor_home / "bin").mkdir(parents=True)
+
+    # Seed an older bare-binary install without connection-runtime or dws.
+    bare_executor = executor_home / "bin" / "wegent-executor"
+    bare_executor.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    bare_executor.chmod(bare_executor.stat().st_mode | stat.S_IXUSR)
+
+    curl_stub = stub_bin / "curl"
+    curl_stub.write_text(
+        "#!/usr/bin/env bash\n"
+        f"printf '%s\\n' \"touch {install_marker}; "
+        f"mkdir -p {executor_home}/bin/connection-runtime; "
+        f"echo '{{\\\"schemaVersion\\\":1}}' > {executor_home}/bin/connection-runtime/connection-runtime.json; "
+        f"printf '#!/usr/bin/env bash\\nexit 0\\n' > {executor_home}/bin/dws; "
+        f'chmod +x {executor_home}/bin/dws"\n',
+        encoding="utf-8",
+    )
+    curl_stub.chmod(curl_stub.stat().st_mode | stat.S_IXUSR)
+
+    env = {
+        "PATH": f"{stub_bin}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "WEGENT_EXECUTOR_HOME": str(executor_home),
+    }
+
+    first_run = subprocess.run(
+        ["bash", "-c", command],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert first_run.returncode == 0, first_run.stderr
+    assert install_marker.exists()
+
+    # Once wegent-executor, connection-runtime, and dws are present, startup skips reinstall.
+    install_marker.unlink()
+    second_run = subprocess.run(
+        ["bash", "-c", command],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert second_run.returncode == 0, second_run.stderr
+    assert not install_marker.exists()

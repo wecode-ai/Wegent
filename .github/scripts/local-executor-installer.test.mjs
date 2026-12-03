@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
+  chmodSync,
   mkdtempSync,
+  mkdirSync,
   readFileSync,
   writeFileSync,
   existsSync,
@@ -173,4 +176,152 @@ test("Unix installer preserves release catalog transport errors", () => {
   assert.notEqual(result.status, 0);
   assert.equal(result.requests.length, 1);
   assert.equal(result.stdout, "");
+});
+
+for (const platform of ["linux-amd64", "linux-arm64"]) {
+  test(`Unix installer prefers the full runtime bundle when published for ${platform}`, () => {
+    const withBundle = releases.map((release) =>
+      release.tag_name === "v2.0.25"
+        ? {
+            ...release,
+            assets: [
+              ...release.assets,
+              {
+                name: `wegent-executor-runtime-${platform}.tar.gz`,
+                browser_download_url: `https://github.com/wecode-ai/Wegent/releases/download/v2.0.25/wegent-executor-runtime-${platform}.tar.gz`,
+              },
+              {
+                name: `wegent-executor-runtime-${platform}.tar.gz.sha256`,
+                browser_download_url: `https://github.com/wecode-ai/Wegent/releases/download/v2.0.25/wegent-executor-runtime-${platform}.tar.gz.sha256`,
+              },
+            ],
+          }
+        : release,
+    );
+    const result = resolve([withBundle], { platform });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      result.stdout,
+      `https://github.com/wecode-ai/Wegent/releases/download/v2.0.25/wegent-executor-runtime-${platform}.tar.gz`,
+    );
+  });
+}
+
+test("Unix installer verifies SHA-256 and installs executor, dws, and connection-runtime atomically", () => {
+  const installFunctions = [
+    "fetch_url",
+    "verify_archive_checksum",
+    "install_runtime_archive",
+    "install_standalone_binary",
+    "download_binary",
+    "verify_installation",
+  ]
+    .map((name) => {
+      const definition = source.match(
+        new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, "m"),
+      );
+      assert.ok(definition, `Missing installer function ${name}`);
+      return definition[0];
+    })
+    .join("\n");
+
+  const workDir = mkdtempSync(join(tmpdir(), "wegent-installer-bundle-"));
+  try {
+    const bundleStage = join(workDir, "stage");
+    const installDir = join(workDir, "install-bin");
+    mkdirSync(join(bundleStage, "connection-runtime", "node"), { recursive: true });
+    mkdirSync(installDir, { recursive: true });
+    writeFileSync(join(bundleStage, "wegent-executor"), "#!/bin/sh\necho 2.0.39\n");
+    writeFileSync(join(bundleStage, "dws"), "#!/bin/sh\necho '{\"version\":\"1.0.58\"}'\n");
+    chmodSync(join(bundleStage, "wegent-executor"), 0o755);
+    chmodSync(join(bundleStage, "dws"), 0o755);
+    writeFileSync(
+      join(bundleStage, "connection-runtime", "connection-runtime.json"),
+      '{"schemaVersion":1}\n',
+    );
+    writeFileSync(join(bundleStage, "release.json"), '{"version":"2.0.39"}\n');
+
+    const archivePath = join(workDir, "wegent-executor-runtime-linux-amd64.tar.gz");
+    const tarResult = spawnSync(
+      "tar",
+      ["-czf", archivePath, "-C", bundleStage, "wegent-executor", "dws", "connection-runtime", "release.json"],
+      { encoding: "utf8" },
+    );
+    assert.equal(tarResult.status, 0, tarResult.stderr);
+
+    const sha256 = createHash("sha256").update(readFileSync(archivePath)).digest("hex");
+    const checksumPath = `${archivePath}.sha256`;
+    writeFileSync(checksumPath, `${sha256}  wegent-executor-runtime-linux-amd64.tar.gz\n`);
+
+    // Seed an existing connection-runtime to verify clean replacement.
+    mkdirSync(join(installDir, "connection-runtime"), { recursive: true });
+    writeFileSync(join(installDir, "connection-runtime", "stale.txt"), "old\n");
+
+    const runInstall = (checksumFile) =>
+      spawnSync(
+        "bash",
+        [
+          "-c",
+          `
+          set -euo pipefail
+          BINARY_NAME=wegent-executor
+          INSTALL_DIR="$TEST_INSTALL_DIR"
+          INSTALL_ASSET_KIND="runtime-archive"
+          DOWNLOAD_URL="file://$TEST_ARCHIVE"
+          CHECKSUM_URL="file://$TEST_CHECKSUM"
+          FALLBACK_DOWNLOAD_URL=""
+          print_info() { :; }
+          print_success() { :; }
+          print_warning() { printf '%s\\n' "$*" >&2; }
+          print_error() { printf '%s\\n' "$*" >&2; }
+          curl() {
+            local out="" url=""
+            while [[ $# -gt 0 ]]; do
+              case "$1" in
+                -o) out="$2"; shift 2 ;;
+                -*) shift ;;
+                *) url="$1"; shift ;;
+              esac
+            done
+            cp "\${url#file://}" "$out"
+          }
+          ${installFunctions}
+          download_binary
+          verify_installation
+        `,
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            TEST_INSTALL_DIR: installDir,
+            TEST_ARCHIVE: archivePath,
+            TEST_CHECKSUM: checksumFile,
+          },
+        },
+      );
+
+    const ok = runInstall(checksumPath);
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(existsSync(join(installDir, "wegent-executor")), true);
+    assert.equal(existsSync(join(installDir, "dws")), true);
+    assert.equal(
+      readFileSync(join(installDir, "connection-runtime", "connection-runtime.json"), "utf8"),
+      '{"schemaVersion":1}\n',
+    );
+    assert.equal(existsSync(join(installDir, "connection-runtime", "stale.txt")), false);
+
+    // Mismatched checksum must fail without overwriting the installed files.
+    const badChecksumPath = join(workDir, "bad.sha256");
+    writeFileSync(badChecksumPath, `${"0".repeat(64)}  wegent-executor-runtime-linux-amd64.tar.gz\n`);
+    const bad = runInstall(badChecksumPath);
+    assert.notEqual(bad.status, 0);
+    assert.match(bad.stderr, /SHA-256 mismatch/);
+    assert.equal(
+      readFileSync(join(installDir, "connection-runtime", "connection-runtime.json"), "utf8"),
+      '{"schemaVersion":1}\n',
+    );
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
 });

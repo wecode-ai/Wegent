@@ -24,8 +24,8 @@ $InstallDir = "$env:LOCALAPPDATA\Wegent\bin"
 $BinaryName = "wegent-executor.exe"
 $MinNodeVersion = 18
 $MinClaudeCodeVersion = "2.1.0"
-$MinCodexCliVersion = "0.142.5"
-$CodexCliPackage = "@openai/codex@0.142.5"
+$MinCodexCliVersion = "0.155.1"
+$CodexCliPackage = "@openai/codex@0.155.1"
 
 # Print colored message
 function Write-ColorOutput {
