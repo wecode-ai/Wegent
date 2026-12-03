@@ -18,7 +18,7 @@ import { handlePreviewFileSource } from './preview-file-source'
 import { startMockServer } from './mock-server-lifecycle'
 import { writeAnthropicStreamingResponse, writeAnthropicJsonResponse } from './mock-anthropic'
 import { MockResponseGate } from './mock-response-gate'
-import { MockScopeStore, mockRequestScope, withMockScope } from './mock-scope'
+import { MockScopeStore, mockRequestScope, scopedMockUrl, withMockScope } from './mock-scope'
 import { verifyImageUrlInMessage, type VisionMessage } from './mock-model-vision'
 import {
   writeAnthropicStreamingToolCalls,
@@ -925,10 +925,12 @@ const server = http.createServer((req, res) => {
         polls.set(id, 1)
         writeJson(res, 200, { id, status: 'running', progress: 50 })
       } else {
+        const base = `http://${req.headers.host}`
+        const artifactBase = scope ? scopedMockUrl(base, scope) : base
         writeJson(res, 200, {
           id,
           status: 'succeeded',
-          content: { video_url: `http://${req.headers.host}/seedance-output/${id}.mp4` },
+          content: { video_url: `${artifactBase}/seedance-output/${id}.mp4` },
           duration: 1,
         })
       }

@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { ADMIN_USER } from '../../config/test-users'
 import { createApiClient } from '../../utils/api-client'
+import { scopedMockUrl } from '../../utils/mock-scope'
 
 const resources = '/api/v1/namespaces/default'
 const modelServer = process.env.MOCK_MODEL_SERVER_URL || 'http://localhost:9999'
@@ -18,7 +19,7 @@ async function createMediaAgent(
   type: 'image' | 'video',
   headers: Record<string, string>,
   cleanup: string[],
-  pipelineModels?: readonly [string, string]
+  pipeline?: { models: readonly [string, string]; baseUrl: string }
 ) {
   const name = `e2e-responses-${type}-${crypto.randomUUID().slice(0, 8)}`
   const createModel = async (modelName: string, spec: Record<string, unknown>) => {
@@ -43,7 +44,7 @@ async function createMediaAgent(
         env: {
           model: type === 'image' ? 'gpt-image' : 'seedance',
           model_id: modelId,
-          base_url: type === 'image' ? `${modelServer}/v1` : modelServer,
+          base_url: pipeline?.baseUrl ?? (type === 'image' ? `${modelServer}/v1` : modelServer),
           api_key: 'mock-model-key',
         },
       },
@@ -73,15 +74,15 @@ async function createMediaAgent(
   }
 
   const modelId = type === 'image' ? 'gpt-image-test' : 'doubao-seedance-test'
-  const bots = [await createBot(name, pipelineModels?.[0] ?? modelId)]
-  if (pipelineModels) bots.push(await createBot(`${name}-next`, pipelineModels[1]))
+  const bots = [await createBot(name, pipeline?.models[0] ?? modelId)]
+  if (pipeline) bots.push(await createBot(`${name}-next`, pipeline.models[1]))
   const team = await request.post('/api/teams', {
     headers,
     data: {
       name,
       namespace: 'default',
       bots,
-      ...(pipelineModels ? { workflow: { mode: 'pipeline' } } : {}),
+      ...(pipeline ? { workflow: { mode: 'pipeline' } } : {}),
       bind_mode: ['chat'],
       is_active: true,
       requires_workspace: false,
@@ -145,8 +146,12 @@ test('persists polled video artifacts and advances the pipeline exactly once', a
   const headers = await mediaTestHeaders(request)
   const prefix = `doubao-seedance-pipeline-${crypto.randomUUID()}`
   const providerModels = [`${prefix}-first`, `${prefix}-next`] as const
+  const baseUrl = scopedMockUrl(modelServer, prefix)
   try {
-    const model = await createMediaAgent(request, 'video', headers, cleanup, providerModels)
+    const model = await createMediaAgent(request, 'video', headers, cleanup, {
+      models: providerModels,
+      baseUrl,
+    })
     const queued = await request.post('/api/v1/responses', {
       headers,
       data: { model, input: 'Animate a red square.', stream: false },
@@ -200,7 +205,7 @@ test('persists polled video artifacts and advances the pipeline exactly once', a
     }
     expect(attachmentIds.size).toBe(2)
 
-    const captured = await request.get(`${modelServer}/captured-requests`, { timeout: 3_000 })
+    const captured = await request.get(`${baseUrl}/captured-requests`, { timeout: 3_000 })
     expect(captured.status()).toBe(200)
     const requests: { method: string; url: string; body?: { model?: string } | null }[] =
       await captured.json()
