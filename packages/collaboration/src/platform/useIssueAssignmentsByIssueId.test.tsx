@@ -154,6 +154,28 @@ describe('useIssueAssignmentsByIssueId', () => {
     expect(current?.assignmentsByIssueId[issue.id]).toEqual([nextAssignment])
   })
 
+  it('refreshes only the reassigned issue when new rows arrive', async () => {
+    const original = { ...issue, assignee_user_id: null }
+    const other = { ...issue, id: 'issue-2' }
+    const list = vi.fn<SharedWorkspaceAssignmentsApi['list']>().mockResolvedValue([])
+    let current: ReturnType<typeof useIssueAssignmentsByIssueId> | undefined
+    function Harness({ entries }: { entries: CollaborationIssue[] }) {
+      current = useIssueAssignmentsByIssueId({ assignmentsApi, issues: entries })
+      return null
+    }
+    const assignmentsApi = { list } as unknown as SharedWorkspaceAssignmentsApi
+
+    await act(async () => root.render(<Harness entries={[original, other]} />))
+    list.mockClear()
+    list.mockResolvedValueOnce([assignment])
+    await act(async () =>
+      root.render(<Harness entries={[{ ...original, assignee_user_id: 27 }, { ...other }]} />)
+    )
+
+    expect(list).toHaveBeenCalledExactlyOnceWith(issue.id)
+    expect(current?.assignmentsByIssueId).toEqual({ [issue.id]: [assignment], [other.id]: [] })
+  })
+
   it('keeps assignment reads stable during row updates and refreshes when the view is reopened', async () => {
     const assignmentsApi = {
       list: vi.fn().mockResolvedValueOnce([assignment]).mockRejectedValueOnce(new Error('offline')),
