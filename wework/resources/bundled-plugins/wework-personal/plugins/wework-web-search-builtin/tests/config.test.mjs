@@ -143,10 +143,51 @@ test('header mode sends its complete value without a Bearer prefix and reloads r
   assert.equal((await resolveProvider(loaded)).timeoutSeconds, 0.1)
   assert.equal(JSON.stringify(await configStatus(files)).includes('SYNTHETIC'), false)
   assert.equal(JSON.stringify(await configStatus(files)).includes(files.directory), false)
+  loaded.providers.custom.auth.header = 'Expect'
+  await assert.rejects(
+    resolveProvider(loaded),
+    error => error.field === 'auth_header' && error.reason === 'header_invalid'
+  )
+  await writeFile(files.configFile, JSON.stringify(loaded))
+  const unsupported = await configStatus(files)
+  assert.equal(unsupported.providers[0].configured, false)
+  assert.equal(unsupported.providers[0].error.field, 'auth_header')
+  loaded.providers.custom.auth.header = 'Authorization'
   await writeFile(path.join(files.directory, 'key'), 'Custom SECRET\r\nInjected: value')
   await assert.rejects(
     resolveProvider(loaded),
     error => error.reason === 'header_invalid' && !error.message.includes('SECRET')
+  )
+})
+
+test('credential rotation refreshes one local snapshot without changing the selected provider', async t => {
+  const initial = config({
+    selected: searxng({ auth: { mode: 'header', header: 'Authorization', value_file: 'old-key' } }),
+    other: searxng(),
+  })
+  const files = await fixture(t, initial)
+  await writeFile(path.join(files.directory, 'old-key'), 'Custom SYNTHETIC-OLD\n', { mode: 0o600 })
+  const stale = await loadConfig(files)
+  await writeFile(path.join(files.directory, 'new-key'), 'Custom SYNTHETIC-ROTATED\n', {
+    mode: 0o600,
+  })
+  initial.default_provider = 'other'
+  initial.providers.selected.auth.value_file = 'new-key'
+  await writeFile(files.configFile, JSON.stringify(initial))
+  await rm(path.join(files.directory, 'old-key'))
+  const current = await resolveProvider(stale)
+  assert.equal(current.id, 'selected')
+  assert.equal(current.headers.get('authorization'), 'Custom SYNTHETIC-ROTATED')
+
+  await rm(path.join(files.directory, 'new-key'))
+  await assert.rejects(
+    resolveProvider(stale),
+    error =>
+      error.reason === 'credential_file_unavailable' && !JSON.stringify(error).includes('SYNTHETIC')
+  )
+  await assert.rejects(
+    resolveProvider(await loadConfig(files), 'selected'),
+    error => error.reason === 'credential_file_unavailable'
   )
 })
 

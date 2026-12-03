@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 
 const CONFIG_FILE = Symbol('configFile')
+const MISSING_CREDENTIAL = Symbol('missingCredential')
 const MAX_CONFIG_BYTES = 256 * 1024
 const MAX_SECRET_BYTES = 64 * 1024
 const ADAPTERS = new Set(['searxng', 'generic_json'])
@@ -15,6 +16,7 @@ const FORBIDDEN_AUTH_HEADERS = new Set([
   'connection',
   'content-length',
   'transfer-encoding',
+  'expect',
 ])
 
 export class SearchError extends Error {
@@ -224,8 +226,8 @@ async function credentials(auth, filename) {
       value = (
         await boundedFile(path.resolve(path.dirname(filename), auth.value_file), MAX_SECRET_BYTES)
       ).replace(/\r?\n$/, '')
-    } catch {
-      throw new SearchError(
+    } catch (cause) {
+      const error = new SearchError(
         'configuration_required',
         'The provider credential file is unavailable.',
         {
@@ -233,6 +235,8 @@ async function credentials(auth, filename) {
           reason: 'credential_file_unavailable',
         }
       )
+      if (cause.code === 'ENOENT') error[MISSING_CREDENTIAL] = true
+      throw error
     }
   } else if (auth.value_env !== undefined) {
     if (typeof auth.value_env !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(auth.value_env)) {
@@ -284,7 +288,7 @@ async function providerHeaders(auth, filename) {
   return headers
 }
 
-export async function resolveProvider(config, providerId = config.default_provider) {
+async function resolveSnapshot(config, providerId) {
   if (typeof providerId !== 'string' || !Object.hasOwn(config.providers, providerId)) {
     throw new SearchError('invalid_provider', 'Select a configured search provider.', {
       field: 'provider',
@@ -323,6 +327,25 @@ export async function resolveProvider(config, providerId = config.default_provid
     maxResults,
     request,
     response,
+  }
+}
+
+export async function resolveProvider(config, providerId = config.default_provider) {
+  try {
+    return await resolveSnapshot(config, providerId)
+  } catch (error) {
+    if (!error[MISSING_CREDENTIAL] || !config[CONFIG_FILE]) throw error
+    const current = await loadConfig({ configFile: config[CONFIG_FILE] })
+    if (!Object.hasOwn(current.providers, providerId)) throw error
+    const previousAuth = config.providers[providerId]?.auth
+    const currentAuth = current.providers[providerId]?.auth
+    if (
+      !['mode', 'value_file', 'value_env'].some(key => previousAuth?.[key] !== currentAuth?.[key])
+    ) {
+      throw error
+    }
+    // Refresh only a rotated local binding, before any HTTP request is made.
+    return resolveSnapshot(current, providerId)
   }
 }
 

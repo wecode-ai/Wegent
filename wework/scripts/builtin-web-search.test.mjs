@@ -158,11 +158,24 @@ async function withSettingsPage(run, configuration) {
         }),
       ])
     )
-    async function reopen() {
-      const response = await fetch(address)
+    async function reopen({ reload = false } = {}) {
+      const pageUrl = reload ? dom.window.location.href : address.href
+      const retained = reload
+        ? Object.fromEntries(
+            Array.from({ length: dom.window.sessionStorage.length }, (_, index) => {
+              const key = dom.window.sessionStorage.key(index)
+              return [key, dom.window.sessionStorage.getItem(key)]
+            })
+          )
+        : {}
+      if (reload) dom.window.dispatchEvent(new dom.window.Event('pagehide'))
+      const response = await fetch(pageUrl)
       expect(response.status).toBe(200)
       dom?.window.close()
-      dom = new JSDOM(await response.text(), { url: address.href, runScripts: 'outside-only' })
+      dom = new JSDOM(await response.text(), { url: pageUrl, runScripts: 'outside-only' })
+      for (const [key, value] of Object.entries(retained)) {
+        dom.window.sessionStorage.setItem(key, value)
+      }
       dom.window.fetch = (route, options = {}) => {
         const headers = new Headers(options.headers)
         headers.set('Origin', address.origin)
@@ -237,8 +250,9 @@ test('search settings preserve invalid drafts and keep saved credentials write-o
     expect(JSON.stringify(config)).not.toContain(key)
     expect(provider.request.extra_params).toEqual({ format: 'compact', offset: 0 })
 
-    const reopened = await reopen()
+    const reopened = await reopen({ reload: true })
     expect(reopened.field('profile').value).toBe('primary')
+    expect(reopened.window.location.hash).toBe('')
     expect(reopened.field('api_key').value).toBe('')
     expect(reopened.field('name').value).toBe('Updated primary')
     expect(reopened.field('auth_mode').value).toBe('header')
@@ -257,6 +271,17 @@ test('search settings preserve invalid drafts and keep saved credentials write-o
     expect(updated.name).toBe('Reopened primary')
     expect(updated.auth.value_file).toBe(provider.auth.value_file)
     expect((await readFile(updated.auth.value_file, 'utf8')).trim()).toBe(key)
+    expect(JSON.stringify({ ...reopened.window.sessionStorage })).not.toContain(key)
+    const cancelled = observeSettings(
+      reopened.window,
+      () =>
+        reopened.field('cancel').disabled &&
+        /closed|已关闭/.test(reopened.field('status').textContent),
+      'clear the retained session authentication after explicit cancellation'
+    )
+    reopened.field('cancel').click()
+    await cancelled
+    expect(reopened.window.sessionStorage.getItem('wework-web-search-settings-token')).toBeNull()
   })
 }, 10_000)
 
@@ -388,5 +413,20 @@ test('search settings keep multiple provider profiles and a separately selected 
     expect(JSON.parse(await readFile(filename, 'utf8')).providers.primary.name).toBe(
       'Primary search'
     )
+    expect(reopened.field('discard').disabled).toBe(false)
+    reopened.field('discard').click()
+    expect(reopened.field('name').value).toBe('Primary search')
+    expect(reopened.field('discard').disabled).toBe(true)
+    const finished = observeSettings(
+      reopened.window,
+      () =>
+        reopened.field('finish').disabled &&
+        /complete|已完成/.test(reopened.field('status').textContent),
+      'finish setup after explicitly discarding the unrelated draft'
+    )
+    reopened.field('finish').click()
+    await finished
+    expect(reopened.window.sessionStorage.getItem('wework-web-search-settings-token')).toBeNull()
+    expect(JSON.parse(await readFile(filename, 'utf8')).default_provider).toBe('secondary')
   })
 }, 10_000)

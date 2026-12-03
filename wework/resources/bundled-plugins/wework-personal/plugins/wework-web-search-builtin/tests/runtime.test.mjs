@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
-import { MAX_RESPONSE_BYTES } from '../search/engine.mjs'
+import { MAX_RESPONSE_BYTES, runSearch } from '../search/engine.mjs'
 
 // Protocol integration tests use a real local HTTP server, not a live search service.
 const PLUGIN = fileURLToPath(new URL('../', import.meta.url))
@@ -68,6 +68,11 @@ class StdioClient {
     this.lines.on('line', line => {
       try {
         const message = JSON.parse(line)
+        if (message.id === null && this.protocolFailure) {
+          assert.ok(message.error, 'An uncorrelated response must be a protocol error')
+          this.protocolFailure.resolve(message)
+          return
+        }
         const pending = this.pending.get(message.id)
         assert.ok(pending, 'MCP returned an unexpected request ID')
         pending.resolve(message)
@@ -107,6 +112,18 @@ class StdioClient {
     this.process.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`)
   }
 
+  expectProtocolFailure() {
+    assert.equal(this.protocolFailure, undefined)
+    const pending = deferred()
+    this.protocolFailure = pending
+    return bounded(
+      pending.promise,
+      'Search MCP did not reject the oversized frame before its delimiter'
+    ).finally(() => {
+      this.protocolFailure = undefined
+    })
+  }
+
   async call(name, args = {}) {
     return decode(await this.send('tools/call', { name, arguments: args }).result)
   }
@@ -132,7 +149,7 @@ function decode(result) {
   assert.equal(result.content.length, 1)
   assert.equal(result.content[0].type, 'text')
   const value = JSON.parse(result.content[0].text)
-  assert.equal(result.isError, value.status === 'failed')
+  assert.equal(result.isError, value.status === 'failed' || Boolean(value.error))
   return value
 }
 
@@ -311,6 +328,17 @@ test('Invalid arguments and unavailable providers never make an HTTP request', a
   const invalidInspection = await f.client.call('get_search_configuration', { api_key: SECRET })
   assert.equal(invalidInspection.error.code, 'invalid_request')
   assert.equal(JSON.stringify(invalidInspection).includes(SECRET), false)
+  f.config.providers.unconfigured = {
+    ...f.config.providers.test,
+    auth: { mode: 'bearer', value_file: 'missing' },
+  }
+  await f.save()
+  const inspected = await f.client.call('get_search_configuration')
+  assert.equal(inspected.providers[1].configured, false)
+  await writeFile(f.configFile, `{"private":"${SECRET}"`)
+  const damaged = await f.client.call('get_search_configuration')
+  assert.equal(damaged.error.code, 'invalid_config')
+  assert.equal(JSON.stringify(damaged).includes(SECRET), false)
   await rm(f.configFile)
   const unconfigured = await f.client.call('get_search_configuration')
   assert.deepEqual(unconfigured.providers, [])
@@ -382,6 +410,46 @@ test('MCP cancellation closes the upstream response and leaves the server usable
   await bounded(disconnected.promise, 'Cancellation did not close the upstream response')
   assert.equal(f.requests.length, 1)
   assert.deepEqual(await f.client.send('ping').result, {})
+
+  await writeFile(f.configFile, '{invalid configuration')
+  const preparation = new AbortController()
+  const prepared = runSearch({ query: QUERY }, preparation.signal, { configFile: f.configFile })
+  preparation.abort()
+  await assert.rejects(prepared, error => error.code === 'cancelled')
+  await assert.rejects(
+    runSearch({ query: QUERY }, undefined, { configFile: f.configFile }),
+    error => error.code === 'invalid_config'
+  )
+  assert.equal(f.requests.length, 1, 'Cancelled preparation must not send another request')
+})
+
+test('MCP negotiates only implemented protocol revisions for old and new clients', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'wework-search-version-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  for (const requested of ['2024-11-05', '2025-06-18', '2025-11-25', '2099-01-01']) {
+    const client = new StdioClient(root, path.join(root, 'missing-config.json'))
+    try {
+      const result = await client.send('initialize', { protocolVersion: requested }).result
+      assert.equal(result.protocolVersion, requested === '2099-01-01' ? '2025-11-25' : requested)
+      assert.deepEqual(await client.send('ping').result, {})
+    } finally {
+      await client.close()
+    }
+  }
+})
+
+test('MCP rejects an oversized unterminated frame and resumes at the next delimiter', async t => {
+  const f = await fixture(t)
+  await f.client.send('ping').result
+  const rejected = f.client.expectProtocolFailure()
+  f.client.process.stdin.write(Buffer.alloc(1024 * 1024, 'x'))
+  f.client.process.stdin.write('x')
+  const failure = await rejected
+  assert.equal(failure.id, null)
+  assert.equal(failure.error.code, -32600)
+  f.client.process.stdin.write(`discarded ${SECRET}\n`)
+  assert.deepEqual(await f.client.send('ping').result, {})
+  assert.equal(f.requests.length, 0)
 })
 
 test('Search rejects oversized declared and decompressed bodies before returning content', async t => {

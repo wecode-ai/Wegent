@@ -1,5 +1,6 @@
 import { messages } from './settings-messages.mjs'
 
+const SESSION_TOKEN_KEY = 'wework-web-search-settings-token'
 const FORM_FIELDS = [
   'id',
   'name',
@@ -30,6 +31,30 @@ const ERROR_FIELDS = {
   provider: 'profile',
 }
 
+function readSessionToken(window) {
+  let token = window.location.hash.slice(1)
+  try {
+    if (token) {
+      window.sessionStorage.removeItem(SESSION_TOKEN_KEY)
+      window.sessionStorage.setItem(SESSION_TOKEN_KEY, token)
+    } else {
+      token = window.sessionStorage.getItem(SESSION_TOKEN_KEY) ?? ''
+    }
+  } catch {
+    // Browsers can deny storage; the current page can still use its fragment token.
+  }
+  window.history.replaceState(null, '', window.location.pathname)
+  return token
+}
+
+function clearSessionToken(window) {
+  try {
+    window.sessionStorage.removeItem(SESSION_TOKEN_KEY)
+  } catch {
+    // Storage can be unavailable even while the current session is usable.
+  }
+}
+
 export async function initializeSettingsPage(window) {
   const document = window.document
   const element = id => document.getElementById(id)
@@ -43,8 +68,7 @@ export async function initializeSettingsPage(window) {
   let cancelling = false
   let currentMessage = null
   const drafts = new Map()
-  const token = window.location.hash.slice(1)
-  window.history.replaceState(null, '', window.location.pathname)
+  const token = readSessionToken(window)
   const expiresAt = Number(document.querySelector('meta[name="settings-expires-at"]')?.content)
   const t = (key, values = {}) => {
     let value = messages[language][key] ?? messages[language].settings_error
@@ -71,6 +95,7 @@ export async function initializeSettingsPage(window) {
     element('profile').disabled = busy || closed
     element('add').disabled = busy || closed
     element('test_query').disabled = busy || closed
+    element('discard').disabled = busy || closed || !dirty
     element('set-default').disabled =
       busy || closed || dirty || !selected()?.configured || selectedId === config.default_provider
     element('test').disabled = busy || closed || dirty || !selected()?.configured
@@ -313,6 +338,13 @@ export async function initializeSettingsPage(window) {
     fillProfile(null, null)
     element('name').focus()
   })
+  element('discard').addEventListener('click', () => {
+    if (busy || closed || !dirty) return
+    drafts.delete(selectedId)
+    fillProfile(selected(), selectedId)
+    notify('discarded')
+    element('name').focus()
+  })
   element('provider-form').addEventListener('submit', event => {
     event.preventDefault()
     void action(async () => {
@@ -387,6 +419,7 @@ export async function initializeSettingsPage(window) {
         if (closed) return
         closed = true
         drafts.clear()
+        clearSessionToken(window)
         element('api_key').value = ''
         notify('finished')
       })
@@ -399,6 +432,7 @@ export async function initializeSettingsPage(window) {
       .then(() => {
         closed = true
         drafts.clear()
+        clearSessionToken(window)
         element('api_key').value = ''
         notify('cancelled')
       })
@@ -414,22 +448,26 @@ export async function initializeSettingsPage(window) {
     if (!closed) {
       closed = true
       drafts.clear()
+      clearSessionToken(window)
       element('api_key').value = ''
       notify('expired', true)
       updateControls()
     }
   }
-  const timer = window.setTimeout(expire, Math.max(0, expiresAt - Date.now()))
-  window.addEventListener(
-    'pagehide',
-    () => {
-      window.clearTimeout(timer)
-      if (!closed) void request('/api/cancel', {}).catch(() => {})
-      drafts.clear()
-      element('api_key').value = ''
-    },
-    { once: true }
-  )
+  let timer
+  const scheduleExpiration = () => {
+    window.clearTimeout(timer)
+    timer = window.setTimeout(expire, Math.max(0, expiresAt - Date.now()))
+  }
+  scheduleExpiration()
+  window.addEventListener('pagehide', () => {
+    window.clearTimeout(timer)
+    drafts.clear()
+    element('api_key').value = ''
+  })
+  window.addEventListener('pageshow', event => {
+    if (event.persisted && !closed) scheduleExpiration()
+  })
   translate()
   await action(async () => {
     config = await request('/api/config')

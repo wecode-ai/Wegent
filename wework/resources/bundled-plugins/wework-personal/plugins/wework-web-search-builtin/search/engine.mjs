@@ -75,19 +75,24 @@ async function executeSearch(provider, query, limit, signal) {
 
 export async function runSearch(args, signal, { configFile } = {}) {
   validateArguments(args)
-  if (signal?.aborted) throw new SearchError('cancelled', 'The search request was cancelled.')
-  const config = await loadConfig({ configFile })
-  const provider = await resolveProvider(config, args.provider)
   const controller = new AbortController()
   let timedOut = false
+  let timer
   const cancel = () => controller.abort()
-  const timer = setTimeout(() => {
-    timedOut = true
-    controller.abort()
-  }, provider.timeoutSeconds * 1000)
-  signal?.addEventListener('abort', cancel, { once: true })
-  if (signal?.aborted) controller.abort()
+  const checkCancelled = () => {
+    if (signal?.aborted) throw new SearchError('cancelled', 'The search request was cancelled.')
+  }
   try {
+    checkCancelled()
+    const config = await loadConfig({ configFile })
+    checkCancelled()
+    const provider = await resolveProvider(config, args.provider)
+    checkCancelled()
+    timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, provider.timeoutSeconds * 1000)
+    signal?.addEventListener('abort', cancel, { once: true })
     const limit = Math.min(args.max_results ?? provider.maxResults, provider.maxResults)
     const results = await executeSearch(provider, args.query, limit, controller.signal)
     return {
@@ -97,9 +102,9 @@ export async function runSearch(args, signal, { configFile } = {}) {
       results,
     }
   } catch (error) {
+    checkCancelled()
     if (timedOut)
       throw new SearchError('timeout', 'The search service did not finish before timeout.')
-    if (signal?.aborted) throw new SearchError('cancelled', 'The search request was cancelled.')
     if (error instanceof SearchError) throw error
     throw new SearchError('connection_failed', 'Cannot connect to the configured search service.')
   } finally {

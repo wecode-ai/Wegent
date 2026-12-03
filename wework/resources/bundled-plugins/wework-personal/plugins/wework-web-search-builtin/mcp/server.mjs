@@ -1,7 +1,8 @@
-import readline from 'node:readline'
 import { configStatus, SearchError } from './config.mjs'
 import { runSearch, searchFailure } from '../search/engine.mjs'
 
+const PROTOCOL_VERSIONS = new Set(['2025-11-25', '2025-06-18', '2024-11-05'])
+const MAX_FRAME_BYTES = 1024 * 1024
 const tools = [
   {
     name: 'web_search',
@@ -36,7 +37,7 @@ const write = value => process.stdout.write(`${JSON.stringify(value)}\n`)
 const fail = (id, code, message) => write({ jsonrpc: '2.0', id, error: { code, message } })
 const textResult = value => ({
   content: [{ type: 'text', text: JSON.stringify(value) }],
-  isError: value.status === 'failed',
+  isError: value.status === 'failed' || Boolean(value.error),
 })
 
 async function handle(message) {
@@ -58,7 +59,9 @@ async function handle(message) {
       jsonrpc: '2.0',
       id,
       result: {
-        protocolVersion: message.params?.protocolVersion || '2024-11-05',
+        protocolVersion: PROTOCOL_VERSIONS.has(message.params?.protocolVersion)
+          ? message.params.protocolVersion
+          : '2025-11-25',
         capabilities: { tools: {} },
         serverInfo: { name: 'wework-web-search-builtin', version: '0.1.0' },
       },
@@ -93,11 +96,7 @@ async function handle(message) {
   }
 }
 
-const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
-input.on('line', line => {
-  if (Buffer.byteLength(line, 'utf8') > 1024 * 1024) {
-    return fail(null, -32600, 'Request exceeds 1 MiB')
-  }
+function dispatch(line) {
   let message
   try {
     message = JSON.parse(line)
@@ -105,12 +104,44 @@ input.on('line', line => {
     return fail(null, -32700, 'Parse error')
   }
   void handle(message).catch(() => fail(message?.id ?? null, -32603, 'Internal error'))
+}
+
+const frame = Buffer.alloc(MAX_FRAME_BYTES)
+let frameBytes = 0
+let dropping = false
+function receive(chunk) {
+  let start = 0
+  while (start < chunk.length) {
+    const end = chunk.indexOf(10, start)
+    const boundary = end < 0 ? chunk.length : end
+    const part = chunk.subarray(start, boundary)
+    if (!dropping) {
+      if (frameBytes + part.length > MAX_FRAME_BYTES) {
+        dropping = true
+        frameBytes = 0
+        fail(null, -32600, 'Request exceeds 1 MiB')
+      } else if (part.length) {
+        part.copy(frame, frameBytes)
+        frameBytes += part.length
+      }
+    }
+    if (end < 0) break
+    if (!dropping) dispatch(frame.toString('utf8', 0, frameBytes))
+    frameBytes = 0
+    dropping = false
+    start = end + 1
+  }
+}
+process.stdin.on('data', receive)
+process.stdin.on('end', () => {
+  if (!dropping && frameBytes) dispatch(frame.toString('utf8', 0, frameBytes))
+  stop()
 })
 
 function stop() {
   for (const controller of active.values()) controller.abort()
-  input.close()
+  frameBytes = 0
+  process.stdin.destroy()
 }
-input.on('close', stop)
 process.on('SIGTERM', stop)
 process.on('SIGINT', stop)

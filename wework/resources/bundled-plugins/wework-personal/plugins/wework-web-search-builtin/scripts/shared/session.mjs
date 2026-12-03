@@ -22,9 +22,12 @@ export async function readBody(request, maximum = 64 * 1024) {
   }
   const chunks = []
   let bytes = 0
-  for await (const chunk of request) {
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     bytes += chunk.length
-    if (bytes > maximum) throw new SettingsRequestError('invalid_request', 'request_too_large')
+    if (bytes > maximum) {
+      request.pause()
+      throw new SettingsRequestError('invalid_request', 'request_too_large')
+    }
     chunks.push(chunk)
   }
   try {
@@ -151,8 +154,16 @@ export async function startLocalSettings({
       error,
       signal: browser.signal,
     }).catch(failure => {
-      if (!response.headersSent) sendJson(response, 400, error(failure))
-      else response.destroy()
+      if (response.headersSent) {
+        response.destroy()
+        return
+      }
+      if (failure instanceof SettingsRequestError && failure.reason === 'request_too_large') {
+        const socket = request.socket
+        response.setHeader('Connection', 'close')
+        response.once('finish', () => socket.destroy())
+      }
+      sendJson(response, 400, error(failure))
     })
   })
   server.on('connection', socket => {

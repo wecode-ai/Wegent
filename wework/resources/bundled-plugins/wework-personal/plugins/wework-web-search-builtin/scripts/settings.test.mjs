@@ -193,3 +193,49 @@ test('settings reject forged host, origin, token and oversized bodies without le
   assert.equal((await huge.text()).includes('SYNTHETIC'), false)
   await assert.rejects(readFile(files.configFile), { code: 'ENOENT' })
 })
+
+test('settings reject an unfinished oversized upload with JSON before closing its connection', async t => {
+  const files = await fixture(t)
+  const current = await session(t, files)
+  const rejected = await new Promise((resolve, reject) => {
+    let received
+    const request = httpRequest(
+      `${current.origin}/api/provider`,
+      {
+        method: 'POST',
+        headers: {
+          Origin: current.origin,
+          'X-Search-Settings-Token': current.token,
+          'Content-Type': 'application/json',
+        },
+      },
+      response => {
+        const chunks = []
+        response.on('data', chunk => chunks.push(chunk))
+        response.once('error', reject)
+        response.once('end', () => {
+          received = {
+            status: response.statusCode,
+            connection: response.headers.connection,
+            body: Buffer.concat(chunks).toString('utf8'),
+            uploadEnded: request.writableEnded,
+          }
+        })
+      }
+    )
+    t.after(() => request.destroy())
+    request.once('error', reject)
+    request.once('close', () => {
+      if (received) resolve(received)
+      else reject(new Error('Settings closed before returning the complete JSON error.'))
+    })
+    request.setTimeout(2000, () => request.destroy(new Error('Oversized upload was not rejected.')))
+    request.write(Buffer.alloc(64 * 1024 + 1, 65))
+  })
+  assert.equal(rejected.status, 400)
+  assert.equal(rejected.connection, 'close')
+  assert.equal(JSON.parse(rejected.body).error.reason, 'request_too_large')
+  assert.equal(rejected.uploadEnded, false)
+  assert.equal((await current.request('/api/config')).status, 200)
+  await assert.rejects(readFile(files.configFile), { code: 'ENOENT' })
+})

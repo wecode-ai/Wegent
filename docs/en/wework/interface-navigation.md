@@ -171,7 +171,7 @@ For installation, individual Skills and authorization, see [Plugins and Skills](
 
 Configure a bundled image service or another plugin's defaults under **Left sidebar → Plugins → plugin details → Plugin configuration → Default configuration**. Available for installed plugins declaring this entry; see [Plugin configuration and image generation](./plugins-and-skills.md#plugin-configuration).
 
-Configure web search under **Left sidebar → Plugins → Web search → Plugin configuration → Default configuration**. Set the search endpoint and authentication, then select the plugin in the conversation picker or explicitly ask to use it. See [Configure and use web search](./plugins-and-skills.md#web-search).
+Configure web search under **Left sidebar → Plugins → Web search → Plugin configuration → Default configuration**. Set the search endpoint and authentication. When the current service has unsaved changes, choose **Discard current changes** on the setup page to restore its saved values. Select the plugin in the conversation picker or explicitly ask to use it. See [Configure and use web search](./plugins-and-skills.md#web-search).
 
 View plugin-generated images through **task reply → image gallery → image** to open the unified viewer, or **top-right task summary → Outputs → image entry** to open the file. See [Image preview](./tasks.md#image-preview) for prompts and preview actions.
 

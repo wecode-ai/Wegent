@@ -44,6 +44,10 @@ export function createDesktopScenario({
   let active = false
   let phase = 'configuration'
   let modelFailure
+  let reportModelFailure
+  const modelFailed = new Promise(resolve => {
+    reportModelFailure = resolve
+  })
   let configurationObserved = false
   let searchFailureObserved = false
   const completed = new Set()
@@ -85,14 +89,15 @@ export function createDesktopScenario({
       value: `${PREFIX}_${phase} [$${displayName}](plugin://${PLUGIN}@wework-personal)`,
     })
     await control.command('clickWhenEnabled', ACTIVE_SEND_BUTTON_SELECTOR)
-    await control.command(
-      'waitFor',
-      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
-      {
+    await Promise.race([
+      control.command('waitFor', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`, {
         text: completion(),
         timeoutMs: uiTimeoutMs,
-      }
-    )
+      }),
+      modelFailed.then(error => {
+        throw error
+      }),
+    ])
     if (modelFailure) throw modelFailure
     const address = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body')).workbench
       .currentRuntimeTask
@@ -234,6 +239,7 @@ export function createDesktopScenario({
         response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
       } catch (error) {
         modelFailure = error
+        reportModelFailure(error)
         response.writeHead(500)
         response.end('Bundled web search model fixture failed')
       }

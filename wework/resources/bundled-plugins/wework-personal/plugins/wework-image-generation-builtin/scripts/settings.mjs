@@ -311,6 +311,11 @@ export async function startSettings({ openBrowser, timeoutMs = SETUP_TIMEOUT_MS 
     readFile(new URL('./settings-errors.mjs', import.meta.url), 'utf8'),
   ])
   let writes = Promise.resolve()
+  const enqueue = action => {
+    const work = writes.then(action)
+    writes = work.catch(() => {})
+    return work
+  }
   return startLocalSettings({
     html,
     assets: { '/settings-client.mjs': client, '/settings-errors.mjs': errors },
@@ -322,11 +327,8 @@ export async function startSettings({ openBrowser, timeoutMs = SETUP_TIMEOUT_MS 
     onRequest: (request, response, session) =>
       handleRequest(request, response, {
         ...session,
-        save: body => {
-          const work = writes.then(() => saveProvider(body))
-          writes = work.catch(() => {})
-          return work
-        },
+        save: body => enqueue(() => saveProvider(body)),
+        complete: response => enqueue(() => finishRequest(response, session.finish)),
       }),
     settled: () => writes,
     messages: {
@@ -344,7 +346,7 @@ async function handleRequest(request, response, session) {
     sendJson(response, 200, await session.save(await readBody(request)))
   } else if (request.method === 'POST' && request.url === '/api/finish') {
     await readBody(request)
-    await finishRequest(response, session.finish)
+    await session.complete(response)
   } else if (request.method === 'POST' && request.url === '/api/cancel') {
     await readBody(request)
     response.once('finish', () => session.finish({ status: 'cancelled' }))
