@@ -303,6 +303,7 @@ export async function sendTemporaryChatMessage(
     targetAddress = createTask
       ? await createTask(message, {
           attachments: messageAttachments,
+          ...(additionalContext ? { additionalContext } : {}),
           initialGoal,
           executionModel: selectedModelFields,
           optimisticUserMessage,
@@ -314,6 +315,7 @@ export async function sendTemporaryChatMessage(
           source,
           executionModel: temporaryExecutionModel,
           attachments: messageAttachments,
+          ...(additionalContext ? { additionalContext } : {}),
           optimisticUserMessage,
           onError: handleError,
           onRuntimeTaskOptimisticOpen: handleOptimisticOpen,
