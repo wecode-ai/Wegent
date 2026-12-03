@@ -502,13 +502,17 @@ impl LocalTaskStore {
         id: &str,
         result: &Value,
     ) -> Result<(), TaskRuntimeError> {
-        let connection = self.connection()?;
+        let mut guard = self.connection()?;
+        let mut connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut row = read_record(&connection, id, "stand_in_git_operation")?
             .filter(|r| r["userId"] == user)
             .ok_or(TaskRuntimeError::TaskNotFound)?;
         row["status"] = json!("succeeded");
         row["result"] = result.clone();
-        write_record(&connection, id, "stand_in_git_operation", &row)
+        write_record(&connection, id, "stand_in_git_operation", &row)?;
+        super::stand_in_telemetry::git_comment_sent(&mut connection, user, &row["action"], result);
+        connection.commit()?;
+        Ok(())
     }
 
     pub fn fail_unsent_git_operation(&self, user: i64, id: &str) -> Result<(), TaskRuntimeError> {
@@ -709,7 +713,7 @@ impl LocalTaskStore {
             MessageGrouping::Uncertain(error) => (None, "needs_grouping", error),
         };
         let mut guard = self.connection()?;
-        let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::validate_connection_message_version(message)?;
         let key = if message.get("objectId").is_some() {
             stand_in_record_key(
@@ -764,6 +768,13 @@ impl LocalTaskStore {
             work["error"] = json!(error);
         }
         write_record(&connection, &key, "stand_in_message", &record)?;
+        super::stand_in_telemetry::connection_received(
+            &mut connection,
+            user,
+            role,
+            source,
+            message,
+        );
         refresh_work(&connection, &mut work)?;
         connection.commit()?;
         Ok(work)

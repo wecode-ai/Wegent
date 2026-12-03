@@ -286,7 +286,7 @@ class LocalTaskResponsesHandler:
         *,
         device_id: str,
         payload: dict[str, Any],
-    ) -> None:
+    ) -> list[dict[str, str]]:
         """Bridge a relay-style runtime event envelope onto IM channel callbacks.
 
         The native runtime relays its Responses API stream as `runtime:event`
@@ -303,12 +303,12 @@ class LocalTaskResponsesHandler:
                 if callback is None or isinstance(callback, str):
                     sources[callback] = source
         if not sources:
-            return
+            return []
 
         local_task_id = str(payload.get("taskId") or "").strip()
         event_type = str(payload.get("event_type") or "").strip()
         if not local_task_id or not event_type:
-            return
+            return []
 
         event_data = payload.get("data")
         event_data = event_data if isinstance(event_data, dict) else {}
@@ -324,15 +324,21 @@ class LocalTaskResponsesHandler:
             message_id=None,
         )
         if event is None:
-            return
+            return []
 
+        receipts = []
         for source in sources.values():
-            await self.forward_channel_callbacks(
+            sent = await self.forward_channel_callbacks(
                 device_id=device_id,
                 local_task_id=local_task_id,
                 source=source,
                 event=event,
             )
+            if sent and source.get("stand_in") is True and source.get("callback_id"):
+                receipts.append(
+                    {"channel": source["channel_type"], "id": source["callback_id"]}
+                )
+        return receipts
 
     async def forward_channel_callbacks(
         self,
@@ -341,9 +347,9 @@ class LocalTaskResponsesHandler:
         local_task_id: str,
         source: Optional[dict[str, Any]],
         event: ExecutionEvent,
-    ) -> None:
+    ) -> bool:
         if not source or source.get("source") != "im":
-            return
+            return False
 
         callback_key = runtime_local_task_callback_key(
             device_id, local_task_id, source.get("callback_id")
@@ -353,16 +359,15 @@ class LocalTaskResponsesHandler:
         )
         if service and not await service.accepts_runtime_source(callback_key, source):
             logger.info("Skipping stale IM runtime event: task=%s", callback_key)
-            return
+            return False
         if is_terminal_event(event):
-            await get_callback_registry().handle_task_completed(
+            return await get_callback_registry().handle_task_completed(
                 task_id=callback_key,
                 subtask_id=event.subtask_id,
                 status=local_task_terminal_status(event),
                 result=event.result,
                 error=event.error,
             )
-            return
 
         await forward_event_to_channel_callbacks(
             task_id=callback_key,
@@ -370,6 +375,7 @@ class LocalTaskResponsesHandler:
             event=event,
             source="Device WS local task",
         )
+        return False
 
 
 def local_task_chat_payload(

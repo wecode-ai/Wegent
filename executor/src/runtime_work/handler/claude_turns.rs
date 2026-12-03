@@ -475,9 +475,14 @@ impl RuntimeWorkRpcHandler {
         let Some(settlement) = TurnSettlement::from_outcome(Ok(&outcome)) else {
             return;
         };
-        self.store.update_task_without_snapshot(id, |link| {
+        let published = self.store.update_task_without_snapshot(id, |link| {
             settlement.project_assistant_message(link, request, blocks);
         });
+        if published.is_some()
+            && matches!(&outcome, ExecutionOutcome::Completed {content} if !content.trim().is_empty())
+        {
+            self.record_conversation_output(request, id, json!(request.subtask_id));
+        }
         if self.settle_personal_pipeline(id, request, &outcome) {
             if let ExecutionOutcome::WaitingForUserInput { stop_reason } = &outcome {
                 let _ = sink
