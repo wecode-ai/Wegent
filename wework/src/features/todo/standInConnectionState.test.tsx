@@ -1,6 +1,6 @@
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useRef, useState } from 'react'
+import { useRef, useState, type ComponentProps } from 'react'
 import { expect, it, vi } from 'vitest'
 import type { PersonalAssistantAccount } from '@/api/personalAssistantAccount'
 import { ApiError } from '@/api/http'
@@ -13,6 +13,7 @@ import {
 } from '@/api/standIn'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { DeviceInfo } from '@/types/api'
+import { InactiveStandInSettings } from './InactiveStandInSettings'
 import {
   StandInConnectionSettings,
   type StandInConnectionNavigationHandle,
@@ -101,6 +102,41 @@ const makeBindingStore = () => {
     }
   )
 }
+
+it('shows stopped roles assigned to a native alias of the selected Executor', async () => {
+  const devices = [
+    { ...cloudDevice('cloud-1'), socket_device_id: 'native-1' },
+    { ...cloudDevice('cloud-2'), id: 2, socket_device_id: 'native-2' },
+  ]
+  const profile: PersonalStandInSettings = {
+    userId: 1,
+    executionDeviceId: 'cloud-1',
+    version: 1,
+    lifecycle: { status: 'stopped' },
+    roles: [newStandInRole('native-1', 'matching'), newStandInRole('native-2', 'other')],
+  }
+  const services = {
+    standInApi: {
+      personalGet: vi.fn<StandInExecutorApi['personalGet']>().mockResolvedValue(profile),
+    },
+    getLocalRuntimeSidebarIdentity: async () => ({ deviceId: 'local' }),
+  } as unknown as WorkbenchServices
+  render(
+    <InactiveStandInSettings
+      api={{} as ComponentProps<typeof InactiveStandInSettings>['api']}
+      services={services}
+      userId={1}
+      deviceId="cloud-1"
+      localDeviceId="local"
+      projects={[]}
+      devices={devices}
+      suspended={false}
+      onClose={vi.fn()}
+    />
+  )
+  expect(await screen.findByTestId('stand-in-inactive-edit-role-matching')).toBeEnabled()
+  expect(screen.queryByTestId('stand-in-inactive-edit-role-other')).not.toBeInTheDocument()
+})
 
 it('refreshes source readiness until pending intake becomes active', async () => {
   const cloudAccount = makeAccount('cloud-1')

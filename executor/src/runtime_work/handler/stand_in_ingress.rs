@@ -260,14 +260,7 @@ impl RuntimeWorkRpcHandler {
         let mut activation = ordered_activation::OrderedConnectionPass::new(receivers);
         for (role, source) in std::mem::take(&mut group.pending) {
             match self
-                .reconcile_ordered_connection(
-                    store,
-                    user,
-                    &role["id"],
-                    source,
-                    version,
-                    &mut activation,
-                )
+                .reconcile_ordered_connection(store, user, role, source, version, &mut activation)
                 .await
             {
                 Ok(Some(ready)) => {
@@ -568,7 +561,14 @@ impl<'a> ConnectionGroup<'a> {
         let (earliest, roles) = self
             .ready
             .get_or_insert_with(|| (source.clone(), Vec::new()));
-        if source["enabledAfter"].as_str() < earliest["enabledAfter"].as_str() {
+        let earlier = ordered_boundary_position(&source["boundary"])
+            .zip(ordered_boundary_position(&earliest["boundary"]))
+            .filter(|((partition, _), (current_partition, _))| partition == current_partition)
+            .map_or_else(
+                || source["enabledAfter"].as_str() < earliest["enabledAfter"].as_str(),
+                |((_, sequence), (_, current_sequence))| sequence < current_sequence,
+            );
+        if earlier {
             *earliest = source.clone();
         }
         roles.push(role);

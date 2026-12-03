@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn shared_webhook_initial_fetch_keeps_the_lowest_boundary_without_a_checkpoint() {
+    let current = json!({"providerId":"@wegent/dsh-connection-git/github","kind":"repository",
+        "profile":"account","id":"42","subscriptionId":"receiver","generation":"current",
+        "enabledAfter":"2026-10-01T00:00:00Z","boundary":{"partition":"receiver","sequence":30}});
+    let mut handoff = current.clone();
+    handoff["enabledAfter"] = json!("2026-10-02T00:00:00Z");
+    handoff["boundary"]["sequence"] = json!(10);
+    let mut group = ConnectionGroup::default();
+    group.add_ready(
+        &current,
+        Cow::Owned(json!({"id":"current","connections":[current]})),
+    );
+    group.add_ready(
+        &handoff,
+        Cow::Owned(json!({"id":"handoff","connections":[handoff]})),
+    );
+
+    let (fetch, roles) = group.ready.unwrap();
+    assert_eq!(fetch["boundary"]["sequence"], 10);
+    let delivery = json!({"position":{"partition":"receiver","sequence":11}});
+    assert!(!source_accepts_message(
+        &roles[0]["connections"][0],
+        &delivery
+    ));
+    assert!(source_accepts_message(
+        &roles[1]["connections"][0],
+        &delivery
+    ));
+}
+
+#[test]
 fn shared_mailbox_collects_for_a_recipient_that_became_ready_in_this_pass() {
     crate::test_env::run_with_executor_home(async {
         let root = tempfile::tempdir().unwrap();
@@ -136,6 +167,7 @@ fn webhook_binding_is_recorded_when_stop_wins_the_version_race() {
             "policy":{"automatic":false,"askBeforeAct":true}}]});
     let saved = store.save_personal_stand_in(user, "mac", settings).unwrap();
     let pending = &saved["primary"]["connections"][0];
+    let role = json!({"id":"@primary","executionDeviceId":"mac"});
     let mut prepared = pending.clone();
     prepared["subscriptionId"] = json!("new-receiver");
     prepared["generation"] = json!("new-generation");
@@ -147,7 +179,7 @@ fn webhook_binding_is_recorded_when_stop_wins_the_version_race() {
         .unwrap();
     assert_ne!(stopped["version"], saved["version"]);
     assert!(handler
-        .record_ordered_git_binding(&store, user, &json!("@primary"), pending, &prepared)
+        .record_ordered_git_binding(&store, user, &role, pending, &saved["version"], &prepared)
         .unwrap()
         .is_none());
 
@@ -170,7 +202,7 @@ fn webhook_binding_is_recorded_when_stop_wins_the_version_race() {
 
     prepared["subscriptionId"] = json!("unreferenced-receiver");
     assert!(handler
-        .record_ordered_git_binding(&store, user, &json!("@primary"), pending, &prepared)
+        .record_ordered_git_binding(&store, user, &role, pending, &saved["version"], &prepared)
         .unwrap()
         .is_none());
     assert!(store
@@ -178,6 +210,49 @@ fn webhook_binding_is_recorded_when_stop_wins_the_version_race() {
         .unwrap()
         .iter()
         .any(|row| row["subscriptionId"] == "unreferenced-receiver"));
+}
+
+#[test]
+fn legacy_profile_revision_refreshes_the_receiver_index() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("tasks.sqlite");
+    let store = LocalTaskStore::open(&path).unwrap();
+    let mut settings = store.personal_stand_in(7, "mac").unwrap();
+    settings["primary"] = json!({"enabled":true,"prompt":"","preferences":"",
+        "connections":[{"providerId":"@wegent/dsh-connection-git/github",
+            "profile":"account","kind":"repository","id":"42","name":"owner/repo",
+            "policy":{"automatic":false,"askBeforeAct":true}}]});
+    let saved = store.save_personal_stand_in(7, "mac", settings).unwrap();
+    let pending = &saved["primary"]["connections"][0];
+    let mut bound = pending.clone();
+    bound["subscriptionId"] = json!("receiver");
+    bound["generation"] = json!("old");
+    assert!(store
+        .save_stand_in_receiver_binding(7, "@primary", pending, &saved["version"], &bound)
+        .unwrap());
+
+    // Legacy writers update the document without touching the indexed fields.
+    let next = saved["version"].as_i64().unwrap() + 1;
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute(
+            "UPDATE loop_items SET metadata=json_set(metadata,'$.version',?1) WHERE id=?2",
+            rusqlite::params![next, "personal-stand-in:7"],
+        )
+        .unwrap();
+    let loaded = store.personal_stand_in(7, "mac").unwrap();
+    assert_eq!(loaded["version"], next);
+    assert!(store
+        .current_pending_stand_in_receiver(7, "@primary", pending, &loaded["version"])
+        .unwrap());
+    bound["generation"] = json!("new");
+    assert!(store
+        .save_stand_in_receiver_binding(7, "@primary", pending, &loaded["version"], &bound)
+        .unwrap());
+    assert_eq!(
+        store.read_personal_stand_in(7, "mac").unwrap()["primary"]["connections"][0],
+        bound
+    );
 }
 
 #[tokio::test]
@@ -232,12 +307,22 @@ async fn resumed_git_transfer_uses_confirmed_cursor_until_its_boundary_commits()
     let mut prepared = pending.clone();
     prepared["generation"] = json!("new");
     prepared.as_object_mut().unwrap().remove("pendingTakeover");
-    let primary = json!("@primary");
+    let role = json!({"id":"@primary","executionDeviceId":"mac"});
+    assert!(store
+        .current_pending_stand_in_receiver(7, "@primary", pending, &resumed["version"])
+        .unwrap());
     let (bound, version) = handler
-        .record_ordered_git_binding(&store, 7, &primary, pending, &prepared)
+        .record_ordered_git_binding(&store, 7, &role, pending, &resumed["version"], &prepared)
         .unwrap()
         .unwrap();
     assert_eq!(version, resumed["version"]);
+    assert!(!store
+        .current_pending_stand_in_receiver(7, "@primary", pending, &version)
+        .unwrap());
+    assert_eq!(
+        store.read_personal_stand_in(7, "mac").unwrap()["primary"]["connections"][0],
+        bound
+    );
     let boundary = async |mut source: Value| {
         source["operation"] = json!("boundary");
         handler.git_connection_webhook(source).await.unwrap()
@@ -260,7 +345,7 @@ async fn resumed_git_transfer_uses_confirmed_cursor_until_its_boundary_commits()
         )
         .unwrap();
     handler
-        .apply_ordered_boundary_result(&store, 7, &primary, &bound, &version, Ok(transferred))
+        .apply_ordered_boundary_result(&store, 7, &role["id"], &bound, &version, Ok(transferred))
         .await
         .unwrap();
     assert_eq!(

@@ -64,7 +64,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         store: &LocalTaskStore,
         user: i64,
-        role_id: &Value,
+        role: &Value,
         pending: &Value,
         version: &Value,
         activation: &mut OrderedConnectionPass<'_>,
@@ -73,9 +73,9 @@ impl RuntimeWorkRpcHandler {
             && git_connections::uses_webhook(pending)
             && (pending["pendingTakeover"] == true || !pending["subscriptionId"].is_string());
         self.verify_local_stand_in_owner(user)?;
-        let role = role_id.as_str().unwrap_or_default();
+        let role_id = &role["id"];
         let state = store
-            .stand_in_ordered_retry(user, role, pending, version)
+            .stand_in_ordered_retry(user, role_id.as_str().unwrap_or_default(), pending, version)
             .map_err(settings_error)?;
         if collection_retry_pending(&state, version) {
             return Ok(None);
@@ -84,7 +84,7 @@ impl RuntimeWorkRpcHandler {
         let mut version = version.clone();
         if needs_binding {
             let Some((source, saved_version)) = self
-                .reconcile_git_binding(store, user, role_id, &pending, &version, activation)
+                .reconcile_git_binding(store, user, role, &pending, &version, activation)
                 .await?
             else {
                 return Ok(None);
@@ -102,11 +102,12 @@ impl RuntimeWorkRpcHandler {
         &self,
         store: &LocalTaskStore,
         user: i64,
-        role_id: &Value,
+        role: &Value,
         pending: &Value,
         version: &Value,
         activation: &mut OrderedConnectionPass<'_>,
     ) -> Result<Option<(Value, Value)>, AppIpcError> {
+        let role_id = &role["id"];
         let receivers = activation.receivers;
         let repository = match activation.git_repository(self, pending).await {
             Ok(repository) => repository,
@@ -130,13 +131,15 @@ impl RuntimeWorkRpcHandler {
         let processing = self.task_send_gate(&format!("stand-in-processing:{user}"));
         {
             let _processing = processing.lock().await;
-            let mut current = store
-                .read_personal_stand_in(user, &self.device_id)
-                .map_err(settings_error)?;
-            if current["version"] != *version
-                || self
-                    .ordered_connection_mut(&mut current, role_id, pending)
-                    .is_none()
+            if !self.stand_in_role_runs_here(role)
+                || !store
+                    .current_pending_stand_in_receiver(
+                        user,
+                        role_id.as_str().unwrap_or_default(),
+                        pending,
+                        version,
+                    )
+                    .map_err(settings_error)?
             {
                 return Ok(None);
             }
@@ -154,66 +157,70 @@ impl RuntimeWorkRpcHandler {
         }
         receivers.record_binding(&prepared, &self.device_id);
         let _processing = processing.lock().await;
-        self.record_ordered_git_binding(store, user, role_id, pending, &prepared)
+        self.record_ordered_git_binding(store, user, role, pending, version, &prepared)
     }
 
-    // The Git lock serializes receiver mutations. Only recording the result needs
-    // the processing lock, and the profile may have stopped in the meantime.
+    // Both gates are held here. A matching version still authorizes the observed grant.
     fn record_ordered_git_binding(
         &self,
         store: &LocalTaskStore,
         user: i64,
-        role_id: &Value,
+        observed_role: &Value,
         pending: &Value,
+        version: &Value,
         prepared: &Value,
     ) -> Result<Option<(Value, Value)>, AppIpcError> {
+        if let Err(error) = self.verify_local_stand_in_owner(user) {
+            store
+                .queue_unbound_git_connection(user, prepared)
+                .map_err(settings_error)?;
+            return Err(error);
+        }
+        let role_id = &observed_role["id"];
+        let role_name = role_id.as_str().unwrap_or_default();
+        if self.stand_in_role_runs_here(observed_role)
+            && persist_receiver(store, user, role_name, pending, version, prepared)?
+        {
+            return Ok(Some((prepared.clone(), version.clone())));
+        }
+
+        // An intervening save or stop can move the version during the network call.
+        // Consult the current grant once before deciding whether to attach or clean up.
         let settings = store
             .read_personal_stand_in(user, &self.device_id)
             .map_err(settings_error)?;
-        let owner = self.verify_local_stand_in_owner(user);
-        let role_index = settings["roles"]
-            .as_array()
-            .and_then(|roles| roles.iter().position(|role| role["id"] == *role_id));
         let role = if role_id == "@primary" {
             settings.get("primary")
         } else {
-            role_index.map(|index| &settings["roles"][index])
+            settings["roles"]
+                .as_array()
+                .and_then(|roles| roles.iter().find(|role| role["id"] == *role_id))
         };
         let grant = role
             .filter(|role| self.stand_in_role_runs_here(role))
             .and_then(|role| role["connections"].as_array())
             .and_then(|connections| {
-                connections.iter().enumerate().find(|(_, source)| {
+                connections.iter().find(|source| {
                     // A subsequent resume can restamp time-based grants.
                     let mut expected = pending.clone();
                     expected["enabledAfter"] = source["enabledAfter"].clone();
                     **source == expected
                 })
             });
-        if let Some((index, source)) = grant.filter(|_| owner.is_ok()) {
+        if let Some(source) = grant {
             let mut bound = prepared.clone();
             bound["enabledAfter"] = source["enabledAfter"].clone();
             let version = &settings["version"];
-            match store.save_stand_in_receiver_binding(user, role_index, index, version, &bound) {
-                Ok(true) => {
-                    let active = settings["lifecycle"]["status"].is_null()
-                        && role.is_some_and(|role| role["enabled"] == true);
-                    return Ok(active.then(|| (bound, version.clone())));
-                }
-                Ok(false) => {}
-                Err(error) => {
-                    store
-                        .queue_unbound_git_connection(user, prepared)
-                        .map_err(settings_error)?;
-                    return Err(settings_error(error));
-                }
+            if persist_receiver(store, user, role_name, source, version, &bound)? {
+                let active = settings["lifecycle"]["status"].is_null()
+                    && role.is_some_and(|role| role["enabled"] == true);
+                return Ok(active.then(|| (bound, version.clone())));
             }
         }
 
         store
             .queue_unbound_git_connection(user, prepared)
             .map_err(settings_error)?;
-        owner?;
         Ok(None)
     }
 
@@ -314,6 +321,25 @@ impl RuntimeWorkRpcHandler {
                 .find(|role| role["id"] == *role_id)
         }?;
         self.stand_in_role_runs_here(role).then_some(role)
+    }
+}
+
+fn persist_receiver(
+    store: &LocalTaskStore,
+    user: i64,
+    role: &str,
+    pending: &Value,
+    version: &Value,
+    bound: &Value,
+) -> Result<bool, AppIpcError> {
+    match store.save_stand_in_receiver_binding(user, role, pending, version, bound) {
+        Ok(saved) => Ok(saved),
+        Err(error) => {
+            store
+                .queue_unbound_git_connection(user, bound)
+                .map_err(settings_error)?;
+            Err(settings_error(error))
+        }
     }
 }
 

@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { standInRoleName, type PersonalStandInSettings } from '@/api/personalStandIn'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
 import { StandInPrimaryProfile } from './StandInPrimaryProfile'
 import { StandInSettingsHeader, StandInSettingsError } from './StandInSettingsLayout'
 import { StandInSettingsPage, type StandInSettingsHandle } from './StandInSettingsPage'
@@ -57,6 +58,11 @@ export function InactiveStandInSettings({
     }
   }, [services])
   const settings = usePersonalStandIn(inactiveServices, props.userId, deviceId)
+  const deviceAliases = useMemo(
+    () => getUnambiguousWorkbenchDeviceAliases(props.devices),
+    [props.devices]
+  )
+  const settingsDevice = deviceAliases.get(deviceId) ?? deviceId
   const editor = useRef<StandInSettingsHandle>(null)
   const [selected, select] = useState<string>()
   const returnToList = () => select(undefined)
@@ -155,7 +161,10 @@ export function InactiveStandInSettings({
                   {t('standIn.personal.default_role')}
                 </Button>
                 {settings.saved.roles
-                  .filter(role => role.executionDeviceId === deviceId)
+                  .filter(role => {
+                    const roleDevice = role.executionDeviceId
+                    return (deviceAliases.get(roleDevice) ?? roleDevice) === settingsDevice
+                  })
                   .map((role, index) => (
                     <Button
                       key={role.id}

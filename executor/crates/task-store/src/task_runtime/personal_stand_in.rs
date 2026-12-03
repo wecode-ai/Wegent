@@ -210,6 +210,13 @@ pub(super) fn personal_key(user: i64) -> String {
     format!("personal-stand-in:{user}")
 }
 
+fn indexed_profile_state(settings: &Value) -> (&str, i64) {
+    (
+        settings["lifecycle"]["status"].as_str().unwrap_or("active"),
+        settings["version"].as_i64().unwrap_or(0),
+    )
+}
+
 fn bind_personal_device(personal: &mut Value, device: &str) -> bool {
     if device.is_empty() {
         return false;
@@ -245,7 +252,7 @@ pub(super) fn personal_snapshot(
     let (mut settings, original) = read_personal_state(connection, user, device)?;
     bind_personal_device(&mut settings, device);
     let needs_persistence = match original {
-        Some(original) => original != settings,
+        Some(original) => !original.state_indexed || original.metadata != settings,
         None => settings["roles"].as_array().is_some_and(|roles| {
             roles
                 .iter()
@@ -257,21 +264,34 @@ pub(super) fn personal_snapshot(
     Ok((settings, needs_persistence))
 }
 
+struct StoredPersonalSettings {
+    metadata: Value,
+    state_indexed: bool,
+}
+
 /// Read the account document or project-era rows and normalize their legacy configuration.
 fn read_personal_state(
     connection: &Connection,
     user: i64,
     device: &str,
-) -> Result<(Value, Option<Value>), TaskRuntimeError> {
+) -> Result<(Value, Option<StoredPersonalSettings>), TaskRuntimeError> {
     if let Some(row) = get_item_from(connection, &personal_key(user), "personal_stand_in")? {
         let original = row.metadata;
+        let (status, version) = indexed_profile_state(&original);
+        let state_indexed = row.status.as_deref() == Some(status) && row.version == version;
         let mut settings = original.clone();
         if let Some(fields) = settings.as_object_mut() {
             fields.remove("autoSelect");
             fields.remove("selectionErrors");
         }
         migrate_personal_settings(&mut settings)?;
-        return Ok((settings, Some(original)));
+        return Ok((
+            settings,
+            Some(StoredPersonalSettings {
+                metadata: original,
+                state_indexed,
+            }),
+        ));
     }
     let mut personal = empty_personal(user, device);
     let mut statement = connection.prepare(
@@ -324,9 +344,19 @@ pub(super) fn write_personal(
     let user = value["userId"].as_i64().unwrap();
     let mut value = value.clone();
     execution_team::bind(&mut value, user)?;
+    let (status, version) = indexed_profile_state(&value);
     connection.execute(
-        "INSERT INTO loop_items (id,resource_type,metadata,created_at,updated_at) VALUES (?1,'personal_stand_in',?2,?3,?3) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,updated_at=excluded.updated_at",
-        params![personal_key(user),value.to_string(),now()],
+        "INSERT INTO loop_items (id,resource_type,metadata,status,version,created_at,updated_at)
+         VALUES (?1,'personal_stand_in',?2,?3,?4,?5,?5)
+         ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,status=excluded.status,
+          version=excluded.version,updated_at=excluded.updated_at",
+        params![
+            personal_key(user),
+            value.to_string(),
+            status,
+            version,
+            now()
+        ],
     )?;
     boundaries::remove_previous_versions(connection, user, &value["version"])?;
     execution_team::persist(connection, &value)?;

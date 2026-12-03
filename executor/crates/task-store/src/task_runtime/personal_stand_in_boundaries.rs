@@ -2,6 +2,7 @@
 use super::*;
 
 pub(in crate::task_runtime) const BOUNDARY_TYPE: &str = "stand_in_ordered_boundary";
+const RECEIVER_TYPE: &str = "stand_in_receiver_binding";
 
 fn source_key(role: &str, source: &Value) -> String {
     json!([
@@ -15,6 +16,10 @@ fn source_key(role: &str, source: &Value) -> String {
 
 fn record_key(user: i64, key: &str) -> String {
     super::super::stand_in_inbox::stand_in_record_key("stand-in-boundary", &json!([user, key]))
+}
+
+fn receiver_key(user: i64, key: &str) -> String {
+    super::super::stand_in_inbox::stand_in_record_key("stand-in-receiver", &json!([user, key]))
 }
 
 pub(in crate::task_runtime) fn clear_retry_records(
@@ -35,12 +40,10 @@ pub(in crate::task_runtime) fn clear_retry_records(
     Ok(())
 }
 
-fn pending_sources(identity: &Value) -> impl Iterator<Item = &Value> {
-    identity["connections"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|source| needs_boundary(source))
+fn needs_receiver_binding(source: &Value) -> bool {
+    source_uses_ordered_boundary(source)
+        && source_provider(source).starts_with("@wegent/dsh-connection-git/")
+        && (source["pendingTakeover"] == true || !source["subscriptionId"].is_string())
 }
 
 fn needs_boundary(source: &Value) -> bool {
@@ -57,43 +60,70 @@ pub(super) fn project(
     let Some(version) = settings["version"].as_i64() else {
         return Ok(());
     };
-    if !settings["lifecycle"]["status"].is_null()
-        || !std::iter::once(&settings["primary"])
-            .chain(settings["roles"].as_array().into_iter().flatten())
-            .any(|role| role["enabled"] == true && pending_sources(role).next().is_some())
+    let active = settings["lifecycle"]["status"].is_null();
+    if !std::iter::once(&settings["primary"])
+        .chain(settings["roles"].as_array().into_iter().flatten())
+        .any(|role| {
+            role["connections"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|source| {
+                    needs_receiver_binding(source)
+                        || (active && role["enabled"] == true && needs_boundary(source))
+                })
+        })
     {
         return Ok(());
     }
     let mut statement = connection.prepare_cached(
-        "SELECT name, metadata FROM loop_items WHERE parent_id=?1 AND resource_type=?2 AND version=?3
-         AND json_type(metadata,'$.boundary')='object'",
+        "SELECT resource_type, name, metadata FROM loop_items
+         WHERE parent_id=?1 AND version=?2 AND resource_type IN (?3,?4)
+           AND (resource_type=?4 OR json_type(metadata,'$.boundary')='object')",
     )?;
-    let rows = statement.query_map(params![personal_key(user), BOUNDARY_TYPE, version], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
-    let records = rows.collect::<Result<std::collections::HashMap<_, _>, _>>()?;
-    let apply = |role: &str, identity: &mut Value| {
-        if identity["enabled"] != true {
-            return;
+    let rows = statement.query_map(
+        params![personal_key(user), version, BOUNDARY_TYPE, RECEIVER_TYPE],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        },
+    )?;
+    let mut receivers = std::collections::HashMap::new();
+    let mut boundaries = std::collections::HashMap::new();
+    for row in rows {
+        let (kind, key, metadata) = row?;
+        if kind == RECEIVER_TYPE {
+            receivers.insert(key, metadata);
+        } else {
+            boundaries.insert(key, metadata);
         }
+    }
+    let apply = |role: &str, identity: &mut Value| {
+        let apply_boundary = active && identity["enabled"] == true;
         for source in identity
             .get_mut("connections")
             .and_then(Value::as_array_mut)
             .into_iter()
             .flatten()
         {
-            if !needs_boundary(source) {
+            let needs_receiver = needs_receiver_binding(source);
+            if !(needs_receiver || (apply_boundary && needs_boundary(source))) {
                 continue;
             }
-            let Some(record) = records
-                .get(&source_key(role, source))
-                .and_then(|record| serde_json::from_str::<Value>(record).ok())
-            else {
-                continue;
-            };
-            if record["source"] == *source {
-                source["boundary"] = record["boundary"].clone();
-                source.as_object_mut().unwrap().remove("resumePending");
+            let key = source_key(role, source);
+            if needs_receiver {
+                if let Some(record) = matching_record(receivers.get(&key), source) {
+                    *source = record["bound"].clone();
+                }
+            }
+            if apply_boundary && needs_boundary(source) {
+                if let Some(record) = matching_record(boundaries.get(&key), source) {
+                    source["boundary"] = record["boundary"].clone();
+                    source.as_object_mut().unwrap().remove("resumePending");
+                }
             }
         }
     };
@@ -108,16 +138,22 @@ pub(super) fn project(
     Ok(())
 }
 
+fn matching_record(record: Option<&String>, source: &Value) -> Option<Value> {
+    let record = serde_json::from_str::<Value>(record?).ok()?;
+    (record["source"] == *source).then_some(record)
+}
+
 pub(super) fn remove_previous_versions(
     connection: &Connection,
     user: i64,
     version: &Value,
 ) -> Result<(), TaskRuntimeError> {
     connection.execute(
-        "DELETE FROM loop_items WHERE parent_id=?1 AND resource_type=?2 AND version<>?3",
+        "DELETE FROM loop_items WHERE parent_id=?1 AND resource_type IN (?2,?3) AND version<>?4",
         params![
             personal_key(user),
             BOUNDARY_TYPE,
+            RECEIVER_TYPE,
             version.as_i64().unwrap_or_default()
         ],
     )?;
@@ -134,10 +170,28 @@ impl LocalTaskStore {
             return Ok(false);
         };
         Ok(self.connection()?.query_row(
-            "SELECT COALESCE((SELECT json_extract(metadata,'$.version') IS ?2
-              AND json_extract(metadata,'$.lifecycle.status') IS NULL
+            "SELECT COALESCE((SELECT CASE WHEN status IS NULL THEN
+              json_extract(metadata,'$.version') IS ?2 AND json_extract(metadata,'$.lifecycle.status') IS NULL
+              ELSE version=?2 AND status='active' END
               FROM loop_items WHERE id=?1 AND resource_type='personal_stand_in'), ?2=0)",
             params![personal_key(user), version],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn current_pending_stand_in_receiver(
+        &self,
+        user: i64,
+        role: &str,
+        source: &Value,
+        version: &Value,
+    ) -> Result<bool, TaskRuntimeError> {
+        let key = source_key(role, source);
+        Ok(self.connection()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM loop_items WHERE id=?1 AND resource_type='personal_stand_in'
+              AND version=?2 AND status='active')
+              AND NOT EXISTS(SELECT 1 FROM loop_items WHERE id=?3 AND version=?2)",
+            params![personal_key(user), version.as_i64(), receiver_key(user, &key)],
             |row| row.get(0),
         )?)
     }
@@ -212,23 +266,25 @@ impl LocalTaskStore {
         Ok(())
     }
 
-    /// The receiver already exists upstream. Record its identifiers without touching user drafts.
+    /// Publish a receiver for the grant from an observed configuration revision.
     pub fn save_stand_in_receiver_binding(
         &self,
         user: i64,
-        role_index: Option<usize>,
-        source_index: usize,
-        version: &Value,
+        role: &str,
         source: &Value,
+        version: &Value,
+        bound: &Value,
     ) -> Result<bool, TaskRuntimeError> {
-        let role =
-            role_index.map_or_else(|| "$.primary".into(), |index| format!("$.roles[{index}]"));
-        let path = format!("{role}.connections[{source_index}]");
+        let key = source_key(role, source);
         Ok(self.connection()?.execute(
-            "UPDATE loop_items SET metadata=json_replace(metadata,?3,json(?4)),updated_at=?5
-             WHERE id=?1 AND resource_type='personal_stand_in' AND json_extract(metadata,'$.version')=?2
-               AND json_type(metadata,?3)='object'",
-            params![personal_key(user), version.as_i64(), path, source.to_string(), now()],
+            "INSERT INTO loop_items(id,resource_type,parent_id,name,version,metadata,created_at,updated_at)
+             SELECT ?1,?2,id,?4,?5,?6,?7,?7 FROM loop_items
+              WHERE id=?3 AND resource_type='personal_stand_in' AND version=?5
+                AND status IS NOT NULL
+             ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,version=excluded.version,
+              updated_at=excluded.updated_at WHERE loop_items.version<>excluded.version",
+            params![receiver_key(user, &key), RECEIVER_TYPE, personal_key(user), key, version.as_i64(),
+                    json!({"source":source,"bound":bound}).to_string(), now()],
         )? != 0)
     }
 }
@@ -246,10 +302,12 @@ fn write_ordered_record(
         "INSERT INTO loop_items(id, resource_type, parent_id, name, version, metadata, created_at, updated_at)
          SELECT ?1, ?2, id, ?4, ?5, ?6, ?7, ?7 FROM loop_items
           WHERE id=?3 AND resource_type='personal_stand_in'
-            AND json_extract(metadata,'$.version')=?5
-            AND json_extract(metadata,'$.lifecycle.status') IS NULL
+            AND (CASE WHEN status IS NULL THEN json_extract(metadata,'$.version')=?5
+                 AND json_extract(metadata,'$.lifecycle.status') IS NULL
+                 ELSE version=?5 AND status='active' END)
          ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,version=excluded.version,
-          updated_at=excluded.updated_at WHERE json_type(loop_items.metadata,'$.boundary') IS NULL",
+          updated_at=excluded.updated_at WHERE loop_items.version<>excluded.version
+            OR json_type(loop_items.metadata,'$.boundary') IS NULL",
         params![record_key(user, &key), BOUNDARY_TYPE, personal_key(user), key, version.as_i64(),
                 metadata.to_string(), now()],
     )? != 0)
