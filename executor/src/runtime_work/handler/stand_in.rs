@@ -508,8 +508,24 @@ impl RuntimeWorkRpcHandler {
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
+                // Local Issue feedback runs independently so cloud outages or
+                // slow remote requests never delay local delivery.
+                if let Err(error) = handler.collect_local_stand_in_issue_events().await {
+                    log_executor_event(
+                        "Local Stand-in Issue event collection failed",
+                        &[("code", error.code)],
+                    );
+                }
+            }
+        });
+        let handler = self.clone();
+        runtime.spawn(async move {
+            let mut interval = tokio::time::interval(issue_poll_interval);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
                 // Cloud outages must not delay local assignment polling or receipts.
-                if let Err(error) = handler.collect_stand_in_issue_events().await {
+                if let Err(error) = handler.collect_remote_stand_in_issue_events().await {
                     log_executor_event(
                         "Stand-in Issue event collection failed",
                         &[("code", error.code)],

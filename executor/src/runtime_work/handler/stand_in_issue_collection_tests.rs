@@ -272,6 +272,7 @@ async fn combined_issue_poll_preserves_independent_checkpoints_and_legacy_reply_
         .read_exact_issue_comment_event(52, "issue", "denied")
         .await
         .is_err());
+    assert_eq!(*fallback_cursors.lock().unwrap(), vec![0, 8]);
     assert!(
         unexpected.lock().unwrap().is_empty(),
         "Normal combined polls and exact lookups must not use another route"

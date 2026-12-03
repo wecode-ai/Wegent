@@ -579,31 +579,14 @@ impl LocalTaskStore {
                     && old["status"] == "active"
             })
             .ok_or_else(|| invalid("The follow changed or ended"))?;
-        let mut next = old.clone();
-        next["taskId"] = json!(task);
-        if let Some(fields) = next.as_object_mut() {
-            fields.remove("orphanedAt");
-        }
-        let next_id = Self::issue_comment_subscription_id(&next);
-        next["id"] = json!(next_id);
-        if let Some(active) =
-            read(&tx, &next_id, SUBSCRIPTION)?.filter(|record| record["status"] == "active")
-        {
-            let cursor = active["cursor"]
-                .as_i64()
-                .unwrap_or_default()
-                .min(next["cursor"].as_i64().unwrap_or_default());
-            next = active;
-            next["cursor"] = json!(cursor);
-        }
-        write(&tx, SUBSCRIPTION, &next)?;
         let user = old["userId"]
             .as_i64()
             .ok_or_else(|| invalid("Missing follow owner"))?;
         let device = old["deviceId"]
             .as_str()
             .ok_or_else(|| invalid("Missing follow device"))?;
-        for mut feedback in list(&tx, FEEDBACK, user, device, Some("pending"))? {
+        let mut matching_feedback = Vec::new();
+        for feedback in list(&tx, FEEDBACK, user, device, Some("pending"))? {
             if !feedback["subscriptions"]
                 .as_array()
                 .is_some_and(|witnesses| {
@@ -614,6 +597,36 @@ impl LocalTaskStore {
             {
                 continue;
             }
+            if let Some(batch_id) = feedback["batchId"].as_str() {
+                if read(&tx, batch_id, BATCH)?.is_some_and(|batch| batch["status"] == "claimed") {
+                    return Err(invalid(
+                        "Pending feedback delivery is still in progress; retry after it settles",
+                    ));
+                }
+            }
+            matching_feedback.push(feedback);
+        }
+        let mut next = old.clone();
+        next["taskId"] = json!(task);
+        if let Some(fields) = next.as_object_mut() {
+            fields.remove("orphanedAt");
+        }
+        let next_id = Self::issue_comment_subscription_id(&next);
+        next["id"] = json!(next_id);
+        if let Some(active) =
+            read(&tx, &next_id, SUBSCRIPTION)?.filter(|record| record["status"] == "active")
+        {
+            let cursor = match (active["cursor"].as_i64(), next["cursor"].as_i64()) {
+                (Some(a), Some(b)) => json!(a.min(b)),
+                (Some(a), None) => json!(a),
+                (None, Some(b)) => json!(b),
+                (None, None) => Value::Null,
+            };
+            next = active;
+            next["cursor"] = cursor;
+        }
+        write(&tx, SUBSCRIPTION, &next)?;
+        for mut feedback in matching_feedback {
             let id = record_id(
                 FEEDBACK,
                 json!([user, device, task, feedback["event"]["commentId"]]),

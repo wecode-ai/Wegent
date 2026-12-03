@@ -418,15 +418,16 @@ fn feedback_binding(feedback: &Value) -> String {
     }
 }
 
+enum FeedbackDelivery {
+    Delivered,
+    Queued,
+    Deferred,
+    Terminal(&'static str),
+}
+
 impl RuntimeWorkRpcHandler {
-    pub(super) async fn collect_stand_in_issue_events(&self) -> Result<(), AppIpcError> {
-        let gate = self.task_send_gate("stand-in-issue-event-collection");
-        let _guard = gate.lock().await;
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
-        let settings = store
-            .all_personal_stand_ins(&self.device_id)
-            .map_err(settings_error)?;
-        let users: Vec<_> = settings
+    fn eligible_issue_feedback_users(&self, settings: &[Value]) -> Vec<(i64, Vec<Value>)> {
+        settings
             .iter()
             .filter_map(|settings| {
                 let user = settings["userId"].as_i64()?;
@@ -441,48 +442,81 @@ impl RuntimeWorkRpcHandler {
                     .collect();
                 Some((user, roles))
             })
-            .collect();
+            .collect()
+    }
+
+    pub(super) async fn collect_local_stand_in_issue_events(&self) -> Result<(), AppIpcError> {
+        let gate = self.task_send_gate("stand-in-issue-event-collection:local");
+        let _guard = gate.lock().await;
+        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let settings = store
+            .all_personal_stand_ins(&self.device_id)
+            .map_err(settings_error)?;
+        let users = self.eligible_issue_feedback_users(&settings);
         let mut inbox = None;
-        // Local feedback is durable before any remote connection check or
-        // scope discovery. There is still only one Issue event collection tick.
-        for local in [true, false] {
-            if !local {
-                inbox = match self.issue_inbox(&store, &settings).await {
-                    Ok(inbox) => inbox,
-                    Err(error) => {
-                        log_executor_event(
-                            "Issue inbox collection deferred",
-                            &[("code", error.code)],
-                        );
-                        None
-                    }
-                };
+        for (user, roles) in &users {
+            if let Err(error) = self
+                .collect_stand_in_issue_feedback(&store, *user, roles, true, &mut inbox)
+                .await
+            {
+                log_executor_event("Issue comment collection deferred", &[("code", error.code)]);
             }
-            for (user, roles) in &users {
-                if let Err(error) = self
-                    .collect_stand_in_issue_feedback(&store, *user, roles, local, &mut inbox)
-                    .await
-                {
-                    log_executor_event(
-                        "Issue comment collection deferred",
-                        &[("code", error.code)],
-                    );
-                }
+        }
+        for (user, roles) in users {
+            if let Err(error) = self
+                .flush_issue_feedback(&store, user, &roles, Some(true))
+                .await
+            {
+                log_executor_event("Issue comment delivery deferred", &[("code", error.code)]);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn collect_remote_stand_in_issue_events(&self) -> Result<(), AppIpcError> {
+        let gate = self.task_send_gate("stand-in-issue-event-collection:remote");
+        let _guard = gate.lock().await;
+        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let settings = store
+            .all_personal_stand_ins(&self.device_id)
+            .map_err(settings_error)?;
+        let users = self.eligible_issue_feedback_users(&settings);
+        let mut inbox = match self.issue_inbox(&store, &settings).await {
+            Ok(inbox) => inbox,
+            Err(error) => {
+                log_executor_event("Issue inbox collection deferred", &[("code", error.code)]);
+                None
+            }
+        };
+        for (user, roles) in &users {
+            if let Err(error) = self
+                .collect_stand_in_issue_feedback(&store, *user, roles, false, &mut inbox)
+                .await
+            {
+                log_executor_event("Issue comment collection deferred", &[("code", error.code)]);
             }
         }
         // With no cloud comment consumers, the original inbox GET is the only
-        // request. Local comment collection also works without a cloud inbox.
+        // request. Local comment collection runs independently without a cloud inbox.
         if let Some(inbox) = inbox {
             if let Err(error) = self.collect_issue_inbox(&store, &inbox).await {
                 log_executor_event("Issue inbox collection deferred", &[("code", error.code)]);
             }
         }
         for (user, roles) in users {
-            if let Err(error) = self.flush_issue_feedback(&store, user, &roles).await {
+            if let Err(error) = self
+                .flush_issue_feedback(&store, user, &roles, Some(false))
+                .await
+            {
                 log_executor_event("Issue comment delivery deferred", &[("code", error.code)]);
             }
         }
         Ok(())
+    }
+
+    pub(super) async fn collect_stand_in_issue_events(&self) -> Result<(), AppIpcError> {
+        self.collect_local_stand_in_issue_events().await?;
+        self.collect_remote_stand_in_issue_events().await
     }
 
     async fn collect_stand_in_issue_feedback(
@@ -654,7 +688,7 @@ impl RuntimeWorkRpcHandler {
             event["sequence"]
                 .as_i64()
                 .is_some_and(|sequence| sequence > after)
-                && (subscription["scope"] == "explicit"
+                && ((subscription["scope"] == "explicit" && !subscription["cursor"].is_null())
                     || event_after(event, &subscription["activation"]))
         }) {
             let delivery = if subscription["scope"] == "explicit" {
@@ -683,6 +717,7 @@ impl RuntimeWorkRpcHandler {
         store: &LocalTaskStore,
         user: i64,
         roles: &[Value],
+        local_only: Option<bool>,
     ) -> Result<(), AppIpcError> {
         let pending = store
             .pending_issue_feedback(user, &self.device_id)
@@ -695,6 +730,11 @@ impl RuntimeWorkRpcHandler {
             .collect();
         let mut dispatched = std::collections::HashSet::new();
         for feedback in &pending {
+            if let Some(local) = local_only {
+                if (feedback["event"]["projectStore"] == "local") != local {
+                    continue;
+                }
+            }
             let Some(task) = feedback["taskId"].as_str() else {
                 continue;
             };
@@ -744,14 +784,19 @@ impl RuntimeWorkRpcHandler {
                 }
             }
             match result {
-                Ok(true) => {
+                Ok(FeedbackDelivery::Delivered) => {
                     store
                         .settle_issue_feedback(id, "delivered")
                         .map_err(settings_error)?;
                     dispatched.insert(task.to_owned());
                 }
-                Ok(false) => {
+                Ok(FeedbackDelivery::Queued | FeedbackDelivery::Deferred) => {
                     dispatched.insert(task.to_owned());
+                }
+                Ok(FeedbackDelivery::Terminal(status)) => {
+                    store
+                        .settle_issue_feedback(id, status)
+                        .map_err(settings_error)?;
                 }
                 Err(error)
                     if matches!(
@@ -768,8 +813,15 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
-        self.flush_issue_feedback_batches(store, user, roles, &pending, &mut dispatched)
-            .await?;
+        self.flush_issue_feedback_batches_for(
+            store,
+            user,
+            roles,
+            &pending,
+            local_only,
+            &mut dispatched,
+        )
+        .await?;
         Ok(())
     }
 
@@ -780,8 +832,39 @@ impl RuntimeWorkRpcHandler {
         role: &Value,
         subscription: &Value,
         feedback: &Value,
-    ) -> Result<bool, AppIpcError> {
+    ) -> Result<FeedbackDelivery, AppIpcError> {
         let task = super::stand_in_tasks::required(feedback, "taskId")?;
+        let event = &feedback["event"];
+        let source = event_source(event);
+        // Resolve an already-submitted command before checking busy state or
+        // current grants so queued turns settle only after native input starts.
+        if let Some(link) = self.local_task_link(task) {
+            let origin = &link.runtime_handle["origin"];
+            let canonical = canonical_source(origin, &source);
+            let command = follow_command(task, feedback, canonical);
+            match self
+                .command_receipt(json!({"taskId":task,"commandId":command,"userId":user}))
+                .await
+            {
+                Ok(receipt) => match batch::feedback_receipt(&receipt) {
+                    batch::FeedbackReceipt::Delivered => {
+                        if canonical {
+                            let binding = json!({"humanAssignmentId":feedback_binding(feedback)});
+                            self.record_stand_in_issue_wakeup(task, &binding);
+                        }
+                        return Ok(FeedbackDelivery::Delivered);
+                    }
+                    batch::FeedbackReceipt::Queued | batch::FeedbackReceipt::Unresolved => {
+                        return Ok(FeedbackDelivery::Queued);
+                    }
+                    batch::FeedbackReceipt::Terminal(status) => {
+                        return Ok(FeedbackDelivery::Terminal(status));
+                    }
+                },
+                Err(error) if error.code != "not_found" => return Err(error),
+                Err(_) => {}
+            }
+        }
         if self.store.is_deleted_archived_task_id(task)
             || self.local_task_link(task).is_some_and(|link| {
                 link.status == "archived"
@@ -789,10 +872,8 @@ impl RuntimeWorkRpcHandler {
                     || link.interaction_status.is_some()
             })
         {
-            return Ok(false);
+            return Ok(FeedbackDelivery::Deferred);
         }
-        let event = &feedback["event"];
-        let source = event_source(event);
         // An open follow never supplies permission to read after revocation.
         let issue = self.read_feedback_issue(store, user, &source).await?;
         if self.close_terminal_issue_follow(store, subscription, &issue["status"])? {
@@ -809,30 +890,35 @@ impl RuntimeWorkRpcHandler {
             .as_ref()
             .filter(|_| settings["lifecycle"]["status"].is_null())
         else {
-            return Ok(false);
+            return Ok(FeedbackDelivery::Deferred);
         };
         let gate = self.task_send_gate(&format!("stand-in-start:{task}"));
         let guard = gate.lock().await;
         if self.store.is_deleted_archived_task_id(task) {
             // The old native conversation cannot be recovered implicitly. A
             // user may move its unread feedback through resume_issue_feedback.
-            return Ok(false);
+            return Ok(FeedbackDelivery::Deferred);
         }
         let Some(link) = self.local_task_link(task) else {
             drop(guard);
             if subscription["scope"] == "explicit" {
-                return Ok(false);
+                return Ok(FeedbackDelivery::Deferred);
             }
-            return Box::pin(
+            return if Box::pin(
                 self.dispatch_passive_issue_feedback(store, user, role, feedback, &issue),
             )
-            .await;
+            .await?
+            {
+                Ok(FeedbackDelivery::Delivered)
+            } else {
+                Ok(FeedbackDelivery::Deferred)
+            };
         };
         if link.status == "archived"
             || self.is_busy_local_task(task)
             || link.interaction_status.is_some()
         {
-            return Ok(false);
+            return Ok(FeedbackDelivery::Deferred);
         }
         if !task_owner(&link, user, role_id) {
             return Err(denied("Issue feedback conversation ownership changed"));
@@ -848,7 +934,7 @@ impl RuntimeWorkRpcHandler {
                 .as_array()
                 .is_some_and(|accepted| accepted.contains(&binding["humanAssignmentId"]))
         {
-            return Ok(true);
+            return Ok(FeedbackDelivery::Delivered);
         }
         if subscription["scope"] != "explicit" {
             // Recheck the effective grant at dequeue, not only when collecting.
@@ -877,18 +963,20 @@ impl RuntimeWorkRpcHandler {
             .command_receipt(json!({"taskId":task,"commandId":command,"userId":user}))
             .await
         {
-            Ok(receipt)
-                if matches!(
-                    receipt["state"].as_str(),
-                    Some("queued" | "dispatching" | "started" | "settled")
-                ) =>
-            {
-                if canonical {
-                    self.record_stand_in_issue_wakeup(task, &binding);
+            Ok(receipt) => match batch::feedback_receipt(&receipt) {
+                batch::FeedbackReceipt::Delivered => {
+                    if canonical {
+                        self.record_stand_in_issue_wakeup(task, &binding);
+                    }
+                    return Ok(FeedbackDelivery::Delivered);
                 }
-                return Ok(true);
-            }
-            Ok(_) => return Ok(false),
+                batch::FeedbackReceipt::Queued | batch::FeedbackReceipt::Unresolved => {
+                    return Ok(FeedbackDelivery::Queued);
+                }
+                batch::FeedbackReceipt::Terminal(status) => {
+                    return Ok(FeedbackDelivery::Terminal(status));
+                }
+            },
             Err(error) if error.code != "not_found" => return Err(error),
             Err(_) => {}
         }
@@ -918,16 +1006,36 @@ impl RuntimeWorkRpcHandler {
             .bind_issue_feedback_batch_command(feedback["id"].as_str().unwrap_or_default(), task)
             .map_err(settings_error)?
         {
-            return Ok(false);
+            return Ok(FeedbackDelivery::Deferred);
         }
         let result = self.send_message(payload).await?;
         if result["accepted"] == true || result["success"] == true && result["queued"] == true {
+            if let Ok(receipt) = self
+                .command_receipt(json!({"taskId":task,"commandId":command,"userId":user}))
+                .await
+            {
+                return Ok(match batch::feedback_receipt(&receipt) {
+                    batch::FeedbackReceipt::Delivered => {
+                        if canonical {
+                            self.record_stand_in_issue_wakeup(task, &binding);
+                        }
+                        FeedbackDelivery::Delivered
+                    }
+                    batch::FeedbackReceipt::Queued | batch::FeedbackReceipt::Unresolved => {
+                        FeedbackDelivery::Queued
+                    }
+                    batch::FeedbackReceipt::Terminal(status) => FeedbackDelivery::Terminal(status),
+                });
+            }
+            if result["queued"] == true {
+                return Ok(FeedbackDelivery::Queued);
+            }
             if canonical {
                 self.record_stand_in_issue_wakeup(task, &binding);
             }
-            Ok(true)
+            Ok(FeedbackDelivery::Delivered)
         } else {
-            Ok(false)
+            Ok(FeedbackDelivery::Deferred)
         }
     }
 }

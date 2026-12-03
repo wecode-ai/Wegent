@@ -60,12 +60,17 @@ fn inquiry_collector_source(source: &Value) -> Value {
 }
 
 fn observed_event_matches(record: &Value, event: &Value) -> bool {
+    let cutoff = match record.get("send_started_at") {
+        Some(Value::Null) => return false,
+        Some(value) => value.as_i64().unwrap_or(i64::MAX),
+        None => record["started_at"].as_i64().unwrap_or(i64::MAX),
+    };
     event["eventType"] == "message.received"
         && event["senderId"] == record["recipient_id"]
         && event["isOwn"] != true
         && event["id"].is_string()
         && super::super::super::stand_in_ingress::message_time(&event["at"])
-            .is_ok_and(|at| at >= record["started_at"].as_i64().unwrap_or(i64::MAX))
+            .is_ok_and(|at| at >= cutoff)
         && (record["conversation_id"].is_null()
             || event["conversationId"] == record["conversation_id"])
 }
@@ -690,7 +695,7 @@ impl RuntimeWorkRpcHandler {
         let (observation_id, _, _) = self.attach_event_observation(&mut collector_source).await?;
         collector_source["name"] = source["name"].clone();
         source = collector_source;
-        let mut record = json!({"owner_key":key,"user_id":identity.user,"role_id":role["id"],"task_id":identity.task_id,"device_id":self.device_id,"request_id":request,"intent":intent,"source":source,"recipient_id":recipient,"conversation_id":null,"message_id":null,"observation_id":observation_id,"started_at":started,"expires_at":started+TTL_MS,"status":"submitting","feedback":[],"inflight":null,"owning_goal":owning_goal});
+        let mut record = json!({"owner_key":key,"user_id":identity.user,"role_id":role["id"],"task_id":identity.task_id,"device_id":self.device_id,"request_id":request,"intent":intent,"source":source,"recipient_id":recipient,"conversation_id":null,"message_id":null,"observation_id":observation_id,"started_at":started,"send_started_at":null,"expires_at":started+TTL_MS,"status":"submitting","feedback":[],"inflight":null,"owning_goal":owning_goal});
         event_store::update(
             &self.event_subscription_path(),
             event_store::Scope::Source(&observation_id),
@@ -731,7 +736,25 @@ impl RuntimeWorkRpcHandler {
             self.mark_inquiry_unsent(&observation_id, &id, "submitting", "failed", &error.code)?;
             return Err(error);
         }
-        let current = self.read_inquiry(&id)?;
+        let current = event_store::update(
+            &self.event_subscription_path(),
+            event_store::Scope::Source(&observation_id),
+            |state| {
+                let sequence = state["observations"][&observation_id]["sequence"].clone();
+                let record = state["inquiries"]
+                    .as_object_mut()
+                    .and_then(|rows| rows.get_mut(&id))
+                    .ok_or_else(|| invalid("Inquiry is no longer collecting"))?;
+                if record["status"] == "submitting" {
+                    let send_started = now_ms().div_euclid(1000) * 1000;
+                    record["send_started_at"] = json!(send_started);
+                    if sequence.is_u64() {
+                        record["after_sequence"] = sequence;
+                    }
+                }
+                Ok(record.clone())
+            },
+        )?;
         if current["status"] != "submitting" {
             return Ok(public_inquiry(&id, &current, false));
         }
@@ -806,6 +829,13 @@ impl RuntimeWorkRpcHandler {
                 let target = rows
                     .get_mut(id)
                     .ok_or_else(|| invalid("Inquiry is no longer collecting"))?;
+                if !matches!(
+                    target["status"].as_str(),
+                    Some("waiting" | "archived" | "deleted" | "recovered")
+                ) || target["expires_at"].as_i64().unwrap_or_default() <= now_ms()
+                {
+                    return Err(invalid("Inquiry is no longer accepting feedback"));
+                }
                 if target["message_id"].is_null() {
                     return Err(invalid(
                         "Await verified send receipt before resolving feedback",

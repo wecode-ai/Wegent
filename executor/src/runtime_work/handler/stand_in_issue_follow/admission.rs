@@ -175,15 +175,7 @@ impl RuntimeWorkRpcHandler {
         let source = event_source(&first["event"]);
         let issue = self.read_feedback_issue(&store, user, &source).await?;
         let origin = request.extra.get("origin").unwrap_or(&Value::Null);
-        let participant = if grants.iter().any(|(_, subscriptions)| {
-            subscriptions
-                .iter()
-                .any(|subscription| needs_participant(&role, &source, subscription))
-        }) {
-            self.is_comment_participant(&store, user, &source).await?
-        } else {
-            false
-        };
+        let mut participant = None;
         let context = IssueFeedbackContext {
             user,
             role: &role,
@@ -197,7 +189,7 @@ impl RuntimeWorkRpcHandler {
                     origin,
                     &feedback,
                     &subscriptions,
-                    participant,
+                    &mut participant,
                 )
                 .await?
                 .is_none()
@@ -215,14 +207,15 @@ impl RuntimeWorkRpcHandler {
         origin: &Value,
         feedback: &Value,
         subscriptions: &[Value],
-        participant: bool,
+        participant: &mut Option<bool>,
     ) -> Result<Option<Value>, AppIpcError> {
         let IssueFeedbackContext { user, role, issue } = context;
         let source = event_source(&feedback["event"]);
         let canonical = canonical_source(origin, &source);
         if canonical && source["store"] == "cloud" && issue["permissions"]["execute"] != true {
-            return Ok(None);
+            return Err(denied("Issue execution permission is unavailable"));
         }
+        let mut needs_lookup = Vec::new();
         for subscription in subscriptions {
             if subscription["scope"] == "explicit" {
                 if self.close_terminal_issue_follow(store, subscription, &issue["status"])? {
@@ -244,13 +237,40 @@ impl RuntimeWorkRpcHandler {
                 }
                 return Ok(Some(subscription.clone()));
             }
+            if needs_participant(role, &source, subscription) {
+                needs_lookup.push(subscription);
+                continue;
+            }
             if self.valid_passive_feedback_with_participant(
                 user,
                 role,
                 subscription,
                 feedback,
                 issue,
-                participant,
+                false,
+            ) {
+                return Ok(Some(subscription.clone()));
+            }
+        }
+        if needs_lookup.is_empty() {
+            return Ok(None);
+        }
+        let is_participant = match *participant {
+            Some(cached) => cached,
+            None => {
+                let value = self.is_comment_participant(store, user, &source).await?;
+                *participant = Some(value);
+                value
+            }
+        };
+        for subscription in needs_lookup {
+            if self.valid_passive_feedback_with_participant(
+                user,
+                role,
+                subscription,
+                feedback,
+                issue,
+                is_participant,
             ) {
                 return Ok(Some(subscription.clone()));
             }

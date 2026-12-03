@@ -229,7 +229,10 @@ impl RuntimeWorkRpcHandler {
             .is_some_and(|source| source != "human")
             && exact.is_none()
         {
-            return Ok(());
+            return Err(AppIpcError::new(
+                "comment_event_unavailable",
+                "Authenticated Issue comment event is unavailable for AI mention",
+            ));
         }
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         let settings = store

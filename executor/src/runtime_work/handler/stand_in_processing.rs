@@ -1097,7 +1097,7 @@ impl RuntimeWorkRpcHandler {
                 _ => None,
             };
             let config = if independent {
-                super::stand_in_personal_issues::personal_issue_role(role, user)
+                super::stand_in_personal_issues::personal_issue_followup_role(role, user)
             } else {
                 self.issue_intake_roles(
                     std::slice::from_ref(role),

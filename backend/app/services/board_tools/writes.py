@@ -291,14 +291,24 @@ def _claim(
         }
         old.status = "expired"
     key = digest([owner, values["operation_key"]])
+    base_payload = digest([name, values])
     payload = (
         digest([name, values, automation_source.model_dump()])
         if automation_source is not None
-        else digest([name, values])
+        else base_payload
     )
     row = db.get(LoopNode, key)
     if row is not None:
-        if row.kind != "board_operation" or row.metadata_json["payload"] != payload:
+        stored_payload = row.metadata_json["payload"]
+        # Pre-change receipts stored only the base payload without source binding.
+        legacy_replay = (
+            automation_source is not None
+            and not row.metadata_json.get("automation_source_bound")
+            and stored_payload == base_payload
+        )
+        if row.kind != "board_operation" or (
+            stored_payload != payload and not legacy_replay
+        ):
             raise failure(
                 "idempotency_conflict", "Operation key has different content", 409
             )
@@ -312,18 +322,21 @@ def _claim(
         }
         for entry in values["items"]
     ]
+    metadata = {
+        "owner": owner,
+        "payload": payload,
+        "request": values,
+        "results": results,
+        "expires_at": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(),
+    }
+    if automation_source is not None:
+        metadata["automation_source_bound"] = True
     row = LoopNode(
         id=key,
         kind="board_operation",
         status="running",
         created_by_user_id=token.user_id,
-        metadata_json={
-            "owner": owner,
-            "payload": payload,
-            "request": values,
-            "results": results,
-            "expires_at": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(),
-        },
+        metadata_json=metadata,
     )
     db.add(row)
     try:

@@ -345,6 +345,25 @@ impl<'a> FeedSource<'a> {
             }
             return Ok(page);
         };
+        // A published comment can briefly revert to pending/streaming during
+        // execution recovery. Hold the feed cursor before it so later comments
+        // cannot advance past it before it completes again.
+        let blocked_at: Option<i64> = connection.query_row(
+            &format!(
+                "SELECT MIN(e.sort_order)
+                 FROM loop_items e
+                 JOIN loop_item_comments c ON c.message_id=json_extract(e.metadata,'$.commentId')
+                    AND c.project_id=json_extract(e.metadata,'$.projectId') AND c.task_id=json_extract(e.metadata,'$.issueId')
+                    AND c.deleted_at IS NULL AND c.status IN ('pending','streaming')
+                 JOIN loop_items i ON i.id=c.task_id AND i.cloud_project_id=c.project_id
+                    AND i.resource_type='task' AND i.deleted_at IS NULL
+                 WHERE {EVENTS} AND {scope}=?1 AND e.sort_order>?2"
+            ),
+            params![self.id, after],
+            |row| row.get(0),
+        )?;
+        let upper_exclusive = blocked_at.unwrap_or(i64::MAX);
+        let effective_newest = blocked_at.map_or(newest, |seq| newest.min(seq - 1));
         let mut statement = connection.prepare(&format!(
             "SELECT c.id,c.message_id,c.client_message_id,c.project_id,c.task_id,
                 c.sender_type,c.sender_id,c.sender_name,c.message_type,c.content,
@@ -364,10 +383,10 @@ impl<'a> FeedSource<'a> {
              LEFT JOIN loop_item_comments parent ON parent.message_id=c.reply_to_message_id
                 AND parent.project_id=c.project_id AND parent.task_id=c.task_id
                 AND parent.deleted_at IS NULL
-             WHERE {EVENTS} AND {scope}=?1 AND e.sort_order>?2
+             WHERE {EVENTS} AND {scope}=?1 AND e.sort_order>?2 AND e.sort_order<?5
              ORDER BY e.sort_order LIMIT ?3"
         ))?;
-        let mut events = statement.query_map(params![self.id, after, limit as i64+1,user], |row| {
+        let mut events = statement.query_map(params![self.id, after, limit as i64+1,user, upper_exclusive], |row| {
             let comment = map_comment(row)?;
             let sequence: i64 = row.get(18)?;
             let parent_type: Option<String> = row.get(19)?;
@@ -416,7 +435,7 @@ impl<'a> FeedSource<'a> {
                 .and_then(|event| event["sequence"].as_i64())
                 .unwrap_or(after)
         } else {
-            newest.max(after)
+            effective_newest.max(after)
         };
         let mut page = json!({"kind":self.kind,"id":self.id,"events":events,"cursor":cursor,"hasMore":has_more,"issueStatus":issue_status});
         if let Some(gap) = gap {

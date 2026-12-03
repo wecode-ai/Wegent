@@ -135,6 +135,11 @@ impl RuntimeWorkRpcHandler {
                     .map_err(settings_error)?;
                 return Ok(json!({"closed":closed,"followId":id}));
             }
+            if record["status"] != "active" {
+                return Err(invalid(
+                    "The follow is closed; call follow_issue to start following again",
+                ));
+            }
             if record["taskId"] == identity.task_id {
                 return Ok(json!({"resumed":true,"followId":id}));
             }
@@ -152,7 +157,12 @@ impl RuntimeWorkRpcHandler {
                 ));
             }
             let source = &record["source"];
-            let query = feed_source(source, &Value::Null, &Value::Null);
+            let since = if record["cursor"].is_null() {
+                &record["activation"]
+            } else {
+                &Value::Null
+            };
+            let query = feed_source(source, &Value::Null, since);
             let result = self
                 .query_issue_comment_feed(
                     &store,
@@ -162,11 +172,8 @@ impl RuntimeWorkRpcHandler {
                     &mut None,
                 )
                 .await?;
-            if result["sources"]
-                .as_array()
-                .and_then(|rows| rows.first())
-                .is_some_and(|row| issue_is_terminal(&row["issueStatus"]))
-            {
+            let feed_row = result["sources"].as_array().and_then(|rows| rows.first());
+            if feed_row.is_some_and(|row| issue_is_terminal(&row["issueStatus"])) {
                 self.close_terminal_issue_follow(
                     &store,
                     &record,
@@ -174,12 +181,17 @@ impl RuntimeWorkRpcHandler {
                 )?;
                 return Err(invalid("The Issue is completed or cancelled"));
             }
-            if !result["sources"]
-                .as_array()
-                .and_then(|rows| rows.first())
-                .is_some_and(|row| row["unavailable"] != true)
-            {
+            if !feed_row.is_some_and(|row| row["unavailable"] != true) {
                 return Err(denied("The followed Issue is unavailable"));
+            }
+            let mut record = record;
+            if record["cursor"].is_null() {
+                if let Some(baseline) = feed_row.and_then(|row| row["cursor"].as_i64()) {
+                    store
+                        .commit_issue_comment_page(&record, baseline, &[], None)
+                        .map_err(settings_error)?;
+                    record["cursor"] = json!(baseline);
+                }
             }
             let resumed = store
                 .rebind_issue_comment_subscription(&record, &identity.task_id)

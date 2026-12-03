@@ -13,7 +13,13 @@ from app.mcp_server.context import get_mcp_context
 from app.mcp_server.tools.decorator import mcp_tool
 from app.schemas.issue_activity_comment import AutomationPublicationSource
 from app.services.board_tools import access, candidates, queries, reads, writes
-from app.services.board_tools.protocol import TOOLS, counts, error_result, validate
+from app.services.board_tools.protocol import (
+    TOOLS,
+    counts,
+    error_result,
+    failure,
+    validate,
+)
 from shared.telemetry.decorators import trace_sync
 
 
@@ -37,7 +43,9 @@ def dispatch(
         try:
             source = AutomationPublicationSource.model_validate(automation_source)
         except ValidationError as error:
-            raise HTTPException(422, "Invalid automation publication source") from error
+            raise failure(
+                "invalid_request", "Invalid automation publication source"
+            ) from error
     with single.SessionLocal() as db:
         if name == "search_board_items":
             return queries.search(db, token, arguments)
@@ -50,7 +58,7 @@ def dispatch(
         if name == "list_spaces":
             rows = queries.discover(db, token, arguments)
             owner = access.identity(db, token)
-            from app.services.board_tools.protocol import digest, failure
+            from app.services.board_tools.protocol import digest
 
             offset = 0
             if arguments.get("cursor"):

@@ -517,20 +517,6 @@ impl RuntimeWorkRpcHandler {
                 )
             ));
         }
-        if let Some(existing) = &existing {
-            let origin = payload["origin"].clone();
-            self.store.update_task(&task_id, |task| {
-                if !task.runtime_handle["standInIssueWakeups"].is_array() {
-                    task.runtime_handle["standInIssueWakeups"] =
-                        json!([existing.runtime_handle["origin"]["humanAssignmentId"]]);
-                }
-                task.runtime_handle["origin"] = origin.clone();
-                task.runtime_handle["executionRequest"]["origin"] = origin;
-            });
-        }
-        if config["manual"] != true {
-            payload["automaticStandIn"] = json!(true);
-        }
         if let Some(id) = config["issueFeedbackId"].as_str() {
             let store = LocalTaskStore::open(self.task_store_path.as_ref())
                 .map_err(super::stand_in::settings_error)?;
@@ -543,6 +529,38 @@ impl RuntimeWorkRpcHandler {
                     "Issue feedback command target changed",
                 ));
             }
+        }
+        if let Some(existing) = &existing {
+            let mut origin = payload["origin"].clone();
+            // When a comment or mention reuses an existing assignment task,
+            // keep the task's assignment identifiers so replies stay addressable.
+            if config["triggerCommentId"].is_string() {
+                let prev = &existing.runtime_handle["origin"];
+                for key in ["humanAssignmentId", "assignmentId", "dispatchId", "roundId"] {
+                    let missing =
+                        origin[key].is_null() || origin[key].as_str().is_some_and(str::is_empty);
+                    let had =
+                        !prev[key].is_null() && !prev[key].as_str().is_some_and(str::is_empty);
+                    if missing && had {
+                        origin[key] = prev[key].clone();
+                    }
+                }
+                if prev["publicConversation"] == true {
+                    origin["publicConversation"] = json!(true);
+                }
+            }
+            payload["origin"] = origin.clone();
+            self.store.update_task(&task_id, |task| {
+                if !task.runtime_handle["standInIssueWakeups"].is_array() {
+                    task.runtime_handle["standInIssueWakeups"] =
+                        json!([existing.runtime_handle["origin"]["humanAssignmentId"]]);
+                }
+                task.runtime_handle["origin"] = origin.clone();
+                task.runtime_handle["executionRequest"]["origin"] = origin;
+            });
+        }
+        if config["manual"] != true {
+            payload["automaticStandIn"] = json!(true);
         }
         // A binding reserves ownership, not completion. Keep it on failure so
         // reconciliation can resume the same task without a compensating DELETE.

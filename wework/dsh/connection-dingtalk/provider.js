@@ -525,7 +525,8 @@ async function readMessagePage(ctx, source, window, ownId) {
 async function readCollectedMessagePage(ctx, source, window, ownId, { tool, args }, options) {
   if (source.kind !== 'group') {
     const response = await readTool(ctx, tool, args)
-    if (source.inquiryScope === true) validateInquiryMessagePage(response, args.conversationIds)
+    if (source.inquiryScope === true)
+      validateInquiryMessagePage(response, args.conversationIds, source.kind)
     return messagePage(source, response, ownId, window.cursor, options)
   }
 
@@ -542,7 +543,8 @@ async function readCollectedMessagePage(ctx, source, window, ownId, { tool, args
   let page
   try {
     const response = await readTool(ctx, tool, args)
-    if (source.inquiryScope === true) validateInquiryMessagePage(response, args.conversationIds)
+    if (source.inquiryScope === true)
+      validateInquiryMessagePage(response, args.conversationIds, source.kind)
     const conversations = response.result?.conversationMessagesList
     returned = Array.isArray(conversations)
       ? conversations.map(conversation => ({
@@ -698,12 +700,17 @@ export function normalizeMessages(source, response, ownId, selfConversationId, o
   return events
 }
 
-function validateInquiryMessagePage(response, conversationId) {
+function validateInquiryMessagePage(response, conversationId, kind) {
   const scoped = verifyScopedMessagePage(response, conversationId)
+  const expectSingle = kind === 'direct' ? true : kind === 'group' ? false : null
   if (
     (!scoped && response.success !== true) ||
     response.result?.conversationMessagesList?.some(
-      row => row.openConversationId !== conversationId
+      row =>
+        row.openConversationId !== conversationId ||
+        (expectSingle !== null &&
+          typeof row.singleChat === 'boolean' &&
+          row.singleChat !== expectSingle)
     )
   )
     throw invalid('DingTalk inquiry read did not verify its exact conversation')

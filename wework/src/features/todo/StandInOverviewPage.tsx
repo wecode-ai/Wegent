@@ -892,7 +892,11 @@ export function StandInOverviewPage({
                 type="button"
                 data-testid="stand-in-details-open"
                 ref={detailsTrigger}
-                aria-label={feedbackSummary ?? t('standIn.workspace.details_title')}
+                aria-label={
+                  feedbackSummary
+                    ? `${t('standIn.workspace.details_title')} (${feedbackSummary})`
+                    : t('standIn.workspace.details_title')
+                }
                 aria-haspopup="dialog"
                 aria-expanded={!!detailsAnchor}
                 disabled={(!state.saved && state.loading) || state.saving}

@@ -197,7 +197,10 @@ fn comment_modes_keep_distinct_activation_boundaries_and_do_not_replay_on_expans
         issue_comment_mode_enabled_after(&all, "projectCommentMode", "following"),
         Some(OLD)
     );
-    assert!(issue_comment_mode_enabled_after(&all, "projectCommentMode", "all").is_some());
+    assert!(
+        issue_comment_mode_enabled_after(&all, "projectCommentMode", "all")
+            .is_some_and(|cutoff| cutoff > OLD)
+    );
     assert!(issue_comment_mode_enabled_after(&all, "participatingCommentMode", "all").is_none());
 
     let mut narrowed = all.clone();
@@ -214,9 +217,9 @@ fn comment_modes_keep_distinct_activation_boundaries_and_do_not_replay_on_expans
     stamp_project_enabled(&mut disabled, &all);
     assert!(disabled.get("issueCommentBoundaries").is_none());
     stamp_project_enabled(&mut following, &disabled);
-    assert_ne!(
-        issue_comment_mode_enabled_after(&following, "projectCommentMode", "following"),
-        Some(OLD)
+    assert!(
+        issue_comment_mode_enabled_after(&following, "projectCommentMode", "following")
+            .is_some_and(|cutoff| cutoff > OLD)
     );
 }
 

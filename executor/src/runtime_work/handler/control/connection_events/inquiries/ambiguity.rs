@@ -12,8 +12,7 @@ pub(super) fn capture_candidates(
         .filter(|(_, record)| {
             record["observation_id"] == source
                 && record["source"]["kind"] == "direct"
-                && is_collecting(record)
-                && record["expires_at"].as_i64().unwrap_or_default() > now
+                && (is_collecting(record) || record["status"] == "expired")
         })
         .collect();
     entries
@@ -24,9 +23,14 @@ pub(super) fn capture_candidates(
                 return None;
             }
             let id = event["id"].as_str()?;
+            let event_at =
+                super::super::super::stand_in_ingress::message_time(&event["at"]).unwrap_or(now);
             let candidates: Vec<_> = direct
                 .iter()
-                .filter(|(_, record)| observed_event_matches(record, event))
+                .filter(|(_, record)| {
+                    record["expires_at"].as_i64().unwrap_or_default() > event_at
+                        && observed_event_matches(record, event)
+                })
                 .map(|(id, _)| id.to_string())
                 .collect();
             (candidates.len() > 1).then(|| (id.to_owned(), candidates))

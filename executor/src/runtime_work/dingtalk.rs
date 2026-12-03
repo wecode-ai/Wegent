@@ -27,7 +27,7 @@ pub(crate) async fn reply_send_status(profile: &str, task_id: &str) -> Result<Va
         "json",
     ]
     .map(str::to_owned);
-    run_inquiry_cli(&args).await
+    run_inquiry_cli(profile, &args).await
 }
 
 pub(crate) fn status_matches_reply(status: &Value, thread: &str, native_id: &str) -> bool {
@@ -43,15 +43,18 @@ pub(crate) async fn send_inquiry(
     text: &str,
     uuid: &str,
 ) -> Result<Value, AppIpcError> {
+    let profile = required(source, "profile")?;
     let args = inquiry_arguments(source, recipient, text, uuid)?;
-    run_inquiry_cli(&args).await
+    run_inquiry_cli(profile, &args).await
 }
 
-async fn run_inquiry_cli(args: &[String]) -> Result<Value, AppIpcError> {
+async fn run_inquiry_cli(profile: &str, args: &[String]) -> Result<Value, AppIpcError> {
     #[cfg(test)]
-    if let Some(fixture) = inquiry_cli_fixture::get(args) {
+    if let Some(fixture) = inquiry_cli_fixture::get(profile) {
         return fixture(args.to_vec()).await;
     }
+    #[cfg(not(test))]
+    let _ = profile;
     super::local_connector_auth::run_declared_plugin_tool("dingtalk", "dws", args).await
 }
 
@@ -59,6 +62,7 @@ async fn run_inquiry_cli(args: &[String]) -> Result<Value, AppIpcError> {
 pub(crate) mod inquiry_cli_fixture {
     use super::*;
     use futures_util::future::BoxFuture;
+    use std::collections::hash_map::Entry;
     use std::sync::{Arc, Mutex, OnceLock};
 
     type Transport =
@@ -75,15 +79,18 @@ pub(crate) mod inquiry_cli_fixture {
         }
     }
     pub(crate) fn install(profile: &str, transport: Transport) -> Guard {
-        assert!(fixtures()
-            .lock()
-            .unwrap()
-            .insert(profile.into(), transport)
-            .is_none());
+        let mut map = fixtures().lock().unwrap();
+        match map.entry(profile.into()) {
+            Entry::Vacant(slot) => {
+                slot.insert(transport);
+            }
+            Entry::Occupied(_) => {
+                panic!("Duplicate DingTalk inquiry fixture registration for profile {profile}");
+            }
+        }
         Guard(profile.into())
     }
-    pub(super) fn get(args: &[String]) -> Option<Transport> {
-        let profile = args.windows(2).find(|pair| pair[0] == "--profile")?[1].as_str();
+    pub(super) fn get(profile: &str) -> Option<Transport> {
         fixtures().lock().unwrap().get(profile).cloned()
     }
 }

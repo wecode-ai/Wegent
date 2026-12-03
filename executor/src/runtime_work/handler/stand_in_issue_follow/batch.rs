@@ -2,14 +2,14 @@
 use super::*;
 
 #[derive(Debug, PartialEq, Eq)]
-enum FeedbackReceipt {
+pub(super) enum FeedbackReceipt {
     Delivered,
     Queued,
     Terminal(&'static str),
     Unresolved,
 }
 
-fn feedback_receipt(receipt: &Value) -> FeedbackReceipt {
+pub(super) fn feedback_receipt(receipt: &Value) -> FeedbackReceipt {
     if !receipt["native"].is_null() {
         return FeedbackReceipt::Delivered;
     }
@@ -99,18 +99,21 @@ fn batch_message(records: &[Value]) -> String {
 }
 
 impl RuntimeWorkRpcHandler {
-    pub(super) async fn flush_issue_feedback_batches(
+    pub(super) async fn flush_issue_feedback_batches_for(
         &self,
         store: &LocalTaskStore,
         user: i64,
         roles: &[Value],
         pending: &[Value],
+        local_only: Option<bool>,
         dispatched: &mut HashSet<String>,
     ) -> Result<(), AppIpcError> {
         let batches = store
             .pending_issue_feedback_batches(user, &self.device_id)
             .map_err(settings_error)?;
-        for batch in batches {
+        for batch in batches.into_iter().filter(|batch| {
+            local_only.is_none_or(|local| (batch["source"]["store"] == "local") == local)
+        }) {
             let task = batch["taskId"].as_str().unwrap_or_default();
             if dispatched.insert(task.into()) {
                 if let Err(error) = self
@@ -126,6 +129,11 @@ impl RuntimeWorkRpcHandler {
             chrono::Utc::now().timestamp_millis(),
             aggregation_ms(),
         ) {
+            if let Some(local) = local_only {
+                if (records[0]["event"]["projectStore"] == "local") != local {
+                    continue;
+                }
+            }
             let first = &records[0];
             let task = first["taskId"].as_str().unwrap_or_default().to_owned();
             let link = self.local_task_link(&task);
@@ -186,6 +194,19 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(super) async fn flush_issue_feedback_batches(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+        roles: &[Value],
+        pending: &[Value],
+        dispatched: &mut HashSet<String>,
+    ) -> Result<(), AppIpcError> {
+        self.flush_issue_feedback_batches_for(store, user, roles, pending, None, dispatched)
+            .await
+    }
+
     fn feedback_batch_task(&self, batch: &Value) -> String {
         if let Some(task) = batch["commandTask"].as_str() {
             return task.to_owned();
@@ -243,6 +264,11 @@ impl RuntimeWorkRpcHandler {
                         }
                         store
                             .finish_issue_feedback_batch(id, "delivered", &[])
+                            .map_err(settings_error)?;
+                    }
+                    FeedbackReceipt::Terminal(_) if batch["rejected"] == true => {
+                        store
+                            .finish_issue_feedback_batch(id, "released", &[])
                             .map_err(settings_error)?;
                     }
                     FeedbackReceipt::Terminal(status) => {
@@ -357,7 +383,7 @@ impl RuntimeWorkRpcHandler {
             // ledger. Resolve those before creating a new aggregate command.
             if canonical {
                 match self.canonical_feedback_legacy_receipt(&task, record, link.as_ref()) {
-                    Some(FeedbackReceipt::Delivered | FeedbackReceipt::Queued) => {
+                    Some(FeedbackReceipt::Delivered) => {
                         duplicates.push(member.to_owned());
                         continue;
                     }
@@ -365,23 +391,14 @@ impl RuntimeWorkRpcHandler {
                         terminal.push((member.to_owned(), status));
                         continue;
                     }
-                    Some(FeedbackReceipt::Unresolved) => return Ok(()),
+                    Some(FeedbackReceipt::Queued | FeedbackReceipt::Unresolved) => return Ok(()),
                     None => {}
                 }
             }
             let witnesses = admission::active_feedback_witnesses(store, record)?;
             grants.push((record, witnesses));
         }
-        let participant = if grants.iter().any(|(_, witnesses)| {
-            witnesses.iter().any(|subscription| {
-                admission::needs_participant(role, &batch["source"], subscription)
-            })
-        }) {
-            self.is_comment_participant(store, user, &batch["source"])
-                .await?
-        } else {
-            false
-        };
+        let mut participant = None;
         let context = IssueFeedbackContext {
             user,
             role,
@@ -390,7 +407,7 @@ impl RuntimeWorkRpcHandler {
         for (record, witnesses) in grants {
             let member = record["id"].as_str().unwrap_or_default();
             match self
-                .feedback_grant(store, context, origin, record, &witnesses, participant)
+                .feedback_grant(store, context, origin, record, &witnesses, &mut participant)
                 .await
             {
                 Ok(Some(witness)) => {

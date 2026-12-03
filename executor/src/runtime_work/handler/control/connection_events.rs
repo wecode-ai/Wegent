@@ -656,62 +656,70 @@ impl RuntimeWorkRpcHandler {
         maintenance: bool,
         collect: bool,
     ) -> Result<(), AppIpcError> {
-        // Durable inquiry relations keep collecting while the previous response is evaluated.
-        self.poll_dingtalk_inquiries(maintenance).await?;
-        let records = event_store::read(
-            &self.event_subscription_path(),
-            event_store::Scope::Active,
-            |state| {
-                Ok(state["operations"]
-                    .as_object()
-                    .unwrap()
-                    .iter()
-                    .filter(|(_, record)| {
-                        if maintenance {
-                            return true;
-                        }
-                        if record["status"] == "pending"
-                            && record["pending_wakeup"] == true
-                            && record["cloud_subscription"].is_null()
-                        {
-                            return true;
-                        }
-                        if !collect
-                            || record["status"] != "armed"
-                            || record["cloud_subscription"].is_object()
-                        {
-                            return false;
-                        }
-                        let source = record["observation_id"]
-                            .as_str()
-                            .and_then(|id| state["observations"].get(id));
-                        source.is_some_and(|source| {
-                            source["last_collected_at"] != record["last_collected_at"]
-                                || source["error_code"] != record["error_code"]
+        // Run durable inquiry polling concurrently with ordinary subscription
+        // dispatch so a slow DingTalk status check never delays regular events.
+        let inquiries = self.poll_dingtalk_inquiries(maintenance);
+        let subscriptions = async {
+            let records = event_store::read(
+                &self.event_subscription_path(),
+                event_store::Scope::Active,
+                |state| {
+                    Ok(state["operations"]
+                        .as_object()
+                        .unwrap()
+                        .iter()
+                        .filter(|(_, record)| {
+                            if maintenance {
+                                return true;
+                            }
+                            if record["status"] == "pending"
+                                && record["pending_wakeup"] == true
+                                && record["cloud_subscription"].is_null()
+                            {
+                                return true;
+                            }
+                            if !collect
+                                || record["status"] != "armed"
+                                || record["cloud_subscription"].is_object()
+                            {
+                                return false;
+                            }
+                            let source = record["observation_id"]
+                                .as_str()
+                                .and_then(|id| state["observations"].get(id));
+                            source.is_some_and(|source| {
+                                source["last_collected_at"] != record["last_collected_at"]
+                                    || source["error_code"] != record["error_code"]
+                            })
                         })
-                    })
-                    .map(|(id, record)| (id.clone(), record.clone()))
-                    .collect::<serde_json::Map<String, Value>>())
-            },
-        )?;
-        let mut by_task = std::collections::BTreeMap::<String, Vec<_>>::new();
-        for (id, snapshot) in records {
-            let task = snapshot["task_id"].as_str().unwrap_or_default().to_owned();
-            by_task.entry(task).or_default().push((id, snapshot));
-        }
-        let mut workers = stream::iter(by_task.into_values())
-            .map(|records| async move {
-                for (id, snapshot) in records {
-                    if let Err(error) = self.poll_conversation_subscription(&id, snapshot).await {
-                        log_executor_event(
-                            "Conversation event processing deferred",
-                            &[("code", error.code)],
-                        );
+                        .map(|(id, record)| (id.clone(), record.clone()))
+                        .collect::<serde_json::Map<String, Value>>())
+                },
+            )?;
+            let mut by_task = std::collections::BTreeMap::<String, Vec<_>>::new();
+            for (id, snapshot) in records {
+                let task = snapshot["task_id"].as_str().unwrap_or_default().to_owned();
+                by_task.entry(task).or_default().push((id, snapshot));
+            }
+            let mut workers = stream::iter(by_task.into_values())
+                .map(|records| async move {
+                    for (id, snapshot) in records {
+                        if let Err(error) = self.poll_conversation_subscription(&id, snapshot).await
+                        {
+                            log_executor_event(
+                                "Conversation event processing deferred",
+                                &[("code", error.code)],
+                            );
+                        }
                     }
-                }
-            })
-            .buffer_unordered(4);
-        while workers.next().await.is_some() {}
+                })
+                .buffer_unordered(4);
+            while workers.next().await.is_some() {}
+            Ok::<(), AppIpcError>(())
+        };
+        let (inquiry_result, subscription_result) = tokio::join!(inquiries, subscriptions);
+        inquiry_result?;
+        subscription_result?;
         Ok(())
     }
 

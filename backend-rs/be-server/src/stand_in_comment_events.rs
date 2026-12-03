@@ -294,10 +294,10 @@ async fn read_streams(
         baselines.extend(rows.into_iter().map(|row| (row.id, row.event_cursor)));
     }
     for (source, stream) in query.sources.iter().zip(&streams) {
-        if source.after.is_none() {
-            if let Some(cursor) = baselines.get(stream) {
-                cursors.insert(stream.clone(), *cursor);
-            }
+        if source.after.is_none()
+            && let Some(cursor) = baselines.get(stream)
+        {
+            cursors.insert(stream.clone(), *cursor);
         }
     }
     let mut selects = Vec::new();
