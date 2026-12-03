@@ -21,9 +21,15 @@ export function collectMarkdownLiteralRanges(source: string): SourceRange[] {
   return inspectMarkdown(source).literalRanges
 }
 
-/** Returns anchor destinations outside code and raw HTML containers. */
+/** Returns visible anchor destinations outside code and raw HTML containers. */
 export function collectMarkdownLinkUrls(source: string): string[] {
   return inspectMarkdown(source, true).linkUrls
+}
+
+function hasVisibleLinkContent(node: Nodes): boolean {
+  if (node.type === 'image' || node.type === 'imageReference') return true
+  if (node.type === 'text' || node.type === 'inlineCode') return Boolean(node.value.trim())
+  return 'children' in node && node.children.some(hasVisibleLinkContent)
 }
 
 function inspectMarkdown(source: string, collectLinks = false) {
@@ -39,10 +45,20 @@ function inspectMarkdown(source: string, collectLinks = false) {
       if (node.type === 'html') htmlNodes.push({ start, end, value: node.value })
       return
     }
-    if (collectLinks && node.type === 'link' && start !== undefined) {
+    if (
+      collectLinks &&
+      node.type === 'link' &&
+      start !== undefined &&
+      hasVisibleLinkContent(node)
+    ) {
       links.push({ start, url: node.url })
     }
-    if (collectLinks && node.type === 'linkReference' && start !== undefined) {
+    if (
+      collectLinks &&
+      node.type === 'linkReference' &&
+      start !== undefined &&
+      hasVisibleLinkContent(node)
+    ) {
       links.push({ start, reference: node.identifier })
     }
     if (collectLinks && node.type === 'definition' && !definitions.has(node.identifier)) {

@@ -66,6 +66,22 @@ def test_connector_authorization_survives_chat_shell_dispatch():
     assert ExecutionRequest().team_owner == {}
 
 
+@pytest.mark.parametrize(
+    "actions",
+    [1, "docs", {"slug": "docs"}, [{"slug": "docs", "provider_skills": 1}]],
+)
+def test_chat_shell_ignores_malformed_connector_authorization(actions: object):
+    restored = OpenAIRequestConverter.to_execution_request(
+        {
+            "model": "test",
+            "input": "hello",
+            "metadata": {"connector_authorization": actions},
+        }
+    )
+
+    assert restored.connector_authorization == []
+
+
 def test_legacy_session_bindings_round_trip_without_seeding_inherited_sessions():
     bindings = [
         {

@@ -62,13 +62,19 @@ def _authorization_markdown_context(answer: str) -> tuple[set[str], str]:
     probe = "wegent-connector-authorization-probe"
     source = f"{answer}\n\n{probe}".replace("\r\n", "\n").replace("\r", "\n")
     tokens = _AUTHORIZATION_MARKDOWN.parse(source)
-    destinations = {
-        href
-        for token in tokens
-        for child in token.children or ()
-        if child.type == "link_open"
-        if (href := child.attrGet("href")) is not None
-    }
+    destinations = set()
+    for token in tokens:
+        href = None
+        for child in token.children or ():
+            if child.type == "link_open":
+                href = child.attrGet("href")
+            elif child.type == "link_close":
+                href = None
+            elif href and (
+                child.type == "image"
+                or (child.type in {"text", "code_inline"} and child.content.strip())
+            ):
+                destinations.add(href)
     total_lines = source.count("\n") + 1
     for token in reversed(tokens):
         if not (
@@ -369,6 +375,13 @@ class ChatService(ChatInterface):
         on_tool_event = None
 
         try:
+            guidance_consumer = GuidanceConsumer(
+                task_id=request.task_id,
+                subtask_id=request.subtask_id,
+                queue=create_guidance_queue_client(),
+                emitter=emitter,
+                is_cancelled=core.is_cancelled,
+            )
             logger.debug(
                 "[CHAT_SERVICE] Processing chat: task_id=%d, subtask_id=%d",
                 request.task_id,
@@ -400,6 +413,7 @@ class ChatService(ChatInterface):
             if authorization_message:
                 state.termination_reason = "connector_auth_required"
                 if await core.process_token(authorization_message):
+                    await guidance_consumer.expire_pending()
                     await core.finalize()
                 return
 
@@ -430,14 +444,6 @@ class ChatService(ChatInterface):
                     "[CHAT_SERVICE] Extra tools: %s",
                     [t.name for t in ctx_result.extra_tools],
                 )
-
-            guidance_consumer = GuidanceConsumer(
-                task_id=request.task_id,
-                subtask_id=request.subtask_id,
-                queue=create_guidance_queue_client(),
-                emitter=emitter,
-                is_cancelled=core.is_cancelled,
-            )
 
             # Build the unified context guard that runs as the LangGraph
             # pre_model_hook. It owns budget enforcement at every model call —

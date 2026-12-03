@@ -71,6 +71,10 @@ def test_connector_action_survives_failed_personal_tool_discovery(skill_source: 
         == "connector_auth_required connectorSlug=dingtalk_docs"
     )
     href = "wegent://modal/connector-oauth?slug=dingtalk_docs"
+    hidden_link = f"[]({href})"
+    assert f"[授权钉钉文档]({href})" in _connector_authorization_message(
+        request, context, loaded_skills=[skill_name], existing_answer=hidden_link
+    )
     for delimiter, newline in (("```", "\n"), ("~~~~", "\r"), ("```", "\r\n")):
         answer = f"{delimiter}markdown{newline}[授权示例]({href})"
         guidance = _connector_authorization_message(

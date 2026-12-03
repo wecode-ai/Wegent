@@ -331,18 +331,75 @@ fn automatically_preloaded_provider_skills_are_not_request_evidence() {
         keywords: vec!["attachment".into()],
         ..app("review_docs", "static", false)
     };
-    let mut request = request("Chat");
-    request.preload_skills = vec![json!("review-skill")];
-    request.user_selected_skills = request.preload_skills.clone();
-    request.skill_configs = vec![json!({"name": "review-skill", "connector_slug": "review_docs"})];
-    let message = "Read the supplied attachment";
-    super::assemble(&mut request, &[connector], message, &HashSet::new(), false);
+    for (message, requested) in [
+        ("Read the supplied attachment", false),
+        ("Explain what Review Docs is", false),
+        (
+            "Read the attachment and then explain what Review Docs is",
+            false,
+        ),
+        ("Read the attachment and then read from Review Docs", true),
+    ] {
+        let mut request = request("Chat");
+        request.preload_skills = vec![json!("review-skill")];
+        request.user_selected_skills = request.preload_skills.clone();
+        request.skill_configs =
+            vec![json!({"name": "review-skill", "connector_slug": "review_docs"})];
+        super::assemble(
+            &mut request,
+            std::slice::from_ref(&connector),
+            message,
+            &HashSet::new(),
+            false,
+        );
 
-    let [authorization] = request.connector_authorization.as_slice() else {
-        panic!("expected one authorization candidate for on-demand skill loading");
+        let [authorization] = request.connector_authorization.as_slice() else {
+            panic!("expected one authorization candidate for on-demand skill loading");
+        };
+        assert_eq!(authorization.provider_skills, ["review-skill"]);
+        assert_eq!(authorization.requested, requested, "{message}");
+        assert!(!authorization.preflight);
+    }
+}
+
+#[test]
+fn exact_connector_slug_takes_priority_over_an_identical_display_name() {
+    let apps =
+        [("review_docs", "Review Workspace"), ("docs", "review_docs")].map(|(slug, name)| App {
+            config: row_to_app(&row(
+                slug,
+                json!({"name": name, "authType": "oauth2", "toolLoadingMode": "static"}),
+            )),
+            ..app(slug, "static", false)
+        });
+    let mut read = request("Chat");
+    let message = "Read from review_docs";
+    read.prompt = json!(message);
+    super::assemble(&mut read, &apps, message, &HashSet::new(), false);
+    let preflight = read
+        .connector_authorization
+        .iter()
+        .find(|authorization| authorization.preflight)
+        .map(|authorization| authorization.slug.as_str());
+    assert_eq!(preflight, Some("review_docs"));
+
+    let mut report = request("Chat");
+    let message = "Write a report without review_docs";
+    report.prompt = json!(message);
+    report.skill_configs = vec![json!({"name": "docs-skill", "connector_slug": "docs"})];
+    super::assemble(
+        &mut report,
+        &apps,
+        message,
+        &HashSet::from(["docs-skill"]),
+        false,
+    );
+    let [authorization] = report.connector_authorization.as_slice() else {
+        panic!("expected authorization for only the explicitly selected connector");
     };
-    assert_eq!(authorization.provider_skills, ["review-skill"]);
-    assert!(!authorization.requested);
+    assert_eq!(authorization.slug, "docs");
+    assert!(authorization.requested);
+    assert!(!authorization.preflight);
 }
 
 #[test]

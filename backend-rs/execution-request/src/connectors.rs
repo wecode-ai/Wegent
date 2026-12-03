@@ -370,7 +370,12 @@ fn requested_authorizations(
     excluded: &HashSet<&str>,
     excluded_offsets: &HashSet<usize>,
 ) -> Vec<ConnectorAuthorization> {
-    let direct_target = directly_requested_connector(apps, message, excluded_offsets);
+    let publication_slugs: HashSet<_> = apps
+        .iter()
+        .map(|app| app.config.slug.to_lowercase())
+        .collect();
+    let direct_target =
+        directly_requested_connector(apps, message, excluded_offsets, &publication_slugs);
     let mut providers = std::collections::HashMap::<_, Vec<_>>::new();
     for skill in &request.skill_configs {
         if let (Some(slug), Some(name)) = (skill["connector_slug"].as_str(), skill["name"].as_str())
@@ -389,7 +394,8 @@ fn requested_authorizations(
                 .remove(app.config.slug.as_str())
                 .unwrap_or_default();
             let requested = preflight
-                || names_connector(message, app)
+                || (direct_target.is_none()
+                    && names_connector_action(message, app, &publication_slugs))
                 || skills
                     .iter()
                     .any(|(name, _)| requested_skills.contains(name));
@@ -413,19 +419,28 @@ fn requested_authorizations(
         .collect()
 }
 
-fn names_connector(message: &str, app: &App) -> bool {
+fn names_connector_action(message: &str, app: &App, publication_slugs: &HashSet<String>) -> bool {
     let name = app.config.name.to_lowercase();
-    message
-        .match_indices(&name)
-        .any(|(start, _)| standalone_display_name(message, start, &name))
-        || [app.config.slug.as_str()]
+    let publication = app.config.slug.to_lowercase();
+    let alias = app.provider_slug.map(str::to_lowercase);
+    let display_named = !publication_slugs.contains(&name)
+        && message.match_indices(&name).any(|(start, _)| {
+            standalone_display_name(message, start, &name)
+                && requests_connector_action(message, start, true)
+        });
+    display_named
+        || [publication.as_str()]
             .into_iter()
-            .chain(app.provider_slug)
+            .chain(
+                alias
+                    .as_deref()
+                    .filter(|slug| !publication_slugs.contains(*slug)),
+            )
             .any(|slug| {
-                let slug = slug.to_lowercase();
-                message
-                    .match_indices(&slug)
-                    .any(|(start, _)| standalone_slug(message, start, slug.len(), true))
+                message.match_indices(slug).any(|(start, _)| {
+                    standalone_slug(message, start, slug.len(), true)
+                        && requests_connector_action(message, start, true)
+                })
             })
 }
 
@@ -433,6 +448,7 @@ fn directly_requested_connector<'a>(
     apps: &'a [App],
     message: &str,
     excluded_offsets: &HashSet<usize>,
+    publication_slugs: &HashSet<String>,
 ) -> Option<&'a str> {
     let mut name_mentions = Vec::new();
     let mut named_app = None;
@@ -446,7 +462,7 @@ fn directly_requested_connector<'a>(
                 .filter(|(start, _)| {
                     !excluded_offsets.contains(start)
                         && standalone_display_name(message, *start, &name)
-                        && requests_connector_action(message, *start)
+                        && requests_connector_action(message, *start, false)
                 })
                 .map(|(start, _)| (start, start + name.len(), app.config.slug.as_str())),
         );
@@ -484,11 +500,29 @@ fn directly_requested_connector<'a>(
             for (start, _) in message.match_indices(&slug) {
                 let end = start + slug.len();
                 let before_end = name_mentions.partition_point(|(offset, _, _)| *offset < end);
-                let inside_name = before_end > 0 && covered_ends[before_end - 1] > start;
-                if !inside_name
+                let overlaps_name = before_end > 0 && covered_ends[before_end - 1] > start;
+                let before_start = name_mentions.partition_point(|(offset, _, _)| *offset < start);
+                let same_span = !use_provider_slug
+                    && (before_start == 0 || covered_ends[before_start - 1] <= start)
+                    && before_start < before_end
+                    && covered_ends[before_end - 1] == end
+                    && name_mentions[before_start..before_end]
+                        .iter()
+                        .take_while(|(offset, _, _)| *offset == start)
+                        .any(|(_, name_end, _)| *name_end == end);
+                let explicitly_qualified = same_span
+                    && message[end..]
+                        .trim_start()
+                        .strip_prefix('(')
+                        .and_then(|rest| rest.split_once(')'))
+                        .is_some_and(|(qualifier, _)| {
+                            let qualifier = qualifier.trim().trim_matches('`');
+                            qualifier != slug && publication_slugs.contains(qualifier)
+                        });
+                if (!overlaps_name || (same_span && !explicitly_qualified))
                     && !excluded_offsets.contains(&start)
                     && standalone_slug(message, start, slug.len(), allow_trailing_period)
-                    && requests_connector_action(message, start)
+                    && requests_connector_action(message, start, false)
                 {
                     let publication = app.config.slug.as_str();
                     let (matched_tier, _, target) =
@@ -573,16 +607,25 @@ fn connector_exclusions<'a>(apps: &'a [App], message: &str) -> (HashSet<&'a str>
     let mut mentions = Vec::new();
     for app in apps {
         let slug = app.config.slug.as_str();
-        for (target, is_slug) in [(&*app.config.name, false), (slug, true)]
+        for (target, rank) in [(slug, 0)]
             .into_iter()
-            .chain(app.provider_slug.map(|alias| (alias, true)))
+            .chain(app.provider_slug.map(|alias| (alias, 1)))
+            .chain([(&*app.config.name, 4)])
         {
             let target = target.to_lowercase();
             for (start, _) in message.match_indices(&target) {
-                if (is_slug && standalone_slug(message, start, target.len(), true))
-                    || (!is_slug && standalone_display_name(message, start, &target))
-                {
-                    mentions.push((start, Reverse(start + target.len()), slug));
+                let end = start + target.len();
+                if rank == 4 {
+                    if standalone_display_name(message, start, &target) {
+                        mentions.push((start, Reverse(end), rank, slug));
+                    }
+                } else if standalone_slug(message, start, target.len(), true) {
+                    let rank = if standalone_slug(message, start, target.len(), false) {
+                        rank
+                    } else {
+                        rank + 2
+                    };
+                    mentions.push((start, Reverse(end), rank, slug));
                 }
             }
         }
@@ -592,10 +635,12 @@ fn connector_exclusions<'a>(apps: &'a [App], message: &str) -> (HashSet<&'a str>
     let mut included = HashSet::new();
     let mut excluded_offsets = HashSet::new();
     let mut previous = None;
-    for (start, Reverse(end), slug) in mentions {
+    for (start, Reverse(end), rank, slug) in mentions {
         let is_excluded = match previous {
-            Some((previous_start, previous_end, negated)) if start < previous_end => {
-                if (start, end) != (previous_start, previous_end) {
+            Some((previous_start, previous_end, previous_rank, negated))
+                if start < previous_end =>
+            {
+                if (start, end, rank) != (previous_start, previous_end, previous_rank) {
                     if negated {
                         excluded_offsets.insert(start);
                     }
@@ -605,12 +650,12 @@ fn connector_exclusions<'a>(apps: &'a [App], message: &str) -> (HashSet<&'a str>
             }
             preceding => {
                 excludes_connector_at(message, start)
-                    || preceding.is_some_and(|(_, previous_end, negated)| {
+                    || preceding.is_some_and(|(_, previous_end, _, negated)| {
                         negated && joins_connector_mentions(&message[previous_end..start])
                     })
             }
         };
-        previous = Some((start, end, is_excluded));
+        previous = Some((start, end, rank, is_excluded));
         if is_excluded {
             excluded.insert(slug);
             excluded_offsets.insert(start);
@@ -638,17 +683,28 @@ fn excludes_connector_at(message: &str, start: usize) -> bool {
     }
 }
 
-fn requests_connector_action(message: &str, target_offset: usize) -> bool {
+fn requests_connector_action(message: &str, target_offset: usize, allow_compound: bool) -> bool {
     // An incidental mention or a compound turn must not block unrelated work.
     // Ambiguous requests can still get a system link after the agent selects the skill.
-    if message.contains(['\n', '；', ';'])
-        || ["然后", "并且", "同时", "顺便", " and then ", " then "]
-            .iter()
-            .any(|separator| message.contains(separator))
+    let separators = ["然后", "并且", "同时", "顺便", " and then ", " then "];
+    if !allow_compound
+        && (message.contains(['\n', '；', ';'])
+            || separators
+                .iter()
+                .any(|separator| message.contains(separator)))
     {
         return false;
     }
     let mut command = message[..target_offset].trim_start();
+    if allow_compound {
+        command = command.rsplit(['\n', '；', ';']).next().unwrap_or(command);
+        for separator in separators {
+            if let Some((_, tail)) = command.rsplit_once(separator) {
+                command = tail;
+            }
+        }
+        command = command.trim_start();
+    }
     if excludes_connector_at(message, target_offset) {
         return false;
     }
@@ -672,7 +728,7 @@ fn requests_connector_action(message: &str, target_offset: usize) -> bool {
     {
         return false;
     }
-    for prefix in ["请", "帮我", "给我", "can you ", "please "] {
+    for prefix in ["请", "帮我", "给我", "先", "can you ", "please "] {
         if let Some(rest) = command.strip_prefix(prefix) {
             command = rest.trim_start();
         }

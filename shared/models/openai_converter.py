@@ -57,6 +57,23 @@ def get_metadata_field(task: dict, field: str, default=None):
     return value if value is not None else default
 
 
+def _coerce_connector_authorization(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    return [
+        action
+        for action in value
+        if isinstance(action, dict)
+        and all(
+            isinstance(skills, list) and all(isinstance(skill, str) for skill in skills)
+            for skills in (
+                action.get("provider_skills", []),
+                action.get("personal_skills", []),
+            )
+        )
+    ]
+
+
 def _coerce_knowledge_base_scopes(value: Any) -> list[KnowledgeBaseScope]:
     """Coerce metadata scope payloads into KnowledgeBaseScope instances."""
     scopes: list[KnowledgeBaseScope] = []
@@ -393,7 +410,9 @@ class OpenAIRequestConverter:
             ),
             kb_meta_prompt=metadata.get("kb_meta_prompt", "") or "",
             task_data=metadata.get("task_data"),
-            connector_authorization=metadata.get("connector_authorization") or [],
+            connector_authorization=_coerce_connector_authorization(
+                metadata.get("connector_authorization")
+            ),
             interactive_form_answer=metadata.get("interactive_form_answer"),
             attachments=metadata.get("attachments", []),
             auth_token=metadata.get("auth_token", ""),

@@ -28,6 +28,14 @@ describe('stripConnectorAuthMarkers', () => {
     ])
   })
 
+  test('adds a labeled authorization link when the previous anchor has no label', () => {
+    const href = 'wegent://modal/connector-oauth?slug=docs'
+    const linked = new Set(connectorAuthLinkSlugs(`[](${href})`))
+    expect(
+      renderConnectorAuthLinks('connector_auth_required connectorSlug=docs', 'Authorize', linked)
+    ).toBe(`[Authorize](${href})`)
+  })
+
   test.each([
     ['```markdown\nAn unfinished example', '```'],
     ['~~~~markdown\nAn unfinished example', '~~~~'],
