@@ -91,6 +91,7 @@ export class TaskStateMachine {
   private deps: TaskStateMachineDeps
   private syncOptions: SyncOptions = {}
   private historyBefore?: TaskHistoryCursor | null
+  private pendingHistoryGapAfter?: number
   private closed: boolean = false
   private recoveryVersion: number = 0
   private runtimeStabilityProbe: RuntimeStabilityProbe
@@ -873,6 +874,7 @@ export class TaskStateMachine {
 
       case 'LEAVE': {
         this.historyBefore = undefined
+        this.pendingHistoryGapAfter = undefined
         const runtime: TaskRuntimeState = {
           taskId: this.state.taskId,
           phase: 'unknown',
@@ -963,6 +965,10 @@ export class TaskStateMachine {
 
     try {
       const { joinOptions, maxMessageId } = buildRecoverJoinOptions(this.state, event)
+      const gapAfterMessageId = this.pendingHistoryGapAfter ?? maxMessageId
+      if (this.pendingHistoryGapAfter !== undefined) {
+        joinOptions.afterMessageId = undefined
+      }
       const response = await this.deps.joinTask(this.state.taskId, joinOptions)
       if (this.closed || recoveryVersion !== this.recoveryVersion) {
         this.deps.leaveTask?.(this.state.taskId)
@@ -982,14 +988,15 @@ export class TaskStateMachine {
         joinOptions.afterMessageId === undefined &&
         subtasks &&
         subtasks.length >= TASK_HISTORY_SNAPSHOT_LIMIT &&
-        maxMessageId !== undefined &&
+        gapAfterMessageId !== undefined &&
         firstMessageId !== undefined &&
-        firstMessageId > maxMessageId + 1
+        firstMessageId > gapAfterMessageId + 1
       ) {
         // Keep the full snapshot for async blocks and backfill the range it missed.
+        this.pendingHistoryGapAfter = gapAfterMessageId
         const catchUp = await this.deps.joinTask(this.state.taskId, {
           forceRefresh: true,
-          afterMessageId: maxMessageId,
+          afterMessageId: gapAfterMessageId,
         })
         if (this.closed || recoveryVersion !== this.recoveryVersion) return
         const catchUpSubtasks = catchUp.subtasks as TaskDetailSubtask[] | undefined
@@ -999,7 +1006,7 @@ export class TaskStateMachine {
         const missed = catchUpSubtasks.filter(
           subtask =>
             subtask.message_id !== undefined &&
-            subtask.message_id > maxMessageId &&
+            subtask.message_id > gapAfterMessageId &&
             subtask.message_id < firstMessageId
         )
         const appended = catchUpSubtasks.filter(
@@ -1026,6 +1033,9 @@ export class TaskStateMachine {
         streaming,
         joinOptions.afterMessageId === undefined
       )
+      if (subtasks && this.state.status !== 'error') {
+        this.pendingHistoryGapAfter = undefined
+      }
     } catch (error) {
       if (this.closed || recoveryVersion !== this.recoveryVersion) {
         return

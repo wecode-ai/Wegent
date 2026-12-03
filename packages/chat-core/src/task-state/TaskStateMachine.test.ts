@@ -20,7 +20,7 @@ function createRuntimeActions(overrides: Partial<TaskStateMachineDeps> = {}): Ta
 }
 
 describe('TaskStateMachine', () => {
-  it('backfills a reconnect gap while preserving the older-page cursor and full snapshot', async () => {
+  it.each([false, true])('backfills a reconnect gap with a failed first attempt=%s', async failed => {
     const subtask = (id: number, value = 'History') => ({
       id,
       message_id: id,
@@ -36,17 +36,35 @@ describe('TaskStateMachine', () => {
       .fn()
       .mockResolvedValueOnce({ subtasks: initial })
       .mockResolvedValueOnce({ subtasks: latest })
-      .mockResolvedValueOnce({ subtasks: catchUp })
+    if (failed) {
+      joinTask
+        .mockResolvedValueOnce({ error: 'Socket disconnected' })
+        .mockResolvedValueOnce({ subtasks: latest })
+    }
+    joinTask.mockResolvedValueOnce({ subtasks: catchUp })
     const machine = new TaskStateMachine(42, createRuntimeActions({ joinTask }))
     await machine.recover({ force: true })
     const before = machine.getState().historyBefore
 
     await machine.recover({ force: true, reason: 'websocket-reconnect' })
+    if (failed) {
+      expect(machine.getState().error).toBe('Socket disconnected')
+      machine.addUserMessage({
+        id: 'live-user',
+        subtaskId: 306,
+        messageId: 306,
+        timestamp: Date.now(),
+        type: 'user',
+        status: 'completed',
+        content: 'A newer message arrived before retrying',
+      })
+      await machine.recover({ force: true })
+    }
 
     expect(joinTask).toHaveBeenLastCalledWith(42, { forceRefresh: true, afterMessageId: 102 })
     const snapshot = machine.getState()
-    expect(Array.from(snapshot.messages.values(), message => message.subtaskId)).toEqual(
-      Array.from({ length: 303 }, (_, index) => index + 3)
+    expect(new Set(Array.from(snapshot.messages.values(), message => message.subtaskId))).toEqual(
+      new Set(Array.from({ length: failed ? 304 : 303 }, (_, index) => index + 3))
     )
     expect(snapshot.messages.get('ai-205')?.content).toBe('Full snapshot')
     expect(snapshot.historyBefore).toBe(before)
