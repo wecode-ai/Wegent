@@ -428,15 +428,26 @@ function reconcileAcceptedQueuedMessages(key: string, turns: RuntimeConversation
     message =>
       message.status !== 'sending' ||
       message.deliveryMode !== 'message' ||
-      !turns.some(
-        turn =>
-          turn.id !== null &&
-          turn.status !== 'pending' &&
-          turnContainsClientUserMessage(turn, message.id)
-      )
+      !hasStartedTurnForMessage(turns, message.id)
   )
   if (remaining.length === queuedMessages.length) return
   cacheRuntimeConversationQueuedMessagesByKey(key, remaining)
+}
+
+export function hasStartedTurnForMessage(
+  turns: RuntimeConversationTurn[],
+  messageId: string
+): boolean {
+  return turns.some(
+    turn =>
+      turn.id !== null &&
+      turn.status !== 'pending' &&
+      (turn.clientUserMessageId === messageId ||
+        turn.items.some(
+          item =>
+            item.type === 'user_message' && item.id === messageId && !item.message.runtimeGuidance
+        ))
+  )
 }
 
 export function turnContainsClientUserMessage(

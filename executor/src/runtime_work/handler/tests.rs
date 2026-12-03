@@ -5268,6 +5268,35 @@ async fn async_question_state_survives_completion_and_clears_on_next_send() {
 }
 
 #[test]
+fn stopping_codex_keeps_async_questions_but_releases_blocking_requests() {
+    let index = temp_runtime_work_index_path("stopped-question");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(index.clone());
+    for (status, expected) in [
+        (
+            INTERACTION_AWAITING_USER_REPLY,
+            Some(INTERACTION_AWAITING_USER_REPLY),
+        ),
+        (INTERACTION_WAITING_FOR_USER_INPUT, None),
+    ] {
+        let mut link = RuntimeTaskLink::new_pending(
+            status.to_owned(),
+            "/tmp/project".to_owned(),
+            "Question".to_owned(),
+        );
+        link.interaction_status = Some(status.to_owned());
+        handler.upsert_local_task(link);
+        let execution = start_test_execution(&handler, status);
+        handler.request_active_turn_stop(status);
+        assert!(handler.settle_cancelled_local_task_execution(status, execution));
+        let stopped = handler.local_task_link(status).unwrap();
+        assert_eq!(stopped.status, "cancelled");
+        assert_eq!(stopped.interaction_status.as_deref(), expected);
+    }
+    let _ = fs::remove_file(index);
+}
+
+#[test]
 fn unsuccessful_execution_clears_pending_async_question() {
     for status in ["failed", "cancelled"] {
         let index_path = temp_runtime_work_index_path(status);

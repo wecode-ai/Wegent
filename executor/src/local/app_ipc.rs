@@ -69,8 +69,8 @@ use crate::{
     runtime_work::{RuntimeWorkRpcHandler, CONTEXT_COMPACTION_ACTION_BUDGET_SECONDS},
     task_runtime::{
         BinaryInput, ChatAgentCreate, ChatAgentUpdate, DeliveryCreate, DeliveryFinalize,
-        LocalCommentCreate, ProjectCreate, ProjectDescriptor, ProjectUpdate, RuntimeTaskAddress,
-        TaskCreate, TaskReorder, TaskRuntime, TaskUpdate,
+        LocalCommentCreate, LocalTaskStore, ProjectCreate, ProjectDescriptor, ProjectUpdate,
+        RuntimeTaskAddress, TaskCreate, TaskReorder, TaskRuntime, TaskUpdate,
     },
     version::get_version,
 };
@@ -989,14 +989,10 @@ impl AppIpcServer {
             }
             let store = self
                 .task_store_pool
-                .open(&crate::task_runtime::LocalTaskStore::default_path())
+                .open(&LocalTaskStore::default_path())
                 .map_err(task_runtime_error)?;
-            let result = handle_task_runtime_request(
-                TaskRuntime::new(store).map_err(task_runtime_error)?,
-                method,
-                params,
-            )
-            .await?;
+            let runtime = TaskRuntime::new(store).map_err(task_runtime_error)?;
+            let result = handle_task_runtime_request(&runtime, method, params).await?;
             if should_reconcile_after {
                 if let Some(handler) = &self.runtime_work_handler {
                     handler.reconcile_bound_task_statuses().await;
@@ -2174,7 +2170,7 @@ fn app_ipc_event_data(message: &Value) -> Option<&Value> {
 }
 
 async fn handle_task_runtime_request(
-    runtime: TaskRuntime,
+    runtime: &TaskRuntime,
     method: &str,
     params: Value,
 ) -> Result<Value, AppIpcError> {
