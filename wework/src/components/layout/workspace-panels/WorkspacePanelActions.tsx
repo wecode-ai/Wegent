@@ -74,7 +74,6 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
   const { t } = useTranslation('common')
   const [ideLoading, setIdeLoading] = useState(false)
   const [ideError, setIdeError] = useState<string | null>(null)
-  const [workspaceOpenCompletedCount, setWorkspaceOpenCompletedCount] = useState(0)
   const codeServerProjectDeviceId = workspaceTarget?.deviceId ?? getProjectDeviceId(currentProject)
   const canOpenCodeServer = Boolean(
     codeServerProjectDeviceId && (currentProject || workspaceTarget)
@@ -229,7 +228,6 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
       setIdeError(workspaceOpenerErrorMessage(error, label, t))
       void refreshLocalWorkspaceOpeners()
     } finally {
-      setWorkspaceOpenCompletedCount(count => count + 1)
       setIdeLoading(false)
     }
   }
@@ -248,7 +246,6 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
             variant="unstyled"
             type="button"
             data-testid="open-code-server-titlebar-button"
-            data-open-completed={workspaceOpenCompletedCount}
             onClick={() => void handleOpenLocalWorkspace()}
             disabled={ideLoading || (openerAvailability !== null && defaultOpener === null)}
             className={cn(

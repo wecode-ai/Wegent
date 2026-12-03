@@ -113,7 +113,6 @@ export function WorkspaceFileToolbar({
   const { t } = useTranslation('common')
   const preferred = usePreferredWorkspaceOpener(target.path)
   const [opening, setOpening] = useState(false)
-  const [openCompletedCount, setOpenCompletedCount] = useState(0)
   const [operationError, setActionError] = useState<string | null>(null)
   const [dismissedReadFailure, setDismissedReadFailure] = useState<unknown>()
   const [dismissedShortcutError, setDismissedShortcutError] = useState<{
@@ -221,27 +220,25 @@ export function WorkspaceFileToolbar({
     setOpening(true)
     setActionError(null)
     setDismissedReadFailure(readFailure)
-    try {
-      if (opener) {
+    if (opener) {
+      try {
         await invokeDesktopHost('workspace.openFile', { path: filePath, opener })
         setPreferredWorkspaceOpener(target.path, opener)
-      } else {
-        await openLocalFile(filePath)
-      }
-    } catch (error) {
-      if (opener) {
+      } catch (error) {
         const failedOpener = openers?.find(item => item.id === opener)
         const label = failedOpener ? localWorkspaceOpenerLabel(failedOpener, t) : opener
         setActionError(workspaceOpenerErrorMessage(error, label, t))
         const detail = error instanceof Error ? error.message : String(error)
         if (!/workspace target not found/i.test(detail)) void openerSnapshot.refresh()
-      } else {
+      }
+    } else {
+      try {
+        await openLocalFile(filePath)
+      } catch (error) {
         setActionError(workspaceOpenerErrorMessage(error, t('workbench.workspace_file_open'), t))
       }
-    } finally {
-      setOpenCompletedCount(count => count + 1)
-      setOpening(false)
     }
+    setOpening(false)
   }
   const openContextMenu = (filePath: string, directory: boolean, position: MenuPosition) => {
     if (local && !directory && filePath === contextPath && hostedSnapshot.status !== 'loading') {
@@ -406,7 +403,6 @@ export function WorkspaceFileToolbar({
                 variant="unstyled"
                 type="button"
                 data-testid="workspace-file-open-file-button"
-                data-open-completed={openCompletedCount}
                 disabled={opening || openers === null}
                 onClick={() => void open(path, activeOpener?.id)}
                 className="flex h-7 items-center gap-1.5 rounded-l-lg px-2 text-sm text-text-primary hover:bg-muted disabled:opacity-60"
