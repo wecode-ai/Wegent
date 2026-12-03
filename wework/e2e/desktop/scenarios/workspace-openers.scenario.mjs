@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { invokeLocalHost } from '../modules/runtime-request.mjs'
@@ -8,6 +8,7 @@ import { DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
 const SETTINGS_PATH = '/settings/coding/openers'
 const RECOVERY_FILE_NAME = 'workspace-openers-recovery.txt'
 const RECOVERY_FILE_CONTENT = 'Workspace opener recovery target'
+const LINUX_OPENED_MARKER_NAME = 'workspace-openers-opened.txt'
 const MISSING_TARGET_FRAGMENTS = [
   'The file or folder no longer exists. Refresh the workspace and try again.',
   '文件或文件夹已不存在。请刷新工作区后重试。',
@@ -95,6 +96,64 @@ async function visibilityOf(control, id) {
   })
 }
 
+async function completedCount(control, selector) {
+  return Number(await control.command('getAttribute', selector, { value: 'data-open-completed' }))
+}
+
+async function waitForOpenCompleted(control, selector, previousCount, timeoutMs) {
+  await control.command('waitFor', `${selector}[data-open-completed="${previousCount + 1}"]`, {
+    timeoutMs,
+  })
+}
+
+async function prepareLinuxOpenerFixture(appEnvironment, resultDir) {
+  if (process.platform !== 'linux') return async () => {}
+
+  const fixtureRoot = join(resultDir, 'linux-opener')
+  const config = join(fixtureRoot, 'config')
+  const data = join(fixtureRoot, 'data')
+  const applications = join(data, 'applications')
+  const desktopId = 'wework-workspace-opener.desktop'
+  const launcher = join(fixtureRoot, 'opener')
+  const openedMarker = join(resultDir, LINUX_OPENED_MARKER_NAME)
+  const quote = value => "'" + value.replaceAll("'", "'\''") + "'"
+
+  await Promise.all([mkdir(config, { recursive: true }), mkdir(applications, { recursive: true })])
+  await writeFile(
+    launcher,
+    `#!/bin/sh
+printf '%s\n' "$@" > ${quote(openedMarker)}
+`,
+    { mode: 0o700 }
+  )
+  await writeFile(
+    join(applications, desktopId),
+    [
+      '[Desktop Entry]',
+      'Type=Application',
+      'Name=Wework E2E Opener',
+      `Exec=${launcher} %f`,
+      'MimeType=inode/directory;text/plain;',
+      'NoDisplay=true',
+      '',
+    ].join('\\n')
+  )
+  await writeFile(
+    join(config, 'mimeapps.list'),
+    `[Default Applications]
+inode/directory=${desktopId}
+text/plain=${desktopId}
+`
+  )
+  Object.assign(appEnvironment, { XDG_CONFIG_HOME: config, XDG_DATA_HOME: data })
+
+  return async () => {
+    await rm(launcher, { force: true })
+    await rm(config, { recursive: true, force: true })
+    await rm(data, { recursive: true, force: true })
+  }
+}
+
 async function countInSection(control, section, id) {
   return Number(
     await control.command(
@@ -106,9 +165,17 @@ async function countInSection(control, section, id) {
 
 export function createDesktopScenario(options) {
   let restartDesktopApp
+  let cleanupLinuxOpenerFixture
   return {
     setRestartDesktopApp(value) {
       restartDesktopApp = value
+    },
+    appEnvironment: {},
+    async prepareApp({ appEnvironment }) {
+      cleanupLinuxOpenerFixture = await prepareLinuxOpenerFixture(appEnvironment, options.resultDir)
+    },
+    async cleanup() {
+      await cleanupLinuxOpenerFixture?.()
     },
     async verify(control) {
       assert.equal(
@@ -178,15 +245,65 @@ export function createDesktopScenario(options) {
         availableOpeners.includes('file-manager'),
         'The file manager must be available in the opener menu'
       )
-      await assert.rejects(
-        () =>
-          invokeLocalHost(control, 'workspace.open', {
-            opener: 'file-manager',
-            path: workspacePath + '.missing',
-          }),
-        /Workspace target not found/,
-        'Opening a missing workspace must report the missing target'
+      const workspaceOpenButton = '[data-testid="open-code-server-titlebar-button"]'
+      const workspaceOpenCount = await completedCount(control, workspaceOpenButton)
+      await control.command('click', '[data-testid="open-local-workspace-option-file-manager"]')
+      await waitForOpenCompleted(
+        control,
+        workspaceOpenButton,
+        workspaceOpenCount,
+        options.uiTimeoutMs
       )
+      assert.equal(
+        Number(
+          await control.command('getElementCount', '[data-testid="code-server-error-dialog"]')
+        ),
+        0,
+        'Opening an existing workspace target must complete without an opener error'
+      )
+      if (process.platform === 'linux') {
+        assert.equal(
+          await readFile(join(options.resultDir, LINUX_OPENED_MARKER_NAME), 'utf8'),
+          workspacePath + String.fromCharCode(10),
+          'The Linux workspace opener fixture must receive the workspace path'
+        )
+      }
+
+      const missingWorkspacePath = `${workspacePath}.missing`
+      await rename(workspacePath, missingWorkspacePath)
+      try {
+        const missingWorkspaceOpenCount = await completedCount(control, workspaceOpenButton)
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="open-code-server-titlebar-button"]',
+          { timeoutMs: options.uiTimeoutMs }
+        )
+        const launchError = await control.command(
+          'waitFor',
+          '[data-testid="code-server-error-dialog"]',
+          { timeoutMs: options.uiTimeoutMs }
+        )
+        assert.ok(
+          MISSING_TARGET_FRAGMENTS.some(fragment => launchError.includes(fragment)),
+          'Opening a missing workspace must show the localized recovery message'
+        )
+        await waitForOpenCompleted(
+          control,
+          workspaceOpenButton,
+          missingWorkspaceOpenCount,
+          options.uiTimeoutMs
+        )
+        await control.command('click', '[data-testid="close-code-server-error-dialog-button"]')
+        await control.command('waitFor', '[data-testid="code-server-error-dialog"]', {
+          visible: false,
+          timeoutMs: options.uiTimeoutMs,
+        })
+      } finally {
+        await rename(missingWorkspacePath, workspacePath)
+      }
+
+      const fileOpenButton = '[data-testid="workspace-file-open-file-button"]'
+      let fileOpenCount = await completedCount(control, fileOpenButton)
 
       const recoveryPath = join(workspacePath, RECOVERY_FILE_NAME)
       await writeFile(recoveryPath, RECOVERY_FILE_CONTENT)
@@ -208,6 +325,8 @@ export function createDesktopScenario(options) {
       await control.command('waitFor', '[data-testid="workspace-file-action-error"]', {
         timeoutMs: options.uiTimeoutMs,
       })
+      await waitForOpenCompleted(control, fileOpenButton, fileOpenCount, options.uiTimeoutMs)
+      fileOpenCount += 1
       const missingTargetError = await control.command(
         'getText',
         '[data-testid="workspace-file-action-error"]'
@@ -221,6 +340,8 @@ export function createDesktopScenario(options) {
       await control.command('clickWhenEnabled', '[data-testid="workspace-file-open-file-button"]', {
         timeoutMs: options.uiTimeoutMs,
       })
+      await waitForOpenCompleted(control, fileOpenButton, fileOpenCount, options.uiTimeoutMs)
+      fileOpenCount += 1
       await control.command('waitFor', '[data-testid="workspace-file-action-error"]', {
         visible: false,
         timeoutMs: options.uiTimeoutMs,
