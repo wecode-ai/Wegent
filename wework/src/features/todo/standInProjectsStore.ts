@@ -30,6 +30,7 @@ interface AccountScope {
 interface ResolvedTargets {
   targets: string[]
   accountScope: AccountScope | null
+  resolvedAccount: PersonalAssistantAccount | null | undefined
 }
 
 const rowKey = (value: StandInProjectSettings) =>
@@ -168,11 +169,15 @@ async function resolveStandInProjectTargets(
   devices: DeviceInfo[],
   localDeviceId: string,
   userId: number,
-  previousScope: AccountScope | null,
+  lastKnownAccount: PersonalAssistantAccount | null,
   accountOverride?: PersonalAssistantAccount
 ): Promise<ResolvedTargets> {
   if (userId === LOCAL_USER.id) {
-    return { targets: localDeviceId ? [localDeviceId] : [], accountScope: null }
+    return {
+      targets: localDeviceId ? [localDeviceId] : [],
+      accountScope: null,
+      resolvedAccount: undefined,
+    }
   }
   if (services.personalAssistantAccountApi) {
     try {
@@ -180,40 +185,56 @@ async function resolveStandInProjectTargets(
         accountOverride !== undefined
           ? accountOverride
           : await services.personalAssistantAccountApi.get()
-      if (!account) return { targets: [], accountScope: null }
+      if (!account) return { targets: [], accountScope: null, resolvedAccount: null }
       const accountScope = resolveAccountScope(account, localDeviceId, devices)
-      return { targets: [...accountScope.reachableDevices], accountScope }
+      return {
+        targets: [...accountScope.reachableDevices],
+        accountScope,
+        resolvedAccount: account,
+      }
     } catch {
       const targets = await resolveFallbackLocalTarget(services, localDeviceId, userId)
-      if (!previousScope) return { targets, accountScope: null }
-      const reachableDevices = new Set(targets)
+      if (!lastKnownAccount) {
+        return { targets, accountScope: null, resolvedAccount: undefined }
+      }
+      const baseScope = resolveAccountScope(lastKnownAccount, localDeviceId, devices)
+      const fallbackTargets = targets.filter(deviceId => baseScope.reachableDevices.has(deviceId))
+      const reachableDevices = new Set(fallbackTargets)
       const rolesByDevice = new Map<string, Set<string>>()
-      for (const deviceId of targets) {
-        const roles = previousScope.rolesByDevice.get(deviceId)
+      for (const deviceId of fallbackTargets) {
+        const roles = baseScope.rolesByDevice.get(deviceId)
         if (roles) rolesByDevice.set(deviceId, new Set(roles))
       }
       return {
-        targets,
+        targets: fallbackTargets,
         accountScope: {
-          ...previousScope,
+          ...baseScope,
           primaryDeviceId:
-            previousScope.primaryDeviceId && reachableDevices.has(previousScope.primaryDeviceId)
-              ? previousScope.primaryDeviceId
+            baseScope.primaryDeviceId && reachableDevices.has(baseScope.primaryDeviceId)
+              ? baseScope.primaryDeviceId
               : undefined,
           reachableDevices,
           rolesByDevice,
         },
+        // Keep lastKnownAccount intact so transient fallback never degrades cached authority.
+        resolvedAccount: undefined,
       }
     }
   }
-  return { targets: [...collectReachableDevices(devices, localDeviceId)], accountScope: null }
+  return {
+    targets: [...collectReachableDevices(devices, localDeviceId)],
+    accountScope: null,
+    resolvedAccount: undefined,
+  }
 }
 
 /** Device responses merge only saves made since that read began. */
 export function createStandInProjectsStore(services: WorkbenchServices, userId: number) {
   let settings: StandInProjectSettings[] = []
   const rowsByDevice = new Map<string, StandInProjectSettings[]>()
-  let lastKnownAccountScope: AccountScope | null = null
+  let lastKnownAccount: PersonalAssistantAccount | null = null
+  let pendingPublishedAccount: PersonalAssistantAccount | undefined
+  let accountPublicationEpoch = 0
   const stoppedDevices = new Set<string>()
   let devices: DeviceInfo[] = []
   let signature = ''
@@ -231,7 +252,9 @@ export function createStandInProjectsStore(services: WorkbenchServices, userId: 
     let refreshRevision = 0
     let localDeviceId = ''
     let activeTargets = new Set<string>()
-    let accountScope: AccountScope | null = lastKnownAccountScope
+    let accountScope: AccountScope | null = lastKnownAccount
+      ? resolveAccountScope(lastKnownAccount, localDeviceId, devices)
+      : null
     const changes = new Map<
       string,
       { deviceId: string; value: StandInProjectSettings; mutation: number }
@@ -293,18 +316,24 @@ export function createStandInProjectsStore(services: WorkbenchServices, userId: 
     }
     const refreshAll = async (accountOverride?: PersonalAssistantAccount) => {
       const revision = ++refreshRevision
+      const observedEpoch = accountPublicationEpoch
+      const initialOverride = accountOverride ?? pendingPublishedAccount
       pruneOfflineRemoteDevices()
       const identity = await services.getLocalRuntimeSidebarIdentity?.()
       if (!current() || revision !== refreshRevision) return
       localDeviceId = identity?.deviceId ?? ''
       pruneOfflineRemoteDevices()
+      const effectiveOverride =
+        accountPublicationEpoch !== observedEpoch
+          ? (pendingPublishedAccount ?? lastKnownAccount ?? undefined)
+          : initialOverride
       const resolved = await resolveStandInProjectTargets(
         services,
         devices,
         localDeviceId,
         userId,
-        lastKnownAccountScope,
-        accountOverride
+        lastKnownAccount,
+        effectiveOverride
       )
       if (!current() || revision !== refreshRevision) return
       const nextTargets = new Set(resolved.targets.filter(id => !stoppedDevices.has(id)))
@@ -318,7 +347,12 @@ export function createStandInProjectsStore(services: WorkbenchServices, userId: 
       }
       activeTargets = nextTargets
       accountScope = resolved.accountScope
-      if (resolved.accountScope) lastKnownAccountScope = resolved.accountScope
+      if (resolved.resolvedAccount !== undefined) {
+        lastKnownAccount = resolved.resolvedAccount
+      }
+      if (effectiveOverride !== undefined && pendingPublishedAccount === effectiveOverride) {
+        pendingPublishedAccount = undefined
+      }
       for (const [deviceId, rows] of [...rowsByDevice.entries()]) {
         const authorized = rows.filter(row =>
           isRoleAuthorizedOnDevice(accountScope, deviceId, row, localDeviceId, devices)
@@ -376,6 +410,9 @@ export function createStandInProjectsStore(services: WorkbenchServices, userId: 
     const unsubscribeAccount = subscribePersonalAssistantAccount((account, source) => {
       if (!current()) return
       if (source !== undefined && source !== services.personalAssistantAccountApi) return
+      lastKnownAccount = account
+      pendingPublishedAccount = account
+      accountPublicationEpoch++
       void refreshAll(account).catch(error => {
         if (current()) console.warn('[Wework] Failed to refresh Stand-in account targets', error)
       })

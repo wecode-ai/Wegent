@@ -101,14 +101,30 @@ export function assistantDefinitionInputs(
 }
 
 export function createPersonalAssistantAccountApi(client: HttpClient) {
-  let mutationQueue: Promise<unknown> = Promise.resolve()
-  const runMutation = <T>(operation: () => Promise<T>): Promise<T> => {
-    const next = mutationQueue.then(operation, operation)
-    mutationQueue = next.then(
-      () => undefined,
-      () => undefined
-    )
-    return next
+  let nextMutationId = 0
+  let lastPublishedMutationId = 0
+  let lastPublishedStopId = 0
+  let lastPublishedRevision: string | undefined
+  const publishIfLatest = (
+    mutationId: number,
+    assistant: PersonalAssistantAccount,
+    isStop = false
+  ) => {
+    if (isStop) {
+      if (
+        mutationId < lastPublishedStopId ||
+        (mutationId < lastPublishedMutationId && assistant.revision !== lastPublishedRevision)
+      ) {
+        return
+      }
+      lastPublishedStopId = mutationId
+      lastPublishedMutationId = Math.max(lastPublishedMutationId, mutationId)
+    } else {
+      if (mutationId < lastPublishedMutationId) return
+      lastPublishedMutationId = mutationId
+    }
+    lastPublishedRevision = assistant.revision
+    publishPersonalAssistantAccount(assistant, api)
   }
   const api = {
     async get(signal?: AbortSignal) {
@@ -116,58 +132,55 @@ export function createPersonalAssistantAccountApi(client: HttpClient) {
         await client.get<AccountResponse>('/v1/personal-assistant', { signal })
       )
     },
-    initialize(name: string, settings?: PersonalStandInSettings, defaultDevice?: string) {
-      return runMutation(async () => {
-        const assistant = readAssistantAccount(
-          await client.post<AccountResponse>('/v1/personal-assistant', {
-            definitions: assistantDefinitionInputs(name, settings, defaultDevice),
-          })
-        )
-        if (!assistant) throw new Error('Personal assistant initialization returned no definition')
-        publishPersonalAssistantAccount(assistant, api)
-        return assistant
-      })
+    async initialize(name: string, settings?: PersonalStandInSettings, defaultDevice?: string) {
+      const mutationId = ++nextMutationId
+      const assistant = readAssistantAccount(
+        await client.post<AccountResponse>('/v1/personal-assistant', {
+          definitions: assistantDefinitionInputs(name, settings, defaultDevice),
+        })
+      )
+      if (!assistant) throw new Error('Personal assistant initialization returned no definition')
+      publishIfLatest(mutationId, assistant)
+      return assistant
     },
-    updateDefinitions(
+    async updateDefinitions(
       revision: string,
       definitions: Array<
         ReturnType<typeof assistantDefinitionInputs>[number] & { executionDeviceId?: string }
       >
     ) {
-      return runMutation(async () => {
-        const assistant = readAssistantAccount(
-          await client.patch<AccountResponse>('/v1/personal-assistant', {
-            revision,
-            desired: { definitions },
-          })
-        )
-        if (!assistant) throw new Error('Personal assistant definition was not returned')
-        publishPersonalAssistantAccount(assistant, api)
-        return assistant
-      })
+      const mutationId = ++nextMutationId
+      const assistant = readAssistantAccount(
+        await client.patch<AccountResponse>('/v1/personal-assistant', {
+          revision,
+          desired: { definitions },
+        })
+      )
+      if (!assistant) throw new Error('Personal assistant definition was not returned')
+      publishIfLatest(mutationId, assistant)
+      return assistant
     },
-    updateStopIntent(
+    async updateStopIntent(
       deviceId: string,
       operation: 'mark' | 'clear',
       requestId: string,
       expectedRequestId?: string | null,
       expectedVersion?: number
     ) {
-      return runMutation(async () => {
-        const { assistant } = await client.patch<AccountResponse>('/v1/personal-assistant', {
-          stopIntent: {
-            deviceId,
-            operation,
-            requestId,
-            ...(operation === 'mark'
-              ? { expectedRequestId: expectedRequestId ?? null, expectedVersion }
-              : {}),
-          },
-        })
-        if (!assistant) throw new Error('Personal assistant stop state was not returned')
-        publishPersonalAssistantAccount(assistant, api)
-        return assistant
+      const mutationId = ++nextMutationId
+      const { assistant } = await client.patch<AccountResponse>('/v1/personal-assistant', {
+        stopIntent: {
+          deviceId,
+          operation,
+          requestId,
+          ...(operation === 'mark'
+            ? { expectedRequestId: expectedRequestId ?? null, expectedVersion }
+            : {}),
+        },
       })
+      if (!assistant) throw new Error('Personal assistant stop state was not returned')
+      publishIfLatest(mutationId, assistant, true)
+      return assistant
     },
   }
   return api
