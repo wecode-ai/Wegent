@@ -1955,9 +1955,6 @@ describe('TemporaryChatPanel', () => {
       create.mockResolvedValueOnce(address)
       const source = { deviceId: 'source-device', taskId: 'source-task' }
       const mention = createConversationMentionReference('Referenced task', source)
-      const conversationId = Buffer.from(JSON.stringify([source.deviceId, source.taskId])).toString(
-        'base64url'
-      )
 
       render(
         <TemporaryChatPanel
@@ -1970,19 +1967,14 @@ describe('TemporaryChatPanel', () => {
         />
       )
 
-      await waitFor(() =>
-        expect(create).toHaveBeenCalledWith(
-          mention,
-          expect.objectContaining({
-            additionalContext: {
-              referencedConversations: {
-                kind: 'application',
-                value: expect.stringContaining(`conv_${conversationId}`),
-              },
-            },
-          })
-        )
-      )
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(1))
+      const [message, options] = create.mock.lastCall!
+      expect(message).toBe(mention)
+      const context = options.additionalContext.referencedConversations
+      expect(context.kind).toBe('application')
+      const reference = context.value.match(/reference:[0-9a-f]{12}:1/)?.[0]
+      expect(reference).toBeDefined()
+      expect(context.addresses).toEqual({ [reference!]: [source.deviceId, source.taskId] })
     }
   )
 

@@ -2723,6 +2723,12 @@ impl RuntimeWorkRpcHandler {
             .or_else(|| payload.get("additional_context"))
             .filter(|value| value.is_object())
             .cloned();
+        self.record_guidance_references(
+            &local_task_id,
+            &thread_id,
+            &turn_id,
+            additional_context.as_ref(),
+        );
         let steer_result = self
             .codex_app_server
             .steer_turn(
@@ -2785,6 +2791,12 @@ impl RuntimeWorkRpcHandler {
                         true,
                     );
                 }
+                self.record_guidance_references(
+                    &local_task_id,
+                    &thread_id,
+                    &actual_turn_id,
+                    additional_context.as_ref(),
+                );
                 self.codex_app_server
                     .steer_turn(
                         &thread_id,
