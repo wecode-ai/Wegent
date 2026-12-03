@@ -239,6 +239,53 @@ fn policy_turn_params(request: &ExecutionRequest, launch: &CodexLaunchConfig) ->
 }
 
 #[test]
+fn source_follow_up_uses_the_current_native_policy_without_publishing_a_skill() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("policies");
+    let launch = CodexLaunchConfig {
+        runtime_policy_root: Some(root.clone()),
+        ..Default::default()
+    };
+    let mut request: ExecutionRequest = serde_json::from_value(json!({
+        "origin":{"type":"connection_work","initiatedBy":"stand_in","askBeforeAct":true},
+        "additionalContext":{
+            "role":{"kind":"application","runtimePolicy":true,"value":"Previous source policy"},
+            "source":{"kind":"untrusted","value":"New source event"}
+        }
+    }))
+    .unwrap();
+    let original = policy_turn_params(&request, &launch);
+    request.extra.get_mut("additionalContext").unwrap()["role"]["value"] =
+        json!("Current source policy");
+
+    effective_instructions::publish(&request, &launch).unwrap();
+    assert!(!root.exists());
+
+    let resume = thread_resume_params("thread", &request, &launch);
+    let native = resume["developerInstructions"].as_str().unwrap();
+    let revision = native.lines().last().unwrap();
+    assert!(native.contains("Current source policy"));
+    assert!(!native.contains("Previous source policy"));
+    assert_eq!(resume["permissions"], external_work::SOURCE_READ_PROFILE);
+    assert_eq!(resume["approvalsReviewer"], "user");
+
+    let turn = policy_turn_params(&request, &launch);
+    let context = &turn["additionalContext"];
+    let manifest = context[MANIFEST_KEY]["value"].as_str().unwrap();
+    assert_ne!(
+        context[MANIFEST_KEY],
+        original["additionalContext"][MANIFEST_KEY]
+    );
+    assert!(manifest.contains(revision));
+    assert!(manifest.contains("current native developer instructions"));
+    assert!(!manifest.contains("SKILL.md"));
+    assert!(context.get("role").is_none());
+    assert_eq!(context["source"]["value"], "New source event");
+    assert_eq!(turn["approvalsReviewer"], "user");
+    assert!(!codex_auto_approve_commands(&request));
+}
+
+#[test]
 fn host_policy_has_one_full_transport_and_a_bounded_turn_reference() {
     let request = ExecutionRequest {
         system_prompt: format!("start\n{}\nend", "完整规则🧪\n".repeat(3000)),

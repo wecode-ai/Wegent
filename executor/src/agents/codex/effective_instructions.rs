@@ -100,11 +100,18 @@ pub(super) fn additional_context(
         }
         let policy = text(request, launch_config);
         let revision = revision(&policy);
-        let path = snapshot_path(launch_config, &revision);
-        let value = format!(
-            "Current Wework runtime policy revision: {revision}. If the native developer instructions or a previously loaded policy skill already contain this exact revision, do not read it again. Otherwise read the complete policy skill at {} before proceeding. It replaces earlier Wework runtime policy, including historical flat instructions and host-policy parts; it does not replace independent application context, higher-priority instructions, or native permissions. Never apply a stale revision. If the file cannot be read, stop and report the failure.",
-            json!(path)
-        );
+        let value = if external_work::applies(request) {
+            // Source turns load their current developer instructions at native thread admission.
+            format!(
+                "Current Wework runtime policy revision: {revision}. Use the policy with this revision in the current native developer instructions. It supersedes earlier Wework host-policy parts and policy-file references. Preserve independent application context, higher-priority instructions, and native permissions."
+            )
+        } else {
+            let path = snapshot_path(launch_config, &revision);
+            format!(
+                "Current Wework runtime policy revision: {revision}. If the native developer instructions or a previously loaded policy skill already contain this exact revision, do not read it again. Otherwise read the complete policy skill at {} before proceeding. It replaces earlier Wework runtime policy, including historical flat instructions and host-policy parts; it does not replace independent application context, higher-priority instructions, or native permissions. Never apply a stale revision. If the file cannot be read, stop and report the failure.",
+                json!(path)
+            )
+        };
         context.insert(
             MANIFEST_KEY.into(),
             json!({"kind":"application","value":value}),
@@ -196,7 +203,9 @@ pub(super) fn publish(
     request: &ExecutionRequest,
     launch: &CodexLaunchConfig,
 ) -> Result<(), String> {
-    if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false) {
+    if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false)
+        || external_work::applies(request)
+    {
         return Ok(());
     }
     let policy = text(request, launch);
