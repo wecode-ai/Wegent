@@ -118,42 +118,56 @@ function settleTurn(
 }
 
 describe('RuntimeConversationQueueController', () => {
-  test('a retried question retains its identity when the executor accepts guidance', async () => {
-    const store = idleStore(taskA)
-    const item: RuntimePaneQueuedMessage = {
-      ...message('question-retry'),
-      status: 'failed',
-      requestUserInputResponse: {
-        itemId: 'question',
-        interactionScope: 'active-turn',
-        delivery: 'async',
-        answers: { q: { answers: ['Proceed'] } },
-      },
-    }
-    const send = vi.fn<SendRuntimePaneMessage>(async (request, options) => {
-      store.turnStarted(taskA, 'active-turn')
-      options?.onAccepted?.({
-        accepted: true,
-        taskId: taskA.taskId,
-        turnId: 'active-turn',
-        guidanceId: request.clientUserMessageId,
+  test.each(['retry', 'pump'] as const)(
+    '%s delivers an async answer while other guidance is pending',
+    async mode => {
+      const store = idleStore(taskA)
+      const item: RuntimePaneQueuedMessage = {
+        ...message('question-retry'),
+        status: mode === 'retry' ? 'failed' : 'queued',
+        requestUserInputResponse: {
+          itemId: 'question',
+          interactionScope: 'active-turn',
+          delivery: 'async',
+          answers: { q: { answers: ['Proceed'] } },
+        },
+      }
+      const send = vi.fn<SendRuntimePaneMessage>(async (request, options) => {
+        store.turnStarted(taskA, 'active-turn')
+        options?.onAccepted?.({
+          accepted: true,
+          taskId: taskA.taskId,
+          turnId: 'active-turn',
+          guidanceId: request.clientUserMessageId,
+        })
+        return true
       })
-      return true
-    })
-    cacheRuntimeConversationQueuedMessages(taskA, [item])
-    const { controller } = attach(taskA, store, send)
-    await controller.send(item)
-    expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({
-        requestUserInputResponse: item.requestUserInputResponse,
-        clientUserMessageId: item.id,
-      }),
-      expect.any(Object)
-    )
-    expect(getRuntimeConversationQueuedMessages(taskA)).toEqual([
-      expect.objectContaining({ ...item, status: 'sending', deliveryMode: 'guidance' }),
-    ])
-  })
+      store.turnStarted(taskA, 'active-turn')
+      const pending: RuntimePaneQueuedMessage = {
+        ...message('pending-guidance'),
+        deliveryMode: 'guidance',
+        status: 'sending',
+      }
+      const ordinary = message('ordinary')
+      cacheRuntimeConversationQueuedMessages(taskA, [pending, ordinary, item])
+      const { controller } = attach(taskA, store, send)
+      if (mode === 'retry') await controller.send(item)
+      await flushQueue()
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          requestUserInputResponse: item.requestUserInputResponse,
+          clientUserMessageId: item.id,
+        }),
+        expect.any(Object)
+      )
+      expect(getRuntimeConversationQueuedMessages(taskA)).toEqual([
+        pending,
+        ordinary,
+        expect.objectContaining({ ...item, status: 'sending', deliveryMode: 'guidance' }),
+      ])
+    }
+  )
 
   beforeEach(() => {
     vi.spyOn(console, 'info').mockImplementation(() => {})

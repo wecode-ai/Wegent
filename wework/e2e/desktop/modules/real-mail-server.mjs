@@ -181,6 +181,7 @@ export async function startRealMailServer(directory, runtimeRoot) {
       greetingTimeout: 10000,
       socketTimeout: 10000,
     })
+  let readinessFailure
   try {
     await once(child, 'spawn')
     await until(
@@ -195,7 +196,10 @@ export async function startRealMailServer(directory, runtimeRoot) {
           return await smtp.verify()
         } catch (error) {
           // GreenMail binds its sockets before it configures the fixture users.
-          if (error.code === 'EAUTH' || error.originalCode === 'ECONNREFUSED') return false
+          if (error.code === 'EAUTH' || error.originalCode === 'ECONNREFUSED') {
+            readinessFailure = error
+            return false
+          }
           throw error
         } finally {
           smtp.close()
@@ -208,6 +212,12 @@ export async function startRealMailServer(directory, runtimeRoot) {
     await imap('owner', () => {})
   } catch (error) {
     await stop()
+    if (
+      readinessFailure &&
+      error.message === 'GreenMail did not accept an authenticated SMTPS connection'
+    ) {
+      throw new Error(`${error.message}: ${readinessFailure.message}`, { cause: readinessFailure })
+    }
     throw error
   }
   return {

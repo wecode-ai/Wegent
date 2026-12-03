@@ -25,10 +25,17 @@ pub(super) fn capture_consumers(state: &mut Value, id: &str, observation: &Value
             record["error_code"] = json!("observation_history_gap");
             continue;
         }
+        let deadline = subscription_deadline(record);
         let matching: Vec<_> = retained
             .iter()
             .filter(|entry| entry["sequence"].as_u64().unwrap_or_default() > after)
             .filter(|entry| resource_delivery::active_observed_event(record, entry))
+            .filter(|entry| {
+                deadline.is_none_or(|end| {
+                    super::super::super::stand_in_ingress::message_time(&entry["event"]["at"])
+                        .is_ok_and(|at| at < end)
+                })
+            })
             .filter(|entry| matches_event(&record["match"], &entry["event"]))
             .take(1000)
             .collect();

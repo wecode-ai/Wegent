@@ -399,6 +399,11 @@ export function createConversationScrollState(
   let layoutObserver: ResizeObserver | null = null
   let observedViewport: HTMLDivElement | null = null
   let observedContent: HTMLDivElement | null = null
+  // For native flow, a streamed append changes the bottom only when it resizes
+  // the observed content. Markdown commits can precede layout or leave it unchanged.
+  const observesStreamingBottom = () =>
+    streaming && state.mode === 'follow' && layoutObserver !== null && readVirtualizer() === null
+
   function stopObservingLayout() {
     layoutObserver?.disconnect()
     layoutObserver = null
@@ -631,8 +636,9 @@ export function createConversationScrollState(
     if (changed || loaded || sent || resumed) handleContentLayoutChange()
     // Stream commits can precede row measurement. Batch their bottom reads while
     // allowing the virtualizer to restore a newly materialized tail immediately.
-    else if (streaming && state.mode === 'follow') queueContentLayoutChange()
-    else handleVirtualLayoutChange()
+    else if (streaming && state.mode === 'follow') {
+      if (!observesStreamingBottom()) queueContentLayoutChange()
+    } else handleVirtualLayoutChange()
   }
   let pointerStepObserved = true
   const markInput = (event: Event) => {
@@ -872,7 +878,10 @@ export function createConversationScrollState(
     handleTurnNavigationScrollTargetChange,
     handleTurnNavigationLoadStateChange,
     handleContentLayoutChange,
-    handleVirtualLayoutChange,
+    handleVirtualLayoutChange(reason?: ConversationLayoutChangeReason) {
+      if (reason === undefined && observesStreamingBottom()) return
+      handleVirtualLayoutChange(reason)
+    },
     handleScrollToBottom,
     preserveScrollPositionForNextLayout,
     prepareForHistoryPrepend,
