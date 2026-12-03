@@ -101,7 +101,7 @@ impl AssistantTurnAccumulation {
 
     fn clear_after_emit(&mut self) {
         self.blocks.clear();
-        self.tool_block_positions.clear();
+        self.tool_block_positions = HashMap::new();
         self.file_changes = None;
         self.assistant_parts.clear();
         self.item_order.clear();
