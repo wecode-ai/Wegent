@@ -718,18 +718,18 @@ export function createDesktopScenario({
           { text: name }
         )
         await selectCollaborationProjectView(control, ACTIVE, 'board', uiTimeoutMs)
-        await control.command('waitFor', scoped('cloud-todo-card-' + ordinaryId))
-        const latestOrdinary = await rpc(control, 'todos.get', {
-          project_id: project.id,
-          task_id: ordinaryId,
+        await control.command('clickWhenEnabled', scoped(`cloud-todo-card-${ordinaryId}`))
+        await control.command('chooseWhenEnabled', scoped('cloud-todo-detail-status'), {
+          value: 'completed',
         })
-        await rpc(control, 'todos.update', {
-          project_id: project.id,
-          task_id: ordinaryId,
-          todo: { version: latestOrdinary.version, status: 'completed' },
-        })
-        await control.command('waitFor', scoped('project-needs-my-input-filter'), {
-          text: '待我处理0',
+        await until(
+          () => rpc(control, 'todos.get', { project_id: project.id, task_id: ordinaryId }),
+          item => item.status === 'completed',
+          'Completing the Issue in Collaboration must persist on the native store'
+        )
+        await control.command('click', scoped('cloud-todo-detail-close'))
+        await control.command('waitFor', `${scoped('project-needs-my-input-filter')} > span`, {
+          text: '0',
         })
         await verifyPendingInteractionsTab(control, 0, { expectedProjectCount: 0 })
         await control.command(

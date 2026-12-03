@@ -8,6 +8,7 @@ export interface PendingProjectIssue {
 }
 type Store = PendingProjectIssue['store']
 interface WorkReader {
+  subscribeMyWorkChanges?(listener: () => void): () => void
   listMyWork(options: {
     cursor?: string
     includeCompleted: false
@@ -126,6 +127,8 @@ export function createPendingProjectIssuesStore({
     void refresh()
     const timer = local ? setInterval(() => void refresh('local'), 30_000) : undefined
     const releases: (() => void)[] = []
+    const stopMyWork = local?.subscribeMyWorkChanges?.(() => void refresh('local'))
+    if (stopMyWork) releases.push(stopMyWork)
     const pending = new Map<Store, ReturnType<typeof setTimeout>>()
     for (const [store, client] of [
       ['local', localClient],
