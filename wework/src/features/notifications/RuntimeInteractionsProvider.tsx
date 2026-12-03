@@ -1,4 +1,4 @@
-import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { useWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -66,6 +66,11 @@ export function RuntimeInteractionsProvider({
     observation.getSnapshot
   )
   const projectIssues = usePendingProjectIssues(snapshot.value)
+  const refreshInteractions = snapshot.value.refresh
+  const refreshProjectIssues = projectIssues.refresh
+  const refresh = useCallback(async () => {
+    await Promise.all([refreshInteractions(), refreshProjectIssues()])
+  }, [refreshInteractions, refreshProjectIssues])
   const value = useMemo(
     () => ({
       ...snapshot.value,
@@ -74,10 +79,11 @@ export function RuntimeInteractionsProvider({
       setDraft,
       discardDraft,
       projectIssues,
+      refresh,
       projectItemsSupported: projectIssues.supported,
       pendingProjectCount: projectIssues.ready ? projectIssues.items.length : null,
     }),
-    [snapshot.value, drafts, replyDrafts, setDraft, discardDraft, projectIssues]
+    [snapshot.value, drafts, replyDrafts, setDraft, discardDraft, projectIssues, refresh]
   )
   useDOMEvent<StorageEvent>('window', 'storage', store.handleStorage)
   useDOMEvent('window', NOTIFICATION_PREFERENCES_CHANGED_EVENT, store.refreshPreferences)

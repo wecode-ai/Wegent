@@ -368,7 +368,7 @@ export function RuntimeInteractionsPage({
               data-testid="interactions-refresh"
               disabled={loading}
               aria-label={t('notifications.refresh')}
-              onClick={() => void Promise.all([interactions.refresh(), projectIssues?.refresh()])}
+              onClick={() => void interactions.refresh()}
               className="shrink-0 text-text-secondary"
             >
               <RefreshCw aria-hidden="true" className={cn('h-4 w-4', loading && 'animate-spin')} />

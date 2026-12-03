@@ -125,7 +125,6 @@ export function createPendingProjectIssuesStore({
   const connect = () => {
     const generation = ++epoch
     void refresh()
-    const timer = local ? setInterval(() => void refresh('local'), 30_000) : undefined
     const releases: (() => void)[] = []
     const stopMyWork = local?.subscribeMyWorkChanges?.(() => void refresh('local'))
     if (stopMyWork) releases.push(stopMyWork)
@@ -161,7 +160,6 @@ export function createPendingProjectIssuesStore({
     }
     return () => {
       epoch++
-      clearInterval(timer)
       for (const release of releases) release()
       for (const timeout of pending.values()) clearTimeout(timeout)
     }
