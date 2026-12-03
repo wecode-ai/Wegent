@@ -8,6 +8,8 @@ import type { SharedWorkspaceAssignmentsApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationIssue } from '../types'
 import { createIssueAssignmentsCatalog } from './issueAssignmentsResource'
 
+const NO_ISSUES: readonly CollaborationIssue[] = []
+
 export function useIssueAssignmentsByIssueId({
   assignmentsApi,
   issues,
@@ -18,14 +20,12 @@ export function useIssueAssignmentsByIssueId({
   enabled?: boolean
 }) {
   const catalog = useMemo(() => createIssueAssignmentsCatalog(assignmentsApi), [assignmentsApi])
+  const selection = enabled ? issues : NO_ISSUES
   const subscribe = useCallback(
-    (listener: () => void) => catalog.subscribe(enabled ? issues : [], listener),
-    [catalog, enabled, issues]
+    (listener: () => void) => catalog.subscribe(selection, listener),
+    [catalog, selection]
   )
-  const assignmentsByIssueId = useSyncExternalStore(
-    subscribe,
-    catalog.getSnapshot,
-    catalog.getSnapshot
-  )
+  const getSnapshot = useMemo(() => catalog.select(selection), [catalog, selection])
+  const assignmentsByIssueId = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
   return { assignmentsByIssueId, replaceIssueAssignments: catalog.replace }
 }

@@ -4,6 +4,7 @@ import type { CollaborationAssignment, CollaborationIssue } from '../types'
 
 type Assignments = Record<string, CollaborationAssignment[]>
 const EMPTY_ASSIGNMENTS: CollaborationAssignment[] = []
+const EMPTY_SNAPSHOT: Assignments = {}
 
 function assignmentChanged(previous: CollaborationIssue, next: CollaborationIssue) {
   return (
@@ -21,7 +22,7 @@ export function createIssueAssignmentsCatalog(api: SharedWorkspaceAssignmentsApi
   const resources = new Map<string, ReturnType<typeof createResource>>()
   const active = new Map<string, { issue: CollaborationIssue; release: () => void }>()
   let observer: { listener: () => void } | null = null
-  let snapshot: Assignments = {}
+  let snapshot: Assignments = EMPTY_SNAPSHOT
   function createResource(id: string) {
     return createAsyncResource(id, () => api?.list(id) ?? Promise.resolve([]), {
       refreshOnSubscribe: true,
@@ -74,7 +75,21 @@ export function createIssueAssignmentsCatalog(api: SharedWorkspaceAssignmentsApi
     }
   }
   return {
-    getSnapshot: () => snapshot,
+    select(issues: readonly CollaborationIssue[]) {
+      const ids = new Set(issues.map(issue => issue.id))
+      let previous: Assignments | undefined
+      let selected = EMPTY_SNAPSHOT
+      return () => {
+        if (ids.size === 0) return EMPTY_SNAPSHOT
+        if (previous === snapshot) return selected
+        previous = snapshot
+        selected =
+          ids.size === active.size && [...ids].every(id => active.has(id))
+            ? snapshot
+            : Object.fromEntries(Array.from(ids, id => [id, snapshot[id] ?? EMPTY_ASSIGNMENTS]))
+        return selected
+      }
+    },
     subscribe(issues: readonly CollaborationIssue[], listener: () => void) {
       const subscription = { listener }
       observer = subscription

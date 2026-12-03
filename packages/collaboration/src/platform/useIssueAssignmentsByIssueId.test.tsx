@@ -4,7 +4,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { act } from 'react'
+import { act, useLayoutEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -113,8 +113,19 @@ describe('useIssueAssignmentsByIssueId', () => {
     } as unknown as SharedWorkspaceAssignmentsApi
     let current: ReturnType<typeof useIssueAssignmentsByIssueId> | undefined
     const pair = [issue, otherIssue]
-    function Harness({ entries = pair }: { entries?: CollaborationIssue[] }) {
-      current = useIssueAssignmentsByIssueId({ assignmentsApi, issues: entries })
+    const committedSelections: string[][] = []
+    function Harness({
+      entries = pair,
+      enabled = true,
+    }: {
+      entries?: CollaborationIssue[]
+      enabled?: boolean
+    }) {
+      const assignments = useIssueAssignmentsByIssueId({ assignmentsApi, issues: entries, enabled })
+      current = assignments
+      useLayoutEffect(() => {
+        committedSelections.push(Object.keys(assignments.assignmentsByIssueId))
+      })
       return null
     }
     await act(async () => root.render(<Harness />))
@@ -128,6 +139,13 @@ describe('useIssueAssignmentsByIssueId', () => {
       [otherIssue.id]: [otherAssignment],
     })
     await act(async () => root.render(<Harness entries={[otherIssue, issue]} />))
+    expect(assignmentsApi.list).toHaveBeenCalledTimes(2)
+    committedSelections.length = 0
+    await act(async () => root.render(<Harness entries={[otherIssue]} />))
+    expect(committedSelections[0]).toEqual([otherIssue.id])
+    committedSelections.length = 0
+    await act(async () => root.render(<Harness enabled={false} />))
+    expect(committedSelections[0]).toEqual([])
     expect(assignmentsApi.list).toHaveBeenCalledTimes(2)
   })
 
