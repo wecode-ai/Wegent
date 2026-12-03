@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 
 const EXECUTOR_PATH = '/wework/executor/v1'
+const READ_PLUGIN_MANIFEST = 'executor.plugins.manifest.read'
 const BOOTSTRAP_REQUESTS = new Set([
   'runtime.keybindings.get',
   'executor.backend.configure',
@@ -15,6 +16,7 @@ const BOOTSTRAP_REQUESTS = new Set([
   'executor.plugins.personal.list',
   'executor.plugins.store.list',
   'executor.plugins.links.list',
+  READ_PLUGIN_MANIFEST,
   'executor.codex_home.config.read',
   'codex.app_server_request',
   'device.execute_command',
@@ -33,6 +35,7 @@ export function summarizeExecutorTraffic(events) {
   const responses = new Map()
   const failures = new Set()
   const pluginImages = new Set()
+  const pluginManifests = new Set()
   for (const event of events) {
     if (event.method === 'Network.responseReceived')
       responses.set(event.params.requestId, event.params.response.status)
@@ -79,12 +82,27 @@ export function summarizeExecutorTraffic(events) {
         'Unexpected Executor route'
       )
     }
+    let manifestRead
+    if (method === READ_PLUGIN_MANIFEST) {
+      const { marketplacePath, pluginName } = params
+      assert.ok(
+        typeof marketplacePath === 'string' &&
+          marketplacePath &&
+          typeof pluginName === 'string' &&
+          pluginName,
+        'Plugin manifest read has no source identity'
+      )
+      const key = JSON.stringify([marketplacePath, pluginName])
+      manifestRead = { repeated: pluginManifests.has(key) }
+      pluginManifests.add(key)
+    }
     return [
       {
         method,
         ...transport,
         pendingOnly: params.pendingOnly === true,
         preferCached: params.preferCached === true,
+        ...manifestRead,
         ...(method === 'runtime.stand_in.telemetry.configure'
           ? { consentEnabled: params.enabled }
           : {}),
@@ -134,6 +152,12 @@ export function assertIdleExecutorTraffic(rows, windows) {
     assert.ok(
       !observed.some(row => row.resource === 'plugin-image' && row.repeated),
       `${window.name} reloaded plugin images while idle`
+    )
+    assert.ok(
+      !observed.some(
+        row => row.method === READ_PLUGIN_MANIFEST && (row.repeated || window.name === 'background')
+      ),
+      `${window.name} reread plugin manifests while idle`
     )
     const pending = observed.filter(row => row.method === 'runtime.tasks.list')
     assert.ok(pending.length > 0, `${window.name} stopped pending-interaction discovery`)

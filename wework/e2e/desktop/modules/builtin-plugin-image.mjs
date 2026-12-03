@@ -67,6 +67,7 @@ export function createBuiltinPluginImageChecks({
   workbenchReadyTimeoutMs,
 }) {
   let active = false
+  let temporary
   let workspacePath
   let command
   let image
@@ -147,7 +148,7 @@ export function createBuiltinPluginImageChecks({
         `The real generated PNG did not finish decoding in ${selector}`,
         uiTimeoutMs
       )
-    const temporary = await mkdtemp(join(tmpdir(), 'wework-builtin-image-e2e-'))
+    temporary = await mkdtemp(join(tmpdir(), 'wework-builtin-image-e2e-'))
     const server = createServer(async (request, response) => {
       try {
         modelRequests += 1
@@ -592,20 +593,20 @@ export function createBuiltinPluginImageChecks({
     } finally {
       active = false
       server.closeAllConnections()
-      try {
-        if (server.listening)
-          await new Promise((resolve, reject) =>
-            server.close(error => (error ? reject(error) : resolve()))
-          )
-      } finally {
-        await rm(temporary, { recursive: true, force: true })
-      }
+      if (server.listening)
+        await new Promise((resolve, reject) =>
+          server.close(error => (error ? reject(error) : resolve()))
+        )
     }
   }
 
   return {
     handleModelRequest,
     verify,
+    async cleanup() {
+      // On Windows a live Codex process can keep its working directory open.
+      if (temporary) await rm(temporary, { recursive: true, force: true })
+    },
     diagnostics: () => ({
       submitted,
       step: step.name,
