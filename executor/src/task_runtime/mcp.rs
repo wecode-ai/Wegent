@@ -113,6 +113,7 @@ enum SpaceContextRole {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum BoardToolCategory {
+    ProjectMembership,
     Management,
     Execution,
 }
@@ -1146,6 +1147,26 @@ async fn call_individual_tool(
         && auth_token.is_some()
         && (matches!(name, "create_space" | "send_notification")
             || (requested_project_id.is_some() && !is_locally_routed));
+    if name == "update_space"
+        && arguments
+            .get("project")
+            .unwrap_or(&arguments)
+            .get("membership_mode")
+            .is_some()
+    {
+        if !grant_allows(grant, BoardToolCategory::ProjectMembership) {
+            return text_result(
+                "Issue dispatch does not grant project member management".into(),
+                true,
+            );
+        }
+        if !should_use_backend {
+            return text_result(
+                "Membership mode requires a connected Backend project".into(),
+                true,
+            );
+        }
+    }
     if should_use_backend {
         let project_id = requested_project_id.as_deref().unwrap_or_default();
         let backend_context = BackendToolContext {
@@ -3208,6 +3229,7 @@ fn tools() -> Vec<Value> {
                             "version": {"type": "integer"},
                             "name": {"type": "string"},
                             "description": {"type": "string"},
+                            "membership_mode": {"type": "string", "enum": ["inherit", "restricted"]},
                             "tags": {"type": "array", "items": {"type": "string"}}
                         },
                         "required": ["version"]
@@ -3730,6 +3752,9 @@ fn is_executor_context(grant: Option<&SpaceContextGrant>) -> bool {
 }
 
 fn grant_allows(grant: Option<&SpaceContextGrant>, category: BoardToolCategory) -> bool {
+    if category == BoardToolCategory::ProjectMembership {
+        return !is_role_bound(grant);
+    }
     grant.is_none_or(|grant| grant.categories.is_empty() || grant.categories.contains(&category))
 }
 
@@ -3741,6 +3766,11 @@ fn board_tool_category(name: &str) -> Option<BoardToolCategory> {
         return Some(BoardToolCategory::Execution);
     }
     match name {
+        "list_space_members"
+        | "search_space_member_candidates"
+        | "add_space_member"
+        | "update_space_member"
+        | "remove_space_member" => Some(BoardToolCategory::ProjectMembership),
         "create_space"
         | "batch_update_board_items"
         | "batch_assign_board_items"
@@ -5178,7 +5208,17 @@ mod tests {
             .filter_map(|tool| tool["name"].as_str())
             .collect::<Vec<_>>();
 
-        assert_eq!(names.len(), tools().len());
+        let personal = [
+            "list_space_members",
+            "search_space_member_candidates",
+            "add_space_member",
+            "update_space_member",
+            "remove_space_member",
+        ];
+        for name in personal {
+            assert!(!names.contains(&name));
+        }
+        assert_eq!(names.len() + personal.len(), tools().len());
         assert!(names.contains(&"update_board_item"));
         assert!(names.contains(&"update_issue_status"));
         assert!(names.contains(&"upload_item_attachment"));

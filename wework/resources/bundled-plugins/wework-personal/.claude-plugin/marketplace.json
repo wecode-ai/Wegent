@@ -17,7 +17,7 @@
       "name": "wework-space",
       "description": "Provides project-space, Issue, attachment, and delivery tools to Wework Agent sessions.",
       "source": "./plugins/wework-space",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "category": "Built-in Plugins"
     },
     {

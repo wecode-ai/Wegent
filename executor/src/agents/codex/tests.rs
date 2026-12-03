@@ -349,7 +349,8 @@ async fn isolated_process_native_ingress_does_not_depend_on_a_request_observer()
     let hub = CodexNotificationHub::new();
     let mut runtime = hub.subscribe_runtime();
     let mut child = Command::new("sh")
-        .args(["-c", r#"printf '%s\n' '{"method":"turn/started","params":{"threadId":"named-thread","turn":{"id":"turn-1"}}}' '{"id":1,"result":{}}' '{"id":2,"method":"item/commandExecution/requestApproval","params":{"threadId":"named-thread","turnId":"turn-1","expiresAtUnixMs":0}}'"#])
+        .args(["-c", r#"printf '%s\n' '{"method":"turn/started","params":{"threadId":"named-thread","turn":{"id":"turn-1"}}}' '{"id":1,"result":{}}' '{"id":2,"method":"item/commandExecution/requestApproval","params":{"threadId":"named-thread","turnId":"turn-1","expiresAtUnixMs":0}}'
+IFS= read -r response && IFS= read -r finish && test "$finish" = done"#])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
@@ -360,6 +361,7 @@ async fn isolated_process_native_ingress_does_not_depend_on_a_request_observer()
         pending: Arc::new(Mutex::new(HashMap::new())),
         notifications: hub.clone(),
     };
+    let stdin = Arc::clone(&handle.stdin);
     let reader = tokio::spawn(read_persistent_codex_app_server_stdout(stdout, handle));
     let native_start = runtime.recv().await.unwrap();
     assert_eq!(native_start["method"], "turn/started");
@@ -367,15 +369,10 @@ async fn isolated_process_native_ingress_does_not_depend_on_a_request_observer()
     assert_eq!(native_start.process_generation(), hub.process_generation);
     let approval = runtime.recv().await.unwrap();
     assert_eq!(approval["id"], 2);
-    reader.await.unwrap();
-    assert_eq!(
-        runtime.recv().await.unwrap()["method"],
-        "codex/app-server/exited"
-    );
-    assert!(runtime.try_recv().is_err());
-    hub.send_runtime(elicitation::settled(&approval, "expired", None).into())
-        .await;
-    let settled = runtime.recv().await.unwrap();
+    let settled = tokio::time::timeout(Duration::from_secs(5), runtime.recv())
+        .await
+        .expect("timed out waiting for the expired approval notification")
+        .unwrap();
     assert_eq!(settled["method"], "wegent/approval/settled");
     assert_eq!(settled["params"]["interactionStatus"], "expired");
     assert_eq!(
@@ -383,6 +380,16 @@ async fn isolated_process_native_ingress_does_not_depend_on_a_request_observer()
         native_start.process_generation()
     );
     assert!(settled.sequence() > native_start.sequence());
+    stdin.lock().await.write_all(b"done\n").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), reader)
+        .await
+        .expect("app server did not exit after the approval settled")
+        .unwrap();
+    assert_eq!(
+        runtime.recv().await.unwrap()["method"],
+        "codex/app-server/exited"
+    );
+    assert!(runtime.try_recv().is_err());
     assert!(child.wait().await.unwrap().success());
 }
 
