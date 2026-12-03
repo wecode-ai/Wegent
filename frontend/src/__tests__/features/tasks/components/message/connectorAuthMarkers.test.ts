@@ -6,10 +6,27 @@ import {
   connectorAuthSlug,
   connectorAuthSlugs,
   renderConnectorAuthLinks,
+  standaloneConnectorAuthBlock,
   stripConnectorAuthMarkers,
 } from '@/lib/connectorAuthMarkers'
 
 describe('stripConnectorAuthMarkers', () => {
+  test.each([
+    ['```markdown\nAn unfinished example', '```'],
+    ['~~~~markdown\nAn unfinished example', '~~~~'],
+    ['<!-- unfinished comment', '-->'],
+  ])(
+    'renders authorization independently of an unfinished earlier text block',
+    (previous, closer) => {
+      const link = '[Authorize Docs](wegent://modal/connector-oauth?slug=docs)'
+      const guidance = `${closer}\n\n${link}\n\nconnector_auth_required connectorSlug=docs`
+      expect(
+        renderConnectorAuthLinks(standaloneConnectorAuthBlock(guidance, [previous]), 'Authorize')
+      ).toBe(link)
+      expect(standaloneConnectorAuthBlock(guidance, ['An ordinary paragraph'])).toBe(guidance)
+    }
+  )
+
   test('collects every connector required to resume a blocked turn', () => {
     const text = [
       'connector_auth_required connectorSlug=docs',

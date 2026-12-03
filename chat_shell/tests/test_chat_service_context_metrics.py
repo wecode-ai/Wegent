@@ -33,7 +33,9 @@ def test_connector_action_survives_failed_personal_tool_discovery():
     context = ChatContextResult(
         extra_tools=[
             SimpleNamespace(
-                name="load_skill", get_skill_tools=lambda _name: registered_tools
+                name="load_skill",
+                get_skill_tools=lambda _name: registered_tools,
+                get_loaded_skills=lambda: {"dingtalk-docs"},
             )
         ],
     )
@@ -44,7 +46,7 @@ def test_connector_action_survives_failed_personal_tool_discovery():
     request.connector_authorization[0]["preflight"] = False
     assert _connector_authorization_message(request, context) == ""
     assert _connector_authorization_message(
-        request, context, loaded_skills=["dingtalk-docs"]
+        request, context, loaded_skills=context.loaded_skill_names()
     )
     assert (
         _connector_authorization_message(
@@ -70,6 +72,23 @@ def test_connector_action_survives_failed_personal_tool_discovery():
         ] == [href]
         assert tokens[0].type == "fence"
         assert "connector_auth_required" not in tokens[0].content
+
+    answer = f"<!-- unfinished [example]({href})"
+    guidance = _connector_authorization_message(
+        request,
+        context,
+        loaded_skills=context.loaded_skill_names(),
+        existing_answer=answer,
+    )
+    tokens = MarkdownIt("commonmark").parse(f"{answer}\n\n{guidance}")
+    assert tokens[0].type == "html_block"
+    assert "connector_auth_required" not in tokens[0].content
+    assert [
+        child.attrGet("href")
+        for token in tokens
+        for child in token.children or ()
+        if child.type == "link_open"
+    ] == [href]
 
     registered_tools.append(
         SimpleNamespace(_wegent_mcp_server_label="dingtalk-docs_dingtalk_docs")

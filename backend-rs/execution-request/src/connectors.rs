@@ -413,35 +413,46 @@ fn directly_requested_connector<'a>(apps: &'a [App], message: &str) -> Option<&'
         farthest_end = farthest_end.max(*end);
         *end = farthest_end;
     }
-    // Prefer exact slugs before interpreting a trailing period as punctuation.
-    for (allow_trailing_period, use_provider_slug) in
+    // Resolve each occurrence at its strongest matching tier. A second
+    // occurrence can name a different publication at a weaker tier.
+    let mut slug_mentions = std::collections::HashMap::new();
+    for (tier, (allow_trailing_period, use_provider_slug)) in
         [(false, false), (false, true), (true, false), (true, true)]
+            .into_iter()
+            .enumerate()
     {
-        let mut candidates = apps.iter().filter(|app| {
+        for app in apps {
             let slug = if use_provider_slug {
                 let Some(alias) = app.provider_slug else {
-                    return false;
+                    continue;
                 };
                 alias
             } else {
                 &app.config.slug
             }
             .to_lowercase();
-            message.match_indices(&slug).any(|(start, _)| {
+            for (start, _) in message.match_indices(&slug) {
                 let before_end =
                     name_mentions.partition_point(|(offset, _)| *offset < start + slug.len());
                 let inside_name = before_end > 0 && name_mentions[before_end - 1].1 > start;
-                !inside_name
+                if !inside_name
                     && standalone_slug(message, start, slug.len(), allow_trailing_period)
                     && requests_connector_action(message, start)
-            })
-        });
-        if let Some(app) = candidates.next() {
-            return candidates
-                .next()
-                .is_none()
-                .then_some(app.config.slug.as_str());
+                {
+                    let publication = app.config.slug.as_str();
+                    let (matched_tier, target) = slug_mentions
+                        .entry(start)
+                        .or_insert((tier, Some(publication)));
+                    if *matched_tier == tier && *target != Some(publication) {
+                        *target = None;
+                    }
+                }
+            }
         }
+    }
+    let mut targets = slug_mentions.into_values().map(|(_, target)| target);
+    if let Some(first) = targets.next() {
+        return first.filter(|_| targets.all(|target| target == first));
     }
     named_app
         .filter(|_| !ambiguous_name)
@@ -499,10 +510,12 @@ fn requests_connector_action(message: &str, target_offset: usize) -> bool {
         character.is_whitespace() || matches!(character, '`' | '"' | '\'' | '(' | '[')
     });
     if connector_prefix.ends_with("而非")
-        || connector_prefix
-            .rsplit(|character: char| !(character.is_alphanumeric() || character == '_'))
-            .next()
-            == Some("not")
+        || matches!(
+            connector_prefix
+                .rsplit(|character: char| !(character.is_alphanumeric() || character == '_'))
+                .next(),
+            Some("not" | "without")
+        )
     {
         return false;
     }

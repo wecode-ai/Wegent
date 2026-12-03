@@ -20,6 +20,7 @@ const INLINE_MARKER = new RegExp(
 const SLUG = /connectorSlug`?\s*[=:]\s*`?([A-Za-z0-9_.:-]+)`?/
 const CODE_ATOM = /^`[A-Za-z0-9_.:=-]+`$/
 const CONNECTOR_OAUTH_URL = 'wegent://modal/connector-oauth'
+const LEADING_CLOSER = /^\s*(?:`{3,}|~{3,}|-->)[ \t]*\r?\n/
 
 interface MarkerLine {
   original: string
@@ -113,6 +114,27 @@ export function connectorAuthSlug(text: string): string | null {
 
 export function connectorAuthSlugs(text: string): string[] {
   return authorizationMarkers(text).slugs
+}
+
+/** Ignore a closer written for the full answer when displaying a separate text block. */
+export function standaloneConnectorAuthBlock(text: string, precedingBlocks: readonly string[]) {
+  if (!precedingBlocks.length || !AUTH_MARKER.test(text)) return text
+  const closer = LEADING_CLOSER.exec(text)
+  if (!closer) return text
+
+  const remainder = text.slice(closer[0].length)
+  const slugs = connectorAuthSlugs(remainder)
+  if (!slugs.length) return text
+
+  const preceding = precedingBlocks.join('\n\n')
+  const probe = `${preceding}\n\nwegent-connector-authorization-probe`
+  const previousLiteralConsumesProbe = collectMarkdownLiteralRanges(probe).some(
+    range => range.start < preceding.length && range.end > preceding.length + 2
+  )
+  if (!previousLiteralConsumesProbe) return text
+
+  const continued = new Set(connectorAuthSlugs(`${preceding}\n\n${text}`))
+  return slugs.every(slug => continued.has(slug)) ? remainder.trimStart() : text
 }
 
 export function renderConnectorAuthLinks(text: string, authorizeLabel: string): string {

@@ -126,6 +126,11 @@ fn chat_authorization_does_not_borrow_grants_from_another_publication() {
             None,
         ),
         (
+            "Write a report without `review_docs`",
+            apps.as_slice(),
+            None,
+        ),
+        (
             "Write a report using local files, not `review_docs`",
             apps.as_slice(),
             None,
@@ -177,6 +182,11 @@ fn chat_authorization_does_not_borrow_grants_from_another_publication() {
             "Read from Docs.archive",
             named_apps.as_slice(),
             Some("docs.archive"),
+        ),
+        (
+            "Read from review_docs or docs.archive.",
+            named_apps.as_slice(),
+            None,
         ),
     ] {
         let mut request = request("Chat");

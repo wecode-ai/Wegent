@@ -22,6 +22,7 @@ import asyncio
 import logging
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Collection
 from string import punctuation
 from typing import Any, AsyncIterator
 from urllib.parse import quote
@@ -57,7 +58,7 @@ _MARKDOWN_LABEL_ESCAPES = str.maketrans(
 
 
 def _authorization_markdown_context(answer: str) -> tuple[set[str], str]:
-    """Find real links and a fence that would consume appended authorization."""
+    """Find real links and a Markdown delimiter needed before authorization."""
     probe = "wegent-connector-authorization-probe"
     source = f"{answer}\n\n{probe}".replace("\r\n", "\n").replace("\r", "\n")
     tokens = _AUTHORIZATION_MARKDOWN.parse(source)
@@ -69,25 +70,25 @@ def _authorization_markdown_context(answer: str) -> tuple[set[str], str]:
         if (href := child.attrGet("href")) is not None
     }
     total_lines = source.count("\n") + 1
-    fence = next(
-        (
-            token.markup
-            for token in reversed(tokens)
-            if token.type == "fence"
-            and token.map
+    for token in reversed(tokens):
+        if not (
+            token.map
             and token.map[1] == total_lines
             and token.content.removesuffix("\n").rsplit("\n", 1)[-1] == probe
-        ),
-        "",
-    )
-    return destinations, fence
+        ):
+            continue
+        if token.type == "fence":
+            return destinations, token.markup
+        if token.type == "html_block" and token.content.lstrip().startswith("<!--"):
+            return destinations, "-->"
+    return destinations, ""
 
 
 def _connector_authorization_message(
     request: ExecutionRequest,
     context: ChatContextResult,
     *,
-    loaded_skills: list[str] | None = None,
+    loaded_skills: Collection[str] | None = None,
     existing_answer: str = "",
 ) -> str:
     if not request.connector_authorization:
@@ -128,13 +129,13 @@ def _connector_authorization_message(
         markers.append(f"connector_auth_required connectorSlug={slug}")
     if not markers:
         return ""
-    destinations, fence = set(), ""
+    destinations, delimiter = set(), ""
     if existing_answer:
-        destinations, fence = _authorization_markdown_context(existing_answer)
+        destinations, delimiter = _authorization_markdown_context(existing_answer)
     new_links = [
         f"- [{label}]({href})" for label, href in links if href not in destinations
     ]
-    sections = [fence] if fence else []
+    sections = [delimiter] if delimiter else []
     if new_links:
         introduction = (
             "本次请求需要先授权以下连接器。"
@@ -672,7 +673,9 @@ class ChatService(ChatInterface):
                 authorization_message = _connector_authorization_message(
                     request,
                     ctx_result,
-                    loaded_skills=state.loaded_skills,
+                    loaded_skills=ctx_result.loaded_skill_names().union(
+                        state.loaded_skills
+                    ),
                     existing_answer=state.full_response,
                 )
                 if authorization_message and not state.is_silent_exit:
