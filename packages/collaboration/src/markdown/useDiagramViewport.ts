@@ -2,7 +2,12 @@ import { useLayoutEffect, useState, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { useMarkdownWindowingScope } from './MarkdownWindowingScope'
 import { getScrollViewportElement } from '../conversation/scrollViewportElement'
-import { isNearMarkdownViewport, observeMarkdownViewport, windowViewport } from './markdownViewport'
+import {
+  DIAGRAM_PRE_RENDER_DISTANCE,
+  isNearMarkdownViewport,
+  observeMarkdownViewport,
+  windowViewport,
+} from './markdownViewport'
 
 // Search expands text, while diagrams prepare only within the Markdown render window.
 export function useDiagramViewport(elementRef: RefObject<HTMLElement | null>): boolean {
@@ -24,7 +29,7 @@ export function useDiagramViewport(elementRef: RefObject<HTMLElement | null>): b
       if (!active) return
       if (
         rect.height <= 0 ||
-        !isNearMarkdownViewport(rect, viewport) ||
+        !isNearMarkdownViewport(rect, viewport, DIAGRAM_PRE_RENDER_DISTANCE) ||
         rect.right < viewport.left ||
         rect.left > viewport.right
       )
@@ -43,28 +48,33 @@ export function useDiagramViewport(elementRef: RefObject<HTMLElement | null>): b
       render()
       return
     }
-    const disconnect = observeMarkdownViewport(root, element, (entries, refresh) => {
-      if (!active || !entries.some(entry => entry.isIntersecting)) return
-      // Entries may predate a search jump; the current geometry owns activation.
-      const rect = element.getBoundingClientRect()
-      const viewport = root?.getBoundingClientRect() ?? windowViewport()
-      const render = viewportRender(viewport, rect)
-      if (render) return render()
-      if (
-        rect.width <= 0 ||
-        rect.height <= 0 ||
-        viewport.width <= 0 ||
-        viewport.height <= 0 ||
-        reobserveFrame !== undefined
-      )
-        return
-      // Refresh a stale threshold even when a layout change produces no scroll event.
-      reobserveFrame = window.requestAnimationFrame(() => {
-        reobserveFrame = undefined
-        if (!active) return
-        refresh()
-      })
-    })
+    const disconnect = observeMarkdownViewport(
+      root,
+      element,
+      DIAGRAM_PRE_RENDER_DISTANCE,
+      (entries, refresh) => {
+        if (!active || !entries.some(entry => entry.isIntersecting)) return
+        // Entries may predate a search jump; the current geometry owns activation.
+        const rect = element.getBoundingClientRect()
+        const viewport = root?.getBoundingClientRect() ?? windowViewport()
+        const render = viewportRender(viewport, rect)
+        if (render) return render()
+        if (
+          rect.width <= 0 ||
+          rect.height <= 0 ||
+          viewport.width <= 0 ||
+          viewport.height <= 0 ||
+          reobserveFrame !== undefined
+        )
+          return
+        // Refresh a stale threshold even when a layout change produces no scroll event.
+        reobserveFrame = window.requestAnimationFrame(() => {
+          reobserveFrame = undefined
+          if (!active) return
+          refresh()
+        })
+      }
+    )
     const target = root ?? window
     const checkViewport = () => {
       const render = renderNearViewport()

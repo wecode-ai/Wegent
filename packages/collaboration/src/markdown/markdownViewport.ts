@@ -1,11 +1,13 @@
-// Markdown and its asynchronous viewers must prepare within the same viewport window.
+// Diagram viewers need time to render asynchronously before entering the viewport.
+export const DIAGRAM_PRE_RENDER_DISTANCE = 1_600
 function preRenderDistance(height: number): number {
-  return Math.min(height, 1_600)
+  return Math.min(height, DIAGRAM_PRE_RENDER_DISTANCE)
 }
 
 export function observeMarkdownViewport(
   root: HTMLElement | null,
   element: HTMLElement,
+  fixedDistance: number | undefined,
   callback: (entries: IntersectionObserverEntry[], refresh: () => void) => void
 ) {
   let observer: IntersectionObserver
@@ -15,7 +17,8 @@ export function observeMarkdownViewport(
     observer.observe(element)
   }
   function updateMargin() {
-    const distance = preRenderDistance(root?.getBoundingClientRect().height ?? window.innerHeight)
+    const distance =
+      fixedDistance ?? preRenderDistance(root?.getBoundingClientRect().height ?? window.innerHeight)
     if (margin === distance) return
     margin = distance
     observer?.disconnect()
@@ -26,6 +29,7 @@ export function observeMarkdownViewport(
     observer.observe(element)
   }
   updateMargin()
+  if (fixedDistance !== undefined) return () => observer.disconnect()
   const resize =
     root && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateMargin) : null
   if (root && resize) resize.observe(root)
@@ -37,8 +41,12 @@ export function observeMarkdownViewport(
   }
 }
 
-export function isNearMarkdownViewport(rect: DOMRect, viewport: DOMRect): boolean {
-  const distance = preRenderDistance(viewport.height)
+export function isNearMarkdownViewport(
+  rect: DOMRect,
+  viewport: DOMRect,
+  fixedDistance?: number
+): boolean {
+  const distance = fixedDistance ?? preRenderDistance(viewport.height)
   return (
     viewport.width > 0 &&
     viewport.height > 0 &&
