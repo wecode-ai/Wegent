@@ -14,15 +14,9 @@ interface Snapshot {
 const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
 
 /** Inbox discovery never grants cached questions permission to reply. */
-export function createIssueHumanInteractionSource(
-  api: Api,
-  store: Store,
-  cached: RuntimeInteraction[]
-) {
+export function createIssueHumanInteractionSource(api: Api, store: Store) {
   let snapshot: Snapshot = {
-    items: cached
-      .filter(item => item.sharedRequest && item.project?.store === store)
-      .map(item => ({ ...item, cached: true })),
+    items: [],
     resolved: [],
     transferred: [],
   }
@@ -46,8 +40,8 @@ export function createIssueHumanInteractionSource(
     await Promise.resolve()
     if (!api || !listeners.size || requestedEpoch !== epoch) return
     const requestedSequence = ++sequence
-    const current = () =>
-      listeners.size > 0 && epoch === requestedEpoch && sequence === requestedSequence
+    const attached = () => listeners.size > 0 && epoch === requestedEpoch
+    const current = () => attached() && sequence === requestedSequence
     try {
       const response = await api.inbox()
       if (!current()) return
@@ -56,42 +50,39 @@ export function createIssueHumanInteractionSource(
         item => item.sharedRequest && !ids.has(item.sharedRequest.id)
       )
       const incoming = response.items.map(request => issueHumanInteraction(request, store))
-      const transferred = snapshot.transferred.filter(item => !ids.has(item.sharedRequest!.id))
-      if (removed.length)
-        publish({ items: [...incoming, ...removed.map(item => ({ ...item, cached: true }))] })
-      const retained: RuntimeInteraction[] = []
-      const failures: string[] = []
+      // The inbox owns membership. Detail reads only determine what belongs in history.
+      const retained = snapshot.transferred.filter(item => !ids.has(item.sharedRequest!.id))
+      const transferred =
+        removed.length || retained.length !== snapshot.transferred.length
+          ? [...retained, ...removed].slice(-100)
+          : snapshot.transferred
+      publish({ items: incoming, transferred, error: undefined })
+      const projectReads = new Map<string, ReturnType<NonNullable<Api>['list']>>()
+      const resolved = []
+      const failures = new Set<string>()
       for (const previous of removed) {
         const project = previous.project!
+        const key = JSON.stringify([project.projectId, project.issueId])
         try {
-          const result = await api.list(project.projectId, project.issueId)
-          if (!current()) return
-          const question = result.items.find(item => item.id === previous.sharedRequest!.id)
-          if (question && ['resolved', 'cancelled'].includes(question.status)) {
-            if (!snapshot.resolved.some(item => item.id === previous.id))
-              publish({ resolved: [...snapshot.resolved, previous].slice(-100) })
-          } else if (
-            !question ||
-            (question.recipient_user_id === previous.sharedRequest!.recipient_user_id &&
-              question.responsible_user_id === previous.sharedRequest!.responsible_user_id)
-          ) {
-            // Missing metadata cannot settle a question; a confirmed handoff retires this inbox lease.
-            retained.push({ ...previous, cached: true })
-          } else {
-            transferred.push(previous)
+          let read = projectReads.get(key)
+          if (!read) {
+            read = api.list(project.projectId, project.issueId)
+            projectReads.set(key, read)
           }
+          const result = await read
+          if (!attached()) return
+          if (!snapshot.transferred.includes(previous)) continue
+          const question = result.items.find(item => item.id === previous.sharedRequest!.id)
+          if (question && ['resolved', 'cancelled'].includes(question.status))
+            resolved.push(previous)
         } catch (cause) {
-          if (!current()) return
-          retained.push({ ...previous, cached: true })
-          failures.push(message(cause))
+          if (!attached()) return
+          failures.add(message(cause))
         }
       }
-      if (!current()) return
-      publish({
-        items: [...incoming, ...retained],
-        transferred: transferred.slice(-100),
-        error: failures.length ? failures.join('\n') : undefined,
-      })
+      const confirmed = resolved.filter(item => snapshot.transferred.includes(item))
+      if (confirmed.length) publish({ resolved: [...snapshot.resolved, ...confirmed].slice(-100) })
+      if (current() && failures.size) publish({ error: [...failures].join('\n') })
     } catch (cause) {
       if (!current()) return
       publish({

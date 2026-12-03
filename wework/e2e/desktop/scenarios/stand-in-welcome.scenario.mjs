@@ -1,3 +1,4 @@
+import { currentSavedAssistantInstructions } from '../modules/stand-in-saved-prompt.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -563,13 +564,14 @@ export function createDesktopScenario(options) {
           'The native model must receive all bytes of the current policy'
         )
         const expected = isFollowUp ? updatedResponsibilities : launchResponsibilities
+        const assistantInstructions = currentSavedAssistantInstructions(body)
         assert.ok(
-          sourcePolicy?.includes(expected),
+          assistantInstructions.includes(expected),
           'The native model must receive the current role policy'
         )
         if (isFollowUp) {
           assert.ok(
-            !sourcePolicy.includes(launchResponsibilities),
+            !assistantInstructions.includes(launchResponsibilities),
             'The current policy must supersede the earlier role policy'
           )
         }

@@ -19,6 +19,7 @@ import {
   removeRuntimeConversationTurn,
 } from '@/features/workbench/runtimeConversationCache'
 import { localRuntimeAttachments, remoteAttachmentIds } from '@/lib/runtime-attachments'
+import { appendConversationMentionContext } from '@/lib/conversation-mentions'
 import { getErrorMessage } from '@/lib/error-message'
 import { persistAttachmentReferences } from '@/lib/attachments'
 import { runtimeGoalCreateInput } from '@/lib/runtime-goal'
@@ -207,6 +208,14 @@ export async function sendTemporaryChatMessage(
           tokenBudget: null,
         })
       : undefined
+  const additionalContext = appendConversationMentionContext(
+    draftText,
+    runtimeContext?.additionalContext
+  )
+  const submissionContext = {
+    ...runtimeContext,
+    ...(additionalContext ? { additionalContext } : {}),
+  }
   const queuedMessage: RuntimePaneQueuedMessage = {
     id: `queued-side-chat-${crypto.randomUUID()}`,
     content: message,
@@ -216,7 +225,7 @@ export async function sendTemporaryChatMessage(
     ...(hasImageMarkupComments(currentAttachments) ? { imageMarkupDraftText: draftText } : {}),
     ...selectedModelFields,
     ...sessionStartFields,
-    ...runtimeContext,
+    ...submissionContext,
   }
   if (nativeConversation && address) {
     sessionCommands.setNativeSubmissionPending(true)
@@ -294,6 +303,7 @@ export async function sendTemporaryChatMessage(
     targetAddress = createTask
       ? await createTask(message, {
           attachments: messageAttachments,
+          ...(additionalContext ? { additionalContext } : {}),
           initialGoal,
           executionModel: selectedModelFields,
           optimisticUserMessage,
@@ -305,6 +315,7 @@ export async function sendTemporaryChatMessage(
           source,
           executionModel: temporaryExecutionModel,
           attachments: messageAttachments,
+          ...(additionalContext ? { additionalContext } : {}),
           optimisticUserMessage,
           onError: handleError,
           onRuntimeTaskOptimisticOpen: handleOptimisticOpen,
@@ -361,7 +372,7 @@ export async function sendTemporaryChatMessage(
       ...selectedModelFields,
       ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
-      ...runtimeContext,
+      ...submissionContext,
     },
     {
       onError: errorMessage => {
