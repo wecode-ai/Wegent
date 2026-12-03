@@ -602,9 +602,7 @@ export function createDesktopScenario(options) {
               'welcome-v2'
             )
           } else {
-            assert.ok(
-              readMcpToolOutput(body, 'welcome-v2-reply').includes('welcome-handbook-reply')
-            )
+            assert.ok(readMcpToolOutput(body, 'welcome-v2-reply').includes('welcome-rule-v2-reply'))
             events = [assistantMessage(updatedRuleResult)]
           }
         }

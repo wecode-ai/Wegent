@@ -241,9 +241,10 @@ impl RuntimeWorkRpcHandler {
         delivered_policy: Option<Value>,
     ) -> Option<PreparedShell<'_>> {
         let owner = ReservationOwner::from_request(&request);
-        // Claude does not deliver Codex additionalContext fragments as turn input.
-        // Forward resumed stand-in policy updates via system_prompt so --append-system-prompt
-        // carries the latest responsibilities and confirmation mode into resumed sessions.
+        // Claude does not deliver Codex additionalContext fragments as turn input,
+        // and resumed Claude CLI sessions can retain an earlier system prompt snapshot.
+        // Forward resumed stand-in policy updates into both system_prompt (for fresh/compacted
+        // prompts) and the current turn prompt (already past user-message persistence).
         if let Some(policy_update) = request
             .extra
             .get("additionalContext")
@@ -255,9 +256,23 @@ impl RuntimeWorkRpcHandler {
             .map(str::to_owned)
         {
             if request.system_prompt.trim().is_empty() {
-                request.system_prompt = policy_update;
+                request.system_prompt = policy_update.clone();
             } else {
                 request.system_prompt = format!("{}\n\n{policy_update}", request.system_prompt);
+            }
+            let turn_prefix = format!("[System policy update]\n{policy_update}");
+            match &mut request.prompt {
+                Value::String(text) => {
+                    *text = if text.trim().is_empty() {
+                        turn_prefix
+                    } else {
+                        format!("{turn_prefix}\n\n{text}")
+                    };
+                }
+                Value::Array(blocks) => {
+                    blocks.insert(0, json!({"type": "text", "text": turn_prefix}));
+                }
+                _ => {}
             }
         }
         if let Some(snapshot) = request.extra.get_mut("standInDeliveryContext") {

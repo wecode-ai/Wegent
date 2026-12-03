@@ -230,7 +230,6 @@ export function StandInConnectionSettings({
       }
       if (
         !projectRef.current &&
-        !calendarRef.current &&
         !emailRef.current &&
         view &&
         savedConfiguration &&

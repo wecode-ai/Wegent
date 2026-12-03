@@ -352,7 +352,10 @@ export function createDesktopScenario({
       await control.command('waitFor', emailAuthDialog)
       const emailDialogText = await control.command('getText', emailAuthDialog)
       assert.ok(emailDialogText.includes('关闭发送前逐次确认？'), emailDialogText)
-      assert.ok(emailDialogText.includes('仅限回复原发件人'), emailDialogText)
+      assert.ok(
+        emailDialogText.includes('直接回复原发件人') && emailDialogText.includes('新收件人'),
+        emailDialogText
+      )
       assert.equal(await control.command('getText', emailKeepConfirm), '取消')
       assert.equal(await control.command('getText', emailAllowReplies), '关闭逐次确认')
       await control.command('clickWhenEnabled', emailKeepConfirm)

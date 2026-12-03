@@ -114,4 +114,8 @@ export async function verifyStandInSessionSettings(control, uiTimeoutMs, roleId)
     .find(role => role.id === roleId)
     .connections.find(row => row.id === 'connection-migration-fixture')
   assert.equal(afterReenable.policy.askBeforeAct, true)
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="stand-in-dingtalk-open-scope-group-connection-migration-fixture"]'
+  )
 }

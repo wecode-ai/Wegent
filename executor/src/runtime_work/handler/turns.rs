@@ -1924,13 +1924,18 @@ impl RuntimeWorkRpcHandler {
             if let Err(error) =
                 self.refresh_stand_in_confirmation(&turn.local_task_id, &mut turn.request)
             {
-                self.retain_failed_runtime_task(&turn.local_task_id, &error);
+                let _ = self.with_reservation_owner(
+                    &turn.local_task_id,
+                    turn.reservation_owner(),
+                    || {
+                        self.retain_failed_runtime_task(&turn.local_task_id, &error);
+                    },
+                );
                 let handler = self.clone();
                 tokio::spawn(async move {
                     handler
                         .finish_prepared_command(&turn, command_journal::CommandState::Failed)
                         .await;
-                    handler.finish_scheduled_turn(&turn.local_task_id).await;
                 });
                 return None;
             }
@@ -1966,11 +1971,21 @@ impl RuntimeWorkRpcHandler {
                 store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
             });
         }
+        let claude_resumed = is_claude_runtime(&turn.runtime)
+            && (self
+                .store
+                .read_task(&turn.local_task_id, |link| {
+                    link.runtime_handle
+                        .pointer("/executorSession/sessionId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| !id.is_empty())
+                })
+                .unwrap_or(false)
+                || crate::agent_session::resumed_session_id(&turn.request).is_some());
         let resumed = !turn.request.new_session
             && (turn.resume_thread_id.is_some()
                 || turn.direct_thread_id.is_some()
-                || (is_claude_runtime(&turn.runtime)
-                    && crate::agent_session::load_saved_session_id(&turn.request).is_some()));
+                || claude_resumed);
         turn.request.extra.remove(RESTORED_TURN_MARKER);
         let restore_startup = restore_permit.map(RestoreStartupGate::new);
         turn.request.extra.insert(
