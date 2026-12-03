@@ -304,6 +304,61 @@ describe('ContextSelector organization grouping', () => {
     })
   })
 
+  it('lists registered level sources and filters the catalog by level', async () => {
+    registerKnowledgeLevelSources([
+      {
+        key: 'personal',
+        labelKey: 'document.navigation.level.personal',
+        allowedBy: ['personal'],
+      },
+      {
+        key: 'company',
+        labelKey: 'document.navigation.level.company',
+        allowedBy: ['personal', 'group', 'organization'],
+      },
+    ])
+    mockCatalogUserId = 1
+    mockGetKnowledgeCatalogPage.mockResolvedValue({
+      items: [],
+      total: 0,
+      returned_count: 0,
+      limit: 50,
+      offset: 0,
+      has_more: false,
+      space_counts: {},
+      organization_count: 0,
+    })
+    try {
+      render(
+        <ContextSelector
+          open={true}
+          onOpenChange={jest.fn()}
+          selectedContexts={[]}
+          onSelect={jest.fn()}
+          onDeselect={jest.fn()}
+        >
+          <button>trigger</button>
+        </ContextSelector>
+      )
+      await waitFor(() => {
+        expect(screen.getByTestId('knowledge-picker-source-company')).toBeInTheDocument()
+      })
+      expect(screen.queryByTestId('knowledge-picker-source-group')).not.toBeInTheDocument()
+      expect(screen.getByText('document.navigation.level.company')).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('knowledge-picker-source-company'))
+      await waitFor(() => {
+        expect(mockGetKnowledgeCatalogPage).toHaveBeenCalledWith(
+          expect.objectContaining({ level: 'company' }),
+          expect.anything(),
+          expect.anything()
+        )
+        expect(mockGetKnowledgeCatalogPage.mock.calls[0][0]).not.toHaveProperty('space_level')
+      })
+    } finally {
+      registerKnowledgeLevelSources([])
+    }
+  })
+
   it('keeps the library query separate from the document query', async () => {
     mockListDocuments.mockResolvedValue({
       items: [
@@ -1777,3 +1832,4 @@ describe('ContextSelector organization grouping', () => {
     expect(selected).toHaveBeenCalledTimes(1)
   })
 })
+import { registerKnowledgeLevelSources } from '@/features/knowledge/knowledgeLevelSources'

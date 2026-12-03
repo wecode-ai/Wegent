@@ -33,6 +33,7 @@ import {
   KnowledgeBaseCategoryFilter,
   type KnowledgeBaseCategory,
 } from '@/features/knowledge/document/components/KnowledgeBaseCategoryFilter'
+import { getKnowledgeLevelSources } from '@/features/knowledge/knowledgeLevelSources'
 import { useAdvancedKnowledgeMode } from '@/features/knowledge/document/hooks/useAdvancedKnowledgeMode'
 import { toKnowledgeBase } from '@/features/knowledge/document/navigation'
 import { useKnowledgeCatalog } from '@/features/knowledge/useKnowledgeCatalog'
@@ -618,6 +619,11 @@ export function KnowledgeSourcePicker({
     back: navigateBack,
   } = useKnowledgePickerNavigation()
   const { showAdvancedKnowledge } = useAdvancedKnowledgeMode()
+  const levelSources = getKnowledgeLevelSources()
+  const levelSource = levelSources?.find(source => source.key === activeSource)
+  const spaceLevel = (['personal', 'group', 'organization'] as const).find(
+    key => key === activeSource
+  )
   const [category, setCategory] = useState<KnowledgeBaseCategory>('all')
   const [documentQuery, setDocumentQuery] = useState('')
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false)
@@ -638,14 +644,16 @@ export function KnowledgeSourcePicker({
     activeSource === 'all' ||
     activeSource === 'personal' ||
     activeSource === 'organization' ||
-    (activeSource === 'group' && Boolean(activeGroup))
+    (activeSource === 'group' && Boolean(activeGroup)) ||
+    Boolean(levelSource)
   const catalogEnabled = catalogAccountId !== undefined && nativeSource
   const catalog = useKnowledgeCatalog(
     {
       query: searchValue,
       category: showAdvancedKnowledge ? category : 'all',
       include_code: showAdvancedKnowledge,
-      space_level: nativeSource && activeSource !== 'all' ? activeSource : undefined,
+      level: levelSource?.key,
+      space_level: !levelSources ? spaceLevel : undefined,
       space_namespace: activeGroup ?? undefined,
     },
     catalogEnabled ? catalogAccountId : undefined
@@ -764,24 +772,34 @@ export function KnowledgeSourcePicker({
         count: null,
         icon: Database,
       },
-      {
-        key: 'personal' as KnowledgeSourceKey,
-        label: t('picker.sources.personal'),
-        count: catalogAccountId === undefined ? groupedKnowledgeBases.personal.length : null,
-        icon: User,
-      },
-      {
-        key: 'group' as KnowledgeSourceKey,
-        label: t('picker.sources.group'),
-        count: catalogAccountId === undefined ? groupedKnowledgeBases.group.size : null,
-        icon: Users,
-      },
-      {
-        key: 'organization' as KnowledgeSourceKey,
-        label: t('picker.sources.organization'),
-        count: catalogAccountId === undefined ? groupedKnowledgeBases.organization.length : null,
-        icon: Building2,
-      },
+      ...(levelSources
+        ? levelSources.map(source => ({
+            key: source.key as KnowledgeSourceKey,
+            label: t(source.labelKey),
+            count: null,
+            icon: Database,
+          }))
+        : [
+            {
+              key: 'personal' as KnowledgeSourceKey,
+              label: t('picker.sources.personal'),
+              count: catalogAccountId === undefined ? groupedKnowledgeBases.personal.length : null,
+              icon: User,
+            },
+            {
+              key: 'group' as KnowledgeSourceKey,
+              label: t('picker.sources.group'),
+              count: catalogAccountId === undefined ? groupedKnowledgeBases.group.size : null,
+              icon: Users,
+            },
+            {
+              key: 'organization' as KnowledgeSourceKey,
+              label: t('picker.sources.organization'),
+              count:
+                catalogAccountId === undefined ? groupedKnowledgeBases.organization.length : null,
+              icon: Building2,
+            },
+          ]),
       {
         key: 'dingtalk' as KnowledgeSourceKey,
         label: tChat('dingtalkDocs.tabTitle'),
@@ -798,6 +816,7 @@ export function KnowledgeSourcePicker({
     [
       browseableExternalSources,
       catalogAccountId,
+      levelSources,
       externalKnowledgeBaseCounts,
       groupedKnowledgeBases.group.size,
       groupedKnowledgeBases.organization.length,

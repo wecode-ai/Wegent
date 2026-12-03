@@ -12,6 +12,10 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import {
+  getCompanyLevelSource,
+  getKnowledgeLevelSources,
+} from '@/features/knowledge/knowledgeLevelSources'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useUser } from '@/features/common/UserContext'
 import { useKnowledgeCatalog } from '@/features/knowledge/useKnowledgeCatalog'
@@ -337,7 +341,9 @@ export function KnowledgeBaseMultiSelector({
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [category, setCategory] = useState<KnowledgeBaseCategory>('all')
-  const [space, setSpace] = useState<'personal' | 'group' | 'organization' | undefined>()
+  const [space, setSpace] = useState<string | undefined>()
+  const levelSources = getKnowledgeLevelSources()
+  const spaceLevel = (['personal', 'group', 'organization'] as const).find(key => key === space)
   const organizationOnly = allowedSources?.length === 1 && allowedSources[0] === 'organization'
   const bindingGroup = allowedGroupNamespaces?.[0]
   const localValidation = useKnowledgeBindingValidation(
@@ -354,7 +360,8 @@ export function KnowledgeBaseMultiSelector({
       query: search,
       include_code: showAdvancedKnowledge,
       category: showAdvancedKnowledge ? category : 'all',
-      space_level: organizationOnly ? 'organization' : space,
+      level: levelSources ? (organizationOnly ? getCompanyLevelSource()?.key : space) : undefined,
+      space_level: !levelSources ? (organizationOnly ? 'organization' : spaceLevel) : undefined,
       binding_group: bindingGroup,
     },
     open && !disabled ? user?.id : undefined
@@ -588,7 +595,10 @@ export function KnowledgeBaseMultiSelector({
                 onChange={event => {
                   const value = event.target.value
                   setSpace(
-                    value === 'personal' || value === 'group' || value === 'organization'
+                    levelSources?.some(source => source.key === value) ||
+                      value === 'personal' ||
+                      value === 'group' ||
+                      value === 'organization'
                       ? value
                       : undefined
                   )
@@ -596,9 +606,29 @@ export function KnowledgeBaseMultiSelector({
                 data-testid="default-knowledge-base-space-filter"
               >
                 <option value="">{t('knowledge:document.navigation.filters')}</option>
-                <option value="personal">{t('knowledge:document.navigation.personalSpace')}</option>
-                <option value="group">{t('knowledge:picker.sources.group')}</option>
-                <option value="organization">{t('knowledge:picker.sources.organization')}</option>
+                {levelSources
+                  ? levelSources
+                      .filter(
+                        source =>
+                          !allowedSources ||
+                          source.allowedBy.some(key => allowedSources.includes(key))
+                      )
+                      .map(source => (
+                        <option key={source.key} value={source.key}>
+                          {t(source.labelKey)}
+                        </option>
+                      ))
+                  : [
+                      <option key="personal" value="personal">
+                        {t('knowledge:document.navigation.personalSpace')}
+                      </option>,
+                      <option key="group" value="group">
+                        {t('knowledge:picker.sources.group')}
+                      </option>,
+                      <option key="organization" value="organization">
+                        {t('knowledge:picker.sources.organization')}
+                      </option>,
+                    ]}
               </select>
             )}
             {user?.id !== undefined && showAdvancedKnowledge && (

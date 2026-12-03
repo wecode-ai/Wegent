@@ -11,6 +11,8 @@ import type { KnowledgeBase } from '@/types/knowledge'
 import type { ExternalKnowledgeSource } from '@/features/knowledge/externalKnowledgeSourceRegistry'
 import type { ExternalKnowledgeBase, ExternalKnowledgeScope } from '@/types/external-knowledge'
 
+import { getKnowledgeLevelSources } from '@/features/knowledge/knowledgeLevelSources'
+
 export type KnowledgeSourceKey =
   | 'all'
   | 'personal'
@@ -20,6 +22,7 @@ export type KnowledgeSourceKey =
   | 'dingtalk:docs'
   | 'dingtalk:wikispace'
   | `external:${string}`
+  | (string & {})
 
 export interface ActiveInternalKnowledgeBase {
   source: 'internal'
@@ -38,7 +41,7 @@ type ExternalSourceKey = `external:${string}`
 type DingTalkSectionKey = 'dingtalk:docs' | 'dingtalk:wikispace'
 
 type KnowledgeBaseParent =
-  | { source: 'all' | 'personal' | 'organization' }
+  | { source: 'all' | 'personal' | 'organization'; level?: string }
   | { source: 'group'; group: string }
   | { source: ExternalSourceKey; scope: ExternalKnowledgeScope }
 
@@ -90,7 +93,11 @@ function getInternalKnowledgeBaseParent(state: NavigationState): KnowledgeBasePa
   }
 
   const source = getActiveSource(state)
-  return source === 'all' || source === 'organization' ? { source } : { source: 'personal' }
+  if (source === 'all' || source === 'organization')
+    return { source: source as 'all' | 'organization' }
+  const level = getKnowledgeLevelSources()?.find(item => item.key === source)
+  if (level) return { source: 'organization', level: level.key }
+  return { source: 'personal' }
 }
 
 function getExternalKnowledgeBaseParent(
