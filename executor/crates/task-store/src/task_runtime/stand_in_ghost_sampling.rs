@@ -146,19 +146,15 @@ mod tests {
 
     #[test]
     fn arrivals_during_replay_belong_to_the_next_round_and_legacy_records_use_creation_time() {
-        let root = tempfile::tempdir().unwrap();
-        let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
-        let mut settings = store.personal_stand_in(7, "mac").unwrap();
-        settings["primary"] = json!({"enabled":true,"selfLearningEnabled":true,"prompt":"old"});
-        let settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+        let (_root, store, settings, evidence) = super::super::tests::training_fixture();
         let version = settings["version"].as_i64().unwrap();
         let save = |scene: &str| {
             store.save_verified_training_memory(7,"mac",json!({
             "content":scene,"scope":{"kind":"personal"},"evidence":{"taskId":scene,"messageId":scene,
             "trainingCase":{"roleId":"@primary","group":scene,"scene":scene,"expected":"Ask","kind":"demonstration"}}})).unwrap()
         };
-        let fit = save("training");
-        let old = save("replay");
+        let fit = &evidence[0];
+        let old = &evidence[1];
         let pool = || {
             store
                 .ghost_training_pool(7, "mac", None, version)
@@ -167,7 +163,6 @@ mod tests {
         };
         let (_, sampling) = pool();
         let arrival = save("arrival");
-        let evidence = json!([{"id":fit["id"],"version":1},{"id":old["id"],"version":1}]);
         let judgments = [json!({"caseId":old["id"],"verdict":"tie"})];
         store
             .record_ghost_evaluation_no_change(
@@ -182,6 +177,7 @@ mod tests {
         let db = store.connection().unwrap();
         db.execute("UPDATE loop_items SET metadata=json_remove(metadata,'$.sampling') WHERE resource_type='ghost_evaluation'", []).unwrap();
         db.execute("UPDATE loop_items SET metadata=json_remove(metadata,'$.ghostReplayDevice','$.ghostReplayVersion') WHERE id=?1", [old["id"].as_str().unwrap()]).unwrap();
+        drop(db);
         assert_eq!(find(pool().0, &arrival["id"])["historical"], true);
         assert_eq!(find(pool().0, &old["id"])["replayed"], true);
         assert_eq!(find(pool().0, &fit["id"])["replayed"], false);

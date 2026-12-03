@@ -714,7 +714,7 @@ impl LocalTaskStore {
 mod tests {
     use super::*;
 
-    fn training_fixture() -> (tempfile::TempDir, LocalTaskStore, Value, Value) {
+    pub(super) fn training_fixture() -> (tempfile::TempDir, LocalTaskStore, Value, Value) {
         let root = tempfile::tempdir().unwrap();
         let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
         let mut settings = store.personal_stand_in(7, "mac").unwrap();
