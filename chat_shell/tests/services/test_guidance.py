@@ -151,7 +151,8 @@ async def test_guidance_arriving_during_final_model_call_continues_current_strea
 
 
 @pytest.mark.asyncio
-async def test_empty_guidance_queue_does_not_hide_completed_tool_result():
+@pytest.mark.parametrize("return_direct", [False, True])
+async def test_guidance_boundary_preserves_completed_tool_result(return_direct: bool):
     queue = FakeGuidanceQueue(
         GuidanceItem(guidance_id="g-1", message="Include the result.")
     )
@@ -160,9 +161,11 @@ async def test_empty_guidance_queue_does_not_hide_completed_tool_result():
     )
     model_inputs = []
 
-    @tool
+    @tool(return_direct=return_direct)
     def read_marker() -> str:
         """Return a marker from the tool."""
+        if return_direct:
+            queue.item = GuidanceItem(guidance_id="g-2", message="Use three lines.")
         return "tool result from this turn"
 
     class Model(BaseChatModel):
@@ -200,8 +203,12 @@ async def test_empty_guidance_queue_does_not_hide_completed_tool_result():
     assert output.endswith("Answer with marker")
     assert len(model_inputs) == 2
     assert any("Include the result." in message.content for message in model_inputs[0])
-    assert isinstance(model_inputs[1][-1], ToolMessage)
-    assert model_inputs[1][-1].content == "tool result from this turn"
+    tool_result = model_inputs[1][-2 if return_direct else -1]
+    assert isinstance(tool_result, ToolMessage)
+    assert tool_result.content == "tool result from this turn"
+    if return_direct:
+        assert "Use three lines." in model_inputs[1][-1].content
+        assert queue.item is None
 
 
 @pytest.mark.asyncio

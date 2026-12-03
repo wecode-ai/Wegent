@@ -1596,9 +1596,19 @@ class LangGraphAgentBuilder:
                     self.should_continue is None
                     or (cancel_event and cancel_event.is_set())
                     or agent_iteration >= self.max_iterations
-                    or last_model_end_tool_calls
-                    or not await self.should_continue()
                 ):
+                    return
+                if last_model_end_tool_calls:
+                    # A return-direct tool can complete the graph successfully.
+                    # Only an unexecuted call should prevent a guidance resume.
+                    snapshot = await agent.aget_state(exec_config)
+                    messages = snapshot.values.get("messages", [])
+                    final_message = messages[-1] if messages else None
+                    if _has_unexecuted_tool_calls(
+                        final_message, last_model_end_tool_calls
+                    ):
+                        return
+                if not await self.should_continue():
                     return
                 # Resume the same checkpoint. The next pre-model hook appends
                 # guidance without replaying the tools that already ran.
