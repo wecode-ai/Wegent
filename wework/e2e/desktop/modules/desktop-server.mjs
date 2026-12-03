@@ -1,3 +1,4 @@
+import { writeSseRegressionResponse } from './sse-regression-response.mjs'
 import { matchesRuntimeControlCommand } from '../../../scripts/desktop-control-queue.mjs'
 import {
   handleRiskyCommandApproval,
@@ -794,6 +795,8 @@ class DesktopE2EServer {
   }
 
   async close() {
+    this.pendingMatrixToolResponse?.end()
+    this.pendingMatrixToolResponse = undefined
     for (const response of this.blockedCloudResponses) response.destroy()
     this.blockedCloudResponses.clear()
     for (const { response, timeout } of this.controlLongPolls.values()) {
@@ -1059,6 +1062,8 @@ class DesktopE2EServer {
   }
 
   setMatrixCase(model) {
+    this.pendingMatrixToolResponse?.end()
+    this.pendingMatrixToolResponse = undefined
     this.matrixCase = model
     this.matrixState = {
       stage: 'hi',
@@ -2490,7 +2495,7 @@ class DesktopE2EServer {
 
     if (this.scenario === 'model_protocol_matrix') {
       try {
-        this.handleModelProtocolMatrixResponse(response, protocol, body, request.headers)
+        await this.handleModelProtocolMatrixResponse(response, protocol, body, request.headers)
       } catch (error) {
         recordMatrixFailure(this, 'request/' + this.matrixState.stage, error)
         if (this.matrixState.stage === 'hi') {
@@ -5223,10 +5228,22 @@ class DesktopE2EServer {
         `${matrixCaseId(model)} tool turn lost the user prompt`
       )
       state.stage = 'awaiting_tool_output'
+      if (model.execution === 'cloud' && model.source === 'local') {
+        const endStream = model.protocol !== 'responses'
+        if (!endStream) this.pendingMatrixToolResponse = response
+        return writeSseRegressionResponse(
+          response,
+          sink => this.writeMatrixToolCall(sink, model),
+          model.protocol,
+          { endStream }
+        )
+      }
       this.writeMatrixToolCall(response, model)
       return
     }
     if (state.stage === 'awaiting_tool_output') {
+      this.pendingMatrixToolResponse?.end()
+      this.pendingMatrixToolResponse = undefined
       this.assertMatrixToolOutput(model, body)
       state.stage = 'complete'
       this.writeMatrixAssistantMessage(response, model, matrixToolCompletion(model))

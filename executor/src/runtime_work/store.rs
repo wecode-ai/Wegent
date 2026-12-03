@@ -1181,3 +1181,6 @@ mod telemetry;
 
 mod persistence;
 pub(crate) use persistence::atomic_write_file;
+
+mod archive_references;
+pub(crate) use archive_references::exclude_archive_references;

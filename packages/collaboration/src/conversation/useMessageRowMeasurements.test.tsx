@@ -13,12 +13,12 @@ function Conversation({
   cachedSize,
   onFirstLayout,
   onBatchLayout,
-  onResizeProgress,
   onRepeatLayout,
+  onBeforeYield,
 }: {
   cachedSize?: number
-  onResizeProgress?: () => void
   onRepeatLayout?: () => void
+  onBeforeYield?: () => void
   onFirstLayout: (size?: number) => void
   onBatchLayout: (
     rowCount: number,
@@ -72,37 +72,41 @@ function Conversation({
     if (!list || !rows.length || requestedBatch.current) return
     requestedBatch.current = true
     const attached = () => Array.from(list.querySelectorAll<HTMLElement>(rowSelector))
-    measureRows(attached(), complete => {
-      if (!complete) {
-        onResizeProgress?.()
-        return
-      }
-      const measuredRows = attached()
-      // A queued native observation from a different width may arrive after
-      // the resize batch. It must resolve to the current DOM height.
-      const sizeAfterStaleEntry = virtualizer.options.measureElement(
-        measuredRows[0],
-        { borderBoxSize: [{ inlineSize: 320, blockSize: 4000 }] } as ResizeObserverEntry,
-        virtualizer
-      )
-      // A delayed entry can have the current width but the height of a
-      // placeholder that has already been replaced by rendered content.
-      const sameWidthObservedSize = virtualizer.options.measureElement(
-        measuredRows[0],
-        { borderBoxSize: [{ inlineSize: 640, blockSize: 4000 }] } as ResizeObserverEntry,
-        virtualizer
-      )
-      onBatchLayout(
-        measuredRows.length,
-        measuredRows.every(
-          row => virtualizer.itemSizeCache.get(Number(row.dataset.index)) === rowHeight
-        ),
-        sizeAfterStaleEntry,
-        sameWidthObservedSize,
-        certifiedSize.current
-      )
-    })
-  }, [measureRows, onBatchLayout, onResizeProgress, rows, virtualizer])
+    measureRows(
+      attached(),
+      () => {
+        const measuredRows = attached()
+        // A queued native observation from a different width may arrive after
+        // the resize batch. It must resolve to the current DOM height.
+        const sizeAfterStaleEntry = virtualizer.options.measureElement(
+          measuredRows[0],
+          {
+            borderBoxSize: [{ inlineSize: 320, blockSize: 4000 }],
+          } as ResizeObserverEntry,
+          virtualizer
+        )
+        // A delayed entry can have the current width but the height of a
+        // placeholder that has already been replaced by rendered content.
+        const sameWidthObservedSize = virtualizer.options.measureElement(
+          measuredRows[0],
+          {
+            borderBoxSize: [{ inlineSize: 640, blockSize: 4000 }],
+          } as ResizeObserverEntry,
+          virtualizer
+        )
+        onBatchLayout(
+          measuredRows.length,
+          measuredRows.every(
+            row => virtualizer.itemSizeCache.get(Number(row.dataset.index)) === rowHeight
+          ),
+          sizeAfterStaleEntry,
+          sameWidthObservedSize,
+          certifiedSize.current
+        )
+      },
+      onBeforeYield
+    )
+  }, [measureRows, onBatchLayout, onBeforeYield, rows, virtualizer])
   return (
     <div ref={scrollElementRef} data-viewport>
       <div ref={listRef}>
@@ -130,10 +134,9 @@ function Conversation({
 test.each([
   { cachedSize: undefined, firstSize: rowHeight, repeatAfterMs: 50 },
   { cachedSize: 4000, firstSize: 4000 },
-  { cachedSize: 4000, firstSize: 4000, yieldBetweenBatches: true },
 ])(
-  'restores row geometry before converging ($cachedSize cached, yield: $yieldBetweenBatches)',
-  async ({ cachedSize, firstSize, repeatAfterMs, yieldBetweenBatches }) => {
+  'restores row geometry before converging ($cachedSize cached)',
+  async ({ cachedSize, firstSize, repeatAfterMs }) => {
     const container = document.createElement('div')
     document.body.append(container)
     const root = createRoot(container)
@@ -156,47 +159,37 @@ test.each([
     ) {
       return this.clientHeight
     })
-    let time = 100
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
       this: HTMLElement
     ) {
-      if (yieldBetweenBatches && this.matches(rowSelector)) time += 9
       return new DOMRect(0, 0, 640, this.matches(rowSelector) ? rowHeight : this.clientHeight)
     })
     try {
       const clock = repeatAfterMs && vi.spyOn(performance, 'now').mockReturnValue(100)
+      if (cachedSize) {
+        let now = 0
+        vi.spyOn(performance, 'now').mockImplementation(() => (now += 10))
+      }
       const onRepeatLayout = repeatAfterMs ? vi.fn() : undefined
       const onFirstLayout = vi.fn()
       const onBatchLayout = vi.fn()
-      const onResizeProgress = vi.fn()
-      const queuedFrames: FrameRequestCallback[] = []
-      if (yieldBetweenBatches) {
-        vi.spyOn(performance, 'now').mockImplementation(() => time)
-        vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback =>
-          queuedFrames.push(callback)
-        )
-      }
+      const onBeforeYield = vi.fn(() => {
+        expect(onBatchLayout).not.toHaveBeenCalled()
+      })
       await act(async () =>
         root.render(
           <Conversation
             cachedSize={cachedSize}
             onFirstLayout={onFirstLayout}
             onBatchLayout={onBatchLayout}
-            onResizeProgress={onResizeProgress}
             onRepeatLayout={onRepeatLayout}
+            onBeforeYield={onBeforeYield}
           />
         )
       )
       expect(onFirstLayout.mock.calls[0]).toEqual([firstSize])
-      if (yieldBetweenBatches) {
-        expect(onResizeProgress).toHaveBeenCalledOnce()
-        expect(onBatchLayout).not.toHaveBeenCalled()
-      }
       for (let frame = 0; frame < 100 && onBatchLayout.mock.calls.length === 0; frame++) {
-        await act(async () => {
-          if (yieldBetweenBatches) queuedFrames.splice(0).forEach(callback => callback(time))
-          else await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
-        })
+        await act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
       }
       expect(container.querySelectorAll(rowSelector)).toHaveLength(viewportHeight / rowHeight + 2)
       expect(onBatchLayout).toHaveBeenCalledExactlyOnceWith(
@@ -206,6 +199,8 @@ test.each([
         4000,
         rowHeight
       )
+      if (cachedSize) expect(onBeforeYield).toHaveBeenCalled()
+      else expect(onBeforeYield).not.toHaveBeenCalled()
 
       if (repeatAfterMs && clock && onRepeatLayout) {
         clock.mockReturnValue(100 + repeatAfterMs)

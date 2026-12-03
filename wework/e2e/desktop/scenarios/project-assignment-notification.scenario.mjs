@@ -1,3 +1,4 @@
+import { dragBoardCard } from '../modules/collaboration-board-flows.mjs'
 import { verifyLinkExistingTask } from '../modules/issue-link-existing-task.mjs'
 import { revealCollaborationSidebarElement } from '../modules/collaboration-sidebar-navigation.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
@@ -485,9 +486,12 @@ async function verifyManualCommentFlow(control, request, projectId, owner, uiTim
   })
   const card = scoped(`[data-testid="cloud-todo-card-${manualIssue.id}"]`)
   await control.command('waitFor', card, { visible: true })
-  await control.command('drag', card, {
-    target: scoped('[data-testid="cloud-todo-column-dropzone-completed"]'),
-  })
+  await dragBoardCard(
+    control,
+    card,
+    scoped('[data-testid="cloud-todo-column-dropzone-completed"]'),
+    uiTimeoutMs
+  )
   await waitForValue(
     () => request(`/api/v1/loop-items/${manualIssue.id}`),
     value => value.status === 'completed',
@@ -1026,6 +1030,7 @@ export function createDesktopScenario(options) {
         projectId: project.id,
         taskId: runtimeTaskId,
         originalIssueId: issue.id,
+        pickerDeviceId: currentApp.app_device_id,
         uiTimeoutMs,
       })
       assert.equal(

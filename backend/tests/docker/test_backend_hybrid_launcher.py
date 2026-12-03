@@ -45,7 +45,11 @@ with socket.socket() as server:
     server.listen()
     while True:
         connection, _ = server.accept()
-        connection.close()
+        with connection:
+            try:
+                connection.sendall(str(os.getpid()).encode())
+            except ConnectionError:
+                pass
 """
 
 POLL_STUB = """import os, signal, sys, time
@@ -116,17 +120,10 @@ def _wait_ready(process: subprocess.Popen, env: dict[str, str]) -> dict[str, str
                 line.split("=", 1) for line in state_path.read_text().splitlines()
             )
             if state.get("rust") and state.get("python"):
-                try:
-                    with socket.create_connection(
-                        ("127.0.0.1", int(env["WEGENT_RS_LISTEN_PORT"])), timeout=0.1
-                    ):
-                        with socket.create_connection(
-                            ("127.0.0.1", int(env["WEGENT_PYTHON_UPSTREAM_PORT"])),
-                            timeout=0.1,
-                        ):
-                            return state
-                except OSError:
-                    pass
+                if all(
+                    _port_ready(env, role, state[role]) for role in ("rust", "python")
+                ):
+                    return state
         time.sleep(0.02)
     pytest.fail("launcher did not become ready")
 
@@ -170,13 +167,20 @@ def _wait_fixture(process: subprocess.Popen, predicate: Callable[[], bool]) -> N
     pytest.fail("launcher did not reach fixture checkpoint")
 
 
-def _port_ready(env: dict[str, str], role: str) -> bool:
+def _port_ready(
+    env: dict[str, str], role: str, expected_pid: str | None = None
+) -> bool:
     port_key = (
         "WEGENT_RS_LISTEN_PORT" if role == "rust" else "WEGENT_PYTHON_UPSTREAM_PORT"
     )
     try:
-        with socket.create_connection(("127.0.0.1", int(env[port_key])), timeout=0.1):
-            return True
+        with socket.create_connection(
+            ("127.0.0.1", int(env[port_key])), timeout=0.1
+        ) as connection:
+            if expected_pid is None:
+                return True
+            with connection.makefile("rb") as response:
+                return response.read(len(expected_pid) + 1) == expected_pid.encode()
     except OSError:
         return False
 

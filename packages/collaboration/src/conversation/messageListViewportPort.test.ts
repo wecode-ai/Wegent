@@ -149,11 +149,10 @@ it('retains live geometry on resize but persists only heights measured for the c
     lane: 0,
   }))
   const measure = vi.fn()
-  const takeSnapshot = vi.fn(() => snapshot)
   const virtualizer = {
     options: { enabled: true },
     measure,
-    takeSnapshot,
+    takeSnapshot: () => snapshot,
   } as unknown as ConversationVirtualizer
   const port = createMessageListViewportPort()
   const scrollElementRef = { current: viewport }
@@ -161,7 +160,8 @@ it('retains live geometry on resize but persists only heights measured for the c
     port.chunkLayout(scope, element, materialized)
   )
   const onLayoutChange = vi.fn()
-  let resizeLayout: ((complete: boolean) => void) | undefined
+  let complete: (() => void) | undefined
+  let beforeYield: (() => void) | undefined
   const input = {
     scope,
     virtual: true,
@@ -176,8 +176,9 @@ it('retains live geometry on resize but persists only heights measured for the c
     totalSize: 400,
     scrollElementRef,
     measureRow: vi.fn(),
-    measureRows: (_rows: HTMLElement[], onResizeLayout?: (complete: boolean) => void) => {
-      resizeLayout = onResizeLayout
+    measureRows: (_rows: HTMLElement[], onComplete?: () => void, onBeforeYield?: () => void) => {
+      complete = onComplete
+      beforeYield = onBeforeYield
     },
     onLayoutChange,
   }
@@ -207,14 +208,16 @@ it('retains live geometry on resize but persists only heights measured for the c
     port.update({ ...resized, rows: snapshot, totalSize: 450 })
     expect(onLayoutChange).not.toHaveBeenCalled()
 
-    takeSnapshot.mockClear()
-    resizeLayout?.(false)
+    beforeYield?.()
     expect(onLayoutChange).toHaveBeenCalledExactlyOnceWith('resize')
-    expect(takeSnapshot).not.toHaveBeenCalled()
+    port.update({ ...resized, rows: snapshot.slice(), totalSize: 450 })
+    expect(onLayoutChange).toHaveBeenCalledOnce()
+    expect(getConversationVirtualMeasurements(conversationKey, narrow)).toBeUndefined()
 
-    resizeLayout?.(true)
+    complete?.()
     expect(onLayoutChange.mock.calls).toEqual([['resize'], ['resize']])
-    expect(takeSnapshot).toHaveBeenCalledOnce()
+    beforeYield?.()
+    expect(onLayoutChange).toHaveBeenCalledTimes(2)
 
     // Changing typography still invalidates the active geometry. The snapshot
     // from the narrower layout includes only its verified real measurement.

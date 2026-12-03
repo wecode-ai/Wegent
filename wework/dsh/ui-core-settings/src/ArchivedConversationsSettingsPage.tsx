@@ -28,7 +28,7 @@ import {
   type ArchivedSourceFilter,
 } from './ArchivedConversationsSettingsContent'
 import {
-  beginArchivedCleanup,
+  clearArchivedCleanupFailures,
   getArchivedBulkDeleteProgress,
   getArchivedCleanupError,
   hasArchivedBulkDeletedKey,
@@ -470,7 +470,7 @@ function ArchivedConversationsSettingsContent({
     if (pendingDelete.type !== 'single' && pendingDelete.items.length === 0) return
     if (pendingDelete.type !== 'single' && getArchivedBulkDeleteProgress()?.running) return
     setOperationError(null)
-    beginArchivedCleanup(
+    clearArchivedCleanupFailures(
       (pendingDelete.type === 'single' ? [pendingDelete.item] : pendingDelete.items).map(
         itemAddressKey
       )

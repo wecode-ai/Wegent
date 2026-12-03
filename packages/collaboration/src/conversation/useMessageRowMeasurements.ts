@@ -81,11 +81,10 @@ export function useMessageRowMeasure(
   )
 }
 
-export type ResizeLayoutListener = (complete: boolean) => void
-
 interface MeasurementBatch {
   rows: Set<HTMLElement>
-  resizeListeners: Set<ResizeLayoutListener>
+  completions: Set<() => void>
+  beforeYield: Set<() => void>
 }
 
 export function useMessageRowMeasurements(
@@ -97,17 +96,19 @@ export function useMessageRowMeasurements(
   const scheduledFrame = useRef<SafeAnimationFrameHandle | null>(null)
   const initializedList = useRef<HTMLDivElement | null>(null)
   const measureRows = useCallback(
-    (rows: HTMLElement[], onResizeLayout?: ResizeLayoutListener) => {
+    (rows: HTMLElement[], onComplete?: () => void, onBeforeYield?: () => void) => {
       if (!enabled) return
       const queued = pending.current
       if (queued) {
         rows.forEach(row => queued.rows.add(row))
-        if (onResizeLayout) queued.resizeListeners.add(onResizeLayout)
+        if (onComplete) queued.completions.add(onComplete)
+        if (onBeforeYield) queued.beforeYield.add(onBeforeYield)
         return
       }
       const batch: MeasurementBatch = {
         rows: new Set(rows),
-        resizeListeners: new Set(onResizeLayout ? [onResizeLayout] : []),
+        completions: new Set(onComplete ? [onComplete] : []),
+        beforeYield: new Set(onBeforeYield ? [onBeforeYield] : []),
       }
       pending.current = batch
       let frameStartedAt: number
@@ -124,12 +125,13 @@ export function useMessageRowMeasurements(
         batch.rows.clear()
         if (attached.length)
           flushSync(() => {
-            if (batch.resizeListeners.size === 0) {
+            if (batch.completions.size === 0) {
               measureAttachedRows(attached, list, virtualizer)
               return
             }
-            // The viewport owns resize compensation after committed batches.
-            // Disable per-row compensation so TanStack's notifications can commit together.
+            // A column resize corrects the viewport before yielding or after
+            // the final commit. Disable per-row compensation so TanStack's
+            // notifications can also commit together in this flush.
             const adjust = virtualizer.shouldAdjustScrollPositionOnItemSizeChange
             const threshold = virtualizer.options.scrollEndThreshold
             virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false
@@ -155,7 +157,7 @@ export function useMessageRowMeasurements(
           return
         }
         pending.current = null
-        batch.resizeListeners.forEach(notify => notify(true))
+        batch.completions.forEach(complete => complete())
       }
       const beginFrame = () => {
         if (pending.current !== batch) return
@@ -165,10 +167,11 @@ export function useMessageRowMeasurements(
       }
       const scheduleBatch = () => {
         if (performance.now() - frameStartedAt >= MEASUREMENT_FRAME_BUDGET_MS) {
-          // The committed rows can paint before measurements resume.
-          batch.resizeListeners.forEach(notify => notify(false))
-          if (pending.current === batch)
-            scheduledFrame.current = requestSafeAnimationFrame(beginFrame)
+          // Incomplete geometry can be painted while the next frame waits.
+          // Reconcile its viewport without completing the measurement batch.
+          batch.beforeYield.forEach(reconcile => reconcile())
+          if (pending.current !== batch) return
+          scheduledFrame.current = requestSafeAnimationFrame(beginFrame)
         } else queueMicrotask(measureBatch)
       }
       queueMicrotask(beginFrame)

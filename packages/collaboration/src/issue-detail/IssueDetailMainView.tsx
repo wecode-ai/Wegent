@@ -1,8 +1,11 @@
 import { Button as ControlButton } from '../markdown/Button'
 import { DialogSurface } from '../controls/DialogSurface'
+import { useMarkdownServices } from '../markdown/MarkdownServices'
+import { useDeadlineExpired } from '../clock'
+import { useRef, useState } from 'react'
 import { IssueHeaderContext } from './IssueHeaderContext'
 import { PopoverClose } from '../controls/Popover'
-import { Copy, Folder, Maximize2, Minimize2, X } from 'lucide-react'
+import { Check, CircleAlert, Copy, Folder, Maximize2, Minimize2, X } from 'lucide-react'
 import { IssuePropertiesPopover } from './IssuePropertiesPopover'
 import { IssueSaveButton } from './IssueSaveButton'
 import { cn } from './issueEditorSupport'
@@ -10,6 +13,56 @@ import type { IssueDetailModel } from './useSharedIssueDetailModel'
 import { createIssueDetailProperties } from './issueDetailProperties'
 import { IssueDetailExecutionRail } from './IssueDetailExecutionRail'
 import { IssueDetailDocumentView } from './IssueDetailDocumentView'
+
+function IssueCopyIdButton({ id, t }: { id: string; t: IssueDetailModel['t'] }) {
+  const { copyText } = useMarkdownServices()
+  const [feedback, setFeedback] = useState<{
+    status: 'copied' | 'failed'
+    until?: number
+  } | null>(null)
+  const request = useRef(0)
+  const expired = useDeadlineExpired(feedback?.until)
+  const status = expired ? null : feedback?.status
+  const label =
+    status === 'copied'
+      ? t('todo.copied', '已复制')
+      : status === 'failed'
+        ? t('todo.copy_failed', '复制失败，请重试')
+        : t('todo.copy_issue_id', '复制任务编号')
+
+  async function copy() {
+    const current = ++request.current
+    try {
+      await copyText(id)
+      if (current === request.current) setFeedback({ status: 'copied', until: Date.now() + 1500 })
+    } catch {
+      if (current === request.current) setFeedback({ status: 'failed' })
+    }
+  }
+
+  return (
+    <ControlButton
+      variant="unstyled"
+      type="button"
+      data-testid="issue-copy-id"
+      aria-label={label}
+      title={label}
+      onClick={() => void copy()}
+      className="flex h-6 w-6 items-center justify-center rounded-md text-text-secondary transition hover:bg-muted hover:text-text-primary"
+    >
+      {status === 'copied' ? (
+        <Check className="h-3.5 w-3.5" aria-hidden="true" />
+      ) : status === 'failed' ? (
+        <CircleAlert className="h-3.5 w-3.5 text-destructive" aria-hidden="true" />
+      ) : (
+        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+      )}
+      <span className="sr-only" role="status">
+        {status ? label : ''}
+      </span>
+    </ControlButton>
+  )
+}
 
 export type IssueDetailViewModel = IssueDetailModel & ReturnType<typeof createIssueDetailProperties>
 export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
@@ -174,18 +227,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
               </span>
             </span>
           </IssueHeaderContext>
-          {item && (
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              aria-label={t('todo.copy_issue_id', '复制任务编号')}
-              title={t('todo.copy_issue_id', '复制任务编号')}
-              onClick={() => void navigator.clipboard?.writeText(item.id)}
-              className="flex h-6 w-6 items-center justify-center rounded-md text-text-secondary transition hover:bg-muted hover:text-text-primary"
-            >
-              <Copy className="h-3.5 w-3.5" />
-            </ControlButton>
-          )}
+          {item && <IssueCopyIdButton key={item.id} id={item.id} t={t} />}
           {!isCreate &&
           (issueDirty || fieldSaves.pending || fieldSaves.saved || fieldSaves.error) ? (
             <span

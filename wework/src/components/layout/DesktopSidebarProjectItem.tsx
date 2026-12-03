@@ -328,9 +328,7 @@ export function ProjectItem({
       ).length,
     [allRuntimeTaskItems, unreadTaskKeys]
   )
-  const projectActiveTaskLabel = t('workbench.project_hover_active_count', {
-    count: projectActiveTaskCount,
-  })
+  const projectRunningLabel = t('workbench.project_has_running_tasks')
   const toggleProjectPinned = async () => {
     const projectKey = projectSidebarStateKey
     if (!projectKey || !projectStateDeviceId || !onSetRuntimeProjectPinned) return
@@ -486,18 +484,15 @@ export function ProjectItem({
                 <span data-testid={`project-title-${project.id}`} className="min-w-0 truncate">
                   {project.name}
                 </span>
-                {projectActiveTaskCount > 0 && (
+                {!expanded && projectActiveTaskCount > 0 && (
                   <span
                     data-testid={`project-running-status-${project.id}`}
                     role="status"
-                    aria-label={projectActiveTaskLabel}
-                    title={projectActiveTaskLabel}
-                    className="flex shrink-0 items-center gap-0.5 text-[rgb(var(--color-sidebar-text-muted))]"
+                    aria-label={projectRunningLabel}
+                    title={projectRunningLabel}
+                    className="shrink-0 text-[rgb(var(--color-sidebar-text-muted))]"
                   >
                     <CompositedSpinner icon={Loader2} className="h-4 w-4" />
-                    {projectActiveTaskCount > 1 && (
-                      <span className="text-xs tabular-nums">{projectActiveTaskCount}</span>
-                    )}
                   </span>
                 )}
                 <ChevronRight

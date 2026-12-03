@@ -27,5 +27,10 @@
       "shard": 3,
       "position": 2000
     }
-  }
+  },
+  "paths": [
+    "wework/e2e/desktop/scenarios/subagent-command-approval.scenario.mjs",
+    "wework/e2e/desktop/scenarios/subagent-mcp-approval.scenario.mjs",
+    "wework/e2e/desktop/scenarios/streaming-subagent-interruption.scenario.mjs"
+  ]
 }

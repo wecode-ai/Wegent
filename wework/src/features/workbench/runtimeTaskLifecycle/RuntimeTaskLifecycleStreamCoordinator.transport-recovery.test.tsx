@@ -32,9 +32,9 @@ function nativeTask(running: boolean, revision: string, turnId = 'turn-1'): Runt
   }
 }
 
-function setup() {
+function setup(remoteHostId?: string) {
   const store = new RuntimeTaskLifecycleStore('transport-recovery')
-  store.syncRuntimeWork(runtimeWork(true))
+  store.syncRuntimeWork(runtimeWork(true, remoteHostId))
   store.setCurrentTask(address)
   let handlers: ChatStreamHandlers = {}
   let resume = () => {}
@@ -68,11 +68,32 @@ function setup() {
     services,
     resume: () => resume(),
     recover: () => handlers.onRuntimeEventLagged?.({ skipped: 0 }),
+    chunk: (subtaskId: string) =>
+      handlers.onChatChunk?.({
+        ...address,
+        deviceId: remoteHostId ?? address.deviceId,
+        subtaskId,
+        content: 'delta',
+      }),
+    blockDelta: (subtaskId: string) =>
+      handlers.onBlockUpdated?.({
+        ...address,
+        subtaskId,
+        blockId: 'thinking',
+        contentDelta: 'delta',
+      }),
     startTurn: (turnId = 'turn-1') =>
       handlers.onChatStart?.({
         taskId: address.taskId,
         deviceId: address.deviceId,
         subtaskId: turnId,
+      }),
+    settleNativeTurn: (turnId = 'turn-1') =>
+      handlers.onRuntimeTurnUpdated?.({
+        ...address,
+        turnId,
+        status: 'settled',
+        task: nativeTask(false, '2', turnId),
       }),
     finishTurn: (turnId, failed = false, task?: RuntimeTaskSummary) =>
       failed
@@ -123,6 +144,74 @@ test('reconciles a completed turn when its terminal stream event is lost', async
   await act(() => vi.advanceTimersByTimeAsync(30_000))
   expect(runtime.getRuntimeTask).toHaveBeenCalledOnce()
 })
+
+test('recovers the assistant response when only native turn settlement arrives', async () => {
+  const { store, runtime, mount, startTurn, settleNativeTurn } = setup()
+  mount()
+
+  await act(async () => startTurn())
+  expect(store.getTask(address)?.turn.phase).toBe('streaming')
+
+  await act(async () => settleNativeTurn())
+
+  expect(store.getTask(address)?.turn.phase).toBe('idle')
+  expect(runtime.getRuntimeTranscript).toHaveBeenCalledOnce()
+  expect(getRuntimeConversationMessages(address).at(-1)?.content).toBe('已恢复的 AI 输出')
+})
+
+test('recovers the completed assistant response from a task-list refresh without turn events', async () => {
+  const { store, runtime, mount } = setup()
+  mount()
+
+  await act(async () => store.syncRuntimeTask(address, nativeTask(true, '1')))
+  expect(store.getTask(address)?.turn.phase).toBe('streaming')
+
+  const work = runtimeWork(false)
+  work.chats[0]!.tasks = [nativeTask(false, '2')]
+  await act(async () => store.syncRuntimeWork(work))
+
+  expect(store.getTask(address)?.turn.phase).toBe('idle')
+  expect(runtime.getRuntimeTask).not.toHaveBeenCalled()
+  expect(runtime.getRuntimeTranscript).toHaveBeenCalledOnce()
+  expect(getRuntimeConversationMessages(address).at(-1)?.content).toBe('已恢复的 AI 输出')
+})
+
+test('reads the transcript when an idle task snapshot advances to a completed follow-up', async () => {
+  const { store, runtime, mount } = setup()
+  store.syncRuntimeTask(address, nativeTask(false, '1'))
+  mount()
+
+  const work = runtimeWork(false)
+  work.chats[0]!.tasks = [nativeTask(false, '2', 'turn-2')]
+  await act(async () => store.syncRuntimeWork(work))
+
+  expect(store.getTask(address)?.turn.latestId).toBe('turn-2')
+  expect(runtime.getRuntimeTranscript).toHaveBeenCalledOnce()
+
+  work.chats[0]!.tasks = [nativeTask(false, '3', 'turn-2')]
+  await act(async () => store.syncRuntimeWork(work))
+  expect(runtime.getRuntimeTranscript).toHaveBeenCalledOnce()
+})
+test.each(['chunk', 'blockDelta'] as const)(
+  'checks for a missed terminal event after %s output stops',
+  async kind => {
+    vi.useFakeTimers()
+    const fixture = setup('remote-host')
+    const { runtime, mount, startTurn } = fixture
+    const send = fixture[kind]
+    runtime.getRuntimeTask.mockResolvedValue(nativeTask(false, '2'))
+    mount()
+    await act(async () => startTurn())
+    await act(() => vi.advanceTimersByTimeAsync(4_000))
+    await act(async () => send('turn-1'))
+    await act(() => vi.advanceTimersByTimeAsync(4_000))
+    expect(runtime.getRuntimeTask).not.toHaveBeenCalled()
+    await act(async () => send('older-turn'))
+    await act(() => vi.advanceTimersByTimeAsync(1_000))
+    expect(runtime.getRuntimeTask).toHaveBeenCalledOnce()
+    expect(runtime.getRuntimeTranscript).toHaveBeenCalledOnce()
+  }
+)
 
 test('keeps checking an active turn without loading its transcript early', async () => {
   vi.useFakeTimers()

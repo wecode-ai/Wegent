@@ -263,26 +263,32 @@ async fn execute_git_push_remote_url(
         async move { command.output().await }
     };
     let read = async {
-        let mut remote = None;
-        for key in [
-            format!("branch.{branch}.pushRemote"),
-            "remote.pushDefault".to_owned(),
+        let output = git(vec![
+            "config".into(),
+            "--null".into(),
+            "--get-regexp".into(),
+            r"^(branch\..*\.(pushremote|remote)|remote\.pushdefault)$".into(),
+        ])
+        .await?;
+        if !(output.status.success() || output.status.code() == Some(1) && output.stderr.is_empty())
+        {
+            return Ok(output);
+        }
+        let keys = [
+            format!("branch.{branch}.pushremote"),
+            "remote.pushdefault".into(),
             format!("branch.{branch}.remote"),
-        ] {
-            let output = git(vec!["config".into(), "--get".into(), key]).await?;
-            match output.status.code() {
-                Some(0) => {
-                    remote = Some(
-                        String::from_utf8_lossy(&output.stdout)
-                            .trim_end_matches(['\r', '\n'])
-                            .to_owned(),
-                    );
-                    break;
-                }
-                Some(1) if output.stderr.is_empty() => continue,
-                _ => return Ok(output),
+        ];
+        let config = String::from_utf8_lossy(&output.stdout);
+        let mut values = [None; 3];
+        for entry in config.split_terminator('\0') {
+            let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+            if let Some(index) = keys.iter().position(|wanted| wanted == key) {
+                // Git uses the last value of each key across configuration scopes.
+                values[index] = Some(value.trim_end_matches(['\r', '\n']));
             }
         }
+        let remote = values.into_iter().flatten().next().map(str::to_owned);
         let remote = match remote {
             Some(remote) => remote,
             None => {

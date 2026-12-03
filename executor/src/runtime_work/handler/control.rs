@@ -80,11 +80,13 @@ impl RuntimeWorkRpcHandler {
                     "other_tools":["wework_space","wework_notifications"]
                 }))
             }),
-            "list_devices" => {
-                boxed_rpc(move || async move { self.control_list_devices(context).await })
-            }
-            "list_projects" => {
-                boxed_rpc(move || async move { self.control_list_projects(&args, false) })
+            "list_devices" => boxed_rpc(move || async move {
+                self.control_list_devices_filtered(context, &args).await
+            }),
+            "list_projects" | "search_projects" => {
+                boxed_rpc(
+                    move || async move { self.control_list_device_projects(context, &args).await },
+                )
             }
             "resolve_model" => {
                 boxed_rpc(move || async move { self.control_resolve_model(context, &args).await })
@@ -355,7 +357,10 @@ impl RuntimeWorkRpcHandler {
             let detail = backend_error_detail(&body);
             let code = if status.is_client_error() && path == "/runtime-work/create" {
                 "backend_request_rejected"
-            } else if reads_cloud_context && status == reqwest::StatusCode::NOT_FOUND {
+            } else if reads_cloud_context
+                && status == reqwest::StatusCode::NOT_FOUND
+                && detail == "Cloud context not found"
+            {
                 CLOUD_CONTEXT_MISSING
             } else if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY {
                 "backend_validation_error"
@@ -507,7 +512,7 @@ impl RuntimeWorkRpcHandler {
                     return Err(AppIpcError::new(
                         "project_operation_required",
                         "Use project-space controls for this project-bound operation",
-                    ))
+                    ));
                 }
             };
             return self.control_backend(context, path, body).await;

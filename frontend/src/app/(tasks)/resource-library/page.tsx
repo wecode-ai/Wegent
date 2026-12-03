@@ -48,7 +48,7 @@ export default function Page() {
   }
 
   return (
-    <div className="flex smart-h-screen bg-base text-text-primary box-border">
+    <div className="web-workbench-layout flex smart-h-screen bg-base text-text-primary box-border">
       {isCollapsed && !isMobile && (
         <CollapsedSidebarButtons onExpand={handleToggleCollapsed} onNewTask={handleNewTask} />
       )}
@@ -63,7 +63,7 @@ export default function Page() {
         />
       </ResizableSidebar>
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="web-workbench-main flex min-w-0 flex-1 flex-col">
         <div className="lg:hidden">
           <TopNavigation
             variant="with-sidebar"

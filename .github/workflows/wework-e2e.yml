@@ -96,7 +96,9 @@ jobs:
                 packages/chat-core/*|packages/collaboration/src/conversation/*|\
                 packages/collaboration/src/markdown/*|packages/collaboration/src/controls/*|\
                 packages/collaboration/src/composer/*|\
-                executor/src/runtime_work/*|executor/src/agents/codex/*)
+                executor/src/runtime_work/*|executor/src/agents/codex/*|\
+                executor/src/local/app_ipc*|executor/src/local/event_stream.rs|\
+                executor/crates/execution-stream/*|executor/crates/task-store/*)
                   echo 'renderer_profile=true' >> "$GITHUB_OUTPUT"
                   break
                   ;;
@@ -150,24 +152,14 @@ jobs:
         id: browser-image-check
         env:
           IMAGE: ${{ steps.image.outputs.browser-ref }}
-        run: |
-          if docker manifest inspect "$IMAGE" >/dev/null 2>&1; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
+        run: bash .github/scripts/check-wework-e2e-image.sh "$IMAGE" >> "$GITHUB_OUTPUT"
 
       - name: Check Wework desktop E2E image
         if: steps.classify.outputs.wework_desktop_e2e == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all')))
         id: desktop-image-check
         env:
           IMAGE: ${{ steps.image.outputs.desktop-ref }}
-        run: |
-          if docker manifest inspect "$IMAGE" >/dev/null 2>&1; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
+        run: bash .github/scripts/check-wework-e2e-image.sh "$IMAGE" >> "$GITHUB_OUTPUT"
 
       - name: Require existing E2E images for Fork pull requests
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && (steps.browser-image-check.outputs.exists == 'false' || steps.desktop-image-check.outputs.exists == 'false')
@@ -1458,7 +1450,7 @@ jobs:
           publish: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
           include-backend: ${{ env.MACOS_COMPLETE_BUILD }}
 
-      - name: Enforce renderer performance budgets
+      - name: Enforce renderer and executor performance budgets
         id: renderer-profile
         if: needs.changes.outputs.wework_desktop_renderer_profile == 'true'
         timeout-minutes: 8

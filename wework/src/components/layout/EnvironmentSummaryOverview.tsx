@@ -12,7 +12,7 @@ import type { DeviceInfo } from '@/types/api'
 import type { EnvironmentInfo } from '@/types/environment'
 import { useDeadlineExpired } from '@wegent/collaboration/clock'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Check, Cloud, Copy, FolderOpen, Laptop, Server } from 'lucide-react'
+import { Check, CircleAlert, Cloud, Copy, FolderOpen, Laptop, Server } from 'lucide-react'
 import { useRef, useState } from 'react'
 
 const COPIED_PATH_DURATION_MS = 2000
@@ -38,9 +38,13 @@ export function EnvironmentSummaryOverview({
   info: EnvironmentInfo
 }) {
   const { t } = useTranslation('common')
-  const [copyReceipt, setCopyReceipt] = useState<{ path: string; deadline: number } | null>(null)
+  const [copyReceipt, setCopyReceipt] = useState<{
+    path: string
+    status: 'copied' | 'failed'
+    deadline?: number
+  } | null>(null)
   const copyExpired = useDeadlineExpired(copyReceipt?.deadline)
-  const copiedWorkspacePath = copyExpired ? null : copyReceipt?.path
+  const feedback = copyExpired ? null : copyReceipt
   const copyRequest = useRef(0)
   const executionDeviceId = info.executionDeviceId ?? info.deviceId
   const device = executionDeviceId ? findWorkbenchDevice(devices, executionDeviceId) : undefined
@@ -91,9 +95,18 @@ export function EnvironmentSummaryOverview({
 
   async function handleCopyWorkspacePath(workspacePath: string) {
     const request = ++copyRequest.current
-    await copyTextToClipboard(workspacePath)
-    if (request !== copyRequest.current) return
-    setCopyReceipt(() => ({ path: workspacePath, deadline: Date.now() + COPIED_PATH_DURATION_MS }))
+    try {
+      await copyTextToClipboard(workspacePath)
+      if (request === copyRequest.current) {
+        setCopyReceipt(() => ({
+          path: workspacePath,
+          status: 'copied',
+          deadline: Date.now() + COPIED_PATH_DURATION_MS,
+        }))
+      }
+    } catch {
+      if (request === copyRequest.current) setCopyReceipt({ path: workspacePath, status: 'failed' })
+    }
   }
 
   return (
@@ -106,7 +119,9 @@ export function EnvironmentSummaryOverview({
         className="flex w-full min-w-0 flex-col gap-1"
       >
         {workspacePaths.map((workspacePath, index) => {
-          const copied = copiedWorkspacePath === workspacePath
+          const copied = feedback?.path === workspacePath && feedback.status === 'copied'
+          const failed = feedback?.path === workspacePath && feedback.status === 'failed'
+          const failureLabel = failed ? ` · ${t('workbench.environment_copy_failed')}` : ''
           return (
             <div
               key={workspacePath}
@@ -123,8 +138,8 @@ export function EnvironmentSummaryOverview({
                     : `environment-workspace-root-button-${index}`
                 }
                 onClick={() => void handleCopyWorkspacePath(workspacePath)}
-                title={workspacePath}
-                aria-label={`${t('workbench.environment_workspace_path')} · ${workspacePath}`}
+                title={`${workspacePath}${failureLabel}`}
+                aria-label={`${t('workbench.environment_workspace_path')} · ${workspacePath}${failureLabel}`}
                 className="flex min-h-11 min-w-0 flex-1 items-start gap-1 rounded text-left hover:text-text-primary md:min-h-0"
               >
                 <span className="sr-only">{t('workbench.environment_workspace_path')}</span>
@@ -150,11 +165,22 @@ export function EnvironmentSummaryOverview({
                   )}
                   aria-hidden="true"
                 >
-                  {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copied ? (
+                    <Check
+                      data-testid="environment-workspace-copy-success-icon"
+                      className="h-3.5 w-3.5"
+                    />
+                  ) : failed ? (
+                    <CircleAlert className="h-3.5 w-3.5 text-destructive" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
                 </span>
-                {copied && (
+                {(copied || failed) && (
                   <span role="status" className="sr-only">
-                    {t('workbench.environment_copied')}
+                    {t(
+                      failed ? 'workbench.environment_copy_failed' : 'workbench.environment_copied'
+                    )}
                   </span>
                 )}
               </ControlButton>
