@@ -216,6 +216,7 @@ pub(in super::super) fn training_cases_on(
                 &memory["content"]
             };
             cases.push(json!({"id":memory["id"],"version":memory["version"],"lesson":lesson,
+                "createdAt":memory["createdAt"],"replayed":memory["ghostReplayDevice"] == device && memory["ghostReplayVersion"] == memory["version"],
                 "scope":memory["scope"],"group":case["group"],"scene":case["scene"],"expected":case["expected"],
                 "kind":case["kind"],"actual":case["actual"],"expectedAuthor":case["expectedAuthor"]}));
         }

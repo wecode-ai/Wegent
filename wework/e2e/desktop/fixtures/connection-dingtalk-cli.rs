@@ -79,7 +79,7 @@ fn main() {
                     .unwrap()[1];
                 assert!(matches!(
                     group,
-                    "training-alpha" | "training-beta" | "training-gamma"
+                    "training-alpha" | "training-beta" | "training-gamma" | "training-delta"
                 ));
                 print!(
                     "{}",
@@ -91,7 +91,7 @@ fn main() {
                 let group = option(&arguments, "--group").unwrap();
                 assert!(matches!(
                     group,
-                    "training-alpha" | "training-beta" | "training-gamma"
+                    "training-alpha" | "training-beta" | "training-gamma" | "training-delta"
                 ));
                 print!(
                     "{}",
@@ -101,7 +101,7 @@ fn main() {
             }
             ["chat", "message", "list-by-ids", ..] => {
                 let ids = option(&arguments, "--msg-ids").unwrap();
-                let group = ["training-alpha", "training-beta", "training-gamma"]
+                let group = ["training-alpha", "training-beta", "training-gamma", "training-delta"]
                     .into_iter()
                     .find(|group| ids == format!("{group}-fixture-user,{group}-participant"))
                     .expect("Expected the exact IDs from the native training page");
