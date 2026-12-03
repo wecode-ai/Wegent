@@ -214,8 +214,7 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
                     .remove_marketplace_with_plugins(data["params"].clone())
                     .await;
             }
-            // Bundled reconciliation rewrites the same complete configuration that
-            // marketplace RPCs update. Keep an accepted native edit out of that window.
+            // Keep configuration writes ordered before taking the native restart gate.
             let _marketplace_mutation = if matches!(
                 method.as_str(),
                 "marketplace/add" | "marketplace/remove" | "marketplace/upgrade"
@@ -224,9 +223,14 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
             } else {
                 None
             };
-            let _restart_guard = codex_app_server_restart_gate().lock().await;
-            self.handle_codex_app_server_rpc_locked(method, data, &_restart_guard)
-                .await
+            if is_read_only_plugin_app_server_method(&method) {
+                let _restart_guard = codex_app_server_restart_gate().read().await;
+                self.execute_codex_app_server_rpc(method, data).await
+            } else {
+                let restart_guard = codex_app_server_restart_gate().write().await;
+                self.handle_codex_app_server_rpc_locked(method, data, &restart_guard)
+                    .await
+            }
         })
     }
 }
@@ -236,7 +240,15 @@ impl RuntimeWorkRpcHandler {
         &self,
         method: String,
         data: Value,
-        _restart_guard: &tokio::sync::MutexGuard<'_, ()>,
+        _restart_guard: &tokio::sync::RwLockWriteGuard<'_, ()>,
+    ) -> Result<Value, AppIpcError> {
+        self.execute_codex_app_server_rpc(method, data).await
+    }
+
+    async fn execute_codex_app_server_rpc(
+        &self,
+        method: String,
+        data: Value,
     ) -> Result<Value, AppIpcError> {
         let params = data
             .get("params")
@@ -330,6 +342,19 @@ impl RuntimeWorkRpcHandler {
         };
         Ok(response)
     }
+}
+
+fn is_read_only_plugin_app_server_method(method: &str) -> bool {
+    matches!(
+        method,
+        "plugin/list"
+            | "plugin/installed"
+            | "plugin/read"
+            | "plugin/skill/read"
+            | "config/read"
+            | "skills/list"
+            | "app/list"
+    )
 }
 
 pub(super) fn is_allowed_plugin_app_server_method(method: &str) -> bool {

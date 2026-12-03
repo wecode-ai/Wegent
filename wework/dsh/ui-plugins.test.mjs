@@ -197,7 +197,7 @@ test('Git contributes UI only through generic positional extension points', asyn
   ])
 })
 
-test('outputs contributes the non-Git conversation summary', async () => {
+test('outputs contributes a summary section regardless of Git repository detection', async () => {
   const { injections, registrations } = await registrationsOf('ui-outputs')
   assert.deepEqual(injections, ['wework.conversation.summary'])
   assert.equal(registrations.length, 1)
@@ -209,10 +209,12 @@ test('outputs contributes the non-Git conversation summary', async () => {
   assert.deepEqual(JSON.parse(JSON.stringify(registrations[0].descriptor.requiredHostServices)), [
     'wework.conversation.outputs',
   ])
-  assert.deepEqual(JSON.parse(JSON.stringify(registrations[0].descriptor.when)), {
-    key: 'workspace.isGitRepository',
-    equals: false,
-  })
+  assert.equal(registrations[0].descriptor.presentation, 'section')
+  assert.equal(
+    registrations[0].descriptor.when,
+    undefined,
+    'Outputs must remain eligible when Git repository detection is false, true, or unknown'
+  )
 })
 
 test('workbench modes contribute mutually exclusive home implementations', async () => {

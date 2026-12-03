@@ -13,7 +13,7 @@ export function useInstalledPluginDetail(
   summary: InstalledPluginItem | null,
   read: (plugin: InstalledPlugin) => Promise<InstalledPlugin>,
   onError: (pluginId: string | number, error: unknown) => void,
-  revision = 0,
+  revision: number | string = 0,
   onSuccess?: (pluginId: string | number) => void
 ): InstalledPluginItem | null {
   const local = summary && (summary.origin === 'created' || !summary.raw.spec.pluginId)

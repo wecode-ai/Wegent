@@ -145,7 +145,7 @@ export function DesktopWorkbenchConversationView({
     chatContentResizing,
     activeDeviceId,
     composerWorkspaceTarget,
-    remoteImageTarget,
+    conversationImageTarget,
     selectedHarnessPreference,
     harnessModelOptions,
     selectedHarnessModel,
@@ -335,7 +335,7 @@ export function DesktopWorkbenchConversationView({
                 trackAssistantMessageCopy={hasTask}
                 mcpApp={mcpAppConversationServices}
                 searchActive={paneActive && paneVisible && workbenchVisible}
-                imageTarget={remoteImageTarget}
+                imageTarget={conversationImageTarget}
                 transcript={transcript}
                 loading={paneSession.transcriptLoading}
                 transcriptError={paneSession.transcriptError}

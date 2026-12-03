@@ -77,7 +77,7 @@ impl RuntimeWorkRpcHandler {
         // The same gate covers ordinary native plugin edits. Do not hold it
         // while DSH plans or refreshes inventory through the read endpoint.
         let marketplace_gate = self.bundled_plugin_marketplace_reconciliation.lock().await;
-        let native_gate = codex_app_server_restart_gate().lock().await;
+        let native_gate = codex_app_server_restart_gate().write().await;
         let current_catalog = self
             .handle_codex_app_server_rpc_locked(
                 "plugin/list".into(),
