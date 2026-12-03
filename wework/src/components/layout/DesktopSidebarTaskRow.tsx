@@ -483,6 +483,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
           <ControlButton
             variant="unstyled"
             type="button"
+            data-sidebar-shortcut-task={(!disabled && !archivePending && !archiving) || undefined}
             data-testid={`runtime-local-task-open-${task.taskId}`}
             disabled={disabled}
             onClick={event => {
