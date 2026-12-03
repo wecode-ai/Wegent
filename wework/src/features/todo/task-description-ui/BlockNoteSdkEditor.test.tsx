@@ -7,6 +7,7 @@ import { FilePanelExtension, SuggestionMenu } from '@blocknote/core/extensions'
 import { BlockNoteViewRaw } from '@blocknote/react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { TaskDescriptionEditor } from '../TaskDescriptionEditor'
 import { blockNoteSdkEditorOptions } from './blockNoteSdkEditorOptions'
 import { BlockNoteSdkFormattingToolbar } from './BlockNoteSdkFormattingToolbar'
 import { BlockNoteSdkEscapeShortcut } from './BlockNoteSdkEscapeShortcut'
@@ -76,6 +77,38 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   Reflect.deleteProperty(document, 'elementsFromPoint')
+})
+
+test('an empty read-only description mounts the editor when editing becomes available', async () => {
+  const onChange = vi.fn()
+  const description = (value: string, disabled: boolean) => (
+    <I18nextProvider i18n={testI18n}>
+      <TaskDescriptionEditor
+        ariaLabel="Description"
+        placeholder="Add a description"
+        value={value}
+        disabled={disabled}
+        onChange={onChange}
+      />
+    </I18nextProvider>
+  )
+  const { rerender, container } = render(description('&lt;p&gt;&nbsp;&lt;/p&gt;', true))
+  const field = screen.getByRole('textbox', { name: 'Description' })
+  expect(field).toHaveAttribute('aria-readonly', 'true')
+  expect(field).toHaveTextContent('Add a description')
+  expect(container.querySelector('.bn-editor')).toBeNull()
+
+  rerender(description('', false))
+  const editor = await screen.findByTestId('cloud-todo-detail-description')
+  expect(editor).toHaveAttribute('contenteditable', 'true')
+
+  rerender(description('**Existing text**', true))
+  expect(await screen.findByText('Existing text')).toBeVisible()
+  expect(screen.getByTestId('cloud-todo-detail-description')).toHaveAttribute(
+    'contenteditable',
+    'false'
+  )
+  expect(onChange).not.toHaveBeenCalled()
 })
 
 test('SDK slash navigation runs the selected editor command without moving DOM focus', async () => {
