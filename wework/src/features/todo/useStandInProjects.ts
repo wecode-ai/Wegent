@@ -1,27 +1,25 @@
-import { useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { DeviceInfo } from '@/types/api'
-import { createStandInProjectsStore } from './standInProjectsStore'
+import { createStandInProjectsStore, isStandInProjectAutomatic } from './standInProjectsStore'
+
+const EMPTY_DEVICES: DeviceInfo[] = []
 
 export function useStandInProjects(
   services: WorkbenchServices,
   devices: DeviceInfo[] | undefined,
   userId: number
 ) {
-  const deviceIds =
-    devices
-      ?.filter(device => device.status === 'online' || device.status === 'busy')
-      .map(device => device.device_id)
-      .sort()
-      .join('\n') ?? ''
-  const store = useMemo(
-    () => createStandInProjectsStore(services, deviceIds, userId),
-    [services, deviceIds, userId]
+  const deviceList = devices ?? EMPTY_DEVICES
+  const store = useMemo(() => createStandInProjectsStore(services, userId), [services, userId])
+  const subscribe = useCallback(
+    (listener: () => void) => store.subscribe(deviceList, listener),
+    [store, deviceList]
   )
-  const settings = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+  const settings = useSyncExternalStore(subscribe, store.getSnapshot, store.getSnapshot)
   return new Set(
     settings
-      .filter(row => row.enabled && row.userId === userId)
+      .filter(row => row.userId === userId && isStandInProjectAutomatic(row))
       .map(row => `${row.projectStore}:${row.projectId}`)
   )
 }

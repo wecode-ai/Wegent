@@ -81,9 +81,9 @@ export function createDesktopScenario({
   let workspace
   let remote
   const remoteControlAuth = createRemoteControlAuthProbe()
-  const request = async (path, body, token = authToken) => {
+  const request = async (path, body, token = authToken, method = body ? 'POST' : 'GET') => {
     const response = await fetch(`${backendUrl}/api${path}`, {
-      method: body ? 'POST' : 'GET',
+      method,
       headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(uiTimeoutMs),
@@ -92,6 +92,14 @@ export function createDesktopScenario({
     assert.equal(response.ok, true, `${path}: ${JSON.stringify(result)}`)
     return result
   }
+  const patchPersonalAssistant = body => request('/v1/personal-assistant', body, authToken, 'PATCH')
+  const assistantDefinitionInputs = account =>
+    account.definitions.map(definition => ({
+      roleId: definition.roleId,
+      name: definition.team?.metadata?.displayName ?? definition.bot?.metadata?.displayName ?? '',
+      prompt: definition.ghost?.spec?.systemPrompt ?? '',
+      executionDeviceId: definition.bot?.spec?.execution_policy?.environment_id,
+    }))
   const requestAck = (method, params, deviceId = REMOTE_DOCKER_DEVICE_ID) =>
     socket.timeout(uiTimeoutMs).emitWithAck('runtime:request', {
       type: 'request',
@@ -402,6 +410,12 @@ export function createDesktopScenario({
           assertStandInAccountDevice(user.id, currentDevice, uiTimeoutMs, cloudEnvironment)
         )
         await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+        // Secondary role on the old primary device keeps its sidebar badge after @primary migrates.
+        await control.command(
+          'waitFor',
+          `${CONTENT} [data-testid="stand-in-project-${project.id}"]`,
+          { timeoutMs: uiTimeoutMs }
+        )
         const localEnabled = await requestExecutor(
           control,
           'runtime.stand_in.save',
@@ -709,6 +723,115 @@ export function createDesktopScenario({
           uiTimeoutMs,
           modelResponseTimeoutMs,
         })
+
+        // Verify stop intent and role retirement clear the sidebar badge and block new intake.
+        await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+        const projectBadge = `${CONTENT} [data-testid="stand-in-project-${project.id}"]`
+        const projectRowSelector = `${CONTENT} [data-testid="collaboration-workspace-project-${project.id}"]`
+        const reenabledRemote = await rpc('runtime.stand_in.get', settingsParams())
+        await rpc('runtime.stand_in.save', {
+          ...settingsParams(),
+          settings: { ...reenabledRemote, enabled: true, tags: [] },
+        })
+        await reloadMainWindow(
+          control,
+          'Renderer did not reload after re-enabling remote secondary role'
+        )
+        await control.command('waitFor', projectBadge, { timeoutMs: uiTimeoutMs })
+
+        const stopRequestId = `stop-remote-${process.pid}`
+        await patchPersonalAssistant({
+          stopIntent: {
+            deviceId: REMOTE_DOCKER_DEVICE_ID,
+            operation: 'mark',
+            requestId: stopRequestId,
+            expectedRequestId: null,
+          },
+        })
+        await reloadMainWindow(control, 'Renderer did not reload after stopping remote device')
+        await control.command('waitFor', projectRowSelector, { timeoutMs: uiTimeoutMs })
+        await control.command('waitFor', projectBadge, { visible: false, timeoutMs: uiTimeoutMs })
+        assert.deepEqual(
+          (await rpc('runtime.stand_in.list', { userId: user.id })).items,
+          [],
+          'Stopped remote Executor must not list automatic stand-in projects'
+        )
+        const requestsBeforeStop = requests
+        const stoppedIssue = await createIssue('已停止远端设备不应自动接手')
+        await waitForStandInSchedulerCycle()
+        assert.equal(
+          (await bindings(stoppedIssue)).length,
+          0,
+          'Stopped remote device must not accept new Issues'
+        )
+        assert.equal(requests, requestsBeforeStop)
+        assert.equal(
+          await control.command('getElementCount', projectBadge),
+          '0',
+          'Stopped remote device must keep its sidebar badge hidden'
+        )
+
+        // Retire the secondary role in the cloud account, then clear stopIntent on the device.
+        const accountBeforeRetire = (await request('/v1/personal-assistant')).assistant
+        assert.ok(accountBeforeRetire, 'Cloud personal assistant account must exist')
+        const baseDefinitions = assistantDefinitionInputs(accountBeforeRetire)
+        const registered = await patchPersonalAssistant({
+          revision: accountBeforeRetire.revision,
+          desired: {
+            definitions: [
+              ...baseDefinitions.filter(entry => entry.roleId !== 'default'),
+              {
+                roleId: 'default',
+                name: 'Remote secondary role',
+                prompt: MARKER,
+                executionDeviceId: REMOTE_DOCKER_DEVICE_ID,
+              },
+            ],
+          },
+        })
+        const retired = await patchPersonalAssistant({
+          revision: registered.assistant.revision,
+          desired: {
+            definitions: baseDefinitions.filter(entry => entry.roleId !== 'default'),
+          },
+        })
+        assert.ok(
+          retired.assistant.retiredRoleIds.includes('default'),
+          'Removing the secondary role definition must record it in retiredRoleIds'
+        )
+        await patchPersonalAssistant({
+          stopIntent: {
+            deviceId: REMOTE_DOCKER_DEVICE_ID,
+            operation: 'clear',
+            requestId: stopRequestId,
+          },
+        })
+        await reloadMainWindow(control, 'Renderer did not reload after retiring secondary role')
+        await control.command('waitFor', projectRowSelector, { timeoutMs: uiTimeoutMs })
+        await control.command('waitFor', projectBadge, { visible: false, timeoutMs: uiTimeoutMs })
+        assert.deepEqual(
+          (await rpc('runtime.stand_in.list', { userId: user.id })).items,
+          [],
+          'Retired secondary role must not be listed on the remote Executor'
+        )
+        const retiredIssue = await createIssue('已退休次级角色不应自动接手')
+        await waitForStandInSchedulerCycle()
+        assert.equal(
+          (await bindings(retiredIssue)).length,
+          0,
+          'Retired secondary role must not accept new Issues'
+        )
+        assert.equal(
+          (await bindings(stoppedIssue)).length,
+          0,
+          'Clearing stopIntent must not let a retired role accept earlier Issues'
+        )
+        assert.equal(requests, requestsBeforeStop)
+        assert.equal(
+          await control.command('getElementCount', projectBadge),
+          '0',
+          'Retired secondary role must keep its sidebar badge hidden'
+        )
         await remoteControlAuth.verify({ request, rpc, until, timeoutMs: modelResponseTimeoutMs })
       } finally {
         socket.disconnect()
