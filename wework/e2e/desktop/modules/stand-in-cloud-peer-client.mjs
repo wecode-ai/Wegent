@@ -342,7 +342,10 @@ export function createStandInCloudPeerClient({
           'The cloud primary conversation must have a different native thread from the local primary'
         )
         await reloadMainWindow(control)
-        await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+        // The shell can reconnect before the shared cloud assistant has been discovered.
+        await control.command('clickWhenEnabled', testId('stand-in-primary-open'), {
+          timeoutMs: CLOUD_ASSISTANT_READY_TIMEOUT_MS,
+        })
         await control.command('waitFor', testId('stand-in-conversation'), {
           text: PEER_CLOUD_COMPLETE,
           timeoutMs: uiTimeoutMs,
@@ -400,7 +403,9 @@ export function createStandInCloudPeerClient({
         // 3. While @primary points to client 1's private localDevice, client 2 (simultaneously signed in)
         // falls back cleanly to CLOUD_DEVICE_ID without overwriting cloud @primary and executes on CLOUD_DEVICE_ID.
         await reloadMainWindow(peerControl)
-        await peerControl.command('clickWhenEnabled', testId('stand-in-primary-open'))
+        await peerControl.command('clickWhenEnabled', testId('stand-in-primary-open'), {
+          timeoutMs: CLOUD_ASSISTANT_READY_TIMEOUT_MS,
+        })
         await peerControl.command('waitFor', testId('stand-in-conversation'), {
           text: PEER_CLOUD_COMPLETE,
           timeoutMs: uiTimeoutMs,
