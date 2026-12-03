@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
+  connectorAuthLinkSlugs,
   connectorAuthSlug,
   connectorAuthSlugs,
   renderConnectorAuthLinks,
@@ -11,6 +12,22 @@ import {
 } from '@/lib/connectorAuthMarkers'
 
 describe('stripConnectorAuthMarkers', () => {
+  test('recovers only missing authorization links across separately rendered blocks', () => {
+    const blocks = [
+      'connector_auth_required connectorSlug=docs\nconnector_auth_required connectorSlug=calendar',
+      '[Connect Docs](wegent://modal/connector-oauth?slug=docs)',
+      '```md\n[Example](wegent://modal/connector-oauth?slug=calendar)\n```',
+      'connector_auth_required connectorSlug=calendar',
+    ]
+    const linked = new Set(blocks.flatMap(connectorAuthLinkSlugs))
+    expect(blocks.map(block => renderConnectorAuthLinks(block, 'Authorize', linked))).toEqual([
+      '[Authorize](wegent://modal/connector-oauth?slug=calendar)',
+      blocks[1],
+      blocks[2],
+      '',
+    ])
+  })
+
   test.each([
     ['```markdown\nAn unfinished example', '```'],
     ['~~~~markdown\nAn unfinished example', '~~~~'],

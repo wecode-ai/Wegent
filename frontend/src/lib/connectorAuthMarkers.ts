@@ -146,19 +146,33 @@ function consumesAuthorizationSeparator(text: string): boolean {
   )
 }
 
-export function renderConnectorAuthLinks(text: string, authorizeLabel: string): string {
-  const { content, slugs } = authorizationMarkers(text)
-  if (!slugs.length) return content
-
+export function connectorAuthLinkSlugs(content: string): string[] {
   const prefix = `${CONNECTOR_OAUTH_URL}?`
-  const linkedSlugs = new Set<string>()
+  if (!content.includes(prefix)) return []
+
+  const linkedSlugs: string[] = []
   for (const href of collectMarkdownLinkUrls(content)) {
     if (!href.startsWith(prefix)) continue
     const slug = new URLSearchParams(href.slice(prefix.length)).get('slug')
-    if (slug) linkedSlugs.add(slug)
+    if (slug) linkedSlugs.push(slug)
   }
-  const links = slugs
-    .filter(slug => !linkedSlugs.has(slug))
-    .map(slug => `[${authorizeLabel}](${CONNECTOR_OAUTH_URL}?slug=${encodeURIComponent(slug)})`)
+  return linkedSlugs
+}
+
+export function renderConnectorAuthLinks(
+  text: string,
+  authorizeLabel: string,
+  linkedSlugs = new Set<string>()
+): string {
+  const { content, slugs } = authorizationMarkers(text)
+  if (!slugs.length) return content
+  for (const slug of connectorAuthLinkSlugs(content)) linkedSlugs.add(slug)
+
+  const links = []
+  for (const slug of slugs) {
+    if (linkedSlugs.has(slug)) continue
+    linkedSlugs.add(slug)
+    links.push(`[${authorizeLabel}](${CONNECTOR_OAUTH_URL}?slug=${encodeURIComponent(slug)})`)
+  }
   return links.length ? [content, ...links].filter(Boolean).join('\n\n') : content
 }

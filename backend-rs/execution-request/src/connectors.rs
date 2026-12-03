@@ -53,11 +53,11 @@ fn assemble(
     let chat = shell == "Chat";
     let message = prompt_text(&request.prompt).to_lowercase();
     let user_message = user_message.to_lowercase();
-    let excluded: HashSet<_> = apps
-        .iter()
-        .filter(|app| chat && explicitly_excludes(app, &user_message))
-        .map(|app| app.config.slug.as_str())
-        .collect();
+    let (excluded, excluded_offsets) = if chat {
+        connector_exclusions(apps, &user_message)
+    } else {
+        (HashSet::new(), HashSet::new())
+    };
     let selected: HashSet<String> = request
         .preload_skills
         .iter()
@@ -67,7 +67,8 @@ fn assemble(
         .collect();
     let explicit = update_provider_skills(request, apps, &selected, has_local_device);
     if chat && request.enable_tools && !request.is_group_chat && !request.stateless {
-        let authorizations = requested_authorizations(request, apps, &user_message, &excluded);
+        let authorizations =
+            requested_authorizations(request, apps, &user_message, &excluded, &excluded_offsets);
         let mut preloaded = request
             .preload_skills
             .iter()
@@ -352,8 +353,9 @@ fn requested_authorizations(
     apps: &[App],
     message: &str,
     excluded: &HashSet<&str>,
+    excluded_offsets: &HashSet<usize>,
 ) -> Vec<ConnectorAuthorization> {
-    let direct_target = directly_requested_connector(apps, message);
+    let direct_target = directly_requested_connector(apps, message, excluded_offsets);
     let mut providers = std::collections::HashMap::<_, Vec<_>>::new();
     for skill in &request.skill_configs {
         if let (Some(slug), Some(name)) = (skill["connector_slug"].as_str(), skill["name"].as_str())
@@ -394,7 +396,11 @@ fn requested_authorizations(
         .collect()
 }
 
-fn directly_requested_connector<'a>(apps: &'a [App], message: &str) -> Option<&'a str> {
+fn directly_requested_connector<'a>(
+    apps: &'a [App],
+    message: &str,
+    excluded_offsets: &HashSet<usize>,
+) -> Option<&'a str> {
     let mut name_mentions = Vec::new();
     let mut named_app = None;
     let mut ambiguous_name = false;
@@ -405,7 +411,8 @@ fn directly_requested_connector<'a>(apps: &'a [App], message: &str) -> Option<&'
             message
                 .match_indices(&name)
                 .filter(|(start, _)| {
-                    standalone_display_name(message, *start, &name)
+                    !excluded_offsets.contains(start)
+                        && standalone_display_name(message, *start, &name)
                         && requests_connector_action(message, *start)
                 })
                 .map(|(start, _)| (start, start + name.len(), app.config.slug.as_str())),
@@ -446,6 +453,7 @@ fn directly_requested_connector<'a>(apps: &'a [App], message: &str) -> Option<&'
                 let before_end = name_mentions.partition_point(|(offset, _, _)| *offset < end);
                 let inside_name = before_end > 0 && covered_ends[before_end - 1] > start;
                 if !inside_name
+                    && !excluded_offsets.contains(&start)
                     && standalone_slug(message, start, slug.len(), allow_trailing_period)
                     && requests_connector_action(message, start)
                 {
@@ -485,7 +493,7 @@ fn directly_requested_connector<'a>(apps: &'a [App], message: &str) -> Option<&'
 
 fn joins_connector_mentions(between: &str) -> bool {
     matches!(
-        between.trim(),
+        between.trim_matches(|c: char| c.is_whitespace() || matches!(c, '`' | '\'' | '"')),
         "and" | "or" | "and/or" | "," | "，" | "、" | "和" | "或" | "与"
     )
 }
@@ -526,39 +534,60 @@ fn standalone_slug(
         && !suffix.first().is_some_and(is_slug_character)
 }
 
-fn explicitly_excludes(app: &App, message: &str) -> bool {
-    let name = app.config.name.to_lowercase();
-    let display_mentions: Vec<_> = message
-        .match_indices(&name)
-        .filter(|(start, _)| standalone_display_name(message, *start, &name))
-        .map(|(start, _)| start)
-        .collect();
-    if display_mentions
-        .iter()
-        .any(|start| !excludes_connector_at(message, *start))
-    {
-        return false;
-    }
-    let mut excluded = !display_mentions.is_empty();
-    for target in [app.config.slug.as_str()]
-        .into_iter()
-        .chain(app.provider_slug)
-    {
-        let target = target.to_lowercase();
-        for (start, _) in message.match_indices(&target) {
-            let within_name = display_mentions
-                .partition_point(|at| *at <= start)
-                .checked_sub(1)
-                .is_some_and(|index| start + target.len() <= display_mentions[index] + name.len());
-            if !within_name && standalone_slug(message, start, target.len(), true) {
-                if !excludes_connector_at(message, start) {
-                    return false;
+fn connector_exclusions<'a>(apps: &'a [App], message: &str) -> (HashSet<&'a str>, HashSet<usize>) {
+    use std::cmp::Reverse;
+
+    let mut mentions = Vec::new();
+    for app in apps {
+        let slug = app.config.slug.as_str();
+        for (target, is_slug) in [(&*app.config.name, false), (slug, true)]
+            .into_iter()
+            .chain(app.provider_slug.map(|alias| (alias, true)))
+        {
+            let target = target.to_lowercase();
+            for (start, _) in message.match_indices(&target) {
+                if (is_slug && standalone_slug(message, start, target.len(), true))
+                    || (!is_slug && standalone_display_name(message, start, &target))
+                {
+                    mentions.push((start, Reverse(start + target.len()), slug));
                 }
-                excluded = true;
             }
         }
     }
-    excluded
+    mentions.sort_unstable();
+    let mut excluded = HashSet::new();
+    let mut included = HashSet::new();
+    let mut excluded_offsets = HashSet::new();
+    let mut previous = None;
+    for (start, Reverse(end), slug) in mentions {
+        let is_excluded = match previous {
+            Some((previous_start, previous_end, negated)) if start < previous_end => {
+                if (start, end) != (previous_start, previous_end) {
+                    if negated {
+                        excluded.insert(slug);
+                        excluded_offsets.insert(start);
+                    }
+                    continue;
+                }
+                negated
+            }
+            preceding => {
+                excludes_connector_at(message, start)
+                    || preceding.is_some_and(|(_, previous_end, negated)| {
+                        negated && joins_connector_mentions(&message[previous_end..start])
+                    })
+            }
+        };
+        previous = Some((start, end, is_excluded));
+        if is_excluded {
+            excluded.insert(slug);
+            excluded_offsets.insert(start);
+        } else {
+            included.insert(slug);
+        }
+    }
+    excluded.retain(|slug| !included.contains(slug));
+    (excluded, excluded_offsets)
 }
 
 fn excludes_connector_at(message: &str, start: usize) -> bool {

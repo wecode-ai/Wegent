@@ -254,6 +254,41 @@ fn explicit_exclusion_omits_authorization_even_for_a_preloaded_skill() {
 }
 
 #[test]
+fn coordinated_exclusions_omit_each_publication_and_stop_at_a_positive_action() {
+    let apps = ["review_docs", "docs.archive"].map(|slug| App {
+        config: row_to_app(&row(
+            slug,
+            json!({"name": slug, "authType": "oauth2", "toolLoadingMode": "static"}),
+        )),
+        ..app(slug, "static", false)
+    });
+    for (message, expected) in [
+        ("Write a report without review_docs or docs.archive.", None),
+        (
+            "Write a report without `review_docs` or `docs.archive`.",
+            None,
+        ),
+        (
+            "Write a report without review_docs or docs.archive, then read docs.archive",
+            Some("docs.archive"),
+        ),
+    ] {
+        let mut request = request("Chat");
+        request.prompt = json!(message);
+        super::assemble(&mut request, &apps, message, false);
+        assert_eq!(
+            request
+                .connector_authorization
+                .iter()
+                .map(|authorization| authorization.slug.as_str())
+                .collect::<Vec<_>>(),
+            expected.into_iter().collect::<Vec<_>>()
+        );
+        assert!(!request.system_prompt.contains("slug=review_docs"));
+    }
+}
+
+#[test]
 fn chat_authorizes_the_published_alias_when_the_builtin_slug_is_requested() {
     let alias = App {
         config: row_to_app(&row(
