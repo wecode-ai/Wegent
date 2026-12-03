@@ -223,11 +223,15 @@ export function AutomationDetailWorkspace({
           <span
             className={`block text-sm font-medium ${compact ? 'text-text-secondary' : 'text-focus wework:text-blue-500'}`}
           >
-            {automation
-              ? automation.enabled
-                ? t('todo.automation_status_active', '活跃')
-                : t('todo.automation_status_paused', '已暂停')
-              : t('todo.automation_status_new', '新建')}
+            {automation?.bindingStatus === 'needs_binding'
+              ? t('todo.automation_status_needs_binding')
+              : automation?.bindingStatus === 'offline'
+                ? t('todo.automation_status_offline')
+                : automation
+                  ? automation.enabled
+                    ? t('todo.automation_status_active', '活跃')
+                    : t('todo.automation_status_paused', '已暂停')
+                  : t('todo.automation_status_new', '新建')}
           </span>
           <ControlInput
             appearance={compact ? 'outline' : 'plain'}
@@ -541,6 +545,11 @@ export function AutomationDetailWorkspace({
           </p>
         )}
 
+        {automation?.bindingStatus === 'needs_binding' && (
+          <p data-testid="automation-rebind-help" className="mt-3 text-sm text-text-secondary">
+            {t('todo.automation_rebind_help')}
+          </p>
+        )}
         {automation && !dialogMode ? (
           <RunHistory runs={runs} locale={locale} onOpenRun={onOpenRun} />
         ) : null}
@@ -584,7 +593,9 @@ export function AutomationDetailWorkspace({
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
             {calendarMode
               ? t('standIn.workspace.connection_schedule_save')
-              : t('workbench.save', '保存')}
+              : automation?.bindingStatus === 'needs_binding'
+                ? t('todo.automation_rebind_save')
+                : t('workbench.save', '保存')}
           </ControlButton>
         </footer>
       ) : null}

@@ -1359,3 +1359,48 @@ path = "/api/v1/external-agent-replies"
 [[routes]]
 methods = ["GET"]
 path = "/api/v1/cloud-projects/:project_id/external-agents/:agent_id/connection"
+
+# Personal Wework cloud arrangements and executor occurrence admission.
+[[routes]]
+methods = ["GET", "POST"]
+path = "/api/v1/wework-automations"
+
+[[routes]]
+methods = ["GET", "PUT", "DELETE"]
+path = "/api/v1/wework-automations/:id"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/v1/wework-automations/:id/rebind"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/v1/wework-automations/:id/toggle"
+
+[[routes]]
+methods = ["GET", "POST"]
+path = "/api/v1/wework-automations/:id/runs"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/v1/wework-automation-runs/:id/admission"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/v1/wework-automations/devices/:device_id/migrate"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/wework-automations/devices/:device_id/deletion-impact"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/v1/wework-automations/devices/:device_id/prepare-deletion"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/v1/wework-automations/devices/:device_id/finish-deletion"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/internal/wework-automations/abort-deletion"

@@ -261,6 +261,7 @@ async fn subscriptions_list(
     // Python-side filters: rentals first, then enabled/trigger_type.
     let mut subscriptions: Vec<KindRow> = all_subscriptions
         .into_iter()
+        .filter(|row| row.namespace != "wework-arrangements")
         .filter(|row| !internal_flag(&internal_object(&row.json.0), "is_rental", false))
         .collect();
     if let Some(enabled) = params.enabled {

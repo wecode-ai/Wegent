@@ -34,7 +34,18 @@ pub(super) fn reconcile_interrupted_runs(
 
 impl RuntimeWorkRpcHandler {
     pub(super) async fn list_automations(&self) -> Result<Value, AppIpcError> {
-        Ok(json!({"items": self.automation_store.list()}))
+        let transferred = self.automation_store.cloud_schedules_transferred();
+        let items = self
+            .automation_store
+            .list()
+            .into_iter()
+            .filter(|automation| {
+                !transferred
+                    || automation.task_request["standInOwner"].is_object()
+                    || automation.task_request["standInCalendar"].is_object()
+            })
+            .collect::<Vec<_>>();
+        Ok(json!({"items":items}))
     }
 
     pub(super) async fn get_automation(&self, payload: Value) -> Result<Value, AppIpcError> {

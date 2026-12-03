@@ -107,6 +107,7 @@ export function AutomationsPage({
     runningId,
     error: operationError,
     draftError,
+    cloudReadFailed,
     dismissedReadErrors,
   } = useSyncExternalStore(subscribeDraft, source.getSnapshot, source.getSnapshot)
   const {
@@ -149,7 +150,9 @@ export function AutomationsPage({
       ? catalog.error instanceof Error
         ? catalog.error.message
         : t('todo.automations_load_failed', '自动化加载失败')
-      : null
+      : cloudReadFailed
+        ? t('todo.cloud_automations_load_failed')
+        : null
   const runsError =
     runSnapshot.status === 'error' && !dismissedReadErrors.includes(runSnapshot.error)
       ? runSnapshot.error instanceof Error
@@ -596,7 +599,10 @@ export function AutomationsPage({
                 ? () => void openReviewTemplate()
                 : undefined
             }
-            onClearError={() => setError(null)}
+            onClearError={() => {
+              setError(null)
+              if (cloudReadFailed) void loadAutomations()
+            }}
           />
         )}
         {draft ? (
@@ -645,7 +651,10 @@ export function AutomationsPage({
             ? () => void openReviewTemplate()
             : undefined
         }
-        onClearError={() => setError(null)}
+        onClearError={() => {
+          setError(null)
+          if (cloudReadFailed) void loadAutomations()
+        }}
       />
     )
   return (

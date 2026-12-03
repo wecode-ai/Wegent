@@ -25,6 +25,29 @@ pub(super) async fn scan(app: Arc<AppState>, ctx: brz_schedule::JobContext) -> R
         v.unwrap_or_else(|| json!({"status":"skipped","reason":"lock_held_by_another_instance"}))
     })
 }
+async fn subscription_batch(
+    app: &AppState,
+    after: i64,
+    arrangements: bool,
+) -> brz_mysql::MysqlResult<Vec<Subscription>> {
+    let scope = if arrangements {
+        "namespace='wework-arrangements'"
+    } else {
+        "namespace<>'wework-arrangements'"
+    };
+    app.mysql.fetch_all(
+        format!("SELECT {SUBSCRIPTION_COLUMNS} FROM kinds WHERE kind='Subscription' AND is_active=1 AND {scope} AND id>? ORDER BY id LIMIT 100"),
+        (after,),
+    ).await
+}
+
+pub(crate) async fn arrangement_batch(
+    app: &AppState,
+    after: i64,
+) -> brz_mysql::MysqlResult<Vec<Subscription>> {
+    subscription_batch(app, after, true).await
+}
+
 async fn scan_inner(app: &AppState) -> Result<Value> {
     let recovered = recover(app).await?;
     let cleaned = cleanup(app).await?;
@@ -32,7 +55,7 @@ async fn scan_inner(app: &AppState) -> Result<Value> {
     let mut cursor = 0i64;
     let (mut due, mut dispatched, mut invalid) = (0, 0, 0);
     loop {
-        let rows:Vec<Subscription>=app.mysql.fetch_all(format!("SELECT {SUBSCRIPTION_COLUMNS} FROM kinds WHERE kind='Subscription' AND is_active=1 AND id>? ORDER BY id LIMIT 100"),(cursor,)).await?;
+        let rows = subscription_batch(app, cursor, false).await?;
         if rows.is_empty() {
             break;
         }
@@ -181,7 +204,7 @@ fn recovery_key(id: i64, version: i64, status: Option<&brz_schedule::JobStatus>)
 async fn recover(app: &AppState) -> Result<usize> {
     let cutoff = Utc::now().naive_utc()
         - chrono::Duration::hours(model::setting("FLOW_STALE_PENDING_HOURS", 2) as i64);
-    let rows:Vec<Execution>=app.mysql.fetch_all(format!("SELECT {EXECUTION_COLUMNS} FROM background_executions WHERE status='PENDING' AND created_at<? AND task_id=0 ORDER BY id LIMIT 50"),(cutoff,)).await?;
+    let rows:Vec<Execution>=app.mysql.fetch_all(format!("SELECT {EXECUTION_COLUMNS} FROM background_executions WHERE status='PENDING' AND trigger_type<>'wework' AND created_at<? AND task_id=0 ORDER BY id LIMIT 50"),(cutoff,)).await?;
     let mut recovered = 0;
     for execution in rows {
         let Some(subscription) =
@@ -231,7 +254,7 @@ async fn recover(app: &AppState) -> Result<usize> {
 async fn cleanup(app: &AppState) -> Result<usize> {
     let now = Utc::now().naive_utc();
     let fallback = model::setting("FLOW_STALE_RUNNING_HOURS", 3) * 3600;
-    let rows:Vec<Execution>=app.mysql.fetch_all(format!("SELECT {EXECUTION_COLUMNS} FROM background_executions WHERE status='RUNNING' AND started_at<? ORDER BY started_at LIMIT 50"),(now-chrono::Duration::seconds(fallback as i64),)).await?;
+    let rows:Vec<Execution>=app.mysql.fetch_all(format!("SELECT {EXECUTION_COLUMNS} FROM background_executions WHERE status='RUNNING' AND trigger_type<>'wework' AND started_at<? ORDER BY started_at LIMIT 50"),(now-chrono::Duration::seconds(fallback as i64),)).await?;
     let mut count = 0;
     for execution in rows {
         let subscription = model::subscription(&app.mysql, execution.subscription_id, true).await?;

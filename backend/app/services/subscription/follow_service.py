@@ -110,6 +110,7 @@ class SubscriptionFollowService:
             .filter(
                 Kind.id == subscription_id,
                 Kind.kind == "Subscription",
+                Kind.namespace != "wework-arrangements",
                 Kind.is_active == True,
             )
             .first()
@@ -259,6 +260,7 @@ class SubscriptionFollowService:
             .filter(
                 Kind.id == subscription_id,
                 Kind.kind == "Subscription",
+                Kind.namespace != "wework-arrangements",
                 Kind.is_active == True,
             )
             .first()
@@ -370,6 +372,7 @@ class SubscriptionFollowService:
                 .filter(
                     Kind.id.in_(subscription_ids),
                     Kind.kind == "Subscription",
+                    Kind.namespace != "wework-arrangements",
                     Kind.is_active == True,
                 )
                 .all()
@@ -462,6 +465,7 @@ class SubscriptionFollowService:
             .filter(
                 Kind.id == subscription_id,
                 Kind.kind == "Subscription",
+                Kind.namespace != "wework-arrangements",
                 Kind.is_active == True,
             )
             .first()
@@ -576,6 +580,7 @@ class SubscriptionFollowService:
             .filter(
                 Kind.id == subscription_id,
                 Kind.kind == "Subscription",
+                Kind.namespace != "wework-arrangements",
                 Kind.is_active == True,
             )
             .first()
@@ -699,6 +704,7 @@ class SubscriptionFollowService:
             .filter(
                 Kind.id == subscription_id,
                 Kind.kind == "Subscription",
+                Kind.namespace != "wework-arrangements",
                 Kind.is_active == True,
             )
             .first()
@@ -762,6 +768,7 @@ class SubscriptionFollowService:
             .filter(
                 Kind.id == subscription_id,
                 Kind.kind == "Subscription",
+                Kind.namespace != "wework-arrangements",
                 Kind.is_active == True,
             )
             .first()
@@ -853,6 +860,7 @@ class SubscriptionFollowService:
             .filter(
                 Kind.id == subscription_id,
                 Kind.kind == "Subscription",
+                Kind.namespace != "wework-arrangements",
                 Kind.is_active == True,
             )
             .first()
@@ -944,6 +952,7 @@ class SubscriptionFollowService:
                 .filter(
                     Kind.id == follow.subscription_id,
                     Kind.kind == "Subscription",
+                    Kind.namespace != "wework-arrangements",
                     Kind.is_active == True,
                 )
                 .first()
@@ -1100,6 +1109,7 @@ class SubscriptionFollowService:
             db.query(Kind)
             .filter(
                 Kind.kind == "Subscription",
+                Kind.namespace != "wework-arrangements",
                 Kind.is_active == True,
             )
             .all()

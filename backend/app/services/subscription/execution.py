@@ -194,6 +194,7 @@ class BackgroundExecutionManager:
             db.query(BackgroundExecution)
             .filter(
                 BackgroundExecution.id == execution_id,
+                BackgroundExecution.trigger_type != "wework",
                 BackgroundExecution.user_id == user_id,
             )
             .first()
@@ -501,6 +502,7 @@ class BackgroundExecutionManager:
             db.query(BackgroundExecution)
             .filter(
                 BackgroundExecution.id == execution_id,
+                BackgroundExecution.trigger_type != "wework",
                 BackgroundExecution.user_id == user_id,
             )
             .first()
@@ -626,6 +628,8 @@ class BackgroundExecutionManager:
                 query = query.filter(
                     BackgroundExecution.subscription_id == subscription_id
                 )
+
+        query = query.filter(BackgroundExecution.trigger_type != "wework")
 
         if status:
             query = query.filter(
@@ -763,6 +767,7 @@ class BackgroundExecutionManager:
             db.query(BackgroundExecution)
             .filter(
                 BackgroundExecution.id == execution_id,
+                BackgroundExecution.trigger_type != "wework",
                 BackgroundExecution.user_id == user_id,
             )
             .first()
@@ -847,7 +852,10 @@ class BackgroundExecutionManager:
         # First, get the current status to validate state transition
         execution = (
             db.query(BackgroundExecution)
-            .filter(BackgroundExecution.id == execution_id)
+            .filter(
+                BackgroundExecution.id == execution_id,
+                BackgroundExecution.trigger_type != "wework",
+            )
             .first()
         )
 
@@ -908,6 +916,7 @@ class BackgroundExecutionManager:
             db.query(BackgroundExecution)
             .filter(
                 BackgroundExecution.id == execution_id,
+                BackgroundExecution.trigger_type != "wework",
                 BackgroundExecution.status == current_status.value,
                 BackgroundExecution.version == current_version,
             )

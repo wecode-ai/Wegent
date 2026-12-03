@@ -342,8 +342,22 @@ export function createDeviceApi(client: HttpClient) {
       )
     },
 
-    async deleteCloudDevice(deviceId: string): Promise<{ message: string }> {
-      return client.delete<{ message: string }>(`/cloud-devices/${encodeURIComponent(deviceId)}`)
+    async getCloudDeviceAutomationImpact(
+      deviceId: string
+    ): Promise<{ arrangements: number; activeRuns: number }> {
+      return client.get(
+        `/v1/wework-automations/devices/${encodeURIComponent(deviceId)}/deletion-impact`
+      )
+    },
+
+    async deleteCloudDevice(
+      deviceId: string,
+      allowUnverified = false
+    ): Promise<{ message: string }> {
+      const query = allowUnverified ? '?allow_unverified_automations=true' : ''
+      return client.delete<{ message: string }>(
+        `/cloud-devices/${encodeURIComponent(deviceId)}${query}`
+      )
     },
 
     async deleteDevice(deviceId: string): Promise<{ message: string }> {

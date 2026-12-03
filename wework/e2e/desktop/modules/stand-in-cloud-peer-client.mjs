@@ -342,7 +342,9 @@ export function createStandInCloudPeerClient({
           'The cloud primary conversation must have a different native thread from the local primary'
         )
         await reloadMainWindow(control)
-        await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+        await control.command('clickWhenEnabled', testId('stand-in-primary-open'), {
+          timeoutMs: CLOUD_ASSISTANT_READY_TIMEOUT_MS,
+        })
         await control.command('waitFor', testId('stand-in-conversation'), {
           text: PEER_CLOUD_COMPLETE,
           timeoutMs: uiTimeoutMs,

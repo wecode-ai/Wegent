@@ -25,6 +25,7 @@ fn application_defaults(
             super::robot::managed_jobs::SCAN.to_owned(),
             super::robot::managed_jobs::EXECUTE.to_owned(),
             crate::external_agents::DELIVERY_JOB.to_owned(),
+            crate::wework_automations::SCAN.to_owned(),
         ]);
     }
     configuration
@@ -53,6 +54,7 @@ mod tests {
                 super::super::robot::managed_jobs::SCAN.to_owned(),
                 super::super::robot::managed_jobs::EXECUTE.to_owned(),
                 crate::external_agents::DELIVERY_JOB.to_owned(),
+                crate::wework_automations::SCAN.to_owned(),
             ]
             .into()
         );

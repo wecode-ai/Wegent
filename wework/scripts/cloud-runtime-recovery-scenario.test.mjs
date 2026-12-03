@@ -44,6 +44,10 @@ vi.mock('../e2e/desktop/modules/cloud-question-attachments.mjs', () => ({
   }),
 }))
 
+vi.mock('../e2e/desktop/modules/cloud-arrangement-verification.mjs', () => ({
+  createCloudArrangementVerification: () => ({ respond: () => false, verify: async () => {} }),
+}))
+
 vi.mock('../e2e/desktop/modules/cloud-consecutive-questions.mjs', async importOriginal => {
   const { createCloudConsecutiveQuestions } = await importOriginal()
   return {

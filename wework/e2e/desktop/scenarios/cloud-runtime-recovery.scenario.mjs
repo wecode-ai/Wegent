@@ -23,6 +23,7 @@ import { waitForTranscriptState } from '../modules/transcript-restoration.mjs'
 import { createRuntimeNotificationReconnect } from '../modules/runtime-notification-reconnect.mjs'
 import { createRuntimeImQuestions } from '../modules/runtime-im-questions.mjs'
 import { createCloudQuestionAttachments } from '../modules/cloud-question-attachments.mjs'
+import { createCloudArrangementVerification } from '../modules/cloud-arrangement-verification.mjs'
 import { createCloudConsecutiveQuestions } from '../modules/cloud-consecutive-questions.mjs'
 import {
   archivedTaskInteractionEvents,
@@ -47,11 +48,13 @@ export function createDesktopScenario(options) {
   const notifications = createRuntimeNotificationReconnect(options)
   const questions = createRuntimeImQuestions(options)
   const questionFiles = createCloudQuestionAttachments(options)
+  const arrangement = createCloudArrangementVerification(options)
   const consecutiveQuestions = createCloudConsecutiveQuestions(options)
   const appEnvironment = { ...existing.appEnvironment }
   let cloud
   let proxy
   let active = false
+  let verifyingArrangement = false
   let finishModel
   let questionResponseCount = 0
 
@@ -84,7 +87,8 @@ export function createDesktopScenario(options) {
     async handleHttp(request, response, url) {
       if (await questions.handleHttp(request, response, url)) return true
       if (await notifications.handleHttp(request, response, url)) return true
-      if (!active) return existing.handleHttp?.(request, response, url) ?? false
+      if (!active && !verifyingArrangement)
+        return existing.handleHttp?.(request, response, url) ?? false
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(request)
@@ -105,6 +109,7 @@ export function createDesktopScenario(options) {
         )
         return true
       }
+      if (arrangement.respond(body, response)) return true
       if (!JSON.stringify(body).includes(PROMPT)) return false
       assert.equal(finishModel, undefined, 'The held cloud model request was duplicated')
       const stream = streamingTextEvents('cloud-stream-recovery', COMPLETED, 'final_answer')
@@ -234,6 +239,13 @@ export function createDesktopScenario(options) {
       }
       await notifications.verify(cloud, control)
       await questions.verify(cloud, control)
+
+      verifyingArrangement = true
+      try {
+        await arrangement.verify(cloud, control)
+      } finally {
+        verifyingArrangement = false
+      }
     },
     async cleanup() {
       const errors = []
