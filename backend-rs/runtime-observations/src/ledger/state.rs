@@ -71,7 +71,12 @@ pub(super) fn apply(state: &mut Value, input: &Value, now: i64) -> Result<Value>
         "list" => Ok(
             json!({"observations":state["observations"],"subscriptions":state["subscriptions"],"deliveries":state["deliveries"]}),
         ),
-        "get_subscription" => get_subscription(state, input),
+        "get_subscription" => {
+            if input["checkWaitDeadline"] == true {
+                capture_timeout(state, text(input, "subscriptionId")?, now)?;
+            }
+            get_subscription(state, input)
+        }
         "get_task_subscriptions" => get_task_subscriptions(state, input),
         "ack_projection" => ack_projection(state, input),
         "cancel" => cancel(state, input, now),
@@ -241,8 +246,11 @@ fn attach(state: &mut Value, input: &Value, now: i64) -> Result<Value> {
     validate_filter(&filter)?;
     let source = observation_identity(&subscription["source"]);
     let id = target.subscription_id(&subscription["subscription_key"]);
-    let intent = json!({"source":source,"target":target.value(),"match":filter,"continuation":subscription["continuation"],"goalIdentity":subscription["waiting_goal"]});
+    let mut intent = json!({"source":source,"target":target.value(),"match":filter,"continuation":subscription["continuation"],"goalIdentity":subscription["waiting_goal"]});
     let request_intent = subscription.get("request_intent");
+    if let Some(seconds) = request_intent.and_then(|request| request.get("timeout_seconds")) {
+        intent["timeout_seconds"] = seconds.clone();
+    }
     if request_intent.is_some_and(|request| {
         !matches_subscription_request(request, &intent, &json!(wait_for_event))
     }) {
@@ -588,6 +596,28 @@ fn pending_delivery(subscription: &mut Value, matching: &[&Value]) -> (String, V
         delivery_id.clone(),
         json!({"id":delivery_id,"subscriptionId":subscription["id"],"intent":subscription["intent"],"source":subscription["activation"],"events":matching.iter().map(|entry|&entry["event"]).collect::<Vec<_>>(),"eventKeys":matching.iter().map(|entry|&entry["key"]).collect::<Vec<_>>(),"status":"pending"}),
     )
+}
+
+// Only a timeout-aware executor requests this check during its normal projection sync.
+fn capture_timeout(state: &mut Value, id: &str, now: i64) -> Result<()> {
+    let subscription = state["subscriptions"]
+        .get_mut(id)
+        .ok_or("observation_subscription_unavailable")?;
+    if subscription["status"] == "armed" {
+        let deadline = event_time(&subscription["activation"]["enabledAfter"])
+            .and_then(|at| {
+                wegent_protocol::connection_events::wait_deadline(&subscription["intent"], at)
+            })
+            .ok_or("invalid_observation_activation")?;
+        if deadline <= now {
+            let event = wegent_protocol::connection_events::timeout_event(id, deadline);
+            let entry = json!({"key":hash(&event),"event":event});
+            let (id, mut delivery) = pending_delivery(subscription, &[&entry]);
+            delivery["wakeReason"] = json!("timeout");
+            state["deliveries"][id] = delivery;
+        }
+    }
+    Ok(())
 }
 
 fn claim_delivery(state: &mut Value, now: i64) -> Result<Value> {

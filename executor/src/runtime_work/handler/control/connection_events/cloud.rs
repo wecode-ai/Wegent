@@ -43,6 +43,7 @@ fn merge_snapshot(
         || cloud["intent"]["source"] != observation_identity(&record["source"])
         || cloud["intent"]["target"]["taskId"] != record["task_id"]
         || cloud["intent"]["target"]["session"] != record["session"]
+        || cloud["intent"]["timeout_seconds"] != record["intent"]["timeout_seconds"]
         || cloud["intent"]["match"] != record["match"]
         || cloud["intent"]["continuation"] != record["continuation"]
         || cloud["intent"]["goalIdentity"] != record["waiting_goal"]
@@ -95,18 +96,31 @@ fn merge_snapshot(
         .as_array()
         .filter(|keys| keys.len() == events.len())
         .ok_or_else(delivery_error)?;
-    let mut seen = HashSet::new();
-    for (event, key) in events.iter().zip(keys) {
-        let expected = format!(
-            "{:x}",
-            Sha256::digest(canonical_json(&event_identity(&record["source"], event)))
-        );
-        if key.as_str() != Some(expected.as_str())
-            || !seen.insert(expected)
-            || !matches_activation(&record["source"], event, event_time)
-            || !matches_event(&record["match"], event)
-        {
+    let timeout = delivery["wakeReason"] == "timeout";
+    if timeout {
+        let deadline = subscription_deadline(record)
+            .filter(|at| *at <= now)
+            .ok_or_else(delivery_error)?;
+        let (expected, key) =
+            timeout_fact(cloud["id"].as_str().ok_or_else(delivery_error)?, deadline);
+        if events.as_slice() != [expected] || keys.as_slice() != [json!(key)] {
             return Err(delivery_error());
+        }
+        next["wake_reason"] = json!("timeout");
+    } else {
+        let mut seen = HashSet::new();
+        for (event, key) in events.iter().zip(keys) {
+            let expected = format!(
+                "{:x}",
+                Sha256::digest(canonical_json(&event_identity(&record["source"], event)))
+            );
+            if key.as_str() != Some(expected.as_str())
+                || !seen.insert(expected)
+                || !matches_activation(&record["source"], event, event_time)
+                || !matches_event(&record["match"], event)
+            {
+                return Err(delivery_error());
+            }
         }
     }
     if record["cloud_delivery_id"].is_string()
@@ -122,7 +136,9 @@ fn merge_snapshot(
         next["cloud_delivery_lease"] = delivery["lease"]["id"].clone();
         next["events"] = delivery["events"].clone();
         next["resource_event_keys"] = delivery["eventKeys"].clone();
-        next["observed_events"] = json!(events.len());
+        if !timeout {
+            next["observed_events"] = json!(events.len());
+        }
         next["status"] = json!("pending");
     }
     Ok(next)
@@ -155,7 +171,7 @@ impl RuntimeWorkRpcHandler {
             .runtime_http(
                 reqwest::Method::POST,
                 "/runtime-observations/command",
-                Some(&json!({"action":"get_subscription","subscriptionId":cloud_id})),
+                Some(&json!({"action":"get_subscription","subscriptionId":cloud_id,"checkWaitDeadline":true})),
             )
             .await?;
         if snapshot["subscription"]["id"] != cloud_id {
@@ -207,7 +223,10 @@ impl RuntimeWorkRpcHandler {
         if *target != self.cloud_device_id()? {
             return Err(delivery_error());
         }
-        let intent = json!({"source":observation_identity(&record["source"]),"target":{"deviceId":target,"taskId":record["task_id"],"session":record["session"]},"match":record["match"],"continuation":record["continuation"],"goalIdentity":record["waiting_goal"]});
+        let mut intent = json!({"source":observation_identity(&record["source"]),"target":{"deviceId":target,"taskId":record["task_id"],"session":record["session"]},"match":record["match"],"continuation":record["continuation"],"goalIdentity":record["waiting_goal"]});
+        if let Some(seconds) = record["intent"].get("timeout_seconds") {
+            intent["timeout_seconds"] = seconds.clone();
+        }
         let response = self
             .runtime_http(
                 reqwest::Method::POST,
