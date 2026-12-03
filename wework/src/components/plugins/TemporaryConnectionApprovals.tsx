@@ -47,7 +47,7 @@ function ConversationApprovals({
     () => createTemporaryConnectionApprovalSource(api, deviceId, taskId, !waiting),
     [api, deviceId, taskId, waiting]
   )
-  const requests = useSyncExternalStore(source.subscribe, source.getSnapshot)
+  const { requests, failed, loading } = useSyncExternalStore(source.subscribe, source.getSnapshot)
   const [confirming, setConfirming] = useState(false)
   const [error, setError] = useState(false)
   const [resolved, setResolved] = useState(false)
@@ -76,7 +76,7 @@ function ConversationApprovals({
     }
   }
 
-  if (requests.length === 0 && !error && !resolved) return null
+  if (requests.length === 0 && !error && !resolved && !failed) return null
   return (
     <div className="mx-auto w-full max-w-[760px] space-y-2 px-4 pb-4">
       {requests.map(request => (
@@ -94,6 +94,19 @@ function ConversationApprovals({
           </Button>
         </div>
       ))}
+      {failed && (
+        <div role="alert" className="flex items-center justify-between gap-3 text-sm">
+          {t('workbench.temporary_connection_list_failed')}
+          <Button
+            size="sm"
+            disabled={loading}
+            data-testid="temporary-connection-list-retry"
+            onClick={() => void source.refresh()}
+          >
+            {t('workbench.retry')}
+          </Button>
+        </div>
+      )}
       {error && <p role="alert">{t('workbench.temporary_connection_confirmation_failed')}</p>}
       {resolved && <p role="status">{t('workbench.temporary_connection_ready')}</p>}
     </div>

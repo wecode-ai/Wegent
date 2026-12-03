@@ -178,11 +178,12 @@ export interface ElectronDesktopServices {
   openRuntimeTask: (taskAddressId: string) => void
   secureStorage: SecureValueStore
   cleanupStaleTemporaryImages: () => Promise<void>
-  approveTemporaryConnection?: (source: string, scope: string) => Promise<unknown>
+  approveTemporaryConnection?: (source: string, scope: string, account: string) => Promise<unknown>
   confirmRemoteTemporaryConnection?: (spec: string) => Promise<boolean>
   temporaryConnectionApproval?: (
     action: 'list' | 'restore' | 'revoke',
     scope: string,
+    account: string,
     digest?: string
   ) => Promise<unknown>
   coreDshPlugins: () => CoreDshPluginService | null
@@ -1923,7 +1924,8 @@ export function registerCoreDshPluginCapabilities(
       )
     return services.approveTemporaryConnection(
       stringParam(params, 'source'),
-      stringParam(params, 'scope')
+      stringParam(params, 'scope'),
+      stringParam(params, 'account')
     )
   })
   router.register('runtime.temporaryConnectionApproval', params => {
@@ -1934,9 +1936,15 @@ export function registerCoreDshPluginCapabilities(
       )
     const action = stringParam(params, 'action')
     const scope = stringParam(params, 'scope')
-    if (action === 'list') return services.temporaryConnectionApproval(action, scope)
+    const account = stringParam(params, 'account')
+    if (action === 'list') return services.temporaryConnectionApproval(action, scope, account)
     if (action !== 'restore' && action !== 'revoke') return invalidParam('action')
-    return services.temporaryConnectionApproval(action, scope, stringParam(params, 'sha256'))
+    return services.temporaryConnectionApproval(
+      action,
+      scope,
+      account,
+      stringParam(params, 'sha256')
+    )
   })
   router.register('runtime.installCoreDshPlugin', params =>
     requiredCoreDshPluginService(services).installCoreDshPlugin(stringParam(params, 'spec'))

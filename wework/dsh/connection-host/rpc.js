@@ -10,6 +10,7 @@ const PERMANENT_ERRORS = new Set([
 ])
 const BODY_TIMEOUT_MS = 15_000
 const RESPONSE_TIMEOUT_MS = 125_000
+const APPROVAL_TIMEOUT_MS = 900_000
 export async function handleConnectionRpc(req, res, token, request) {
   const authorization = req.headers.authorization
   const expected = Buffer.from(`Bearer ${token}`)
@@ -54,9 +55,8 @@ export async function handleConnectionRpc(req, res, token, request) {
     controller.abort()
   }
   const bodyTimer = setTimeout(() => deadline(408, 'body_timeout'), BODY_TIMEOUT_MS)
-  const responseTimer = setTimeout(() => deadline(504, 'connection_timeout'), RESPONSE_TIMEOUT_MS)
+  let responseTimer
   bodyTimer.unref()
-  responseTimer.unref()
   res.once?.('close', disconnect)
   try {
     if (!loopback || actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
@@ -78,6 +78,11 @@ export async function handleConnectionRpc(req, res, token, request) {
     clearTimeout(bodyTimer)
     if (controller.signal.aborted || res.writableEnded || res.destroyed) return
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    responseTimer = setTimeout(
+      () => deadline(504, 'connection_timeout'),
+      body.method === 'stageTemporary' ? APPROVAL_TIMEOUT_MS : RESPONSE_TIMEOUT_MS
+    )
+    responseTimer.unref()
     collection = body.method === 'collectObservation'
     response = {
       ok: true,

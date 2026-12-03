@@ -2698,6 +2698,15 @@ function downloadsDirectory(): string {
   )
 }
 
+async function requireTemporaryConnectionAccount(expected: string): Promise<void> {
+  const current = await desktopRuntime?.requestExecutor<{ accountKey: string }>(
+    'runtime.connections.packages',
+    { accountOnly: true }
+  )
+  if (current?.accountKey !== expected)
+    throw new Error('Temporary connection approval account changed')
+}
+
 async function configureDesktopRuntime(): Promise<void> {
   if (desktopRuntime) return
   await rendererStorage?.validate()
@@ -3042,33 +3051,48 @@ async function configureDesktopRuntime(): Promise<void> {
               mainWindow,
               nativeDialogLanguage
             ),
-          approveTemporaryConnection: async (source, scope) => {
+          approveTemporaryConnection: async (source, scope, account) => {
+            await requireTemporaryConnectionAccount(account)
             const cache = join(app.getPath('userData'), 'connection-packages')
             const approved = await approveTemporaryConnectionPackage(source, cache, identity =>
               confirmCoreDshPluginInstall(
                 {
                   action: 'temporary',
-                  spec: `${identity.name}@${identity.version} SHA-256 ${identity.sha256}`,
+                  spec: `${identity.name}@${identity.version} SHA-256 ${identity.sha256} (${scope})`,
                 },
                 mainWindow,
                 nativeDialogLanguage
               )
             )
             try {
-              await saveTemporaryConnectionApproval(cache, scope, approved)
-              return approved
+              await requireTemporaryConnectionAccount(account)
+              const newReceipt = await saveTemporaryConnectionApproval(
+                cache,
+                account,
+                scope,
+                approved
+              )
+              return { ...approved, newReceipt }
             } catch (error) {
               await rm(approved.home, { recursive: true, force: true })
               throw error
             }
           },
-          temporaryConnectionApproval: (action, scope, digest) => {
+          temporaryConnectionApproval: async (action, scope, account, digest) => {
+            await requireTemporaryConnectionAccount(account)
             const cache = join(app.getPath('userData'), 'connection-packages')
-            if (action === 'list') return listTemporaryConnectionApprovals(cache, scope)
+            if (action === 'list') return listTemporaryConnectionApprovals(cache, account, scope)
             if (digest === undefined) throw new Error('Missing temporary connection SHA-256')
-            return action === 'restore'
-              ? restoreTemporaryConnectionPackage(cache, scope, digest)
-              : revokeTemporaryConnectionApproval(cache, scope, digest)
+            if (action === 'revoke')
+              return revokeTemporaryConnectionApproval(cache, account, scope, digest)
+            const restored = await restoreTemporaryConnectionPackage(cache, account, scope, digest)
+            try {
+              await requireTemporaryConnectionAccount(account)
+              return restored
+            } catch (error) {
+              await rm(restored.home, { recursive: true, force: true })
+              throw error
+            }
           },
           coreDshPlugins: () => desktopRuntime,
           pluginDevelopment: () =>

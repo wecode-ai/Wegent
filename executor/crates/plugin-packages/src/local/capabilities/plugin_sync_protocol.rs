@@ -377,6 +377,7 @@ impl<P: CapabilityPackageProvider> CapabilitySyncHandler<P> {
                 &desired,
                 manifest,
                 activation,
+                None,
             )
         } else {
             self.store

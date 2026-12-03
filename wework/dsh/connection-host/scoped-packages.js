@@ -76,7 +76,12 @@ export function createScopedPackages(providerPrefix = temporaryProviderPrefix) {
         }
         for (const entry of entries) entry.stop = stop
         void worker.closed.then(stop).catch(() => {})
-        return { providers: entries.map(entry => entry.id), alive: worker.alive, stop }
+        return {
+          providers: entries.map(entry => entry.id),
+          catalog: catalog.map(provider => ({ ...provider, id: prefix + provider.id })),
+          alive: worker.alive,
+          stop,
+        }
       } catch (error) {
         await worker.dispose()
         throw error

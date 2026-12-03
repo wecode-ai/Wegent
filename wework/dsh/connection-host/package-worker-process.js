@@ -1,17 +1,5 @@
 import { openConnectionPackage } from './package-worker.js'
 
-// The supervisor grants only this package's dependency capabilities over IPC.
-// No Executor or account token enters the provider process.
-const pending = new Map()
-let nextId = 0
-function dependency(method, params) {
-  return new Promise((resolve, reject) => {
-    const id = ++nextId
-    pending.set(id, { resolve, reject })
-    process.send({ type: 'dependency', id, method, params })
-  })
-}
-
 const active = new Map()
 let receiver
 
@@ -20,14 +8,6 @@ process.on('disconnect', () => {
   process.exit(0)
 })
 process.on('message', async message => {
-  if (message?.type === 'dependencyResult') {
-    const waiter = pending.get(message.id)
-    if (!waiter) return
-    pending.delete(message.id)
-    if (message.error) waiter.reject(new Error('Provider dependency request failed'))
-    else waiter.resolve(message.result)
-    return
-  }
   if (message?.type === 'cancel') {
     active.get(message.id)?.abort()
     return
@@ -55,10 +35,7 @@ process.on('message', async message => {
 })
 
 try {
-  receiver = await openConnectionPackage(process.argv[2], {
-    inventory: () => dependency('runtime.connections.dependencies.inventory'),
-    request: dependency,
-  })
+  receiver = await openConnectionPackage(process.argv[2])
   process.send({ type: 'ready' })
 } catch {
   // Provider startup can throw text containing private data.

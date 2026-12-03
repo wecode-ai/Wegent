@@ -1,7 +1,6 @@
 import { readFile, realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { satisfies } from 'semver'
 import { ConnectionError, parseConnections } from '@wegent/dsh-plugin-runtime/connections'
 import { createConnectionRuntime } from '@wegent/dsh-plugin-runtime/connection-runtime'
 import { initializeObservation } from '@wegent/dsh-plugin-runtime/connection-observations'
@@ -10,7 +9,7 @@ import { initializeObservation } from '@wegent/dsh-plugin-runtime/connection-obs
  * Run the declared provider entry in a dedicated process. The caller owns
  * source approval, package verification and the lifetime of the child.
  */
-export async function openConnectionPackage(packageRoot, { inventory, request }) {
+export async function openConnectionPackage(packageRoot) {
   const root = await realpath(packageRoot)
   const manifestPath = join(root, 'package.json')
   if ((await realpath(manifestPath)) !== manifestPath)
@@ -24,10 +23,15 @@ export async function openConnectionPackage(packageRoot, { inventory, request })
   if (isAbsolute(location) || location === '..' || location.startsWith(`..${sep}`))
     throw new ConnectionError('invalid_connection', 'Provider entry escapes its package')
 
+  const denyDependency = async () => {
+    throw new ConnectionError(
+      'connection_dependency_denied',
+      'This package has no bound dependency'
+    )
+  }
   const runtime = createConnectionRuntime({
-    dependencies: { inventory },
-    request,
-    satisfies,
+    dependencies: { inventory: denyDependency },
+    request: denyDependency,
   })
   const { registry } = runtime
   const manifestUrl = pathToFileURL(manifestPath)

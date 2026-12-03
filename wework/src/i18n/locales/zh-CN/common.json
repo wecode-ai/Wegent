@@ -2410,6 +2410,7 @@
     "core_dsh_plugins_temporary_confirm_title": "允许运行这个临时连接器吗？",
     "core_dsh_plugins_temporary_confirm_description": "该连接器的代码可能使用当前用户权限访问文件和网络。仅在信任该版本及摘要时允许。确认后，连接器在当前任务或助理的作用域内运行。",
     "temporary_connection_confirm": "确认运行连接器",
+    "temporary_connection_list_failed": "无法读取待确认的连接器。",
     "temporary_connection_confirmation_failed": "未能完成连接器确认，请重试。",
     "temporary_connection_ready": "连接器已就绪。",
     "core_dsh_plugins_allow_temporary": "允许运行",

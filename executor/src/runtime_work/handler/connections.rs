@@ -14,10 +14,10 @@ impl RuntimeWorkRpcHandler {
         };
 
         let Some(connection) = self.backend_connection_snapshot()? else {
-            return Ok(json!({"items":[]}));
+            return Ok(json!({"items":[],"accountKey":"local"}));
         };
         let Some(owner) = connection.authenticated_user_id.filter(|id| *id > 0) else {
-            return Ok(json!({"items":[]}));
+            return Ok(json!({"items":[],"accountKey":"local"}));
         };
         if let Some(bound_owner) = payload.get("ownerId") {
             if bound_owner.as_i64() != Some(owner) {
@@ -29,6 +29,14 @@ impl RuntimeWorkRpcHandler {
         }
         let scope = PluginAccountScope::new(connection.backend_url, owner)
             .map_err(|error| AppIpcError::new("permission_denied", error))?;
+        use sha2::{Digest, Sha256};
+        let account_key = format!(
+            "{:x}",
+            Sha256::digest(json!([scope.backend_url, scope.user_id]).to_string())
+        );
+        if payload["accountOnly"] == true {
+            return Ok(json!({"accountKey":account_key}));
+        }
         tokio::task::spawn_blocking(move || {
             let package = match (payload.get("key"), payload.get("checksum")) {
                 (None, None) => None,
@@ -44,6 +52,10 @@ impl RuntimeWorkRpcHandler {
             };
             default_plugin_store()
                 .account_connection_packages(&scope, package)
+                .map(|mut result| {
+                    result["accountKey"] = json!(account_key);
+                    result
+                })
                 .map_err(|error| {
                     AppIpcError::new("connection_package_unavailable", error.to_string())
                 })

@@ -34,6 +34,7 @@ test('the DSH host collects through the registered provider and commits with one
   let service
   let handler
   let stops = 0
+  let owner = 'a'.repeat(64)
   const home = join(root, 'temporary-provider-home')
   const temporaryRoot = join(home, 'package')
   const restoredHome = join(root, 'restored-provider-home')
@@ -91,13 +92,17 @@ test('the DSH host collects through the registered provider and commits with one
     },
     request: async (method, params) => {
       if (method === 'runtime.connections.packages') {
+        if (params.accountOnly) return { accountKey: owner }
         assert.equal(params.ownerId, 7)
         if (params.key) {
           assert.deepEqual(params, { key: accountKey, checksum: accountDigest, ownerId: 7 })
           assert.ok(distributed)
-          return { root: accountRoot }
+          return { root: accountRoot, accountKey: owner }
         }
-        return { items: distributed ? [{ key: accountKey, checksum: accountDigest }] : [] }
+        return {
+          items: distributed ? [{ key: accountKey, checksum: accountDigest }] : [],
+          accountKey: owner,
+        }
       }
       assert.equal(
         method,
@@ -113,9 +118,10 @@ test('the DSH host collects through the registered provider and commits with one
       if (name !== 'weworkDesktop') return undefined
       return {
         runtime: {
-          approveTemporaryConnection: async (source, scope) => {
+          approveTemporaryConnection: async (source, scope, account) => {
             assert.equal(scope, 'task:release')
             assert.equal(source, temporaryRoot)
+            assert.equal(account, owner)
             return { root: temporaryRoot, home, sha256: '2'.repeat(64) }
           },
           async temporaryConnectionApproval(action, scope, digest) {
@@ -247,11 +253,16 @@ test('the DSH host collects through the registered provider and commits with one
     const [temporaryId] = scoped.result.providerIds
     distributed = true
     const accountId = 'wework-connection-npm-release/release'
+    assert.deepEqual(await call('check', undefined, accountId, {}), {
+      ok: true,
+      result: { status: 'ready' },
+    })
     for (const scope of ['task:release', 'task:other', restoredScope]) {
       const items = (await call('catalog', scope)).result.items
       assert.ok(items.some(item => item.id === accountId && item.availability.status === 'ready'))
     }
     distributed = false
+    assert.equal((await call('check', undefined, accountId, {})).ok, false)
     assert.ok(
       !(await call('catalog', 'task:release')).result.items.some(item => item.id === accountId)
     )
@@ -265,6 +276,16 @@ test('the DSH host collects through the registered provider and commits with one
       (await call('listResources', 'task:other', temporaryId, {})).error.code,
       'connection_unavailable'
     )
+    const originalOwner = owner
+    owner = 'b'.repeat(64)
+    assert.equal(
+      (await call('check', 'task:release', temporaryId, {})).error.code,
+      'connection_unavailable'
+    )
+    assert.ok(
+      !(await call('catalog', 'task:release')).result.items.some(item => item.id === temporaryId)
+    )
+    owner = originalOwner
     const restored = (await call('catalog', restoredScope)).result.items.find(item =>
       item.id.startsWith('temporary-connection:')
     )

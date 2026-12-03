@@ -1,17 +1,7 @@
 import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import {
-  link,
-  mkdir,
-  mkdtemp,
-  readFile,
-  readdir,
-  realpath,
-  rename,
-  rm,
-  writeFile,
-} from 'node:fs/promises'
+import { link, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { valid as validVersion } from 'semver'
 import * as tar from 'tar'
@@ -71,19 +61,22 @@ interface ApprovedConnection {
   sha256: string
 }
 
-function receiptPath(cache: string, scope: string, sha256: string): string {
+function receiptPath(cache: string, account: string, scope: string, sha256: string): string {
+  if (account !== 'local' && !/^[a-f0-9]{64}$/.test(account))
+    throw new Error('Invalid temporary connection approval account')
   if (!/^(task|assistant):[^\0\r\n]{1,512}$/.test(scope) || !/^[a-f0-9]{64}$/.test(sha256))
     throw new Error('Invalid temporary connection approval identity')
   const directory = createHash('sha256').update(scope).digest('hex')
-  return join(cache, 'temporary-approvals', directory, `${sha256}.json`)
+  return join(cache, 'temporary-approvals', account, directory, `${sha256}.json`)
 }
 
 export async function saveTemporaryConnectionApproval(
   cache: string,
+  account: string,
   scope: string,
   identity: ApprovedConnection
-): Promise<void> {
-  const path = receiptPath(cache, scope, identity.sha256)
+): Promise<boolean> {
+  const path = receiptPath(cache, account, scope, identity.sha256)
   const directory = dirname(path)
   await mkdir(directory, { recursive: true, mode: 0o700 })
   const staging = await mkdtemp(join(directory, '.receipt-'))
@@ -91,14 +84,24 @@ export async function saveTemporaryConnectionApproval(
     const candidate = join(staging, 'approval.json')
     const { name, version, sha256 } = identity
     await writeFile(candidate, JSON.stringify({ name, version, sha256 }), { mode: 0o600 })
-    await rename(candidate, path)
+    try {
+      await link(candidate, path)
+      return true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false
+      throw error
+    }
   } finally {
     await rm(staging, { recursive: true, force: true })
   }
 }
 
-export async function listTemporaryConnectionApprovals(cache: string, scope: string) {
-  const directory = dirname(receiptPath(cache, scope, '0'.repeat(64)))
+export async function listTemporaryConnectionApprovals(
+  cache: string,
+  account: string,
+  scope: string
+) {
+  const directory = dirname(receiptPath(cache, account, scope, '0'.repeat(64)))
   try {
     return (await readdir(directory)).flatMap(file =>
       /^[a-f0-9]{64}\.json$/.test(file) ? [file.slice(0, 64)] : []
@@ -111,10 +114,11 @@ export async function listTemporaryConnectionApprovals(cache: string, scope: str
 
 export async function restoreTemporaryConnectionPackage(
   cache: string,
+  account: string,
   scope: string,
   sha256: string
 ) {
-  const path = receiptPath(cache, scope, sha256)
+  const path = receiptPath(cache, account, scope, sha256)
   const identity = JSON.parse(await readFile(path, 'utf8')) as ApprovedConnection
   if (
     identity.sha256 !== sha256 ||
@@ -128,10 +132,11 @@ export async function restoreTemporaryConnectionPackage(
 
 export async function revokeTemporaryConnectionApproval(
   cache: string,
+  account: string,
   scope: string,
   sha256: string
 ): Promise<void> {
-  await rm(receiptPath(cache, scope, sha256), { force: true })
+  await rm(receiptPath(cache, account, scope, sha256), { force: true })
 }
 
 async function expandTemporaryPackage(cache: string, target: string, identity: ApprovedConnection) {

@@ -2275,7 +2275,17 @@ class PluginMarketplaceService:
             ),
             latestReleaseId=release.id,
             connectionReleaseSha256=(
-                release.sha256 if self._is_connection_release(release) else None
+                release.sha256
+                if self._is_connection_release(release)
+                or (
+                    installed
+                    and installed.is_active
+                    and (installed_spec.get("sourcePayload") or {}).get(
+                        "confirmedRelease"
+                    )
+                    is not None
+                )
+                else None
             ),
             listingType=plugin.listing_type,
             sourceProvider=source_provider,

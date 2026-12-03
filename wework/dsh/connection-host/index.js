@@ -51,6 +51,12 @@ export async function apply(ctx) {
   const account = createAccountPackages(payload =>
     client.request('runtime.connections.packages', { ...payload, ownerId: boundOwner })
   )
+  const refreshAccount = () =>
+    account.refresh().catch(error => {
+      console.warn('[wework-connections] account package refresh failed', {
+        code: error.code ?? 'connection_package_unavailable',
+      })
+    })
   const temporary = createScopedPackages()
   const desktopApprovals = () => ctx.get?.('weworkDesktop')?.runtime
   const remoteApprovals =
@@ -66,7 +72,20 @@ export async function apply(ctx) {
             }),
         }
   const temporaryApprovals = () => desktopApprovals() ?? remoteApprovals
-  const restoring = new Map()
+  const scopeOperations = new Map()
+
+  async function inTemporaryScope(scope, run) {
+    const previous = scopeOperations.get(scope)
+    const operation = Promise.resolve(previous)
+      .catch(() => {})
+      .then(run)
+    scopeOperations.set(scope, operation)
+    try {
+      return await operation
+    } finally {
+      if (scopeOperations.get(scope) === operation) scopeOperations.delete(scope)
+    }
+  }
 
   async function startApproved(scope, approved) {
     const home = approved.home ?? (await mkdtemp(join(tmpdir(), 'wework-temporary-connection-')))
@@ -74,12 +93,6 @@ export async function apply(ctx) {
       return await temporary.start(scope, approved.root, {
         home,
         sha256: approved.sha256,
-        request: async () => {
-          throw new ConnectionError(
-            'connection_dependency_denied',
-            'This package has no bound dependency'
-          )
-        },
         cleanup: () => rm(home, { recursive: true, force: true }),
       })
     } catch (error) {
@@ -88,39 +101,27 @@ export async function apply(ctx) {
     }
   }
 
-  async function restoreTemporary(scope, approvedDigest) {
+  async function restoreTemporary(scope, packageScope, accountKey, approvedDigest) {
     const host = temporaryApprovals()
-    if (typeof scope !== 'string' || !host?.temporaryConnectionApproval) return
-    // An explicit activation can arrive while a catalog is reading the previous receipt set.
-    while (restoring.has(scope)) {
-      const pending = restoring.get(scope)
-      if (!approvedDigest) return pending
-      await pending.catch(() => {})
-    }
-    const restore = (async () => {
+    if (!packageScope || !host?.temporaryConnectionApproval) return
+    return inTemporaryScope(scope, async () => {
       const digests = approvedDigest
         ? [approvedDigest]
-        : await host.temporaryConnectionApproval('list', scope)
+        : await host.temporaryConnectionApproval('list', scope, undefined, accountKey)
       for (const digest of digests) {
-        const prefix = temporaryProviderPrefix(scope, digest)
-        if (temporary.hasPackage(scope, prefix)) continue
+        const prefix = temporaryProviderPrefix(packageScope, digest)
+        if (temporary.hasPackage(packageScope, prefix)) continue
         try {
           await startApproved(
-            scope,
-            await host.temporaryConnectionApproval('restore', scope, digest)
+            packageScope,
+            await host.temporaryConnectionApproval('restore', scope, digest, accountKey)
           )
         } catch (error) {
           if (approvedDigest) throw error
           // One unavailable package must not keep the other receipts from restoring.
         }
       }
-    })()
-    restoring.set(scope, restore)
-    try {
-      await restore
-    } finally {
-      restoring.delete(scope)
-    }
+    })
   }
   const publishHost = async (poll = false, signal) => {
     const port = ctx.webServer.port
@@ -140,7 +141,7 @@ export async function apply(ctx) {
   }
   async function collect(providerId, input, signal) {
     if (!registry.entries.has(providerId)) {
-      await account.refresh()
+      await refreshAccount()
       if (account.has(providerId))
         return account.call(providerId, 'collectObservation', input, signal)
     }
@@ -156,6 +157,26 @@ export async function apply(ctx) {
       path: BASE_PATH,
       handler: (req, res) =>
         handleConnectionRpc(req, res, token, async (body, signal) => {
+          const { scope, providerId } = body
+          const scopedTemporary =
+            typeof scope === 'string' &&
+            (body.method === 'catalog' ||
+              body.method === 'stageTemporary' ||
+              isTemporaryProvider(providerId))
+          let accountKey
+          let packageScope = scope
+          if (scopedTemporary && desktopApprovals()) {
+            packageScope = undefined
+            try {
+              const account = await client.request('runtime.connections.packages', {
+                accountOnly: true,
+              })
+              accountKey = account.accountKey
+              if (accountKey) packageScope = `${accountKey}:${scope}`
+            } catch (error) {
+              if (body.method !== 'catalog') throw error
+            }
+          }
           if (body.method === 'validateManifest') {
             const definition = parseConnections(body.input)
             if (!definition)
@@ -169,31 +190,57 @@ export async function apply(ctx) {
           }
           if (body.method === 'stageTemporary') {
             const host = desktopApprovals()
-            if (!host || typeof body.scope !== 'string' || !/^(task|assistant):/.test(body.scope))
+            if (
+              !host ||
+              !accountKey ||
+              typeof scope !== 'string' ||
+              !/^(task|assistant):/.test(scope)
+            )
               throw new ConnectionError(
                 'connection_unavailable',
                 'Native connection confirmation is unavailable'
               )
-            const { scope } = body
-            const approved = await host.approveTemporaryConnection(body.input.source, scope)
-            try {
+            return inTemporaryScope(scope, async () => {
               signal?.throwIfAborted()
-              const receiver = await startApproved(scope, approved)
-              if (signal?.aborted) {
-                await receiver.stop()
-                signal.throwIfAborted()
+              const approved = await host.approveTemporaryConnection(
+                body.input.source,
+                scope,
+                accountKey
+              )
+              try {
+                signal?.throwIfAborted()
+                const prefix = temporaryProviderPrefix(packageScope, approved.sha256)
+                if (temporary.hasPackage(packageScope, prefix)) {
+                  const providerIds = (await temporary.catalog(packageScope))
+                    .filter(provider => provider.id.startsWith(prefix))
+                    .map(provider => provider.id)
+                  if (providerIds.length) {
+                    await rm(approved.home, { recursive: true, force: true })
+                    return { providerIds }
+                  }
+                }
+                const receiver = await startApproved(packageScope, approved)
+                if (signal?.aborted) {
+                  await receiver.stop()
+                  signal.throwIfAborted()
+                }
+                return { providerIds: receiver.providers }
+              } catch (error) {
+                await rm(approved.home, { recursive: true, force: true })
+                if (approved.newReceipt && error.code !== 'connection_already_active')
+                  await host.temporaryConnectionApproval(
+                    'revoke',
+                    scope,
+                    approved.sha256,
+                    accountKey
+                  )
+                throw error
               }
-              return { providerIds: receiver.providers }
-            } catch (error) {
-              await rm(approved.home, { recursive: true, force: true })
-              if (error.code !== 'connection_already_active')
-                await host.temporaryConnectionApproval?.('revoke', scope, approved.sha256)
-              throw error
-            }
+            })
           }
           if (body.method === 'activateApprovedTemporary' && remoteApprovals) {
             const { scope, input } = body
-            await restoreTemporary(scope, input.sha256)
+            await restoreTemporary(scope, scope, undefined, input.sha256)
             const prefix = temporaryProviderPrefix(scope, input.sha256)
             const providers = (await temporary.catalog(scope))
               .filter(provider => provider.id.startsWith(prefix))
@@ -207,48 +254,57 @@ export async function apply(ctx) {
           }
           if (body.method === 'catalog') {
             await publishHost()
-            await account.refresh()
+            void refreshAccount()
             try {
-              await restoreTemporary(body.scope)
+              await restoreTemporary(scope, packageScope, accountKey)
             } catch {
               // Access to installed providers is independent of the temporary approval store.
               console.warn('[wework-connections] temporary approval inventory unavailable')
             }
             const active = [
               ...(await registry.catalog()),
-              ...(await account.catalog()).filter(item => !registry.entries.has(item.id)),
+              ...(await account.catalog().catch(() => [])).filter(
+                item => !registry.entries.has(item.id)
+              ),
             ]
             return {
               items: [
                 ...(await installedProviders(ctx.profileContext.dir, active, parseConnections)),
-                ...(await temporary.catalog(body.scope)),
+                ...(await temporary.catalog(packageScope)),
               ],
             }
           }
           if (body.method === 'stopTemporary' && isTemporaryProvider(body.providerId)) {
-            const { scope, providerId } = body
             const host = temporaryApprovals()
-            if (typeof scope === 'string' && host?.temporaryConnectionApproval) {
-              await restoring.get(scope)
-              const digests = await host.temporaryConnectionApproval('list', scope)
-              const digest = digests.find(key =>
-                providerId.startsWith(temporaryProviderPrefix(scope, key))
-              )
-              if (digest) await host.temporaryConnectionApproval('revoke', scope, digest)
-            }
-            await temporary.stop(scope, providerId)
-            return { stopped: true }
+            return inTemporaryScope(scope, async () => {
+              if (typeof scope === 'string' && host?.temporaryConnectionApproval) {
+                const digests = await host.temporaryConnectionApproval(
+                  'list',
+                  scope,
+                  undefined,
+                  accountKey
+                )
+                const digest = digests.find(key =>
+                  providerId.startsWith(temporaryProviderPrefix(packageScope, key))
+                )
+                if (digest)
+                  await host.temporaryConnectionApproval('revoke', scope, digest, accountKey)
+              }
+              await temporary.stop(packageScope, providerId)
+              return { stopped: true }
+            })
           }
           if (isTemporaryProvider(body.providerId)) {
-            if (!temporary.has(body.scope, body.providerId)) await restoreTemporary(body.scope)
-            return temporary.call(body.scope, body.providerId, body.method, body.input, signal)
+            if (!temporary.has(packageScope, providerId))
+              await restoreTemporary(scope, packageScope, accountKey)
+            return temporary.call(packageScope, providerId, body.method, body.input, signal)
           }
           if (
             body.providerId &&
             body.method !== 'collectObservation' &&
             !registry.entries.has(body.providerId)
           ) {
-            await account.refresh()
+            await refreshAccount()
             if (account.has(body.providerId))
               return account.call(body.providerId, body.method, body.input, signal)
           }
@@ -298,11 +354,7 @@ export async function apply(ctx) {
     runtime.events.registerProvider(hostProvider, {
       plan: entries => [{ key: 'heartbeat', query: null, entries }],
       poll(_, signal) {
-        void account.refresh().catch(error => {
-          console.warn('[wework-connections] account package refresh failed', {
-            code: error.code ?? 'connection_package_unavailable',
-          })
-        })
+        void refreshAccount()
         return publishHost(true, signal)
       },
       select: () => undefined,

@@ -61,21 +61,31 @@ test('only native approval can stage the exact temporary connector snapshot', as
     expect(accepted.sha256).toBe(prepared.sha256)
 
     const scope = 'assistant:7:@primary'
-    await saveTemporaryConnectionApproval(cache, scope, accepted)
+    const account = 'a'.repeat(64)
+    const otherAccount = 'b'.repeat(64)
+    expect(await saveTemporaryConnectionApproval(cache, account, scope, accepted)).toBe(true)
+    expect(await saveTemporaryConnectionApproval(cache, account, scope, accepted)).toBe(false)
     await rm(accepted.home, { recursive: true, force: true })
-    expect(await listTemporaryConnectionApprovals(cache, scope)).toEqual([prepared.sha256])
-    expect(await listTemporaryConnectionApprovals(cache, 'assistant:8:@primary')).toEqual([])
+    expect(await listTemporaryConnectionApprovals(cache, account, scope)).toEqual([prepared.sha256])
+    expect(await listTemporaryConnectionApprovals(cache, otherAccount, scope)).toEqual([])
+    await revokeTemporaryConnectionApproval(cache, otherAccount, scope, prepared.sha256)
+    expect(await listTemporaryConnectionApprovals(cache, account, 'assistant:8:@primary')).toEqual(
+      []
+    )
     await expect(
-      restoreTemporaryConnectionPackage(cache, 'assistant:8:@primary', prepared.sha256)
+      restoreTemporaryConnectionPackage(cache, account, 'assistant:8:@primary', prepared.sha256)
     ).rejects.toMatchObject({ code: 'ENOENT' })
-    const restored = await restoreTemporaryConnectionPackage(cache, scope, prepared.sha256)
+    await expect(
+      restoreTemporaryConnectionPackage(cache, otherAccount, scope, prepared.sha256)
+    ).rejects.toMatchObject({ code: 'ENOENT' })
+    const restored = await restoreTemporaryConnectionPackage(cache, account, scope, prepared.sha256)
     expect(await readFile(join(restored.root, 'index.js'), 'utf8')).toBe(entry)
     await writeFile(prepared.target, 'wrong package')
-    await expect(restoreTemporaryConnectionPackage(cache, scope, prepared.sha256)).rejects.toThrow(
-      'approved SHA-256'
-    )
-    await revokeTemporaryConnectionApproval(cache, scope, prepared.sha256)
-    expect(await listTemporaryConnectionApprovals(cache, scope)).toEqual([])
+    await expect(
+      restoreTemporaryConnectionPackage(cache, account, scope, prepared.sha256)
+    ).rejects.toThrow('approved SHA-256')
+    await revokeTemporaryConnectionApproval(cache, account, scope, prepared.sha256)
+    expect(await listTemporaryConnectionApprovals(cache, account, scope)).toEqual([])
   } finally {
     await rm(root, { recursive: true, force: true })
   }

@@ -53,6 +53,7 @@ struct InstalledSelection {
     is_active: bool,
     release_id: Option<i64>,
     enabled: Option<bool>,
+    requires_release_confirmation: bool,
 }
 
 fn is_featured_rank(value: i64) -> bool {
@@ -148,6 +149,8 @@ struct InstalledSpecInput {
     #[serde(rename = "releaseId")]
     release_id: Option<i64>,
     enabled: Option<bool>,
+    #[serde(rename = "sourcePayload")]
+    source_payload: Option<serde_json::Value>,
 }
 #[derive(Default, serde::Deserialize)]
 #[serde(default)]
@@ -177,6 +180,9 @@ fn installed_selection(row: &InstalledKindRow) -> Option<(i64, InstalledSelectio
             is_active: row.is_active,
             release_id: spec.release_id,
             enabled: spec.enabled,
+            requires_release_confirmation: spec
+                .source_payload
+                .is_some_and(|payload| !payload["confirmedRelease"].is_null()),
         },
     ))
 }
@@ -352,7 +358,9 @@ fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceItem {
             })
             .count() as i64,
         latest_release_id: Some(release.id),
-        connection_release_sha256: connection_bundle.then(|| release.sha256.clone()),
+        connection_release_sha256: (connection_bundle
+            || installed.is_some_and(|item| item.is_active && item.requires_release_confirmation))
+        .then(|| release.sha256.clone()),
         listing_type: plugin.listing_type.clone(),
         origin: "market".to_owned(),
         source_provider: source_provider(plugin).to_owned(),
@@ -806,21 +814,30 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_returns_the_confirmable_digest_only_for_connection_bundles() {
+    fn the_catalog_returns_a_digest_when_the_release_requires_confirmation() {
         let plugin = plugin("personal", 5);
         let mut release = release();
         release.sha256 = "1".repeat(64);
-        for connection_bundle in [false, true] {
+        for (connection_bundle, previously_confirmed) in
+            [(false, false), (true, false), (false, true)]
+        {
             release.scan_report_json = brz_mysql::Json(OpaqueJson::from(
                 serde_json::json!({"connectionBundle": connection_bundle}),
             ));
+            let installed = previously_confirmed.then_some(InstalledSelection {
+                kind_id: 2,
+                is_active: true,
+                release_id: Some(6),
+                enabled: Some(true),
+                requires_release_confirmation: true,
+            });
             let item = marketplace_item(MarketplaceItemInput {
                 plugin: &plugin,
                 release: &release,
                 user_id: Some(5),
                 device_id: None,
                 device_row: None,
-                installed: None,
+                installed: installed.as_ref(),
                 owner: None,
                 grants: &[],
                 external_entity_types: &HashSet::new(),
@@ -829,7 +846,7 @@ mod tests {
             assert_eq!(encoded["latestReleaseId"], 7);
             assert_eq!(
                 encoded["connectionReleaseSha256"].as_str(),
-                connection_bundle.then_some(release.sha256.as_str())
+                (connection_bundle || previously_confirmed).then_some(release.sha256.as_str())
             );
         }
     }
@@ -852,6 +869,7 @@ mod tests {
                     is_active,
                     release_id: Some(7),
                     enabled: Some(true),
+                    requires_release_confirmation: false,
                 });
                 let row = DeviceInstallationRow {
                     id: 1,

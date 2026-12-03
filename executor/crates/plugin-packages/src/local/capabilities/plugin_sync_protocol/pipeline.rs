@@ -295,7 +295,11 @@ impl<P: CapabilityPackageProvider> CapabilitySyncHandler<P> {
                             if prepared.author_source.is_none() && !spec.connection_bundle {
                                 activation.observe_plugin(spec)?;
                             }
-                            match prepared.publish(&self.store, &mut manifest) {
+                            match self.commit_prepared_installation(
+                                &mut prepared,
+                                &mut manifest,
+                                &mut activation,
+                            ) {
                                 Ok(()) => {
                                     if let Some(source) = &prepared.author_source {
                                         let mut result = acknowledgement(

@@ -3,11 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { ConnectionError } from '@wegent/dsh-plugin-runtime/connections'
 
 const TIMEOUT_MS = 60_000
-const DEPENDENCY_METHODS = new Set([
-  'runtime.connections.dependencies.inventory',
-  'runtime.connections.mcp',
-  'runtime.connections.cli',
-])
+const CANCEL_GRACE_MS = 2_000
 const NETWORK_ENV = [
   'PATH',
   'SystemRoot',
@@ -30,9 +26,8 @@ const NETWORK_ENV = [
 
 /**
  * Launch approved provider code without inheriting account or Executor credentials.
- * The request broker must enforce the caller's package and dependency scope.
  */
-export async function startConnectionPackage(root, { home, request }) {
+export async function startConnectionPackage(root, { home }) {
   const env = Object.fromEntries(
     NETWORK_ENV.filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]])
   )
@@ -107,7 +102,7 @@ export async function startConnectionPackage(root, { home, request }) {
         if (error) die()
       })
   }
-  child.on('message', async message => {
+  child.on('message', message => {
     if (message?.type === 'ready') {
       started = true
       ready.resolve()
@@ -121,16 +116,6 @@ export async function startConnectionPackage(root, { home, request }) {
       if (message.error)
         call?.reject(new ConnectionError(message.error.code, message.error.message))
       else call?.resolve(message.result)
-    }
-    if (message?.type === 'dependency') {
-      try {
-        if (!DEPENDENCY_METHODS.has(message.method))
-          throw new ConnectionError('connection_dependency_denied', 'Unsupported dependency method')
-        const result = await request(message.method, message.params)
-        send({ type: 'dependencyResult', id: message.id, result })
-      } catch {
-        send({ type: 'dependencyResult', id: message.id, error: true })
-      }
     }
   })
   let stopping
@@ -171,8 +156,18 @@ export async function startConnectionPackage(root, { home, request }) {
         response.reject(signal.reason)
       }
       const timer = setTimeout(() => {
+        const cancelled = Promise.withResolvers()
+        calls.set(id, cancelled)
         send({ type: 'cancel', id })
         response.reject(new ConnectionError('connection_timeout', 'Connection process timed out'))
+        const grace = setTimeout(() => {
+          void dispose().catch(() => {})
+        }, CANCEL_GRACE_MS)
+        const settled = () => {
+          clearTimeout(grace)
+          calls.delete(id)
+        }
+        void cancelled.promise.then(settled, settled)
       }, TIMEOUT_MS)
       signal?.addEventListener('abort', abort, { once: true })
       try {
@@ -181,7 +176,7 @@ export async function startConnectionPackage(root, { home, request }) {
       } finally {
         clearTimeout(timer)
         signal?.removeEventListener('abort', abort)
-        calls.delete(id)
+        if (calls.get(id) === response) calls.delete(id)
       }
     },
   }
