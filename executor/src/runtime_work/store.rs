@@ -21,6 +21,9 @@ use super::local_execution::PersistedLocalExecution;
 use super::response::{RuntimeTaskLink, RuntimeWorkspaceLink};
 use super::util::normalize_workspace_path;
 
+mod indexed_tasks;
+use indexed_tasks::IndexedTasks;
+
 const INDEX_VERSION: u64 = 1;
 const DELETED_ARCHIVED_TASK_ID_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
 const DELETED_ARCHIVED_TASK_ID_MAX_COUNT: usize = 2_000;
@@ -83,7 +86,7 @@ pub(crate) struct RuntimeWorkStore {
 #[serde(default)]
 struct RuntimeWorkIndex {
     version: u64,
-    tasks: HashMap<String, RuntimeTaskLink>,
+    tasks: IndexedTasks,
     #[serde(skip)]
     workspace_tasks: BTreeMap<String, BTreeSet<String>>,
     #[serde(skip)]
@@ -145,7 +148,7 @@ impl RuntimeWorkIndex {
     fn rebuild_task_indexes(&mut self) {
         self.workspace_tasks.clear();
         self.role_children.clear();
-        for (id, task) in &self.tasks {
+        for (id, task) in self.tasks.iter() {
             self.workspace_tasks
                 .entry(workspace_task_key(&task.workspace_path))
                 .or_default()
@@ -185,9 +188,9 @@ impl RuntimeWorkIndex {
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
-struct PersistedRuntimeWorkIndex {
+struct PersistedRuntimeWorkIndex<T = HashMap<String, PersistedRuntimeTask>> {
     version: u64,
-    tasks: HashMap<String, PersistedRuntimeTask>,
+    tasks: T,
     workspaces: HashMap<String, RuntimeWorkspaceLink>,
     issue_conversations: HashMap<String, String>,
     identity_conversations: HashMap<String, String>,
@@ -538,10 +541,10 @@ impl RuntimeWorkStore {
     pub fn new(index_path: PathBuf) -> Self {
         let persisted_index = read_persisted_index_from_path(&index_path);
         let migration_required = persisted_index_requires_migration(&persisted_index);
-        let index = persisted_index_into_runtime(persisted_index);
+        let mut index = persisted_index_into_runtime(persisted_index);
         let index_signature = index_file_signature(&index_path);
         let last_written_payload = (!migration_required)
-            .then(|| serialize_index(&index).ok())
+            .then(|| serialize_index(&mut index).ok())
             .flatten();
         let store = Self {
             telemetry: Arc::default(),
@@ -819,7 +822,7 @@ impl RuntimeWorkStore {
             previous_role_child,
             RoleChildKey::from_task(&updated),
         );
-        let payload = serialize_index(&next)?;
+        let payload = serialize_index(&mut next)?;
         atomic_write_file(&self.index_path, &payload)?;
         *index = next;
         drop(index);
@@ -936,10 +939,10 @@ impl RuntimeWorkStore {
             return;
         };
         let payload = {
-            let Ok(index) = self.index.lock() else {
+            let Ok(mut index) = self.index.lock() else {
                 return;
             };
-            match serialize_index(&index) {
+            match serialize_index(&mut index) {
                 Ok(payload) => payload,
                 Err(error) => {
                     eprintln!(
@@ -1036,11 +1039,7 @@ fn persisted_index_into_runtime(persisted: PersistedRuntimeWorkIndex) -> Runtime
         version: persisted.version,
         workspace_tasks: BTreeMap::new(),
         role_children: BTreeMap::new(),
-        tasks: persisted
-            .tasks
-            .into_iter()
-            .map(|(task_id, task)| (task_id, task.into_runtime()))
-            .collect(),
+        tasks: IndexedTasks::default(),
         workspaces: persisted.workspaces,
         issue_conversations: persisted.issue_conversations,
         identity_conversations: persisted.identity_conversations,
@@ -1049,21 +1048,13 @@ fn persisted_index_into_runtime(persisted: PersistedRuntimeWorkIndex) -> Runtime
         deleted_role_attempts: persisted.deleted_role_attempts,
         deleted_archived_task_ids: persisted.deleted_archived_task_ids,
     };
+    index.tasks.merge(persisted.tasks);
     index.rebuild_task_indexes();
     index
 }
 
 fn merge_persisted_index(current: &mut RuntimeWorkIndex, persisted: PersistedRuntimeWorkIndex) {
-    current
-        .tasks
-        .retain(|task_id, _| persisted.tasks.contains_key(task_id));
-    for (task_id, persisted_task) in persisted.tasks {
-        if let Some(task) = current.tasks.get_mut(&task_id) {
-            persisted_task.apply_to(task);
-        } else {
-            current.tasks.insert(task_id, persisted_task.into_runtime());
-        }
-    }
+    current.tasks.merge(persisted.tasks);
     current.version = persisted.version;
     current.workspaces = persisted.workspaces;
     current.issue_conversations = persisted.issue_conversations;
@@ -1075,16 +1066,12 @@ fn merge_persisted_index(current: &mut RuntimeWorkIndex, persisted: PersistedRun
     current.rebuild_task_indexes();
 }
 
-fn serialize_index(index: &RuntimeWorkIndex) -> Result<Vec<u8>, serde_json::Error> {
+fn serialize_index(index: &mut RuntimeWorkIndex) -> Result<Vec<u8>, serde_json::Error> {
     let mut deleted_archived_task_ids = index.deleted_archived_task_ids.clone();
     prune_deleted_archived_task_ids(&mut deleted_archived_task_ids, current_time_ms());
     serde_json::to_vec(&PersistedRuntimeWorkIndex {
         version: INDEX_VERSION,
-        tasks: index
-            .tasks
-            .iter()
-            .map(|(task_id, task)| (task_id.clone(), PersistedRuntimeTask::from_runtime(task)))
-            .collect(),
+        tasks: index.tasks.encoded()?,
         workspaces: index.workspaces.clone(),
         issue_conversations: index.issue_conversations.clone(),
         identity_conversations: index.identity_conversations.clone(),

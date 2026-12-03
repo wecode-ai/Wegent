@@ -650,7 +650,9 @@ pub(crate) async fn handle_request_with_context(
                     stand_in::tool_contract_diagnostics(&tools),
                 ));
             }
-            result_response(id, json!({"tools": tools}))
+            let mut result = json!({});
+            result["tools"] = Value::Array(tools);
+            result_response(id, result)
         }),
         "tools/call" => {
             let id = id?;
@@ -3115,7 +3117,12 @@ fn delivery_fulfillments_schema() -> Value {
     })
 }
 
-fn tools() -> Vec<Value> {
+fn tools() -> &'static [Value] {
+    static TOOLS: std::sync::LazyLock<Vec<Value>> = std::sync::LazyLock::new(build_tools);
+    &TOOLS
+}
+
+fn build_tools() -> Vec<Value> {
     let mut tools = vec![
         human_requests::list_tool(),
         human_requests::assign_tool(),
@@ -3685,30 +3692,21 @@ pub(crate) fn visible_tools(runtime: &TaskRuntime, context: &SpaceMcpRequestCont
     }
     if context.surface == WeworkMcpSurface::Notifications {
         return tools()
-            .into_iter()
+            .iter()
             .filter(|tool| tool["name"] == "send_notification")
+            .cloned()
             .collect();
     }
-    if is_manager_context(context.grant()) {
+    if is_role_bound(context.grant()) {
         return tools()
-            .into_iter()
+            .iter()
             .filter(|tool| {
                 tool["name"]
                     .as_str()
                     .and_then(board_tool_category)
                     .is_some_and(|category| grant_allows(context.grant(), category))
             })
-            .collect();
-    }
-    if is_executor_context(context.grant()) {
-        return tools()
-            .into_iter()
-            .filter(|tool| {
-                tool["name"]
-                    .as_str()
-                    .and_then(board_tool_category)
-                    .is_some_and(|category| grant_allows(context.grant(), category))
-            })
+            .cloned()
             .collect();
     }
     tools_for_bound_project(
@@ -3723,10 +3721,6 @@ fn is_role_bound(grant: Option<&SpaceContextGrant>) -> bool {
 
 fn is_manager_context(grant: Option<&SpaceContextGrant>) -> bool {
     grant.is_some_and(|grant| grant.role == Some(SpaceContextRole::Manager))
-}
-
-fn is_executor_context(grant: Option<&SpaceContextGrant>) -> bool {
-    grant.is_some_and(|grant| grant.role == Some(SpaceContextRole::Executor))
 }
 
 fn grant_allows(grant: Option<&SpaceContextGrant>, category: BoardToolCategory) -> bool {
@@ -3797,7 +3791,7 @@ fn board_tool_category(name: &str) -> Option<BoardToolCategory> {
 
 fn tools_for_bound_project(runtime: &TaskRuntime, project_id: Option<&str>) -> Vec<Value> {
     let _ = (runtime, project_id);
-    tools()
+    tools().to_vec()
 }
 
 fn tool(name: &str, description: &str, input_schema: Value) -> Value {
@@ -3917,7 +3911,9 @@ fn text_result(text: String, is_error: bool) -> Value {
 }
 
 fn result_response(id: Value, result: Value) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "result": result})
+    let mut response = json!({"jsonrpc": "2.0", "id": id});
+    response["result"] = result;
+    response
 }
 
 fn error_response(id: Value, code: i64, message: &str) -> Value {
@@ -4384,7 +4380,7 @@ mod tests {
     #[test]
     fn exposes_task_search_tool() {
         let search = tools()
-            .into_iter()
+            .iter()
             .find(|tool| tool["name"] == "search_board_items")
             .expect("search_board_items tool");
 
@@ -4409,7 +4405,7 @@ mod tests {
             assign["inputSchema"]["properties"]["assignee_type"]["enum"],
             json!(["user", "agent", "group"])
         );
-        for exposed_tool in &exposed_tools {
+        for exposed_tool in exposed_tools {
             let public_surface = format!(
                 "{} {}",
                 exposed_tool["name"].as_str().unwrap_or_default(),
@@ -4440,7 +4436,7 @@ mod tests {
                 );
             }
         }
-        let serialized = serde_json::to_string(&exposed_tools)
+        let serialized = serde_json::to_string(exposed_tools)
             .unwrap()
             .to_lowercase();
         for required in [

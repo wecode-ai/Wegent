@@ -47,7 +47,7 @@ impl RuntimeWorkStore {
         match fs::read(self.index_path()) {
             Ok(bytes) => {
                 let value: Value = serde_json::from_slice(&bytes)?;
-                let _ = PersistedRuntimeWorkIndex::deserialize(&value)?;
+                let _: PersistedRuntimeWorkIndex = Deserialize::deserialize(&value)?;
                 exclude_index_references(&mut candidates, value)?;
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound && index.tasks.is_empty() => {}
