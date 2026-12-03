@@ -837,8 +837,6 @@ impl RuntimeWorkRpcHandler {
                     },
                 )
                 .map_err(settings_error)?;
-            self.stop_removed_assistant_connections(user, &previous, &saved)
-                .await;
             Ok(saved)
         } else {
             let mut settings = store
@@ -898,56 +896,98 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    pub(super) async fn stop_removed_assistant_connections(
+    pub(super) async fn reconcile_temporary_connection_cleanups(
         &self,
+        store: &LocalTaskStore,
         user: i64,
-        previous: &Value,
-        saved: &Value,
-    ) {
-        use crate::runtime_work::connection_host::{
-            assistant_scope, call_scoped, is_temporary_provider,
-        };
-        use crate::task_runtime::personal_stand_in::stand_in_identities;
+    ) -> Result<(), AppIpcError> {
+        use crate::runtime_work::connection_host::{assistant_scope, call_scoped};
+        use crate::task_runtime::personal_stand_in::temporary_assistant_packages;
+        use tokio::time::{timeout_at, Instant};
 
-        let active_packages = |settings: &Value| {
-            let mut packages = std::collections::BTreeMap::new();
-            for role in stand_in_identities(settings)
-                .into_iter()
-                .filter(|role| self.stand_in_role_runs_here(role))
-            {
-                let Some(role_id) = role["id"].as_str() else {
-                    continue;
-                };
-                for source in role["connections"].as_array().into_iter().flatten() {
-                    let Some(id) = source["providerId"]
+        let backend = self.temporary_cleanup_backend(user)?;
+        let pending = store
+            .pending_temporary_connection_cleanups(user, backend.as_deref())
+            .map_err(settings_error)?;
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let saved = store
+            .personal_stand_in(user, &self.device_id)
+            .map_err(settings_error)?;
+        let retained = temporary_assistant_packages(&saved);
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        for row in pending {
+            if Instant::now() >= deadline || self.temporary_cleanup_backend(user)? != backend {
+                break;
+            }
+            let (Some(id), Some(role), Some(package), Some(provider)) = (
+                row["id"].as_str(),
+                row["roleId"].as_str(),
+                row["package"].as_str(),
+                row["providerId"].as_str(),
+            ) else {
+                continue;
+            };
+            let still_bound = retained
+                .get(&(role.to_owned(), package.to_owned()))
+                .is_some_and(|(_, device)| {
+                    device
                         .as_str()
-                        .filter(|id| is_temporary_provider(id))
-                    else {
-                        continue;
-                    };
-                    if let Some((package, _)) = id.split_once('/') {
-                        packages.insert((role_id.to_owned(), package.to_owned()), id.to_owned());
+                        .filter(|device| !device.is_empty())
+                        .is_none_or(|device| self.stand_in_device_runs_here(device))
+                });
+            let completed = if still_bound || !self.stand_in_role_runs_here(&row) {
+                true
+            } else {
+                let scope = assistant_scope(user, role);
+                let result = timeout_at(
+                    deadline,
+                    call_scoped("stopTemporary", Some(provider), Value::Null, Some(&scope)),
+                )
+                .await;
+                if self.temporary_cleanup_backend(user)? != backend {
+                    break;
+                }
+                match result {
+                    Ok(Ok(receipt)) => receipt["stopped"] == true,
+                    Ok(Err(error)) => {
+                        log_executor_event(
+                            "Temporary assistant connection cleanup deferred",
+                            &[("code", error.code)],
+                        );
+                        false
+                    }
+                    Err(_) => {
+                        log_executor_event(
+                            "Temporary assistant connection cleanup deferred",
+                            &[("code", "request_timeout".to_owned())],
+                        );
+                        false
                     }
                 }
-            }
-            packages
-        };
-
-        let retained = active_packages(saved);
-        for ((role_id, package), provider) in active_packages(previous) {
-            if retained.contains_key(&(role_id.clone(), package)) {
-                continue;
-            }
-            let scope = assistant_scope(user, &role_id);
-            if let Err(error) =
-                call_scoped("stopTemporary", Some(&provider), Value::Null, Some(&scope)).await
-            {
-                log_executor_event(
-                    "Temporary assistant connection cleanup deferred",
-                    &[("code", error.code)],
-                );
-            }
+            };
+            store
+                .record_temporary_connection_cleanup(id, completed)
+                .map_err(settings_error)?;
         }
+        Ok(())
+    }
+
+    fn temporary_cleanup_backend(&self, user: i64) -> Result<Option<String>, AppIpcError> {
+        let connected = self.backend_connection_snapshot()?;
+        if connected
+            .as_ref()
+            .and_then(|entry| entry.authenticated_user_id)
+            .unwrap_or(0)
+            == user
+        {
+            return Ok(connected.map(|entry| entry.backend_url));
+        }
+        Err(AppIpcError::new(
+            "permission_denied",
+            "Temporary connection cleanup account has changed",
+        ))
     }
 
     pub(super) async fn prepare_connection_boundaries(

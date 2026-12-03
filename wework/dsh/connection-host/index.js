@@ -319,6 +319,7 @@ export async function apply(ctx) {
               throw new ConnectionError('connection_unavailable', 'Connection scope is unavailable')
             const host = temporaryApprovals()
             return inTemporaryScope(packageScope, async () => {
+              signal?.throwIfAborted()
               if (typeof scope === 'string' && host?.temporaryConnectionApproval) {
                 const digests = await host.temporaryConnectionApproval(
                   'list',
@@ -329,6 +330,7 @@ export async function apply(ctx) {
                 const digest = digests.find(key =>
                   providerId.startsWith(temporaryProviderPrefix(packageScope, key))
                 )
+                signal?.throwIfAborted()
                 if (digest)
                   await host.temporaryConnectionApproval('revoke', scope, digest, accountKey)
               }

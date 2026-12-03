@@ -56,7 +56,7 @@ export function createTemporaryConnectionApprovalSource(
     getSnapshot: () => snapshot,
     subscribe(listener: () => void, refreshOnSubscribe: boolean) {
       listeners.add(listener)
-      if (refreshOnSubscribe) void refresh()
+      if (revision === 0 || refreshOnSubscribe) void refresh()
       return () => {
         listeners.delete(listener)
       }
