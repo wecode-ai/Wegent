@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { availableParallelism, freemem, loadavg } from 'node:os'
 import { join } from 'node:path'
@@ -426,6 +426,7 @@ async function measureConcurrentTasks({
   startConcurrent,
   finishConcurrent,
   streamMilestones,
+  capturePendingExecutor,
 }) {
   const origin = await control.command('getLocationOrigin', 'body')
   const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs, { origin })
@@ -552,6 +553,7 @@ async function measureConcurrentTasks({
     'All ten streams must still be running when the pending Issues measurement starts'
   )
   await mark('concurrent-pending-start')
+  const pendingExecutorSample = capturePendingExecutor?.()
   const pendingSamples = [await sampleCpu()]
   const refreshes = []
   const boundIssues = issues.slice(0, taskIds.length)
@@ -590,6 +592,7 @@ async function measureConcurrentTasks({
   pendingSamples.push(await sampleCpu())
   await mark('concurrent-pending-end')
   const pendingEndMetrics = await readRendererMetrics?.()
+  await pendingExecutorSample
   return {
     boundRefresh: { databaseIssueCount, refreshes },
     concurrentCpuSamples: { foreground: foregroundSamples, pending: pendingSamples },
@@ -1143,6 +1146,28 @@ export function createDesktopScenario({
         )
         await sampleHeap('settled')
         if (measureProcesses) await sampleProcesses('settled')
+        // Stack sampling runs only in the separate post-failure capture.
+        const capturePendingExecutor = threadTiming
+          ? () =>
+              new Promise(resolve => {
+                execFile(
+                  '/usr/bin/sample',
+                  [
+                    String(executorPid),
+                    '18',
+                    '2',
+                    '-file',
+                    join(resultDir, 'executor-pending.sample.txt'),
+                  ],
+                  { timeout: 22000 },
+                  error => {
+                    if (error)
+                      console.warn('[renderer-profile] Executor sample failed:', error.message)
+                    resolve()
+                  }
+                )
+              })
+          : undefined
         const { boundRefresh, concurrentCpuSamples, foregroundWindow, pendingRendererMetrics } =
           await measureConcurrentTasks({
             control,
@@ -1161,6 +1186,7 @@ export function createDesktopScenario({
             startConcurrent,
             finishConcurrent,
             streamMilestones,
+            capturePendingExecutor,
           })
         concurrentCpuEvidence = concurrentCpuSamples
         await sampleHeap('ten-tasks')
