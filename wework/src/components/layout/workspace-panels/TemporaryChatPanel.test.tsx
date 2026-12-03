@@ -1955,9 +1955,6 @@ describe('TemporaryChatPanel', () => {
       create.mockResolvedValueOnce(address)
       const source = { deviceId: 'source-device', taskId: 'source-task' }
       const mention = createConversationMentionReference('Referenced task', source)
-      const conversationId = Buffer.from(JSON.stringify([source.deviceId, source.taskId])).toString(
-        'base64url'
-      )
 
       render(
         <TemporaryChatPanel
@@ -1977,7 +1974,8 @@ describe('TemporaryChatPanel', () => {
             additionalContext: {
               referencedConversations: {
                 kind: 'application',
-                value: expect.stringContaining(`conv_${conversationId}`),
+                value: expect.stringContaining('reference:1'),
+                addresses: [[source.deviceId, source.taskId]],
               },
             },
           })
