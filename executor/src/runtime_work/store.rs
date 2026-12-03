@@ -863,29 +863,44 @@ impl RuntimeWorkStore {
         let poisoned = || io::Error::other("Runtime index lock is poisoned");
         let _write_guard = self.write_lock.lock().map_err(|_| poisoned())?;
         let mut index = self.index.lock().map_err(|_| poisoned())?;
-        let mut next = index.clone();
-        let Some(task) = next.tasks.get_mut(local_task_id) else {
+        let Some(mut updated) = index.tasks.get(local_task_id).cloned() else {
             return Ok(None);
         };
-        let previous_workspace = workspace_task_key(&task.workspace_path);
-        let previous_role_child = RoleChildKey::from_task(task);
-        let before = MetadataSnapshot::capture(task);
-        updater(task);
-        before.advance(task);
-        let updated = task.clone();
-        next.update_workspace_task(
+        let previous_workspace = workspace_task_key(&updated.workspace_path);
+        let previous_role_child = RoleChildKey::from_task(&updated);
+        let before = MetadataSnapshot::capture(&updated);
+        updater(&mut updated);
+        before.advance(&mut updated);
+
+        // Readers cannot observe the staged task while the index lock is held.
+        // Leave the derived indexes untouched until the atomic write succeeds.
+        let previous = index
+            .tasks
+            .insert(local_task_id.to_owned(), updated.clone())
+            .expect("task still indexed");
+        let written = serialize_index(&mut index)
+            .map_err(io::Error::from)
+            .and_then(|payload| {
+                atomic_write_file(&self.index_path, &payload)?;
+                Ok(payload)
+            });
+        let payload = match written {
+            Ok(payload) => payload,
+            Err(error) => {
+                index.tasks.insert(local_task_id.to_owned(), previous);
+                return Err(error);
+            }
+        };
+        index.update_workspace_task(
             local_task_id,
             Some(previous_workspace),
             workspace_task_key(&updated.workspace_path),
         );
-        next.update_role_child_task(
+        index.update_role_child_task(
             local_task_id,
             previous_role_child,
             RoleChildKey::from_task(&updated),
         );
-        let payload = serialize_index(&mut next)?;
-        atomic_write_file(&self.index_path, &payload)?;
-        *index = next;
         drop(index);
         *self.last_written_payload.lock().map_err(|_| poisoned())? = Some(payload);
         self.update_index_signature();

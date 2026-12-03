@@ -415,6 +415,31 @@ fn transactional_metadata_updates_advance_the_same_durable_snapshot_revision() {
 }
 
 #[test]
+fn failed_transactional_update_keeps_the_original_task() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("index.json");
+    let store = RuntimeWorkStore::new(path.clone());
+    store.upsert_task(RuntimeTaskLink::new_pending(
+        "task".into(),
+        "/tmp/original".into(),
+        "Task".into(),
+    ));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    // Keep the loaded task so the failure occurs at atomic replacement.
+    store.update_index_signature();
+
+    let result = store.try_update_task("task", |task| {
+        task.workspace_path = "/tmp/updated".into();
+    });
+    assert!(result.is_err());
+    assert_eq!(
+        store.get_task("task").unwrap().workspace_path,
+        "/tmp/original"
+    );
+}
+
+#[test]
 fn persisted_archive_metadata_restores_without_task_status_fields() {
     let directory = tempfile::tempdir().expect("temporary directory should be created");
     let index_path = directory.path().join("index.json");
