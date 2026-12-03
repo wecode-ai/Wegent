@@ -8,7 +8,11 @@ export interface PendingProjectIssue {
 }
 type Store = PendingProjectIssue['store']
 interface WorkReader {
-  listMyWork(options: { cursor?: string; includeCompleted: false }): Promise<{
+  listMyWork(options: {
+    cursor?: string
+    includeCompleted: false
+    viewerIds?: readonly number[]
+  }): Promise<{
     items: CloudMyWorkItem[]
     errors?: string[]
     next_cursor?: string | null
@@ -19,6 +23,7 @@ interface PendingSnapshot {
   items: PendingProjectIssue[]
   errors: Record<string, string>
   loading: Record<Store, boolean>
+  ready: Record<Store, boolean>
 }
 
 /** Each source publishes independently; detaching revokes reads and live callbacks. */
@@ -44,6 +49,7 @@ export function createPendingProjectIssuesStore({
   let snapshot: PendingSnapshot = {
     items: [],
     errors: {},
+    ready: { local: !local, backend: !cloud || userId == null },
     loading: { local: Boolean(local), backend: Boolean(cloud && userId != null) },
   }
   const publish = (next: PendingSnapshot) => {
@@ -71,26 +77,35 @@ export function createPendingProjectIssuesStore({
         try {
           const collected = new Map<string, CloudMyWorkItem>()
           const seen = new Set<string>()
-          const errors: string[] = []
+          const collectItems = () => [
+            ...snapshot.items.filter(row => row.store !== store),
+            ...[...collected.values()].map(item => ({ item, store, userId: viewer })),
+          ]
           let cursor: string | undefined
           do {
-            const response = await api.listMyWork({ cursor, includeCompleted: false })
+            const response = await api.listMyWork({
+              cursor,
+              includeCompleted: false,
+              viewerIds:
+                store === 'local' ? (typeof viewer === 'number' ? [viewer] : viewer) : undefined,
+            })
             if (!current()) return
             for (const item of response.items)
               collected.set(`${item.cloud_project_id}:${item.id}`, item)
-            errors.push(...(response.errors ?? []))
-            publish({
-              ...snapshot,
-              items: [
-                ...snapshot.items.filter(row => row.store !== store),
-                ...[...collected.values()].map(item => ({ item, store, userId: viewer })),
-              ],
-              errors: { ...snapshot.errors, [store]: errors.join('\n') },
-            })
+            if (response.errors?.length) throw new Error(response.errors.join('\n'))
             cursor = response.next_cursor || undefined
             if (cursor && seen.has(cursor)) throw new Error('Repeated project-work cursor')
             if (cursor) seen.add(cursor)
+            if (cursor && !snapshot.ready[store]) {
+              publish({ ...snapshot, items: collectItems() })
+            }
           } while (cursor)
+          publish({
+            ...snapshot,
+            items: collectItems(),
+            errors: { ...snapshot.errors, [store]: '' },
+            ready: { ...snapshot.ready, [store]: true },
+          })
         } catch (error) {
           if (current())
             publish({

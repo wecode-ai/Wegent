@@ -13,6 +13,7 @@ import {
   selectCollaborationProjectView,
 } from '../modules/workspace-flows.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
+import { verifyPendingInteractionsTab } from '../modules/pending-interactions-tab.mjs'
 import { verifyIssueQuestionReflow } from '../modules/issue-question-reflow.mjs'
 import {
   assistantMessage,
@@ -360,6 +361,7 @@ export function createDesktopScenario({
         }
         await control.command('clickWhenEnabled', filter)
         await control.command('waitFor', scoped(`cloud-todo-card-${foreign.id}`))
+        await verifyPendingInteractionsTab(control, 0, { expectedProjectCount: 1 })
         await openPending(control)
         const ordinaryKey = `project-issue:local:${project.id}:${ordinaryId}`
         const pendingIssue = `${scoped('interaction-list-item')}[data-project-issue="true"][data-interaction-id=${JSON.stringify(ordinaryKey)}]`
@@ -487,6 +489,7 @@ export function createDesktopScenario({
         await control.command('clickWhenEnabled', '[data-testid="wework-notifications-pending"]')
         await control.command('waitFor', scoped('runtime-interactions-page'))
         await recordPendingRows(control)
+        await verifyPendingInteractionsTab(control, 1, { expectedProjectCount: 1 })
         const surface = `${ACTIVE} [data-testid="issue-human-request-${question.id}"]`
         await control.command('waitFor', surface, { text: QUESTION })
         assert.equal(
@@ -706,6 +709,28 @@ export function createDesktopScenario({
         await recordSurface(control, 'issue-handoff-05-resolved', [
           scoped('runtime-interactions-page'),
         ])
+
+        // Completing work in Collaboration updates the inactive pending tab.
+        await control.command('clickWhenEnabled', testId('workspace-tab-select-fixed-board'))
+        await control.command('waitFor', scoped('cloud-todo-card-' + ordinaryId))
+        const latestOrdinary = await rpc(control, 'todos.get', {
+          project_id: project.id,
+          task_id: ordinaryId,
+        })
+        await rpc(control, 'todos.update', {
+          project_id: project.id,
+          task_id: ordinaryId,
+          todo: { version: latestOrdinary.version, status: 'completed' },
+        })
+        await control.command('waitFor', scoped('project-needs-my-input-filter'), {
+          text: '待我处理0',
+        })
+        await verifyPendingInteractionsTab(control, 0, { expectedProjectCount: 0 })
+        await control.command(
+          'clickWhenEnabled',
+          testId('workspace-tab-select-pending-interactions')
+        )
+        await control.command('waitFor', pendingIssue, { visible: false })
       } finally {
         finishIndependentWork()
         active = false

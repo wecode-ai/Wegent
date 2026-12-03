@@ -5,7 +5,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { cn } from '@/lib/utils'
 import type { RuntimeTaskAddress } from '@/types/api'
-import { issueNeedsUser, issueWaitingSince, pendingIssueHumanRequests } from '@wegent/collaboration'
+import { issueWaitingSince } from '@wegent/collaboration'
 import {
   CollapsiblePanel,
   CollapsibleRoot,
@@ -18,15 +18,8 @@ import { memo, useCallback, useId, useMemo, useRef, useState, useSyncExternalSto
 import { InteractionDraftRecovery } from './InteractionDraftRecovery'
 import { InteractionTime } from './InteractionTime'
 import { RuntimeInteractionReply } from './RuntimeInteractionReply'
-import {
-  hasRecordedIssueResolution,
-  issueHumanInteraction,
-  issueQuestionHandoff,
-  issueQuestionIdentity,
-} from './issueHumanInteractions'
 import { IssueWaitingTime } from './IssueWaitingTime'
 import { NotificationEntitySurface } from './NotificationEntitySurface'
-import { projectIssueAssignedAfter, projectIssueNeedsInput } from './pendingProjectWork'
 import { canDiscussQuestion, useQuestionDiscussion } from './questionDiscussion'
 import {
   INTERACTION_SOURCES,
@@ -38,24 +31,13 @@ import { useRuntimeInteractions } from './RuntimeInteractionsContext'
 import { createRuntimeInteractionsPageState } from './runtimeInteractionsPageState'
 import { weworkIssueScheme, weworkTaskScheme } from './scheme'
 import { openWeworkScheme } from './schemeEvents'
-import { usePendingProjectIssues, type PendingProjectIssue } from './usePendingProjectIssues'
+import {
+  projectDismissalId,
+  projectItemId,
+  type PendingProjectIssue,
+} from './usePendingProjectIssues'
 
-const projectItemId = ({ item, store }: PendingProjectIssue) =>
-  `project-issue:${store}:${item.cloud_project_id}:${item.id}`
-const projectRequests = (row: PendingProjectIssue) =>
-  pendingIssueHumanRequests(row.item).filter(request =>
-    issueNeedsUser({ ...row.item, human_requests: [request] }, row.userId)
-  )
-const projectDismissalId = (row: PendingProjectIssue) => {
-  const requests = projectRequests(row)
-  const scope = requests.length
-    ? ':' +
-      JSON.stringify(
-        requests.map(request => [request.id, request.waiting_since ?? request.created_at]).sort()
-      )
-    : ''
-  return `${projectItemId(row)}:${issueWaitingSince(row.item, row.userId) ?? 'untracked'}${scope}`
-}
+const EMPTY_PROJECT_ROWS: PendingProjectIssue[] = []
 
 interface PendingWorkRow {
   id: string
@@ -165,7 +147,8 @@ export function RuntimeInteractionsPage({
   active?: boolean
 }) {
   const interactions = useRuntimeInteractions()
-  const projectIssues = usePendingProjectIssues(active)
+  const projectIssues = interactions?.projectIssues
+  const projectRows = projectIssues?.items ?? EMPTY_PROJECT_ROWS
   const discussion = useQuestionDiscussion()
   const { t } = useTranslation('common')
   const twoPanes = useIsDesktop()
@@ -173,70 +156,13 @@ export function RuntimeInteractionsPage({
   const list = useRef<HTMLElement>(null)
   const detailFocus = useRef<HTMLElement>(null)
   const [contextRowId, setContextRowId] = useState<string | null>(null)
-  const [page] = useState(() =>
-    createRuntimeInteractionsPageState(selectedId, twoPanes, interactions)
-  )
-  const projectRows = useMemo(() => {
-    const projectItems = projectIssues.items.map(row => {
-      let handledAt: number | undefined
-      const requests = row.item.human_requests?.filter(request => {
-        if (request.status !== 'pending' && request.status !== 'answering') return true
-        const question = issueHumanInteraction(request, row.store)
-        const resolution = interactions?.history.find(entry =>
-          hasRecordedIssueResolution(question, [entry])
-        )
-        if (!resolution) return true
-        handledAt = Math.max(handledAt ?? 0, resolution.answeredAt)
-        return false
-      })
-      return {
-        ...row,
-        item: requests ? { ...row.item, human_requests: requests } : row.item,
-        handledAt,
-      }
-    })
-    return projectItems.filter(row => {
-      if (
-        row.handledAt !== undefined &&
-        !pendingIssueHumanRequests(row.item).length &&
-        (!projectIssueAssignedAfter(row.item, row.userId, row.handledAt) ||
-          !projectIssueNeedsInput(row.item, row.userId))
-      )
-        return false
-      if (interactions?.isDismissed?.(projectDismissalId(row))) return false
-      const requests = projectRequests(row)
-      if (
-        requests.length > 0 &&
-        requests.every(request => {
-          const interaction = issueHumanInteraction(request, row.store)
-          return interactions?.isDismissed?.(
-            interaction.id,
-            issueQuestionIdentity(interaction),
-            issueQuestionHandoff(interaction)
-          )
-        })
-      )
-        return false
-      return !interactions?.pending.some(
-        request =>
-          request.project?.store === row.store &&
-          String(request.project.projectId) === String(row.item.cloud_project_id) &&
-          request.project.issueId === row.item.id
-      )
-    })
-  }, [projectIssues.items, interactions])
-  const projectCountKnown =
-    active && !projectIssues.loading && !Object.values(projectIssues.errors).some(Boolean)
-  const projectCount = projectCountKnown ? projectRows.length : null
-  const refreshProjects = projectIssues.refresh
+  const [page] = useState(() => createRuntimeInteractionsPageState(selectedId, twoPanes))
   const view = page.observe({
     owner,
     active,
     selectedId,
     twoPanes,
     interactions,
-    projectCount,
-    refreshProjects,
   })
   const {
     history,
@@ -262,7 +188,7 @@ export function RuntimeInteractionsPage({
     selector: 'button[aria-pressed="true"], :scope:not(:has(button[aria-pressed="true"])) h2',
   })
   const pending = interactions?.pending ?? []
-  const loading = interactions?.loading || projectIssues.loading
+  const loading = interactions?.loading || projectIssues?.loading
   const rows = useMemo<PendingWorkRow[]>(
     () =>
       history
@@ -323,33 +249,21 @@ export function RuntimeInteractionsPage({
         if (!isCurrent()) return
         if (interactions.busy.has(entry.id)) continue
         const request = pending.find(item => item.id === entry.id)
-        const projectRow = projectRows.find(item => projectItemId(item) === entry.id)
-        const questions = projectRow
-          ? projectRequests(projectRow).map(item => issueHumanInteraction(item, projectRow.store))
-          : []
-        const targets = request
-          ? [request]
-          : questions.length
-            ? questions
-            : [
-                {
-                  id: entry.dismissalId ?? entry.id,
-                  source: entry.source,
-                  title: entry.title,
-                  question: entry.question,
-                  originalUrl: entry.originalUrl,
-                  answeredAt: Date.now(),
-                },
-              ]
         let failed = false
-        for (const target of targets) {
-          if (!isCurrent()) return
-          try {
-            await interactions.dismiss(target)
-          } catch {
-            failed = true
-            if (isCurrent()) page.failDismiss()
-          }
+        try {
+          await interactions.dismiss(
+            request ?? {
+              id: entry.dismissalId ?? entry.id,
+              source: entry.source,
+              title: entry.title,
+              question: entry.question,
+              originalUrl: entry.originalUrl,
+              answeredAt: Date.now(),
+            }
+          )
+        } catch {
+          failed = true
+          if (isCurrent()) page.failDismiss()
         }
         if (isCurrent() && !failed) setSelected(current => (current === entry.id ? null : current))
       }
@@ -454,7 +368,7 @@ export function RuntimeInteractionsPage({
               data-testid="interactions-refresh"
               disabled={loading}
               aria-label={t('notifications.refresh')}
-              onClick={() => void Promise.all([interactions.refresh(), projectIssues.refresh()])}
+              onClick={() => void Promise.all([interactions.refresh(), projectIssues?.refresh()])}
               className="shrink-0 text-text-secondary"
             >
               <RefreshCw aria-hidden="true" className={cn('h-4 w-4', loading && 'animate-spin')} />
@@ -560,7 +474,7 @@ export function RuntimeInteractionsPage({
                 </p>
               ))}
             {!history &&
-              Object.entries(projectIssues.errors)
+              Object.entries(projectIssues?.errors ?? {})
                 .filter(([, error]) => error)
                 .map(([store, error]) => (
                   <CollapsibleRoot key={store} className="px-3 py-2 text-sm text-status-error">

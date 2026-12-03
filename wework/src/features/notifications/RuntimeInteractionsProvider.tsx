@@ -9,6 +9,7 @@ import { NOTIFICATION_PREFERENCES_CHANGED_EVENT } from './notificationPreference
 import { QuestionDiscussionProvider } from './QuestionDiscussionProvider'
 import { useInteractionDrafts } from './useInteractionDrafts'
 import { readPendingInteractionCache } from './interactionStorage'
+import { usePendingProjectIssues } from './usePendingProjectIssues'
 import { createRuntimeInteractionsSource } from './runtimeInteractionsSource'
 
 export function RuntimeInteractionsProvider({
@@ -64,9 +65,19 @@ export function RuntimeInteractionsProvider({
     observation.getSnapshot,
     observation.getSnapshot
   )
+  const projectIssues = usePendingProjectIssues(snapshot.value)
   const value = useMemo(
-    () => ({ ...snapshot.value, drafts, replyDrafts, setDraft, discardDraft }),
-    [snapshot.value, drafts, replyDrafts, setDraft, discardDraft]
+    () => ({
+      ...snapshot.value,
+      drafts,
+      replyDrafts,
+      setDraft,
+      discardDraft,
+      projectIssues,
+      projectItemsSupported: projectIssues.supported,
+      pendingProjectCount: projectIssues.ready ? projectIssues.items.length : null,
+    }),
+    [snapshot.value, drafts, replyDrafts, setDraft, discardDraft, projectIssues]
   )
   useDOMEvent<StorageEvent>('window', 'storage', store.handleStorage)
   useDOMEvent('window', NOTIFICATION_PREFERENCES_CHANGED_EVENT, store.refreshPreferences)
