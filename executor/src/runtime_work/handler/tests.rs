@@ -4577,10 +4577,10 @@ fn cached_codex_link_stays_visible_until_provider_thread_is_discovered() {
     link.running = false;
     link.status = "active".to_owned();
 
-    assert!(!is_cached_codex_link_hidden(&link, &HashSet::new()));
+    assert!(!thread_already_listed(&link, &HashSet::new()));
 
     let discovered_thread_ids = HashSet::from(["thread-1".to_owned()]);
-    assert!(is_cached_codex_link_hidden(&link, &discovered_thread_ids));
+    assert!(thread_already_listed(&link, &discovered_thread_ids));
 }
 
 #[cfg(unix)]

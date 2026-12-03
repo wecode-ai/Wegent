@@ -183,15 +183,17 @@ async function performDshExecutorRequest<T>(
     })
   }
   const requestBody = JSON.stringify({ id: requestId, method, params })
-  const bodyBytes = new TextEncoder().encode(requestBody).byteLength
+  // The one-second connection heartbeat already has correlated host-side RPC logs.
+  const traceLifecycle = method !== 'executor.backend.status'
+  const bodyBytes = () => new TextEncoder().encode(requestBody).byteLength
   const timeoutFailure = (phase: string) => {
-    transportDiagnostic('deadline_exceeded', { phase, bodyBytes })
+    transportDiagnostic('deadline_exceeded', { phase, bodyBytes: bodyBytes() })
     return new DshExecutorTransportError(
       'transport_timeout',
       `Executor request ${method} timed out`
     )
   }
-  transportDiagnostic('dispatch', { bodyBytes })
+  if (traceLifecycle) transportDiagnostic('dispatch', { bodyBytes: bodyBytes() })
   const callerSignal = isCancellableRuntimeRead(method) ? options.signal : undefined
   const deadline = AbortSignal.timeout(dshRpcTimeoutMs(method))
   const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline
@@ -270,7 +272,7 @@ async function performDshExecutorRequest<T>(
     })
     throw error
   }
-  transportDiagnostic('response_done', { status: response.status })
+  if (traceLifecycle) transportDiagnostic('response_done', { status: response.status })
   return body.result
 }
 
