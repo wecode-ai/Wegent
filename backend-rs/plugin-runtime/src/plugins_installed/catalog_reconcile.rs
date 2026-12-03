@@ -511,12 +511,16 @@ async fn repair_current_account_auth<Q: MysqlQuery>(
     {
         return Ok(false);
     }
-    let mut components = spec["components"].clone();
-    apply_manifest_account_auth(&mut components, &release.manifest_json.0.to_value());
-    if components == spec["components"] {
+    if !spec["components"]["connectors"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty())
+        || !apply_manifest_account_auth(
+            &mut spec["components"],
+            &release.manifest_json.0.to_value(),
+        )
+    {
         return Ok(false);
     }
-    spec["components"] = components;
     write_kind(mysql, row, &document, None, None).await?;
     Ok(true)
 }

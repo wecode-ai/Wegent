@@ -359,7 +359,7 @@ fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceItem {
             .count() as i64,
         latest_release_id: Some(release.id),
         connection_release_sha256: (connection_bundle
-            || installed.is_some_and(|item| item.is_active && item.requires_release_confirmation))
+            || installed.is_some_and(|item| item.requires_release_confirmation))
         .then(|| release.sha256.clone()),
         listing_type: plugin.listing_type.clone(),
         origin: "market".to_owned(),
@@ -826,7 +826,7 @@ mod tests {
             ));
             let installed = previously_confirmed.then_some(InstalledSelection {
                 kind_id: 2,
-                is_active: true,
+                is_active: false,
                 release_id: Some(6),
                 enabled: Some(true),
                 requires_release_confirmation: true,

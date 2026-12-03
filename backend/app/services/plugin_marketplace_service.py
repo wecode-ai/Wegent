@@ -2279,7 +2279,6 @@ class PluginMarketplaceService:
                 if self._is_connection_release(release)
                 or (
                     installed
-                    and installed.is_active
                     and (installed_spec.get("sourcePayload") or {}).get(
                         "confirmedRelease"
                     )

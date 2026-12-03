@@ -225,7 +225,7 @@ pub(crate) async fn call_scoped(
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(match method {
-            "stageTemporary" => 905,
+            "stageTemporary" => 920,
             "collectCloudObservation" => 420,
             _ => 60,
         }))

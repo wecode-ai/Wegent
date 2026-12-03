@@ -381,6 +381,7 @@ export function DesktopWorkbenchConversationView({
                         api={services.temporaryConnectionApprovalApi}
                         address={currentRuntimeTask}
                         waiting={paneSession.status.isWaitingForAssistantIndicator}
+                        latestMessage={paneMessages.at(-1)}
                       />
                       <PluginWorkspaceConversationResult
                         taskId={currentRuntimeTask?.taskId}

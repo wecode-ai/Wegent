@@ -101,7 +101,7 @@ export async function apply(ctx) {
     }
   }
 
-  async function restoreTemporary(scope, packageScope, accountKey, approvedDigest) {
+  async function restoreTemporary(scope, packageScope, accountKey, approvedDigest, providerId) {
     const host = temporaryApprovals()
     if (!packageScope || !host?.temporaryConnectionApproval) return
     return inTemporaryScope(scope, async () => {
@@ -110,6 +110,7 @@ export async function apply(ctx) {
         : await host.temporaryConnectionApproval('list', scope, undefined, accountKey)
       for (const digest of digests) {
         const prefix = temporaryProviderPrefix(packageScope, digest)
+        if (providerId && !providerId.startsWith(prefix)) continue
         if (temporary.hasPackage(packageScope, prefix)) continue
         try {
           await startApproved(
@@ -226,14 +227,17 @@ export async function apply(ctx) {
                 }
                 return { providerIds: receiver.providers }
               } catch (error) {
-                await rm(approved.home, { recursive: true, force: true })
-                if (approved.newReceipt && error.code !== 'connection_already_active')
-                  await host.temporaryConnectionApproval(
-                    'revoke',
-                    scope,
-                    approved.sha256,
-                    accountKey
-                  )
+                try {
+                  if (approved.newReceipt && error.code !== 'connection_already_active')
+                    await host.temporaryConnectionApproval(
+                      'revoke',
+                      scope,
+                      approved.sha256,
+                      accountKey
+                    )
+                } finally {
+                  await rm(approved.home, { recursive: true, force: true })
+                }
                 throw error
               }
             })
@@ -255,11 +259,10 @@ export async function apply(ctx) {
           if (body.method === 'catalog') {
             await publishHost()
             void refreshAccount()
-            try {
-              await restoreTemporary(scope, packageScope, accountKey)
-            } catch {
-              // Access to installed providers is independent of the temporary approval store.
-              console.warn('[wework-connections] temporary approval inventory unavailable')
+            if (!scopeOperations.has(scope)) {
+              await restoreTemporary(scope, packageScope, accountKey).catch(() => {
+                console.warn('[wework-connections] temporary approval inventory unavailable')
+              })
             }
             const active = [
               ...(await registry.catalog()),
@@ -296,7 +299,7 @@ export async function apply(ctx) {
           }
           if (isTemporaryProvider(body.providerId)) {
             if (!temporary.has(packageScope, providerId))
-              await restoreTemporary(scope, packageScope, accountKey)
+              await restoreTemporary(scope, packageScope, accountKey, undefined, providerId)
             return temporary.call(packageScope, providerId, body.method, body.input, signal)
           }
           if (

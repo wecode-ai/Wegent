@@ -28,6 +28,9 @@ test('the DSH host collects through the registered provider and commits with one
     directoryLink
   )
   const { apply, BASE_PATH } = await import(pathToFileURL(join(packageRoot, 'index.js')))
+  const { temporaryProviderPrefix } = await import(
+    pathToFileURL(join(packageRoot, 'scoped-packages.js'))
+  )
   const calls = []
   const cleanups = []
   let host
@@ -42,6 +45,8 @@ test('the DSH host collects through the registered provider and commits with one
   const restoredScope = 'assistant:7:releases'
   const restoredDigest = '3'.repeat(64)
   let retainedApproval = true
+  const approvalOpened = Promise.withResolvers()
+  const approvalDecision = Promise.withResolvers()
   const accountRoot = join(root, 'account-provider')
   const accountKey = 'wework-connection-npm-release@wework-personal'
   const accountDigest = `sha256:${'4'.repeat(64)}`
@@ -122,6 +127,8 @@ test('the DSH host collects through the registered provider and commits with one
             assert.equal(scope, 'task:release')
             assert.equal(source, temporaryRoot)
             assert.equal(account, owner)
+            approvalOpened.resolve()
+            await approvalDecision.promise
             return { root: temporaryRoot, home, sha256: '2'.repeat(64) }
           },
           async temporaryConnectionApproval(action, scope, digest) {
@@ -240,15 +247,25 @@ test('the DSH host collects through the registered provider and commits with one
     )
     await cp(temporaryRoot, restoredRoot, { recursive: true })
     await cp(temporaryRoot, accountRoot, { recursive: true })
-    const call = async (method, scope, providerId, input) => {
+    const call = async (method, scope, providerId, input, signal) => {
       const reply = await fetch(`http://127.0.0.1:${server.address().port}${BASE_PATH}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${host.token}` },
         body: JSON.stringify({ method, scope, providerId, input }),
+        signal,
       })
       return reply.json()
     }
-    const scoped = await call('stageTemporary', 'task:release', null, { source: temporaryRoot })
+    const pendingApproval = call('stageTemporary', 'task:release', null, { source: temporaryRoot })
+    await approvalOpened.promise
+    try {
+      const catalog = await call('catalog', 'task:release', null, {}, AbortSignal.timeout(2000))
+      assert.ok(catalog.result.items.some(item => item.id === source.providerId))
+    } finally {
+      approvalDecision.resolve()
+      await pendingApproval
+    }
+    const scoped = await pendingApproval
     assert.equal(scoped.ok, true, JSON.stringify(scoped))
     const [temporaryId] = scoped.result.providerIds
     distributed = true
@@ -286,6 +303,9 @@ test('the DSH host collects through the registered provider and commits with one
       !(await call('catalog', 'task:release')).result.items.some(item => item.id === temporaryId)
     )
     owner = originalOwner
+    const restoredId =
+      temporaryProviderPrefix(`${owner}:${restoredScope}`, restoredDigest) + accountId
+    assert.equal((await call('check', restoredScope, restoredId, {})).ok, true)
     const restored = (await call('catalog', restoredScope)).result.items.find(item =>
       item.id.startsWith('temporary-connection:')
     )

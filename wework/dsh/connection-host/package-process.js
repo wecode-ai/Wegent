@@ -151,15 +151,12 @@ export async function startConnectionPackage(root, { home }) {
       const id = ++sequence
       const response = Promise.withResolvers()
       calls.set(id, response)
-      const abort = () => {
-        send({ type: 'cancel', id })
-        response.reject(signal.reason)
-      }
-      const timer = setTimeout(() => {
+      const cancel = reason => {
+        if (calls.get(id) !== response) return
         const cancelled = Promise.withResolvers()
         calls.set(id, cancelled)
         send({ type: 'cancel', id })
-        response.reject(new ConnectionError('connection_timeout', 'Connection process timed out'))
+        response.reject(reason)
         const grace = setTimeout(() => {
           void dispose().catch(() => {})
         }, CANCEL_GRACE_MS)
@@ -168,7 +165,12 @@ export async function startConnectionPackage(root, { home }) {
           calls.delete(id)
         }
         void cancelled.promise.then(settled, settled)
-      }, TIMEOUT_MS)
+      }
+      const abort = () => cancel(signal.reason)
+      const timer = setTimeout(
+        () => cancel(new ConnectionError('connection_timeout', 'Connection process timed out')),
+        TIMEOUT_MS
+      )
       signal?.addEventListener('abort', abort, { once: true })
       try {
         send({ type: 'call', id, method, providerId, input })

@@ -735,7 +735,7 @@ pub(super) fn kind_name(catalog_namespace: &str, slug: &str) -> String {
 }
 
 /// Match the first declaration accepted by the package parser, before deduping.
-fn manifest_connector_matches(item: &Value, slug: &str) -> bool {
+fn manifest_connector_slug(item: &Value) -> Option<String> {
     let item_slug = item
         .get("slug")
         .filter(|value| python_truthy(value))
@@ -746,39 +746,44 @@ fn manifest_connector_matches(item: &Value, slug: &str) -> bool {
         .filter(|value| python_truthy(value))
         .map(python_str)
         .unwrap_or_else(|| "optional".to_owned());
-    python_strip(&item_slug) == slug
-        && matches!(policy.as_str(), "on_install" | "on_use" | "optional")
+    matches!(policy.as_str(), "on_install" | "on_use" | "optional")
+        .then(|| python_strip(&item_slug).to_owned())
 }
 
-pub(super) fn apply_manifest_account_auth(components: &mut Value, manifest: &Value) {
+pub(super) fn apply_manifest_account_auth(components: &mut Value, manifest: &Value) -> bool {
     // Historical scans omitted accountAuth. The immutable target manifest is
     // authoritative, including when a release removes an auth declaration.
-    if let Some(connectors) = components
+    let Some(connectors) = components
         .get_mut("connectors")
         .and_then(Value::as_array_mut)
-    {
-        for connector in connectors {
-            let account_auth = manifest
-                .get("connectors")
-                .and_then(Value::as_array)
-                .and_then(|items| {
-                    items.iter().find(|item| {
-                        connector
-                            .get("slug")
-                            .and_then(Value::as_str)
-                            .is_some_and(|slug| manifest_connector_matches(item, slug.trim()))
-                    })
-                })
-                .and_then(|item| item.get("accountAuth"))
-                .filter(|value| !value.is_null());
-            if let Some(connector) = connector.as_object_mut() {
-                connector.remove("accountAuth");
-                if let Some(account_auth) = account_auth {
-                    connector.insert("accountAuth".to_string(), account_auth.clone());
-                }
-            }
+    else {
+        return false;
+    };
+    let mut by_slug = HashMap::new();
+    for item in manifest["connectors"].as_array().into_iter().flatten() {
+        if let Some(slug) = manifest_connector_slug(item) {
+            by_slug
+                .entry(slug)
+                .or_insert_with(|| item.get("accountAuth").filter(|value| !value.is_null()));
         }
     }
+    let mut changed = false;
+    for connector in connectors.iter_mut().filter_map(Value::as_object_mut) {
+        let account_auth = connector
+            .get("slug")
+            .and_then(Value::as_str)
+            .and_then(|slug| by_slug.get(slug.trim()).copied().flatten());
+        if connector.get("accountAuth") == account_auth {
+            continue;
+        }
+        changed = true;
+        if let Some(account_auth) = account_auth {
+            connector.insert("accountAuth".to_owned(), account_auth.clone());
+        } else {
+            connector.remove("accountAuth");
+        }
+    }
+    changed
 }
 
 /// Build the advanced release document while preserving its runtime preferences.

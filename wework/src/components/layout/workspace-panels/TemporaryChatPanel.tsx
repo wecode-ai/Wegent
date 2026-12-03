@@ -1227,6 +1227,7 @@ export function TemporaryChatPanel({
               api={services.temporaryConnectionApprovalApi}
               address={active && !readOnly ? address : null}
               waiting={isWaitingForAssistant}
+              latestMessage={presentation.messages.at(-1)}
             />
             {contentFooter}
           </>

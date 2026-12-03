@@ -1899,6 +1899,7 @@ export function createHybridWorkbenchServices(
     runtimeWorkApi: hybridRuntimeWorkApi,
     temporaryConnectionApprovalApi: cloudServices.temporaryConnectionApprovalApi && {
       async list(deviceId, taskId) {
+        if (isLocalDeviceId(deviceId)) return []
         const device = await resolveExecutorDevice(deviceId)
         if (device?.device_type !== 'cloud' && device?.device_type !== 'remote') return []
         return cloudServices.temporaryConnectionApprovalApi!.list(deviceId, taskId)

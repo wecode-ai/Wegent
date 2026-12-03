@@ -8,18 +8,25 @@ import {
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { RuntimeTaskAddress } from '@/types/api'
+import type { WorkbenchMessage } from '@/types/workbench'
 
 export function TemporaryConnectionApprovals({
   api,
   address,
   waiting,
+  latestMessage,
 }: {
   api?: TemporaryConnectionApprovalApi
   address?: Pick<RuntimeTaskAddress, 'deviceId' | 'taskId'> | null
   waiting: boolean
+  latestMessage?: Pick<WorkbenchMessage, 'id' | 'role' | 'status'>
 }) {
   if (!api || !address) return null
   const { deviceId, taskId } = address
+  const completedReply =
+    latestMessage?.role === 'assistant' && latestMessage.status === 'done'
+      ? latestMessage.id
+      : undefined
   return (
     <ConversationApprovals
       key={JSON.stringify([deviceId, taskId])}
@@ -27,6 +34,7 @@ export function TemporaryConnectionApprovals({
       deviceId={deviceId}
       taskId={taskId}
       waiting={waiting}
+      completedReply={completedReply}
     />
   )
 }
@@ -36,16 +44,24 @@ function ConversationApprovals({
   deviceId,
   taskId,
   waiting,
+  completedReply,
 }: {
   api: TemporaryConnectionApprovalApi
   deviceId: string
   taskId: string
   waiting: boolean
+  completedReply?: string
 }) {
   const { t } = useTranslation('common')
   const source = useMemo(
-    () => createTemporaryConnectionApprovalSource(api, deviceId, taskId, !waiting),
-    [api, deviceId, taskId, waiting]
+    () =>
+      createTemporaryConnectionApprovalSource(
+        api,
+        deviceId,
+        taskId,
+        !waiting || Boolean(completedReply)
+      ),
+    [api, deviceId, taskId, waiting, completedReply]
   )
   const { requests, failed, loading } = useSyncExternalStore(source.subscribe, source.getSnapshot)
   const [confirming, setConfirming] = useState(false)

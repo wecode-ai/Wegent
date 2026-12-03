@@ -298,12 +298,26 @@ async fn desired_plugins(
     user_id: i64,
     device_id: &str,
 ) -> Result<Value, FastApiError> {
-    let lease = acquire_sync_installations(state, user_id, None)
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, user_id, "reconcile catalog lease acquisition failed");
-            FastApiError::unhandled()
-        })?;
+    let deadline = tokio::time::Instant::now() + WRITE_BUDGET;
+    retry_plugin_receipt(deadline, || {
+        refresh_catalog_snapshot(state, user_id, device_id)
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, user_id, "reconcile catalog refresh failed");
+        if write_coordination::is_plugin_write_error(&error) {
+            return write_coordination::http_error(error);
+        }
+        FastApiError::unhandled()
+    })
+}
+
+async fn refresh_catalog_snapshot(
+    state: &PluginState,
+    user_id: i64,
+    device_id: &str,
+) -> MysqlResult<Value> {
+    let lease = acquire_sync_installations(state, user_id, None).await?;
     let mut build_error: Option<BuildError> = None;
     let outcome = state
         .mysql
@@ -342,17 +356,10 @@ async fn desired_plugins(
         )
         .await;
     lease.release().await;
-    match (outcome, build_error) {
-        (_, Some(error)) => {
-            log_build_error(user_id, &error);
-            Err(FastApiError::unhandled())
-        }
-        (Ok(payload), None) => Ok(payload),
-        (Err(error), None) => {
-            tracing::error!(%error, user_id, "reconcile catalog refresh failed");
-            Err(FastApiError::unhandled())
-        }
+    if let Some(error) = build_error {
+        log_build_error(user_id, &error);
     }
+    outcome
 }
 
 fn is_failed_item(item: &SyncItem) -> bool {
