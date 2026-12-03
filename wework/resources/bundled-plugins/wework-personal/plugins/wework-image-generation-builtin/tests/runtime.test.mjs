@@ -190,7 +190,7 @@ class StdioClient {
     this.pending = new Map()
     this.stderr = ''
     this.exited = deferred()
-    this.process = spawn(process.execPath, [path.join(PLUGIN, 'mcp/server.mjs')], {
+    this.process = spawn(process.execPath, [path.join(PLUGIN, 'mcp/wework-image-generation.mjs')], {
       cwd: PLUGIN,
       env: { ...testEnvironment(directory), WEWORK_IMAGE_CONFIG: configFile },
       stdio: ['pipe', 'pipe', 'pipe'],
