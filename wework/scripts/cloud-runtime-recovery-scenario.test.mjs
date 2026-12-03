@@ -89,6 +89,7 @@ vi.mock('../e2e/desktop/modules/transport-fault-proxy.mjs', () => ({
   },
 }))
 
+import { CLOUD_PUBLIC_MODEL_NAME } from '../e2e/desktop/modules/shared.mjs'
 import { createDesktopScenario } from '../e2e/desktop/scenarios/cloud-runtime-recovery.scenario.mjs'
 
 beforeEach(() => {
@@ -170,6 +171,21 @@ async function fixture(
   }
   state.fetchJson.mockImplementation(async (url, options) => {
     if (url.includes('/api/teams?')) return { items: [{ id: 1 }] }
+    if (url.endsWith('/api/users/me')) {
+      assert.equal(options.method ?? 'GET', 'GET')
+      assert.ok(
+        control.command.mock.calls.some(
+          ([command, , expectation]) =>
+            command === 'waitFor' && expectation?.text === 'Cloud model preference reply received'
+        ),
+        'Read account preferences after the real conversation reply is observed'
+      )
+      return {
+        preferences: {
+          wework_recent_non_codex_model: { modelName: CLOUD_PUBLIC_MODEL_NAME },
+        },
+      }
+    }
     assert.ok(url.endsWith('/api/runtime-work/create'))
     return { accepted: true, taskId: 'cloud-task', ...JSON.parse(options.body) }
   })
