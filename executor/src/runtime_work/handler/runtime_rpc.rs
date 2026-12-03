@@ -203,7 +203,8 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
                         "A verified device read route is required",
                     )
                 })?;
-                self.authorize_device_transcript(owner, &payload).await?;
+                super::dispatch::boxed_rpc(|| self.authorize_device_transcript(owner, &payload))
+                    .await?;
                 return self.dispatch(read_method, payload).await;
             }
             if data["personalRuntimeControl"] == true {

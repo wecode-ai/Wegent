@@ -1485,12 +1485,24 @@ impl RuntimeWorkRpcHandler {
         crate::agents::bind_backend_model_gateway(request, &backend_url);
     }
 
-    async fn dispatch(&self, method: &str, payload: Value) -> Result<Value, AppIpcError> {
+    fn dispatch<'a>(
+        &'a self,
+        method: &'a str,
+        payload: Value,
+    ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
         self.dispatch_with_personal_control(method, payload, false)
-            .await
     }
 
-    async fn dispatch_with_personal_control(
+    fn dispatch_with_personal_control<'a>(
+        &'a self,
+        method: &'a str,
+        payload: Value,
+        personal_control: bool,
+    ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
+        dispatch::boxed_rpc(move || self.dispatch_inner(method, payload, personal_control))
+    }
+
+    async fn dispatch_inner(
         &self,
         method: &str,
         payload: Value,
@@ -1519,7 +1531,7 @@ impl RuntimeWorkRpcHandler {
             && !configure_before_startup_recovery
             && should_resume_persisted_turns_before_rpc(method)
         {
-            self.reconcile_and_resume_persisted_turns().await;
+            dispatch::boxed_rpc(|| self.reconcile_and_resume_persisted_turns()).await;
         }
         let stand_in_operation = self.stand_in_operation(method, &payload);
         let receipt = self.conversation_receipt(method, &payload);
@@ -1569,7 +1581,7 @@ impl RuntimeWorkRpcHandler {
         if configure_before_startup_recovery && result.is_ok() {
             self.startup_recovery_deferred
                 .store(false, Ordering::Release);
-            self.reconcile_and_resume_persisted_turns().await;
+            dispatch::boxed_rpc(|| self.reconcile_and_resume_persisted_turns()).await;
         }
         result
     }
