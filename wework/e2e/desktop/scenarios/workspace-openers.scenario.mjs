@@ -8,6 +8,10 @@ import { DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
 const SETTINGS_PATH = '/settings/coding/openers'
 const RECOVERY_FILE_NAME = 'workspace-openers-recovery.txt'
 const RECOVERY_FILE_CONTENT = 'Workspace opener recovery target'
+const MISSING_TARGET_FRAGMENTS = [
+  'The file or folder no longer exists. Refresh the workspace and try again.',
+  '文件或文件夹已不存在。请刷新工作区后重试。',
+]
 
 async function openOpenersSettings(control) {
   await control.command('navigate', 'body', { value: SETTINGS_PATH })
@@ -205,9 +209,16 @@ export function createDesktopScenario(options) {
         timeoutMs: options.uiTimeoutMs,
       })
       await control.command('waitFor', '[data-testid="workspace-file-action-error"]', {
-        text: 'The file or folder no longer exists. Refresh the workspace and try again.',
         timeoutMs: options.uiTimeoutMs,
       })
+      const missingTargetError = await control.command(
+        'getText',
+        '[data-testid="workspace-file-action-error"]'
+      )
+      assert.ok(
+        MISSING_TARGET_FRAGMENTS.includes(missingTargetError),
+        'Opening a deleted target must show the localized missing-target recovery message'
+      )
       await control.command('click', '[data-testid="workspace-file-action-error-dismiss"]')
       await control.command('waitFor', '[data-testid="workspace-file-action-error"]', {
         visible: false,
