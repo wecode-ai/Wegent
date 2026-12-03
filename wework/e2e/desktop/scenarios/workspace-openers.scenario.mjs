@@ -216,7 +216,7 @@ export function createDesktopScenario(options) {
         '[data-testid="workspace-file-action-error"]'
       )
       assert.ok(
-        MISSING_TARGET_FRAGMENTS.includes(missingTargetError),
+        MISSING_TARGET_FRAGMENTS.some(fragment => missingTargetError.includes(fragment)),
         'Opening a deleted target must show the localized missing-target recovery message'
       )
       await control.command('click', '[data-testid="workspace-file-action-error-dismiss"]')
