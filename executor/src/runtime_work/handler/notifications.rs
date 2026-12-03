@@ -98,7 +98,9 @@ impl RuntimeWorkRpcHandler {
             if message.get("method").and_then(Value::as_str) == Some("codex/app-server/exited") {
                 log_executor_event("runtime work notification router app-server exited", &[]);
                 self.publish_codex_account_event("runtime.codex.app_server.exited", &message);
-                self.settle_native_transport_exit(message.process_generation());
+                if !self.codex_app_server.executor_shutdown_requested().await {
+                    self.settle_native_transport_exit(message.process_generation());
+                }
                 continue;
             }
 

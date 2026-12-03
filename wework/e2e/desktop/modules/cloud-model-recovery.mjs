@@ -9,17 +9,22 @@ import {
 import { waitForSnapshot } from './conversation-layout.mjs'
 import { captureVerificationScreenshot } from './workspace-flows.mjs'
 
+export async function readSeededCloudPublicModel(request) {
+  const catalog = await request(
+    '/api/models/unified?include_config=true&scope=all&model_category_type=llm&client_origin=wework'
+  )
+  const model = catalog.data.find(candidate => candidate.name === CLOUD_PUBLIC_MODEL_NAME)
+  assert.ok(model, 'The real Backend did not expose the cloud model fixture')
+  return model
+}
+
 /** Exercise recovery against the real Backend without reloading the renderer or model settings. */
 export async function verifyCloudModelRecovery(control, cloud, request) {
   assert.ok(
     cloud?.rustBackend && cloud.pythonBackend,
     'Cloud model recovery requires the real Backend processes'
   )
-  const catalog = await request(
-    '/api/models/unified?include_config=true&scope=all&model_category_type=llm&client_origin=wework'
-  )
-  const model = catalog.data.find(candidate => candidate.name === CLOUD_PUBLIC_MODEL_NAME)
-  assert.ok(model, 'The real Backend did not expose the cloud model fixture')
+  const model = await readSeededCloudPublicModel(request)
   await selectE2EModel(control, model.name, model.displayName || model.modelId || model.name)
   const selector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="model-selector-button"]`
   const selectedLabel = await control.command('getText', selector)

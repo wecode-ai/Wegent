@@ -236,15 +236,10 @@ impl RuntimeWorkRpcHandler {
         let project = config["projectId"].as_str().unwrap_or_default();
         let issue_id = issue["id"].as_str().unwrap_or_default();
         let task_id = self.stand_in_task_id(config, issue);
-        let protocol = if config["projectStore"] == "local" {
-            "local"
-        } else {
-            "cloud"
-        };
         let source = if config["projectStore"] == super::stand_in_personal_issues::INDEPENDENT {
             format!("[独立事项] {issue_id}")
         } else {
-            format!("[项目空间 Issue] {protocol}://projects/{project}/todos/{issue_id}")
+            format!("[$任务:{issue_id}](cloud://projects/{project}/todos/{issue_id})")
         };
         let prompt = format!(
             "{source}\n\n{}\n\n{}\n\n{}",
@@ -379,12 +374,14 @@ impl RuntimeWorkRpcHandler {
             })).map_err(super::stand_in::settings_error)?;
             return Ok(());
         }
-        let result = async {
-            let payload = self.prepare_stand_in_task(config, issue, binding).await?;
-            self.create_stand_in_task(config, issue, binding, payload)
-                .await
-        }
-        .await;
+        let (result, phase) = match self.prepare_stand_in_task(config, issue, binding).await {
+            Ok(payload) => (
+                self.create_stand_in_task(config, issue, binding, payload)
+                    .await,
+                "start",
+            ),
+            Err(error) => (Err(error), "prepare"),
+        };
         if let Err(start_error) = &result {
             if let Err(error) =
                 self.record_assignment_start_failure(config, issue, binding, start_error)
@@ -406,7 +403,7 @@ impl RuntimeWorkRpcHandler {
             reason,
             json!({"taskId":task_id,"errorCode":result.as_ref().err().map(|error| &error.code)}),
         );
-        self.record_stand_in_dispatch(config, &result);
+        self.record_stand_in_dispatch(config, &result, phase);
         result
     }
 }

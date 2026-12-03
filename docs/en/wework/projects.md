@@ -49,7 +49,7 @@ Groups collapse and expand independently. Only the project region scrolls; perso
 
 For remote projects, **Choose a group** initially selects **Personal group**, or you can choose an existing group. The first use creates an independent personal group, which later requests reuse. Existing business groups and their projects are not adopted or moved. The add-folder button beside Projects creates a group. Switching groups preserves the project name and description and clears the previous group's member, agent, and template selections; configure these again in the target group before creating.
 
-When creating a cloud project, open **Project collaborators → Add collaborators** to select group members, or enter a name or email in **Search people, Agents or groups** to find other existing users. Selected people appear in the collaborator list and can be removed before creation. Clicking **Create project** adds them with the Developer role in the project without adding them to its group. Search failures display an error; change the query to retry.
+When creating a cloud project, open **Project collaborators → Add collaborators** to select group members, or enter a name or email in **Search people, Agents or groups** to find other existing users. After you select someone, the picker stays open so you can choose another result or start typing the next name. Selected people appear in the collaborator list and can be removed before creation. Clicking **Create project** grants project membership only, with the Developer role. Search failures display an error. Change the query to retry.
 
 Start with the project name, then confirm its group, visibility and collaborators. Template discovery, member configuration and Team responsibilities use views within the same creation window. **Back to project** or Escape returns to the previous configuration level while preserving the project draft. After selecting a template, the main form shows a template and role-count summary; use **Configure members** to adjust roles. Missing members are identified beside their fields. Complete and confirm the configuration before creating the project.
 
@@ -122,6 +122,8 @@ Record an issue directly at the top of **Collaboration → My work**; choose the
 
 ### Personal collaboration home
 
+In a wide desktop window, drag the edge between the left Collaboration navigation and the content area to resize the navigation. Switching to Tasks uses the same width. Tab to the divider, use the Left and Right Arrow keys to resize, or use Home and End to reach the current minimum and maximum. Narrower windows reserve space for the content and restore the preferred width when space becomes available. Drag the divider toward the left edge to hide the navigation, select **Expand sidebar** in the content area to restore it, or use the configured sidebar shortcut (Command+B by default on macOS) to toggle it.
+
 In a narrow window, select **Collaboration navigation** above the page to reveal the complete Issue, project and management navigation. Selecting a destination closes it; select the entry again or press Escape to return to the content. The navigation temporarily occupies the content area while drafts remain intact. The top workspace strip reveals its current tab after switching or resizing. Arrow keys, Home and End move tab focus; Enter or Space activates it.
 
 With no projects yet, the home starts with **Start with your first issue**. **New issue** opens the existing independent-Issue form without requiring a project. Independent Issues belong to the signed-in account; if disconnected, complete the existing sign-in flow first. Project association remains optional. To create or import a project, open **Projects → Personal group → Create project** in the sidebar; blank projects, local folders and existing projects remain available.
@@ -169,6 +171,8 @@ Type **#** and select a matching Issue from this project. After switching projec
 ## Manage milestones
 
 Open **Milestones** in the project. The Issue-detail selector only associates existing milestones and is not the management page.
+
+Open a milestone and use the dropdown arrow next to **Status**, **Assignments**, or **Tags** to filter linked Issues. Select **All** to clear that filter. **New Issue** preselects the current milestone. Add tags in the properties under the title and enter the description in the body field.
 
 | Feature         | Steps                                                                                                                                                                  |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -468,7 +472,7 @@ all tags; switching projects or views resets it. Filtering does not change share
 
 ## Edit Issue properties
 
-An empty editable Issue shows “Add a description with background, goals, or requirements…”; click the description area to start writing. Read-only Issues show “No description yet”. Hints are never saved as description content.
+The description area shows a loading message while it fetches the body. If loading fails, select “Retry” to fetch the body again. An editable Issue with a confirmed empty description shows “Add a description with background, goals, or requirements…”; click the description area to start writing. Read-only Issues show “No description yet”. Hints are never saved as description content.
 
 Issue details show status, assignee, milestone (when supported), date range, tags, and participants below the title. Add or remove tags and participants directly; read-only Issues display existing values with editing disabled. Choose **Show more properties** in the same area to view the parent, priority, and assignment details. Select **Parent issue** to search for a parent; choose **No parent issue** to remove the association. Choose **Show fewer properties** to collapse these controls and remove them from the Tab sequence. Tags and participants remain visible. The top-right **Actions** menu provides archival when permitted. Narrow windows prioritize the detail dialog; closing it restores project navigation.
 
@@ -563,6 +567,8 @@ In Issue activity, click an attachment link or embedded image to preview it and 
 <a id="issue-resource-preview"></a>
 
 ### Attachment and document previews
+
+Open an image in the Issue’s **Attachments** section. When there are multiple images, use the left and right arrows in the preview to cycle through them in attachment order, skipping other files.
 
 Open **Collaboration → project board → Issue → a file link or image in activity**. Markdown attachments render as documents, with embedded images and file links resolved from the same Issue's uploaded attachments. Ordinary web links still open the webpage. Text, code and HTML attachments display source; download other formats to obtain the original file.
 

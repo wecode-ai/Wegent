@@ -13,7 +13,10 @@ for (const language of ['en', 'zh-CN']) {
     Object.entries(workbench).filter(
       ([key]) =>
         key.startsWith('core_dsh_plugins_') ||
-        ['cancel', 'feedback_submit', 'feedback_submit_native_confirmation'].includes(key)
+        key.startsWith('feedback_submit_native_') ||
+        key.startsWith('component_cache_') ||
+        key === 'feedback_submit' ||
+        key === 'cancel'
     )
   )
   await mkdir(resolve(root, 'dist/locales'), { recursive: true })

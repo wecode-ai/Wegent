@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
+import { readProjectChatMessages } from '../modules/project-chat-snapshot.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 
 const clientBundle = process.env.WEWORK_E2E_SOCKET_IO_CLIENT
@@ -252,7 +253,30 @@ export async function createDesktopScenario({ captureScreenshot, workbenchReadyT
       await deadline(handlerEntered.promise, 'Worker did not claim the offline issue invocation')
       const workerId = await deadline(streamed.promise, 'Worker did not stream its first reply')
       await verifyReply(workerId, 'Worker 正在核对部署')
-      await verifyReply(workerId, 'Worker 已核对三条记录。')
+      try {
+        await verifyReply(workerId, 'Worker 已核对三条记录。')
+      } catch (error) {
+        const snapshot = await readProjectChatMessages(
+          { backendUrl: cloud.backendUrl, authToken: cloud.authToken, projectId: project.id },
+          issue.id,
+          UI_STEP_MS
+        ).then(
+          messages => {
+            const message = messages.find(item => item.messageId === workerId)
+            return (
+              message && {
+                type: message.type,
+                status: message.status,
+                revision: message.metadata.externalReplyRevision,
+                containsAppend: message.content.includes('Worker 已核对三条记录。'),
+              }
+            )
+          },
+          cause => ({ snapshotError: String(cause) })
+        )
+        console.error('[external-agent] Worker append missing from UI', { workerId, snapshot })
+        throw error
+      }
       await captureReply(workerId, 'worker-streaming')
       proxy.disconnectWebSockets(true)
       finish.resolve()

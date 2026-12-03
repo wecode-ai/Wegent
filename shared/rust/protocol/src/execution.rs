@@ -118,6 +118,12 @@ pub struct ExecutionRequest {
     /// Derived by the owning Runtime from its trusted task record before launch.
     #[serde(skip)]
     pub stand_in_task_permissions: Option<StandInTaskPermissions>,
+    /// Set at launch for a trusted owner turn in a private assistant chat.
+    #[serde(skip)]
+    pub owner_stand_in_chat: bool,
+    /// Set only by the owning Runtime after resolving a persisted private assistant conversation.
+    #[serde(skip)]
+    pub stand_in_private_conversation: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -174,6 +180,8 @@ impl Default for ExecutionRequest {
             skill_identity_token: None,
             agent_home_runtime_task_id: None,
             stand_in_task_permissions: None,
+            owner_stand_in_chat: false,
+            stand_in_private_conversation: false,
             extra: Map::new(),
         }
     }
@@ -423,14 +431,23 @@ mod tests {
     #[test]
     fn submitted_request_cannot_set_trusted_stand_in_task_permissions() {
         let request: ExecutionRequest = serde_json::from_value(json!({
-            "stand_in_task_permissions": {"permissionMode": "full-access"}
+            "stand_in_task_permissions": {"permissionMode": "full-access"},
+            "owner_stand_in_chat": true,
+            "stand_in_private_conversation": true
         }))
         .unwrap();
         assert_eq!(request.stand_in_task_permissions, None);
+        assert!(!request.owner_stand_in_chat);
+        assert!(!request.stand_in_private_conversation);
         let trusted = ExecutionRequest {
             stand_in_task_permissions: Some(StandInTaskPermissions::default()),
+            owner_stand_in_chat: true,
+            stand_in_private_conversation: true,
             ..Default::default()
         };
-        assert!(serde_json::to_value(trusted).unwrap()["stand_in_task_permissions"].is_null());
+        let serialized = serde_json::to_value(trusted).unwrap();
+        assert!(serialized["stand_in_task_permissions"].is_null());
+        assert!(serialized["owner_stand_in_chat"].is_null());
+        assert!(serialized["stand_in_private_conversation"].is_null());
     }
 }

@@ -1,3 +1,4 @@
+import { track } from '@/telemetry/client'
 import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
 import { sendTemporaryConversationMessage } from './temporaryChatConversationSend'
 import { sendTemporaryChatMessage } from './temporaryChatSend'
@@ -12,7 +13,7 @@ import { RequestUserInputComposer } from '@/components/chat/RequestUserInputComp
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { conversationOutcomePresentation } from './conversationOutcomePresentation'
-import { selectPrivateHistory } from '@/features/collaboration-exp/private/privateConversationHistory'
+import { selectPrivateHistory } from '@/lib/privateConversationHistory'
 import { useRuntimeInteractionInputHost } from '@/features/notifications/useRuntimeInteractionInputHost'
 
 import { modelSelectionKey } from '@wegent/collaboration/controls/model-ui'
@@ -144,6 +145,7 @@ export function TemporaryChatPanel({
   renderStarter,
   starterOpen,
   onValidSubmit,
+  timelineItem,
   contentFooter,
   renderMessageGaps,
   onRestoreConversation,
@@ -784,6 +786,7 @@ export function TemporaryChatPanel({
     )
       return false
     if (modelControls && !canSendWithCurrentModel()) return false
+    track('failed_message_retry_requested', { surface: 'side_chat' })
     sessionCommands.setRetryPending(true)
     setError(null)
     try {
@@ -970,7 +973,8 @@ export function TemporaryChatPanel({
       : nativeConversation
         ? sending
         : busy
-  const messageCount = presentation.messages.length + Number(showReplyWaitingIndicator)
+  const messageCount =
+    presentation.messages.length + Number(showReplyWaitingIndicator) + Number(Boolean(timelineItem))
   const showStarter = Boolean(
     renderStarter && (starterOpen ?? (!messageCount && !historyLoading && !historyError))
   )
@@ -1188,6 +1192,7 @@ export function TemporaryChatPanel({
       }
     >
       <ScrollableMessageArea
+        trackAssistantMessageCopy={Boolean(address) && !isAssistantView}
         showProcessingStatus={!hideProcessing}
         onFillSelectionToAnswer={onFillSelectionToAnswer}
         messageTarget={messageTarget}
@@ -1208,6 +1213,7 @@ export function TemporaryChatPanel({
         contentClassName="min-h-full shrink-0"
         messageListClassName={`${DESKTOP_MESSAGE_LIST_CLASS} pb-4 pt-5`}
         renderGapAfterMessage={messageGaps && (message => messageGaps.get(message.id))}
+        timelineItem={timelineItem}
         contentFooter={contentFooter}
         contentFooterClassName={DESKTOP_MESSAGE_LIST_CLASS}
         scrollTestId="right-workspace-chat-scroll-area"

@@ -109,7 +109,7 @@ pub(super) fn shared_options(
         active_turn_started: None,
         active_turn_finished: None,
         wait_for_goal_continuation: false,
-        auto_approve_mcp_tool_calls: false,
+        mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
         auto_approve_commands: false,
         stand_in_single_approval: false,
     }
@@ -286,7 +286,7 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"root-thread","
                 overload_continuation_params: params,
                 notifications: Some(notify_tx),
                 request_user_input_answers: None,
-                auto_approve_mcp_tool_calls: false,
+                mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
                 auto_approve_commands: false,
                 stand_in_single_approval: false,
                 defer_interactive_forms: false,
@@ -412,7 +412,7 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"root-thread","
                 overload_continuation_params: json!({"threadId": "root-thread", "input": []}),
                 notifications: Some(notify_tx),
                 request_user_input_answers: None,
-                auto_approve_mcp_tool_calls: false,
+                mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
                 auto_approve_commands: false,
                 stand_in_single_approval: false,
                 defer_interactive_forms: false,
@@ -506,7 +506,7 @@ printf '%s\n' '{{"id":2,"result":{{"goal":{paused}}}}}'
                 overload_continuation_params: json!({"threadId": "root-thread", "input": []}),
                 notifications: Some(notify_tx),
                 request_user_input_answers: None,
-                auto_approve_mcp_tool_calls: false,
+                mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
                 auto_approve_commands: false,
                 stand_in_single_approval: false,
                 defer_interactive_forms: false,
@@ -856,3 +856,46 @@ fn blocked_goal(turn_id: Value) -> Value {
 
 #[path = "turn_recovery_policy_tests.rs"]
 mod policy;
+
+#[test]
+fn interrupted_recovery_preserves_active_child_and_settled_native_outcomes() {
+    let child = json!({"id":"child-call","type":"collabAgentToolCall",
+        "tool":"spawnAgent","receiverThreadIds":["child"],
+        "agentsStates":{"child":{"status":"running"}}});
+    let mut thread = json!({"timelineLatestTurnId":"previous","turns":[
+        {"id":"previous","status":"interrupted","items":[child]},
+    ]});
+    let outcome = recovered_interrupted_turn("thread", "previous", &thread)
+        .unwrap()
+        .unwrap()
+        .outcome;
+    assert!(matches!(outcome, ExecutionOutcome::Cancelled { .. }));
+
+    thread["turns"][0]["items"][0]["agentsStates"]["child"]["status"] = json!("completed");
+    assert!(recovered_interrupted_turn("thread", "previous", &thread)
+        .unwrap()
+        .is_none());
+
+    thread["turns"][0]["timelineCompleted"] = json!(true);
+    let outcome = recovered_interrupted_turn("thread", "previous", &thread)
+        .unwrap()
+        .unwrap()
+        .outcome;
+    assert!(matches!(outcome, ExecutionOutcome::Cancelled { .. }));
+
+    thread["turns"][0]["status"] = json!("completed");
+    thread["turns"][0]["items"] = json!([
+        {"id":"answer","type":"agentMessage","text":"Persisted answer","phase":"final_answer"}
+    ]);
+    let outcome = recovered_interrupted_turn("thread", "previous", &thread)
+        .unwrap()
+        .unwrap()
+        .outcome;
+    assert!(matches!(
+        outcome, ExecutionOutcome::Completed { content } if content == "Persisted answer"
+    ));
+
+    // The newest turn need not have a persisted timeline item yet.
+    thread["timelineLatestTurnId"] = json!("newer");
+    assert!(recovered_interrupted_turn("thread", "previous", &thread).is_err());
+}

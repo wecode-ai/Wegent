@@ -14,7 +14,8 @@ pub(super) fn available(context: &SpaceMcpRequestContext) -> bool {
             && !identity.review
             && !identity.memory_review
             && !identity.readonly_worker
-            && identity.task_id == format!("stand-in-chat-{}-{suffix}", identity.user)
+            && (identity.task_id == format!("stand-in-chat-{}-{suffix}", identity.user)
+                || context.stand_in_private_conversation)
     })
 }
 
@@ -100,6 +101,13 @@ mod tests {
         role.stand_in.as_mut().unwrap().role = Some("reviewer".into());
         role.stand_in.as_mut().unwrap().task_id = "stand-in-chat-7-role-reviewer".into();
         assert!(available(&role));
+        role.stand_in.as_mut().unwrap().task_id =
+            format!("stand-in-chat-7-role-reviewer-session-{}", "a".repeat(64));
+        assert!(!available(&role));
+        role.stand_in_private_conversation = true;
+        assert!(available(&role));
+        role.stand_in.as_mut().unwrap().work = Some("external".into());
+        assert!(!available(&role));
         for restriction in [
             "work",
             "project",

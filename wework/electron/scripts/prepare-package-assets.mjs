@@ -168,6 +168,7 @@ await withTemporaryBuildDirectory({
           dataSchema: builderConfig.extraMetadata.weworkDataSchema,
           readableDataSchemas: builderConfig.extraMetadata.weworkReadableDataSchemas,
           teamAssignmentProtocol: 1,
+          turnQueueVersion: 2,
           afterStopPreparation: electronPackage.weworkAfterStopPreparation,
           sourceSha,
           channel: process.env.VITE_WEWORK_RELEASE_CHANNEL?.trim() || 'development',

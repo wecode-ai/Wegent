@@ -9,6 +9,7 @@ import { getLoadedDshUiModule, importDshUiModule } from './dshUiModules'
 import { DshSurfaceLoading } from './DshSurfaceLoading'
 
 interface DshRouteModuleProps {
+  active?: boolean
   onNavigate?: (path: string) => void
   search?: string
 }
@@ -24,10 +25,12 @@ function DshRouteModuleLoader({ module, ...props }: DshRouteModuleProps & { modu
 }
 
 export function DshRouteSurface({
+  active = true,
   route,
   search,
   workspaceTabId,
 }: {
+  active?: boolean
   route: WeworkDshRoute
   search: string
   workspaceTabId: string
@@ -51,7 +54,12 @@ export function DshRouteSurface({
   if (route.module) {
     return (
       <Suspense fallback={<DshSurfaceLoading testId="dsh-route-loading" />}>
-        <DshRouteModuleLoader module={route.module} onNavigate={onNavigate} search={search} />
+        <DshRouteModuleLoader
+          active={active}
+          module={route.module}
+          onNavigate={onNavigate}
+          search={search}
+        />
       </Suspense>
     )
   }
@@ -59,7 +67,7 @@ export function DshRouteSurface({
     <DshSlotSurface
       className="h-full min-h-0"
       entryId={route.id}
-      props={{ onNavigate, search }}
+      props={{ active, onNavigate, search }}
       slot={WEWORK_DSH_SLOTS.route}
       testId={`dsh-route-surface-${route.id}`}
     />

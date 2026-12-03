@@ -19,7 +19,7 @@ import {
   isGuidanceToolName,
 } from "./blocks/toolBlockKinds";
 import {
-  buildProcessingDisplayRows,
+  hasProcessingDisplayRows,
   isWebSearchToolName,
 } from "./blocks/toolBlockActivity";
 
@@ -258,8 +258,19 @@ export function getAssistantRenderProjection(
     presentation.content,
   );
   const hasContent = Boolean(presentation.content.trim());
+  const items = message.runtimeDisplayItems;
+  const firstTextIndex =
+    items?.findIndex((item) => item.type === "assistant_text") ?? -1;
+  const firstItem = items?.[firstTextIndex];
+  // Tool history followed by prose already has the default presentation order.
   const ordered =
-    (hasContent && blocks.length) || includeSearchSources
+    (hasContent &&
+      blocks.length &&
+      firstTextIndex >= 0 &&
+      items?.some(
+        (item, index) => index > firstTextIndex && item.type === "block",
+      )) ||
+    includeSearchSources
       ? getOrderedRuntimeDisplaySegments(
           message.runtimeDisplayItems,
           blocks,
@@ -282,9 +293,6 @@ export function getAssistantRenderProjection(
       (segment, index) =>
         index > firstProseIndex && segment.kind === "processing",
     );
-  const firstItem = message.runtimeDisplayItems?.find(
-    (item) => item.type === "assistant_text",
-  );
   const finalRegion: AssistantProseRegion = {
     id: firstItem?.id ?? message.id,
     content: presentation.content,
@@ -499,6 +507,8 @@ export function shouldShowAssistantThinkingIndicator({
   blocks: ProcessingBlock[];
   hasVisibleContent: boolean;
 }): boolean {
+  if (!isStreaming || hasVisibleContent) return false;
+
   // Completed guidance has no live indicator of its own.
   const pendingBlocks = blocks.filter(
     (block) =>
@@ -510,10 +520,5 @@ export function shouldShowAssistantThinkingIndicator({
   const hasTrailingCompletedText =
     lastBlock?.type === "text" &&
     (lastBlock.status === "done" || lastBlock.status === "error");
-  return (
-    isStreaming &&
-    !hasVisibleContent &&
-    (buildProcessingDisplayRows(pendingBlocks).length === 0 ||
-      hasTrailingCompletedText)
-  );
+  return hasTrailingCompletedText || !hasProcessingDisplayRows(pendingBlocks);
 }

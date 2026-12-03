@@ -1,0 +1,265 @@
+use super::*;
+use crate::runtime_work::handler::stand_in_role_delegation::{
+    delegation_metadata, denied, MAX_ROLE_TASKS,
+};
+
+impl RuntimeWorkRpcHandler {
+    pub(in crate::runtime_work::handler) async fn resolve_assistant_task_model(
+        &self,
+        user: i64,
+        name: &str,
+        provider: Option<&str>,
+        runtime: &str,
+    ) -> Result<Value, AppIpcError> {
+        let mut context = self.assistant_creation_context(user, "");
+        context.use_runtime_backend =
+            if let Some(connection) = self.backend_connection_snapshot()? {
+                Self::connected_runtime_user(&connection).await.ok() == Some(user)
+            } else {
+                false
+            };
+
+        let result = self
+            .control_resolve_model(
+                &context,
+                &json!({"name":name,"runtime":runtime,"provider":provider}),
+            )
+            .await?;
+        if result["resolution"] != "unique" || result["model"]["runtime"] != runtime {
+            return Err(AppIpcError::new(
+                "model_unavailable",
+                "Select a unique model on the task device",
+            ));
+        }
+        let model = &result["model"];
+        let selection = &model["selection"];
+        if model["source"] == "cloud" {
+            let options = &selection["options"];
+            return Ok(json!({
+                "runtime":runtime,"provider":"cloud_gateway","model_id":selection["modelName"],"source":"cloud",
+                "cloud_model":{"name":selection["modelName"],"type":selection["modelType"],
+                    "namespace":options["weworkCloudModelNamespace"],
+                    "resource_user_id":options["weworkCloudModelResourceUserId"].as_str().and_then(|id| id.parse::<u64>().ok())}
+            }));
+        }
+        if model["source"] != "runtime" {
+            return Err(AppIpcError::new(
+                "model_unavailable",
+                "Select a model available in the assistant runner catalog",
+            ));
+        }
+        Ok(
+            json!({"runtime":runtime,"provider":model["provider"],"model_id":selection["modelName"]}),
+        )
+    }
+
+    fn assistant_creation_context(&self, user: i64, task: &str) -> ControlContext {
+        ControlContext {
+            request: ExecutionRequest {
+                extra: serde_json::Map::from_iter([("user_id".into(), json!(user))]),
+                ..Default::default()
+            },
+            device_id: self.device_id.clone(),
+            task_id: task.to_owned(),
+            use_runtime_backend: true,
+        }
+    }
+
+    pub(super) async fn queue_remote_primary_task(
+        &self,
+        identity: &StandInMcpIdentity,
+        args: &Value,
+        actor: &RuntimeTaskLink,
+        caller_command: Option<&str>,
+        id: &str,
+        store: &LocalTaskStore,
+    ) -> Result<Value, AppIpcError> {
+        let device = required(&args["execution"], "deviceId")?;
+        if args["execution"]["projectSpace"]["store"] == "local" {
+            return Err(AppIpcError::new(
+                "invalid_creation_options",
+                "Local project spaces require their local executor",
+            ));
+        }
+        let sources = self.capture_delegated_read_sources(identity, args)?;
+        if !sources.is_empty() {
+            return Err(AppIpcError::new(
+                "remote_read_scope_unavailable",
+                "Selected connections can only be read on the assistant device",
+            ));
+        }
+        let connection = self.require_runtime_connection()?;
+        if Self::connected_runtime_user(&connection).await? != identity.user {
+            return Err(denied());
+        }
+        self.control_assert_device_available(
+            &self.assistant_creation_context(identity.user, &identity.task_id),
+            device,
+        )
+        .await?;
+        let request_id = required(args, "requestId")?;
+        let metadata = delegation_metadata(actor, "@owner", "@primary")?;
+        let root = required(&metadata, "root")?;
+        let owner = &actor.runtime_handle["executionRequest"]
+            [super::super::stand_in_proposal_continuations::OWNER];
+        let intent = json!({
+            "sourceDevice":self.device_id,"sourceTaskId":identity.task_id,"sourceRoute":self.cloud_device_id()?,
+            "backendUrl":connection.backend_url,"targetDevice":device,"ownerRequest":owner,"userId":identity.user,"roleId":"@primary","roleName":"Assistant",
+            "requestId":request_id,"title":required(args,"title")?,"message":required(args,"message")?,
+            "roleDelegation":metadata,"execution":args["execution"]
+        });
+        let reservation = self
+            .with_current_delegation_command(actor, caller_command, false, || {
+                store.reserve_stand_in_role_request(
+                    id,
+                    identity.user,
+                    root,
+                    &intent,
+                    MAX_ROLE_TASKS,
+                )
+            })
+            .await?;
+        let mut result = self.role_submission_response(
+            identity.user,
+            id,
+            &reservation,
+            reservation["alreadyAccepted"] == true,
+        );
+        result["conversationId"] = json!(crate::workbench_control::conversation_id(device, id));
+        Ok(result)
+    }
+
+    pub(super) async fn list_assistant_task_execution_options(
+        &self,
+        identity: &StandInMcpIdentity,
+        args: &Value,
+    ) -> Result<Value, AppIpcError> {
+        let kind = required(args, "kind")?;
+        let device = args["deviceId"].as_str().unwrap_or(&self.device_id);
+        let context = self.assistant_creation_context(identity.user, &identity.task_id);
+        if kind == "devices" {
+            self.verify_runtime_user(&json!({"userId":identity.user}))
+                .await?;
+            return self.control_list_devices(&context).await;
+        }
+        let payload = match kind {
+            "models" => json!({}),
+            "projects" => json!({"codeProjects":{"query":args["query"]}}),
+            _ => {
+                return Err(AppIpcError::new(
+                    "bad_request",
+                    "Unknown task execution option kind",
+                ));
+            }
+        };
+        if self.stand_in_device_runs_here(device) {
+            return match kind {
+                "projects" => self.control_list_projects(&payload["codeProjects"], true),
+                _ => self.runner_catalog().await,
+            };
+        }
+        let connection = self.require_runtime_connection()?;
+        if Self::connected_runtime_user(&connection).await? != identity.user {
+            return Err(denied());
+        }
+        self.control_assert_device_available(&context, device)
+            .await?;
+        let relay = super::super::stand_in_role_delegation::connect_role_relay(&connection).await?;
+        let result = relay
+            .request(device, "runtime.runner.catalog", payload)
+            .await;
+        relay.close().await;
+        result
+    }
+
+    pub(super) async fn start_assistant_project_task(
+        &self,
+        mut payload: Value,
+        project: &Value,
+        owner_request: Option<&RuntimeTaskLink>,
+    ) -> Result<Value, AppIpcError> {
+        let user = payload["origin"]["userId"].as_i64().ok_or_else(denied)?;
+        let id = required(&payload, "taskId")?.to_owned();
+        let context = self.assistant_creation_context(user, &id);
+        payload["deviceId"] = json!(self.device_id);
+        let origin = payload["origin"].clone();
+        if payload["executionRequest"]["standaloneChatWorkspace"] == true {
+            payload["standaloneChatWorkspace"] = json!(true);
+        }
+        if project["store"] == "backend" {
+            self.verify_runtime_user(&json!({"userId":user})).await?;
+        }
+        let binding = self
+            .control_prepare_creation_binding(
+                &context,
+                &json!({"project_space":project}),
+                &mut payload,
+            )
+            .await?;
+        let result = Box::pin(self.create_bound_assistant_project_task(
+            &context,
+            payload,
+            origin,
+            owner_request,
+        ))
+        .await;
+        if self.local_task_link(&id).is_none()
+            && !result.as_ref().is_ok_and(|value| value["accepted"] == true)
+        {
+            self.control_rollback_creation_binding(
+                &context,
+                binding.as_ref(),
+                &self.device_id,
+                &id,
+            )
+            .await?;
+        }
+        result
+    }
+
+    async fn create_bound_assistant_project_task(
+        &self,
+        context: &ControlContext,
+        mut payload: Value,
+        mut origin: Value,
+        owner_request: Option<&RuntimeTaskLink>,
+    ) -> Result<Value, AppIpcError> {
+        if payload["origin"]["projectStore"] == "cloud" {
+            // A saved binding alone can be written by a viewer. Materialization checks execution.
+            let fields = [
+                "taskId",
+                "deviceId",
+                "runtime",
+                "message",
+                "title",
+                "workspacePath",
+                "standaloneChatWorkspace",
+                "cloudProjectId",
+                "origin",
+            ];
+            let intent = Value::Object(
+                fields
+                    .into_iter()
+                    .filter_map(|field| {
+                        payload
+                            .get(field)
+                            .cloned()
+                            .map(|value| (field.to_owned(), value))
+                    })
+                    .collect(),
+            );
+            self.control_materialize_local(context, intent, true)
+                .await?;
+        }
+        origin["projectStore"] = payload["origin"]["projectStore"].clone();
+        origin["cloudProjectId"] = payload["cloudProjectId"].clone();
+        payload["origin"] = origin;
+        Box::pin(self.create_task_with_initial_permissions(
+            payload,
+            super::super::tasks::TaskStartInput::Other,
+            None,
+            owner_request,
+        ))
+        .await
+    }
+}

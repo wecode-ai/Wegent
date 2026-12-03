@@ -269,6 +269,109 @@ describe('ComponentUpdateManager', () => {
     expect(await readFile((await restarted.prepareStartup()).executor, 'utf8')).toBe('executor-v2')
   })
 
+  test('removes component blobs that the committed state no longer references', async () => {
+    const fixture = await createFixture()
+    const update = await createExecutorUpdate(fixture.root, 'executor-v3')
+    const fetch = componentFetch(update.manifest, update.assetName, update.archive)
+    const manager = createManager(fixture, fetch)
+
+    const blobs = join(fixture.data, 'managed-components', 'blobs', 'executor')
+    const superseded = join(blobs, 'a'.repeat(64))
+    await mkdir(superseded, { recursive: true })
+    await writeFile(join(superseded, 'payload'), 'superseded component')
+
+    expect(await manager.stageUpdateForApp(appVersion, 'beta')).toBe(true)
+    // Staging publishes blob directories before it commits the pending
+    // reference, so it must never sweep the directory it is writing into.
+    expect(await readdir(blobs)).toContain('a'.repeat(64))
+
+    await manager.prepareStartup()
+    await manager.confirmStartup()
+
+    const retained = update.manifest.components.executor.archiveSha256
+    expect(await readdir(blobs)).toContain(retained)
+    await expect(lstat(superseded)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  test('keeps the rollback component set until the activation settles', async () => {
+    const fixture = await createFixture()
+    const first = await createExecutorUpdate(fixture.root, 'executor-a')
+    const firstManager = createManager(
+      fixture,
+      componentFetch(first.manifest, first.assetName, first.archive)
+    )
+    expect(await firstManager.stageUpdateForApp(appVersion, 'beta')).toBe(true)
+    await firstManager.prepareStartup()
+    await firstManager.confirmStartup()
+
+    const second = await createExecutorUpdate(fixture.root, 'executor-b')
+    const manager = createManager(
+      fixture,
+      componentFetch(second.manifest, second.assetName, second.archive)
+    )
+    expect(await manager.stageUpdateForApp(appVersion, 'beta')).toBe(true)
+
+    const blobs = join(fixture.data, 'managed-components', 'blobs', 'executor')
+    const previous = first.manifest.components.executor.archiveSha256
+    const next = second.manifest.components.executor.archiveSha256
+    expect(await readdir(blobs)).toEqual(expect.arrayContaining([previous, next]))
+
+    await manager.prepareStartup()
+    expect(await readdir(blobs)).toEqual(expect.arrayContaining([previous, next]))
+
+    await manager.confirmStartup()
+    const settled = await readdir(blobs)
+    expect(settled).toContain(next)
+    expect(settled).not.toContain(previous)
+  })
+
+  test('measures and reclaims superseded blobs on demand', async () => {
+    const fixture = await createFixture()
+    const update = await createExecutorUpdate(fixture.root, 'executor-v3')
+    const manager = createManager(
+      fixture,
+      componentFetch(update.manifest, update.assetName, update.archive)
+    )
+    expect(await manager.stageUpdateForApp(appVersion, 'beta')).toBe(true)
+    await manager.prepareStartup()
+    await manager.confirmStartup()
+
+    const blobs = join(fixture.data, 'managed-components', 'blobs', 'executor')
+    const superseded = join(blobs, 'b'.repeat(64))
+    await mkdir(superseded, { recursive: true })
+    await writeFile(join(superseded, 'payload'), 'x'.repeat(2048))
+
+    expect(await manager.componentCacheUsage()).toEqual({ directories: 1, bytes: 2048 })
+    // Measuring is read-only: the caller decides whether to reclaim.
+    expect(await readdir(blobs)).toContain('b'.repeat(64))
+
+    expect(await manager.pruneCache()).toEqual({ directories: 1, bytes: 2048 })
+    await expect(lstat(superseded)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await manager.componentCacheUsage()).toEqual({ directories: 0, bytes: 0 })
+  })
+
+  test('defers measurement instead of claiming nothing is reclaimable', async () => {
+    const fixture = await createFixture()
+    const update = await createExecutorUpdate(fixture.root, 'executor-v3')
+    const manager = createManager(
+      fixture,
+      componentFetch(update.manifest, update.assetName, update.archive)
+    )
+    expect(await manager.stageUpdateForApp(appVersion, 'beta')).toBe(true)
+    // Leaves activationInProgress set, which is the same window a trial occupies.
+    await manager.prepareStartup()
+
+    expect(await manager.componentCacheUsage()).toEqual({
+      directories: 0,
+      bytes: 0,
+      deferred: true,
+    })
+    expect(await manager.pruneCache()).toEqual({ directories: 0, bytes: 0, deferred: true })
+
+    await manager.confirmStartup()
+    expect(await manager.componentCacheUsage()).toEqual({ directories: 0, bytes: 0 })
+  })
+
   test('downloads only changed plugin code and composes it with unchanged static resources', async () => {
     const fixture = await createFixture()
     const update = await createCorePluginUpdate(fixture.root, 'updated plugin code')

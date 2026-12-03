@@ -284,8 +284,12 @@ class ConnectorAppService:
         return ConnectorAppService._row_to_app(row)
 
     @staticmethod
-    def get_app_by_slug(db: Session, slug: str) -> ConnectorApp | None:
-        row = ConnectorAppService._find_row_by_slug(db, slug)
+    def get_app_by_slug(
+        db: Session, slug: str, *, include_inactive: bool = False
+    ) -> ConnectorApp | None:
+        row = ConnectorAppService._find_row_by_slug(
+            db, slug, include_inactive=include_inactive
+        )
         return ConnectorAppService._row_to_app(row) if row else None
 
     @staticmethod
@@ -459,18 +463,18 @@ class ConnectorAppService:
         return row
 
     @staticmethod
-    def _find_row_by_slug(db: Session, slug: str) -> Kind | None:
-        return (
-            db.query(Kind)
-            .filter(
-                Kind.kind == CONNECTOR_APP_KIND,
-                Kind.namespace == CONNECTOR_APP_NAMESPACE,
-                Kind.name == slug,
-                Kind.user_id == CONNECTOR_APP_USER_ID,
-                Kind.is_active,
-            )
-            .first()
+    def _find_row_by_slug(
+        db: Session, slug: str, *, include_inactive: bool = False
+    ) -> Kind | None:
+        query = db.query(Kind).filter(
+            Kind.kind == CONNECTOR_APP_KIND,
+            Kind.namespace == CONNECTOR_APP_NAMESPACE,
+            Kind.name == slug,
+            Kind.user_id == CONNECTOR_APP_USER_ID,
         )
+        if not include_inactive:
+            query = query.filter(Kind.is_active)
+        return query.first()
 
     @staticmethod
     def _payload(payload: ConnectorAppWrite, created_by: int) -> dict[str, Any]:

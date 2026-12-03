@@ -95,7 +95,8 @@ classify_path() {
       changed[wework_target]=true
       ;;
     backend/uv.lock | executor_manager/uv.lock | \
-      knowledge_engine/uv.lock | shared/uv.lock | \
+      knowledge_doc_converter/uv.lock | knowledge_engine/uv.lock | \
+      knowledge_runtime/uv.lock | shared/uv.lock | \
       wegent-cli/requirements.txt)
       changed[python]=true
       ;;

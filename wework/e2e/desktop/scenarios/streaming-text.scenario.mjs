@@ -86,7 +86,9 @@ export function createDesktopScenario({
   codexSqliteHome,
   workspacePath,
   beforeSubagentOutput,
+  verifyInterruptedSubagent,
   subagentTextRelease,
+  cloud,
 }) {
   const completion = createStreamingCompletionChecks({ resultDir, uiTimeoutMs })
   const oversizedEvent = createOversizedEventChecks({ resultDir, uiTimeoutMs })
@@ -193,6 +195,7 @@ export function createDesktopScenario({
 
   return {
     cleanup() {
+      releaseSubagentCompletion()
       backgroundWindowRefresh.cleanup()
       completion.cleanup()
       oversizedEvent.cleanup()
@@ -559,6 +562,16 @@ export function createDesktopScenario({
     },
 
     async verify(control) {
+      if (cloud && verifyInterruptedSubagent) {
+        await cloud.openProject()
+        active = true
+        try {
+          await verifyInterruptedSubagent(control)
+        } finally {
+          active = false
+        }
+        return
+      }
       await selectWorkbenchTheme(control, { timeoutMs: uiTimeoutMs })
       active = true
       await control.command('setLocalStorageItem', 'body', {
@@ -590,10 +603,17 @@ export function createDesktopScenario({
         return
       }
 
+      if (verifyInterruptedSubagent) {
+        await verifyInterruptedSubagent(control)
+        active = false
+        return
+      }
+
       const checks = new Map([
         [
           'streaming-content',
           async control => {
+            await guidanceOrder.verifyStoppedQuestion(control)
             await oversizedEvent.verify(control)
             await completion.verify(control)
             assert.match(

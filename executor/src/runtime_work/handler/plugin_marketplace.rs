@@ -28,7 +28,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn list_configured_marketplaces(&self) -> Result<Value, AppIpcError> {
-        let _guard = codex_app_server_restart_gate().lock().await;
+        let _guard = codex_app_server_restart_gate().write().await;
         let config = self.read_marketplace_config().await?;
         configured_marketplace_entries(&config, &crate::agents::wework_codex_home())
     }
@@ -62,7 +62,7 @@ impl RuntimeWorkRpcHandler {
             .codex_app_server
             .read_git_marketplace_versions(&name, source, reference, &sparse_paths)
             .await;
-        let _guard = codex_app_server_restart_gate().lock().await;
+        let _guard = codex_app_server_restart_gate().write().await;
         let current = self.read_marketplace_config().await?;
         confirmed_marketplace_source(&current, &name, &source_revision)?;
         let versions = preview.map_err(marketplace_management_error)?;
@@ -112,7 +112,7 @@ impl RuntimeWorkRpcHandler {
         };
         let mut reviewed = {
             let _marketplace = self.bundled_plugin_marketplace_reconciliation.lock().await;
-            let _native = codex_app_server_restart_gate().lock().await;
+            let _native = codex_app_server_restart_gate().write().await;
             let (_, installed) = read_installations().await?;
             confirm_marketplace_plugins(&installed, confirmed)?;
             confirm_marketplace_installations_revision(&installed, &installations_revision)?;
@@ -126,7 +126,7 @@ impl RuntimeWorkRpcHandler {
         loop {
             let config = {
                 let _marketplace = self.bundled_plugin_marketplace_reconciliation.lock().await;
-                let _native = codex_app_server_restart_gate().lock().await;
+                let _native = codex_app_server_restart_gate().write().await;
                 let (config, installed) = read_installations().await?;
                 confirm_reviewed_marketplace_packages(&reviewed, &installed)?;
                 if reviewed.is_empty() {
@@ -172,7 +172,7 @@ impl RuntimeWorkRpcHandler {
                 }
             }
             let _marketplace = self.bundled_plugin_marketplace_reconciliation.lock().await;
-            let _native = codex_app_server_restart_gate().lock().await;
+            let _native = codex_app_server_restart_gate().write().await;
             let (_, installed) = read_installations().await?;
             confirm_reviewed_marketplace_packages(&reviewed, &installed)?;
             self.codex_app_server
@@ -991,11 +991,21 @@ mod tests {
     }
 
     #[test]
-    fn marketplace_listing_keeps_healthy_sources_when_one_inventory_fails() {
+    fn marketplace_listing_keeps_healthy_plugins_and_sources_when_one_inventory_fails() {
         let home = tempfile::tempdir().unwrap();
         let cache = home.path().join("plugins/cache");
         fs::create_dir_all(&cache).unwrap();
         fs::write(cache.join("broken"), "not a directory").unwrap();
+        for version in ["2.0.0", "10.0.0", "11-custom"] {
+            fs::create_dir_all(cache.join("healthy/ambiguous").join(version)).unwrap();
+        }
+        let healthy_package = cache.join("healthy/second/1.0.0/.codex-plugin");
+        fs::create_dir_all(&healthy_package).unwrap();
+        fs::write(
+            healthy_package.join("plugin.json"),
+            r#"{"name":"second","version":"1.0.0"}"#,
+        )
+        .unwrap();
         let config = json!({
             "config": {"plugins": {"first@broken": {"enabled": true}, "second@healthy": {"enabled": true}}},
             "layers": [{"name": {"type": "user"}, "config": {"marketplaces": {
@@ -1009,7 +1019,10 @@ mod tests {
         assert_eq!(sources[0]["id"], "broken");
         assert!(sources[0]["installed"].is_null());
         assert_eq!(sources[1]["id"], "healthy");
-        assert_eq!(sources[1]["installed"][0]["id"], "second@healthy");
+        assert_eq!(sources[1]["installed"][0]["id"], "ambiguous@healthy");
+        assert!(sources[1]["installed"][0]["version"].is_null());
+        assert_eq!(sources[1]["installed"][1]["id"], "second@healthy");
+        assert_eq!(sources[1]["installed"][1]["version"], "1.0.0");
     }
 
     #[test]

@@ -134,6 +134,7 @@ fn the_final_text_prefers_the_runtime_value() {
 #[derive(Clone, Default)]
 struct RecordingTransaction {
     queries: Arc<Mutex<Vec<(String, usize)>>>,
+    record_writes: bool,
 }
 
 impl RecordingTransaction {
@@ -152,13 +153,16 @@ impl RecordingTransaction {
 }
 
 impl MysqlTransaction for RecordingTransaction {
-    async fn execute<S, A>(&mut self, _: S, _: A) -> MysqlResult<MysqlExecution>
+    async fn execute<S, A>(&mut self, sql: S, args: A) -> MysqlResult<MysqlExecution>
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
     {
+        if self.record_writes {
+            self.record(sql, &args);
+        }
         Ok(MysqlExecution {
-            rows_affected: 0,
+            rows_affected: u64::from(self.record_writes),
             last_insert_id: 0,
         })
     }
@@ -216,13 +220,7 @@ fn runtime_identity(payload: Value) -> RuntimeIdentity<'static> {
 }
 
 #[tokio::test]
-async fn a_projection_reads_the_execution_twice_before_the_chat_projection() {
-    // The Source resolves the execution in `_project_chat_runtime_event_sync`
-    // and `handle_runtime_event` re-reads it. A missing streaming activity
-    // then falls back to `_open_activity_from_execution`, which resolves the
-    // device aliases for the current owner and reads the execution with the
-    // owner predicate (`project_chat/service.py:1384`, `:1637`, `:987`).
-    // Every one of those reads is an observable dependency.
+async fn a_projection_reuses_the_owner_scoped_execution_read() {
     let recorder = RecordingTransaction::default();
     let mut transaction = recorder.clone();
     let identity = runtime_identity(json!({"taskId": "runtime-958444342"}));
@@ -242,54 +240,19 @@ async fn a_projection_reads_the_execution_twice_before_the_chat_projection() {
         .iter()
         .map(|(sql, _)| sql.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(queries.len(), 7, "{statements:#?}");
-    // identity, owner-scoped execution, identity again, execution again.
-    assert!(statements[0].contains("FROM kinds"), "{}", statements[0]);
-    // A legacy transport identity keeps the full owned-Device scan: no
-    // `kinds.id` narrowing, one bound owner parameter.
-    assert!(!statements[0].contains("AND kinds.id"), "{}", statements[0]);
-    assert!(!statements[2].contains("AND kinds.id"), "{}", statements[2]);
-    assert!(
-        statements[1].contains("FROM loop_item_executions"),
-        "{}",
-        statements[1]
-    );
-    assert!(
-        statements[1].contains("executor_owner_user_id = ?"),
-        "{}",
-        statements[1]
-    );
-    assert!(statements[2].contains("FROM kinds"), "{}", statements[2]);
-    assert_eq!(statements[1], statements[3]);
-    // streaming candidate, then the `_open_activity_from_execution` fallback:
-    // owner-scoped identity resolution plus the owner-filtered
-    // `include_initial_manager` read.
-    assert!(
-        statements[4].contains("FROM project_chat_messages"),
-        "{}",
-        statements[4]
-    );
-    assert!(statements[5].contains("FROM kinds"), "{}", statements[5]);
-    assert!(
-        statements[6].contains("FROM loop_item_executions"),
-        "{}",
-        statements[6]
-    );
-    assert!(
-        statements[6].contains("executor_owner_user_id = ?"),
-        "the fallback binds the socket call's owner: {}",
-        statements[6]
-    );
-    assert!(
-        !statements[6].to_uppercase().contains("LIMIT"),
-        "the fallback keeps `query.all()` without LIMIT: {}",
-        statements[6]
-    );
-    // identity (1), owner execution (3), identity (1), owner execution (3),
-    // candidate (2), fallback identity (1), fallback execution (3).
+    assert_eq!(queries.len(), 5, "{statements:#?}");
+    assert!(statements[0].contains("FROM kinds"));
+    assert!(!statements[0].contains("AND kinds.id"));
+    assert!(statements[1].contains("FROM loop_item_executions"));
+    assert!(statements[1].contains("executor_owner_user_id = ?"));
+    assert!(statements[2].contains("FROM project_chat_messages"));
+    assert!(statements[3].contains("FROM kinds"));
+    assert!(statements[4].contains("FROM loop_item_executions"));
+    assert!(statements[4].contains("executor_owner_user_id = ?"));
+    assert!(!statements[4].to_uppercase().contains("LIMIT"));
     assert_eq!(
         queries.iter().map(|(_, args)| *args).collect::<Vec<_>>(),
-        vec![1, 3, 1, 3, 2, 1, 3]
+        vec![1, 3, 2, 1, 3]
     );
 }
 
@@ -314,13 +277,12 @@ async fn a_record_route_without_its_row_returns_none_before_the_stream() {
     .expect("the projection runs");
     assert!(projected.is_none());
     let queries = recorder.queries();
-    assert_eq!(queries.len(), 5, "{:?}", queries);
-    // Every identity read on the record route is the narrow
-    // `filter_by(id=record_id)` shape from the Source: the base owned-Device
-    // query plus `AND kinds.id = ?`, binding (owner, record id). The first
-    // two calls (`project_in_transaction`) and the chat projection's read all
-    // narrow, so the per-event read count is unchanged.
-    for index in [0usize, 2, 4] {
+    assert_eq!(queries.len(), 3, "{queries:?}");
+    assert!(queries[1].0.contains("FROM loop_item_executions"));
+    assert!(queries[1].0.contains("executor_owner_user_id = ?"));
+    // The execution lookup and chat projection both narrow device reads to
+    // the owner and record ID.
+    for index in [0, 2] {
         assert!(
             queries[index].0.contains("FROM kinds"),
             "{}",
@@ -495,6 +457,63 @@ fn goal_thread_and_turn_events_never_bind_the_execution() {
     ] {
         assert!(!non_binding_runtime_event(event), "{event}");
     }
+}
+
+#[tokio::test]
+async fn child_activity_advances_the_sequence_without_binding_its_turn() {
+    let mut transaction = RecordingTransaction {
+        record_writes: true,
+        ..Default::default()
+    };
+    let mut row = execution_row(Some("runtime-9"), "{}");
+    row.last_event_seq = Some(5);
+    let child = json!({"eventSeq": 10, "subtaskId": "child-turn"});
+    let child = RuntimeIdentity {
+        event_name: "response.subagent.activity",
+        runtime_task_id: "runtime-9".into(),
+        payload: &child,
+    };
+    let mut messages = Vec::new();
+    let updated = handle_runtime_event(
+        &mut transaction,
+        &crate::TestActivities,
+        &row,
+        &child,
+        &mut messages,
+    )
+    .await
+    .unwrap()
+    .expect("sequenced child activity advances the aggregate watermark");
+    assert_eq!(updated.last_event_seq, Some(10));
+    assert_eq!(updated.status, row.status);
+    assert_eq!(updated.version, row.version);
+    assert!(messages.is_empty());
+    assert_eq!(transaction.queries().len(), 1);
+    assert!(
+        transaction.queries()[0]
+            .0
+            .starts_with("UPDATE loop_item_executions SET last_event_seq=? WHERE")
+    );
+
+    let completion = json!({"eventSeq": 8, "subtaskId": "previous-turn"});
+    let completion = RuntimeIdentity {
+        event_name: "response.completed",
+        runtime_task_id: "runtime-9".into(),
+        payload: &completion,
+    };
+    assert!(
+        handle_runtime_event(
+            &mut transaction,
+            &crate::TestActivities,
+            &updated,
+            &completion,
+            &mut messages,
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(transaction.queries().len(), 1);
 }
 
 /// `_open_activity_from_execution`'s read carries the socket call's owner and
@@ -972,3 +991,23 @@ fn reconciled_candidate_returns_the_real_linked_activity() {
 
 #[path = "source_contract_tests.rs"]
 mod source_contract_tests;
+
+#[test]
+fn only_manager_cancellation_propagates_to_its_dispatch() {
+    for (task, status, expected) in [
+        ("queue-6-manager-initial", "cancelled", true),
+        ("queue-6-manager-initial", "completed", false),
+        ("queue-6", "cancelled", false),
+    ] {
+        let envelope = json!({
+            "event": if status == "cancelled" { "response.incomplete" } else { "response.completed" },
+            "payload": { "taskId": task, "data": { "type": status } }
+        });
+        assert_eq!(
+            RuntimeIdentity::parse(&envelope)
+                .unwrap()
+                .cancels_initial_manager(),
+            expected
+        );
+    }
+}

@@ -264,11 +264,12 @@ async fn codex_app_server_engine_drives_thread_and_turn_over_json_rpc() {
     assert_eq!(messages[2]["params"]["model"], "gpt-5");
     assert_eq!(messages[2]["params"]["cwd"], "/tmp/wegent/project");
     assert_eq!(messages[2]["params"]["permissions"], ":danger-full-access");
+    assert_eq!(messages[2]["params"]["approvalsReviewer"], "auto_review");
     assert_eq!(
         messages[2]["params"]["approvalPolicy"],
         json!({
             "granular": {
-                "sandbox_approval": false,
+                "sandbox_approval": true,
                 "rules": false,
                 "skill_approval": false,
                 "request_permissions": false,
@@ -303,11 +304,12 @@ async fn codex_app_server_engine_drives_thread_and_turn_over_json_rpc() {
         json!({"type": "text", "text": "implement feature", "text_elements": []})
     );
     assert_eq!(messages[3]["params"]["permissions"], ":danger-full-access");
+    assert_eq!(messages[3]["params"]["approvalsReviewer"], "auto_review");
     assert_eq!(
         messages[3]["params"]["approvalPolicy"],
         json!({
             "granular": {
-                "sandbox_approval": false,
+                "sandbox_approval": true,
                 "rules": false,
                 "skill_approval": false,
                 "request_permissions": false,
@@ -1847,12 +1849,18 @@ if [ -f "$CODEX_HOME/auth.json" ]; then
 else
   auth_state='absent'
 fi
+auth_store='persistent'
+for argument in "$@"; do
+  if [ "$argument" = 'cli_auth_credentials_store="ephemeral"' ]; then
+    auth_store='ephemeral'
+  fi
+done
 if [ -n "$WEGENT_CODEX_BROWSER_MCP_AUTHORIZATION" ]; then
   browser_auth='present'
 else
   browser_auth='absent'
 fi
-printf '%s %s %s\n' "$process_count" "$auth_state" "$browser_auth" >> "$AUTH_LOG_PATH"
+printf '%s %s %s %s\n' "$process_count" "$auth_state" "$browser_auth" "$auth_store" >> "$AUTH_LOG_PATH"
 thread_loaded=0
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$LOG_PATH"
@@ -1874,7 +1882,7 @@ while IFS= read -r line; do
           printf '%s\n' '{{"method":"thread/goal/updated","params":{{"threadId":"thread-1","goal":{{"status":"complete"}}}}}}'
           printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"thread-1","turn":{{"id":"goal-turn","status":"completed"}}}}}}'
         fi
-        printf '{{"id":%s,"result":{{"modelProvider":"~","thread":{{"id":"thread-1","modelProvider":"~"}}}}}}\n' "$request_id"
+        printf '{{"id":%s,"result":{{"modelProvider":"~","approvalsReviewer":"auto_review","activePermissionProfile":{{"id":":danger-full-access"}},"thread":{{"id":"thread-1","modelProvider":"~"}}}}}}\n' "$request_id"
       fi
       ;;
     *'"method":"thread/start"'*)
@@ -2521,7 +2529,7 @@ fn cloud_config_fallback_fixture(name: &str) -> CloudConfigFallbackFixture {
     let wework_codex_home = unique_dir(&format!("cloud-config-{name}-wework-codex"));
     let executor_home = unique_dir(&format!("cloud-config-{name}-executor"));
     fs::write(
-        user_codex_home.join("auth.json"),
+        wework_codex_home.join("auth.json"),
         br#"{"auth_mode":"chatgpt"}"#,
     )
     .unwrap();
@@ -2582,7 +2590,9 @@ fn assert_cloud_config_fallback_auth_states(path: &Path) {
     let first = lines[0].split_whitespace().collect::<Vec<_>>();
     let second = lines[1].split_whitespace().collect::<Vec<_>>();
     assert_eq!(&first[..2], &["1", "present"]);
-    assert_eq!(&second[..2], &["2", "absent"]);
+    assert_eq!(&second[..2], &["2", "present"]);
+    assert_eq!(first.get(3), Some(&"persistent"));
+    assert_eq!(second.get(3), Some(&"ephemeral"));
     assert_eq!(
         first.get(2),
         second.get(2),

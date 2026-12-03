@@ -1,13 +1,15 @@
 import { Button as ControlButton } from '../markdown/Button'
 import {
+  useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
   type TransitionEvent as ReactTransitionEvent,
 } from 'react'
-import { Check, Copy, Pencil } from 'lucide-react'
+import { Check, CircleAlert, Copy, Pencil } from 'lucide-react'
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import { useMarkdownServices } from '../markdown/MarkdownServices'
 import { useConversationTranslation } from './ConversationTranslation'
+import { useToolInteractionServices } from './ToolInteractionServices'
 
 function ForkTurnIcon() {
   return (
@@ -83,30 +85,58 @@ export function MessageHoverActions({
 }) {
   const { t } = useConversationTranslation()
   const { copyText } = useMarkdownServices()
-  const [copied, setCopied] = useState(false)
+  const { onOutputAction } = useToolInteractionServices()
+  const [copyFeedback, setCopyFeedback] = useState<{
+    status: 'idle' | 'copied' | 'failed'
+    generation: number
+  }>({ status: 'idle', generation: 0 })
+  const copyRequest = useRef(0)
   const [forking, setForking] = useState(false)
-  const [resetCopiedAfterHide, setResetCopiedAfterHide] = useState(false)
-  const [observed, setObserved] = useState({ visible, copied })
+  const [observedVisible, setObservedVisible] = useState(visible)
   const time = formatMessageTime(message.createdAt, t)
+  const copyStatus = copyFeedback.status
+  const copied = copyStatus === 'copied'
+  const failed = copyStatus === 'failed'
+  const copyLabel = t(
+    failed
+      ? 'message_actions.copy_failed'
+      : copied
+        ? 'message_actions.copied'
+        : 'message_actions.copy_message'
+  )
 
-  if (observed.visible !== visible || observed.copied !== copied) {
-    setObserved({ visible, copied })
-    if (!visible && copied) setResetCopiedAfterHide(true)
+  if (observedVisible !== visible) {
+    setObservedVisible(visible)
+    if (visible) {
+      // Reopening invalidates pending feedback even if the hide transition was interrupted.
+      setCopyFeedback(current => ({ status: 'idle', generation: current.generation + 1 }))
+    }
   }
 
-  const handleCopy = (event: ReactMouseEvent<HTMLButtonElement>) => {
+  const handleCopy = async (event: ReactMouseEvent<HTMLButtonElement>) => {
     if (event.detail > 0) {
       event.currentTarget.blur()
     }
-    void copyText(copyContent).then(() => {
-      setCopied(true)
-      setResetCopiedAfterHide(false)
-    })
-  }
-
-  const handleLeaveActions = () => {
-    if (copied) {
-      setResetCopiedAfterHide(true)
+    const request = ++copyRequest.current
+    const generation = copyFeedback.generation
+    let status: 'copied' | 'failed' = 'copied'
+    try {
+      await copyText(copyContent)
+    } catch {
+      status = 'failed'
+    }
+    if (visible && request === copyRequest.current) {
+      setCopyFeedback(current =>
+        current.generation === generation ? { status, generation } : current
+      )
+    }
+    if (
+      status === 'copied' &&
+      message.role === 'assistant' &&
+      message.status === 'done' &&
+      copyContent.trim()
+    ) {
+      onOutputAction?.('copy', 'assistant_message')
     }
   }
 
@@ -114,13 +144,12 @@ export function MessageHoverActions({
     if (
       event.target !== event.currentTarget ||
       event.propertyName !== 'opacity' ||
-      !resetCopiedAfterHide
+      visible
     ) {
       return
     }
 
-    setResetCopiedAfterHide(false)
-    setCopied(false)
+    setCopyFeedback(current => ({ status: 'idle', generation: current.generation + 1 }))
   }
 
   const copyAction = (
@@ -131,18 +160,23 @@ export function MessageHoverActions({
       <ControlButton variant="unstyled"
         type="button"
         data-testid="copy-message-button"
-        onClick={handleCopy}
-        title={t('message_actions.copy')}
+        onClick={event => void handleCopy(event)}
+        title={failed ? copyLabel : t('message_actions.copy')}
         className={[
           'flex h-6 w-6 items-center justify-center rounded-md transition-colors',
           copied
             ? 'bg-text-primary text-background/70 shadow-sm hover:bg-text-primary/90 hover:text-background/80'
             : 'text-text-muted hover:bg-muted hover:text-text-secondary',
         ].join(' ')}
-        aria-label={t(copied ? 'message_actions.copied' : 'message_actions.copy_message')}
+        aria-label={copyLabel}
       >
         {copied ? (
           <Check data-testid="copy-message-success-icon" className="h-4 w-4" strokeWidth={2.2} />
+        ) : failed ? (
+          <CircleAlert
+            data-testid="copy-message-failure-icon"
+            className="h-3.5 w-3.5 text-destructive"
+          />
         ) : (
           <Copy data-testid="copy-message-icon" className="h-3.5 w-3.5" />
         )}
@@ -151,7 +185,10 @@ export function MessageHoverActions({
         data-testid="copy-message-label"
         className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 -translate-x-1/2 whitespace-nowrap rounded-md border border-border bg-base px-1.5 py-0.5 text-xs text-text-secondary opacity-0 shadow-sm transition-opacity group-hover/copy:opacity-100"
       >
-        {t('message_actions.copy')}
+        {failed ? copyLabel : t('message_actions.copy')}
+      </span>
+      <span role="status" className="sr-only">
+        {copyStatus === 'idle' ? '' : copyLabel}
       </span>
     </span>
   )
@@ -231,7 +268,6 @@ export function MessageHoverActions({
   return (
     <div
       data-testid="message-hover-actions"
-      onMouseLeave={handleLeaveActions}
       onTransitionEnd={handleActionsTransitionEnd}
       className={[
         'flex min-h-5 select-none items-center gap-1 text-xs text-text-muted transition-opacity duration-150',

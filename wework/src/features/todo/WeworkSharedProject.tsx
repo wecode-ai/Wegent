@@ -1,3 +1,4 @@
+import { reportInvitedIssueViewed } from '@/telemetry/businessEvents'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { createWeworkProjectSession } from './weworkProjectSession'
 
@@ -55,6 +56,7 @@ import { SharedIssueSourceButton } from './SharedIssueSourceButton'
 import { getRuntimeWorkDeviceNamesById, getWorkbenchDeviceNamesById } from '@/lib/workbench-device'
 import { runtimeConversationKey } from '@/features/workbench/runtimeConversationCache'
 import { findRuntimeTask } from '@/features/workbench/workbenchRuntimeHelpers'
+import { WORKSPACE_TAB_LIST_ID } from '@/features/workspace-tabs/workspaceTabs'
 import { isRuntimeTaskExecutionRunning } from '@/features/workbench/runtimeTaskLifecycle/projection'
 import { AiChatModal } from './AiChatModal'
 import { CloudTodoBoardCard, type CloudTodoBoardTaskBinding } from './CloudTodoBoardCard'
@@ -240,6 +242,11 @@ export function WeworkSharedProject({
   const projectHost = useMemo<CollaborationHostAdapter>(
     () => ({
       settingsPages: DesktopProjectSettingsPages,
+      issueCreateDialog: {
+        suspended: workspaceActive === false,
+        persistentElements: [`#${WORKSPACE_TAB_LIST_ID}`],
+      },
+      onInvitedIssueViewed: reportInvitedIssueViewed,
       renderBoardToolbarAction: onOpenProjectConversation
         ? () => (
             <Tooltip label={t('workbench.project_space_chat.open')} side="bottom">
@@ -350,6 +357,7 @@ export function WeworkSharedProject({
     }),
     [
       session,
+      workspaceActive,
       personalIssue,
       focusedItemId,
       devices,
@@ -677,7 +685,15 @@ export function WeworkSharedProject({
         taskComposer?.issue.id === issue.id ? (taskComposer.address?.taskId ?? null) : null
       }
       aitableApi={project.task_provider === 'dingtalk_aitable' ? services.aitableApi : undefined}
-      existingTaskSource={runtimePort ? { work: runtimeWork, port: runtimePort } : undefined}
+      existingTaskSource={
+        runtimePort
+          ? {
+              work: runtimeWork,
+              loadCloudWork: services.cloudBackgroundApi?.listRuntimeWork,
+              port: runtimePort,
+            }
+          : undefined
+      }
       onCreateTask={onCreateTask}
       onDelete={onDelete}
       deleteLabel={createCollaborationTranslator(locale)('todo.archive_issue')}
@@ -732,6 +748,7 @@ export function WeworkSharedProject({
       label={createCollaborationTranslator(locale)('todo.issue_details')}
       conversation={taskComposer?.issue.id === context.issue.id ? conversationPanel : null}
       conversationKey={taskComposer?.conversationKey}
+      openRequestKey={focusedItemId === context.issue.id ? focusedCommentRequestKey : undefined}
       onClose={() => {
         closeTaskConversation()
         context.onClose()

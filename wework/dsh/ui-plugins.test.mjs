@@ -4,17 +4,22 @@ import test from 'node:test'
 import vm from 'node:vm'
 
 const packages = [
+  'browser-runtime',
   'conversation-export',
   'ui-core-apps',
   'ui-core-settings',
   'ui-plugin-center',
   'ui-applications',
+  'ui-collaboration-exp',
   'ui-automations',
+  'ui-reply-predictions',
   'ui-cloud-work',
   'ui-home-focus',
   'ui-home-developer',
+  'ui-process-explorer',
   'ui-git',
   'ui-outputs',
+  'ui-feedback',
 ]
 
 async function loadPlugin(packageName) {
@@ -89,7 +94,18 @@ test('core apps are contributed through wework.app', async () => {
 test('core settings are metadata-driven DSH pages', async () => {
   const { injections, registrations } = await registrationsOf('ui-core-settings')
   assert.deepEqual(injections, ['wework.settings.page'])
-  assert.equal(registrations.length, 18)
+  assert.equal(registrations.length, 15)
+  for (const [owner, id] of [
+    ['browser-runtime', 'browser'],
+    ['ui-plugin-center', 'plugins'],
+    ['ui-cloud-work', 'connections'],
+  ]) {
+    const owned = (await registrationsOf(owner)).registrations.find(
+      entry => entry.options.name === 'wework.settings.page' && entry.options.id === id
+    )
+    assert.equal(owned?.descriptor.module, `plugins/wework-ui-${id}-settings.js`)
+    assert.ok(!registrations.some(entry => entry.options.id === id))
+  }
   assert.equal(registrations[0].descriptor.path, '/settings')
   assert.equal(registrations[0].descriptor.module, 'plugins/wework-ui-core-settings.js')
   assert.equal(registrations.at(-1).descriptor.module, 'plugins/wework-ui-core-settings.js')
@@ -181,7 +197,7 @@ test('Git contributes UI only through generic positional extension points', asyn
   ])
 })
 
-test('outputs contributes the non-Git conversation summary', async () => {
+test('outputs contributes a summary section regardless of Git repository detection', async () => {
   const { injections, registrations } = await registrationsOf('ui-outputs')
   assert.deepEqual(injections, ['wework.conversation.summary'])
   assert.equal(registrations.length, 1)
@@ -193,10 +209,12 @@ test('outputs contributes the non-Git conversation summary', async () => {
   assert.deepEqual(JSON.parse(JSON.stringify(registrations[0].descriptor.requiredHostServices)), [
     'wework.conversation.outputs',
   ])
-  assert.deepEqual(JSON.parse(JSON.stringify(registrations[0].descriptor.when)), {
-    key: 'workspace.isGitRepository',
-    equals: false,
-  })
+  assert.equal(registrations[0].descriptor.presentation, 'section')
+  assert.equal(
+    registrations[0].descriptor.when,
+    undefined,
+    'Outputs must remain eligible when Git repository detection is false, true, or unknown'
+  )
 })
 
 test('workbench modes contribute mutually exclusive home implementations', async () => {

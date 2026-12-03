@@ -16,7 +16,7 @@ import {
   type ComponentType,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { createIndependentIssueDraft } from './independentIssueDraft'
+import { createIndependentIssueDraft, issueAssigneeKey } from './independentIssueDraft'
 import { ChevronUp, Folder } from 'lucide-react'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationProject } from '../types'
@@ -25,7 +25,6 @@ import { DialogForm } from '../controls/DialogForm'
 import { usePersonalIssueTranslation } from './personalIssueMessages'
 import {
   type IndependentIssue,
-  type IndependentIssueInput,
   type IssueCreationInput,
   type PersonalIssuesApi,
   type TaskIssueShareDraft,
@@ -33,7 +32,6 @@ import {
 import { TaskIssueShareExcerpts } from './TaskIssueShareExcerpts'
 import { IssueParticipantPicker } from './IssueParticipantPicker'
 import { IssueProjectSelect } from './IssueProjectSelect'
-import { participantKey, resourceInvitations, type IssueParticipant } from './issueParticipants'
 
 export type IssueShareFiles = ComponentType<{
   files: File[]
@@ -114,23 +112,19 @@ export function IndependentIssueEditor({
   const [shareFiles, setShareFiles] = useState<File[]>([])
   const [conversationFileIds, setConversationFileIds] = useState<string[]>([])
   const canSelectProject = allowProjectSelection ?? !issue
-  const [draftOwner, setDraftOwner] = useState(() => ({
+  const createDraftOwner = () => ({
     api,
     userId,
     issueId: issue?.id,
-    model: createIndependentIssueDraft(issue, userId, shareDraft?.title),
-  }))
+    model: createIndependentIssueDraft(issue, userId, shareDraft),
+  })
+  const [draftOwner, setDraftOwner] = useState(createDraftOwner)
   if (
     draftOwner.api !== api ||
     draftOwner.userId !== userId ||
     (!shareDraft && !allowProjectSelection && draftOwner.issueId !== issue?.id)
   )
-    setDraftOwner({
-      api,
-      userId,
-      issueId: issue?.id,
-      model: createIndependentIssueDraft(issue, userId, shareDraft?.title),
-    })
+    setDraftOwner(createDraftOwner())
   const model = draftOwner.model
   const subscribe = useCallback(
     (listener: () => void) =>
@@ -144,12 +138,13 @@ export function IndependentIssueEditor({
       ),
     [model, onDirtyChange, selectedExcerpts.length, shareFiles.length, conversationFileIds.length]
   )
-  const { draft, people, projectId, projectStatus } = useSyncExternalStore(
-    subscribe,
-    model.getSnapshot,
-    model.getSnapshot
-  )
-  const { setDraft, setPeople, setProjectId, setProjectStatus } = model
+  const {
+    draft,
+    people,
+    projectId: selectedProjectId,
+    projectStatus: selectedStatus,
+  } = useSyncExternalStore(subscribe, model.getSnapshot, model.getSnapshot)
+  const { setField: set, setPeople, setAssignee, setProjectId, setProjectStatus } = model
   const owner = issue?.creator_id ?? userId
   const loadProjects = useCallback(() => api.projects(), [api])
   const {
@@ -164,42 +159,16 @@ export function IndependentIssueEditor({
       project.access_role !== 'Viewer' &&
       (!shareDraft || project.project_store === 'backend')
   )
-  const project = projects.find(row => String(row.id) === projectId)
+  const project = projects.find(row => String(row.id) === selectedProjectId)
   const statuses = project?.board_config?.statuses ?? []
-  const set = <K extends keyof IndependentIssueInput>(key: K, value: IndependentIssueInput[K]) =>
-    setDraft(previous => ({ ...previous, [key]: value }))
-  const changePeople = (next: IssueParticipant[]) => {
-    setPeople(next)
-    setDraft(previous => ({
-      ...previous,
-      participants: next
-        .filter(person => person.kind === 'human' && person.id !== owner)
-        .map(person => person.id),
-      resource_participants: resourceInvitations(next),
-      assignee_id:
-        previous.assignee_id !== owner &&
-        !next.some(person => person.kind === 'human' && person.id === previous.assignee_id)
-          ? null
-          : previous.assignee_id,
-      assignee_resource:
-        previous.assignee_resource &&
-        !next.some(person => person.key === participantKey(previous.assignee_resource!))
-          ? null
-          : previous.assignee_resource,
-    }))
-  }
-  const assignee = draft.assignee_resource
-    ? participantKey(draft.assignee_resource)
-    : draft.assignee_id
-      ? `human:${draft.assignee_id}`
-      : ''
-  const changeAssignee = (person: IssueParticipant | null) =>
-    setDraft(previous => ({
-      ...previous,
-      assignee_id: person?.kind === 'human' ? person.id : null,
-      assignee_resource:
-        person && person.kind !== 'human' ? { kind: person.kind, id: person.id } : null,
-    }))
+  const projectId = project ? selectedProjectId : ''
+  const projectStatus = selectedStatus || statuses[0]?.id || ''
+  const resolvingProject = Boolean(selectedProjectId) && !projectPage
+  const canSave =
+    !busy &&
+    !resolvingProject &&
+    Boolean(draft.title.trim()) &&
+    (!projectId || !statuses.length || Boolean(projectStatus))
   const field = (label: string, children: ReactNode) => (
     <label className="flex min-w-0 items-center gap-2 text-sm">
       <span className="w-16 shrink-0 text-text-secondary">{label}</span>
@@ -241,12 +210,11 @@ export function IndependentIssueEditor({
                   </span>
                 )
               }
-              disabled={loadingProjects}
-              value={projectId}
+              value={selectedProjectId && !project ? null : selectedProjectId}
               onChange={value => {
                 setProjectId(value)
-                const target = projects.find(row => String(row.id) === value)
-                setProjectStatus(target?.board_config?.statuses[0]?.id ?? '')
+                setProjectStatus('')
+                shareDraft?.projectPreference?.save(value)
               }}
             />
           </div>
@@ -285,7 +253,8 @@ export function IndependentIssueEditor({
           <SelectRoot
             value={normalizeSelectValue(projectStatus)}
             onValueChange={selectedValue => {
-              if (selectedValue !== null) return setProjectStatus(selectedValue)
+              if (selectedValue !== null)
+                setProjectStatus(selectedValue === statuses[0]?.id ? '' : selectedValue)
             }}
           >
             <SelectTrigger
@@ -438,7 +407,7 @@ export function IndependentIssueEditor({
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       onSubmit={event => {
         event.preventDefault()
-        if (busy || !draft.title.trim()) return
+        if (!canSave) return
         const excerpts = availableExcerpts
           .filter(excerpt => selectedExcerpts.includes(excerpt.id))
           .map(excerpt => {
@@ -494,9 +463,9 @@ export function IndependentIssueEditor({
                 collaborationApi={collaborationApi}
                 userId={userId}
                 selected={people}
-                onChange={changePeople}
-                assigneeKey={assignee}
-                onAssign={changeAssignee}
+                onChange={setPeople}
+                assigneeKey={issueAssigneeKey(draft)}
+                onAssign={setAssignee}
                 ownerId={owner}
                 disabled={busy || owner !== userId}
               />
@@ -618,11 +587,7 @@ export function IndependentIssueEditor({
           <ControlButton
             variant="unstyled"
             type="submit"
-            disabled={
-              busy ||
-              !draft.title.trim() ||
-              (Boolean(projectId) && statuses.length > 0 && !projectStatus)
-            }
+            disabled={!canSave}
             data-testid="independent-issue-save"
             className="min-h-11 rounded-md bg-text-primary px-4 text-sm text-background disabled:opacity-50 md:min-h-8"
           >

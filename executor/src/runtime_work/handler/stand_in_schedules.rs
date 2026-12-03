@@ -183,6 +183,7 @@ impl RuntimeWorkRpcHandler {
         task_id: &str,
         error: String,
     ) {
+        let owner = ReservationOwner::from_request(request);
         let schedule = &request.extra["standInSchedule"];
         if let Some(run) = schedule["runId"].as_str() {
             let _ = self.automation_store.settle_coordinated_run(
@@ -196,16 +197,18 @@ impl RuntimeWorkRpcHandler {
             self.emit_automation_runs_changed(id, run);
         }
         if schedule["continuation"] != true {
-            self.store.update_task(task_id, |link| {
-                link.status = "failed".into();
-                link.turn_status = Some("failed".into());
-                link.runtime_handle["lastError"] = json!(error);
+            let _ = self.with_reservation_owner(task_id, owner, || {
+                self.store.update_task(task_id, |link| {
+                    link.status = "failed".into();
+                    link.turn_status = Some("failed".into());
+                    link.runtime_handle["lastError"] = json!(error);
+                });
             });
         }
         let handler = self.clone();
         let id = task_id.to_owned();
         tokio::spawn(async move {
-            handler.finish_scheduled_turn(&id).await;
+            handler.finish_owned_scheduled_turn(&id, owner).await;
         });
     }
 
@@ -471,7 +474,7 @@ impl RuntimeWorkRpcHandler {
             payload["origin"]["memoryReview"] = json!(true);
         }
         let mut prepared = if memory_review {
-            self.prepare_background_stand_in_execution(payload, &config)
+            self.prepare_stand_in_review_execution(payload, &mut config)
                 .await?
         } else {
             self.prepare_stand_in_execution(payload, &config).await?
@@ -490,10 +493,18 @@ impl RuntimeWorkRpcHandler {
             let additional = request
                 .entry("additionalContext")
                 .or_insert_with(|| json!({}));
-            additional.as_object_mut().ok_or_else(invalid)?.insert(
-                "wework.stand-in-review".into(),
-                json!({"kind":"application","value":if memory_review {crate::runtime_work::automations::MEMORY_REVIEW_INSTRUCTIONS} else {crate::runtime_work::automations::WEEKLY_REVIEW_INSTRUCTIONS}}),
-            );
+            use crate::runtime_work::automations::{
+                MEMORY_REVIEW_INSTRUCTIONS, WEEKLY_REVIEW_INSTRUCTIONS,
+            };
+            let instructions = if memory_review {
+                json!({"kind":"application","runtimePolicy":true,"value":MEMORY_REVIEW_INSTRUCTIONS})
+            } else {
+                json!({"kind":"application","value":WEEKLY_REVIEW_INSTRUCTIONS})
+            };
+            additional
+                .as_object_mut()
+                .ok_or_else(invalid)?
+                .insert("wework.stand-in-review".into(), instructions);
         }
         let system = prepared["executionRequest"]["system_prompt"]
             .as_str()

@@ -185,7 +185,7 @@ impl RuntimeWorkRpcHandler {
                 self.connection_observer_operation("stop", payload).await
             }),
             "runtime.connections.git.read" => {
-                boxed_rpc(move || async move { super::super::git_connections::read(payload).await })
+                boxed_rpc(move || async move { self.read_connected_git(payload).await })
             }
             "runtime.connections.observations.collect" => boxed_rpc(move || async move {
                 self.collect_cloud_connection_observation(payload).await
@@ -491,9 +491,12 @@ impl RuntimeWorkRpcHandler {
                 boxed_rpc(move || async move { self.reveal_hook(payload).await })
             }
             "runtime.hooks.test" => boxed_rpc(move || async move { self.test_hook(payload).await }),
-            "runtime.runner.catalog" => {
-                boxed_rpc(move || async move { self.runner_catalog().await })
-            }
+            "runtime.runner.catalog" => boxed_rpc(move || async move {
+                if let Some(projects) = payload.get("codeProjects") {
+                    return self.control_list_projects(projects, true);
+                }
+                self.runner_catalog().await
+            }),
             "runtime.models.sync_creation_profiles" => {
                 boxed_rpc(move || async move { self.sync_creation_model_profiles(payload) })
             }

@@ -23,6 +23,48 @@ export type TelemetryResult = 'success' | 'cancelled' | 'failure'
 export type TelemetryFailureReason = 'network_error' | 'model_error' | 'runtime_error' | 'unknown'
 export type TelemetryDataSource = 'local' | 'cloud' | 'unknown'
 
+const CONVERSATION_ENTRY_POINTS = [
+  'composer',
+  'temporary_chat',
+  'project_task',
+  'project_chat',
+  'board_comment',
+  'board_task',
+  'issue_dispatch',
+  'project_automation',
+] as const
+
+export interface ConversationLaunchProperties {
+  entry_point: (typeof CONVERSATION_ENTRY_POINTS)[number]
+  launch_id: string
+  execution_target: ExecutionTarget
+  mode: 'default' | 'plan' | 'goal'
+  surface: 'main' | 'non_main'
+  has_attachments: boolean
+}
+
+const CONVERSATION_LAUNCH_FAILURE_STAGES = [
+  'device_unavailable',
+  'device_incompatible',
+  'workspace',
+  'model',
+  'model_cancelled',
+  'binding',
+  'attachments',
+  'dispatch',
+  'rejected',
+] as const
+export type ConversationLaunchFailureStage = (typeof CONVERSATION_LAUNCH_FAILURE_STAGES)[number]
+
+const DELIVERY_FAILURE_STAGES = ['bind', 'draft', 'assets', 'finalize'] as const
+export type DeliveryFailureStage = (typeof DELIVERY_FAILURE_STAGES)[number]
+
+interface DeliveryAttemptProperties {
+  delivery_attempt_id: string
+  asset_count: '0' | '1' | '2-5' | '6+'
+  includes_chat: boolean
+}
+
 export interface AnalyticsEventMap
   extends SmartAppGeneratedEventMap, PluginGeneratedEventMap, StandInGeneratedEventMap {
   $ai_trace: {
@@ -72,9 +114,19 @@ export interface AnalyticsEventMap
   project_opened: {
     source: 'local' | 'cloud' | 'unknown'
   }
-  conversation_created: {
-    execution_target: ExecutionTarget
+  conversation_submit_requested: ConversationLaunchProperties
+  conversation_launch_requested: ConversationLaunchProperties
+  conversation_launch_failed: ConversationLaunchProperties & {
+    failure_stage: ConversationLaunchFailureStage
   }
+  conversation_created: ConversationLaunchProperties
+  conversation_first_turn_settled: Pick<ConversationLaunchProperties, 'launch_id'> & {
+    result: TelemetryResult
+  }
+  invited_issue_detail_viewed: Record<string, never>
+  delivery_entry_shown: Record<string, never>
+  delivery_dialog_opened: Record<string, never>
+  delivery_submit_requested: DeliveryAttemptProperties
   task_started: {
     execution_target: ExecutionTarget
   }
@@ -146,10 +198,9 @@ export interface AnalyticsEventMap
   cloud_connection_changed: {
     connected: boolean
   }
-  delivery_completed: {
-    asset_count: '0' | '1' | '2-5' | '6+'
-    includes_chat: boolean
-  }
+  delivery_completed: DeliveryAttemptProperties & { delivery_correlation_id?: string }
+  delivery_detail_viewed: { delivery_correlation_id: string }
+  delivery_content_copied: { delivery_correlation_id: string; output_kind: 'code_block' | 'table' }
   app_update_install_started: Record<string, never>
   authentication_completed: {
     method: 'password' | 'oidc' | 'admin_setup'
@@ -159,6 +210,8 @@ export interface AnalyticsEventMap
     mode: 'normal' | 'plan' | 'goal'
   }
   operation_failed: {
+    delivery_attempt_id?: string
+    failure_stage?: DeliveryFailureStage
     operation:
       | 'board_item_move'
       | 'plugin_install'
@@ -253,6 +306,7 @@ export interface AnalyticsEventMap
   ai_output_action_completed: {
     action: 'copy' | 'open_file' | 'run' | 'apply' | 'expand' | 'accept' | 'reject'
     source: 'chat' | 'workbench' | 'board'
+    output_kind?: 'assistant_message' | 'code_block' | 'table'
   }
   generation_regenerated: {
     execution_target: ExecutionTarget
@@ -279,12 +333,39 @@ export interface AnalyticsEventMap
       | 'other'
     value?: string
   }
+  navigation_link_opened: {
+    entry: 'native' | 'in_app'
+    destination:
+      | 'collaboration-exp'
+      | 'boards'
+      | 'personal-issue'
+      | 'board'
+      | 'platform-task'
+      | 'task'
+      | 'interaction'
+      | 'app'
+      | 'smart-app'
+  }
+  failed_message_retry_requested: { surface: 'workbench' | 'side_chat' }
   workspace_panel_removed: {
+    source: 'close_action' | 'mcp_unregister'
+    file_view?: 'tree' | 'document'
     panel: 'review' | 'terminal' | 'browser' | 'chat' | 'files' | 'desktop' | 'other'
   }
 }
 
 export type AnalyticsEventName = keyof AnalyticsEventMap
+
+const LAUNCH_KEYS = [
+  'entry_point',
+  'execution_target',
+  'launch_id',
+  'mode',
+  'surface',
+  'has_attachments',
+] as const
+
+const DELIVERY_ATTEMPT_KEYS = ['delivery_attempt_id', 'asset_count', 'includes_chat'] as const
 
 export const ANALYTICS_EVENT_PROPERTY_KEYS: {
   [EventName in AnalyticsEventName]: ReadonlyArray<keyof AnalyticsEventMap[EventName]>
@@ -318,7 +399,15 @@ export const ANALYTICS_EVENT_PROPERTY_KEYS: {
   app_startup_succeeded: ['duration_ms', 'startup_id'],
   app_startup_failed: ['duration_ms', 'failure_stage', 'startup_id'],
   project_opened: ['source'],
-  conversation_created: ['execution_target'],
+  conversation_submit_requested: LAUNCH_KEYS,
+  conversation_launch_requested: LAUNCH_KEYS,
+  conversation_launch_failed: [...LAUNCH_KEYS, 'failure_stage'],
+  conversation_created: LAUNCH_KEYS,
+  conversation_first_turn_settled: ['launch_id', 'result'],
+  invited_issue_detail_viewed: [],
+  delivery_entry_shown: [],
+  delivery_dialog_opened: [],
+  delivery_submit_requested: DELIVERY_ATTEMPT_KEYS,
   task_started: ['execution_target'],
   first_response_completed: ['duration_ms', 'execution_target', 'result'],
   task_completed: ['duration_ms', 'execution_target', 'failure_reason', 'result'],
@@ -335,19 +424,23 @@ export const ANALYTICS_EVENT_PROPERTY_KEYS: {
   browser_navigation_completed: ['runtime'],
   browser_download_completed: ['result'],
   cloud_connection_changed: ['connected'],
-  delivery_completed: ['asset_count', 'includes_chat'],
+  delivery_completed: [...DELIVERY_ATTEMPT_KEYS, 'delivery_correlation_id'],
+  delivery_detail_viewed: ['delivery_correlation_id'],
+  delivery_content_copied: ['delivery_correlation_id', 'output_kind'],
   app_update_install_started: [],
   authentication_completed: ['method', 'result'],
   quick_phrase_used: ['mode'],
-  operation_failed: ['operation'],
+  operation_failed: ['operation', 'failure_stage', 'delivery_attempt_id'],
   feature_action_completed: ['action', 'domain'],
   workspace_panel_added: ['panel'],
-  ai_output_action_completed: ['action', 'source'],
+  ai_output_action_completed: ['action', 'source', 'output_kind'],
   generation_regenerated: ['execution_target', 'turn_count'],
   task_interrupted: ['execution_target', 'after_first_response', 'duration_ms'],
   task_retried: ['execution_target', 'since_last_ms', 'previous_result'],
   setting_changed: ['setting', 'value'],
-  workspace_panel_removed: ['panel'],
+  navigation_link_opened: ['entry', 'destination'],
+  failed_message_retry_requested: ['surface'],
+  workspace_panel_removed: ['panel', 'source', 'file_view'],
   ...SMART_APP_EVENT_PROPERTY_KEYS,
   ...PLUGIN_EVENT_PROPERTY_KEYS,
   ...STAND_IN_EVENT_PROPERTY_KEYS,
@@ -372,6 +465,26 @@ const TELEMETRY_TRACE_ID_PATTERN = /^t-[a-z0-9]+$/
 // crypto.randomUUID() values are lowercase UUID v4.
 const TELEMETRY_GENERATION_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+const LAUNCH_CONSTRAINTS = {
+  entry_point: CONVERSATION_ENTRY_POINTS,
+  launch_id: { maxLength: 36, pattern: TELEMETRY_GENERATION_ID_PATTERN },
+  execution_target: EXECUTION_TARGETS,
+  mode: ['default', 'plan', 'goal'],
+  surface: ['main', 'non_main'],
+  has_attachments: [true, false],
+} as const
+
+const TELEMETRY_UUID_V4_CONSTRAINT = {
+  maxLength: 36,
+  pattern: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+}
+
+const DELIVERY_ATTEMPT_CONSTRAINTS = {
+  delivery_attempt_id: TELEMETRY_UUID_V4_CONSTRAINT,
+  asset_count: ['0', '1', '2-5', '6+'],
+  includes_chat: [true, false],
+} as const
 
 export const ANALYTICS_EVENT_VALUE_CONSTRAINTS: {
   [EventName in AnalyticsEventName]?: {
@@ -414,7 +527,18 @@ export const ANALYTICS_EVENT_VALUE_CONSTRAINTS: {
     startup_id: { maxLength: 36, pattern: TELEMETRY_GENERATION_ID_PATTERN },
   },
   project_opened: { source: ['local', 'cloud', 'unknown'] },
-  conversation_created: { execution_target: EXECUTION_TARGETS },
+  conversation_submit_requested: LAUNCH_CONSTRAINTS,
+  conversation_launch_requested: LAUNCH_CONSTRAINTS,
+  conversation_launch_failed: {
+    ...LAUNCH_CONSTRAINTS,
+    failure_stage: CONVERSATION_LAUNCH_FAILURE_STAGES,
+  },
+  conversation_created: LAUNCH_CONSTRAINTS,
+  conversation_first_turn_settled: {
+    launch_id: LAUNCH_CONSTRAINTS.launch_id,
+    result: ['success', 'failure', 'cancelled'],
+  },
+  delivery_submit_requested: DELIVERY_ATTEMPT_CONSTRAINTS,
   task_started: { execution_target: EXECUTION_TARGETS },
   first_response_completed: {
     execution_target: EXECUTION_TARGETS,
@@ -468,8 +592,13 @@ export const ANALYTICS_EVENT_VALUE_CONSTRAINTS: {
   browser_download_completed: { result: ['success', 'failure', 'cancelled'] },
   cloud_connection_changed: { connected: [true, false] },
   delivery_completed: {
-    asset_count: ['0', '1', '2-5', '6+'],
-    includes_chat: [true, false],
+    ...DELIVERY_ATTEMPT_CONSTRAINTS,
+    delivery_correlation_id: TELEMETRY_UUID_V4_CONSTRAINT,
+  },
+  delivery_detail_viewed: { delivery_correlation_id: TELEMETRY_UUID_V4_CONSTRAINT },
+  delivery_content_copied: {
+    delivery_correlation_id: TELEMETRY_UUID_V4_CONSTRAINT,
+    output_kind: ['code_block', 'table'],
   },
   authentication_completed: {
     method: ['password', 'oidc', 'admin_setup'],
@@ -477,6 +606,8 @@ export const ANALYTICS_EVENT_VALUE_CONSTRAINTS: {
   },
   quick_phrase_used: { mode: ['normal', 'plan', 'goal'] },
   operation_failed: {
+    delivery_attempt_id: TELEMETRY_UUID_V4_CONSTRAINT,
+    failure_stage: DELIVERY_FAILURE_STAGES,
     operation: [
       'board_item_move',
       'plugin_install',
@@ -574,6 +705,7 @@ export const ANALYTICS_EVENT_VALUE_CONSTRAINTS: {
   ai_output_action_completed: {
     action: ['copy', 'open_file', 'run', 'apply', 'expand', 'accept', 'reject'],
     source: ['chat', 'workbench', 'board'],
+    output_kind: ['assistant_message', 'code_block', 'table'],
   },
   generation_regenerated: {
     execution_target: EXECUTION_TARGETS,
@@ -597,7 +729,24 @@ export const ANALYTICS_EVENT_VALUE_CONSTRAINTS: {
     ],
     value: { maxLength: 64 },
   },
+  navigation_link_opened: {
+    entry: ['native', 'in_app'],
+    destination: [
+      'collaboration-exp',
+      'boards',
+      'personal-issue',
+      'board',
+      'platform-task',
+      'task',
+      'interaction',
+      'app',
+      'smart-app',
+    ],
+  },
+  failed_message_retry_requested: { surface: ['workbench', 'side_chat'] },
   workspace_panel_removed: {
+    source: ['close_action', 'mcp_unregister'],
+    file_view: ['tree', 'document'],
     panel: ['review', 'terminal', 'browser', 'chat', 'files', 'desktop', 'other'],
   },
   ...SMART_APP_EVENT_VALUE_CONSTRAINTS,

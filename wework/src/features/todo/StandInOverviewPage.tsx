@@ -15,7 +15,8 @@ import type { WorkspaceNavigationDetail } from '@/lib/navigation'
 import { navigateTo, WORKSPACE_NAVIGATION_EVENT } from '@/lib/navigation'
 import { isDesktopRuntime } from '@/lib/runtime-environment'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
-import { findWorkbenchDevice } from '@/lib/workbench-device'
+import { isStandInConversationInstance } from '@/lib/runtime-task-visibility'
+import { findWorkbenchDevice, getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { useDOMEvent, useFocusRequest } from '@wegent/collaboration/dom-events'
@@ -418,7 +419,18 @@ export function StandInOverviewPage({
             standInWorkRole(item) === roleId))
     )
     .sort((a, b) => standInState(b).updatedAt.localeCompare(standInState(a).updatedAt))
-  const conversationTaskId = standInConversationTaskId(props.userId, roleId)
+  const identityTaskId = standInConversationTaskId(props.userId, roleId)
+  const aliases = getUnambiguousWorkbenchDeviceAliases(props.devices)
+  const conversationTaskId =
+    taskReminderItems.find(
+      item =>
+        (aliases.get(item.address.deviceId) ?? item.address.deviceId) ===
+          (conversationDevice
+            ? (aliases.get(conversationDevice) ?? conversationDevice)
+            : undefined) &&
+        item.task.runtimeHandle?.standInIdentityHistorical !== true &&
+        isStandInConversationInstance(item.task, identityTaskId)
+    )?.address.taskId ?? identityTaskId
   const roleItems = items.filter(item => {
     if (roleId && standInWorkRole(item) !== roleId) return false
     const origin = item.task.runtimeHandle?.origin as
@@ -540,6 +552,8 @@ export function StandInOverviewPage({
       onResolve={applyProposal}
       api={active ? api : undefined}
       deviceId={deviceId}
+      devices={props.devices}
+      runtimeWorkApi={active ? props.services.runtimeWorkApi : undefined}
     />
   )
   const proposalFailure = proposalFailureMessage && (
@@ -591,6 +605,74 @@ export function StandInOverviewPage({
                 : t('standIn.personal.default_role')
             }
             requestLeave={leavePanel}
+            conversationTaskId={conversationTaskId}
+            onOpenConversation={() =>
+              leavePanel(() => {
+                setDetailsAnchor(null)
+                setProfile(null)
+                focusConversation.current = true
+              })
+            }
+            version={saved.version}
+            currentPrompt={savedRole?.prompt ?? saved.primary?.prompt ?? ''}
+            teamRef={savedRole?.teamRef ?? (roleId ? undefined : saved.primary?.teamRef)}
+            onApply={async (before, after) => {
+              const linked = (savedRole ?? saved.primary)?.teamRef?.startsWith('LA-')
+              const latest = await api.personalGet(
+                saved.userId,
+                reportDeviceId,
+                linked ? { promptTeamRoleId: roleId ?? '@primary' } : undefined
+              )
+              const identity = roleId ? latest.roles.find(row => row.id === roleId) : latest.primary
+              const actual = linked ? latest.referencedTeamPrompt : identity?.prompt
+              if (
+                !identity ||
+                identity.teamRef !== (savedRole ?? saved.primary)?.teamRef ||
+                actual !== before
+              )
+                throw new Error(t('standIn.workspace.learning_report.stale'))
+              const update = roleId
+                ? {
+                    ...latest,
+                    roles: latest.roles.map(row =>
+                      row.id === roleId ? { ...row, prompt: after } : row
+                    ),
+                  }
+                : { ...latest, primary: { ...latest.primary!, prompt: after } }
+              const receipt = await api.personalSave(
+                saved.userId,
+                update,
+                reportDeviceId,
+                undefined,
+                {
+                  kind: 'update',
+                  roleId: roleId ?? '@primary',
+                  ...(linked ? { copyTeam: true, copyTeamPrompt: true } : {}),
+                }
+              )
+              const persisted = roleId
+                ? receipt.roles.find(row => row.id === roleId)
+                : receipt.primary
+              if (persisted?.prompt !== after)
+                throw new Error(t('standIn.workspace.learning_report.save_unverified'))
+              reload()
+              return receipt.version
+            }}
+            onReviewHistory={async prompt => {
+              await api.conversation(
+                saved.userId,
+                reportDeviceId,
+                [
+                  t('standIn.workspace.learning_report.candidate_request'),
+                  t('standIn.workspace.learning_report.review_request'),
+                  prompt,
+                ]
+                  .filter(Boolean)
+                  .join('\n\n'),
+                roleId,
+                { clientUserMessageId: crypto.randomUUID() }
+              )
+            }}
             pendingProposal={
               deviceId === reportDeviceId && currentProposal?.id.startsWith('ghost:')
                 ? {
@@ -864,14 +946,12 @@ export function StandInOverviewPage({
                       }
                 }
                 renderDetails={team || shared ? undefined : renderDetails}
-                contentFooter={
-                  !team && !shared && !viewedProposalId && (proposalCard || proposalFailure) ? (
-                    <>
-                      {proposalCard}
-                      {proposalFailure}
-                    </>
-                  ) : null
+                timelineItem={
+                  !team && !shared && !viewedProposalId && visibleProposal?.proposal.createdAt
+                    ? { createdAt: visibleProposal.proposal.createdAt, content: proposalCard }
+                    : undefined
                 }
+                contentFooter={!team && !shared && !viewedProposalId && proposalFailure}
                 templates={
                   (!team && !shared) || chooser?.mode === 'create'
                     ? (templateTarget, visible) => (
@@ -1319,7 +1399,7 @@ export function StandInOverviewPage({
         })
       }
       bypass={Boolean(
-        (deviceId && state.currentDeviceId && deviceId !== state.currentDeviceId) ||
+        (!starterHome && deviceId && state.currentDeviceId && deviceId !== state.currentDeviceId) ||
         props.initialProfileId ||
         profile ||
         (roleId && primaryDeviceId && primaryDeviceId !== deviceId) ||

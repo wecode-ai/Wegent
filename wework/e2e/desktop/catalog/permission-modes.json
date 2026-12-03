@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 129000,
   "ci": {
     "core": {

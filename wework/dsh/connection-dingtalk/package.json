@@ -97,6 +97,27 @@
                   ],
                   "parameters": {}
                 },
+                "getSelf": {
+                  "command": [
+                    "contact",
+                    "user",
+                    "get-self"
+                  ],
+                  "parameters": {
+                    "profile": "--profile"
+                  }
+                },
+                "listMessagesByIds": {
+                  "command": [
+                    "chat",
+                    "message",
+                    "list-by-ids"
+                  ],
+                  "parameters": {
+                    "ids": "--msg-ids",
+                    "profile": "--profile"
+                  }
+                },
                 "searchGroups": {
                   "command": [
                     "chat",

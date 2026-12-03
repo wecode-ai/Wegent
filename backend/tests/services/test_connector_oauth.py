@@ -230,6 +230,7 @@ async def test_rejected_refresh_drops_the_refresh_token(
     test_db: Session,
     test_user: User,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A rejected grant must stop looking refreshable and ask for authorization."""
     connection = connector_connection_service.save_oauth_connection(
@@ -252,7 +253,13 @@ async def test_rejected_refresh_drops_the_refresh_token(
                 "400 Bad Request",
                 request=request,
                 response=httpx.Response(
-                    400, request=request, json={"error": "bad_refresh_token"}
+                    400,
+                    request=request,
+                    headers={"x-acs-request-id": "upstream-42"},
+                    json={
+                        "error": "bad_refresh_token",
+                        "error_description": "sensitive-provider-response",
+                    },
                 ),
             )
 
@@ -282,6 +289,12 @@ async def test_rejected_refresh_drops_the_refresh_token(
     assert stored is not None
     assert stored.refresh_token() is None
     assert connector_connection_service.is_usable(stored) is False
+    assert "connector=github upstream_http_status=400" in caplog.text
+    assert "oauth_error_code=bad_refresh_token upstream_request_id=upstream-42" in (
+        caplog.text
+    )
+    assert "revoked-refresh-token" not in caplog.text
+    assert "sensitive-provider-response" not in caplog.text
 
 
 @pytest.mark.asyncio

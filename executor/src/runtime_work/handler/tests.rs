@@ -203,8 +203,8 @@ async fn runtime_capacity_rpc_reports_scheduler_truth() {
             .expect("runtime turn scheduler lock should not be poisoned");
         scheduler.settings = RuntimeSettings::uniform(4);
         scheduler.active_task_ids = HashMap::from([
-            ("active-1".to_owned(), RuntimeTaskKind::Personal),
-            ("active-2".to_owned(), RuntimeTaskKind::Personal),
+            ("active-1".to_owned(), RuntimeTaskKind::Personal.into()),
+            ("active-2".to_owned(), RuntimeTaskKind::Personal.into()),
         ]);
         scheduler.queued_turns = VecDeque::from([SpawnTurnRequest::new(
             "queued-1".to_owned(),
@@ -241,7 +241,7 @@ async fn create_task_persists_collaboration_member_runtime_profiles() {
         scheduler.settings = RuntimeSettings::uniform(1);
         scheduler
             .active_task_ids
-            .insert("busy".into(), RuntimeTaskKind::Personal);
+            .insert("busy".into(), RuntimeTaskKind::Personal.into());
     }
     let profiles = json!([{
         "memberIds": ["agent-2"],
@@ -310,6 +310,7 @@ fn deferred_worktree_preparation_can_be_cancelled_before_runtime_start() {
             .get("task-1"),
         Some(&PreparingTurn {
             owner_request: None,
+            quota_recheck_key: None,
             cancellation_requested: true
         })
     );
@@ -1275,6 +1276,7 @@ fn keeps_payload_backend_credentials_over_the_snapshot() {
             socket_url: String::new(),
             auth_token: "wg-token".to_owned(),
             authenticated_user_id: None,
+            authenticated_user_name: None,
             runtime_auth_token: String::new(),
         })));
     let handler =
@@ -3623,7 +3625,7 @@ async fn codex_app_server_restart_rpc_returns_success() {
 #[tokio::test]
 async fn codex_app_server_restart_waits_for_process_wide_gate() {
     let handler = RuntimeWorkRpcHandler::new("device-2", "unused-codex-binary");
-    let restart_guard = codex_app_server_restart_gate().lock().await;
+    let restart_guard = codex_app_server_restart_gate().write().await;
     let pending_restart = tokio::spawn(async move {
         handler
             .restart_codex_app_server_with_expected_models(json!({"ifIdle": true}), Vec::new())
@@ -3668,7 +3670,7 @@ async fn codex_app_server_restart_requires_confirmation_for_active_turns() {
 #[tokio::test]
 async fn codex_model_discovery_waits_for_app_server_restart() {
     let (handler, root) = isolated_runtime_work_handler("catalog-restart-serialization");
-    let restart_guard = codex_app_server_restart_gate().lock().await;
+    let restart_guard = codex_app_server_restart_gate().write().await;
     {
         let discovery = handler.list_codex_models(json!({"includeHidden": true}));
         tokio::pin!(discovery);
@@ -3709,7 +3711,7 @@ async fn codex_account_switch_waits_for_model_discovery() {
     let home = tempfile::tempdir().unwrap();
     let _home = ScalarEnv::set("WEGENT_CODEX_HOME", home.path().to_str().unwrap());
     let (handler, root) = isolated_runtime_work_handler("catalog-account-serialization");
-    let discovery_guard = codex_app_server_restart_gate().lock().await;
+    let discovery_guard = codex_app_server_restart_gate().read().await;
     let switching = handler.switch_codex_account(json!({"accountId": "next-account"}));
     tokio::pin!(switching);
     let waiting = tokio::time::timeout(Duration::from_millis(100), &mut switching).await;
@@ -5733,6 +5735,7 @@ fn local_project_execution_never_inherits_backend_credentials() {
             socket_url: String::new(),
             auth_token: "cloud-token".into(),
             authenticated_user_id: None,
+            authenticated_user_name: None,
             runtime_auth_token: "runtime-token".into(),
         }))),
     );

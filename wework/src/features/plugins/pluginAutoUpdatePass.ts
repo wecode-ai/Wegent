@@ -66,6 +66,7 @@ export function startPluginAutoUpdatePass({
         })
       : null
   let disposed = false
+  const canRun = () => !disposed && (!localSyncAvailable || navigator.onLine)
   let connectedTriggerSeen = false
   const waiting = new AbortController()
 
@@ -108,7 +109,7 @@ export function startPluginAutoUpdatePass({
 
   const updates = createPluginBackgroundPass({
     id: 'plugins.auto-update',
-    isCurrent: () => !disposed,
+    isCurrent: canRun,
     run: runUpdatePass,
     detached: localSyncAvailable,
     onError: error => {
@@ -127,7 +128,7 @@ export function startPluginAutoUpdatePass({
   const reconciliation = localSyncAvailable
     ? createPluginBackgroundPass({
         id: 'plugins.account-reconcile',
-        isCurrent: () => !disposed,
+        isCurrent: canRun,
         detached: true,
         run: async () => {
           try {
@@ -160,6 +161,7 @@ export function startPluginAutoUpdatePass({
       })
     : null
   const requestUpdatePass = () => {
+    if (!canRun()) return
     recoveryAttempts = 0
     reconciliation?.request()
     updates.request()
@@ -181,13 +183,10 @@ export function startPluginAutoUpdatePass({
 
   // One account coordinator owns HTTP reconciliation, including old-client
   // changes that produce neither a new outbox event nor a Device Socket event.
-  const poll = window.setInterval(() => {
-    if (localSyncAvailable && document.visibilityState !== 'hidden' && navigator.onLine)
-      requestUpdatePass()
-  }, 120_000)
   const resume = () => {
     if (localSyncAvailable && document.visibilityState !== 'hidden') requestUpdatePass()
   }
+  const poll = window.setInterval(resume, 120_000)
   window.addEventListener('online', resume)
   document.addEventListener('visibilitychange', resume)
   if (localSyncAvailable) requestUpdatePass()

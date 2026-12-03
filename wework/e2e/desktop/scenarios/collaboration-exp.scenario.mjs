@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import {
+  CLOUD_DEVICE_ID,
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
   createSingleRootLocalProject,
@@ -60,6 +62,7 @@ export const COLLABORATION_EXP_USER_STORIES = [
   'source-discussion-shows-only-the-proven-owned-native-turn',
   'ordinary-private-message-preserves-canonical-issue-status-and-shared-comments',
   'edited-conclusion-publishes-exactly-once-and-rechecks-current-permission',
+  'remote-task-conclusion-publishes-once-and-preserves-private-draft',
   'private-unsent-draft-and-query-survive-reload-and-native-restart',
   'disable-and-reenable-retain-experiment-data-and-old-collaboration',
 ]
@@ -152,8 +155,8 @@ export function createDesktopScenario({
     assert.ok(metrics.viewportWidth <= width + 1)
     assert.ok(metrics.scrollWidth <= metrics.clientWidth + 1, `${selector} overflowed horizontally`)
   }
-  async function openPrivate(control) {
-    const discussion = testId(`collaboration-exp-task-discussion-${conversation.taskId}`)
+  async function openPrivate(control, taskId = conversation.taskId) {
+    const discussion = testId(`collaboration-exp-task-discussion-${taskId}`)
     await control.command(
       'waitFor',
       `${testId('collaboration-exp-timeline')}[data-read-state="ready"][aria-busy="false"]`,
@@ -165,7 +168,7 @@ export function createDesktopScenario({
   }
   return {
     requiresCloudEnvironment: true,
-    requiresRemoteExecutor: false,
+    requiresRemoteExecutor: true,
     async prepareCloud(environment) {
       cloud = environment
       await request('/api/admin/setup-complete', {})
@@ -567,6 +570,12 @@ export function createDesktopScenario({
           JSON.stringify(['local', localProject.id])
         )
         await control.command('waitFor', APP, { text: cloudIssue.title })
+        const contributions = JSON.parse(
+          await control.command('getAttribute', '[data-testid="wework-dsh-root"]', {
+            value: 'data-wework-dsh-slots',
+          })
+        )
+        assert.ok(contributions['wework.route'].includes('collaboration-experience.root'))
         const actualCloudIssue = await request(`/api/v1/loop-items/${cloudIssue.id}`)
         assert.equal(actualCloudIssue.title, cloudIssue.title)
         const device = await cloudRuntime.waitForConnectedAppDevice()
@@ -638,6 +647,60 @@ export function createDesktopScenario({
         assert.equal(
           (await rpc('todos.get', { project_id: localProject.id, task_id: localIssue.id })).title,
           localIssue.title
+        )
+
+        await click(control, '[data-testid="workspace-tab-select-fixed-task"]')
+        await control.command('navigate', 'body', { value: '/' })
+        await createCloudProjectFixture(control, workspacePath)
+        await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: PROMPT })
+        await click(control, `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`)
+        await control.command(
+          'waitFor',
+          `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+          {
+            text: `${PROMPT}_COMPLETE`,
+            timeoutMs: modelResponseTimeoutMs,
+          }
+        )
+        const remote = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+          .workbench.currentRuntimeTask
+        assert.equal(remote.deviceId, CLOUD_DEVICE_ID)
+        await cloudRuntime.waitForRuntimeTask({ ...remote, workspacePath })
+        await request(`/api/v1/loop-items/${cloudIssue.id}/tasks`, {
+          deviceId: remote.deviceId,
+          taskId: remote.taskId,
+          taskTitle: 'Remote private discussion',
+        })
+        await click(control, TAB)
+        await control.command('navigate', 'body', {
+          value: `/collaboration-exp?view=tasks&relevance=all&projectStore=backend&projectId=${cloudProject.id}&issueId=${cloudIssue.id}&future=keep`,
+        })
+        await openPrivate(control, remote.taskId)
+        await control.command('waitFor', testId('collaboration-exp-private-conversation'), {
+          text: `${PROMPT}_COMPLETE`,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('fill', PRIVATE_INPUT, { value: DRAFT })
+        await click(control, testId('collaboration-exp-conclusion-open'))
+        await control.command('fill', testId('collaboration-exp-conclusion-text'), {
+          value: PUBLIC,
+        })
+        await click(control, testId('collaboration-exp-conclusion-publish'))
+        const publishedCloud = await waitForValue(
+          () =>
+            request(
+              `/api/v1/cloud-projects/${cloudProject.id}/loop-items/${cloudIssue.id}/activity-comments`
+            ),
+          rows => rows.some(row => row.body === PUBLIC) && rows,
+          'Explicit remote conclusion did not reach the shared Issue',
+          uiTimeoutMs
+        )
+        assert.equal(publishedCloud.filter(row => row.body === PUBLIC).length, 1)
+        for (const secret of [DRAFT, PROMPT])
+          assert.ok(!JSON.stringify(publishedCloud.map(row => row.body)).includes(secret))
+        assert.equal(
+          await control.command('getValueWhenReady', PRIVATE_INPUT, { visible: true }),
+          DRAFT
         )
 
         await verifyCollaborationExpIssueCreateAndEdit({

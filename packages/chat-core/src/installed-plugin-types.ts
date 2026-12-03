@@ -46,6 +46,11 @@ export interface InstalledPluginComponents {
   monitors: PluginPathComponent[]
   bins: PluginPathComponent[]
   settings?: Record<string, unknown> | null
+  configuration?: {
+    title?: string | null
+    description?: string | null
+    errorCode?: 'plugin_configuration_invalid' | 'plugin_configuration_read_failed' | null
+  } | null
   workbench?: WorkbenchPluginComponent | null
 }
 
@@ -166,7 +171,14 @@ export interface InstalledPlugin {
       deviceId: string
       desiredReleaseId: number
       actualReleaseId?: number | null
-      state: 'pending' | 'downloading' | 'installing' | 'installed' | 'failed' | 'uninstalling'
+      state:
+        | 'pending'
+        | 'downloading'
+        | 'installing'
+        | 'installed'
+        | 'source'
+        | 'failed'
+        | 'uninstalling'
       errorCode?: string | null
       errorMessage?: string | null
       attemptCount: number

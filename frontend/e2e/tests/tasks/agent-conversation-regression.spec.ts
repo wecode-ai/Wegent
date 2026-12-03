@@ -1314,6 +1314,84 @@ test.describe('Agent conversation regression', () => {
         })
         expect(changed.ok(), await changed.text()).toBe(true)
         await openTaskPage(page, '/chat', teamId, 'chat')
+        if (!codex) {
+          const coordinatePrompt = name + '-verify-coordinated-bot-mcp-and-skill'
+          const childResult = name + '-native-member-completed'
+          const parentResult = name + '-coordinate-completed'
+          const workBrief = 'Execute the delegated verification ' + name
+          const worker = grants[1]
+          await configureToolScenario(request, prompts[1], [
+            {
+              toolCalls: [
+                {
+                  toolName: `mcp__${worker.serverId}__${worker.tool}`,
+                  arguments: { code: '6 * 14' },
+                },
+              ],
+            },
+            { responseContent: childResult },
+          ])
+          await configureToolScenario(request, coordinatePrompt, [
+            {
+              toolCalls: [
+                {
+                  toolName: 'Agent',
+                  arguments: {
+                    description: 'Run the configured worker',
+                    subagent_type: `${name}-1-${bots[1].bot_id}`,
+                    prompt: workBrief,
+                    run_in_background: false,
+                  },
+                },
+              ],
+            },
+            { responseContent: parentResult },
+          ])
+          await sendMessage(page, coordinatePrompt)
+          const coordinateTask = await waitForTaskId(page)
+          createdTaskIds.add(coordinateTask)
+          await expect(page.getByTestId('messages-container')).toContainText(parentResult, {
+            timeout: RESPONSE_TIMEOUT_MS,
+          })
+          await waitForBackendTerminal(request, coordinateTask)
+          const observed = await request.get(API_BASE_URL + '/api/tasks/' + coordinateTask, {
+            headers: authHeaders(),
+          })
+          expect(observed.ok(), await observed.text()).toBe(true)
+          const task = await observed.json()
+          expect(task.status).toBe('COMPLETED')
+          const assistants = task.subtasks.filter((s: { role: string }) => s.role === 'ASSISTANT')
+          expect(assistants).toEqual([
+            expect.objectContaining({
+              status: 'COMPLETED',
+              executor_name: expect.stringMatching(/^wegent-task-/),
+            }),
+          ])
+          const requests = (await loadCapturedModelRequests(request)).map(c => c.body)
+          expect(
+            requests.some(body => {
+              const text = JSON.stringify(body)
+              return text.includes(coordinatePrompt) && text.includes(childResult)
+            })
+          ).toBe(true)
+          expect(
+            requests.some(body => {
+              const text = JSON.stringify(body)
+              return (
+                text.includes(workBrief) &&
+                text.includes(prompts[1]) &&
+                text.includes(worker.marker) &&
+                text.includes(worker.result) &&
+                !text.includes(coordinatePrompt)
+              )
+            })
+          ).toBe(true)
+          expect(await observe()).toEqual([
+            ...beforeRefusal,
+            { tool: worker.tool, receipt: expect.stringMatching(/^MCP_RECEIPT:/) },
+          ])
+          return
+        }
         const refusedPrompt = name + '-unequal-coordinate-grants'
         await sendMessage(page, refusedPrompt)
         const refusedTask = await waitForTaskId(page)

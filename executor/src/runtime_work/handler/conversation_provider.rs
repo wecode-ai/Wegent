@@ -14,14 +14,24 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: &Value,
     ) -> Result<Value, AppIpcError> {
+        if payload["resolveIdentityConversation"] == true {
+            if let Some(identity) = runtime_task_id(payload) {
+                self.reconcile_failed_archived_identity(&identity).await?;
+            }
+        }
         let response = self.get_task(payload)?;
-        if payload["resolveActiveProvider"] != true || response["success"] != true {
+        if payload["resolveActiveProvider"] != true
+            || response["success"] != true
+            || response["task"].is_null()
+        {
             return Ok(response);
         }
         // Resolve the link through the same task lookup and ownership boundary as get_task.
         // Never accept a caller-supplied native thread id or configuration.
-        let task_id = runtime_task_id(payload).unwrap();
-        let link = self.local_task_link(&task_id).ok_or_else(|| {
+        let task_id = response["task"]["taskId"]
+            .as_str()
+            .ok_or_else(|| AppIpcError::new("not_found", "Conversation identity is unavailable"))?;
+        let link = self.local_task_link(task_id).ok_or_else(|| {
             AppIpcError::new("not_found", "Conversation no longer exists on this Runtime")
         })?;
         if !crate::runtime_work::conversation_sessions::is_identity_conversation(&link) {
@@ -48,7 +58,7 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| {
                 AppIpcError::new("codex_error", "Native thread provider is unavailable")
             })?;
-        self.store.update_task(&task_id, |current| {
+        self.store.update_task(task_id, |current| {
             if current.thread_id.as_deref() == Some(thread_id)
                 && current.status != "archived"
                 && crate::runtime_work::conversation_sessions::is_identity_conversation(current)

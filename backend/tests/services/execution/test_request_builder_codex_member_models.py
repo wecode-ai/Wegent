@@ -13,9 +13,10 @@ from app.services.chat.config.model_resolver import build_agent_config_for_bot
 from app.services.execution.request_builder import TaskRequestBuilder
 
 
+@pytest.mark.parametrize("include_runner_policies", [False, True])
 @pytest.mark.parametrize("runtime_override", [None, {"model_id": "task-model"}])
 def test_codex_coordinate_resolves_member_model_credentials_and_headers(
-    test_db, mocker, runtime_override
+    test_db, mocker, runtime_override, include_runner_policies
 ):
     builder = TaskRequestBuilder(test_db)
     bots = {}
@@ -49,6 +50,8 @@ def test_codex_coordinate_resolves_member_model_credentials_and_headers(
                     "ghostRef": {"name": f"{name}-ghost", "namespace": "default"},
                     "shellRef": {"name": "Codex", "namespace": "default"},
                     "agent_config": agent_config,
+                    "execution_policy": {"mode": "fixed", "environment_id": "7"},
+                    "model_policy": {"mode": "user_select"},
                 },
             },
         )
@@ -87,7 +90,16 @@ def test_codex_coordinate_resolves_member_model_credentials_and_headers(
         user_name="alice",
         task_id=123,
         runtime_model_config=runtime_override,
+        include_runner_policies=include_runner_policies,
     )
+
+    if include_runner_policies:
+        assert result[0]["execution_policy"] == {"mode": "fixed", "environment_id": "7"}
+        assert result[0]["model_policy"] == {"mode": "user_select"}
+    else:
+        assert "execution_policy" not in result[0]
+        assert "model_policy" not in result[0]
+    assert all("execution_policy" not in bot for bot in result[1:])
 
     if runtime_override:
         assert all(bot["agent_config"]["env"] == runtime_override for bot in result)

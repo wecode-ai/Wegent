@@ -66,7 +66,7 @@ import {
   marketplacePluginLockLabel,
   resolveMarketplacePluginLock,
 } from '../plugins/marketplacePluginLock'
-import { QuickPhrasesEditor } from '../settings/QuickPhrasesEditor'
+import { QuickPhrasesEditor } from '@/components/settings/QuickPhrasesEditor'
 import { DeviceFolderPicker } from './DeviceFolderPicker'
 import { ProjectPluginSettingsPanel } from './ProjectPluginSettingsPanel'
 
@@ -525,7 +525,7 @@ function LocalProjectEditDialogContent({
                 value={name}
                 disabled={mutationDisabled}
                 onChange={event => setName(event.target.value)}
-                className="min-w-0 flex-1 text-base"
+                className="min-w-0 flex-1 px-3 text-base"
               />
             </label>
 
@@ -660,7 +660,7 @@ function LocalProjectEditDialogContent({
                       appearance="plain"
                       data-testid="local-project-auto-join-space-select"
                       aria-label={t('workbench.project_auto_join_space', '自动加入项目空间')}
-                      className="min-w-0 flex-1 text-base"
+                      className="min-w-0 flex-1 px-3 text-base"
                     />
                     <SelectContent>
                       <SelectItem value="">
@@ -758,7 +758,7 @@ function LocalProjectEditDialogContent({
                     appearance="plain"
                     id="local-project-model"
                     data-testid="local-project-model-select"
-                    className="min-w-0 flex-1 text-base"
+                    className="min-w-0 flex-1 px-3 text-base"
                   />
                   <SelectContent>
                     <SelectItem value="">

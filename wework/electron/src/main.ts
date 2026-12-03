@@ -30,6 +30,7 @@ import { desktopE2EStartupTiming, StartupProgressReporter } from './host/startup
 import { recordReleaseDiagnostic } from './runtime/release-diagnostics.js'
 import { rendererConsoleDiagnostic } from './host/renderer-console-diagnostic.js'
 import { traceShutdownStep } from './runtime/shutdown-diagnostics.js'
+import { startE2EFilesystemTrace } from './host/e2e-filesystem-trace.js'
 import { installE2ERendererCpuProfiling } from './host/e2e-renderer-cpu-profile.js'
 import { VerificationDevtools } from './host/verification-devtools.js'
 
@@ -329,6 +330,12 @@ function commandLineValue(argv: string[], name: string): string | null {
 }
 
 const configuredUserDataPath = process.env.WEWORK_USER_DATA_DIR?.trim()
+const realModelProfile =
+  process.env.VITE_WEWORK_E2E === 'true' &&
+  process.env.WEWORK_E2E_CONTROL_URL &&
+  configuredUserDataPath
+    ? process.env.WEWORK_E2E_REAL_MODEL_PROFILE?.trim()
+    : undefined
 const userDataPath = packagedApplication
   ? resolveWorkbenchUserData({
       environment: process.env,
@@ -700,6 +707,7 @@ const runtimeLogDirectories = [
     ? [dirname(configuredExecutorLogFile)]
     : []),
 ].filter((directory, index, directories) => directories.indexOf(directory) === index)
+let stopE2EFilesystemTrace: Awaited<ReturnType<typeof startE2EFilesystemTrace>>
 const logRetention = new LogRetentionService({
   directories: runtimeLogDirectories,
   onResult: reportLogCleanup,
@@ -980,7 +988,15 @@ function embeddedBrowserRoutePartition(partition: string | null): string | null 
 
 function registerDshWindowLabel(contents: WebContents, label: string): void {
   dshWindowLabels.set(contents.id, label)
-  contents.once('destroyed', () => dshWindowLabels.delete(contents.id))
+  const clearViewportObservers = () => embeddedBrowser?.clearViewportObserversForWindow(label)
+  contents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) clearViewportObservers()
+  })
+  contents.on('render-process-gone', clearViewportObservers)
+  contents.once('destroyed', () => {
+    clearViewportObservers()
+    dshWindowLabels.delete(contents.id)
+  })
 }
 
 function installDshWindowLabelHeaders(): void {
@@ -1467,7 +1483,10 @@ async function openProcessExplorerWindow(): Promise<void> {
     await window.loadURL(target.toString(), {
       extraHeaders: 'X-Wework-Window-Label: process-explorer',
     })
-    await waitForRendererSelector(window.webContents, '[data-testid="process-explorer-window"]')
+    await waitForRendererSelector(
+      window.webContents,
+      '[data-testid="process-explorer-window"], [data-testid="standalone-route-unavailable"]'
+    )
     window.show()
     window.focus()
   } catch (error) {
@@ -2015,6 +2034,7 @@ function installApplicationMenu(): void {
     openDevTools: window => openWindowDevTools(window),
     openLogDirectory: openApplicationLogDirectory,
     openProcessExplorer: openProcessExplorerWindow,
+    cleanupComponentCache: cleanupComponentCacheFromMenu,
     showMain: reactivateMainWindow,
     quit: () => requestApplicationShutdown(() => app.quit()),
     openExternal: url => shell.openExternal(url),
@@ -2025,6 +2045,122 @@ function installApplicationMenu(): void {
   // follows the in-app language instead of the system locale.
   applicationMenu.setLanguage(app.getLocale())
   syncApplicationMenuCapabilities()
+}
+
+/**
+ * Offers to reclaim the managed-component blobs that the committed component
+ * state no longer references. Every failure surfaces as a native dialog, so the
+ * entry never becomes a click that silently does nothing; the menu stays
+ * available and the user can retry.
+ */
+async function cleanupComponentCacheFromMenu(): Promise<void> {
+  const window = applicationMenuWindow()
+  if (!window || window.isDestroyed()) return
+  // The locale bundle is read here rather than outside the boundary: a broken
+  // install must still be able to say that the cleanup failed.
+  let copy: Record<string, string> = {}
+  try {
+    copy = await readNativeDialogCopy(nativeDialogLanguage)
+    await offerComponentCacheCleanup(window, copy)
+  } catch (error) {
+    console.error('[component-cache] cleanup failed', error)
+    const fallback = fallbackDialogCopy(nativeDialogLanguage)
+    await dialog.showMessageBox(window, {
+      type: 'error',
+      message: copy.component_cache_failed ?? fallback.failed,
+      buttons: [copy.component_cache_dismiss ?? fallback.dismiss],
+      defaultId: 0,
+      cancelId: 0,
+    })
+  }
+}
+
+async function offerComponentCacheCleanup(
+  window: BrowserWindow,
+  copy: Record<string, string>
+): Promise<void> {
+  const controller = componentUpdates
+  if (!controller) throw new Error('The desktop components are not prepared yet')
+  const usage = await controller.componentCacheUsage()
+  if (usage.deferred) {
+    await dialog.showMessageBox(window, {
+      type: 'info',
+      message: copy.component_cache_busy,
+      buttons: [copy.component_cache_dismiss],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    return
+  }
+  if (usage.directories === 0) {
+    await dialog.showMessageBox(window, {
+      type: 'info',
+      message: copy.component_cache_empty,
+      buttons: [copy.component_cache_dismiss],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    return
+  }
+  const { response } = await dialog.showMessageBox(window, {
+    type: 'question',
+    message: copy.component_cache_title,
+    detail: nativeDialogTemplate(copy.component_cache_description, {
+      count: String(usage.directories),
+      size: formatComponentCacheSize(usage.bytes),
+    }),
+    buttons: [copy.component_cache_dismiss, copy.component_cache_confirm],
+    defaultId: 1,
+    cancelId: 0,
+  })
+  if (response !== 1) return
+  const reclaimed = await controller.pruneCache()
+  // A stage can start while the confirmation is open, which leaves the sweep
+  // unfinished. Report that rather than a completed cleanup of zero bytes.
+  if (reclaimed.deferred) {
+    await dialog.showMessageBox(window, {
+      type: 'info',
+      message: reclaimed.directories
+        ? nativeDialogTemplate(copy.component_cache_partial, {
+            size: formatComponentCacheSize(reclaimed.bytes),
+          })
+        : copy.component_cache_busy,
+      buttons: [copy.component_cache_dismiss],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    return
+  }
+  await dialog.showMessageBox(window, {
+    type: 'info',
+    message: nativeDialogTemplate(copy.component_cache_done, {
+      size: formatComponentCacheSize(reclaimed.bytes),
+    }),
+    buttons: [copy.component_cache_dismiss],
+    defaultId: 0,
+    cancelId: 0,
+  })
+}
+
+/** Used only when the locale bundle cannot be read, so the dialog still speaks. */
+function fallbackDialogCopy(language: string | undefined): { failed: string; dismiss: string } {
+  return (language ?? app.getLocale()).toLowerCase().startsWith('en')
+    ? { failed: 'The component cache could not be cleaned up.', dismiss: 'Close' }
+    : { failed: '组件缓存清理失败。', dismiss: '关闭' }
+}
+
+function nativeDialogTemplate(template: string, values: Record<string, string>): string {
+  return Object.entries(values).reduce(
+    (text, [key, value]) => text.replaceAll(`{{${key}}}`, value),
+    template
+  )
+}
+
+function formatComponentCacheSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
 function openWindowDevTools(window: BrowserWindow): void {
@@ -2093,6 +2229,23 @@ async function startupDiagnosticsText(): Promise<string> {
 }
 
 function installIpc(): void {
+  ipcMain.handle('clipboard:write-text', (event, text: unknown) => {
+    if (!dshWindowLabels.has(event.sender.id) || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error('Clipboard write requires a Wework main frame')
+    }
+    if (typeof text !== 'string') throw new Error('Clipboard text must be a string')
+    const startedAt = performance.now()
+    try {
+      clipboard.writeText(text)
+      return Math.round(performance.now() - startedAt)
+    } catch (error) {
+      console.warn('[clipboard-write] Native write failed', {
+        elapsedMs: Math.round(performance.now() - startedAt),
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+      })
+      throw error
+    }
+  })
   ipcMain.handle('window:get-workbench-activity', event => {
     if (!dshWindowLabels.has(event.sender.id) || event.senderFrame !== event.sender.mainFrame)
       throw new Error('Workbench activity requires a Wework main frame')
@@ -2504,10 +2657,12 @@ async function configureDesktopRuntime(): Promise<void> {
     feedbackUrl: environment.VITE_WEWORK_FEEDBACK_URL,
   })
   const secureStorage = new SecureValueStore(app.getPath('userData'))
+  const modelDataDirectory = realModelProfile || app.getPath('userData')
   const modelConfiguration = new ModelConfigurationStore(
-    join(protectedCredentialDirectory(app.getPath('userData')), 'model-connections'),
-    secureStorage,
-    join(app.getPath('userData'), 'model-connections')
+    join(protectedCredentialDirectory(modelDataDirectory), 'model-connections'),
+    realModelProfile ? new SecureValueStore(realModelProfile, undefined, true) : secureStorage,
+    realModelProfile ? undefined : join(modelDataDirectory, 'model-connections'),
+    Boolean(realModelProfile)
   )
   cloudModelRuntime = new CloudModelRuntime(
     () => readCloudConnection(rendererStorage!),
@@ -2594,7 +2749,7 @@ async function configureDesktopRuntime(): Promise<void> {
         const { response } = await dialog.showMessageBox(window, {
           type: 'question',
           message: copy.feedback_submit_native_confirmation,
-          detail: `${feedback.feedbackHost} · ${projectId}\n\n${title}\n\n${description}`,
+          detail: `${feedback.feedbackHost} · ${projectId}\n\n${copy.feedback_submit_native_bundle_notice}\n\n${title}\n\n${description}`,
           buttons: [copy.cancel, copy.feedback_submit],
           defaultId: 0,
           cancelId: 0,
@@ -2797,7 +2952,15 @@ async function configureDesktopRuntime(): Promise<void> {
               : null,
           appUpdates,
           browserAnnotations,
-          cleanupStaleTemporaryImages,
+          cleanupStaleTemporaryImages: async () => {
+            try {
+              await cleanupStaleTemporaryImages()
+            } finally {
+              const stopTrace = stopE2EFilesystemTrace
+              stopE2EFilesystemTrace = undefined
+              await stopTrace?.()
+            }
+          },
           events: desktopHostEvents,
           feedback,
           applicationMenu: () => applicationMenu,
@@ -3212,6 +3375,7 @@ if (hasSingleInstanceLock) {
         syncDockBadge(app.dock, 0, developmentDockIdentity.badge)
         console.info('[development] Dock identity configured', developmentDockIdentity)
       }
+      stopE2EFilesystemTrace = await startE2EFilesystemTrace()
       logStartupStep('log-retention-start', 'started')
       startStartupMaintenance('log retention', () => logRetention.start())
       if (keepE2EWindowInBackground) {
@@ -3220,6 +3384,20 @@ if (hasSingleInstanceLock) {
         dockVisible = false
       }
       preferences = new PreferencesStore(app.getPath('userData'))
+      if (realModelProfile) {
+        const saved = new PreferencesStore(realModelProfile)
+        const { cloudConnection, localCodexSubscriptionEnabled } = await saved.read()
+        await saved.close()
+        const profile = cloudConnection as Record<string, unknown> | undefined
+        await preferences.update({
+          ...(profile?.credentialMode === 'desktop_refresh'
+            ? { cloudConnection: { ...profile, token: undefined, tokenExpiresAt: undefined } }
+            : {}),
+          ...(typeof localCodexSubscriptionEnabled === 'boolean'
+            ? { localCodexSubscriptionEnabled }
+            : {}),
+        })
+      }
       const preferenceStore = preferences
       mainWindowState = new MainWindowStateController(preferences, error =>
         console.error('[window-state] Failed to save main window geometry', error)
@@ -3258,7 +3436,12 @@ if (hasSingleInstanceLock) {
           console.error('[popout-window] global shortcut failed', error)
         )
       }
-      cloudCredentials = new CloudCredentialService(app.getPath('userData'))
+      cloudCredentials = new CloudCredentialService(
+        realModelProfile || app.getPath('userData'),
+        undefined,
+        undefined,
+        Boolean(realModelProfile)
+      )
       startupRecovery = new StartupRecoveryService({
         rendererStorage,
         preferences,

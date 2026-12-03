@@ -514,6 +514,7 @@ impl CapabilityReportProvider for EmptyCapabilities {
 
 fn socket_config(url: &str, root: &Path) -> LocalBackendConfig {
     LocalBackendConfig {
+        authenticated_user_id: None,
         backend_url: url.to_owned(),
         socket_url: url.to_owned(),
         auth_token: "test-auth".to_owned(),
@@ -558,7 +559,8 @@ fn spawn_isolated_case(name: &str) -> bool {
             "--test-threads=1",
         ])
         .env(CASE, name)
-        .env("WEGENT_EXECUTOR_HOME", config_root.path().join("home"))
+        // The test harness removes inherited executor Home overrides before main.
+        .env("WEGENT_WORKBENCH_HOME", config_root.path())
         .env("XDG_CONFIG_HOME", config_root.path())
         .env(
             "GIT_CONFIG_GLOBAL",

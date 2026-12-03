@@ -6,6 +6,7 @@ import {
   Edit3,
   FolderOpen,
   GitCompareArrows,
+  Loader2,
   MessageSquarePlus,
   Pin,
   Sparkles,
@@ -14,6 +15,7 @@ import {
 import { useContext, useMemo, useState } from 'react'
 
 import { ActionMenu, type ActionMenuItem } from '@/components/common/ActionMenu'
+import { CompositedSpinner } from '@/components/common/CompositedSpinner'
 
 import { TextInputDialog } from '@/components/common/TextInputDialog'
 
@@ -326,6 +328,7 @@ export function ProjectItem({
       ).length,
     [allRuntimeTaskItems, unreadTaskKeys]
   )
+  const projectRunningLabel = t('workbench.project_has_running_tasks')
   const toggleProjectPinned = async () => {
     const projectKey = projectSidebarStateKey
     if (!projectKey || !projectStateDeviceId || !onSetRuntimeProjectPinned) return
@@ -481,6 +484,17 @@ export function ProjectItem({
                 <span data-testid={`project-title-${project.id}`} className="min-w-0 truncate">
                   {project.name}
                 </span>
+                {!expanded && projectActiveTaskCount > 0 && (
+                  <span
+                    data-testid={`project-running-status-${project.id}`}
+                    role="status"
+                    aria-label={projectRunningLabel}
+                    title={projectRunningLabel}
+                    className="shrink-0 text-[rgb(var(--color-sidebar-text-muted))]"
+                  >
+                    <CompositedSpinner icon={Loader2} className="h-4 w-4" />
+                  </span>
+                )}
                 <ChevronRight
                   data-testid={`project-collapsed-hover-indicator-${project.id}`}
                   className={cn(

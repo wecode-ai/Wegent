@@ -212,6 +212,10 @@ class GhostSpec(BaseModel):
     baseGhostRef: Optional[BaseGhostRef] = None
     mcpServers: Optional[Dict[str, Any]] = None
     plugins: Optional[List[Dict[str, Any]]] = None
+    exclusive_resources: List[str] = Field(
+        default_factory=list,
+        description="Resource names requiring isolation from other Team roles.",
+    )
     defaultKnowledgeBaseRefs: Optional[List[KnowledgeBaseDefaultRef]] = None
     skills: Optional[List[str]] = None  # Skill names list
     preload_skills: Optional[List[str]] = Field(

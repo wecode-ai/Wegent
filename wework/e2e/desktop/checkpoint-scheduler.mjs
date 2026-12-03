@@ -12,6 +12,9 @@ export const RESOURCE_EXCLUSIVE_CHECKPOINTS = new Set([
   // Its partial-inventory guard must run through the real system-idle scheduler.
   // Parallel Electron workloads keep CPU pressure above the production limit.
   'plugin-uninstall-lost-response',
+  // The final Native logout retry has a 2.7–3s dispatch window. Four concurrent
+  // desktop sessions exhausted that window on a saturated runner in run 46897860537.
+  'plugin-account-auth-password',
 ])
 
 export const LINUX_CORE_HISTORY_CHECKPOINT = 'running-conversation-history'
@@ -21,6 +24,9 @@ const LINUX_CORE_EXCLUSIVE_CHECKPOINTS = new Set([
   // The real task flow took 241s alone and 548s alongside other Electron sessions.
   'core-task-flow',
   'human-interactions-hidden',
+  // The trace gate timed out at 10s with the real cleanup still pending while
+  // the four-vCPU runner was saturated (run 46745905680, Core extra shard 1).
+  'idle-filesystem-io',
   // Concurrent desktop sessions inflate these CPU samples on four-vCPU runners.
   'idle-executor-requests',
   'executor-stream-recovery',
@@ -49,6 +55,13 @@ const PYTHON_RUNTIME_STARTUP_PEERS = [
   'model-routing',
   'human-interactions',
   'runtime-task-queue',
+  'desktop-device-identity',
+  'stand-in',
+  'goal-state-sync',
+  // These three were active during the descriptor body timeout in run 46648011939.
+  'claude-runtime-personal-team',
+  'project-automation',
+  'collaboration-personal-issues',
 ]
 
 export function linuxCoreCheckpointResources(checkpoint) {

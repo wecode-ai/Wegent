@@ -31,6 +31,7 @@ from app.models.project import Project
 from app.models.subtask_context import ContextStatus, ContextType, SubtaskContext
 from app.models.task import TaskResource
 from app.models.user import User
+from app.schemas.delivery import LoopItemTaskBind
 from app.schemas.device import DeviceType
 from app.schemas.project import ProjectConfig
 from app.schemas.runtime_transcript_transport import RuntimeTranscriptChunkResponse
@@ -57,6 +58,7 @@ from app.schemas.runtime_work import (
     RuntimeIMNotificationSettingsResponse,
     RuntimeModelSelection,
     RuntimeProjectRef,
+    RuntimeProjectSpaceBinding,
     RuntimeProjectWork,
     RuntimeSendRequest,
     RuntimeSendResponse,
@@ -106,6 +108,7 @@ from app.services.device_service import device_service
 from app.services.im.session_service import (
     im_session_service,
 )
+from app.services.loop_items.service import loop_item_service
 from app.services.object_storage import object_storage_presign_service
 from app.services.runtime_continuation import (
     authorize_execution_origin,
@@ -1490,11 +1493,124 @@ async def create_runtime_task(
         user_id=user_id,
         request=request,
     )
-    return await _dispatch_compiled_runtime_task(
-        user_id=user_id,
-        compiled=compiled,
-        compile_on_device=request.compile_on_device,
+    binding = None
+    if request.project_space is not None:
+        binding = _runtime_task_binding_request(request, compiled)
+        _bind_runtime_task_project_space(
+            db,
+            user_id,
+            request.project_space,
+            binding,
+        )
+    try:
+        response = await _dispatch_compiled_runtime_task(
+            user_id=user_id,
+            compiled=compiled,
+            compile_on_device=request.compile_on_device,
+        )
+    except RuntimeRpcError as exc:
+        if binding is not None and exc.code in RUNTIME_BINDING_REJECTED_CODES:
+            loop_item_service.unbind_runtime_task(
+                db,
+                item_id=request.project_space.item_id,
+                values=binding,
+                user_id=user_id,
+            )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+    if binding is not None and not response.accepted:
+        loop_item_service.unbind_runtime_task(
+            db,
+            item_id=request.project_space.item_id,
+            values=binding,
+            user_id=user_id,
+        )
+    return response
+
+
+RUNTIME_BINDING_REJECTED_CODES = frozenset(
+    {
+        "device_not_found",
+        "device_offline",
+        "runtime_route_missing",
+        "permission_denied",
+        "invalid_params",
+    }
+)
+
+
+def _runtime_task_binding_request(
+    request: RuntimeTaskCreateRequest,
+    compiled: CompiledRuntimeTaskCreate,
+) -> LoopItemTaskBind:
+    task_id = request.local_task_id or compiled.payload.get("taskId")
+    if not task_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="taskId is required for project binding",
+        )
+    return LoopItemTaskBind(
+        deviceId=compiled.target.device_id,
+        taskId=task_id,
+        taskTitle=request.title or compiled.payload.get("title"),
+        wegentTeamId=request.wegent_team_id,
+        modelSelection=request.model_selection,
+        executionContext={
+            "runtime": compiled.payload.get("runtime") or request.runtime,
+            "workspacePath": compiled.target.workspace_path,
+        },
     )
+
+
+def _bind_runtime_task_project_space(
+    db: Session,
+    user_id: int,
+    space: RuntimeProjectSpaceBinding,
+    values: LoopItemTaskBind,
+) -> None:
+    """Bind the runtime task before dispatch in the creation transaction."""
+
+    if space.store != "backend":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Backend runtime creation requires a backend project space",
+        )
+    try:
+        if space.item_id:
+            item = loop_item_service.get(db, space.item_id, user_id)
+            if str(item.cloud_project_id) != str(space.space_id):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Issue does not belong to the selected project space",
+                )
+            loop_item_service.bind_execution_task(
+                db,
+                item_id=space.item_id,
+                values=values,
+                user_id=user_id,
+                commit=False,
+            )
+        else:
+            try:
+                project_id = int(space.space_id)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid project space",
+                ) from exc
+            loop_item_service.bind_project_task(
+                db,
+                project_id,
+                values,
+                user_id,
+                commit=False,
+            )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
 
 
 async def _dispatch_compiled_runtime_task(
@@ -1505,23 +1621,17 @@ async def _dispatch_compiled_runtime_task(
 ) -> RuntimeTaskCreateResponse:
     """Dispatch one already compiled runtime task."""
 
-    try:
-        result = await runtime_rpc_service.call(
-            user_id=user_id,
-            device_id=compiled.target.device_id,
-            method=(
-                "runtime.tasks.create_from_intent"
-                if compile_on_device
-                else "runtime.tasks.create"
-            ),
-            payload=compiled.payload,
-            timeout_seconds=RUNTIME_CREATE_TIMEOUT_SECONDS,
-        )
-    except RuntimeRpcError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=str(exc),
-        ) from exc
+    result = await runtime_rpc_service.call(
+        user_id=user_id,
+        device_id=compiled.target.device_id,
+        method=(
+            "runtime.tasks.create_from_intent"
+            if compile_on_device
+            else "runtime.tasks.create"
+        ),
+        payload=compiled.payload,
+        timeout_seconds=RUNTIME_CREATE_TIMEOUT_SECONDS,
+    )
     response = _runtime_create_response(
         result,
         compiled.payload["runtime"],
@@ -4393,6 +4503,11 @@ def _build_team_runtime_execution_request(
         runtime_model_config=request.runtime_model_config or model_config,
         override_model_name=model_name,
         force_override=force_override,
+        **(
+            {"include_runner_policies": True}
+            if (request.origin or {}).get("type") == "project_coordinator"
+            else {}
+        ),
     )
     _apply_runtime_task_target(execution_request, target)
     _apply_runtime_create_request(execution_request, request)

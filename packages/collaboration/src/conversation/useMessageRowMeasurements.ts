@@ -4,12 +4,18 @@ import { flushSync } from 'react-dom'
 import type { ConversationVirtualizer } from './useConversationVirtualizer'
 import type { VirtualMessageMeasurement } from './MessageList'
 import {
+  cancelSafeAnimationFrame,
+  requestSafeAnimationFrame,
+  type SafeAnimationFrameHandle,
+} from '../markdown/safeAnimationFrame'
+import {
   getConversationDiagnosticContext,
   isConversationDiagnosticsEnabled,
   recordConversationDiagnostic,
 } from './conversationDiagnostics'
 
 const initialBounds = new WeakMap<HTMLElement, DOMRect>()
+const MEASUREMENT_FRAME_BUDGET_MS = 8
 
 /** TanStack owns the observer, resize batching, and the only size writer. */
 export function useMessageRowMeasure(
@@ -78,6 +84,7 @@ export function useMessageRowMeasure(
 interface MeasurementBatch {
   rows: Set<HTMLElement>
   completions: Set<() => void>
+  beforeYield: Set<() => void>
 }
 
 export function useMessageRowMeasurements(
@@ -86,23 +93,27 @@ export function useMessageRowMeasurements(
   enabled: boolean
 ) {
   const pending = useRef<MeasurementBatch | null>(null)
+  const scheduledFrame = useRef<SafeAnimationFrameHandle | null>(null)
   const initializedList = useRef<HTMLDivElement | null>(null)
   const measureRows = useCallback(
-    (rows: HTMLElement[], onComplete?: () => void) => {
+    (rows: HTMLElement[], onComplete?: () => void, onBeforeYield?: () => void) => {
       if (!enabled) return
       const queued = pending.current
       if (queued) {
         rows.forEach(row => queued.rows.add(row))
         if (onComplete) queued.completions.add(onComplete)
+        if (onBeforeYield) queued.beforeYield.add(onBeforeYield)
         return
       }
       const batch: MeasurementBatch = {
         rows: new Set(rows),
         completions: new Set(onComplete ? [onComplete] : []),
+        beforeYield: new Set(onBeforeYield ? [onBeforeYield] : []),
       }
       pending.current = batch
+      let frameStartedAt: number
       // New rows can enter the range after every measurement. Finish the React
-      // commit before publishing sizes, while still correcting layout before paint.
+      // commit before publishing sizes, then yield between batches when needed.
       const measureBatch = () => {
         if (pending.current !== batch) return
         const list = listRef.current
@@ -118,8 +129,8 @@ export function useMessageRowMeasurements(
               measureAttachedRows(attached, list, virtualizer)
               return
             }
-            // A column resize has one viewport correction after all row
-            // sizes commit. Disable per-row compensation so TanStack's
+            // A column resize corrects the viewport before yielding or after
+            // the final commit. Disable per-row compensation so TanStack's
             // notifications can also commit together in this flush.
             const adjust = virtualizer.shouldAdjustScrollPositionOnItemSizeChange
             const threshold = virtualizer.options.scrollEndThreshold
@@ -142,13 +153,28 @@ export function useMessageRowMeasurements(
         // Measurements can expose more rows in the synchronous commit. Keep the
         // same batch open until those rows have also been measured.
         if (batch.rows.size > 0) {
-          queueMicrotask(measureBatch)
+          scheduleBatch()
           return
         }
         pending.current = null
         batch.completions.forEach(complete => complete())
       }
-      queueMicrotask(measureBatch)
+      const beginFrame = () => {
+        if (pending.current !== batch) return
+        scheduledFrame.current = null
+        frameStartedAt = performance.now()
+        measureBatch()
+      }
+      const scheduleBatch = () => {
+        if (performance.now() - frameStartedAt >= MEASUREMENT_FRAME_BUDGET_MS) {
+          // Incomplete geometry can be painted while the next frame waits.
+          // Reconcile its viewport without completing the measurement batch.
+          batch.beforeYield.forEach(reconcile => reconcile())
+          if (pending.current !== batch) return
+          scheduledFrame.current = requestSafeAnimationFrame(beginFrame)
+        } else queueMicrotask(measureBatch)
+      }
+      queueMicrotask(beginFrame)
     },
     [enabled, listRef, virtualizer]
   )
@@ -156,6 +182,8 @@ export function useMessageRowMeasurements(
   useLayoutEffect(
     () => () => {
       pending.current = null
+      if (scheduledFrame.current) cancelSafeAnimationFrame(scheduledFrame.current)
+      scheduledFrame.current = null
     },
     [enabled, virtualizer]
   )

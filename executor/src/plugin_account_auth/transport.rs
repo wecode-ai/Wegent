@@ -17,6 +17,9 @@ pub trait PluginAuthTransport: Clone + Send + Sync + 'static {
     fn uses_native_http(&self) -> bool {
         false
     }
+    fn account_scope(&self) -> Option<Value> {
+        None
+    }
     fn exchange<'a>(
         &'a self,
         operation: &'a str,
@@ -36,7 +39,8 @@ pub(super) fn completes_side_effect(operation: &str) -> bool {
 
 pub(super) fn is_write(operation: &str, payload: &Value) -> bool {
     match operation {
-        "plugin.auth.execute"
+        "plugin.auth.accounts"
+        | "plugin.auth.execute"
         | "plugin.auth.read"
         | "plugin.auth.prepare"
         | "plugin.auth.transfer.prepare"

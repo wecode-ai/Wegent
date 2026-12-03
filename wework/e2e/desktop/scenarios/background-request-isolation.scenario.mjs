@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   ACTIVE_COMPOSER_SELECTOR,
+  ACTIVE_WORKBENCH_SELECTOR,
   CHECKPOINT_TASK_COMPLETION_TEXT,
   CHECKPOINT_TASK_PROMPT,
   createSingleRootLocalProject,
@@ -128,6 +129,10 @@ export function createDesktopScenario({ workspacePath, electronUserDataDirectory
         assert.equal(await gates.read('background-2'), null)
         assert.equal(await gates.read('background-3'), null)
 
+        await verifyClipboardCopies(control, logDirectory)
+        const afterCopy = JSON.parse(await control.command('readBackgroundRequestProbe', 'body'))
+        assert.equal(afterCopy.locks.held.filter(background).length, 2)
+
         await gates.release('background-1')
         await gates.wait('background-2')
         await gates.release('background-0')
@@ -142,6 +147,49 @@ export function createDesktopScenario({ workspacePath, electronUserDataDirectory
       }
     },
   }
+}
+
+async function verifyClipboardCopies(control, logDirectory) {
+  const clipboardLog = join(logDirectory, 'electron-host-transport.log')
+  let offset = (await readFile(clipboardLog, 'utf8').catch(() => '')).length
+  const verifyCopy = async (button, success, expectedText) => {
+    await control.command('waitFor', button, { visible: true })
+    await control.command('click', button, { visible: true })
+    await control.command('waitFor', success)
+    assert.equal(await control.command('getClipboardText', ''), expectedText)
+    const log = await waitForLogPattern(
+      clipboardLog,
+      /"capability":"clipboard\.writeText","transport":"ipc","phase":"completed",[^\n]*"writeMs":\d+/,
+      { fromOffset: offset }
+    )
+    offset = log.length
+  }
+
+  const assistant = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`
+  await control.command('waitFor', `${assistant} [data-testid="message-hover-actions"]`)
+  await control.command('hover', `${assistant} [data-testid="message-hover-region"]`)
+  await verifyCopy(
+    `${assistant} [data-testid="copy-message-button"]`,
+    `${assistant} [data-testid="copy-message-success-icon"]`,
+    CHECKPOINT_TASK_COMPLETION_TEXT
+  )
+
+  const environment = '[data-testid="environment-info-button"]'
+  if ((await control.command('getAttribute', environment, { value: 'aria-expanded' })) !== 'true') {
+    await control.command('click', environment)
+  }
+  const path = '[data-testid="environment-workspace-path-button"]'
+  await control.command('waitFor', path, { visible: true })
+  const workspacePath = await control.command('getAttribute', path, {
+    value: 'title',
+    visible: true,
+  })
+  assert.ok(workspacePath, 'The environment must expose its full workspace path')
+  await verifyCopy(
+    path,
+    `${path} [data-testid="environment-workspace-copy-success-icon"]`,
+    workspacePath
+  )
 }
 
 async function verifyDshHttpFailures(control, serverLog, uiTimeoutMs) {

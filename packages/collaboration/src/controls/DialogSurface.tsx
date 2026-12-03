@@ -4,17 +4,19 @@ import {
   DialogContent,
   type DialogFinalFocus,
   type DialogInitialFocus,
+  type DialogProps,
 } from '@ui-sdk/react/dialog'
 import { cloneElement, useRef, type ReactElement, type ReactNode } from 'react'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 
-interface DialogSurfaceProps {
+export interface DialogSurfaceProps {
   children: ReactNode
   render: ReactElement<{ children?: ReactNode; className?: string }>
   onClose?(): void
   active?: boolean
   /** Keep the content mounted while relinquishing the overlay and its focus ownership. */
   suspended?: boolean
+  persistentElements?: DialogProps['persistentElements']
   modal?: boolean
   inline?: boolean
   kind?: 'dialog' | 'alertdialog'
@@ -28,6 +30,7 @@ export function DialogSurface({
   onClose,
   active = true,
   suspended,
+  persistentElements,
   modal = true,
   inline = true,
   kind = 'dialog',
@@ -79,6 +82,7 @@ export function DialogSurface({
       open={!suspended}
       dismissible={Boolean(onClose)}
       modal={modal}
+      persistentElements={persistentElements}
       closeOnOutsidePress={false}
       onOpenChange={onOpenChange}
     >

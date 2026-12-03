@@ -260,7 +260,20 @@ where
                 if config.device_type == "app" {
                     // Scoped grants are issued by the Backend after validating the caller.
                     let access_scope = payload.get("appTaskAccessScope").and_then(Value::as_str);
-                    if let Err(error) = remote_task_access.authorize(&method, access_scope) {
+                    let consent_method = match method.as_str() {
+                        "runtime.stand_in.role_task.start"
+                            if payload["payload"]["intent"]["roleId"] == "@primary" =>
+                        {
+                            "runtime.tasks.create"
+                        }
+                        "runtime.runner.catalog"
+                            if payload["payload"].get("codeProjects").is_some() =>
+                        {
+                            "runtime.tasks.list"
+                        }
+                        _ => method.as_str(),
+                    };
+                    if let Err(error) = remote_task_access.authorize(consent_method, access_scope) {
                         return Some(runtime_error_response(error));
                     }
                 }
@@ -358,8 +371,14 @@ where
 
     pub(super) fn capability_sync_handler(&self) -> EventHandler {
         let capability_sync_handler = self.capability_sync_handler.clone();
+        let config = self.client.config.clone();
+        let connector_sync_trigger = Arc::clone(&self.connector_sync_trigger);
+        let verified_scope = Arc::new(tokio::sync::OnceCell::new());
         Arc::new(move |payload| {
             let capability_sync_handler = capability_sync_handler.clone();
+            let config = config.clone();
+            let connector_sync_trigger = Arc::clone(&connector_sync_trigger);
+            let verified_scope = verified_scope.clone();
             Box::pin(async move {
                 let started_at = Instant::now();
                 write_executor_log_line(&format_executor_log(
@@ -374,12 +393,27 @@ where
                     )],
                 ));
                 let response = match capability_sync_handler {
-                    Some(handler) => handler.handle_sync_capabilities(payload).await,
+                    Some(handler) => {
+                        let binding = verified_scope
+                            .get_or_try_init(|| async {
+                                let account = capability::capability_sync_account(&config).await?;
+                                handler.bind_account_scope(&config.backend_url, account)?;
+                                Ok::<_, String>(account)
+                            })
+                            .await;
+                        match binding {
+                            Ok(_) => handler.handle_sync_capabilities(payload).await,
+                            Err(error) => json!({"success":false,"error":error}),
+                        }
+                    }
                     None => json!({
                         "success": false,
                         "error": "Capability sync handler is not available",
                     }),
                 };
+                if response.get("success").and_then(Value::as_bool) == Some(true) {
+                    connector_sync_trigger.notify_one();
+                }
                 log_capability_sync_items(&response, "skills", "skill");
                 log_capability_sync_items(&response, "plugins", "plugin");
                 write_executor_log_line(&format_executor_log(
@@ -482,7 +516,7 @@ where
                         _ => {
                             return Some(
                                 json!({"success": false, "error": "protocol_version must be 1 or 2"}),
-                            )
+                            );
                         }
                     },
                 };
@@ -671,7 +705,7 @@ fn task_config_from_snapshot(
     Some(config)
 }
 
-fn log_capability_sync_items(response: &Value, field: &str, capability_type: &str) {
+pub(super) fn log_capability_sync_items(response: &Value, field: &str, capability_type: &str) {
     let Some(items) = response.get(field).and_then(Value::as_array) else {
         return;
     };

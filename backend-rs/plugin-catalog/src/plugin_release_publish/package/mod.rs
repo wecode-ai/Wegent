@@ -24,14 +24,14 @@ use brz_http_server::StatusCode;
 
 mod components;
 mod connectors;
+mod skills;
 #[cfg(test)]
 mod tests;
 mod workbench;
 
-use components::{
-    parse_bin_files, parse_json_file_components, parse_markdown_files, parse_mcps, parse_skills,
-};
+use components::{parse_bin_files, parse_json_file_components, parse_markdown_files, parse_mcps};
 use connectors::parse_connectors;
+use skills::parse_skills;
 use workbench::parse_workbench_component;
 
 /// `MAX_PLUGIN_PACKAGE_SIZE_BYTES`
@@ -227,7 +227,10 @@ fn parse_components(
 ) -> Result<Value, FastApiError> {
     let names = non_directories(archive).collect::<Vec<_>>();
     let mut components = Map::new();
-    components.insert("skills".into(), json!(parse_skills(archive, root, &names)));
+    components.insert(
+        "skills".into(),
+        json!(parse_skills(archive, root, manifest)?),
+    );
     components.insert(
         "commands".into(),
         json!(parse_markdown_files(root, &names, "commands")),

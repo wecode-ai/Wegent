@@ -145,6 +145,7 @@ export async function createDesktopScenario(options) {
       await click('todo-detail-delivery-close')
       await cloud.verify(control)
       await taskDelivery.verify(control, { project, issue })
+      await cloud.verifyRecipientTelemetry(control)
       console.log(
         `[delivery-editing-e2e] Verified editing, cancellation, conflict and persistence for ${issue.id}`
       )

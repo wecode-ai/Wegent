@@ -2,17 +2,19 @@ ARG DEPS_IMAGE=dependency-sources
 FROM ubuntu:24.04 AS toolchain
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 COPY .github/ci/rust-toolchain /tmp/rust-toolchain
-RUN sed -i 's#http://archive\.ubuntu\.com/ubuntu#http://security.ubuntu.com/ubuntu#g' \
+# Use the signed Ubuntu Azure archive used by the other E2E dependency images.
+RUN sed -i -E 's#http://(archive|security)\.ubuntu\.com/ubuntu#http://azure.archive.ubuntu.com/ubuntu#g' \
       /etc/apt/sources.list.d/ubuntu.sources \
+    && getent ahostsv4 azure.archive.ubuntu.com \
     && apt-get -o APT::Update::Error-Mode=any update \
     && apt-get install -y --no-install-recommends \
-    build-essential ca-certificates cmake curl nasm pkg-config libssl-dev zlib1g-dev \
+    build-essential ca-certificates cmake curl nasm pkg-config libssl-dev rsync zlib1g-dev \
     && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
       | sh -s -- -y --profile minimal --default-toolchain "$(cat /tmp/rust-toolchain)" \
     && rm -rf /var/lib/apt/lists/*
 ENV PATH=/root/.cargo/bin:${PATH}
 # This runtime is for functional E2E. Keep release checks and use less optimization.
-ENV CARGO_PROFILE_RELEASE_OPT_LEVEL=1
+ENV CARGO_PROFILE_RELEASE_OPT_LEVEL=0
 ENV CARGO_PROFILE_RELEASE_STRIP=false
 ENV CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP=false
 WORKDIR /workspace/backend-rs
@@ -20,6 +22,7 @@ WORKDIR /workspace/backend-rs
 FROM toolchain AS dependency-sources
 COPY shared/rust /workspace/shared/rust
 COPY shared/assets/calendars /workspace/shared/assets/calendars
+COPY shared/data/builtin-connector-apps.json /workspace/shared/data/builtin-connector-apps.json
 COPY --exclude=be-server/src --exclude=be-server/examples --exclude=be-server/tests \
     --exclude=config --exclude=docs --exclude=init_data --exclude=migrations/reference --exclude=scripts backend-rs/ ./
 
@@ -29,14 +32,11 @@ RUN mkdir -p be-server/src be-server/examples \
     && printf 'fn main() {}\n' > be-server/src/main.rs \
     && printf 'fn main() {}\n' > be-server/examples/attachment_s3_e2e.rs \
     && printf 'fn main() {}\n' > be-server/examples/attachment_hosting_e2e.rs \
-    && cargo build --release --locked --bin wegent-backend-rs \
+    && cargo build --release --locked --config 'profile.release.package."*".opt-level=1' --bin wegent-backend-rs \
       --example attachment_s3_e2e --example attachment_hosting_e2e
 
 FROM ${DEPS_IMAGE} AS build
 # Preserve mtimes of identical inputs so Cargo can reuse unchanged local crates.
-RUN apt-get -o APT::Update::Error-Mode=any update \
-    && apt-get install -y --no-install-recommends rsync \
-    && rm -rf /var/lib/apt/lists/*
 COPY shared/rust /source/shared/rust
 COPY shared/assets/calendars /source/shared/assets/calendars
 COPY --exclude=config --exclude=docs --exclude=init_data \
@@ -45,7 +45,7 @@ COPY shared/assets/codex-models /source/shared/assets/codex-models
 COPY shared/data/builtin-connector-apps.json /source/shared/data/builtin-connector-apps.json
 RUN rsync -rlp --checksum --delete --exclude=/target/ /source/backend-rs/ ./ \
     && rsync -rlp --checksum --delete /source/shared/ /workspace/shared/ \
-    && cargo build --release --locked --config 'profile.release.package.wegent-backend-rs.opt-level=0' \
+    && cargo build --release --locked --config 'profile.release.package."*".opt-level=1' \
       --bin wegent-backend-rs \
       --example attachment_s3_e2e --example attachment_hosting_e2e
 

@@ -1,4 +1,7 @@
+import { MarkdownOutputActionContext } from '../markdown/MarkdownServices'
+import { useCallback, useState } from 'react'
 import { Button as ControlButton } from '../markdown/Button'
+import { useDetailViewObservation } from './useDetailViewObservation'
 import { IssueDeliveryContent } from './IssueDeliveryContent'
 import { IssueDeliveryEditor } from './IssueDeliveryEditor'
 import { ArrowLeft, X } from 'lucide-react'
@@ -7,6 +10,8 @@ import type { IssueDetailModel } from './useSharedIssueDetailModel'
 export function IssueDetailDeliveryView({ model }: { model: IssueDetailModel }) {
   const {
     props,
+    project,
+    extensions,
     onClose,
     editorPort,
     t,
@@ -23,9 +28,28 @@ export function IssueDetailDeliveryView({ model }: { model: IssueDetailModel }) 
     editItemId,
     handleKeyDown,
   } = model
+  // Use the immutable receipt key from this detail opening.
+  const [correlationId] = useState(() => selectedDelivery?.delivery_correlation_id)
+  const viewerId = Number(props.currentUserId ?? project?.current_user_id)
+  const creatorId = selectedDelivery?.created_by_user_id ?? 0
+  const onViewed = extensions?.onDeliveryDetailViewed
+  const recipient = Boolean(
+    correlationId &&
+    selectedDelivery?.status === 'delivered' &&
+    creatorId > 0 &&
+    Number.isSafeInteger(viewerId) &&
+    viewerId > 0 &&
+    viewerId !== creatorId
+  )
+  const reportViewed = useCallback(() => {
+    if (correlationId) onViewed?.(correlationId)
+  }, [correlationId, onViewed])
+  const panelRef = useDetailViewObservation(recipient && onViewed ? reportViewed : undefined)
+
   if (!selectedDelivery || !item) return null
   return (
     <aside
+      ref={panelRef}
       data-testid="todo-detail-delivery-panel"
       className={cn(
         'flex min-h-0 min-w-0 flex-col overflow-hidden bg-background',
@@ -104,7 +128,15 @@ export function IssueDetailDeliveryView({ model }: { model: IssueDetailModel }) 
             }}
           />
         ) : (
-          <IssueDeliveryContent delivery={selectedDelivery} translate={t} />
+          <MarkdownOutputActionContext.Provider
+            value={
+              recipient && correlationId && extensions?.onDeliveryContentCopied
+                ? (_action, kind) => extensions.onDeliveryContentCopied?.(correlationId, kind)
+                : undefined
+            }
+          >
+            <IssueDeliveryContent delivery={selectedDelivery} translate={t} />
+          </MarkdownOutputActionContext.Provider>
         )}
       </div>
     </aside>

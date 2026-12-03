@@ -49,7 +49,11 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
     fn connection_service_owner<'a>(
         &'a self,
     ) -> Pin<Box<dyn Future<Output = Result<i64, AppIpcError>> + Send + 'a>> {
-        Box::pin(self.initialize_connection_service_owner())
+        Box::pin(async {
+            let initialization = self.task_send_gate("stand-in-owner:connection");
+            let _initializing = initialization.lock().await;
+            self.initialize_connection_service_owner().await
+        })
     }
 
     fn handle_connection_read_rpc<'a>(
@@ -64,6 +68,15 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
             payload,
             grant,
         ))
+    }
+
+    fn handle_personal_coordination_rpc<'a>(
+        &'a self,
+        owner: i64,
+        method: &'a str,
+        payload: Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
+        Box::pin(self.personal_coordination_rpc(owner, method, payload))
     }
 
     fn reconcile_bound_task_statuses<'a>(
@@ -153,8 +166,15 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
                         if !task_id.starts_with(&format!("stand-in-chat-{owner}-")) {
                             return Err(denied());
                         }
-                        let Some(task) = self.local_task_link(task_id) else {
-                            return Ok(json!({"success": true, "task": null}));
+                        let resolved = if payload["resolveIdentityConversation"] == true {
+                            self.store.identity_conversation_target(task_id)
+                        } else {
+                            task_id.to_owned()
+                        };
+                        let Some(task) = self.local_task_link(&resolved) else {
+                            return Ok(
+                                json!({"success": true, "task": null, "conversationTaskId": resolved}),
+                            );
                         };
                         let origin = &task.runtime_handle["origin"];
                         if origin["type"] != "stand_in_identity"
@@ -194,8 +214,7 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
                     .remove_marketplace_with_plugins(data["params"].clone())
                     .await;
             }
-            // Bundled reconciliation rewrites the same complete configuration that
-            // marketplace RPCs update. Keep an accepted native edit out of that window.
+            // Keep configuration writes ordered before taking the native restart gate.
             let _marketplace_mutation = if matches!(
                 method.as_str(),
                 "marketplace/add" | "marketplace/remove" | "marketplace/upgrade"
@@ -204,9 +223,14 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
             } else {
                 None
             };
-            let _restart_guard = codex_app_server_restart_gate().lock().await;
-            self.handle_codex_app_server_rpc_locked(method, data, &_restart_guard)
-                .await
+            if is_read_only_plugin_app_server_method(&method) {
+                let _restart_guard = codex_app_server_restart_gate().read().await;
+                self.execute_codex_app_server_rpc(method, data).await
+            } else {
+                let restart_guard = codex_app_server_restart_gate().write().await;
+                self.handle_codex_app_server_rpc_locked(method, data, &restart_guard)
+                    .await
+            }
         })
     }
 }
@@ -216,7 +240,15 @@ impl RuntimeWorkRpcHandler {
         &self,
         method: String,
         data: Value,
-        _restart_guard: &tokio::sync::MutexGuard<'_, ()>,
+        _restart_guard: &tokio::sync::RwLockWriteGuard<'_, ()>,
+    ) -> Result<Value, AppIpcError> {
+        self.execute_codex_app_server_rpc(method, data).await
+    }
+
+    async fn execute_codex_app_server_rpc(
+        &self,
+        method: String,
+        data: Value,
     ) -> Result<Value, AppIpcError> {
         let params = data
             .get("params")
@@ -310,6 +342,19 @@ impl RuntimeWorkRpcHandler {
         };
         Ok(response)
     }
+}
+
+fn is_read_only_plugin_app_server_method(method: &str) -> bool {
+    matches!(
+        method,
+        "plugin/list"
+            | "plugin/installed"
+            | "plugin/read"
+            | "plugin/skill/read"
+            | "config/read"
+            | "skills/list"
+            | "app/list"
+    )
 }
 
 pub(super) fn is_allowed_plugin_app_server_method(method: &str) -> bool {

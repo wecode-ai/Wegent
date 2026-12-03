@@ -20,6 +20,17 @@ export async function initializeObservation(registry, providerId, source, option
   return { checkpoint, source: { ...freshSource, ...(boundary === undefined ? {} : { boundary }) } }
 }
 
+/** Collection demand must survive every transport and the event bus's query key. */
+export function collectionOptions(input) {
+  return {
+    ...(input.observationId && { observationId: input.observationId }),
+    force: input.force === true,
+    ...(input.includeReviewFeedback === true
+      ? { includeReviewFeedback: true, reviewFeedbackSince: input.reviewFeedbackSince }
+      : {}),
+  }
+}
+
 /** Drain a bounded provider cycle in Node; checkpoint and events commit together. */
 export async function collectObservation(
   registry,
@@ -49,7 +60,7 @@ export async function collectObservation(
           source: input.source,
           checkpoint: structuredClone(checkpoint),
           committedCheckpoint: structuredClone(input.checkpoint),
-          force: input.force === true,
+          ...collectionOptions(input),
         },
         { signal }
       )

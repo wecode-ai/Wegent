@@ -154,9 +154,6 @@ impl RuntimeWorkRpcHandler {
         thread_id: &str,
         archive_error: String,
     ) -> Value {
-        if let Err(error) = self.mark_archived_link_deleted(link) {
-            return task_action_failure(link, error.to_string());
-        }
         let started_at = Instant::now();
         let delete_result = self
             .call_codex_thread_method_without_list_invalidation(
@@ -184,14 +181,20 @@ impl RuntimeWorkRpcHandler {
             ),
         }
 
+        if let Err(error) = delete_result {
+            if !codex_thread_is_already_deleted(&error, thread_id) {
+                return task_action_failure(link, error);
+            }
+        }
+        if let Err(error) = self.mark_archived_link_deleted(link) {
+            return task_action_failure(link, error.to_string());
+        }
         self.store.delete_task(&link.local_task_id);
+        self.history_maintenance_wakeup.notify_one();
         let mut response = task_action_success(link);
         response["cleaned"] = json!(true);
         response["cleanupReason"] = json!("missing_rollout");
         response["archiveError"] = json!(archive_error);
-        if let Err(error) = delete_result {
-            response["deleteError"] = json!(error);
-        }
         response
     }
 
@@ -409,12 +412,6 @@ impl RuntimeWorkRpcHandler {
             return Ok(task_goal_missing_session(&link));
         };
 
-        if let Err(error) = self
-            .prepare_goal_model_route(&link, &thread_id, &payload)
-            .await
-        {
-            return Ok(task_action_failure(&link, error.message));
-        }
         let mut params = Map::new();
         params.insert("threadId".to_owned(), Value::String(thread_id.clone()));
         if let Some(objective) = payload.get("objective").cloned() {
@@ -431,10 +428,18 @@ impl RuntimeWorkRpcHandler {
             params.insert("tokenBudget".to_owned(), token_budget);
         }
 
-        match self
-            .call_codex_thread_method("thread/goal/set", Value::Object(params))
-            .await
-        {
+        // Keep the resumed route live until the native Goal mutation completes.
+        let result = self
+            .codex_app_server
+            .run_thread_action(&thread_id, async {
+                self.prepare_goal_model_route(&link, &thread_id, &payload)
+                    .await
+                    .map_err(|error| error.message)?;
+                self.call_codex_thread_method("thread/goal/set", Value::Object(params))
+                    .await
+            })
+            .await;
+        match result {
             Ok(result) => {
                 log_executor_event(
                     "runtime Goal mutation result",
@@ -467,13 +472,13 @@ impl RuntimeWorkRpcHandler {
                     Some(&goal),
                 );
                 if string_field(&goal, "status").as_deref() == Some("active") {
-                    self.journal_active_goal_turn(
+                    self.ensure_active_goal_turn(
                         &link.local_task_id,
                         self.active_codex_turn(&link.local_task_id).as_ref(),
                     );
                     // A successful activation must survive shutdown even when
                     // no local send still owns the native continuation.
-                    self.persist_current_turn_state().await?;
+                    self.persist_goal(&link.local_task_id).await?;
                     // Route preparation loaded the session before activation; native Goal owns continuation.
                 }
                 let mut response = task_action_success(&link);
@@ -524,6 +529,25 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn delete_archived_link(&self, link: RuntimeTaskLink) -> Value {
         self.store.upsert_task(link.clone());
+        let origin = &link.runtime_handle["origin"];
+        if origin["type"] == "stand_in_identity" {
+            if let Some(user) = origin["userId"].as_i64() {
+                if let Ok(identity) = super::stand_in_conversations::scoped_conversation_task_id(
+                    user,
+                    origin["standInId"].as_str(),
+                    &origin["conversationScope"],
+                ) {
+                    if self
+                        .store
+                        .identity_conversation_matches(&identity, &link.local_task_id)
+                    {
+                        if let Err(error) = self.store.reserve_identity_conversation(&identity) {
+                            return task_action_failure(&link, error.to_string());
+                        }
+                    }
+                }
+            }
+        }
         if let Err(error) = self.mark_archived_link_deleted(&link) {
             return task_action_failure(&link, error.to_string());
         }
@@ -753,6 +777,7 @@ impl RuntimeWorkRpcHandler {
         }
         if errors.is_empty() {
             self.store.delete_task(&link.local_task_id);
+            self.history_maintenance_wakeup.notify_one();
         } else {
             log_executor_event(
                 "runtime archived conversation background cleanup failed",
@@ -873,9 +898,10 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
-fn codex_thread_is_already_deleted(error: &str, thread_id: &str) -> bool {
-    codex_error_is_missing_rollout(error, thread_id)
-        || error.contains(&format!("thread not found: {thread_id}"))
+pub(super) fn codex_thread_is_already_deleted(error: &str, thread_id: &str) -> bool {
+    error.contains(&format!("thread not found: {thread_id}"))
+        || (codex_error_is_missing_rollout(error, thread_id)
+            && super::orphan_archives::index_is_absent(thread_id).unwrap_or(false))
 }
 
 fn codex_thread_has_fork_history_reference(error: &str) -> bool {

@@ -12,7 +12,7 @@ import { waitForTaskRowByText } from '../modules/task-state-flows.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { isDetachedResponsesContext } from '../modules/model-tool-output.mjs'
 import { createMeetingUserStory } from '../modules/stand-in-meeting-user-story.mjs'
-import { openStoryPrimary } from '../modules/stand-in-source-story-evidence.mjs'
+import { openStoryPrimary, STORY_PRIMARY } from '../modules/stand-in-source-story-evidence.mjs'
 import {
   ONBOARDING_FIRST_MESSAGE,
   ONBOARDING_FOLLOWUP,
@@ -584,6 +584,23 @@ export function createDesktopScenario({
         const executorLog = join(resultDir, 'executor.log')
         const ownerLog = await readFile(executorLog, 'utf8')
         assertNativeThreadPermission(ownerLog, ownerThreadId, ':danger-full-access')
+        const { task: assistantChat } = await rpc(control, 'runtime.tasks.get', {
+          taskId: STORY_PRIMARY,
+        })
+        const assistantThreadId = assistantChat.runtimeHandle.threadId
+        assert.ok(assistantThreadId, 'The private assistant conversation has a native Codex thread')
+        assert.ok(
+          ownerLog
+            .split('\n')
+            .some(
+              line =>
+                line.includes('codex private assistant sandbox applied ') &&
+                line.includes(` thread_id=${assistantThreadId} `) &&
+                line.includes(String.raw`\"id\":\":danger-full-access\"`) &&
+                line.includes(String.raw`reviewer="\"auto_review\""`)
+            ),
+          'The private assistant conversation must use the ordinary full-access sandbox with native AI review'
+        )
 
         checkBackgroundPermission = true
         const permissionReview = await rpc(control, 'todos.create', {

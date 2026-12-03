@@ -1,12 +1,12 @@
 //! Device-owned personal automation. Cloud APIs only synchronize existing Issue work.
 use super::stand_in_agent::apply_stand_in_agent;
-use super::stand_in_workspace::apply_stand_in_workspace;
+use super::stand_in_workspace::{apply_stand_in_workspace, restore_existing_task_workspace};
 use super::*;
 use crate::agents::normalize_reasoning_effort_alias;
 use crate::runtime_work::response::local_task_json;
 use crate::task_runtime::personal_stand_in::IssueIntakeTrigger;
 
-fn scheduler_interval(variable: &str, default: Duration) -> Duration {
+pub(super) fn scheduler_interval(variable: &str, default: Duration) -> Duration {
     std::env::var(variable)
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
@@ -914,6 +914,22 @@ impl RuntimeWorkRpcHandler {
             agent["execution_policy"] = json!({"mode":"fixed","environment_id":self.device_id});
             agent["model_policy"] = json!({"mode":"user_select"});
         }
+        let mut resolved_config;
+        let config = if let Some(name) = config["taskModelName"].as_str() {
+            resolved_config = config.clone();
+            resolved_config["model"] = super::dispatch::boxed_rpc(|| {
+                self.resolve_assistant_task_model(
+                    user,
+                    name,
+                    config["taskModelProvider"].as_str(),
+                    agent["runtime"].as_str().unwrap_or("codex"),
+                )
+            })
+            .await?;
+            &resolved_config
+        } else {
+            config
+        };
         super::dispatch::boxed_rpc(|| {
             self.prepare_stand_in_execution_with_agent(payload, config, agent)
         })
@@ -939,18 +955,42 @@ impl RuntimeWorkRpcHandler {
         {
             *effort = json!(normalize_reasoning_effort_alias(effort.as_str().unwrap()));
         }
-        if config["model"].is_object()
+        let needs_routing = config["model"].is_object()
             || options.contains_key("reasoning")
             || agent["model_policy"]["mode"] == "fixed"
-            || payload["origin"]["type"] == "project_coordinator"
-        {
+            || payload["origin"]["type"] == "project_coordinator";
+        let can_use_cloud_codex_fallback = config["model"].is_null()
+            && agent["model_policy"]["mode"] != "fixed"
+            && agent["runtime"].as_str().unwrap_or("codex") == "codex"
+            && self.active_backend_connection().is_some();
+
+        let (catalog, fallback_cloud_model) = if needs_routing || can_use_cloud_codex_fallback {
             let catalog = self.runner_catalog().await?;
+            let cloud_model = if can_use_cloud_codex_fallback
+                && !super::stand_in_agent::default_stand_in_model(&catalog, "codex")
+                    .is_some_and(super::stand_in_agent::native_codex_default_is_usable)
+            {
+                self.default_cloud_codex_model().await
+            } else {
+                None
+            };
+            (Some(catalog), cloud_model)
+        } else {
+            (None, None)
+        };
+
+        if needs_routing || fallback_cloud_model.is_some() {
+            let catalog = catalog.as_ref().expect("catalog loaded for routing");
+            let selected_model = config
+                .get("model")
+                .filter(|model| model.is_object())
+                .or(fallback_cloud_model.as_ref());
             apply_stand_in_agent(
                 &mut payload,
                 &agent,
-                &catalog,
+                catalog,
                 &self.device_id,
-                config.get("model").filter(|model| model.is_object()),
+                selected_model,
             )?;
             if let Some(effort) = options.get("reasoning").and_then(Value::as_str) {
                 let selected = &payload["runnerRouting"]["model"];
@@ -1022,13 +1062,30 @@ impl RuntimeWorkRpcHandler {
             Some("connection_work" | "dingtalk_work" | "stand_in_schedule")
         ) {
             if let Some(user) = config["userId"].as_i64() {
+                let (identity, _) =
+                    super::stand_in_task_results::automatic_result_target(user, &payload["origin"]);
+                let target = self.store.identity_conversation_target(&identity);
+                let pending = self.local_task_link(&target).is_none();
                 payload["executionRequest"]["standInReportTo"] = json!({
-                    "userId":user,"taskId":super::stand_in_conversations::conversation_task_id(user,None)
+                    "userId":user,"taskId":if pending { identity } else { target },
+                    "resolveIdentityConversation":pending
                 });
             }
         }
-        if config["handlingPolicy"]["askBeforeAct"] == true && payload["runtime"] != "claude_code" {
+        if config["handlingPolicy"]["askBeforeAct"] == true
+            && payload["runtime"] != "claude_code"
+            && !super::super::util::private_stand_in_chat(&payload["origin"])
+        {
             payload["executionRequest"]["runtime_permission_profile"] = json!(":read-only");
+        }
+        if let Some(existing) = runtime_task_id(&payload)
+            .and_then(|task_id| self.local_task_link(&task_id))
+            .filter(|link| !link.workspace_path.trim().is_empty())
+        {
+            // Established conversations and tasks keep their original workspace even after
+            // the assistant's configured project changes or becomes unavailable.
+            restore_existing_task_workspace(&mut payload, &existing);
+            return Ok(payload);
         }
         if config
             .get("workspace")
