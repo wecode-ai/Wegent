@@ -1361,11 +1361,18 @@ class LangGraphAgentBuilder:
         # Chain the caller's hook (guard + user guidance) with the builder-owned
         # attempt-guidance hook, so truncation-retry control reaches the model
         # via llm_input_messages after compaction without ever being persisted.
-        effective_pre_model_hook = (
+        composed_pre_model_hook = (
             chain_pre_model_hooks(self.pre_model_hook, self._attempt_guidance_hook)
             if self.pre_model_hook is not None
             else chain_pre_model_hooks(self._attempt_guidance_hook)
         )
+
+        async def effective_pre_model_hook(state: dict[str, Any]) -> dict[str, Any]:
+            # A model-only projection belongs to one invocation. Start each
+            # hook chain with the current graph messages so old projections
+            # cannot hide the tool results or AI messages added since then.
+            updates = await composed_pre_model_hook({**state, "llm_input_messages": []})
+            return {"llm_input_messages": [], **updates}
 
         # Store all_tools for external access (e.g., for display_name lookup)
         self.all_tools = all_tools

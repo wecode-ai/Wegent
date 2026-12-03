@@ -43,7 +43,7 @@ class FakeRedis:
             self.admitted.add((state, field))
             self.expirations[key] = ttl
             return 1
-        ttl, channel, prefix, suffix, turn = args
+        ttl, channel, prefix, before_cancelled, turn, suffix = args
         if turn == "cancelled":
             self.closed_queues[state] = turn
         else:
@@ -55,7 +55,16 @@ class FakeRedis:
                 raise ConnectionError("Redis publish failed")
             assert channel == "socketio"
             ids = [json.loads(raw)["guidance_id"] for raw in items]
-            self.events.append(json.loads(prefix + json.dumps(ids) + suffix))
+            cancelled = self.closed_queues[state] == "cancelled"
+            self.events.append(
+                json.loads(
+                    prefix
+                    + json.dumps(ids)
+                    + before_cancelled
+                    + json.dumps(cancelled)
+                    + suffix
+                )
+            )
         self.lists.pop(key, None)
 
     async def expire(self, key: str, seconds: int) -> bool:
@@ -149,7 +158,7 @@ async def test_embedded_guidance_queue_closes_and_notifies_the_task_room(
     assert len(redis.lists[key]) == 2
     redis.publish_error = False
 
-    await queue.expire_and_notify(task_id=1, subtask_id=2, cancelled=True)
+    await queue.expire_and_notify(task_id=1, subtask_id=2)
     await queue.expire_and_notify(task_id=1, subtask_id=2)
 
     assert len(redis.events) == 1

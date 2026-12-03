@@ -74,21 +74,26 @@ pub(crate) async fn retry(
         Err(RetryFailure::Internal) => return Err(internal_error()),
     };
     observation.accept();
-    if let Some(redis) = state.redis.as_ref() {
-        let queue = crate::chat_guidance::queue_key(payload.task_id, payload.subtask_id);
-        let key = crate::chat_guidance::state_key(&queue);
-        let reopened: Result<i64, _> = brz_redis::Redis::eval(
-            redis,
-            "return redis.call('HDEL', KEYS[1], 'closed')",
-            [key.as_str()],
-            [] as [&str; 0],
-        )
-        .await;
-        if let Err(error) = reopened {
-            tracing::warn!(%error, "could not reopen guidance admission for retry");
+    let triggered = async {
+        if let Some(redis) = state.redis.as_ref() {
+            let queue = crate::chat_guidance::queue_key(payload.task_id, payload.subtask_id);
+            let key = crate::chat_guidance::state_key(&queue);
+            brz_redis::Redis::eval::<_, _, _, i64>(
+                redis,
+                "return redis.call('HDEL', KEYS[1], 'closed')",
+                [key.as_str()],
+                [] as [&str; 0],
+            )
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "could not reopen guidance admission for retry");
+                crate::http_compat::FastApiError::internal()
+            })?;
         }
+        super::chat_trigger::trigger_existing(state, &prepared.turn, user_id).await
     }
-    match super::chat_trigger::trigger_existing(state, &prepared.turn, user_id).await {
+    .await;
+    match triggered {
         Ok(()) => Ok(Reply::payload(json!({
             "success": true,
             "execution_attempt_id": super::chat_trigger::device_attempt_id(&prepared.turn.task_json, payload.subtask_id)

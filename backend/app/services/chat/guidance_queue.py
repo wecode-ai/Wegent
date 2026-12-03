@@ -153,12 +153,13 @@ class GuidanceQueue:
                         "task_id": task_id,
                         "subtask_id": subtask_id,
                         "guidance_ids": [],
-                        "cancelled": cancelled,
+                        "cancelled": False,
                     }
                 ],
             }
         )
         prefix, _, suffix = event.partition("[]")
+        before_cancelled, _, suffix = suffix.partition("false")
         client = await self._cache._get_client()
         try:
             await client.eval(
@@ -176,7 +177,9 @@ class GuidanceQueue:
                 "    if type(id) == 'string' and id ~= '' then ids[#ids + 1] = id end "
                 "end "
                 "if #ids > 0 then "
-                "    redis.call('PUBLISH', ARGV[2], ARGV[3] .. cjson.encode(ids) .. ARGV[4]) "
+                "    local cancelled = redis.call('HGET', KEYS[2], 'closed') == 'cancelled' "
+                "    local event = ARGV[3] .. cjson.encode(ids) .. ARGV[4] .. tostring(cancelled) .. ARGV[6] "
+                "    redis.call('PUBLISH', ARGV[2], event) "
                 "end "
                 "redis.call('DEL', KEYS[1])",
                 2,
@@ -185,8 +188,9 @@ class GuidanceQueue:
                 self.ttl_seconds,
                 "socketio",
                 prefix,
-                suffix,
+                before_cancelled,
                 "cancelled" if cancelled else "closed",
+                suffix,
             )
         finally:
             await client.aclose()

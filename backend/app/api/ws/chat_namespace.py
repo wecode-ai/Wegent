@@ -1760,12 +1760,6 @@ class ChatNamespace(socketio.AsyncNamespace):
                 task_id=payload.task_id,
                 subtask_id=dispatch_args_or_error["assistant_subtask"].id,
             )
-        except Exception:
-            logger.warning(
-                "Could not reopen guidance admission for retry", exc_info=True
-            )
-
-        try:
             await trigger_ai_response_unified(
                 namespace=self,
                 **dispatch_args_or_error,

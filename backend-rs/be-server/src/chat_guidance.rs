@@ -10,7 +10,7 @@
 use brz_http_server::Query;
 use brz_redis::{Redis, RedisBytes};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::http_compat::FastApiError;
 use crate::socketio_emit::{SOCKETIO_CHANNEL, emit_message};
@@ -108,19 +108,17 @@ pub(crate) async fn expire_pending_guidance(
     let queue_state = state_key(&key);
     let ttl = GUIDANCE_TTL_SECONDS.to_string();
     let keys = [key.as_str(), queue_state.as_str()];
-    let data = json!([{
-        "task_id": task_id,
-        "subtask_id": subtask_id,
-        "guidance_ids": [],
-        "cancelled": cancelled,
-    }]);
+    let data = format!(
+        r#"[{{"task_id":{task_id},"subtask_id":{subtask_id},"guidance_ids":[],"cancelled":false}}]"#
+    );
     let event = emit_message(
         "chat:guidance_expired",
-        &data.to_string(),
+        &data,
         "/chat",
         &format!("task:{task_id}"),
     );
     let (prefix, suffix) = event.split_once("[]").expect("empty guidance ID array");
+    let (before_cancelled, suffix) = suffix.split_once("false").expect("cancellation flag");
     let queue_error = |error: brz_redis::RedisError| {
         tracing::error!(%error, task_id, subtask_id, "guidance queue expire failed");
         FastApiError::unhandled()
@@ -150,7 +148,9 @@ pub(crate) async fn expire_pending_guidance(
                  end
              end
              if #ids > 0 then
-                 redis.call('PUBLISH', ARGV[2], ARGV[3] .. cjson.encode(ids) .. ARGV[4])
+                 local cancelled = redis.call('HGET', KEYS[2], 'closed') == 'cancelled'
+                 local event = ARGV[3] .. cjson.encode(ids) .. ARGV[4] .. tostring(cancelled) .. ARGV[6]
+                 redis.call('PUBLISH', ARGV[2], event)
              end
              redis.call('DEL', KEYS[1])
              return items",
@@ -159,8 +159,9 @@ pub(crate) async fn expire_pending_guidance(
                 ttl.as_str(),
                 SOCKETIO_CHANNEL,
                 prefix,
-                suffix,
+                before_cancelled,
                 if cancelled { "cancelled" } else { "closed" },
+                suffix,
             ],
         )
         .await

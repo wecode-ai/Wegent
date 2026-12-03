@@ -237,3 +237,22 @@ async def test_langgraph_agent_builder_composes_caller_pre_model_hook():
     assert calls  # the caller's hook was invoked inside the chain
     # No attempt guidance active -> the caller's model input is preserved.
     assert [m.content for m in result["llm_input_messages"]] == ["hooked"]
+
+
+@pytest.mark.asyncio
+async def test_langgraph_model_hook_replaces_previous_model_input_on_an_empty_read():
+    consumer = GuidanceConsumer(
+        task_id=10, subtask_id=20, queue=FakeGuidanceQueue(), emitter=AsyncMock()
+    )
+    builder = LangGraphAgentBuilder(
+        llm=MagicMock(), pre_model_hook=consumer.create_pre_model_hook()
+    )
+    with patch("chat_shell.agents.graph_builder.create_react_agent") as create_agent:
+        builder._build_agent()
+
+    hook = create_agent.call_args.kwargs["pre_model_hook"]
+    current = [HumanMessage(content="current turn history")]
+    update = await hook(
+        {"messages": current, "llm_input_messages": [HumanMessage(content="stale")]}
+    )
+    assert (update["llm_input_messages"] or current) == current
