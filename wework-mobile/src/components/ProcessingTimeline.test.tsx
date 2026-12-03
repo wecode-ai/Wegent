@@ -278,6 +278,30 @@ describe('ProcessingTimeline streaming ownership', () => {
     expect(nodes('processing-timeline-message')).toHaveLength(1)
   })
 
+  it('renders the PC transcript order including tools between two prose items', async () => {
+    const command = tool('command', 'done')
+    await update({
+      ...message([command], '检查进度。\n\n完成。'),
+      status: 'completed',
+      durationMs: 450_000,
+      runtimeDisplayItems: [
+        { id: 'progress', type: 'assistant_text', content: '检查进度。' },
+        { id: 'command', type: 'block' },
+        { id: 'reply', type: 'assistant_text', content: '完成。' },
+      ],
+    })
+    const rendered = renderer!.root.findAll(
+      node => node.type === ('Markdown' as never) || node.props.testID === 'processing-tool-segment'
+    )
+    expect(rendered.map(node => node.props.testID ?? node.props.children)).toEqual([
+      '检查进度。',
+      'processing-tool-segment',
+      '完成。',
+    ])
+    expect(nodes('completed-processing-message')).toHaveLength(0)
+    expect(renderer!.root.findAllByType('ActivityIndicator' as never)).toHaveLength(0)
+  })
+
   it('keeps the active preview mounted between consecutive tool calls', async () => {
     await update(message([tool('first', 'streaming')]))
     const segment = nodes('processing-tool-segment')[0]
@@ -386,7 +410,7 @@ describe('ProcessingTimeline streaming ownership', () => {
     await update(message(blocks, 'Tail'))
     markdownRenders.mockClear()
     await update(message(blocks, 'Tail with additional text'))
-    expect(markdownRenders).not.toHaveBeenCalled()
+    expect(markdownRenders.mock.calls).toEqual([['Tail with additional text']])
     const changed = [{ ...blocks[0]!, content: 'Corrected introduction' }, blocks[1]!]
     await update(message(changed, 'Tail with additional text'))
     expect(markdownRenders).toHaveBeenCalledWith('Corrected introduction')

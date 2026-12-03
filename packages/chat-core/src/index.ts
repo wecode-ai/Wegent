@@ -77,3 +77,11 @@ export * from './runtime-ipc'
 export * from './runtime-transcript-transport'
 
 export * from './runtime-conversation-client'
+
+export {
+  getAssistantContentPresentation,
+  isCancelledAssistantMessage,
+  projectRuntimeAssistantDisplay,
+  shouldHideFailedAssistantContent,
+  type AssistantProseRegion,
+} from './runtime-turn-projection'

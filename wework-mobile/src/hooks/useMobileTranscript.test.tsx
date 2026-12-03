@@ -363,7 +363,7 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       await read
     })
     expect(state.messages).toMatchObject([
-      { content: 'Hello', textItems: [{ id: 'item', content: 'Hello' }] },
+      { content: 'Hello', runtimeDisplayItems: [{ id: 'item', content: 'Hello' }] },
     ])
   })
 
@@ -514,6 +514,52 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     })
     expect(getTranscript).toHaveBeenLastCalledWith(first, { beforeCursor: 'new-gap' })
     expect(state.messages.map(message => message.content)).toEqual(['middle page', 'newest page'])
+  })
+
+  it('refreshes only the latest page on reopen and repairs stale assistant views', async () => {
+    const canonical = {
+      id: 'runtime-view:turn:assistant',
+      role: 'assistant',
+      subtaskId: 'turn',
+      content: '完成。',
+      status: 'completed',
+      blocks: [{ id: 'command', type: 'tool', tool_name: 'bash', status: 'done' }],
+    }
+    const initial = {
+      ...page('question', 'older'),
+      threadId: 'thread',
+      running: false,
+      messages: [
+        ...page('question').messages,
+        { ...canonical, content: '正在处理。', status: 'streaming' },
+        { ...canonical, id: 'runtime-view:turn:after:old-anchor' },
+      ],
+    }
+    getTranscript.mockResolvedValueOnce(initial)
+    await load()
+    getTranscript.mockResolvedValueOnce(page('earlier'))
+    await act(async () => {
+      await state.loadMoreMessagesBefore()
+    })
+    const earlier = state.messages[0]
+    await open(second)
+    getTranscript.mockClear()
+    getTranscript.mockResolvedValueOnce({
+      ...initial,
+      messages: [...page('question').messages, canonical],
+    })
+    await load()
+    expect(getTranscript.mock.calls).toEqual([[first]])
+    expect(state.messages[0]).toBe(earlier)
+    expect(state.messages.map(message => message.content)).toEqual([
+      'earlier',
+      'question',
+      '完成。',
+    ])
+    expect(state.messages.at(-1)).toMatchObject({
+      status: 'completed',
+      blocks: [{ id: 'command', status: 'done' }],
+    })
   })
 
   it('clears cached server history when the authoritative transcript becomes empty', async () => {
