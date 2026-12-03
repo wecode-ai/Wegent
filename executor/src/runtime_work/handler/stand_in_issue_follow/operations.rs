@@ -202,6 +202,8 @@ impl RuntimeWorkRpcHandler {
                     record["cursor"] = json!(baseline);
                 }
             }
+            self.issue_follow_role(&store, identity, caller_command)
+                .await?;
             let resumed = store
                 .rebind_issue_comment_subscription(&record, &identity.task_id)
                 .map_err(settings_error)?;

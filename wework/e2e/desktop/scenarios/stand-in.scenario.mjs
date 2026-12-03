@@ -975,7 +975,7 @@ export async function createDesktopScenario({
       )
       assert.ok(publicResult, 'The public comment must belong to the docs assistant')
       await control.command('openWeworkScheme', 'body', {
-        value: `wework://boards/${project.id}/issues/${singleIssue.id}`,
+        value: `wework://boards/local/${encodeURIComponent(project.id)}/issues/${encodeURIComponent(singleIssue.id)}`,
       })
       const activity = `${CONTENT} [data-testid="cloud-task-activity-${singleIssue.id}"]`
       const form = `${CONTENT} ${issueCommentFormSelector(singleIssue.id)}`

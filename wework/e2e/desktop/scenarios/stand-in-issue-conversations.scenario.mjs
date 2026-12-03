@@ -546,7 +546,12 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
         { body: INDEPENDENT_COMMENT },
         participantSession.access_token
       )
-      assert.equal(independentComment.author_id, participant.id)
+      assert.ok(independentComment.id)
+      const independentComments = await request(independentPath)
+      assert.equal(
+        independentComments.find(comment => comment.id === independentComment.id)?.author_id,
+        participant.id
+      )
       const ordinaryComments = await Promise.all(
         [ORDINARY_COMMENT, SECOND_ORDINARY_COMMENT].map(body =>
           request(`/v1/cloud-projects/${project.id}/loop-items/${issue.id}/activity-comments`, {

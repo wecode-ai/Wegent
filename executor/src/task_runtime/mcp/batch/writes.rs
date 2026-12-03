@@ -124,10 +124,15 @@ fn local(
     let target = target(entry);
     let space = target.get("space").unwrap_or(target);
     let project = space["space_id"].as_str().ok_or("Missing project")?;
+    let receipt_payload = if name == "batch_add_board_item_comments" {
+        json!([name, entry, context.local_comment_origin])
+    } else {
+        json!([name, entry])
+    };
     let receipt = BoardWriteReceipt {
         id: hash(&json!([operation, entry["request_id"]])),
         owner: owner(runtime, context),
-        payload: hash(&json!([name, entry])),
+        payload: hash(&receipt_payload),
     };
     let store = runtime.stand_in_store();
     let result = if name == "batch_create_board_items" {
