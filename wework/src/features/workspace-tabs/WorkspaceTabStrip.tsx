@@ -48,7 +48,7 @@ import {
   fixedWorkspaceWindowLabel,
   saveFixedWorkspaceTabs,
 } from './fixedWorkspaceTabs'
-import type { WorkspaceTab, WorkspaceTabKind } from './workspaceTabs'
+import { WORKSPACE_TAB_LIST_ID, type WorkspaceTab, type WorkspaceTabKind } from './workspaceTabs'
 import { useWorkspaceTabs, useWorkspaceTabsSession } from './workspaceTabsContextValue'
 import {
   closeEmptyWorkspaceWindow,
@@ -545,6 +545,7 @@ export function WorkspaceTabStrip({
             appearance="surface"
             render={<div />}
             ref={bindTabStrip}
+            id={WORKSPACE_TAB_LIST_ID}
             data-testid="workspace-tab-strip"
             aria-label={t('workbench.workspace_tabs', '工作区标签页')}
             className="workspace-tab-strip-scrollbar flex h-full min-w-0 max-w-[calc(100%-3rem)] flex-none items-center gap-0.5 overflow-x-auto overflow-y-hidden md:max-w-[calc(100%-2rem)]"
