@@ -36,6 +36,7 @@ import {
 } from './ai-verify-devtools.mjs'
 import {
   readRendererCatalogActivity,
+  readRendererCpuDiagnostics,
   sanitizeRendererCpuProfile,
 } from './renderer-profile-diagnostics.mjs'
 
@@ -418,6 +419,7 @@ async function measureConcurrentTasks({
   observeForegroundText,
   mark,
   windowState,
+  readRendererMetrics,
   sampleCpu,
   concurrentResponses,
   getForegroundToolsSent,
@@ -544,6 +546,7 @@ async function measureConcurrentTasks({
     '[data-testid="workspace-tab-select-pending-interactions"]'
   )
   await control.command('waitFor', pendingIssueSelector, { timeoutMs: uiTimeoutMs })
+  const pendingStartMetrics = await readRendererMetrics?.()
   assert.ok(
     [...concurrentResponses.values()].every(response => !response.writableEnded),
     'All ten streams must still be running when the pending Issues measurement starts'
@@ -591,9 +594,11 @@ async function measureConcurrentTasks({
   )
   pendingSamples.push(await sampleCpu())
   await mark('concurrent-pending-end')
+  const pendingEndMetrics = await readRendererMetrics?.()
   return {
     boundRefresh: { databaseIssueCount, refreshes },
     concurrentCpuSamples: { foreground: foregroundSamples, pending: pendingSamples },
+    pendingRendererMetrics: { start: pendingStartMetrics, end: pendingEndMetrics },
     pendingUpdates,
     foregroundWindow: { before: foregroundBefore, after: foregroundAfter },
   }
@@ -661,9 +666,10 @@ export function createDesktopScenario({
   let finished = false
   let start
   let sampleCpu
-  let readRendererMetrics
+  let readSingleTaskRendererMetrics
   let singleTaskStartMetrics
   let markSingleTask
+  const warmupModelRequest = Promise.withResolvers()
   const singleModelRequest = Promise.withResolvers()
   const singleStreamCompletion = Promise.withResolvers()
   const concurrentResponses = new Map()
@@ -719,6 +725,7 @@ export function createDesktopScenario({
       const modelRequest = JSON.parse(body)
       if (handleModelMaintenanceRequest(modelRequest, response)) return true
       if (body.includes(warmupPrompt)) {
+        warmupModelRequest.resolve()
         const id = 'wework-profile-warmup'
         response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
         response.end(
@@ -832,7 +839,7 @@ export function createDesktopScenario({
       started = true
       singleModelRequest.resolve()
       if (markSingleTask) await markSingleTask('single-task-start')
-      singleTaskStartMetrics = await readRendererMetrics?.()
+      singleTaskStartMetrics = await readSingleTaskRendererMetrics?.()
       start = await sampleCpu()
       await emitStream(response, 'wework-benchmark-response', {
         beforeCompletion: singleStreamCompletion.promise,
@@ -954,6 +961,9 @@ export function createDesktopScenario({
       }
       let recording = false
       const command = (method, params) => client({ action: 'command', target, method, params })
+      const readRendererMetrics = enforceBudgets
+        ? () => readRendererCpuDiagnostics(command)
+        : undefined
       let probingTurnUpdates = false
       try {
         // Bundled plugin synchronization can restart the shared app-server during warmup.
@@ -991,7 +1001,12 @@ export function createDesktopScenario({
         const warmupOffset = (await readFile(executorLog, 'utf8')).length
         await control.command('fill', composer, { value: warmupPrompt })
         await control.command('press', composer, { key: 'Enter' })
-        await observeText(client, target, warmupText, textTimeoutMs)
+        await withTimeout(
+          warmupModelRequest.promise,
+          modelResponseTimeoutMs,
+          'The renderer warmup task did not reach the isolated model service'
+        )
+        await observeText(client, target, warmupText, uiTimeoutMs)
         await waitForWorkbenchDebugState(
           control,
           ({ isBusy }) => isBusy === false,
@@ -1019,30 +1034,6 @@ export function createDesktopScenario({
         assert.equal(running.runningCount, 0, 'The idle profile requires zero running tasks')
         const before = await windowState()
         assert.equal(before.activity, 'foreground', 'Measure the foreground presentation path')
-        if (enforceBudgets) {
-          await command('Performance.enable', { timeDomain: 'timeTicks' })
-          const { metrics } = await command('Performance.getMetrics')
-          const navigationStart = metrics.find(metric => metric.name === 'NavigationStart')?.value
-          assert.ok(
-            Number.isFinite(navigationStart),
-            'The renderer did not report its navigation clock'
-          )
-          // Collect main-thread counters outside the measured process CPU windows.
-          readRendererMetrics = async () => {
-            try {
-              const { metrics } = await withTimeout(
-                command('Performance.getMetrics'),
-                2000,
-                'The renderer did not report CPU diagnostics'
-              )
-              return {
-                renderer: Object.fromEntries(metrics.map(({ name, value }) => [name, value])),
-              }
-            } catch {
-              return { rendererMetricsUnavailable: true }
-            }
-          }
-        }
         if (capture) {
           await startPerformanceRecording(client, resultDir, target, {
             samplingIntervalUs: threadTiming ? 2000 : 100,
@@ -1050,19 +1041,21 @@ export function createDesktopScenario({
           recording = true
           if (threadTiming) markSingleTask = mark
         }
+        // Read same-run CDP counters outside the process CPU measurement windows.
+        if (enforceBudgets) await command('Performance.enable', { timeDomain: 'timeTicks' })
+        const idleStartMetrics = await readRendererMetrics?.()
         const executorPid = await currentExecutorPid(control)
         assert.ok(executorPid, 'The isolated executor did not report its PID')
         sampleCpu = () => cpuSnapshot(pids, executorPid)
         await mark('idle-start')
-        const idleStartMetrics = await readRendererMetrics?.()
         const idleStart = await sampleCpu()
         for (let i = 0; i < idleSamples; i++) {
           await sampleHeap('idle')
           await delay(sampleIntervalMs)
         }
         const idleEnd = await sampleCpu()
-        const idleEndMetrics = await readRendererMetrics?.()
         await mark('idle-end')
+        const idleEndMetrics = await readRendererMetrics?.()
         const idleMaintenanceEnd = await readStartupMaintenance(control, readCatalogActivity)
         if (measureProcesses) await sampleProcesses('idle')
         assert.ok(
@@ -1071,6 +1064,15 @@ export function createDesktopScenario({
         )
         await evaluate(`(${installTurnUpdateProbe.toString()})()`)
         probingTurnUpdates = true
+        if (enforceBudgets) {
+          const { metrics } = await command('Performance.getMetrics')
+          const navigationStart = metrics.find(metric => metric.name === 'NavigationStart')?.value
+          assert.ok(
+            Number.isFinite(navigationStart),
+            'The renderer did not report its navigation clock'
+          )
+          readSingleTaskRendererMetrics = readRendererMetrics
+        }
 
         const controller = new AbortController()
         const collect = async () => {
@@ -1108,7 +1110,7 @@ export function createDesktopScenario({
             const end = await sampleCpu()
             controller.abort()
             if (markSingleTask) await markSingleTask('single-task-end')
-            const endMetrics = await readRendererMetrics?.()
+            const endMetrics = await readSingleTaskRendererMetrics?.()
             return { end, endMetrics }
           } finally {
             singleStreamCompletion.resolve()
@@ -1138,31 +1140,37 @@ export function createDesktopScenario({
           `window.__weworkProfileTurnUpdates.stop(${JSON.stringify(taskId)})`
         )
         probingTurnUpdates = false
-        if (enforceBudgets) await command('Performance.disable')
         assert.ok(
           turnUpdates.some(update => update.status === 'started'),
           'The profiled task did not receive a started runtime.turn.updated snapshot'
         )
         await sampleHeap('settled')
         if (measureProcesses) await sampleProcesses('settled')
-        const { boundRefresh, concurrentCpuSamples, foregroundWindow, pendingUpdates } =
-          await measureConcurrentTasks({
-            control,
-            workspacePath,
-            executorHome,
-            executorLog,
-            uiTimeoutMs,
-            modelResponseTimeoutMs,
-            observeForegroundText: text => observeText(client, target, text, textTimeoutMs),
-            mark,
-            windowState,
-            sampleCpu,
-            concurrentResponses,
-            getForegroundToolsSent: () => foregroundToolsSent,
-            startConcurrent,
-            finishConcurrent,
-            streamMilestones,
-          })
+        const {
+          boundRefresh,
+          concurrentCpuSamples,
+          foregroundWindow,
+          pendingRendererMetrics,
+          pendingUpdates,
+        } = await measureConcurrentTasks({
+          control,
+          workspacePath,
+          executorHome,
+          executorLog,
+          uiTimeoutMs,
+          modelResponseTimeoutMs,
+          observeForegroundText: text => observeText(client, target, text, textTimeoutMs),
+          mark,
+          windowState,
+          readRendererMetrics,
+          sampleCpu,
+          concurrentResponses,
+          getForegroundToolsSent: () => foregroundToolsSent,
+          startConcurrent,
+          finishConcurrent,
+          streamMilestones,
+        })
+        if (enforceBudgets) await command('Performance.disable')
         concurrentCpuEvidence = concurrentCpuSamples
         await sampleHeap('ten-tasks')
         const measuredToolsSent = [...measuredBatches.values()].reduce(
@@ -1222,6 +1230,7 @@ export function createDesktopScenario({
           concurrentCpuPercent,
           executorConcurrentCpuPercent,
           concurrentCpuSamples,
+          pendingRendererMetrics,
           pendingUpdates,
           turnUpdates,
           heapSamples: samples,

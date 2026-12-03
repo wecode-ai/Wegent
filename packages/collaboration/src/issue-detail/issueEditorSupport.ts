@@ -1,3 +1,4 @@
+import type { MarkdownOutputKind } from '../markdown/MarkdownServices'
 import { type CommentIssueActions, type IssueCommentBoardContext } from './issueCommentActions'
 import { type ReactNode } from 'react'
 import { localizeStandardStatuses, type CollaborationTranslate } from '../i18n'
@@ -21,6 +22,7 @@ import type {
   CollaborationMember,
   CollaborationProject,
   CollaborationStatus,
+  IssueCreateDialogOptions,
 } from '../types'
 export function cn(...values: Array<string | false | null | undefined>): string {
   return values.filter(Boolean).join(' ')
@@ -61,6 +63,7 @@ export interface SharedIssueDetailExtensionContext {
 }
 export interface SharedIssueDetailExtensions {
   onSaveError?(error: unknown): void
+  onDeliveryContentCopied?(correlationId: string, kind: MarkdownOutputKind): void
   onDeliveryDetailViewed?(correlationId: string): void
   normalizeDescription?(value: string): string
   normalizePastedFiles?(files: File[]): Promise<File[]>
@@ -259,6 +262,7 @@ export function scheduleRangeLabel(
 }
 interface IssueDraftFormProps {
   mode: 'create'
+  dialogOptions?: IssueCreateDialogOptions
   initialParent: CloudLoopItem | null
   initialStatus: CloudLoopItem['status']
   initialTitle?: string

@@ -43,7 +43,7 @@ mod stand_in_task_permissions;
 pub(crate) mod store;
 mod task_create_contract;
 mod transcript;
-pub(crate) use transcript::codex_file_change_content;
+pub(crate) use transcript::{codex_file_change_content, unsettled_children_of_interrupted_turn};
 mod transcript_page;
 mod transcript_search_annotations;
 mod transcript_search_projection;

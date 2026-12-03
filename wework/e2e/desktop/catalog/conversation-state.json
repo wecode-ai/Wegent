@@ -33,9 +33,11 @@
     "patches/@pierre__diffs@1.6.4.patch",
     "packages/collaboration/src/conversation/parseUnifiedDiff.ts",
     "wework/e2e/desktop/modules/workspace-review-refresh-flow.mjs",
+    "wework/e2e/desktop/scenarios/mcp-resume-recovery.scenario.mjs",
     "wework/src/components/chat/FileChangesReviewPanel.tsx",
     "wework/src/components/chat/FileChangesPatchDiff.tsx",
     "wework/src/components/chat/fileChangesPatchCache*",
-    "wework/src/components/chat/fileChangesReview*"
+    "wework/src/components/chat/fileChangesReview*",
+    "wework/e2e/desktop/modules/task-project-move.mjs"
   ]
 }

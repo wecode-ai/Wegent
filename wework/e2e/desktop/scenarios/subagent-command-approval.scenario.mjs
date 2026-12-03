@@ -29,7 +29,11 @@ const SPAWN = 'spawn-command-child'
 const COMMAND = 'remove-child-approval-fixture'
 const CARD = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="request-user-input-card"]`
 
-export function createDesktopScenario({ workspacePath }) {
+export function createDesktopScenario({
+  workspacePath,
+  newChatSelector = '[data-testid="new-chat-button"]',
+  readCloudTask,
+}) {
   const fixture = join(workspacePath, FIXTURE)
   let sequence = 0
   let waits = 0
@@ -82,7 +86,7 @@ export function createDesktopScenario({ workspacePath }) {
     },
     async verify(control) {
       await writeFile(fixture, 'Isolated child approval fixture')
-      await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
+      await control.command('clickWhenEnabled', newChatSelector)
       await selectE2EModel(control)
       await control.command('click', '[data-testid="permission-mode-menu-button"]')
       await control.command('click', '[data-testid="permission-mode-workspace-write"]')
@@ -99,6 +103,7 @@ export function createDesktopScenario({ workspacePath }) {
         `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
       )
       await control.command('waitFor', CARD, { text: FIXTURE, timeoutMs: 10_000 })
+      const source = await readCloudTask?.()
       await access(fixture)
       await control.command(
         'clickWhenEnabled',
@@ -112,6 +117,7 @@ export function createDesktopScenario({ workspacePath }) {
           timeoutMs: 10_000,
         }
       )
+      if (source) assert.deepEqual(await readCloudTask(), source)
       assert.ok(childFinished, 'The original subagent must receive the command result')
       await control.command('waitFor', CARD, { visible: false, timeoutMs: 3_000 })
       await assert.rejects(access(fixture), { code: 'ENOENT' })

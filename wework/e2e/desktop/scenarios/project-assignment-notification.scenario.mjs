@@ -1030,6 +1030,7 @@ export function createDesktopScenario(options) {
         projectId: project.id,
         taskId: runtimeTaskId,
         originalIssueId: issue.id,
+        pickerDeviceId: currentApp.app_device_id,
         uiTimeoutMs,
       })
       assert.equal(

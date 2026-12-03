@@ -43,6 +43,10 @@ The executor is also the only source that projects Issue lifecycle status. After
 
 The executor looks up bindings by device ID and runtime task ID. When SQLite records a newer status observation, it returns the IDs of the Issues that need a status check. The binding updates and Issue transitions commit in the same transaction.
 
+The executor starts with an empty queue on first use of the new format. It encrypts queued requests, active Goals, and command receipts individually in `turn-queue-v2.sqlite`. Scheduling changes commit in one transaction. A receipt or Goal update writes only its own record. The previous release retains `turn-queue.json` and `turn-queue.key` for rollback. Requests and Goals in the old queue do not resume on upgrade, and redelivered historical commands can run again. Each version resumes its own queue after rollback or re-upgrade.
+
+When a queue record is damaged and its owner can be authenticated, the executor isolates that task and preserves its records. For an unreadable key or database, quit Wework, restore `runtime-work/turn-queue-v2.sqlite` and `turn-queue-v2.key` from the same backup, and reopen. To explicitly start empty, move both files and their SQLite sidecars to a backup directory while Wework is stopped.
+
 ## List Refresh
 
 Wework requests the task list on startup, explicit refresh, or device-state changes. It no longer refreshes the list through a fixed polling interval.

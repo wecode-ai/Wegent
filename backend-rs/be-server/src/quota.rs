@@ -12,7 +12,7 @@ use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::auth::{USER_BY_NAME_QUERY, UserRow};
+use crate::auth::{RuntimeAccount, USER_BY_NAME_QUERY, UserRow};
 use crate::config::AuthConfig;
 use crate::http_compat::FastApiError;
 use crate::state::AppState;
@@ -72,6 +72,17 @@ impl brz_http_server::Authenticator<QuotaPrincipal> for crate::auth::AppAuthenti
             .and_then(|v| std::str::from_utf8(v).ok());
         let token = bearer_token(authorization)
             .map_err(|_| brz_http_server::AuthFailure::invalid_credentials("Bearer"))?;
+        if token.starts_with("wg-") {
+            let account = <Self as brz_http_server::Authenticator<RuntimeAccount>>::authenticate(
+                self, request,
+            )
+            .await?;
+            return Ok(QuotaPrincipal(QuotaUser {
+                user_name: account.user_name.clone(),
+                email: account.email.clone(),
+                is_active: true,
+            }));
+        }
         let username = verify_session_token(token, &self.state().auth)
             .map_err(|_| brz_http_server::AuthFailure::invalid_credentials("Bearer"))?;
         let user = self

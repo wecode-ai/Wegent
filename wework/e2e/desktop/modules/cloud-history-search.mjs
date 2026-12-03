@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { Readable } from 'node:stream'
 
 import { TransportFaultProxy } from './transport-fault-proxy.mjs'
+import { waitForValue, withTimeout } from './wait.mjs'
 import { createCachedHistoryTask, verifyCachedHistorySearch } from './cached-history-search.mjs'
 import { ensureExperimentalFeaturesEnabled } from './preferences-automation-flows.mjs'
 import {
@@ -35,6 +36,7 @@ import {
 const SEARCH_PATH = '/api/runtime-work/transcript/search'
 const TRANSCRIPT_PATH = '/api/runtime-work/transcript'
 const QUERY = 'CLOUD_HISTORY_SEARCH_TARGET'
+const RESPONSIVENESS_TIMEOUT_MS = 3_000
 const MATCH_TURNS = [10, 30]
 const FIND = '[data-testid="conversation-find-input"]'
 const FIND_RETRY = '[data-testid="conversation-find-retry"]'
@@ -216,7 +218,7 @@ export function createCloudHistorySearchVerification() {
         const selected = fault
         fault = undefined
         selected.request = entry
-        return 'drop-response'
+        return selected.action
       }
     },
     async verify({ cloudEnvironment: cloud, control, restartDesktopApp, workspacePath }) {
@@ -355,9 +357,9 @@ export function createCloudHistorySearchVerification() {
           await control.command('getText', ANSWERS),
           /interrupted|TERMINAL_ERROR_BODY/
         )
-        const arm = (name, matches) => {
+        const arm = (name, matches, action = 'drop-response') => {
           assert.equal(fault, undefined, 'A previous cloud search fault was not consumed')
-          const next = { name, matches }
+          const next = { name, matches, action }
           fault = next
           return next
         }
@@ -421,8 +423,35 @@ export function createCloudHistorySearchVerification() {
         const error = `${ACTIVE_WORKBENCH_SELECTOR} [role="alert"]`
         await control.command('waitFor', error, { text: '历史加载失败' })
         assertFault(contextFault)
-        // Clicking the same retained cursor is the explicit context retry.
+        // Keep the real retry response pending while the user can still inspect search.
+        const pendingPage = arm('pending context pagination', contextFault.matches, 'hold-response')
         await control.command('clickWhenEnabled', OLDER)
+        const held = await waitForValue(
+          () => pendingPage.request,
+          entry => entry?.committedResponseHeld,
+          'The cloud history retry did not reach the real Backend',
+          DEFAULT_STEP_TIMEOUT_MS
+        )
+        assert.equal(held.status, 200)
+        try {
+          const [searchResults, activeQuery] = await Promise.all([
+            withTimeout(
+              request(SEARCH_PATH, search),
+              RESPONSIVENESS_TIMEOUT_MS,
+              'The pending cloud history page blocked a concurrent search'
+            ),
+            control.command('getValue', FIND, { timeoutMs: RESPONSIVENESS_TIMEOUT_MS }),
+          ])
+          assert.equal(activeQuery, QUERY, 'The pending history page displaced the current search')
+          assert.deepEqual(
+            searchResults.matches.map(match => match.turnId),
+            results.matches.map(match => match.turnId)
+          )
+          assert.equal(held.responseCompleted, undefined, 'The page completed before the checks')
+        } finally {
+          assert.equal(await held.release(), true, 'The real history page was not delivered')
+        }
+        evidence.push({ stage: pendingPage.name, ...held })
         await control.command('waitFor', error, { visible: false })
         await control.command('waitFor', USERS, { text: prompt(MATCH_TURNS[1] - 2) })
         await control.command('waitFor', USERS, { text: prompt(MATCH_TURNS[1]) })

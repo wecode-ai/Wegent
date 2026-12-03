@@ -1,9 +1,15 @@
 export function taskShareProjectPreference(
   apiBaseUrl: string | null | undefined,
   userId: number | string,
+  executionDeviceId: string,
   sourceProjectKey: string
 ) {
-  const key = `wework.task-share-project:${JSON.stringify([apiBaseUrl, userId, sourceProjectKey])}`
+  const key = `wework.task-share-project:${JSON.stringify([
+    apiBaseUrl,
+    String(userId),
+    executionDeviceId,
+    sourceProjectKey,
+  ])}`
   return {
     read(): string {
       try {

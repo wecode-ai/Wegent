@@ -111,7 +111,7 @@ function ProjectCoordinatorPublicationContent({
         !canCommentCollaborationIssue(currentProject, issue)
       )
         throw new Error('permission_denied')
-      await api.comments.create(issue.id, content.trim())
+      await api.comments.create(issue.id, content.trim(), { projectId: currentProject.id })
       if (!resource.hasSubscribers()) return
       setPublished(issue)
       setContent('')
