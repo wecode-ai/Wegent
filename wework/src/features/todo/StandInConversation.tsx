@@ -424,6 +424,7 @@ export function StandInConversation({
               ...(scope ? { conversationScope: scope } : {}),
               ...(definition ? { assistantPrompt: definition.ghost.spec.systemPrompt } : {}),
               attachments: localRuntimeAttachments(options.attachments),
+              ...(options.additionalContext && { additionalContext: options.additionalContext }),
               clientUserMessageId: options.optimisticUserMessage.id,
             })
             if (result.taskId !== target.taskId) {

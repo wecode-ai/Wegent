@@ -15,7 +15,7 @@ const REQUEST = 'STAND_IN_SAVED_PROMPT'
 const ORIGINAL = 'For status updates, answer with STATUS_ORIGINAL.'
 const UPDATED = `For status updates, answer with STATUS_NEW. ${'保留工单编号和后续安排。'.repeat(120)} End with STATUS_NEW_END.`
 
-export function assertSavedStandInResponsibilities(body, expected) {
+export function currentSavedAssistantInstructions(body) {
   const developer = modelRequestTexts(body, 'developer')
   const parts = [
     ...developer.matchAll(
@@ -23,16 +23,11 @@ export function assertSavedStandInResponsibilities(body, expected) {
     ),
   ]
   const revision = parts.at(-1)?.[1]
-  const current = parts
+  return parts
     .filter(part => part[1] === revision)
     .sort((a, b) => Number(a[2]) - Number(b[2]))
     .map(part => part[3])
     .join('')
-  assert.equal(
-    current.split('\nUser preferences:')[0],
-    `Current stand-in responsibilities: ${expected}`,
-    'The latest saved assistant responsibilities must reach the model as developer context'
-  )
 }
 
 export function createSavedPromptStory({ modelResponseTimeoutMs }) {
@@ -54,7 +49,13 @@ export function createSavedPromptStory({ modelResponseTimeoutMs }) {
       const user = modelRequestTexts(body, 'user')
       if (!user.includes(`${REQUEST}:${phase}`)) return false
 
-      assertSavedStandInResponsibilities(body, phase === 'before' ? ORIGINAL : UPDATED)
+      const current = currentSavedAssistantInstructions(body)
+      const expected = phase === 'before' ? ORIGINAL : UPDATED
+      assert.equal(
+        current.split('\nUser preferences:')[0],
+        `Current stand-in responsibilities: ${expected}`,
+        'The latest saved prompt must reach the first model request as developer context'
+      )
       if (phase === 'after')
         assert.ok(user.includes(`${REQUEST}:before`), 'Conversation history was lost')
 

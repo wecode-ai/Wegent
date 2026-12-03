@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
+use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
 use wegent_access::group_membership::{DirectoryMembership, ErpContext};
 
 use super::{highest_role, quote_literal, reporter_or_above};
@@ -40,26 +40,20 @@ pub(super) async fn has_reporter_in_groups<M: Mysql, R: brz_redis::Redis>(
             }
         }
     }
-    let members: Vec<GroupRoleCandidate> = mysql
-        .fetch_all(
-            "SELECT requested.group_name, rm.entity_id, rm.`role` AS role, \
-             CAST(rm.entity_type = 'user' AS SIGNED) AS direct \
-             FROM JSON_TABLE(?, '$[*]' COLUMNS(group_name VARCHAR(100) \
-                  CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$')) requested \
-             JOIN namespace ON namespace.name = requested.group_name AND namespace.is_active = 1 \
-             JOIN resource_members rm ON rm.resource_id = namespace.id \
-             WHERE rm.resource_type = 'Namespace' AND rm.status = 'approved' \
-             AND ((rm.entity_type = 'user' AND rm.entity_id = ?) \
-                  OR (rm.entity_type NOT IN ('', 'user', 'namespace') \
-                      AND BINARY rm.entity_type = BINARY ? AND LENGTH(rm.entity_id) > 0 \
-                      AND LENGTH(rm.`role`) > 0))",
-            (
-                Json(scope),
-                user_id.to_string(),
-                erp.erp.entity_type().unwrap_or(""),
-            ),
-        )
-        .await?;
+    let scope: Vec<_> = scope.into_iter().collect();
+    let mut members = Vec::new();
+    let entity_type = erp.erp.entity_type().unwrap_or("");
+    // Keep each prepared statement below MySQL's placeholder limit even when
+    // a Skill has many group bindings and ancestors.
+    for batch in scope.chunks(500) {
+        let mut arguments: Vec<_> = batch.iter().flat_map(|&name| [name, name]).collect();
+        let user_id = user_id.to_string();
+        arguments.extend([user_id.as_str(), entity_type]);
+        let rows: Vec<GroupRoleCandidate> = mysql
+            .fetch_all(group_role_candidates_statement(batch.len()), arguments)
+            .await?;
+        members.extend(rows);
+    }
     if has_reporter_without_directory(groups, &members) {
         return Ok(true);
     }
@@ -82,6 +76,25 @@ pub(super) async fn has_reporter_in_groups<M: Mysql, R: brz_redis::Redis>(
             .find_map(|name| roles.get(name))
             .is_some_and(|role| reporter_or_above(role))
     }))
+}
+
+fn group_role_candidates_statement(count: usize) -> String {
+    // Bind each comparison against the indexed column so MySQL uses its
+    // collation. Return the input spelling for the Rust ancestor lookup.
+    let lookups =
+        vec!["SELECT ? AS group_name, id FROM namespace WHERE name = ? AND is_active = 1"; count]
+            .join(" UNION ALL ");
+    format!(
+        "SELECT requested.group_name, rm.entity_id, rm.`role` AS role, \
+         CAST(rm.entity_type = 'user' AS SIGNED) AS direct \
+         FROM ({lookups}) AS requested \
+         JOIN resource_members rm ON rm.resource_id = requested.id \
+         WHERE rm.resource_type = 'Namespace' AND rm.status = 'approved' \
+         AND ((rm.entity_type = 'user' AND rm.entity_id = ?) \
+              OR (rm.entity_type NOT IN ('', 'user', 'namespace') \
+                  AND BINARY rm.entity_type = BINARY ? AND LENGTH(rm.entity_id) > 0 \
+                  AND LENGTH(rm.`role`) > 0))"
+    )
 }
 
 fn has_reporter_without_directory(
@@ -312,6 +325,66 @@ mod tests {
         async fn search_employee(&self, _: &str) -> Option<EmployeeInfo> {
             None
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable loopback MySQL 8; run by the backend Rust CI job"]
+    async fn batched_skill_grants_use_the_namespace_column_collation() {
+        use brz_mysql::MysqlService;
+        use std::time::{SystemTime, UNIX_EPOCH};
+        use wegent_directory::erp_provider::NoopErpProvider;
+
+        let address: std::net::SocketAddr = std::env::var("WEGENT_TEST_MYSQL_ADDRESS")
+            .expect("set the disposable MySQL address")
+            .parse()
+            .unwrap();
+        assert!(address.ip().is_loopback());
+        let url = |db: &str| format!("mysql://root@{address}/{db}?ssl-mode=disabled");
+        let admin = MysqlService::connect(&url("mysql")).await.unwrap();
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let database = format!("skill_grants_{suffix}");
+        admin
+            .execute(format!("CREATE DATABASE `{database}`"), ())
+            .await
+            .unwrap();
+        let mysql = MysqlService::connect(&url(&database)).await.unwrap();
+        let result: MysqlResult<_> = async {
+            mysql.execute(
+                "CREATE TABLE namespace (id INT PRIMARY KEY, name VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL UNIQUE, is_active BOOL)",
+                (),
+            ).await?;
+            mysql.execute(
+                "CREATE TABLE resource_members (resource_id INT, resource_type VARCHAR(20), entity_type VARCHAR(20), entity_id VARCHAR(20), role VARCHAR(20), status VARCHAR(20))",
+                (),
+            ).await?;
+            mysql.execute(
+                "INSERT INTO namespace VALUES (1,'reporting',1),(2,'reporting/weekly',1)",
+                (),
+            ).await?;
+            mysql.execute(
+                "INSERT INTO resource_members VALUES (1,'Namespace','user','17','Reporter','approved'),(2,'Namespace','user','18','RestrictedAnalyst','approved'),(1,'Namespace','user','18','Reporter','approved')",
+                (),
+            ).await?;
+            let erp: ErpContext<'_> = ErpContext { erp: &NoopErpProvider, redis: None };
+            let groups = HashSet::from(["REPORTING/Weekly".to_owned(), "unrelated".to_owned()]);
+            let unicode = has_reporter_in_groups(&mysql, &erp, 17, &groups).await?;
+            mysql.execute(
+                "ALTER TABLE namespace MODIFY name VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL",
+                (),
+            ).await?;
+            let preview = has_reporter_in_groups(&mysql, &erp, 17, &groups).await?;
+            let restricted = has_reporter_in_groups(&mysql, &erp, 18, &groups).await?;
+            Ok((unicode, preview, restricted))
+        }.await;
+        drop(mysql);
+        admin
+            .execute(format!("DROP DATABASE `{database}`"), ())
+            .await
+            .unwrap();
+        assert_eq!(result.unwrap(), (true, true, false));
     }
 
     #[tokio::test]

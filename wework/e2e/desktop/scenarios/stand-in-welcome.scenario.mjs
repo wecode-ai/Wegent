@@ -22,7 +22,7 @@ import {
 } from '../modules/response-protocol.mjs'
 import { shellCommandPollResponse } from '../modules/shell-command-response.mjs'
 import { createStandInDingTalkFixture } from '../modules/stand-in-dingtalk-fixture.mjs'
-import { assertSavedStandInResponsibilities } from '../modules/stand-in-saved-prompt.mjs'
+import { currentSavedAssistantInstructions } from '../modules/stand-in-saved-prompt.mjs'
 import { createWelcomeMaterialStories } from '../modules/stand-in-welcome-materials.mjs'
 import { createMeetingUserStory } from '../modules/stand-in-meeting-user-story.mjs'
 import { STORY_CHAT, STORY_USER, storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
@@ -448,11 +448,13 @@ export function createDesktopScenario(options) {
           revision,
           'The native model must receive all bytes of the current policy'
         )
-        assertSavedStandInResponsibilities(
-          body,
-          isFollowUp
-            ? updatedResponsibilities
-            : `${launchResponsibilities} 本地路径：${handbookPath}`
+        const expected = isFollowUp
+          ? updatedResponsibilities
+          : `${launchResponsibilities} 本地路径：${handbookPath}`
+        assert.equal(
+          currentSavedAssistantInstructions(body).split('\nUser preferences:')[0],
+          `Current stand-in responsibilities: ${expected}`,
+          'The native model must receive the complete current role responsibilities'
         )
         assert.ok(
           !sourcePolicy.includes(launchResponsibilities),
