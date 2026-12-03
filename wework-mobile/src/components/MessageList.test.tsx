@@ -71,12 +71,16 @@ vi.mock('react-native-paper', () => ({
 }))
 vi.mock('./AssistantMarkdown', () => ({ AssistantMarkdown: 'AssistantMarkdown' }))
 vi.mock('./MessageContextMenu', () => ({ MessageContextMenu: 'MessageContextMenu' }))
-vi.mock('./ProcessingTimeline', () => ({
-  ProcessingTimeline: (props: { message: ChatMessage }) => {
-    boundary.timeline(props)
-    return null
-  },
-}))
+vi.mock('./RequestUserInputCard', () => ({ RequestUserInputCard: 'RequestUserInputCard' }))
+vi.mock('./ProcessingTimeline', async importOriginal => {
+  const actual = await importOriginal<typeof import('./ProcessingTimeline')>()
+  return {
+    ProcessingTimeline: (props: ComponentProps<typeof actual.ProcessingTimeline>) => {
+      boundary.timeline(props)
+      return <actual.ProcessingTimeline {...props} />
+    },
+  }
+})
 
 type RenderOptions = Partial<Omit<ComponentProps<typeof MessageList>, 'messages'>>
 

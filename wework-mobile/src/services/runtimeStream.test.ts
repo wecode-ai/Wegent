@@ -640,7 +640,10 @@ describe('RuntimeStream', () => {
             renderPayload: { interactionStatus: 'answered', response },
           },
         ],
-        runtimeItems: [{ id: 'reply', type: 'assistant_text', content: 'Done' }],
+        runtimeItems: [
+          { id: 'request-user-input-0', type: 'block' },
+          { id: 'reply', type: 'assistant_text', content: 'Done' },
+        ],
       })
       const next = transcript.messages.find(message => message.subtaskId === 'turn-2')
       expect(next?.blocks?.[0]).toMatchObject({

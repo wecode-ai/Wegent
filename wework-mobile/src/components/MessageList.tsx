@@ -24,11 +24,10 @@ import { ActivityIndicator, Text, useTheme } from 'react-native-paper'
 import type { SharedValue } from 'react-native-reanimated'
 
 import { hasAppendedUserMessage } from '@/domain/messageListScroll'
-import { buildThinkingPreview } from '@/domain/messagePresentation'
+import { buildThinkingPreview, fileChangeLabel } from '@/domain/messagePresentation'
 import { pendingMobileUserInput } from '@/domain/requestUserInput'
 import type { Attachment, ChatFileChangesSummary, ChatMessage } from '@/types/runtime'
 import { OutputCopyContext } from '@/telemetry/outputCopyContext'
-import { AssistantMarkdown } from './AssistantMarkdown'
 import { ErrorNotice } from './errors/ErrorNotice'
 import { MessageContextMenu, type MessageMenuAnchor } from './MessageContextMenu'
 import { ProcessingTimeline } from './ProcessingTimeline'
@@ -321,19 +320,12 @@ const Message = memo(
           pendingInputKeys={pendingInputKeys}
           onRequestUserInputSubmit={onRequestUserInputSubmit}
           onRequestUserInputSkip={onRequestUserInputSkip}
+          onOutputCopied={
+            message.role === 'assistant' && message.status === 'completed'
+              ? recordOutputCopy
+              : undefined
+          }
         />
-        {message.content ? (
-          <AssistantMarkdown
-            streaming={message.status === 'streaming'}
-            onOutputCopied={
-              message.role === 'assistant' && message.status === 'completed'
-                ? recordOutputCopy
-                : undefined
-            }
-          >
-            {message.content}
-          </AssistantMarkdown>
-        ) : null}
         <MessageAttachments messageId={message.id} attachments={message.attachments} />
         {message.status === 'completed' && message.fileChanges ? (
           <FileChangesSummary summary={message.fileChanges} />
@@ -414,6 +406,7 @@ function FileChangesSummary({ summary }: { summary: ChatFileChangesSummary }) {
   const theme = useTheme()
   const preview = useMobileFilePreview()
   const [expanded, setExpanded] = useState(false)
+  const singleFile = summary.fileCount === 1 ? summary.files[0] : undefined
   return (
     <View style={styles.fileChangesContainer}>
       <Pressable
@@ -423,7 +416,7 @@ function FileChangesSummary({ summary }: { summary: ChatFileChangesSummary }) {
         testID="file-changes-toggle"
       >
         <Text style={{ color: theme.colors.onSurfaceVariant }} variant="bodyMedium">
-          {summary.fileCount} 个文件
+          {singleFile ? fileChangeLabel(singleFile, false) : `已编辑 ${summary.fileCount} 个文件`}
         </Text>
         <Text style={styles.additions} variant="bodyMedium">
           +{compactCount(summary.additions)}

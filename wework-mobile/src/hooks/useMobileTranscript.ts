@@ -16,6 +16,7 @@ interface ConversationSnapshot {
   messages: ChatMessage[]
   beforeCursor: string | null
   title?: string | null
+  threadId?: string | null
   loaded: boolean
   touchedAt: number
   buffered: ChatAction[]
@@ -230,8 +231,12 @@ export function useMobileTranscript(
           diagnostic('Read received', { receivedMessages: transcript.messages.length })
           if (entries.current.get(runtimeTaskKey(address)) !== entry) return null
           receive?.(transcript)
+          const changedThread = Boolean(
+            entry.threadId && transcript.threadId && entry.threadId !== transcript.threadId
+          )
+          if (changedThread) entry.settledInputs.clear()
           const hydrated = hydrateRuntimeTranscript(
-            entry.hydrationMessages ?? entry.messages,
+            changedThread ? [] : (entry.hydrationMessages ?? entry.messages),
             transcript,
             entry.buffered,
             entry.loaded
@@ -246,6 +251,7 @@ export function useMobileTranscript(
           }
           entry.loaded = true
           entry.title = transcript.title
+          entry.threadId = transcript.threadId ?? entry.threadId
           entry.touchedAt = Date.now()
           diagnostic('Hydrated', { buffered: entry.buffered.length })
           publish(address, entry)
