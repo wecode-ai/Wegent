@@ -85,3 +85,10 @@ def test_membership_mode_uses_observed_project_version(board):
     with pytest.raises(HTTPException) as stale:
         wework_space.update_space(token, change, space["space_id"])
     assert stale.value.status_code == 409
+
+
+def test_member_tools_report_invalid_backend_project_id(board):
+    _, token, space = board
+    with pytest.raises(HTTPException) as invalid:
+        dispatch("list_space_members", token, {"space": {**space, "space_id": "abc"}})
+    assert invalid.value.detail["code"] == "invalid_request"

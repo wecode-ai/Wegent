@@ -47,7 +47,13 @@ def call(db: Session, token: MCPAuthInfo, name: str, args: dict[str, Any]) -> di
             "unsupported_operation",
             "Local projects do not support shared project members",
         )
-    project_id = int(_space_id(db, token, space["space_id"]))
+    resolved = _space_id(db, token, space["space_id"])
+    try:
+        project_id = int(resolved)
+    except ValueError as error:
+        raise failure(
+            "invalid_request", "Backend space_id must be an integer"
+        ) from error
     actor = token.user_id
     try:
         return _project_members(db, project_id, actor, name, args)
