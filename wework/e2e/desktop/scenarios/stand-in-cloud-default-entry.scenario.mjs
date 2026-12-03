@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { modelApplicationContextText } from '../modules/application-context-model.mjs'
 import { openAssistantDashboard } from '../modules/collaboration-exp-assistant-entry.mjs'
 import { sendPrompt } from '../modules/conversation-navigation.mjs'
 import { conversationReferenceReadEvents } from '../modules/conversation-reference-model.mjs'
@@ -60,13 +61,19 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       const input = JSON.stringify(body.input ?? [])
       let events
       if (requestContainsToolOutput(body, referenceReadCall)) {
+        const historyRead = body.input.find(item =>
+          requestContainsToolOutput({ input: [item] }, referenceReadCall)
+        )
         assert.ok(
-          input.includes(referenceEvidence),
-          'The assistant did not read the source history'
+          JSON.stringify(historyRead).includes(referenceEvidence),
+          'The explicit conversation read did not return the source history'
         )
         events = [assistantMessage(modelReply)]
       } else if (input.includes(conversationPrompt)) {
-        assert.ok(!input.includes(referenceEvidence), 'Source history was inlined before the read')
+        assert.ok(
+          !modelApplicationContextText(body, 'referencedConversations').includes(referenceEvidence),
+          'The reference context unexpectedly contained source history'
+        )
         events = conversationReferenceReadEvents(body, referenceReadCall)
       } else if (input.includes(peerPrompt)) {
         events = [assistantMessage(peerReply)]
