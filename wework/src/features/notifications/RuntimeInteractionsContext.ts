@@ -57,9 +57,17 @@ export interface InteractionReplyDraft {
 }
 
 export const RuntimeInteractionsContext = createContext<RuntimeInteractionsValue | null>(null)
+export const RuntimeInteractionViewsContext = createContext<Pick<
+  RuntimeInteractionsValue,
+  'pending' | 'registerView'
+> | null>(null)
 
 export function useRuntimeInteractions() {
   return useContext(RuntimeInteractionsContext)
+}
+
+export function useRuntimeInteractionViews() {
+  return useContext(RuntimeInteractionViewsContext)
 }
 
 export const INTERACTIONS_PATH = '/pending-interactions'

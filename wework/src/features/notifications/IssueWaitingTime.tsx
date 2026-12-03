@@ -1,5 +1,6 @@
 import { useClock } from '@wegent/collaboration/clock'
 import { useTranslation } from '@/hooks/useTranslation'
+import { formatNotificationDateTime } from './notificationTime'
 
 export function IssueWaitingTime({ since }: { since: string | null }) {
   const { t } = useTranslation('common')
@@ -18,7 +19,7 @@ export function IssueWaitingTime({ since }: { since: string | null }) {
   return (
     <time
       dateTime={since!}
-      title={t('issueParticipation.since', { time: new Date(start).toLocaleString() })}
+      title={t('issueParticipation.since', { time: formatNotificationDateTime(new Date(start)) })}
       className="text-xs text-text-secondary"
       data-testid="issue-waiting-time"
     >

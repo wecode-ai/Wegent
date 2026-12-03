@@ -1,4 +1,4 @@
-import { formatNotificationTime } from './notificationTime'
+import { formatNotificationDateTime, formatNotificationTime } from './notificationTime'
 
 export function InteractionTime({ timestamp, testId }: { timestamp: number; testId: string }) {
   const date = new Date(timestamp)
@@ -8,7 +8,7 @@ export function InteractionTime({ timestamp, testId }: { timestamp: number; test
       data-testid={testId}
       className="block text-xs text-text-secondary"
       dateTime={date.toISOString()}
-      title={date.toLocaleString()}
+      title={formatNotificationDateTime(date)}
     >
       {formatNotificationTime(timestamp)}
     </time>
