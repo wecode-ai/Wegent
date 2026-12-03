@@ -744,6 +744,8 @@ async fn memory_review_accepts_paused_intake_but_other_arrangements_do_not() {
     fs::write(root.path().join("model_list.json"), reported.to_string()).unwrap();
     settings["primary"]["reviewModel"] =
         json!({"model":review_model,"modelOptions":{"reasoning":"high"}});
+    settings["primary"]["selfLearningModel"] =
+        json!({"model":{"runtime":"codex","provider":"openai","model_id":"review-default"}});
     let saved = store.save_personal_stand_in(7, "device", settings).unwrap();
     let (review, _) = handler
         .prepare_stand_in_schedule(&entry, json!({"message":entry.prompt}))
@@ -752,6 +754,31 @@ async fn memory_review_accepts_paused_intake_but_other_arrangements_do_not() {
     assert_eq!(review["modelSelection"]["modelName"], "review-alternate");
     assert_eq!(review["modelSelection"]["options"]["reasoning"], "high");
     assert!(saved["primary"]["model"].is_null());
+    let mut role = saved["primary"].clone();
+    role["id"] = json!("@primary");
+    let learning = handler.prepare_learning_model(7, &role).await.unwrap();
+    assert_eq!(
+        json!(learning)["model_config"]["model_id"],
+        "review-default"
+    );
+    role.as_object_mut().unwrap().remove("selfLearningModel");
+    let inherited = handler.prepare_learning_model(7, &role).await.unwrap();
+    assert_eq!(
+        json!(inherited)["model_config"]["model_id"],
+        "review-alternate"
+    );
+    assert_eq!(
+        json!(inherited)["model_config"]["reasoning"]["effort"],
+        "high"
+    );
+    role["id"] = json!("independent");
+    role["model"] = json!({"runtime":"codex","provider":"openai","model_id":"review-default"});
+    role["modelOptions"] = json!({});
+    let independent = handler.prepare_learning_model(7, &role).await.unwrap();
+    assert_eq!(
+        json!(independent)["model_config"]["model_id"],
+        "review-default"
+    );
     let mut settings = saved;
     settings["primary"]
         .as_object_mut()

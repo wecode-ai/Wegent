@@ -448,9 +448,20 @@ pub(super) fn validate_role(role: &Value) -> Result<(), TaskRuntimeError> {
             "invalid personal stand-in role".into(),
         ));
     }
+    validate_learning_model(role)?;
     validate_task_permissions(role)?;
     validate_connections(role)?;
     super::stand_in::validate_execution_settings(role)
+}
+
+fn validate_learning_model(identity: &Value) -> Result<(), TaskRuntimeError> {
+    if let Some(selection) = identity.get("selfLearningModel") {
+        if selection["model"]["runtime"] != "codex" {
+            return Err(TaskRuntimeError::Invalid("invalid learning model".into()));
+        }
+        super::stand_in::validate_execution_settings(selection)?;
+    }
+    Ok(())
 }
 
 fn validate_task_permissions(identity: &Value) -> Result<(), TaskRuntimeError> {
@@ -1012,6 +1023,7 @@ impl LocalTaskStore {
                 }
                 super::stand_in::validate_execution_settings(review)?;
             }
+            validate_learning_model(primary)?;
             validate_task_permissions(primary)?;
             validate_connections(primary)?;
             super::stand_in::validate_execution_settings(primary)?;
