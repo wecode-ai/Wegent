@@ -96,6 +96,42 @@ def _socketio_with_call(call: AsyncMock, *, connected: bool = True):
 
 
 @pytest.mark.asyncio
+async def test_runtime_create_envelope_only_carries_verified_personal_control(
+    monkeypatch,
+):
+    from app.services.auth import create_task_token
+    from app.services.device import runtime_rpc_service as module
+
+    monkeypatch.setattr(
+        module.runtime_route_resolver,
+        "resolve",
+        AsyncMock(return_value=_runtime_route()),
+    )
+    sio_call = AsyncMock(return_value={"accepted": True})
+    monkeypatch.setattr(module, "get_sio", lambda: _socketio_with_call(sio_call))
+
+    valid = create_task_token(0, 0, 7, "owner", personal_runtime_control=True)
+    for token, expected in (
+        (valid, True),
+        (valid.rsplit(".", 1)[0] + ".invalid", False),
+        (create_task_token(0, 0, 8, "other", personal_runtime_control=True), False),
+        (create_task_token(0, 0, 7, "owner"), False),
+    ):
+        await module.RuntimeRpcService().call(
+            user_id=7,
+            device_id="device-1",
+            method="runtime.tasks.create",
+            payload={
+                "runtime": "codex",
+                "personalRuntimeControl": True,
+                "executionRequest": {"auth_token": token},
+            },
+        )
+        envelope = sio_call.await_args.args[1]
+        assert (envelope.get("personalRuntimeControl") is True) is expected
+
+
+@pytest.mark.asyncio
 async def test_runtime_rpc_service_applies_account_proxy_to_remote_model_configs(
     monkeypatch,
 ):

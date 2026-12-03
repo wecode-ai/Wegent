@@ -76,6 +76,42 @@ async fn authorize_device(
     })
 }
 
+#[brz_socket_io::middleware]
+async fn authorize_runtime_read(
+    #[payload] credential: Value,
+    #[inject(app)] app: &AppState,
+    #[inject(runtime)] runtime: &Arc<SocketRuntime>,
+    #[context] context: &ConnectionContext,
+) -> Result<AuthenticatedUser, ClientError> {
+    ensure_running(app)?;
+    let token = token(&credential)?;
+    if !token.starts_with(auth::API_KEY_PREFIX) {
+        return Err(ClientError::new(
+            "UNAUTHENTICATED",
+            "A personal device key is required",
+        ));
+    }
+    let peer = context.peer_addr().map(|address| address.ip().to_string());
+    if !runtime.allow_runtime_read_connection(peer.as_deref()) {
+        return Err(ClientError::new(
+            "CONNECT_REJECTED",
+            "Too many Runtime read connections",
+        ));
+    }
+    let identity = auth::verify_personal_api_key(&app.mysql, token)
+        .await
+        .map_err(|error| ClientError::new("UNAUTHENTICATED", error.message()))?;
+    Ok(AuthenticatedUser {
+        identity,
+        credential_expires_at: None,
+    })
+}
+
+#[brz_socket_io::namespace("/wework-runtime-read", middleware = authorize_runtime_read)]
+async fn runtime_read() -> Result<Accept<Ownership>, ClientError> {
+    Ok(Accept::new(Ownership::default()))
+}
+
 fn token(credential: &Value) -> Result<&str, ClientError> {
     credential
         .get("token")

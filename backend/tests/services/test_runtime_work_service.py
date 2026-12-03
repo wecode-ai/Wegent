@@ -3385,6 +3385,7 @@ def test_materialize_owned_direct_task_without_remote_dispatch(
 ) -> None:
     from app.schemas.runtime_work import RuntimeTaskMaterializeRequest
     from app.services import runtime_work_service
+    from app.services.auth import verify_task_token
 
     owned = MagicMock(return_value=object())
     monkeypatch.setattr(
@@ -3406,6 +3407,7 @@ def test_materialize_owned_direct_task_without_remote_dispatch(
             message="Run the default assistant",
             modelId="device-owned-model",
             modelType="runtime",
+            origin={"personalRuntimeControl": True},
         ),
     )
     owned.assert_called_once_with(test_db, test_user.id, "local-device-1")
@@ -3414,6 +3416,8 @@ def test_materialize_owned_direct_task_without_remote_dispatch(
     assert compiled.payload["taskId"] == "direct-local-task"
     assert compiled.payload["executionRequest"]["new_session"] is new_session
     assert compiled.payload["executionRequest"]["model_config"] == {}
+    token_info = verify_task_token(compiled.payload["executionRequest"]["auth_token"])
+    assert token_info is not None and not token_info.personal_runtime_control
     dispatch.assert_not_awaited()
 
 
@@ -5959,9 +5963,22 @@ async def test_send_preserves_desktop_task_binding_and_compiles_continuation(
     }
 
 
+@pytest.mark.parametrize(
+    ("handle", "personal_control"),
+    [
+        ({}, False),
+        ({"personalRuntimeControl": True}, True),
+        (
+            {"personalRuntimeControl": True, "origin": {"projectStore": "backend"}},
+            False,
+        ),
+    ],
+)
 def test_build_runtime_send_execution_request_includes_valid_task_token(
     test_db,
     test_user,
+    handle,
+    personal_control,
 ):
     from app.schemas.runtime_work import RuntimeTaskAddress
     from app.services import runtime_work_service
@@ -5974,6 +5991,7 @@ def test_build_runtime_send_execution_request_includes_valid_task_token(
             deviceId="device-1",
             localTaskId="codex-1",
             workspacePath="/repo/Wegent",
+            runtimeHandle=handle,
         ),
         message="continue",
         attachment_ids=[],
@@ -5984,6 +6002,7 @@ def test_build_runtime_send_execution_request_includes_valid_task_token(
     assert token_info.task_id == 0
     assert token_info.subtask_id == 0
     assert token_info.user_id == test_user.id
+    assert token_info.personal_runtime_control is personal_control
 
 
 def test_build_runtime_send_execution_request_refreshes_task_token(
