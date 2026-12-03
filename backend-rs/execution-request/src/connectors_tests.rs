@@ -289,6 +289,32 @@ fn coordinated_exclusions_omit_each_publication_and_stop_at_a_positive_action() 
 }
 
 #[test]
+fn excluding_a_display_name_does_not_exclude_the_selected_nested_name() {
+    let apps = [("review_docs", "Review Docs"), ("docs", "Docs")].map(|(slug, name)| App {
+        config: row_to_app(&row(
+            slug,
+            json!({"name": name, "authType": "oauth2", "toolLoadingMode": "static"}),
+        )),
+        ..app(slug, "static", false)
+    });
+    let mut request = request("Chat");
+    request.preload_skills = vec![json!("docs-skill")];
+    request.user_selected_skills = vec![json!("docs-skill")];
+    request.skill_configs = vec![json!({"name": "docs-skill", "connector_slug": "docs"})];
+    let message = "Write a report without Review Docs";
+    request.prompt = json!(message);
+    super::assemble(&mut request, &apps, message, false);
+
+    let [authorization] = request.connector_authorization.as_slice() else {
+        panic!("expected one authorization for the selected connector");
+    };
+    assert_eq!(authorization.slug, "docs");
+    assert!(!authorization.preflight);
+    assert!(request.system_prompt.contains("slug=docs"));
+    assert!(!request.system_prompt.contains("slug=review_docs"));
+}
+
+#[test]
 fn chat_authorizes_the_published_alias_when_the_builtin_slug_is_requested() {
     let alias = App {
         config: row_to_app(&row(

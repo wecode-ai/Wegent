@@ -564,7 +564,6 @@ fn connector_exclusions<'a>(apps: &'a [App], message: &str) -> (HashSet<&'a str>
             Some((previous_start, previous_end, negated)) if start < previous_end => {
                 if (start, end) != (previous_start, previous_end) {
                     if negated {
-                        excluded.insert(slug);
                         excluded_offsets.insert(start);
                     }
                     continue;
