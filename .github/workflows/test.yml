@@ -375,6 +375,8 @@ jobs:
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/collaboration-metrics-mysql.log
           cargo test --locked --lib loop_tasks::assistant_participation::mysql_tests -- --ignored \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/assistant-participation-mysql.log
+          bash ../.github/scripts/run-backend-rs-ignored-test.sh wegent-capabilities skills_unified::group_members::tests::batched_skill_grants_use_the_namespace_column_collation \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/shared-skill-grants-mysql.log
           cargo test --locked --lib milestones::tests::mutation_response_reads_the_uncommitted_writer_row -- --ignored \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/milestone-mysql.log
           cargo test --locked --lib loop_tasks::assignment_receipts::tests -- --ignored \
