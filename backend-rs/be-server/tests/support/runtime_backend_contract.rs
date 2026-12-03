@@ -14,6 +14,8 @@ const EXPIRED_KEY: &str = "wg-runtime-contract-test-expired";
 const EVENTS: &str = "/api/v1/stand-in-issue-events";
 const OWNER: &str = "/api/devices/runtime-owner";
 const PROFILE: &str = "/api/users/me";
+const TASKS: &str = "/api/tasks";
+const OWNED_TASK_ID: i64 = 7411;
 const SHARES: &str = "/api/v1/assistant-shares/owner-sync";
 const SHARED_DIRECT: &str = "/api/v1/assistant-shares/7/assistant/fixture/snapshot/direct";
 const SHARED_COPY: &str = "/api/v1/assistant-shares/7/assistant/fixture/snapshot/copy";
@@ -48,7 +50,7 @@ pub async fn verify(base: &str, mysql: &MysqlService) {
         ("GET", OWNER, 401, 200, 401),
         ("GET", PROFILE, 200, 401, 401),
         ("GET", "/api/devices", 200, 200, 401),
-        ("GET", "/api/tasks", 200, 200, 401),
+        ("GET", TASKS, 200, 200, 401),
         ("GET", "/api/tasks/9999999", 404, 404, 401),
         ("GET", "/api/quota/claude/quota", 200, 200, 401),
         ("GET", SHARES, 200, 200, 401),
@@ -86,7 +88,15 @@ pub async fn verify(base: &str, mysql: &MysqlService) {
                 _ => None,
             };
             let (status, body) = request_path(base, method, path, Some(key), body).await;
-            assert_eq!(status, expected, "{method} {path} as {credential}");
+            assert_eq!(
+                status, expected,
+                "{method} {path} as {credential}: {}",
+                body["detail"]
+            );
+            if path == TASKS && expected == 200 {
+                assert_eq!(body["total"], 1);
+                assert_eq!(body["items"][0]["id"], OWNED_TASK_ID);
+            }
             if path == CLOUD_CONTEXT && expected == 404 {
                 assert_eq!(body, json!({"detail":"Cloud context not found"}));
             }
@@ -280,6 +290,20 @@ async fn seed(mysql: &MysqlService) {
          ('contract-wakeup','stand_in_issue_event','stand-in-inbox:7',7,1,'',JSON_OBJECT('itemId','issue-1'),NOW(),NOW())",
     ] {
         mysql.execute(sql, ()).await.unwrap();
+    }
+    mysql
+        .execute(wegent_backend_test_support::TASKS_DDL, ())
+        .await
+        .unwrap();
+    for (id, user) in [(OWNED_TASK_ID, 7), (7412, 8)] {
+        mysql
+            .execute(
+                "INSERT INTO tasks (id,user_id,kind,name,namespace,json,created_at,updated_at)
+                 VALUES (?,?,'Task',CONCAT('task-',?), 'default',JSON_OBJECT(),NOW(),NOW())",
+                (id, user, id),
+            )
+            .await
+            .unwrap();
     }
     for (user, key, expiry) in [
         (7, DEVICE_KEY, "2999-01-01 00:00:00"),
