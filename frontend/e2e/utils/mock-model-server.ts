@@ -95,6 +95,7 @@ const states = new MockScopeStore(() => ({
   responseGates: new Map<string, MockResponseGate>(),
   toolScenarios: [] as ToolScenario[],
   servedToolRuleCounts: new Map<string, number>(),
+  videoPollCounts: new Map<string, number>(),
 }))
 
 // Port for the mock server
@@ -903,6 +904,43 @@ const server = http.createServer((req, res) => {
       parsedBody?.model === 'doubao-seedance-test'
     ) {
       writeJson(res, 400, { error: { message: 'Mock Seedance rejected the video request' } })
+    } else if (
+      req.method === 'POST' &&
+      req.url === '/contents/generations/tasks' &&
+      parsedBody?.model?.startsWith('doubao-seedance-pipeline-')
+    ) {
+      const id = `${parsedBody.model}-${crypto.randomUUID()}`
+      states.current().videoPollCounts.set(id, 0)
+      writeJson(res, 200, { id })
+    } else if (
+      req.method === 'GET' &&
+      req.url?.startsWith('/contents/generations/tasks/doubao-seedance-pipeline-')
+    ) {
+      const id = req.url.slice('/contents/generations/tasks/'.length)
+      const polls = states.current().videoPollCounts
+      const count = polls.get(id)
+      if (count === undefined) {
+        writeJson(res, 404, { error: { message: 'Mock Seedance task not found' } })
+      } else if (count === 0) {
+        polls.set(id, 1)
+        writeJson(res, 200, { id, status: 'running', progress: 50 })
+      } else {
+        writeJson(res, 200, {
+          id,
+          status: 'succeeded',
+          content: { video_url: `http://${req.headers.host}/seedance-output/${id}.mp4` },
+          duration: 1,
+        })
+      }
+    } else if (req.method === 'GET' && req.url?.startsWith('/seedance-output/')) {
+      const id = req.url.slice('/seedance-output/'.length, -'.mp4'.length)
+      if (!states.current().videoPollCounts.has(id)) {
+        writeJson(res, 404, { error: { message: 'Mock Seedance video not found' } })
+      } else {
+        // The scenario checks byte-for-byte storage, so an MP4 file-type box suffices.
+        res.writeHead(200, { 'Content-Type': 'video/mp4' })
+        res.end(Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex'))
+      }
     } else if (req.url === '/captured-requests') {
       // Endpoint to retrieve captured requests
       res.writeHead(200, { 'Content-Type': 'application/json' })
