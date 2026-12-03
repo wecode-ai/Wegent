@@ -237,6 +237,7 @@ def test_task_history_page_crosses_fork_and_equal_message_ids(
         _subtask(5, 2, user_id, 3, SubtaskRole.ASSISTANT),
     ]
     original_prompt = '[{"type":"text","text":"Preserve this JSON"}]'
+    rows[1].executor_deleted_at = True
     rows[0].prompt = json.dumps(
         [
             {"type": "text", "text": original_prompt},
@@ -266,6 +267,10 @@ def test_task_history_page_crosses_fork_and_equal_message_ids(
         (4, False),
     ]
     assert first.json()["has_more"] is True
+    assert [row["executor_deleted_at"] for row in first.json()["items"]] == [
+        True,
+        False,
+    ]
 
     last = get_page(rows[1], test_token)
     assert last.status_code == 200, last.text

@@ -4,6 +4,7 @@
 
 import type { TaskDetailSubtask } from '../api-types'
 import type { ImageBlock } from '../message-blocks'
+import { mergeMessageBlock } from './TaskStateMachine.blockMerging'
 import type {
   MessageStatus,
   StreamingRecoveryPayload,
@@ -16,6 +17,30 @@ interface BuildMessagesParams {
   subtasks: TaskDetailSubtask[]
   syncOptions: SyncOptions
   streamRecovery?: StreamingRecoveryPayload
+}
+
+export function mergeHistoricalAssistant(
+  historical: UnifiedMessage,
+  live: UnifiedMessage
+): UnifiedMessage {
+  const liveBlocks = new Map(live.result?.blocks?.map(block => [block.id, block]))
+  const blocks = (historical.result?.blocks ?? []).map(block => {
+    const update = liveBlocks.get(block.id)
+    liveBlocks.delete(block.id)
+    return update ? mergeMessageBlock(block, update) : block
+  })
+  blocks.push(...liveBlocks.values())
+  const content = live.content || historical.content
+  return {
+    ...historical,
+    ...live,
+    content,
+    timestamp: historical.timestamp,
+    messageId: historical.messageId ?? live.messageId,
+    inherited: historical.inherited ?? live.inherited,
+    status: live.messageId === undefined ? historical.status : live.status,
+    result: { ...historical.result, ...live.result, value: content, blocks },
+  }
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {

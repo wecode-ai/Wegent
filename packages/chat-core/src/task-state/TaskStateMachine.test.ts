@@ -37,21 +37,43 @@ describe('TaskStateMachine', () => {
     await machine.recover({ force: true })
     const before = machine.getState().historyBefore!
     expect(before.message_id).toBe(3)
+    machine.handleChatBlockUpdated(2, {
+      id: 'history-card',
+      type: 'card',
+      card_id: 'history-card',
+      card_status: 'populated',
+      status: 'done',
+    })
 
     machine.prependHistory(
       before,
-      [{ ...subtask(1), inherited: true }, subtask(2), subtask(3)],
+      [
+        { ...subtask(1), inherited: true },
+        {
+          ...subtask(2),
+          result: {
+            value: 'Historical answer',
+            blocks: [{ id: 'history-card', type: 'card', card_status: 'pending' }],
+          },
+        },
+        subtask(3),
+      ],
       false
     )
     machine.prependHistory(before, [subtask(105)], false)
     await machine.recover({ force: true, reason: 'websocket-reconnect' })
 
     const snapshot = machine.getState()
-    expect(Array.from(snapshot.messages.values(), message => message.subtaskId)).toEqual(
+    expect(Array.from(snapshot.messages.values(), message => message.subtaskId).sort((a, b) => a! - b!)).toEqual(
       Array.from({ length: 103 }, (_, index) => index + 1)
     )
     expect(snapshot.historyBefore).toBeNull()
     expect(snapshot.messages.get('user-backend-1')?.inherited).toBe(true)
+    expect(snapshot.messages.get('ai-2')).toMatchObject({
+      messageId: 2,
+      content: 'Historical answer',
+      result: { blocks: [{ id: 'history-card', card_status: 'populated', status: 'done' }] },
+    })
   })
 
   it('applies card progress updates after the text stream is done', () => {

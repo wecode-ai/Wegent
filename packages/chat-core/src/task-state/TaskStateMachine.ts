@@ -26,7 +26,10 @@ import {
   reduceSendAcceptedEvent,
 } from './TaskStateMachine.chatEvents'
 import { applyTaskLifecycleStatusToState } from './TaskStateMachine.lifecycle'
-import { buildMessagesFromSubtasks } from './TaskStateMachine.messageBuilder'
+import {
+  buildMessagesFromSubtasks,
+  mergeHistoricalAssistant,
+} from './TaskStateMachine.messageBuilder'
 import { generateMessageId } from './TaskStateMachine.messageUtils'
 import { applyPendingChunksToState } from './TaskStateMachine.pendingChunks'
 import { buildRecoverJoinOptions, logRecoverJoinAck } from './TaskStateMachine.recovery'
@@ -463,17 +466,28 @@ export class TaskStateMachine {
   ): void {
     if (this.closed || this.historyBefore !== before) return
 
-    const seen = new Set(Array.from(this.state.messages.values(), message => message.subtaskId))
+    const existing = new Map(
+      Array.from(this.state.messages.values(), message => [message.subtaskId, message])
+    )
     const older = buildMessagesFromSubtasks({
       currentMessages: new Map(),
-      subtasks: subtasks.filter(subtask => !seen.has(subtask.id)),
+      subtasks,
       syncOptions: this.syncOptions,
     })
+    const messages = new Map(this.state.messages)
+    for (const [id, historical] of older) {
+      const live = existing.get(historical.subtaskId)
+      if (!live) continue
+      older.delete(id)
+      if (historical.type === 'ai') {
+        messages.set(live.id, mergeHistoricalAssistant(historical, live))
+      }
+    }
     onBeforeMerge?.()
     this.historyBefore = hasMore ? historyCursorFor(subtasks[0]) : null
     this.state = {
       ...this.state,
-      messages: new Map([...older, ...this.state.messages]),
+      messages: new Map([...older, ...messages]),
     }
     this.notifyListeners()
   }

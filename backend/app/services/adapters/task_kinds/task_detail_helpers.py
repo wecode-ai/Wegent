@@ -210,6 +210,7 @@ def convert_subtasks_to_dict(
                 "prompt": extract_display_prompt(subtask.prompt),
                 "executor_namespace": subtask.executor_namespace,
                 "executor_name": subtask.executor_name,
+                "executor_deleted_at": getattr(subtask, "executor_deleted_at", False),
                 "message_id": subtask.message_id,
                 "parent_id": subtask.parent_id,
                 "status": subtask.status,

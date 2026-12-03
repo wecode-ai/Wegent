@@ -339,6 +339,7 @@ function MessagesArea({
   const [showExportModal, setShowExportModal] = useState(false)
   const [exportFormat, setExportFormat] = useState<ExportFormat>('pdf')
   const [exportableMessages, setExportableMessages] = useState<SelectableMessage[]>([])
+  const [exportHasOlderHistory, setExportHasOlderHistory] = useState(false)
 
   // Group chat members panel state
   const [showMembersPanel, setShowMembersPanel] = useState(false)
@@ -780,10 +781,13 @@ function MessagesArea({
       }
 
       setExportableMessages(validMessages)
+      setExportHasOlderHistory(
+        taskState?.taskId === selectedTaskDetail.id && Boolean(taskState.historyBefore)
+      )
       setExportFormat(format)
       setShowExportModal(true)
     },
-    [selectedTaskDetail, messages, toast, t]
+    [selectedTaskDetail, messages, taskState?.taskId, taskState?.historyBefore, toast, t]
   )
 
   // Handle PDF export - open modal
@@ -1505,6 +1509,7 @@ function MessagesArea({
           open={showExportModal}
           onClose={() => setShowExportModal(false)}
           messages={exportableMessages}
+          hasOlderHistory={exportHasOlderHistory}
           taskId={selectedTaskDetail.id}
           taskName={
             selectedTaskDetail?.title || selectedTaskDetail?.prompt?.slice(0, 50) || 'Chat Export'

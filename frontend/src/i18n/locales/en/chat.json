@@ -441,6 +441,7 @@
     "additional_placeholder": "Enter additional thoughts, requirements, or special notes here..."
   },
   "export": {
+    "partial_history": "This export only includes loaded messages. Load earlier messages in the conversation to include them.",
     "export": "Export",
     "export_pdf": "Export PDF",
     "export_docx": "Export DOCX",

@@ -441,6 +441,7 @@
     "additional_placeholder": "在此输入其他想法、补充需求或特殊说明..."
   },
   "export": {
+    "partial_history": "本次只会导出已加载的消息。如需包含更早的消息，请先在会话中加载。",
     "export": "导出",
     "export_pdf": "导出 PDF",
     "export_docx": "导出 DOCX",
