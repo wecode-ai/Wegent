@@ -4436,9 +4436,7 @@ mod tests {
                 );
             }
         }
-        let serialized = serde_json::to_string(exposed_tools)
-            .unwrap()
-            .to_lowercase();
+        let serialized = serde_json::to_string(exposed_tools).unwrap().to_lowercase();
         for required in [
             "list_spaces",
             "get_board_item",
