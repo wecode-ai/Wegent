@@ -968,3 +968,86 @@ test('proposal projection aligns local drafts with cloud definitions without pha
     projectedCurrent.roles.find(r => r.id === 'prod-role')
   )
 })
+
+test('updating a cloud role prompt persists the updated prompt to its owning cloud device even without local connections', async () => {
+  const role: StandInRole = {
+    id: 'cloud-role',
+    name: 'Cloud assistant',
+    enabled: false,
+    prompt: 'Rule V1',
+    executionDeviceId: 'cloud-1',
+    version: 1,
+    projects: [],
+    handlingPolicy: { automatic: false, askBeforeAct: true },
+  }
+  const initialAccount: PersonalAssistantAccount = {
+    ...account,
+    revision: 'rev-1',
+    definitions: [
+      {
+        roleId: '@primary',
+        team: makeTeam('Default'),
+        bot: {
+          metadata: { ...account.defaultTeamRef, displayName: 'Default' },
+          spec: { execution_policy: { mode: 'fixed', environment_id: 'cloud-1' } },
+        },
+        ghost: { spec: { systemPrompt: 'Default instructions' } },
+      },
+      {
+        roleId: role.id,
+        team: makeTeam(role.name),
+        bot: {
+          metadata: { ...account.defaultTeamRef, displayName: role.name },
+          spec: { execution_policy: { mode: 'fixed', environment_id: 'cloud-1' } },
+        },
+        ghost: { spec: { systemPrompt: role.prompt } },
+      },
+    ],
+  }
+  let device: PersonalStandInSettings = {
+    ...blank,
+    executionDeviceId: 'cloud-1',
+    roles: [],
+  }
+  let latestAccount = initialAccount
+  const personalSave = vi.fn(async (_user: number, settings: PersonalStandInSettings) => {
+    device = { ...settings, version: device.version + 1 }
+    return device
+  })
+  const updateDefinitions = vi.fn(async (_revision: string, defs: Array<{ prompt: string }>) => ({
+    ...initialAccount,
+    revision: 'rev-2',
+    definitions: initialAccount.definitions.map((definition, index) => ({
+      ...definition,
+      ghost: { spec: { systemPrompt: defs[index]?.prompt ?? '' } },
+    })),
+  }))
+  const services = {
+    personalAssistantAccountApi: { updateDefinitions, get: vi.fn(async () => latestAccount) },
+    standInApi: {
+      personalGet: async () => device,
+      personalSave,
+    },
+  } as unknown as WorkbenchServices
+  const projectedServices = personalAssistantDeviceSettings(
+    services,
+    () => latestAccount,
+    next => {
+      latestAccount = next
+    }
+  )
+  const { result } = renderHook(() =>
+    usePersonalStandIn(projectedServices, 7, 'cloud-1', 'local-mac')
+  )
+  await waitFor(() => expect(result.current.saved?.roles[0]?.prompt).toBe('Rule V1'))
+  act(() => result.current.updateRole(role.id, value => ({ ...value, prompt: 'Rule V2' })))
+  await act(async () =>
+    expect(await result.current.save(undefined, { kind: 'update', roleId: role.id })).toMatchObject(
+      { cloudDefinitionRevision: 'rev-2' }
+    )
+  )
+  expect(personalSave).toHaveBeenCalledTimes(1)
+  expect(personalSave.mock.calls[0]?.[1].roles).toEqual([
+    expect.objectContaining({ id: role.id, prompt: 'Rule V2', executionDeviceId: 'cloud-1' }),
+  ])
+})

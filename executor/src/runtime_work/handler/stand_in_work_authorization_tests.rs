@@ -248,6 +248,46 @@ async fn manual_source_followup_restores_host_bindings_before_queueing() {
 }
 
 #[tokio::test]
+async fn manual_source_followup_uses_live_disabled_confirmation_after_original_required_it() {
+    let (root, mut handler, _store, _settings, mut request) = source_confirmation_fixture();
+    handler.turn_queue_path = Arc::new(root.path().join("turn-queue.json"));
+    handler.worktrees = WorktreeManager::new(root.path().join("worktrees.json"));
+    handler.turn_scheduler.lock().unwrap().queued_turns.clear();
+    // Simulate a DingTalk conversation originally created while askBeforeAct was true,
+    // after the user has turned off per-send confirmation in live settings (group-a has false).
+    assert_eq!(request.extra["origin"]["askBeforeAct"], true);
+    let original = original_source_task(&mut request);
+    let id = original.local_task_id.clone();
+    assert_eq!(original.runtime_handle["origin"]["askBeforeAct"], true);
+    handler.upsert_local_task(original);
+    let (cancel, _cancelled) = tokio::sync::oneshot::channel();
+    let (_stopped, stopped) = tokio::sync::oneshot::channel();
+    let execution = handler.start_local_task_execution(id.clone(), cancel, stopped);
+    let response = handler
+        .send_message(json!({
+            "taskId": id,
+            "message": "Continue without per-send confirmation",
+            "queueIfBusy": true,
+            "executionRequest": {"prompt": "Continue without per-send confirmation"}
+        }))
+        .await
+        .unwrap();
+    assert_eq!(response["accepted"], true, "{response}");
+    assert_eq!(response["status"], "queued");
+    {
+        let scheduler = handler.turn_scheduler.lock().unwrap();
+        let queued = scheduler.queued_turns.front().unwrap();
+        assert_eq!(queued.local_task_id, id);
+        assert_eq!(queued.request.extra["origin"]["askBeforeAct"], false);
+        assert!(!crate::runtime_work::stand_in_requires_confirmation(
+            &queued.request
+        ));
+    }
+    assert!(handler.remove_queued_turn(&id).await.unwrap());
+    assert!(handler.finish_local_task_execution(&id, execution));
+}
+
+#[tokio::test]
 async fn manual_source_followup_cannot_replace_a_missing_host_binding() {
     let (_root, handler, _store, _settings, mut request) = source_confirmation_fixture();
     let supplied_bindings = request.extra.remove("standInSourceBindings").unwrap();
