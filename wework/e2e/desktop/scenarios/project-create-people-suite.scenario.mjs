@@ -57,11 +57,7 @@ async function selectCollaborators(control, query, [first, second]) {
   }
 }
 
-async function verifyConsecutiveCollaborators(
-  control,
-  queryDatabase,
-  { workspace, query, people }
-) {
+async function verifyConsecutiveCollaborators(control, request, { workspace, query, people }) {
   const group = `${CONTENT} ${testId(`collaboration-workspace-tree-${workspace.id}`)}`
   const actions = `${group} .collaboration-workspace-action-trigger`
   await revealCollaborationSidebarElement(control, actions)
@@ -87,28 +83,18 @@ async function verifyConsecutiveCollaborators(
   const rowId = await control.command('getAttribute', projectRow, { value: 'data-testid' })
   const projectId = rowId.slice(rowPrefix.length)
   assert.match(projectId, /^\d+$/, 'Project creation must return a persisted project ID')
-  // The original case checks both roster APIs. Read only the new grants here.
-  const grants = await queryDatabase(
-    `SELECT resource_type, entity_id, \`role\`, status
-     FROM resource_members
-     WHERE entity_type = 'user' AND entity_id IN (%s, %s)
-       AND ((resource_type = 'CloudProject' AND resource_id = CAST(%s AS UNSIGNED))
-         OR (resource_type = 'Workspace' AND resource_id = CAST(%s AS UNSIGNED)))`,
-    [...people.map(person => String(person.id)), projectId, workspace.id]
-  )
+  const [members, groupMembers] = await Promise.all([
+    request(`/api/v1/cloud-projects/${projectId}/members`),
+    request(`/api/v1/workspaces/${workspace.id}/members`),
+  ])
   for (const person of people) {
-    const userGrants = grants.filter(grant => grant.entity_id === String(person.id))
-    assert.ok(
-      userGrants.some(
-        grant =>
-          grant.resource_type === 'CloudProject' &&
-          grant.role === 'Developer' &&
-          grant.status === 'approved'
-      ),
+    assert.equal(
+      members.find(member => member.user_id === person.id)?.role,
+      'Developer',
       `${person.user_name} must persist as a project member`
     )
     assert.ok(
-      !userGrants.some(grant => grant.resource_type === 'Workspace'),
+      !groupMembers.items.some(member => member.user_id === person.id),
       `${person.user_name} must not become a member of the parent group`
     )
   }
@@ -149,7 +135,7 @@ export function createDesktopScenario(options) {
       await original.verify(control)
       console.info('[desktop-e2e-case] PASS project-create-people')
       const startedAt = Date.now()
-      await verifyConsecutiveCollaborators(control, cloud.queryDatabase, fixtures)
+      await verifyConsecutiveCollaborators(control, request, fixtures)
       console.info(
         `[desktop-e2e-case] PASS project-create-consecutive-collaborators durationMs=${Date.now() - startedAt}`
       )

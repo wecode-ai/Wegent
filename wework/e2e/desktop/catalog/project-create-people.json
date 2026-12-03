@@ -6,14 +6,14 @@
       "max": 708
     },
     "mysqlRowsExamined": {
-      "expected": 334,
-      "max": 501
+      "expected": 512,
+      "max": 550
     },
     "redisCommands": {
       "expected": 2865,
       "max": 4298
     },
-    "reason": "Original checkpoint budget retained for both cases in one environment. Baseline from Wework E2E runs 46483107072 and 46487411607 includes background work."
+    "reason": "Two project creations share one workspace and ten existing people. The combined checkpoint scanned 512 rows in Wework E2E runs 47034357406 and 47037682247, compared with 656 in two separate checkpoints in run 47027471717."
   },
   "order": 28021,
   "scenario": "./scenarios/project-create-people-suite.scenario.mjs",
