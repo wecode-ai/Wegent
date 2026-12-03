@@ -727,34 +727,6 @@ pub(super) fn kind_name(catalog_namespace: &str, slug: &str) -> String {
     format!("{prefix}-{}", &hex[..10])
 }
 
-/// `_component_states`: `{prefix:name: true}` over the scan report's component
-/// lists.
-pub(super) fn component_states(components: &Value) -> Value {
-    let mut states = serde_json::Map::new();
-    for (key, prefix) in [
-        ("skills", "skill"),
-        ("commands", "command"),
-        ("agents", "agent"),
-        ("hooks", "hook"),
-        ("mcps", "mcp"),
-        ("lsps", "lsp"),
-        ("monitors", "monitor"),
-        ("bins", "bin"),
-    ] {
-        let Some(items) = components.get(key).and_then(Value::as_array) else {
-            continue;
-        };
-        for item in items {
-            if let Some(name) = item.get("name").and_then(Value::as_str)
-                && !name.is_empty()
-            {
-                states.insert(format!("{prefix}:{name}"), Value::Bool(true));
-            }
-        }
-    }
-    Value::Object(states)
-}
-
 /// Match the first declaration accepted by the package parser, before deduping.
 fn manifest_connector_matches(item: &Value, slug: &str) -> bool {
     let item_slug = item

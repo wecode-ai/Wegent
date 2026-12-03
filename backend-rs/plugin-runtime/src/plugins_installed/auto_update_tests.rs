@@ -207,18 +207,6 @@ fn kind_name_matches_source_digest() {
 }
 
 #[test]
-fn component_states_uses_source_prefixes() {
-    let components = serde_json::json!({
-        "skills": [{"name": "demo"}, {"name": ""}, {}],
-        "mcps": [{"name": "srv"}],
-    });
-    let states = component_states(&components);
-    assert_eq!(states["skill:demo"], Value::Bool(true));
-    assert_eq!(states["mcp:srv"], Value::Bool(true));
-    assert!(states.get("skill:").is_none());
-}
-
-#[test]
 fn empty_batch_serializes_source_shape() {
     let body = serde_json::to_string(&PluginAutoUpdateBatchResponse::empty()).unwrap();
     assert_eq!(
