@@ -6517,6 +6517,7 @@
       "connection_status_dependency_disabled": "Required plugin is disabled",
       "connection_status_dependency_incompatible": "Required plugin version is incompatible",
       "install_dependencies": "Install required plugins",
+      "installing_dependencies": "Installing plugins…",
       "connection_retry": "Refresh connections",
       "source_connections": "Connected to {{count}} work sources",
       "connect_source": "Connect {{name}}",

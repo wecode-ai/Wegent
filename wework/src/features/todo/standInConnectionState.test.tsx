@@ -67,11 +67,14 @@ it('refreshes a reopened connection when its dependency installation finishes', 
   try {
     model.setView(provider.id)
     const pending = model.install(provider)
+    model.setView('connection/other')
+    expect(model.getSnapshot().installing).toBe(true)
     model.setView(null)
     model.setView(provider.id)
     await waitFor(() => expect(model.getSnapshot().providers[0]).toEqual(provider))
     finishInstallation()
     await pending
+    expect(model.getSnapshot().installing).toBe(false)
     await waitFor(() => expect(model.getSnapshot().providers[0]?.availability.status).toBe('ready'))
   } finally {
     unsubscribe()

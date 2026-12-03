@@ -177,6 +177,7 @@ export function createConnectionSettingsModel(
       api: input.api,
       deviceId: input.deviceId,
       locale: input.locale,
+      installing: Boolean(installation),
       loading:
         view !== 'time' &&
         (installation?.providerId === view ||

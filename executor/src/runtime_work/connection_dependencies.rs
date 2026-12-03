@@ -2,6 +2,7 @@ use crate::local::{
     app_ipc::AppIpcError,
     plugin_cache::{
         native_cache_segment, read_codex_plugin_cache, read_codex_plugin_cache_version,
+        CachedCodexPlugin,
     },
 };
 use serde_json::{json, Value};
@@ -105,18 +106,24 @@ impl LocalInventory {
                 .and_then(|features| features.get("plugins"))
                 .and_then(Item::as_bool)
                 != Some(false);
-        let version = self.validated_version(marketplace, name)?;
-        let installed = version.is_some();
+        let package = self.validated_package(marketplace, name)?;
+        let version = package
+            .as_ref()
+            .and_then(|plugin| plugin.manifest["version"].as_str());
+        let cache_directory = package
+            .as_ref()
+            .and_then(|plugin| plugin.root.file_name()?.to_str());
+        let installed = package.is_some();
         Ok(
-            json!({"id":id,"name":name,"installed":installed,"enabled":installed && enabled,"localVersion":version}),
+            json!({"id":id,"name":name,"installed":installed,"enabled":installed && enabled,"localVersion":version,"cacheDirectory":cache_directory}),
         )
     }
 
-    fn validated_version(
+    fn validated_package(
         &mut self,
         marketplace: &str,
         name: &str,
-    ) -> Result<Option<String>, AppIpcError> {
+    ) -> Result<Option<CachedCodexPlugin>, AppIpcError> {
         let key = (marketplace.to_owned(), name.to_owned());
         let directory = self.home.join("plugins/cache").join(marketplace).join(name);
         let Some(stamp) = file_stamp(&directory, true)? else {
@@ -126,20 +133,20 @@ impl LocalInventory {
         if let Some((previous, version)) = self.versions.get(&key) {
             if previous == &stamp {
                 return read_codex_plugin_cache_version(&self.home, marketplace, name, version)
-                    .map(|plugin| plugin.map(|_| version.clone()))
                     .map_err(|_| local_inventory_unavailable());
             }
         }
         let package = read_codex_plugin_cache(&self.home, marketplace, name)
             .map_err(|_| local_inventory_unavailable())?;
-        let version =
-            package.and_then(|plugin| plugin.root.file_name()?.to_str().map(str::to_owned));
-        if let Some(active) = version.as_ref() {
-            self.versions.insert(key, (stamp, active.clone()));
+        if let Some(active) = package
+            .as_ref()
+            .and_then(|plugin| plugin.root.file_name()?.to_str())
+        {
+            self.versions.insert(key, (stamp, active.to_owned()));
         } else {
             self.versions.remove(&key);
         }
-        Ok(version)
+        Ok(package)
     }
 }
 
@@ -329,7 +336,7 @@ mod tests {
         assert!(installed_dependency(&installed, &selection).is_ok());
         assert!(installed_plugin(&installed, &sources[0]).is_err());
 
-        let next = home.path().join("plugins/cache/wework/dingtalk/1.3.0");
+        let next = home.path().join("plugins/cache/wework/dingtalk/local");
         fs::create_dir_all(next.join(".codex-plugin")).unwrap();
         fs::write(
             next.join(".codex-plugin/plugin.json"),
@@ -339,7 +346,9 @@ mod tests {
         let updated = inventory.read(home.path(), &sources).unwrap();
         assert!(installed_dependency(&updated, &selection).is_err());
         let latest = json!({"source":sources[1],"expectedVersion":"1.3.0"});
-        assert!(installed_dependency(&updated, &latest).is_ok());
+        let selected = installed_dependency(&updated, &latest).unwrap();
+        assert_eq!(selected["cacheDirectory"], "local");
+        assert_eq!(inventory.read(home.path(), &sources).unwrap(), updated);
         fs::remove_dir_all(next).unwrap();
         let rolled_back = inventory.read(home.path(), &sources).unwrap();
         assert!(installed_dependency(&rolled_back, &selection).is_ok());

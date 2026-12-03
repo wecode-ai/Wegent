@@ -27,11 +27,18 @@ pub(super) async fn request(
             })?
     };
     let plugin = installed_dependency(&installed, &payload)?;
-    let root = dependency_root(
-        &plugin,
-        &payload["source"],
-        &crate::agents::wework_codex_home(),
-    )?;
+    let home = crate::agents::wework_codex_home();
+    let source = &payload["source"];
+    let root = if local_only {
+        dependency_cache_root(
+            &plugin,
+            source,
+            &home,
+            plugin["cacheDirectory"].as_str().ok_or_else(denied)?,
+        )?
+    } else {
+        dependency_root(&plugin, source, &home)?
+    };
     let key = plugin["name"].as_str().ok_or_else(denied)?;
     let target = super::local_connector_auth::connection_auth_target(&root, key, &declaration)?;
     if payload["operation"] == "describe" {
@@ -190,23 +197,7 @@ pub(super) fn dependency_root(
     home: &Path,
 ) -> Result<PathBuf, AppIpcError> {
     if let Some(version) = plugin["localVersion"].as_str() {
-        let parts = [
-            source["marketplaceId"].as_str(),
-            plugin["name"].as_str(),
-            Some(version),
-        ];
-        let mut root = home.join("plugins/cache");
-        for part in parts {
-            let part = part.ok_or_else(denied)?;
-            let mut components = Path::new(part).components();
-            if !matches!(components.next(), Some(Component::Normal(_)))
-                || components.next().is_some()
-            {
-                return Err(denied());
-            }
-            root.push(part);
-        }
-        return Ok(root);
+        return dependency_cache_root(plugin, source, home, version);
     }
     if plugin["source"]["type"] == "local" {
         if let Some(path) = plugin["source"]["path"]
@@ -221,6 +212,28 @@ pub(super) fn dependency_root(
         "dependency_unavailable",
         "The exact installed plugin root is unavailable",
     ))
+}
+
+fn dependency_cache_root(
+    plugin: &Value,
+    source: &Value,
+    home: &Path,
+    cache_directory: &str,
+) -> Result<PathBuf, AppIpcError> {
+    let parts = [
+        source["marketplaceId"].as_str().ok_or_else(denied)?,
+        plugin["name"].as_str().ok_or_else(denied)?,
+        cache_directory,
+    ];
+    let mut root = home.join("plugins/cache");
+    for part in parts {
+        let mut components = Path::new(part).components();
+        if !matches!(components.next(), Some(Component::Normal(_))) || components.next().is_some() {
+            return Err(denied());
+        }
+        root.push(part);
+    }
+    Ok(root)
 }
 
 #[cfg(test)]
@@ -306,6 +319,10 @@ mod tests {
         assert_eq!(
             dependency_root(&plugin, &source, &managed).unwrap(),
             managed.join("plugins/cache/company/mail/1.2.0")
+        );
+        assert_eq!(
+            dependency_cache_root(&plugin, &source, &managed, "local").unwrap(),
+            managed.join("plugins/cache/company/mail/local")
         );
         for (key, value) in [("name", "../mail"), ("localVersion", "../other")] {
             let mut invalid = plugin.clone();
