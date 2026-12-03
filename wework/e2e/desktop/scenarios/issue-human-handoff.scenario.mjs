@@ -712,6 +712,12 @@ export function createDesktopScenario({
 
         // Completing work in Collaboration updates the inactive pending tab.
         await control.command('clickWhenEnabled', testId('workspace-tab-select-fixed-board'))
+        await control.command(
+          'clickWhenEnabled',
+          scoped(`collaboration-workspace-project-${project.id}`),
+          { text: name }
+        )
+        await selectCollaborationProjectView(control, ACTIVE, 'board', uiTimeoutMs)
         await control.command('waitFor', scoped('cloud-todo-card-' + ordinaryId))
         const latestOrdinary = await rpc(control, 'todos.get', {
           project_id: project.id,
