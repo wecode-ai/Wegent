@@ -144,8 +144,11 @@ export function isAsyncRequestUserInputPayload(
 export function resolveAsyncRequestUserInputAnswers<TAttachment, TFileChanges>(
   messages: WorkbenchMessage<TAttachment, TFileChanges>[]
 ): WorkbenchMessage<TAttachment, TFileChanges>[] {
-  if (!messages.some(hasAsyncRequestUserInput)) return messages
-  const rowsByReply = resolveAsyncRequestUserInputReplies(messages)
+  const replyEnd = deliveredReplyEnd(messages)
+  if (replyEnd < 2 || !messages.some((message, index) =>
+    index < replyEnd - 1 && hasAsyncRequestUserInput(message)
+  )) return messages
+  const rowsByReply = collectAsyncRequestUserInputReplies(messages, replyEnd)
   const replyByIndex = asyncReplyByMessageIndex(messages)
   const offsetByReply = new Map<string, number>()
   let changed = false
@@ -216,9 +219,27 @@ export interface AsyncRequestUserInputReply {
 export function resolveAsyncRequestUserInputReplies<TAttachment, TFileChanges>(
   messages: WorkbenchMessage<TAttachment, TFileChanges>[]
 ): Map<string, AsyncRequestUserInputReply[]> {
+  return collectAsyncRequestUserInputReplies(messages, deliveredReplyEnd(messages))
+}
+
+// Streaming tool history after the last delivered reply cannot contribute an answer.
+function deliveredReplyEnd<TAttachment, TFileChanges>(
+  messages: WorkbenchMessage<TAttachment, TFileChanges>[]
+): number {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (isDeliveredRequestUserInputReply(messages[index])) return index + 1
+  }
+  return 0
+}
+
+function collectAsyncRequestUserInputReplies<TAttachment, TFileChanges>(
+  messages: WorkbenchMessage<TAttachment, TFileChanges>[],
+  end: number
+): Map<string, AsyncRequestUserInputReply[]> {
   const replies = new Map<string, AsyncRequestUserInputReply[]>()
   let questions: PendingAsyncQuestion[] = []
-  for (const message of messages) {
+  for (let index = 0; index < end; index++) {
+    const message = messages[index]
     if (isDeliveredRequestUserInputReply(message)) {
       const eligible = questions.filter(question =>
         asyncReplyCanAnswerTurn(message, {
