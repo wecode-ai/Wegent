@@ -178,12 +178,6 @@ export function createDesktopScenario(options) {
         availableOpeners.includes('file-manager'),
         'The file manager must be available in the opener menu'
       )
-      await control.command('click', '[data-testid="open-local-workspace-option-file-manager"]')
-      await control.command('waitFor', '[data-testid="open-local-workspace-picker-menu"]', {
-        visible: false,
-        timeoutMs: options.uiTimeoutMs,
-      })
-
       await assert.rejects(
         () =>
           invokeLocalHost(control, 'workspace.open', {

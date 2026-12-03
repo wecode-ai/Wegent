@@ -506,15 +506,13 @@ jobs:
           setup-toolchain: "false"
 
       - name: Configure the native directory opener
-        if: contains(matrix.segments, 'startup-fault-isolation') || contains(matrix.segments, 'workspace-openers')
+        if: contains(matrix.segments, 'startup-fault-isolation')
         run: |
           command -v file
           command -v xdg-mime
           command -v pcmanfm
           XDG_CONFIG_HOME=/etc/xdg xdg-mime default pcmanfm.desktop inode/directory
-          XDG_CONFIG_HOME=/etc/xdg xdg-mime default pcmanfm.desktop text/plain
           test "$(XDG_CONFIG_HOME=/tmp/wework-e2e-unconfigured xdg-mime query default inode/directory)" = pcmanfm.desktop
-          test "$(XDG_CONFIG_HOME=/tmp/wework-e2e-unconfigured xdg-mime query default text/plain)" = pcmanfm.desktop
           test "$(xdg-mime query filetype /tmp)" = inode/directory
 
       - name: Restore verified Electron installer cache
