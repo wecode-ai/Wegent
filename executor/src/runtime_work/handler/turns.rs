@@ -1911,8 +1911,6 @@ impl RuntimeWorkRpcHandler {
                             )
                     })
             });
-        let resumed = !turn.request.new_session
-            && (turn.resume_thread_id.is_some() || turn.direct_thread_id.is_some());
         if turn.request.extra.get("standInAutomatic") != Some(&Value::Bool(true))
             && turn.request.extra.contains_key("standInSourceBindings")
             && turn.request.extra.get("origin").is_some_and(|origin| {
@@ -1968,6 +1966,11 @@ impl RuntimeWorkRpcHandler {
                 store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
             });
         }
+        let resumed = !turn.request.new_session
+            && (turn.resume_thread_id.is_some()
+                || turn.direct_thread_id.is_some()
+                || (is_claude_runtime(&turn.runtime)
+                    && crate::agent_session::load_saved_session_id(&turn.request).is_some()));
         turn.request.extra.remove(RESTORED_TURN_MARKER);
         let restore_startup = restore_permit.map(RestoreStartupGate::new);
         turn.request.extra.insert(
@@ -2001,16 +2004,25 @@ impl RuntimeWorkRpcHandler {
             &turn.local_task_id,
         );
         if is_claude_runtime(&turn.runtime) {
-            if let Err(message) = execution_context {
-                self.fail_local_task_execution_start(
-                    &turn.local_task_id,
-                    &AppIpcError::new("invalid_execution_context", message),
-                    turn.reservation_owner(),
-                );
-                return None;
-            }
-            return self.prepare_claude_shell(turn.local_task_id, turn.request, restore_startup);
+            let delivered_policy = match execution_context {
+                Ok(policy) => policy,
+                Err(message) => {
+                    self.fail_local_task_execution_start(
+                        &turn.local_task_id,
+                        &AppIpcError::new("invalid_execution_context", message),
+                        turn.reservation_owner(),
+                    );
+                    return None;
+                }
+            };
+            return self.prepare_claude_shell(
+                turn.local_task_id,
+                turn.request,
+                restore_startup,
+                delivered_policy,
+            );
         }
+        let delivered_policy = execution_context.as_ref().ok().and_then(Clone::clone);
         let witness = crate::task_runtime::mcp::begin_stand_in_turn_witness(&mut turn.request);
         let recovery_turn = turn.clone();
         let recovery_account = codex_accounts::quota_account_identity(&turn.request);
@@ -2252,6 +2264,7 @@ impl RuntimeWorkRpcHandler {
                     let callback_lifecycle = Arc::clone(&lifecycle);
                     let callback_turn_presentation = Arc::clone(&pending_turn_presentation);
                     let active_turn_restore_startup = restore_startup.clone();
+                    let active_turn_delivered_policy = delivered_policy.clone();
                     let active_turn_started: CodexActiveTurnCallback =
                         Box::new(move |thread_id, turn_id| {
                             if let Some(restore_startup) = active_turn_restore_startup.as_ref() {
@@ -2268,6 +2281,12 @@ impl RuntimeWorkRpcHandler {
                                 active_turn_execution_id,
                             ) {
                                 return;
+                            }
+                            if let Some(policy) = active_turn_delivered_policy.as_ref() {
+                                active_turn_handler.record_stand_in_delivered_policy(
+                                    &active_turn_local_task_id,
+                                    policy,
+                                );
                             }
                             crate::task_runtime::mcp::observe_stand_in_turn_boundary(
                                 &active_turn_request,
@@ -2394,7 +2413,7 @@ impl RuntimeWorkRpcHandler {
                                 .record_overload_recovery_turn(&recovery_local_task_id, &turn_id);
                         });
                     let mut result = async {
-                        execution_context?;
+                        let _ = execution_context?;
                         let mut request = request.clone();
                         handler.recall_stand_in_context(&mut request).await;
                         handler

@@ -238,9 +238,28 @@ impl RuntimeWorkRpcHandler {
         local_task_id: String,
         mut request: ExecutionRequest,
         restore_startup: Option<Arc<RestoreStartupGate>>,
+        delivered_policy: Option<Value>,
     ) -> Option<PreparedShell<'_>> {
         let owner = ReservationOwner::from_request(&request);
         // Claude does not deliver Codex additionalContext fragments as turn input.
+        // Forward resumed stand-in policy updates via system_prompt so --append-system-prompt
+        // carries the latest responsibilities and confirmation mode into resumed sessions.
+        if let Some(policy_update) = request
+            .extra
+            .get("additionalContext")
+            .and_then(|context| context.get("wework.stand-in.policy-update"))
+            .and_then(|entry| entry.get("value"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+        {
+            if request.system_prompt.trim().is_empty() {
+                request.system_prompt = policy_update;
+            } else {
+                request.system_prompt = format!("{}\n\n{policy_update}", request.system_prompt);
+            }
+        }
         if let Some(snapshot) = request.extra.get_mut("standInDeliveryContext") {
             snapshot["ghostVersion"] = Value::Null;
         }
@@ -425,6 +444,15 @@ impl RuntimeWorkRpcHandler {
                             .await
                         }
                     };
+                    if matches!(
+                        outcome,
+                        ExecutionOutcome::Completed { .. }
+                            | ExecutionOutcome::WaitingForUserInput { .. }
+                    ) {
+                        if let Some(policy) = delivered_policy.as_ref() {
+                            handler.record_stand_in_delivered_policy(&local_task_id, policy);
+                        }
+                    }
                     if matches!(outcome, ExecutionOutcome::Failed { .. }) {
                         handler.event_goal_admission_failed(&local_task_id, &request);
                     }

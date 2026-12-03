@@ -161,7 +161,7 @@ export function StandInConnectionSettings({
   const projectRef = useRef<StandInProjectNavigationHandle>(null)
   const scopeList = useRef<(() => void) | null>(null)
   const wizardStart = useRef<{ view: string; role: StandInRole } | null>(null)
-  const [pendingBackDiscard, setPendingBackDiscard] = useState<(() => void) | null>(null)
+  const [pendingBackDiscard, setPendingBackDiscard] = useState<'scope' | 'provider' | null>(null)
   const scopeNavigation = {
     list: scopeList,
     setTitle(title: string | null) {
@@ -222,7 +222,7 @@ export function StandInConnectionSettings({
           Boolean(start && hasConnectionDraft(role, start.role, start.view)) ||
           Boolean(tagDraft?.getDirtySnapshot())
         if (dirtyScope) {
-          setPendingBackDiscard(() => leaveScopeWizard)
+          setPendingBackDiscard('scope')
           return
         }
         leaveScopeWizard()
@@ -236,7 +236,7 @@ export function StandInConnectionSettings({
         savedConfiguration &&
         hasConnectionDraft(role, savedConfiguration, view)
       ) {
-        setPendingBackDiscard(() => leaveProviderView)
+        setPendingBackDiscard('provider')
         return
       }
       leaveProviderView()
@@ -546,13 +546,16 @@ export function StandInConnectionSettings({
           description={t('standIn.personal.discard_description')}
           cancelLabel={t('standIn.personal.keep_editing')}
           confirmLabel={t('standIn.personal.discard')}
+          confirmDisabled={disabled}
           confirmTestId="stand-in-scope-discard"
           cancelTestId="stand-in-scope-keep-editing"
           onClose={() => setPendingBackDiscard(null)}
           onConfirm={() => {
-            const action = pendingBackDiscard
+            if (disabled) return
+            const target = pendingBackDiscard
             setPendingBackDiscard(null)
-            action?.()
+            if (target === 'scope') leaveScopeWizard()
+            else if (target === 'provider') leaveProviderView()
           }}
         />
       </section>
