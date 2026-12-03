@@ -64,9 +64,7 @@ it.each(['message-item', null] as const)('restores same-height anchor for %s', i
       <div data-message-id="reply">
         <div data-runtime-item-id="message-item">
           <div data-markdown-chunk-index="2"><p data-scroll-anchor>Other paragraph</p></div>
-          <div data-markdown-chunk-index="3">
-            <div data-markdown-window-placeholder>Saved paragraph</div>
-          </div>
+          <div data-markdown-chunk-index="3" data-markdown-window-placeholder>Saved paragraph</div>
         </div>
         <div data-runtime-item-id="other-item">
           <div data-markdown-chunk-index="3"><p data-scroll-anchor>Other item</p></div>
@@ -147,6 +145,7 @@ it.each(['message-item', null] as const)('restores same-height anchor for %s', i
     scope.onChunkLayout(chunk, true)
     expect(onLayoutChange).not.toHaveBeenCalled()
 
+    chunk.removeAttribute('data-markdown-window-placeholder')
     chunk.innerHTML = '<p data-scroll-anchor>Saved paragraph</p>'
     const paragraph = chunk.querySelector<HTMLElement>('[data-scroll-anchor]')!
     paragraph.getBoundingClientRect = () => new DOMRect(0, 50 + 1880 - viewport.scrollTop, 600, 24)

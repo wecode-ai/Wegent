@@ -149,22 +149,16 @@ export function WindowedMarkdownChunk({
       })
     }
   }, [])
-  const attachPlaceholder = useCallback(
-    (placeholder: HTMLDivElement | null) => {
-      const chunk = placeholder?.parentElement
-      if (!placeholder || !chunk) return
-      // Capture native range loss before restoring the width-matched placeholder height.
-      // Parent rows measure in this commit; growing the placeholder first would hide that clamp.
-      scope?.captureNativeScrollRange()
-      const layout = retainPlaceholderLayout(chunk.getBoundingClientRect(), content, chunk)
-      chunk.style.minHeight = `${layout.height}px`
-      placeholder.style.maxHeight = `${layout.height}px`
-      if (layout.measuredRowWidth === undefined)
-        delete placeholder.dataset.markdownPlaceholderRowWidth
-      else placeholder.dataset.markdownPlaceholderRowWidth = String(layout.measuredRowWidth)
-    },
-    [content, retainPlaceholderLayout, scope]
-  )
+  useLayoutEffect(() => {
+    const chunk = chunkRef.current
+    if (shouldRender || !chunk) return
+    // Capture range loss before restoring the width-matched height for the owning row.
+    scope?.captureNativeScrollRange()
+    const layout = retainPlaceholderLayout(chunk.getBoundingClientRect(), content, chunk)
+    chunk.style.height = layout.height + 'px'
+    if (layout.measuredRowWidth === undefined) delete chunk.dataset.markdownPlaceholderRowWidth
+    else chunk.dataset.markdownPlaceholderRowWidth = String(layout.measuredRowWidth)
+  }, [shouldRender, content, retainPlaceholderLayout, scope])
   const viewportRender = useCallback((viewport: DOMRect): (() => void) | undefined => {
     const chunk = chunkRef.current
     if (!chunk || currentRef.current.rendered || !viewportHasSize(viewport)) return
@@ -333,26 +327,16 @@ export function WindowedMarkdownChunk({
       ref={attachChunk}
       data-markdown-window-chunk
       data-markdown-chunk-index={chunkIndex}
-      className="flow-root"
-      style={shouldRender ? undefined : { minHeight: reservedHeight }}
+      data-markdown-window-placeholder={shouldRender ? undefined : ''}
+      data-markdown-placeholder-row-width={
+        !shouldRender && retainedLayout?.content === content && retainedLayout.scope === scope
+          ? retainedLayout.measuredRowWidth
+          : undefined
+      }
+      className={shouldRender ? 'flow-root' : 'overflow-hidden whitespace-pre-wrap leading-6'}
+      style={shouldRender ? undefined : { height: reservedHeight }}
     >
-      {shouldRender ? (
-        children
-      ) : (
-        <div
-          ref={attachPlaceholder}
-          data-markdown-window-placeholder
-          data-markdown-placeholder-row-width={
-            retainedLayout?.content === content && retainedLayout.scope === scope
-              ? retainedLayout.measuredRowWidth
-              : undefined
-          }
-          className="overflow-hidden whitespace-pre-wrap leading-6"
-          style={{ maxHeight: reservedHeight }}
-        >
-          {content}
-        </div>
-      )}
+      {shouldRender ? children : content}
     </div>
   )
 }
