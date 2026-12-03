@@ -2028,6 +2028,7 @@ export function useWorkbenchRuntimeMessaging({
       const executionModel = options?.executionModel
       return sendPreparedRuntimeMessage(message, prepared.intent, prepared.activeDeviceId, {
         entryPoint: 'temporary_chat',
+        additionalContext: options?.additionalContext,
         optimisticUserMessage: options?.optimisticUserMessage,
         onError: options?.onError,
         onRuntimeTaskOptimisticOpen: options?.onRuntimeTaskOptimisticOpen,

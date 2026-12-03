@@ -97,6 +97,8 @@ The interface height follows its content, and saved interaction state is restore
 
 <a id="connection-event-waits"></a>
 
+Connection event subscriptions wait for 30 minutes by default. The model can set `timeout_seconds` when subscribing. On expiry the original conversation receives `connection.wait_timeout` and checks the current source state. If it still needs to wait, it can subscribe again with a fresh `subscription_key` and a new duration.
+
 Select **Wait condition** on the event status row above the composer to expand the full effective condition, including alternatives such as checks passing or failing in one subscription. The left task sidebar indicates waiting, received or monitoring error status and returns to the running indicator when execution resumes.
 
 ### Ask AI to wait for connection events

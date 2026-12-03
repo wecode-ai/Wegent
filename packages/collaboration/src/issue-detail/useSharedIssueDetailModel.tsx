@@ -585,13 +585,12 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   }
   const canManageIssueSecurity =
     project !== undefined && canManageCollaborationIssueSecurity(project)
-  const creator =
-    item?.created_by_user_name ||
-    (item && item.created_by_user_id === editProps?.project?.current_user_id
-      ? editProps?.project?.current_user_name
-      : item
-        ? memberNameById(projectMembers, item.created_by_user_id)
-        : null)
+  const creator = item
+    ? item.created_by_user_name ||
+      (item.created_by_user_id === project?.current_user_id ? project.current_user_name : null) ||
+      memberNameById(projectMembers, item.created_by_user_id) ||
+      (item.created_by_user_id > 0 ? `#${item.created_by_user_id}` : '—')
+    : null
   const createTitle = title.trim() || issueDraftFromText(description).title
 
   async function submitCreate(notifyAssignee = true) {

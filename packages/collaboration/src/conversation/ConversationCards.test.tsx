@@ -557,7 +557,8 @@ describe("shared conversation cards without Electron", () => {
       expect(firstLayout.mock.calls.filter(([, materialized]) => materialized)).toEqual([
         [chunk, true],
       ]);
-      move(3000);
+      // The chunk ends 935px above this 600px viewport.
+      move(-1135);
       expect(placeholder()?.dataset.markdownPlaceholderRowWidth).toBe("640");
       resize(320);
       expect(placeholder()?.dataset.markdownPlaceholderRowWidth).toBe("640");
