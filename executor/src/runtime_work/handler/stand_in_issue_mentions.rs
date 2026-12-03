@@ -15,26 +15,40 @@ pub(super) struct IssueInbox {
 }
 
 impl RuntimeWorkRpcHandler {
-    pub(super) async fn issue_inbox(
+    pub(super) fn issue_inbox_candidates(&self, settings: &[Value], user: i64) -> Vec<Value> {
+        settings
+            .iter()
+            .filter(|settings| {
+                settings["userId"] == user && settings["lifecycle"]["status"].is_null()
+            })
+            .flat_map(crate::task_runtime::personal_stand_in::stand_in_identities)
+            .filter(|role| {
+                let role_id = role["id"].as_str().unwrap_or_default();
+                role["enabled"] == true
+                    && role["collaboration"]["enabled"] == true
+                    && super::personal_stand_in::role_has_automatic_collaboration(role)
+                    && (self.stand_in_role_runs_here(role)
+                        || (role_id != "@primary"
+                            && self.has_local_cloud_stand_in_issue_task(Some(user), role_id, None)))
+            })
+            .collect()
+    }
+
+    pub(super) fn issue_inbox(
         &self,
         store: &LocalTaskStore,
-        settings: &[Value],
+        connection: ConnectionConfig,
+        user: i64,
+        candidates: &[Value],
+        account: Option<&Value>,
     ) -> Result<Option<IssueInbox>, AppIpcError> {
-        let Some(connection) = self.backend_connection_snapshot()? else {
-            return Ok(None);
-        };
-        if !settings.iter().any(|settings| {
-            crate::task_runtime::personal_stand_in::stand_in_identities(settings)
-                .iter()
-                .any(|role| role["enabled"] == true && role["collaboration"]["enabled"] == true)
+        if !candidates.iter().any(|role| {
+            account.is_none_or(|account| {
+                self.cloud_account_authorizes_role(account, role)
+                    || self
+                        .cloud_account_allows_existing_issue_continuation(account, user, role, None)
+            })
         }) {
-            return Ok(None);
-        }
-        let user = Self::connected_runtime_user(&connection).await?;
-        if !settings
-            .iter()
-            .any(|settings| settings["userId"] == user && settings["lifecycle"]["status"].is_null())
-        {
             return Ok(None);
         }
         let source = json!({"providerId":"wework/issue-events","profile":user.to_string(),"kind":"issue_inbox","id":connection.backend_url});

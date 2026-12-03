@@ -376,11 +376,11 @@ impl RuntimeWorkRpcHandler {
         let user_id = payload["userId"]
             .as_i64()
             .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))?;
-        let rows = self.personal_stand_in_projects().await?;
-        Ok(json!({"items": rows
-            .into_iter()
-            .filter(|row| row["userId"] == user_id && (payload["includeDisabled"] == true || row["enabled"] == true))
-            .collect::<Vec<_>>() }))
+        let include_disabled = payload["includeDisabled"] == true;
+        let rows = self
+            .personal_stand_in_projects(user_id, include_disabled)
+            .await?;
+        Ok(json!({"items": rows}))
     }
 
     pub(super) fn start_local_stand_in_scheduler(&self) {

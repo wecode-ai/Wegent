@@ -18,6 +18,22 @@ fn uses_comments(role: &Value, scope: &str, storage: &str) -> bool {
         || issue_comment_mode_enabled_after(role, field, "following").is_some()
 }
 
+pub(super) fn role_has_remote_comment_scope(role: &Value) -> bool {
+    role["enabled"] == true
+        && role["collaboration"]["enabled"] == true
+        && ((uses_comments(role, "project", "cloud")
+            && (role["collaboration"]["allProjects"] == true
+                || role["collaboration"]["projects"]
+                    .as_array()
+                    .is_some_and(|projects| {
+                        projects.iter().any(|project| project["store"] == "cloud")
+                    })))
+            || (role_receives_participating_issues(role)
+                && uses_comments(role, "participating", "cloud"))
+            || (role["collaboration"]["includeIndependentIssues"] == true
+                && uses_comments(role, "independent", "independent")))
+}
+
 fn uses_legacy_mention(source: &Value, scope: &str) -> bool {
     source["store"] == "cloud" && matches!(scope, "project_mention" | "participating_mention")
 }
@@ -286,8 +302,10 @@ impl RuntimeWorkRpcHandler {
         store: &LocalTaskStore,
         user: i64,
         roles: &[Value],
-        local: bool,
+        stored: &[Value],
+        suspended: Option<&BTreeSet<String>>,
     ) -> Result<Vec<Value>, AppIpcError> {
+        let local = suspended.is_none();
         let roles: Vec<_> = roles
             .iter()
             .filter(|role| {
@@ -296,11 +314,15 @@ impl RuntimeWorkRpcHandler {
                     && self.stand_in_role_runs_here(role)
             })
             .collect();
-        let old = store
-            .issue_comment_subscriptions(user, &self.device_id)
-            .map_err(settings_error)?
-            .into_iter()
-            .filter(|record| (record["source"]["store"] == "local") == local)
+        let old = stored
+            .iter()
+            .filter(|record| {
+                (record["source"]["store"] == "local") == local
+                    && !record["roleId"]
+                        .as_str()
+                        .is_some_and(|id| suspended.is_some_and(|roles| roles.contains(id)))
+            })
+            .cloned()
             .collect::<Vec<_>>();
         let mut desired = BTreeMap::new();
         let links = self.local_task_links(true);
@@ -312,7 +334,13 @@ impl RuntimeWorkRpcHandler {
             true
         } else {
             match self
-                .remote_passive_sources(store, user, &roles, &following)
+                .remote_passive_sources(
+                    store,
+                    user,
+                    &roles,
+                    &following,
+                    suspended.expect("remote scope"),
+                )
                 .await
             {
                 Ok((sources, complete)) => {

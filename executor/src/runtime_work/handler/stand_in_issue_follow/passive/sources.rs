@@ -125,6 +125,7 @@ impl RuntimeWorkRpcHandler {
         user: i64,
         roles: &[&Value],
         following: &BTreeSet<String>,
+        suspended: &BTreeSet<String>,
     ) -> Result<(PassiveSources, bool), AppIpcError> {
         let selected = selected_cloud_projects(roles);
         let projects = roles.iter().any(|role| {
@@ -276,6 +277,7 @@ impl RuntimeWorkRpcHandler {
                 role["enabled"] == true
                     && role["collaboration"]["enabled"] == true
                     && self.stand_in_role_runs_here(role)
+                    && !role["id"].as_str().is_some_and(|id| suspended.contains(id))
             })
             .collect();
         let current_following =

@@ -6,7 +6,7 @@ use crate::task_runtime::mcp::StandInMcpIdentity;
 use crate::task_runtime::personal_stand_in::{
     immediate_policy, project_policy, role_project_matches, stand_in_identities,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const FEED_PAGE: usize = 100;
 const FEED_BATCH: usize = 32;
@@ -455,8 +455,11 @@ impl RuntimeWorkRpcHandler {
         let users = self.eligible_issue_feedback_users(&settings);
         let mut inbox = None;
         for (user, roles) in &users {
+            let stored = store
+                .issue_comment_subscriptions(*user, &self.device_id)
+                .map_err(settings_error)?;
             if let Err(error) = self
-                .collect_stand_in_issue_feedback(&store, *user, roles, true, &mut inbox)
+                .collect_stand_in_issue_feedback(&store, *user, roles, &stored, &mut inbox, None)
                 .await
             {
                 log_executor_event("Issue comment collection deferred", &[("code", error.code)]);
@@ -480,17 +483,114 @@ impl RuntimeWorkRpcHandler {
         let settings = store
             .all_personal_stand_ins(&self.device_id)
             .map_err(settings_error)?;
-        let users = self.eligible_issue_feedback_users(&settings);
-        let mut inbox = match self.issue_inbox(&store, &settings).await {
-            Ok(inbox) => inbox,
-            Err(error) => {
-                log_executor_event("Issue inbox collection deferred", &[("code", error.code)]);
-                None
-            }
+        let Some(connection) = self.backend_connection_snapshot()? else {
+            return Ok(());
         };
+        let (user, verified) = match connection.authenticated_user_id {
+            Some(user) => (user, false),
+            None if settings
+                .iter()
+                .filter_map(|settings| settings["userId"].as_i64())
+                .any(|user| !self.issue_inbox_candidates(&settings, user).is_empty()) =>
+            {
+                (Self::connected_runtime_user(&connection).await?, true)
+            }
+            None => return Ok(()),
+        };
+        let candidates = self.issue_inbox_candidates(&settings, user);
+        let mut users = self.eligible_issue_feedback_users(&settings);
+        users.retain(|(owner, _)| *owner == user);
+        let stored = if users.is_empty() {
+            Vec::new()
+        } else {
+            store
+                .issue_comment_subscriptions(user, &self.device_id)
+                .map_err(settings_error)?
+        };
+        let roles = users
+            .first()
+            .map(|(_, roles)| roles.as_slice())
+            .unwrap_or_default();
+        let enabled = |id: &Value| {
+            roles
+                .iter()
+                .any(|role| role["enabled"] == true && &role["id"] == id)
+        };
+        let needs_account = !candidates.is_empty()
+            || roles.iter().any(passive::role_has_remote_comment_scope)
+            || stored.iter().any(|record| {
+                record["source"]["store"] != "local"
+                    && record["status"] == "active"
+                    && record["scope"] == "explicit"
+                    && enabled(&record["roleId"])
+            })
+            || (!roles.is_empty()
+                && store
+                    .pending_issue_feedback(user, &self.device_id)
+                    .map_err(settings_error)?
+                    .iter()
+                    .any(|record| {
+                        record["event"]["projectStore"] != "local" && enabled(&record["roleId"])
+                    }));
+        let account = if needs_account {
+            if !verified && Self::connected_runtime_user(&connection).await? != user {
+                return Err(denied(
+                    "The requested owner must match the connected account",
+                ));
+            }
+            self.cloud_assistant_account().await?
+        } else {
+            None
+        };
+        if self
+            .backend_connection_snapshot()?
+            .as_ref()
+            .is_none_or(|current| {
+                super::runtime_owner::connection_owner_key(current)
+                    != super::runtime_owner::connection_owner_key(&connection)
+            })
+        {
+            return Ok(());
+        }
+        let mut inbox =
+            self.issue_inbox(&store, connection, user, &candidates, account.as_ref())?;
+        // A moved, retired or stopped role must neither advance its comment
+        // cursor nor close its durable subscriptions while this device is inactive.
+        let mut suspended = BTreeSet::new();
+        if let Some(account) = &account {
+            for role in settings
+                .iter()
+                .filter(|settings| settings["userId"] == user)
+                .flat_map(stand_in_identities)
+            {
+                if !self.cloud_account_authorizes_role(account, &role) {
+                    if let Some(id) = role["id"].as_str() {
+                        suspended.insert(id.to_owned());
+                    }
+                }
+            }
+        }
+        for (_, roles) in &mut users {
+            roles.retain(|role| !role["id"].as_str().is_some_and(|id| suspended.contains(id)));
+        }
         for (user, roles) in &users {
+            // Without active consumers only reconcile stored local metadata.
+            if !needs_account
+                && !stored
+                    .iter()
+                    .any(|record| record["source"]["store"] != "local")
+            {
+                continue;
+            }
             if let Err(error) = self
-                .collect_stand_in_issue_feedback(&store, *user, roles, false, &mut inbox)
+                .collect_stand_in_issue_feedback(
+                    &store,
+                    *user,
+                    roles,
+                    &stored,
+                    &mut inbox,
+                    Some(&suspended),
+                )
                 .await
             {
                 log_executor_event("Issue comment collection deferred", &[("code", error.code)]);
@@ -505,7 +605,12 @@ impl RuntimeWorkRpcHandler {
         }
         for (user, roles) in users {
             if let Err(error) = self
-                .flush_issue_feedback(&store, user, &roles, Some(false))
+                .flush_issue_feedback(
+                    &store,
+                    user,
+                    if needs_account { &roles } else { &[] },
+                    Some(false),
+                )
                 .await
             {
                 log_executor_event("Issue comment delivery deferred", &[("code", error.code)]);
@@ -525,19 +630,23 @@ impl RuntimeWorkRpcHandler {
         store: &LocalTaskStore,
         user: i64,
         roles: &[Value],
-        local: bool,
+        stored: &[Value],
         inbox: &mut Option<IssueInbox>,
+        suspended: Option<&BTreeSet<String>>,
     ) -> Result<(), AppIpcError> {
+        let local = suspended.is_none();
         let mut subscriptions = Vec::new();
-        for mut item in store
-            .issue_comment_subscriptions(user, &self.device_id)
-            .map_err(settings_error)?
-            .into_iter()
+        for mut item in stored
+            .iter()
             .filter(|item| {
                 item["scope"] == "explicit"
+                    && !item["roleId"]
+                        .as_str()
+                        .is_some_and(|id| suspended.is_some_and(|roles| roles.contains(id)))
                     && item["status"] == "active"
                     && (item["source"]["store"] == "local") == local
             })
+            .cloned()
         {
             let task = item["taskId"].as_str().unwrap_or_default();
             if self.store.is_deleted_archived_task_id(task) || self.local_task_link(task).is_none()
@@ -558,7 +667,7 @@ impl RuntimeWorkRpcHandler {
             }
         }
         match self
-            .passive_issue_comment_subscriptions(store, user, roles, local)
+            .passive_issue_comment_subscriptions(store, user, roles, stored, suspended)
             .await
         {
             Ok(passive) => subscriptions.extend(passive),
