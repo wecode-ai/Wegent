@@ -463,7 +463,7 @@ may reveal on hover/focus but must remain keyboard accessible.
   navigation rows. They use a `48px` minimum height so the title and `12px–14px`
   source metadata remain readable.
 - Hover and active states use subtle neutral surface changes, not colored fills.
-- Running-task indicators use the same neutral `16px` spinner in every state.
+- Running-task indicators use the same static neutral `16px` spinner glyph.
   An active goal is distinguished by a small centered dot; do not replace the
   neutral status with a larger or saturated target glyph.
 - Keep the sidebar base surface stable when the application window gains or
