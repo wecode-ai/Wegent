@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { signInDesktopCloud, disconnectDesktopCloud } from './desktop-cloud-login.mjs'
+import { DESKTOP_CONTROL_DELIVERY_TIMEOUT_MS, DESKTOP_CONTROL_RESULT_GRACE_MS } from './shared.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import { withNativePluginDecision } from './native-plugin-approval.mjs'
 import { invokeLocalHost } from './runtime-request.mjs'
@@ -104,7 +105,10 @@ export async function verifyNativePluginAdmission({
   const profileBefore = await readFile(profilePath, 'utf8')
   // Consent has a 12 s deadline. Both pnpm and the subsequent profile validation
   // have their own 120 s host deadline; let the host report their actual outcome.
-  const packageTransaction = { timeoutMs: 12_000 + 2 * 120_000 }
+  const packageTransaction = {
+    timeoutMs:
+      DESKTOP_CONTROL_DELIVERY_TIMEOUT_MS + 12_000 + 2 * 120_000 + DESKTOP_CONTROL_RESULT_GRACE_MS,
+  }
   const install = () =>
     invokeLocalHost(
       control,

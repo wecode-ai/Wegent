@@ -908,6 +908,19 @@ fn deadline_sync_captures_one_timeout_and_allows_a_fresh_wait() {
     let projection =
         json!({"action":"get_subscription","subscriptionId":id,"checkWaitDeadline":true});
     assert!(run(&mut state, projection.clone(), start + 2999)["delivery"].is_null());
+    let lease = run(&mut state, json!({"action":"claim"}), start + 2999);
+    let late = json!({"id":"late","eventType":"document.updated","at":"2026-11-15T00:00:03Z"});
+    run(&mut state, commit_input(&lease, late), start + 3000);
+    let mut retained_wait = input.clone();
+    retained_wait["checkWaitDeadline"] = json!(true);
+    retained_wait["subscription"]["subscription_key"] = json!("retained");
+    let retained_id = run(&mut state, retained_wait, start + 3000)["subscriptionId"].clone();
+    let retained = run(
+        &mut state,
+        json!({"action":"get_subscription","subscriptionId":retained_id,"checkWaitDeadline":true}),
+        start + 3000,
+    );
+    assert_eq!(retained["delivery"]["wakeReason"], "timeout");
     let expired = run(&mut state, projection.clone(), start + 3000);
     assert_eq!(expired["delivery"]["wakeReason"], "timeout");
     assert_eq!(expired["delivery"]["events"][0]["deadlineMs"], start + 3000);

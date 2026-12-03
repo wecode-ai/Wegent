@@ -21,7 +21,7 @@ fn delivery_error() -> AppIpcError {
 fn registration_input(record: &Value, action: &str) -> Value {
     let registration = &record["cloud_registration"];
     // Never send runtime execution profiles, model arguments or credentials.
-    json!({"action":action,"expectedOwnerId":registration["owner_id"],"initialCheckpoint":registration["initial_checkpoint"],"subscription":{
+    json!({"action":action,"checkWaitDeadline":true,"expectedOwnerId":registration["owner_id"],"initialCheckpoint":registration["initial_checkpoint"],"subscription":{
         "subscription_key":record["subscription_key"],"device_id":registration["device_id"],"task_id":record["task_id"],"session":record["session"],"source":record["source"],"match":record["match"],"continuation":record["continuation"],"wait_for_event":record["wait_for_event"].as_bool().unwrap_or(false),"waiting_goal":record["waiting_goal"],"request_intent":record["intent"]}})
 }
 

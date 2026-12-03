@@ -575,6 +575,7 @@ impl RuntimeWorkRpcHandler {
                     record["events"] = json!([event]);
                     record["resource_event_keys"] = json!([key]);
                     record["wake_reason"] = json!("timeout");
+                    record["pending_wakeup"] = json!(true);
                     record["status"] = json!("pending");
                 }
                 Ok(record.clone())
