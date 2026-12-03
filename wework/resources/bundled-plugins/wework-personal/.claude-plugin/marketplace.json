@@ -47,6 +47,13 @@
       "source": "./plugins/wework-image-generation-builtin",
       "version": "0.2.0",
       "category": "Built-in Plugins"
+    },
+    {
+      "name": "wework-web-search-builtin",
+      "description": "Search the web through configured SearXNG and JSON search services with traceable result URLs.",
+      "source": "./plugins/wework-web-search-builtin",
+      "version": "0.1.0",
+      "category": "Built-in Plugins"
     }
   ]
 }

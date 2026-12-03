@@ -1,9 +1,9 @@
-import { execFile } from 'node:child_process'
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { readFile, mkdir, open, rename, unlink, lstat } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { randomUUID } from 'node:crypto'
+import { readFile, mkdir, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { settingsErrorResponse } from './settings-errors.mjs'
+import { privateFile, persistConfig, removeOwnedCredential } from './shared/private-storage.mjs'
+import { startLocalSettings, readBody, sendJson, SettingsRequestError } from './shared/session.mjs'
 import { pathToFileURL } from 'node:url'
 import {
   configPath,
@@ -16,7 +16,6 @@ import {
 } from '../mcp/config.mjs'
 
 const SETUP_TIMEOUT_MS = 5 * 60 * 1000
-const MAX_BODY_BYTES = 64 * 1024
 const ADAPTERS = new Set(['openai-images', 'seedream', 'json'])
 const STORAGE_REASONS = {
   EACCES: 'file_permissions',
@@ -37,9 +36,14 @@ function invalid(field, reason, code = 'invalid_request') {
 function publicError(error) {
   const storage = Object.hasOwn(STORAGE_REASONS, error?.code) ? STORAGE_REASONS[error.code] : null
   return settingsErrorResponse(
-    storage ? 'storage_error' : error instanceof ImageError ? error.code : 'settings_error',
-    error instanceof ImageError ? error.field : null,
-    storage || (error instanceof ImageError ? error.reason : null)
+    storage
+      ? 'storage_error'
+      : error instanceof ImageError || error instanceof SettingsRequestError
+        ? error.code
+        : 'settings_error',
+    error instanceof ImageError || error instanceof SettingsRequestError ? error.field : null,
+    storage ||
+      (error instanceof ImageError || error instanceof SettingsRequestError ? error.reason : null)
   )
 }
 
@@ -206,26 +210,6 @@ function providerUpdate(body) {
   }
 }
 
-async function privateFile(filename, contents) {
-  const file = await open(filename, 'wx', 0o600)
-  try {
-    await file.writeFile(contents)
-    await file.sync()
-  } finally {
-    await file.close()
-  }
-}
-
-async function persistConfig(filename, config) {
-  const temporary = path.join(path.dirname(filename), `.config-${randomUUID()}.tmp`)
-  try {
-    await privateFile(temporary, `${JSON.stringify(config, null, 2)}\n`)
-    await rename(temporary, filename)
-  } finally {
-    await unlink(temporary).catch(() => {})
-  }
-}
-
 async function saveProvider(body) {
   const update = providerUpdate(body)
   const config = await loadConfig()
@@ -253,28 +237,13 @@ async function saveProvider(body) {
 }
 
 async function cleanupPreviousCredential(config, previousFile, directory) {
-  if (typeof previousFile !== 'string') return
-  const filename = path.resolve(directory, previousFile)
-  if (
-    path.dirname(filename) !== directory ||
-    !/^credential-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-      path.basename(filename)
-    )
-  )
-    return
-  if (
+  await removeOwnedCredential(previousFile, directory, filename =>
     Object.values(config.providers).some(
       provider =>
         typeof provider?.api_key_file === 'string' &&
         path.resolve(directory, provider.api_key_file) === filename
     )
   )
-    return
-  try {
-    if ((await lstat(filename)).isFile()) await unlink(filename)
-  } catch {
-    /* Saved configuration remains valid if an old credential cannot be removed. */
-  }
 }
 
 async function saveProviderConfig(config, provider, update, previousFile) {
@@ -313,46 +282,6 @@ async function saveProviderConfig(config, provider, update, previousFile) {
   return publicConfig(config)
 }
 
-function sendJson(response, status, value) {
-  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
-  response.end(JSON.stringify(value))
-}
-
-function tokenMatches(received, expected) {
-  if (typeof received !== 'string') return false
-  const actual = Buffer.from(received)
-  const desired = Buffer.from(expected)
-  return actual.length === desired.length && timingSafeEqual(actual, desired)
-}
-
-async function readBody(request) {
-  if (request.headers['content-type']?.split(';')[0] !== 'application/json') {
-    throw invalid(null, 'json_invalid')
-  }
-  const chunks = []
-  let bytes = 0
-  for await (const chunk of request) {
-    bytes += chunk.length
-    if (bytes > MAX_BODY_BYTES) throw invalid(null, 'request_too_large')
-    chunks.push(chunk)
-  }
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
-  } catch {
-    throw invalid(null, 'json_invalid')
-  }
-}
-
-function securityHeaders(response, nonce) {
-  response.setHeader('Cache-Control', 'no-store')
-  response.setHeader('X-Content-Type-Options', 'nosniff')
-  response.setHeader('Referrer-Policy', 'no-referrer')
-  response.setHeader(
-    'Content-Security-Policy',
-    `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`
-  )
-}
-
 async function finishRequest(response, finish) {
   const config = await loadConfig({ requireExplicitFile: true })
   try {
@@ -375,147 +304,40 @@ async function finishRequest(response, finish) {
   sendJson(response, 200, { status: 'configured' })
 }
 
-async function launchBrowser(url, signal) {
-  const [program, args] =
-    process.platform === 'darwin'
-      ? ['/usr/bin/open', [url]]
-      : process.platform === 'win32'
-        ? [
-            path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'rundll32.exe'),
-            ['url.dll,FileProtocolHandler', url],
-          ]
-        : ['xdg-open', [url]]
-  await new Promise((resolve, reject) => {
-    execFile(program, args, { timeout: 10_000, windowsHide: true, signal }, error => {
-      if (error) reject(new Error('The local settings page could not be opened.'))
-      else resolve()
-    })
-  })
-}
-
-export async function startSettings({
-  openBrowser = launchBrowser,
-  timeoutMs = SETUP_TIMEOUT_MS,
-} = {}) {
-  const html = await readFile(new URL('./settings.html', import.meta.url), 'utf8')
-  const token = randomBytes(32).toString('hex')
-  const nonce = randomBytes(18).toString('base64')
-  const expiresAt = Date.now() + timeoutMs
-  const client = await readFile(new URL('./settings-client.mjs', import.meta.url), 'utf8')
-  const errors = await readFile(new URL('./settings-errors.mjs', import.meta.url), 'utf8')
-  const browser = new AbortController()
-  const sockets = new Set()
-  let finish
-  let settled = false
-  const outcome = new Promise(resolve => {
-    finish = result => {
-      if (settled) return
-      settled = true
-      resolve(result)
-    }
-  })
+export async function startSettings({ openBrowser, timeoutMs = SETUP_TIMEOUT_MS } = {}) {
+  const [html, client, errors] = await Promise.all([
+    readFile(new URL('./settings.html', import.meta.url), 'utf8'),
+    readFile(new URL('./settings-client.mjs', import.meta.url), 'utf8'),
+    readFile(new URL('./settings-errors.mjs', import.meta.url), 'utf8'),
+  ])
   let writes = Promise.resolve()
-  let origin
-  const server = createServer((request, response) => {
-    securityHeaders(response, nonce)
-    void handleRequest(request, response, {
-      origin,
-      token,
-      nonce,
-      html,
-      client,
-      errors,
-      expiresAt,
-      finish,
-      save: body => {
-        const work = writes.then(() => saveProvider(body))
-        writes = work.catch(() => {})
-        return work
-      },
-    }).catch(error => {
-      if (!response.headersSent) sendJson(response, 400, publicError(error))
-      else response.destroy()
-    })
+  return startLocalSettings({
+    html,
+    assets: { '/settings-client.mjs': client, '/settings-errors.mjs': errors },
+    headerName: 'x-image-settings-token',
+    openBrowser,
+    timeoutMs,
+    error: failure =>
+      typeof failure === 'string' ? settingsErrorResponse(failure) : publicError(failure),
+    onRequest: (request, response, session) =>
+      handleRequest(request, response, {
+        ...session,
+        save: body => {
+          const work = writes.then(() => saveProvider(body))
+          writes = work.catch(() => {})
+          return work
+        },
+      }),
+    settled: () => writes,
+    messages: {
+      cancelled: 'Local image settings were cancelled.',
+      expired: 'Local image settings timed out. Open settings again.',
+      error: 'The local settings page could not be opened. Check the system browser and try again.',
+    },
   })
-  server.on('connection', socket => {
-    sockets.add(socket)
-    socket.once('close', () => sockets.delete(socket))
-  })
-  const cancel = () => finish({ status: 'cancelled', hint: 'Local image settings were cancelled.' })
-  const timer = setTimeout(
-    () =>
-      finish({ status: 'expired', hint: 'Local image settings timed out. Open settings again.' }),
-    timeoutMs
-  )
-  process.once('SIGTERM', cancel)
-  process.once('SIGINT', cancel)
-  try {
-    await new Promise((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(0, '127.0.0.1', resolve)
-    })
-    origin = `http://127.0.0.1:${server.address().port}`
-    const opened = await Promise.race([
-      Promise.resolve(openBrowser(`${origin}/#${token}`, browser.signal)).then(() => null),
-      outcome.then(result => ({ result })),
-    ])
-    if (opened) return opened.result
-    return await outcome
-  } catch {
-    return {
-      status: 'error',
-      hint: 'The local settings page could not be opened. Check the system browser and try again.',
-    }
-  } finally {
-    clearTimeout(timer)
-    browser.abort()
-    process.removeListener('SIGTERM', cancel)
-    process.removeListener('SIGINT', cancel)
-    server.close()
-    for (const socket of sockets) socket.destroy()
-    await writes
-  }
 }
 
 async function handleRequest(request, response, session) {
-  const expected = new URL(session.origin)
-  if (
-    request.headers.host !== expected.host ||
-    (request.headers.origin && request.headers.origin !== session.origin)
-  ) {
-    sendJson(response, 403, settingsErrorResponse('request_forbidden'))
-    return
-  }
-  if (request.method === 'GET' && request.url === '/') {
-    response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-    response.end(
-      session.html
-        .replaceAll('__NONCE__', session.nonce)
-        .replaceAll('__EXPIRES_AT__', String(session.expiresAt))
-    )
-    return
-  }
-  if (request.method === 'GET' && request.url === '/settings-client.mjs') {
-    response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' })
-    response.end(session.client)
-    return
-  }
-  if (request.method === 'GET' && request.url === '/settings-errors.mjs') {
-    response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' })
-    response.end(session.errors)
-    return
-  }
-  if (
-    !tokenMatches(request.headers['x-image-settings-token'], session.token) ||
-    (request.method === 'POST' && request.headers.origin !== session.origin)
-  ) {
-    const code =
-      request.method === 'POST' && request.headers.origin !== session.origin
-        ? 'request_forbidden'
-        : 'session_expired'
-    sendJson(response, 403, settingsErrorResponse(code))
-    return
-  }
   if (request.method === 'GET' && request.url === '/api/config') {
     sendJson(response, 200, await publicConfig())
   } else if (request.method === 'POST' && request.url === '/api/provider') {

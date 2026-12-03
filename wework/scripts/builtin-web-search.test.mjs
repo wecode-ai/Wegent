@@ -1,0 +1,392 @@
+// @vitest-environment node
+
+import { execFile } from 'node:child_process'
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import { JSDOM } from 'jsdom'
+import { expect, test } from 'vitest'
+import { initializeSettingsPage } from '../resources/bundled-plugins/wework-personal/plugins/wework-web-search-builtin/scripts/settings-client.mjs'
+import { startSettings } from '../resources/bundled-plugins/wework-personal/plugins/wework-web-search-builtin/scripts/settings.mjs'
+
+const execute = promisify(execFile)
+const weworkRoot = fileURLToPath(new URL('..', import.meta.url))
+const name = 'wework-web-search-builtin'
+const marketplaceRoot = join(weworkRoot, 'resources/bundled-plugins/wework-personal')
+const sourceRoot = join(marketplaceRoot, 'plugins', name)
+
+test('bundled search plugin is independently runnable with private configuration and real protocol contracts', async () => {
+  const temporary = await mkdtemp(join(tmpdir(), 'wework-search-bundle-'))
+  const pluginRoot = join(temporary, 'plugin')
+  const allowed = new Set([
+    'PATH',
+    'LANG',
+    'LC_ALL',
+    'SYSTEMROOT',
+    'SystemRoot',
+    'WINDIR',
+    'COMSPEC',
+    'PATHEXT',
+    'TEMP',
+    'TMP',
+    'TMPDIR',
+  ])
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => allowed.has(key)))
+  try {
+    const codex = JSON.parse(
+      await readFile(join(marketplaceRoot, '.agents/plugins/marketplace.json'), 'utf8')
+    ).plugins.find(plugin => plugin.name === name)
+    const claude = JSON.parse(
+      await readFile(join(marketplaceRoot, '.claude-plugin/marketplace.json'), 'utf8')
+    ).plugins.find(plugin => plugin.name === name)
+    expect(codex.policy.installation).toBe('INSTALLED_BY_DEFAULT')
+    expect(codex.source.path).toBe(`./plugins/${name}`)
+    expect(claude.source).toBe(codex.source.path)
+
+    // Importing a plugin must not depend on another installed plugin or repository files.
+    await cp(sourceRoot, pluginRoot, { recursive: true })
+    const { stdout } = await execute(
+      process.execPath,
+      [
+        '--test',
+        '--test-reporter=tap',
+        'tests/config.test.mjs',
+        'scripts/settings.test.mjs',
+        'tests/runtime.test.mjs',
+      ],
+      {
+        cwd: pluginRoot,
+        env: {
+          ...env,
+          HOME: temporary,
+          USERPROFILE: temporary,
+          WEWORK_SEARCH_CONFIG: join(temporary, 'config.json'),
+        },
+        timeout: 25_000,
+        maxBuffer: 1024 * 1024,
+      }
+    )
+    expect(stdout).toMatch(/# fail 0\b/)
+    expect(stdout).toMatch(/# skipped 0\b/)
+    expect(Number(stdout.match(/# tests (\d+)/)?.[1])).toBeGreaterThan(0)
+    await execute(process.execPath, ['scripts/vendor-plugin-settings.mjs', '--check'], {
+      cwd: weworkRoot,
+      env,
+      timeout: 5000,
+    })
+  } finally {
+    await rm(temporary, { recursive: true, force: true })
+  }
+}, 30_000)
+
+function observeSettings(window, predicate, description) {
+  return new Promise((resolve, reject) => {
+    const observer = new window.MutationObserver(check)
+    const timer = setTimeout(() => {
+      observer.disconnect()
+      reject(new Error(`Search settings did not ${description}.`))
+    }, 5000)
+    function check() {
+      if (!predicate()) return
+      clearTimeout(timer)
+      observer.disconnect()
+      resolve()
+    }
+    observer.observe(window.document, {
+      attributes: true,
+      childList: true,
+      characterData: true,
+      subtree: true,
+    })
+    check()
+  })
+}
+
+async function waitForSearchEvent(promise, description) {
+  let timer
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Search settings did not ${description}.`)), 3000)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function withSettingsPage(run, configuration) {
+  const directory = await mkdtemp(join(tmpdir(), 'wework-search-settings-dom-'))
+  const filename = join(directory, 'config.json')
+  const initial = configuration ?? {
+    version: 1,
+    default_provider: 'primary',
+    providers: {
+      primary: {
+        name: 'Primary search',
+        adapter: 'generic_json',
+        base_url: 'https://search.example.org/search',
+        auth: { mode: 'none' },
+        request: { query_param: 'q', limit_param: 'limit' },
+        response: {
+          items_path: 'results',
+          fields: { title: 'title', url: 'url', snippet: 'snippet' },
+        },
+      },
+    },
+  }
+  const original = JSON.stringify(initial)
+  let address
+  let outcome
+  let dom
+  try {
+    await writeFile(filename, original, { mode: 0o600 })
+    let opened
+    const ready = new Promise(resolve => {
+      opened = resolve
+    })
+    outcome = startSettings({ openBrowser: opened, timeoutMs: 15_000, configFile: filename })
+    address = new URL(
+      await Promise.race([
+        ready,
+        outcome.then(() => {
+          throw new Error('Search settings closed before opening.')
+        }),
+      ])
+    )
+    async function reopen() {
+      const response = await fetch(address)
+      expect(response.status).toBe(200)
+      dom?.window.close()
+      dom = new JSDOM(await response.text(), { url: address.href, runScripts: 'outside-only' })
+      dom.window.fetch = (route, options = {}) => {
+        const headers = new Headers(options.headers)
+        headers.set('Origin', address.origin)
+        return fetch(new URL(route, address), { ...options, headers })
+      }
+      await initializeSettingsPage(dom.window)
+      return { window: dom.window, field: id => dom.window.document.getElementById(id) }
+    }
+    await run({ ...(await reopen()), reopen, filename, directory, original })
+  } finally {
+    if (address) {
+      await fetch(new URL('/api/cancel', address), {
+        method: 'POST',
+        headers: {
+          Origin: address.origin,
+          'Content-Type': 'application/json',
+          'X-Search-Settings-Token': address.hash.slice(1),
+        },
+        body: '{}',
+      }).catch(() => {})
+    }
+    if (outcome) await outcome
+    dom?.window.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+}
+
+function editField(window, field, id, value, event = 'input') {
+  field(id).value = value
+  field(id).dispatchEvent(new window.Event(event, { bubbles: true }))
+}
+
+test('search settings preserve invalid drafts and keep saved credentials write-only across reopening', async () => {
+  await withSettingsPage(async ({ window, field, reopen, filename, original }) => {
+    const key = 'SYNTHETIC-SEARCH-HEADER-CREDENTIAL'
+    editField(window, field, 'auth_mode', 'header', 'change')
+    editField(window, field, 'auth_header', 'Authorization')
+    editField(window, field, 'api_key', key)
+    editField(window, field, 'name', 'Updated primary')
+    editField(window, field, 'extra_params', '{"format":')
+    field('advanced').open = false
+    const invalid = observeSettings(
+      window,
+      () =>
+        field('extra_params').getAttribute('aria-invalid') === 'true' &&
+        field('advanced').open &&
+        window.document.activeElement === field('extra_params') &&
+        !field('save').disabled,
+      'focus invalid JSON and retain the unsaved profile'
+    )
+    field('save').click()
+    await invalid
+    expect(field('api_key').value).toBe(key)
+    expect(field('name').value).toBe('Updated primary')
+    expect(await readFile(filename, 'utf8')).toBe(original)
+    expect(window.document.body.textContent).not.toContain(key)
+
+    editField(window, field, 'extra_params', '{"format":"compact","offset":0}')
+    const saved = observeSettings(
+      window,
+      () => field('api_key').value === '' && !field('save').disabled,
+      'save the private credential and clear its input'
+    )
+    field('save').click()
+    await saved
+    const config = JSON.parse(await readFile(filename, 'utf8'))
+    const provider = config.providers.primary
+    expect(provider.name).toBe('Updated primary')
+    expect(provider.auth.mode).toBe('header')
+    expect(provider.auth.header).toBe('Authorization')
+    expect((await readFile(provider.auth.value_file, 'utf8')).trim()).toBe(key)
+    expect(JSON.stringify(config)).not.toContain(key)
+    expect(provider.request.extra_params).toEqual({ format: 'compact', offset: 0 })
+
+    const reopened = await reopen()
+    expect(reopened.field('profile').value).toBe('primary')
+    expect(reopened.field('api_key').value).toBe('')
+    expect(reopened.field('name').value).toBe('Updated primary')
+    expect(reopened.field('auth_mode').value).toBe('header')
+    expect(reopened.window.document.body.textContent).not.toContain(key)
+    editField(reopened.window, reopened.field, 'name', 'Reopened primary')
+    const resaved = observeSettings(
+      reopened.window,
+      () =>
+        !reopened.field('save').disabled &&
+        /Reopened primary/.test(reopened.field('profile').selectedOptions[0]?.textContent ?? ''),
+      'save a reopened profile while retaining its credential'
+    )
+    reopened.field('save').click()
+    await resaved
+    const updated = JSON.parse(await readFile(filename, 'utf8')).providers.primary
+    expect(updated.name).toBe('Reopened primary')
+    expect(updated.auth.value_file).toBe(provider.auth.value_file)
+    expect((await readFile(updated.auth.value_file, 'utf8')).trim()).toBe(key)
+  })
+}, 10_000)
+
+test('cancelling search settings interrupts an in-flight real HTTP search and closes the page', async () => {
+  let started
+  let aborted
+  const requestStarted = new Promise(resolve => {
+    started = resolve
+  })
+  const requestAborted = new Promise(resolve => {
+    aborted = resolve
+  })
+  const sockets = new Set()
+  const server = createServer((_request, response) => {
+    response.once('close', () => {
+      if (!response.writableEnded) aborted()
+    })
+    response.writeHead(200, { 'Content-Type': 'application/json' })
+    response.flushHeaders()
+    started()
+  })
+  server.on('connection', socket => {
+    sockets.add(socket)
+    socket.once('close', () => sockets.delete(socket))
+  })
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  try {
+    await withSettingsPage(
+      async ({ window, field }) => {
+        // This protocol integration check uses a real local HTTP transport.
+        const searching = observeSettings(
+          window,
+          () => field('editor').disabled && !field('cancel').disabled,
+          'keep cancellation available while a search is running'
+        )
+        field('test').click()
+        await searching
+        await waitForSearchEvent(requestStarted, 'start the upstream request')
+        const cancelled = observeSettings(
+          window,
+          () => field('cancel').disabled && /closed|已关闭/.test(field('status').textContent),
+          'close setup when cancellation is requested during search'
+        )
+        field('cancel').click()
+        await cancelled
+        await waitForSearchEvent(requestAborted, 'abort the upstream response')
+        expect(field('status').dataset.error).toBe('false')
+      },
+      {
+        version: 1,
+        default_provider: 'primary',
+        providers: {
+          primary: {
+            name: 'Cancellable local search',
+            adapter: 'searxng',
+            base_url: `http://127.0.0.1:${server.address().port}/search`,
+            auth: { mode: 'none' },
+            timeout_seconds: 30,
+          },
+        },
+      }
+    )
+  } finally {
+    const stopped = new Promise(resolve => server.close(resolve))
+    for (const socket of sockets) socket.destroy()
+    await stopped
+  }
+}, 10_000)
+
+test('search settings keep multiple provider profiles and a separately selected default after reopening', async () => {
+  await withSettingsPage(async ({ window, field, reopen, filename }) => {
+    field('add').click()
+    editField(window, field, 'id', 'secondary')
+    editField(window, field, 'name', 'Secondary search')
+    editField(window, field, 'adapter', 'searxng', 'change')
+    editField(window, field, 'base_url', 'http://localhost:8080/search')
+    editField(window, field, 'max_results', '6')
+    const saved = observeSettings(
+      window,
+      () =>
+        field('profile').value === 'secondary' &&
+        field('profile').options.length === 2 &&
+        !field('save').disabled,
+      'save the second provider without replacing the first'
+    )
+    field('save').click()
+    await saved
+    expect(JSON.parse(await readFile(filename, 'utf8')).default_provider).toBe('primary')
+
+    const selected = observeSettings(
+      window,
+      () =>
+        field('set-default').disabled &&
+        /默认|Default/.test(field('profile').selectedOptions[0]?.textContent ?? ''),
+      'select the saved second provider as default'
+    )
+    field('set-default').click()
+    await selected
+    const config = JSON.parse(await readFile(filename, 'utf8'))
+    expect(config.default_provider).toBe('secondary')
+    expect(Object.keys(config.providers)).toEqual(['primary', 'secondary'])
+    expect(config.providers.secondary.adapter).toBe('searxng')
+    expect(config.providers.secondary.max_results).toBe(6)
+    expect(config.providers.primary.adapter).toBe('generic_json')
+
+    const reopened = await reopen()
+    expect(reopened.field('profile').value).toBe('secondary')
+    editField(reopened.window, reopened.field, 'profile', 'primary', 'change')
+    expect(reopened.field('id').value).toBe('primary')
+    expect(reopened.field('adapter').value).toBe('generic_json')
+    expect(reopened.field('base_url').value).toBe('https://search.example.org/search')
+    expect(JSON.parse(await readFile(filename, 'utf8')).default_provider).toBe('secondary')
+
+    editField(reopened.window, reopened.field, 'name', 'Unsaved primary draft')
+    editField(reopened.window, reopened.field, 'profile', 'secondary', 'change')
+    const retained = observeSettings(
+      reopened.window,
+      () =>
+        reopened.field('profile').value === 'primary' &&
+        reopened.field('name').value === 'Unsaved primary draft' &&
+        reopened.field('status').dataset.error === 'true',
+      'return to another profile with unsaved changes instead of closing setup'
+    )
+    reopened.field('finish').click()
+    await retained
+    expect(JSON.parse(await readFile(filename, 'utf8')).providers.primary.name).toBe(
+      'Primary search'
+    )
+  })
+}, 10_000)
