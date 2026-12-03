@@ -279,6 +279,27 @@ def test_task_history_page_crosses_fork_and_equal_message_ids(
     assert last.json()["has_more"] is False
     assert get_page(rows[-1], test_admin_token).status_code == 404
 
+    for overrides in (
+        {"before_subtask_id": 2**63},
+        {"before_message_id": 2**63},
+        {"before_created_at": "0001-01-01T00:00:00+01:00"},
+    ):
+        params = {
+            "task_id": fork.id,
+            "before_message_id": 3,
+            "before_created_at": "2026-01-01T00:00:00",
+            "before_subtask_id": rows[-1].id,
+            **overrides,
+        }
+        assert (
+            test_client.get(
+                "/api/subtasks",
+                headers={"Authorization": f"Bearer {test_token}"},
+                params=params,
+            ).status_code
+            == 422
+        )
+
 
 def test_resolve_for_fork_with_zero_limit_preserves_inherited_history(test_db):
     root = _task(1, 7)

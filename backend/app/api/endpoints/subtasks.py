@@ -38,6 +38,7 @@ from app.stores.tasks import subtask_store, task_access_store
 from app.stores.tasks.history_window import HistoryCursor
 
 router = APIRouter()
+_MAX_CURSOR_ID = 2**63 - 1
 
 
 @router.get("", response_model=SubtaskListResponse | TaskHistoryPageResponse)
@@ -52,7 +53,7 @@ def list_subtasks(
         None, description="Return messages before this message_id (for loading older)"
     ),
     before_created_at: Optional[datetime] = Query(None),
-    before_subtask_id: Optional[int] = Query(None, gt=0),
+    before_subtask_id: Optional[int] = Query(None, gt=0, le=_MAX_CURSOR_ID),
     db: Session = Depends(get_db),
     current_user: User = Depends(security.get_current_user),
 ):
@@ -68,10 +69,17 @@ def list_subtasks(
             or before_subtask_id is None
         ):
             raise HTTPException(status_code=422, detail="Incomplete history cursor")
+        if not -_MAX_CURSOR_ID - 1 <= before_message_id <= _MAX_CURSOR_ID:
+            raise HTTPException(status_code=422, detail="Invalid history message ID")
         if before_created_at.tzinfo is not None:
-            before_created_at = before_created_at.astimezone(timezone.utc).replace(
-                tzinfo=None
-            )
+            try:
+                before_created_at = before_created_at.astimezone(timezone.utc).replace(
+                    tzinfo=None
+                )
+            except OverflowError as exc:
+                raise HTTPException(
+                    status_code=422, detail="Invalid history timestamp"
+                ) from exc
         return task_kinds_service.get_task_history_page(
             db,
             task_id=task_id,
