@@ -621,6 +621,7 @@ mod tests {
                     "released",
                 ),
                 ("missing", None, true, false, "released"),
+                ("unsubmitted", None, false, false, "released"),
             ] {
                 queue_feedback(&store, case, "first");
                 let pending = store.pending_issue_feedback(7, "device-1").unwrap();
@@ -630,21 +631,69 @@ mod tests {
                     .unwrap();
                 let id = batch["id"].as_str().unwrap();
                 assert!(store.bind_issue_feedback_batch_command(id, case).unwrap());
-                if let Some(state) = state {
+                if let Some(state) = state.clone() {
                     insert_batch_command(
                         &handler,
                         case,
                         &batch,
-                        state,
+                        if native { CommandState::Queued } else { state },
                         case == "abandoned",
-                        native,
+                        false,
                     );
                 }
                 if rejected {
                     store.reject_issue_feedback_batch(id).unwrap();
                 }
                 queue_feedback(&store, case, "next");
+                handler
+                    .store
+                    .mark_deleted_archived_task_ids([case.to_owned()])
+                    .unwrap();
+                let follow_id = pending[0]["subscriptions"][0]["id"].as_str().unwrap();
+                let follow = store
+                    .issue_comment_subscription(follow_id)
+                    .unwrap()
+                    .unwrap();
+                let original = store
+                    .observe_deleted_issue_follow(&follow, chrono::Utc::now().timestamp_millis())
+                    .unwrap()
+                    .unwrap();
+                let recovered_task = format!("recovered-{case}");
+                let pending_batch = store.issue_feedback_batch(id).unwrap().unwrap();
                 let pending_snapshot = store.pending_issue_feedback(7, "device-1").unwrap();
+                let subscriptions = store.issue_comment_subscriptions(7, "device-1").unwrap();
+                let error = store
+                    .rebind_issue_comment_subscription(&original, &recovered_task)
+                    .unwrap_err();
+                assert!(error
+                    .to_string()
+                    .contains("Pending feedback delivery is still in progress"));
+                assert_eq!(
+                    store.pending_issue_feedback(7, "device-1").unwrap(),
+                    pending_snapshot
+                );
+                assert_eq!(
+                    store.issue_feedback_batch(id).unwrap().unwrap(),
+                    pending_batch
+                );
+                assert_eq!(
+                    store.issue_comment_subscriptions(7, "device-1").unwrap(),
+                    subscriptions
+                );
+                if native {
+                    handler
+                        .process_issue_feedback_batch(&store, 7, &roles, &pending_batch)
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        store.issue_feedback_batch(id).unwrap().unwrap(),
+                        pending_batch
+                    );
+                    assert!(store
+                        .rebind_issue_comment_subscription(&original, &recovered_task)
+                        .is_err());
+                    insert_batch_command(&handler, case, &batch, state.unwrap(), false, true);
+                }
                 let mut dispatched = HashSet::new();
                 handler
                     .flush_issue_feedback_batches(
@@ -689,6 +738,45 @@ mod tests {
                 assert!(windows[0]
                     .iter()
                     .any(|record| record["event"]["commentId"] == "next"));
+                let moved = store
+                    .rebind_issue_comment_subscription(&original, &recovered_task)
+                    .unwrap();
+                assert_eq!(moved["taskId"], recovered_task);
+                assert_eq!(moved["cursor"], original["cursor"]);
+                assert_eq!(
+                    store
+                        .issue_comment_subscription(follow_id)
+                        .unwrap()
+                        .unwrap()["status"],
+                    "transferred"
+                );
+                let recovered = store.pending_issue_feedback(7, "device-1").unwrap();
+                assert_eq!(recovered.len(), remaining.len());
+                assert!(recovered
+                    .iter()
+                    .all(|record| record["taskId"] == recovered_task
+                        && record["batchId"].is_null()
+                        && record["event"]["body"] == record["event"]["commentId"]));
+                assert_eq!(
+                    recovered
+                        .iter()
+                        .any(|record| record["event"]["commentId"] == "first"),
+                    settlement == "released"
+                );
+                assert!(recovered
+                    .iter()
+                    .any(|record| record["event"]["commentId"] == "next"));
+                if settlement != "released" {
+                    assert_eq!(
+                        store
+                            .issue_feedback(first["id"].as_str().unwrap())
+                            .unwrap()
+                            .unwrap(),
+                        first
+                    );
+                }
+                let windows = feedback_windows(&recovered, 1, 10);
+                assert_eq!(windows.len(), 1);
                 let next = store
                     .claim_issue_feedback_batch(&windows[0], false)
                     .unwrap()

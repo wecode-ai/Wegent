@@ -629,10 +629,11 @@ impl RuntimeWorkRpcHandler {
                             retention_gap: &page["retentionGap"],
                         };
                         for subscription in consumers {
-                            if self.observe_terminal_passive_follow(
+                            if self.observe_passive_follow_boundary(
                                 store,
                                 subscription,
-                                &page["issueStatus"],
+                                roles,
+                                page,
                             )? {
                                 continue;
                             }

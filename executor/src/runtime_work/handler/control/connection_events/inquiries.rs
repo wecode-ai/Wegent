@@ -726,14 +726,14 @@ impl RuntimeWorkRpcHandler {
             .await
             .and_then(|(_, role)| Self::require_group_inquiry_grant(&role, &source))
         {
-            self.mark_inquiry_unsent(&observation_id, &id, "submitting", "revoked", &error.code)?;
+            self.mark_inquiry_unsent(&observation_id, &id, None, "revoked", &error.code)?;
             return Err(error);
         }
         if let Err(error) = self
             .connection_call("validate", Some(DINGTALK_PROVIDER), source.clone())
             .await
         {
-            self.mark_inquiry_unsent(&observation_id, &id, "submitting", "failed", &error.code)?;
+            self.mark_inquiry_unsent(&observation_id, &id, None, "failed", &error.code)?;
             return Err(error);
         }
         let current = event_store::update(
@@ -769,13 +769,7 @@ impl RuntimeWorkRpcHandler {
                 )
                 && result["result"]["openTaskId"].is_null()
         }) {
-            self.mark_inquiry_unsent(
-                &observation_id,
-                &id,
-                "submitting",
-                "failed",
-                "dingtalk_send_failed",
-            )?;
+            self.mark_inquiry_unsent(&observation_id, &id, None, "failed", "dingtalk_send_failed")?;
             return Ok(public_inquiry(&id, &self.read_inquiry(&id)?, false));
         }
         self.update_inquiry(&id, |record| {

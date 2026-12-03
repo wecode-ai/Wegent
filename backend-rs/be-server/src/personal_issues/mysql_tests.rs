@@ -409,6 +409,15 @@ async fn verify(mysql: MysqlService) {
     assert_eq!(outsider["sources"][0]["unavailable"], true);
     assert_eq!(outsider["sources"][0]["events"], json!([]));
     assert!(outsider["sources"][0].get("issueStatus").is_none());
+    assert!(outsider["sources"][0].get("following").is_none());
+    let assigned_page =
+        crate::stand_in_comment_events::test_query(&state, user(8), feed_input(json!(10000))).await;
+    assert!(assigned_page["sources"][0]["following"].is_object());
+    assert!(assigned_page["sources"][0]["following"]["projectId"].is_null());
+    assert_eq!(
+        assigned_page["sources"][0]["following"]["isParticipant"],
+        true
+    );
 
     let notices: Vec<(i64, Json<Value>)> = mysql
         .fetch_all(
@@ -1346,10 +1355,11 @@ async fn verify_project_collaborator_removal(state: &AppState) {
             .iter()
             .any(|issue| issue["id"] == "project-guest-issue")
     );
+    let terminal_at = "2026-11-30T23:59:59+00:00";
     mysql
         .execute(
-            "UPDATE loop_items SET status='completed' WHERE id='project-guest-issue'",
-            (),
+            "UPDATE loop_items SET status='completed',metadata=JSON_SET(metadata,'$.status_history',JSON_ARRAY(JSON_OBJECT('from_status','in_progress','to_status','completed','at',?))) WHERE id='project-guest-issue'",
+            (terminal_at,),
         )
         .await
         .unwrap();
@@ -1362,12 +1372,36 @@ async fn verify_project_collaborator_removal(state: &AppState) {
             .iter()
             .any(|issue| issue["id"] == "project-guest-issue")
     );
+    let exact =
+        json!({"sources":[{"kind":"issue","id":"project-guest-issue","after":10000}],"limit":10});
+    let terminal = crate::stand_in_comment_events::test_query(state, user(8), exact.clone()).await;
+    assert_eq!(terminal["sources"][0]["issueStatus"], "completed");
+    assert_eq!(
+        terminal["sources"][0]["following"]["terminalAt"],
+        terminal_at
+    );
+    assert!(terminal["sources"][0]["following"]["reopenedAt"].is_null());
+    assert_eq!(terminal["sources"][0]["following"]["isParticipant"], false);
+    let other = crate::stand_in_comment_events::test_query(state, user(9), exact.clone()).await;
+    // Viewer 9 was granted project read access above but is not the
+    // assigned user. It receives no assignment-following provenance.
+    assert_eq!(other["sources"][0]["issueStatus"], "completed");
+    assert_eq!(other["sources"][0].get("following"), Some(&Value::Null));
     let reopened_at = "2026-12-01T00:00:00+00:00";
-    mysql.execute("UPDATE loop_items SET status='in_progress',metadata=JSON_SET(metadata,'$.status_history',JSON_ARRAY(JSON_OBJECT('from_status','completed','to_status','in_progress','at',?))) WHERE id='project-guest-issue'", (reopened_at,)).await.unwrap();
+    mysql.execute("UPDATE loop_items SET status='in_progress',metadata=JSON_ARRAY_APPEND(metadata,'$.status_history',JSON_OBJECT('from_status','completed','to_status','in_progress','at',?)) WHERE id='project-guest-issue'", (reopened_at,)).await.unwrap();
     let reopened = crate::stand_in_comment_events::test_query(state, user(8), following).await;
     assert!(reopened["items"].as_array().unwrap().iter().any(|issue| {
         issue["id"] == "project-guest-issue" && issue["reopenedAt"] == reopened_at
     }));
+    let reopened = crate::stand_in_comment_events::test_query(state, user(8), exact).await;
+    assert_eq!(
+        reopened["sources"][0]["following"]["terminalAt"],
+        terminal_at
+    );
+    assert_eq!(
+        reopened["sources"][0]["following"]["reopenedAt"],
+        reopened_at
+    );
 }
 
 async fn verify_child_creation(state: &AppState) {

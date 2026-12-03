@@ -157,11 +157,35 @@ fn last_reopened_at(history: &Value) -> Value {
         .as_array()
         .and_then(|entries| {
             entries.iter().rev().find(|entry| {
-                issue_is_terminal(&entry["from_status"]) && !issue_is_terminal(&entry["to_status"])
+                issue_is_terminal(&entry["from_status"])
+                    && entry["to_status"].is_string()
+                    && !issue_is_terminal(&entry["to_status"])
             })
         })
         .map(|entry| entry["at"].clone())
         .unwrap_or(Value::Null)
+}
+
+fn following_boundary(
+    role: &Value,
+    source: &Value,
+    link: &RuntimeTaskLink,
+    project_visible: bool,
+    participant: bool,
+) -> Option<String> {
+    let boundary = following_scopes(source)
+        .iter()
+        .filter(|scope| match **scope {
+            "participating_following" => participant,
+            "project_following" => project_visible,
+            "independent_following" => true,
+            _ => false,
+        })
+        .filter_map(|scope| scope_boundary(role, source, scope))
+        .min()?;
+    let created =
+        chrono::DateTime::from_timestamp_millis(link.created_at).map(|time| time.to_rfc3339());
+    Some(later_boundary(&json!(boundary), created.as_deref()).unwrap_or(boundary))
 }
 
 /// Candidate IDs are an inventory, never cached authorization. Every feed
@@ -362,19 +386,17 @@ impl RuntimeWorkRpcHandler {
                 active.push(record.clone());
                 continue;
             }
-            if local
-                && scope == "passive_following"
+            if scope == "passive_following"
                 && role.is_some_and(|role| self.same_passive_configuration(user, role, record))
             {
-                let source = &record["source"];
-                if let Ok(issue) = store.get_task(
-                    source["projectId"].as_str().unwrap_or_default(),
-                    source["id"].as_str().unwrap_or_default(),
-                ) {
-                    if self.observe_terminal_passive_follow(store, record, &json!(issue.status))? {
-                        continue;
-                    }
-                }
+                // A successful inventory can omit a terminal Issue, a
+                // reassignment, or an inaccessible source. Resolve the
+                // distinction in the existing exact-feed batch before
+                // closing the grant. This consumer is for confirmation only.
+                let mut confirmation = record.clone();
+                confirmation["confirmMissingFollowing"] = json!(true);
+                active.push(confirmation);
+                continue;
             }
             store
                 .settle_issue_comment_subscription(record, "closed")
@@ -412,23 +434,102 @@ impl RuntimeWorkRpcHandler {
         })
     }
 
-    pub(super) fn observe_terminal_passive_follow(
+    fn still_has_following_grant(
+        &self,
+        subscription: &Value,
+        roles: &[Value],
+        page: &Value,
+    ) -> bool {
+        let source = &subscription["source"];
+        let following = &page["following"];
+        if !following.is_object() || following["projectId"] != source["projectId"] {
+            return false;
+        }
+        let Some(role) = roles
+            .iter()
+            .find(|role| role["id"] == subscription["roleId"])
+        else {
+            return false;
+        };
+        let Some(user) = subscription["userId"].as_i64() else {
+            return false;
+        };
+        let Some(link) = subscription["taskId"]
+            .as_str()
+            .and_then(|task| self.local_task_link(task))
+        else {
+            return false;
+        };
+        if !self.same_passive_configuration(user, role, subscription) {
+            return false;
+        }
+        // Explicitly selected projects enter the inventory independently of
+        // project-list visibility. The exact Issue grant still has to be
+        // current, including when access is only through assignment.
+        let project_visible =
+            following["projectVisible"] == true || role["collaboration"]["allProjects"] != true;
+        following_boundary(
+            role,
+            source,
+            &link,
+            project_visible,
+            following["isParticipant"] == true,
+        )
+        .is_some_and(|boundary| same_activation(subscription, &json!(boundary)))
+    }
+
+    pub(super) fn observe_passive_follow_boundary(
         &self,
         store: &LocalTaskStore,
         subscription: &Value,
-        status: &Value,
+        roles: &[Value],
+        page: &Value,
     ) -> Result<bool, AppIpcError> {
-        if subscription["scope"] != "passive_following" || !issue_is_terminal(status) {
+        let terminal = issue_is_terminal(&page["issueStatus"]);
+        let confirming = subscription["confirmMissingFollowing"] == true;
+        if subscription["scope"] != "passive_following" {
             return Ok(false);
         }
+        let timestamp = |value: &Value| {
+            value
+                .as_str()
+                .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+        };
+        // The entire terminal interval may occur between polls, including
+        // between scope discovery and the exact page. Rebase at the new
+        // transition rather than receiving comments from the old grant.
+        let observed_reopen = !terminal
+            && timestamp(&page["following"]["terminalAt"])
+                .zip(timestamp(&page["following"]["reopenedAt"]))
+                .zip(timestamp(&subscription["activation"]))
+                .is_some_and(|((closed, reopened), activation)| {
+                    closed >= activation
+                        && reopened >= closed
+                        && reopened > activation
+                        && reopened.with_timezone(&chrono::Utc) <= chrono::Utc::now()
+                });
+        if !terminal && !confirming && !observed_reopen {
+            return Ok(false);
+        }
+        let same_grant = self.still_has_following_grant(subscription, roles, page);
+        let reopened = observed_reopen && same_grant;
         let _guard = self
             .stand_in_lifecycle_gate
             .lock()
             .expect("stand-in lifecycle gate poisoned");
-        if store
-            .settle_issue_comment_subscription(subscription, "terminal")
-            .map_err(settings_error)?
-        {
+        // Older servers omit the exact transition projection. Stop their
+        // terminal subscriptions, but never fabricate a historical timestamp.
+        let settled =
+            if reopened || (terminal && (same_grant || page.get("following").is_none())) {
+                store.settle_terminal_issue_comment_subscription(
+                    subscription,
+                    &page["following"]["terminalAt"],
+                )
+            } else {
+                store.settle_issue_comment_subscription(subscription, "closed")
+            }
+            .map_err(settings_error)?;
+        if settled {
             if let Some(cache) = self
                 .remote_comment_scope_cache
                 .lock()
@@ -440,6 +541,9 @@ impl RuntimeWorkRpcHandler {
                     .sources
                     .active_assigned
                     .remove(&source_key(&subscription["source"]));
+                if reopened {
+                    cache.expires_at = Instant::now();
+                }
             }
         }
         Ok(true)
@@ -499,21 +603,13 @@ impl RuntimeWorkRpcHandler {
                 let Some(assignment) = sources.active_assigned.get(&source_key(&source)) else {
                     continue;
                 };
-                let boundary = following_scopes(&source)
-                    .iter()
-                    .filter(|scope| match **scope {
-                        "participating_following" => assignment["isParticipant"] == true,
-                        "project_following" => sources.contains_project(&source),
-                        "independent_following" => true,
-                        _ => false,
-                    })
-                    .filter_map(|scope| scope_boundary(role, &source, scope))
-                    .min();
-                if let Some(boundary) = boundary {
-                    let created = chrono::DateTime::from_timestamp_millis(link.created_at)
-                        .map(|time| time.to_rfc3339());
-                    let boundary =
-                        later_boundary(&json!(boundary), created.as_deref()).unwrap_or(boundary);
+                if let Some(boundary) = following_boundary(
+                    role,
+                    &source,
+                    link,
+                    sources.contains_project(&source),
+                    assignment["isParticipant"] == true,
+                ) {
                     add(
                         role,
                         &source,

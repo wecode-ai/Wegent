@@ -48,7 +48,7 @@ pub(super) fn capture_candidates(
 pub(super) fn mark_unsent(
     state: &mut Value,
     id: &str,
-    expected: &str,
+    send_task_id: Option<&str>,
     terminal: &str,
     error_code: &str,
 ) -> bool {
@@ -56,10 +56,28 @@ pub(super) fn mark_unsent(
     let Some(record) = rows.get_mut(id) else {
         return false;
     };
-    if record["status"] != expected || !record["message_id"].is_null() {
+    let expected = if send_task_id.is_some() {
+        "receipting"
+    } else {
+        "submitting"
+    };
+    let same_send = match send_task_id {
+        Some(send_task_id) => record["send_task_id"] == send_task_id,
+        None => record["send_task_id"].is_null(),
+    };
+    // The inquiry gate serializes one immutable send request. Goal completion
+    // may close it while that request or its exact receipt lookup is in flight.
+    let goal_closed = record["status"] == "closed" && record["owning_goal"].is_object();
+    if (record["status"] != expected && !goal_closed)
+        || !same_send
+        || !record["message_id"].is_null()
+        || record["send_outcome"] == "not_sent"
+    {
         return false;
     }
-    record["status"] = json!(terminal);
+    if !goal_closed {
+        record["status"] = json!(terminal);
+    }
     record["error_code"] = json!(error_code);
     record["send_outcome"] = json!("not_sent");
     record["feedback"] = json!([]);
@@ -201,14 +219,14 @@ impl RuntimeWorkRpcHandler {
         &self,
         source: &str,
         id: &str,
-        expected: &str,
+        send_task_id: Option<&str>,
         terminal: &str,
         error_code: &str,
     ) -> Result<(), AppIpcError> {
         let wake = event_store::update(
             &self.event_subscription_path(),
             event_store::Scope::InquirySource(source),
-            |state| Ok(mark_unsent(state, id, expected, terminal, error_code)),
+            |state| Ok(mark_unsent(state, id, send_task_id, terminal, error_code)),
         )?;
         if wake {
             self.connection_observation_wakeup.notify_one();

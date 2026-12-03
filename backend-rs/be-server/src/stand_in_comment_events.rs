@@ -364,6 +364,7 @@ struct Issue {
     security_level: Option<String>,
     status: Option<String>,
     tags: Option<Json<Value>>,
+    status_history: Option<Json<Value>>,
     assignee_user_id: Option<i64>,
     independent_access: bool,
     related: bool,
@@ -374,6 +375,7 @@ async fn read_issues(
     tx: &mut impl MysqlQuery,
     user: i32,
     ids: &BTreeSet<String>,
+    exact_ids: &BTreeSet<String>,
 ) -> MysqlResult<Vec<Issue>> {
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -381,18 +383,30 @@ async fn read_issues(
     // Keep the exact same related-Issue and invitation predicates as existing reads.
     let related = related_item_predicate_sql(user);
     let invitation = collaborator_exists("loop_items.id", &user.to_string());
+    // Only exact Issue consumers need the transition history. A project feed
+    // can contain many other Issues in the same page.
+    let status_history = if exact_ids.is_empty() {
+        "NULL".to_owned()
+    } else {
+        format!(
+            "CASE WHEN id IN ({}) THEN JSON_EXTRACT(metadata,'$.status_history') ELSE NULL END",
+            placeholders(exact_ids.len())
+        )
+    };
+    let mut arguments = args(exact_ids.iter());
+    arguments.extend(args(ids.iter()));
     tx.fetch_all(
         format!("SELECT id, NULLIF(cloud_project_id,'') AS project_id,
             CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.security_level')),'null')
                 AS CHAR CHARACTER SET utf8mb4) AS security_level,
-            status, JSON_EXTRACT(metadata,'$.tags') AS tags, assignee_user_id,
+            status, JSON_EXTRACT(metadata,'$.tags') AS tags, {status_history} AS status_history, assignee_user_id,
             {invitation} AS participant,
             COALESCE((created_by_user_id={user} OR {invitation}),false) AS independent_access,
             COALESCE(({related}),false) AS related
             FROM loop_items WHERE id IN ({}) AND resource_type='task'
             AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))",
             placeholders(ids.len())),
-        args(ids.iter()),
+        arguments,
     ).await
 }
 
@@ -544,6 +558,27 @@ struct DiscoveredIssue {
     participant: bool,
 }
 
+fn terminal_status(status: &Value) -> bool {
+    matches!(status.as_str(), Some("completed" | "cancelled"))
+}
+
+fn following_transition_at(history: Option<&Json<Value>>, terminal: bool) -> Value {
+    history
+        .and_then(|history| {
+            history.0.as_array()?.iter().rev().find(|entry| {
+                if terminal {
+                    terminal_status(&entry["to_status"])
+                } else {
+                    terminal_status(&entry["from_status"])
+                        && entry["to_status"].is_string()
+                        && !terminal_status(&entry["to_status"])
+                }
+            })
+        })
+        .map(|entry| entry["at"].clone())
+        .unwrap_or(Value::Null)
+}
+
 async fn discover_issues(
     tx: &mut impl MysqlQuery,
     user: i32,
@@ -578,26 +613,7 @@ async fn discover_issues(
             let mut view = json!({"id":row.id,"projectId":row.project_id,"store":"cloud"});
             if following {
                 view["isParticipant"] = json!(row.participant);
-                view["reopenedAt"] = row
-                    .status_history
-                    .and_then(|history| {
-                        history
-                            .0
-                            .as_array()?
-                            .iter()
-                            .rev()
-                            .find(|entry| {
-                                matches!(
-                                    entry["from_status"].as_str(),
-                                    Some("completed" | "cancelled")
-                                ) && !matches!(
-                                    entry["to_status"].as_str(),
-                                    Some("completed" | "cancelled")
-                                )
-                            })
-                            .map(|entry| entry["at"].clone())
-                    })
-                    .unwrap_or(Value::Null);
+                view["reopenedAt"] = following_transition_at(row.status_history.as_ref(), false);
             }
             view
         })
@@ -628,14 +644,18 @@ pub(super) async fn query_on(
         .map(|row| row.reply_to_message_id.clone())
         .collect();
     let parents = read_messages(tx, &parent_ids).await?;
-    let issue_ids: BTreeSet<String> = query
+    let exact_issue_ids: BTreeSet<String> = query
         .sources
         .iter()
         .filter(|source| source.kind == Kind::Issue)
         .map(|source| source.id.clone())
+        .collect();
+    let issue_ids: BTreeSet<String> = exact_issue_ids
+        .iter()
+        .cloned()
         .chain(messages.values().map(|row| row.task_id.clone()))
         .collect();
-    let issues = read_issues(tx, user, &issue_ids).await?;
+    let issues = read_issues(tx, user, &issue_ids, &exact_issue_ids).await?;
     let project_ids = query
         .sources
         .iter()
@@ -697,11 +717,22 @@ pub(super) async fn query_on(
             page["retentionGap"] = json!(gap);
         }
         if source.kind == Kind::Issue {
-            page["issueStatus"] = json!(
-                issues
-                    .get(&source.id)
-                    .and_then(|issue| issue.status.as_deref())
-            );
+            let issue = &issues[&source.id];
+            page["issueStatus"] = json!(issue.status);
+            // The following inventory uses the same native assignment grant.
+            // An Issue that is merely readable after reassignment must not
+            // preserve its previous following activation.
+            page["following"] = if issue.assignee_user_id == Some(i64::from(user))
+                && (issue.project_id.is_none() || invited.contains(&issue.id))
+            {
+                json!({"projectId":issue.project_id,
+                    "projectVisible":issue.project_id.as_ref().is_some_and(|id| projects.contains_key(id)),
+                    "isParticipant":issue.participant,
+                    "terminalAt":following_transition_at(issue.status_history.as_ref(), true),
+                    "reopenedAt":following_transition_at(issue.status_history.as_ref(), false)})
+            } else {
+                Value::Null
+            };
         }
         pages.push(page);
     }

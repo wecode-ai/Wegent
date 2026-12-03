@@ -269,22 +269,53 @@ impl<'a> FeedSource<'a> {
         })
     }
 
-    fn source_status(&self, connection: &Connection) -> rusqlite::Result<Option<Option<String>>> {
+    fn source_status(
+        &self,
+        connection: &Connection,
+        user: i64,
+    ) -> rusqlite::Result<Option<(Option<String>, Value)>> {
         // Local project records are device-owned. The Executor verifies the
         // connected account and role before requesting this local feed.
-        let project = "SELECT NULL FROM loop_items p WHERE p.resource_type='project'
-            AND p.deleted_at IS NULL
-            AND COALESCE(json_extract(p.metadata,'$.task_provider'),'local')='local'";
-        let query = match self.kind {
-            "project" => format!("{project} AND p.id=?1"),
-            _ => "SELECT i.status FROM loop_items i JOIN loop_items p ON p.id=i.cloud_project_id
+        if self.kind == "project" {
+            return connection
+                .query_row(
+                    "SELECT 1 FROM loop_items p WHERE p.resource_type='project' AND p.id=?1
+                    AND p.deleted_at IS NULL
+                    AND COALESCE(json_extract(p.metadata,'$.task_provider'),'local')='local'",
+                    [self.id],
+                    |_| Ok((None, Value::Null)),
+                )
+                .optional();
+        }
+        let query = "SELECT i.status,i.cloud_project_id,i.assignee_user_id,
+                    json_extract(i.metadata,'$.status_history'),
+                    EXISTS(SELECT 1 FROM loop_items participant
+                        WHERE participant.resource_type='collaborator'
+                        AND participant.loop_item_id=i.id AND participant.deleted_at IS NULL
+                        AND participant.user_id IN (0,?2)),
+                    COALESCE(p.status='active',false)
+                FROM loop_items i JOIN loop_items p ON p.id=i.cloud_project_id
                 WHERE i.id=?1 AND i.resource_type='task' AND i.deleted_at IS NULL
                 AND p.resource_type='project' AND p.deleted_at IS NULL
-                AND COALESCE(json_extract(p.metadata,'$.task_provider'),'local')='local'"
-                .to_owned(),
-        };
+                AND COALESCE(json_extract(p.metadata,'$.task_provider'),'local')='local'";
         connection
-            .query_row(&query, [self.id], |row| row.get(0))
+            .query_row(query, params![self.id, user], |row| {
+                let status = row.get::<_, Option<String>>(0)?;
+                let assignee = row.get::<_, Option<i64>>(2)?;
+                let following = if assignee == Some(user) && row.get::<_, bool>(5)? {
+                    let history = row
+                        .get::<_, Option<String>>(3)?
+                        .and_then(|history| serde_json::from_str::<Value>(&history).ok())
+                        .unwrap_or(Value::Null);
+                    json!({"projectId":row.get::<_, Option<String>>(1)?,
+                        "projectVisible":true,"isParticipant":row.get::<_, bool>(4)?,
+                        "terminalAt":following_transition_at(&history,true),
+                        "reopenedAt":following_transition_at(&history,false)})
+                } else {
+                    Value::Null
+                };
+                Ok((status, following))
+            })
             .optional()
     }
 
@@ -294,7 +325,7 @@ impl<'a> FeedSource<'a> {
         user: i64,
         limit: usize,
     ) -> Result<Value, TaskRuntimeError> {
-        let Some(issue_status) = self.source_status(connection)? else {
+        let Some((issue_status, following)) = self.source_status(connection, user)? else {
             return Ok(json!({"kind":self.kind,"id":self.id,"events":[],
                 "cursor":self.after.unwrap_or_default(),"hasMore":false,
                 "error":"source_removed","unavailable":true}));
@@ -340,6 +371,9 @@ impl<'a> FeedSource<'a> {
                 newest
             };
             let mut page = json!({"kind": self.kind,"id":self.id,"events":[],"cursor":cursor,"hasMore":false,"issueStatus":issue_status});
+            if self.kind == "issue" {
+                page["following"] = following;
+            }
             if let Some(gap) = gap {
                 page["retentionGap"] = gap.clone();
             }
@@ -438,11 +472,33 @@ impl<'a> FeedSource<'a> {
             effective_newest.max(after)
         };
         let mut page = json!({"kind":self.kind,"id":self.id,"events":events,"cursor":cursor,"hasMore":has_more,"issueStatus":issue_status});
+        if self.kind == "issue" {
+            page["following"] = following;
+        }
         if let Some(gap) = gap {
             page["retentionGap"] = gap.clone();
         }
         Ok(page)
     }
+}
+
+fn following_transition_at(history: &Value, terminal: bool) -> Value {
+    let is_terminal = |status: &Value| matches!(status.as_str(), Some("completed" | "cancelled"));
+    history
+        .as_array()
+        .and_then(|entries| {
+            entries.iter().rev().find(|entry| {
+                if terminal {
+                    is_terminal(&entry["to_status"])
+                } else {
+                    is_terminal(&entry["from_status"])
+                        && entry["to_status"].is_string()
+                        && !is_terminal(&entry["to_status"])
+                }
+            })
+        })
+        .map(|entry| entry["at"].clone())
+        .unwrap_or(Value::Null)
 }
 
 fn stand_in_origin(
@@ -806,6 +862,66 @@ mod tests {
         assert_eq!(idle["sources"][0]["events"], json!([]));
         assert_eq!(idle["sources"][0]["cursor"], current_cursor);
         assert_eq!(idle["sources"][0]["issueStatus"], "completed");
+        let completed = reopened.get_task(&project.id, &issue.id).unwrap();
+        let terminal_at = completed.metadata["status_history"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["at"]
+            .clone();
+        assert_eq!(idle["sources"][0]["following"]["terminalAt"], terminal_at);
+        assert_eq!(idle["sources"][0]["following"]["isParticipant"], true);
+        assert!(reopened
+            .stand_in_issue_comment_events(8, &[query(current_cursor)], 10)
+            .unwrap()["sources"][0]["following"]
+            .is_null());
+        reopened
+            .update_task(
+                &project.id,
+                &issue.id,
+                TaskUpdate {
+                    version: completed.version,
+                    status: Some("in_progress".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let opened = reopened.get_task(&project.id, &issue.id).unwrap();
+        let reopened_at = opened.metadata["status_history"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["at"]
+            .clone();
+        let feedback = reopened
+            .create_comment(&create("Feedback after reopening"))
+            .unwrap();
+        let baseline = reopened
+            .stand_in_issue_comment_events(
+                7,
+                &[json!({"kind":"issue","id":issue.id,"after":null,"since":reopened_at})],
+                10,
+            )
+            .unwrap();
+        assert_eq!(
+            baseline["sources"][0]["following"]["terminalAt"],
+            terminal_at
+        );
+        assert_eq!(
+            baseline["sources"][0]["following"]["reopenedAt"],
+            reopened_at
+        );
+        let page = reopened
+            .stand_in_issue_comment_events(
+                7,
+                &[query(baseline["sources"][0]["cursor"].as_i64().unwrap())],
+                10,
+            )
+            .unwrap();
+        assert_eq!(
+            page["sources"][0]["events"][0]["commentId"],
+            feedback.message_id
+        );
     }
 
     #[test]

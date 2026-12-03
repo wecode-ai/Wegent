@@ -577,10 +577,15 @@ export function StandInOverviewPage({
     team || shared ? undefined : processing.status?.feedbackAttention,
     roleId
   )
-  const pendingFeedbackCount = feedbackCounts.total
-  const feedbackSummary = pendingFeedbackCount
-    ? t('standIn.processing.feedback_count', { count: pendingFeedbackCount })
-    : null
+  const feedbackSummary =
+    [
+      feedbackCounts.total
+        ? t('standIn.processing.feedback_count', { count: feedbackCounts.total })
+        : null,
+      feedbackCounts.unavailable ? t('standIn.processing.feedback_unavailable') : null,
+    ]
+      .filter(Boolean)
+      .join(' · ') || null
   const shortcuts: StandInSettingsShortcut[] = []
   if (api && saved) {
     shortcuts.push({
@@ -1135,6 +1140,8 @@ export function StandInOverviewPage({
           <StandInFeedbackAttention
             counts={feedbackCounts}
             disabled={!chatAvailable}
+            onRetry={() => void processing.reload()}
+            retrying={processing.refreshing}
             onReview={() => {
               setReview(null)
               setChooser({ mode: 'collapsed' })
@@ -1199,7 +1206,7 @@ export function StandInOverviewPage({
           {!inbox.sourceErrors.length &&
             !overviewError &&
             !processingError &&
-            !pendingFeedbackCount &&
+            !feedbackSummary &&
             !device?.error && (
               <p className="text-sm text-text-secondary">{t('standIn.workspace.status_clear')}</p>
             )}

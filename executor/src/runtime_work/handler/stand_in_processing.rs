@@ -179,9 +179,9 @@ impl RuntimeWorkRpcHandler {
             .local_task_link(&task_id(user))
             .is_some_and(|link| waits_for_user(&link)));
         state["taskId"] = json!(task_id(user));
-        if let Ok(attention) = self.stand_in_feedback_attention(&store, user) {
-            state["feedbackAttention"] = attention;
-        }
+        state["feedbackAttention"] = self
+            .stand_in_feedback_attention(&store, user)
+            .unwrap_or_else(|error| json!({"errors":{"owner":error.code}}));
         let actions = store
             .recent_stand_in_actions(user, 30)
             .map_err(settings_error)?;

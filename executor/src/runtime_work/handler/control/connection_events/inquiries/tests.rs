@@ -474,6 +474,7 @@ fn direct_inquiry_fixture() -> Value {
         row["source"]["accountId"] = json!("fixture-account");
     }
     second["task_id"] = json!("other");
+    second["send_task_id"] = json!("second-task");
     json!({"inquiries":{"a":first,"b":second}})
 }
 
@@ -508,7 +509,7 @@ fn dingtalk_inquiry_ambiguous_feedback_releases_only_on_proven_non_send() {
             assert!(ambiguity::mark_unsent(
                 state,
                 "b",
-                "receipting",
+                Some("second-task"),
                 "failed",
                 "dingtalk_send_failed"
             ));
@@ -533,11 +534,12 @@ fn dingtalk_inquiry_ambiguous_feedback_releases_only_on_proven_non_send() {
     pending["inquiries"]["a"]["status"] = json!("receipting");
     pending["inquiries"]["a"]["message_id"] = Value::Null;
     pending["inquiries"]["b"]["status"] = json!("submitting");
+    pending["inquiries"]["b"]["send_task_id"] = Value::Null;
     capture_unquoted(&mut pending);
     assert!(!ambiguity::mark_unsent(
         &mut pending,
         "b",
-        "submitting",
+        None,
         "revoked",
         "permission_denied"
     ));
@@ -554,12 +556,23 @@ fn dingtalk_inquiry_ambiguous_feedback_releases_only_on_proven_non_send() {
 
 #[test]
 fn dingtalk_inquiry_ambiguity_survives_sent_unknown_cancelled_and_expired_competitors() {
-    for status in ["waiting", "unknown", "closed", "cancelled", "expired"] {
+    for (status, sent) in [
+        ("waiting", true),
+        ("unknown", false),
+        ("closed", false),
+        ("closed", true),
+        ("cancelled", false),
+        ("expired", false),
+    ] {
         let mut state = direct_inquiry_fixture();
         capture_unquoted(&mut state);
         state["inquiries"]["b"]["status"] = json!(status);
-        if status == "waiting" {
+        if sent {
             state["inquiries"]["b"]["message_id"] = json!("second");
+        }
+        if status == "closed" && sent {
+            state["inquiries"]["b"]["owning_goal"] =
+                goal_identity(&json!({"objective":"Complete inquiry","createdAt":1}));
         }
         if status == "expired" {
             state["inquiries"]["b"]["expires_at"] = json!(0);
@@ -567,7 +580,7 @@ fn dingtalk_inquiry_ambiguity_survives_sent_unknown_cancelled_and_expired_compet
         assert!(!ambiguity::mark_unsent(
             &mut state,
             "b",
-            "receipting",
+            Some("second-task"),
             "failed",
             "dingtalk_send_failed"
         ));
@@ -592,6 +605,112 @@ fn dingtalk_inquiry_ambiguity_survives_sent_unknown_cancelled_and_expired_compet
 }
 
 #[test]
+fn dingtalk_inquiry_goal_close_reconciles_exact_definite_non_send() {
+    use futures_util::FutureExt;
+    let _test_lock = crate::test_env::lock();
+    for send_task_id in [None, Some("second-task")] {
+        let root = tempfile::tempdir().unwrap();
+        let _env = super::super::super::super::control::tests::EnvGuard::home(
+            root.path().to_str().unwrap(),
+        );
+        let handler = RuntimeWorkRpcHandler::new("device", "unused");
+        let goal = json!({"objective":"Complete inquiry","createdAt":1,"status":"complete"});
+        let path = handler.event_subscription_path();
+        event_store::update(&path, event_store::Scope::Source("source"), |state| {
+            state["inquiries"] = direct_inquiry_fixture()["inquiries"].clone();
+            let second = &mut state["inquiries"]["b"];
+            second["status"] = json!(if send_task_id.is_some() {
+                "receipting"
+            } else {
+                "submitting"
+            });
+            second["send_task_id"] = json!(send_task_id);
+            second["owning_goal"] = goal_identity(&goal);
+            capture_unquoted(state);
+            assert_eq!(
+                state["inquiries"]["a"]["feedback"][0]["ambiguity_candidates"],
+                json!(["a", "b"])
+            );
+            Ok(())
+        })
+        .unwrap();
+        handler
+            .close_completed_goal_inquiries("other", &goal)
+            .unwrap();
+        assert_eq!(handler.read_inquiry("b").unwrap()["status"], "closed");
+
+        // The exact failure arrives after Goal closure. A failure for a
+        // different provider receipt cannot remove the competing inquiry.
+        handler
+            .mark_inquiry_unsent(
+                "source",
+                "b",
+                Some("different-task"),
+                "failed",
+                "dingtalk_send_failed",
+            )
+            .unwrap();
+        assert!(handler.read_inquiry("b").unwrap()["send_outcome"].is_null());
+        assert!(feedback_ready(&handler.read_inquiry("a").unwrap()).is_empty());
+        assert!(handler
+            .connection_observation_wakeup
+            .notified()
+            .now_or_never()
+            .is_none());
+
+        handler
+            .mark_inquiry_unsent(
+                "source",
+                "b",
+                send_task_id,
+                "failed",
+                "dingtalk_send_failed",
+            )
+            .unwrap();
+        assert!(handler
+            .connection_observation_wakeup
+            .notified()
+            .now_or_never()
+            .is_some());
+        let closed = handler.read_inquiry("b").unwrap();
+        assert_eq!(closed["status"], "closed");
+        assert_eq!(closed["send_outcome"], "not_sent");
+        assert_eq!(closed["error_code"], "dingtalk_send_failed");
+        assert!(closed["feedback"].as_array().unwrap().is_empty());
+        let ready = feedback_ready(&handler.read_inquiry("a").unwrap());
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0]["event"]["id"], "answer");
+        assert_eq!(
+            handler.dingtalk_pending_feedback_attention(7).unwrap()["ambiguousCount"],
+            0
+        );
+
+        // Repeating the same definite failure cannot duplicate the delivery.
+        handler
+            .mark_inquiry_unsent(
+                "source",
+                "b",
+                send_task_id,
+                "failed",
+                "dingtalk_send_failed",
+            )
+            .unwrap();
+        assert!(handler
+            .connection_observation_wakeup
+            .notified()
+            .now_or_never()
+            .is_none());
+        event_store::update(&path, event_store::Scope::InquirySource("source"), |state| {
+            let ordinary = json!({"source":state["inquiries"]["a"]["source"],"message":event("answer",None),"roleIds":["role"]});
+            assert_eq!(intake::claim_nonquoted(state, &ordinary)?, InquiryIntake::Claimed);
+            assert_eq!(feedback_ready(&state["inquiries"]["a"]).len(), 1);
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+#[test]
 fn dingtalk_inquiry_ambiguity_claims_ordinary_input_and_releases_to_one_inquiry_on_failure() {
     let state = direct_inquiry_fixture();
     let message = event("answer", None);
@@ -610,7 +729,7 @@ fn dingtalk_inquiry_ambiguity_claims_ordinary_input_and_releases_to_one_inquiry_
         ambiguity::mark_unsent(
             &mut state,
             "b",
-            "receipting",
+            Some("second-task"),
             "failed",
             "dingtalk_send_failed",
         );
@@ -628,15 +747,16 @@ fn dingtalk_inquiry_ambiguity_claims_ordinary_input_and_releases_to_one_inquiry_
     pending["inquiries"]["a"]["message_id"] = Value::Null;
     pending["inquiries"]["a"]["conversation_id"] = Value::Null;
     pending["inquiries"]["a"]["status"] = json!("receipting");
+    pending["inquiries"]["a"]["send_task_id"] = json!("first-task");
     assert_eq!(
         intake::claim_nonquoted(&mut pending, &ordinary).unwrap(),
         InquiryIntake::AwaitingReceipt
     );
-    for id in ["a", "b"] {
+    for (id, send_task_id) in [("a", "first-task"), ("b", "second-task")] {
         ambiguity::mark_unsent(
             &mut pending,
             id,
-            "receipting",
+            Some(send_task_id),
             "failed",
             "dingtalk_send_failed",
         );
@@ -657,6 +777,7 @@ fn dingtalk_inquiry_direct_channel_claim_is_independent_of_role_and_receipt_orde
                 state["inquiries"]["a"]["message_id"] = Value::Null;
                 state["inquiries"]["a"]["conversation_id"] = Value::Null;
                 state["inquiries"]["a"]["status"] = json!("receipting");
+                state["inquiries"]["a"]["send_task_id"] = json!("first-task");
             }
             if capture_first {
                 capture_unquoted(&mut state);
@@ -675,7 +796,7 @@ fn dingtalk_inquiry_direct_channel_claim_is_independent_of_role_and_receipt_orde
                 assert!(!ambiguity::mark_unsent(
                     &mut failed,
                     "a",
-                    "receipting",
+                    Some("first-task"),
                     "failed",
                     "dingtalk_send_failed"
                 ));

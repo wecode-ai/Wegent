@@ -451,12 +451,16 @@ async fn remote_comment_scopes_are_cached_and_revoked_sources_retry_from_a_new_b
 #[tokio::test]
 async fn passive_following_polls_only_active_assignments_and_resumes_after_reopening() {
     let status = Arc::new(Mutex::new("in_progress".to_owned()));
+    let terminal = Arc::new(Mutex::new(Value::Null));
     let reopened = Arc::new(Mutex::new(Value::Null));
+    let granted = Arc::new(AtomicBool::new(true));
     let discoveries = Arc::new(AtomicU64::new(0));
     let feeds = Arc::new(Mutex::new(Vec::<Value>::new()));
     let fixture = (
         status.clone(),
+        terminal.clone(),
         reopened.clone(),
+        granted.clone(),
         discoveries.clone(),
         feeds.clone(),
     );
@@ -464,13 +468,13 @@ async fn passive_following_polls_only_active_assignments_and_resumes_after_reope
         .route("/api/v1/stand-in-issue-events", post(move |Json(body): Json<Value>| {
             let fixture = fixture.clone();
             async move {
-                let (status, reopened, discoveries, feeds) = fixture;
-                let status = status.lock().unwrap().clone();
+                let (status, terminal, reopened, granted, discoveries, feeds) = fixture;
+                let current_status = status.lock().unwrap().clone();
                 let comments = &body["comments"];
                 if !comments["discover"].is_null() {
                     assert_eq!(comments["discover"]["scope"], "following");
                     discoveries.fetch_add(1, Ordering::SeqCst);
-                    let items = if status == "in_progress" {
+                    let items = if current_status == "in_progress" && granted.load(Ordering::SeqCst) {
                         vec![json!({"id":"active","projectId":"1001","store":"cloud",
                             "isParticipant":false,"reopenedAt":reopened.lock().unwrap().clone()})]
                     } else { Vec::new() };
@@ -478,8 +482,32 @@ async fn passive_following_polls_only_active_assignments_and_resumes_after_reope
                 }
                 let sources = comments["sources"].as_array().unwrap();
                 feeds.lock().unwrap().extend(sources.iter().cloned());
-                let pages: Vec<_> = sources.iter().map(|source| json!({"kind":source["kind"],"id":source["id"],
-                    "cursor":10,"events":[],"issueStatus":status})).collect();
+                let terminal_at = terminal.lock().unwrap().clone();
+                let reopened_at = reopened.lock().unwrap().clone();
+                let pages: Vec<_> = sources.iter().map(|source| {
+                    if !granted.load(Ordering::SeqCst) {
+                        return json!({"kind":source["kind"],"id":source["id"],"unavailable":true});
+                    }
+                    let events = if current_status == "in_progress" && reopened_at.is_string()
+                        && source["after"].as_i64() == Some(10) {
+                        vec![json!({"sequence":11,"commentId":"after-reopen","projectStore":"cloud",
+                            "projectId":"1001","issueId":"active","issueStatus":"in_progress",
+                            "assigneeUserId":52,"isParticipant":false,"issueTags":[],
+                            "generationSource":"human","publicationSource":"human","actorUserId":"52",
+                            "createdAt":reopened_at,"body":"Feedback after reopening","mentions":[]})]
+                    } else {Vec::new()};
+                    json!({"kind":source["kind"],"id":source["id"],
+                        "cursor":if events.is_empty(){10}else{11},"events":events,
+                        "issueStatus":current_status,
+                        "following":{"projectId":"1001","projectVisible":false,"isParticipant":false,
+                            "terminalAt":terminal_at,
+                            "reopenedAt":if current_status=="completed"{Value::Null}else{reopened_at.clone()}}})
+                }).collect();
+                // The source reopens after the completed snapshot is built
+                // but before the Executor receives and applies that snapshot.
+                if current_status == "completed" && reopened_at.is_string() {
+                    *status.lock().unwrap() = "in_progress".into();
+                }
                 Json(json!({"events":[],"cursor":0,"has_more":false,"comments":{"sources":pages}}))
             }
         }))
@@ -504,7 +532,7 @@ async fn passive_following_polls_only_active_assignments_and_resumes_after_reope
     settings["primary"] = json!({"enabled":true,"prompt":"Review","preferences":"",
         "collaboration":{"enabled":true,"allProjects":false,
         "projects":[{"id":"1001","store":"cloud"}],"excludedProjects":[],
-        "projectCommentMode":"following","tags":[],"policy":{"automatic":true,"askBeforeAct":true}}});
+        "projectCommentMode":"following","tags":[],"policy":{"automatic":true,"askBeforeAct":true,"immediate":false}}});
     store.save_personal_stand_in(52, "mac", settings).unwrap();
     for id in ["active", "historical-completed", "historical-cancelled"] {
         handler.store.upsert_task(RuntimeTaskLink {
@@ -533,17 +561,32 @@ async fn passive_following_polls_only_active_assignments_and_resumes_after_reope
     assert_eq!(polled().len(), 1);
     assert_eq!(discoveries.load(Ordering::SeqCst), 1);
 
+    let activation =
+        chrono::DateTime::parse_from_rfc3339(first_activation.as_str().unwrap()).unwrap();
+    let terminal_at = (activation + chrono::Duration::nanoseconds(1)).to_rfc3339();
+    let reopened_at = (activation + chrono::Duration::nanoseconds(2)).to_rfc3339();
+    assert!(chrono::DateTime::parse_from_rfc3339(&reopened_at).unwrap() <= chrono::Utc::now());
+    *terminal.lock().unwrap() = json!(terminal_at);
+    *reopened.lock().unwrap() = json!(reopened_at);
     *status.lock().unwrap() = "completed".into();
+    // Scope discovery no longer lists this Issue. Its previous active
+    // subscription must confirm the exact terminal state before closing.
+    handler
+        .remote_comment_scope_cache
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .expire();
     handler.collect_stand_in_issue_events().await.unwrap();
     assert_eq!(polled().len(), 1);
     assert_eq!(subscription()["status"], "terminal");
+    assert_eq!(subscription()["terminalAt"], terminal_at);
+    assert_eq!(*status.lock().unwrap(), "in_progress");
     handler.collect_stand_in_issue_events().await.unwrap();
     assert!(polled().is_empty());
-    assert_eq!(discoveries.load(Ordering::SeqCst), 1);
+    assert_eq!(discoveries.load(Ordering::SeqCst), 2);
 
-    *status.lock().unwrap() = "in_progress".into();
-    let reopened_at = chrono::Utc::now().to_rfc3339();
-    *reopened.lock().unwrap() = json!(reopened_at);
     handler
         .remote_comment_scope_cache
         .lock()
@@ -560,6 +603,66 @@ async fn passive_following_polls_only_active_assignments_and_resumes_after_reope
     assert_eq!(sources.len(), 1);
     assert!(sources[0]["after"].is_null());
     assert_eq!(sources[0]["since"], reopened_at);
-    assert_eq!(discoveries.load(Ordering::SeqCst), 2);
+    assert_eq!(discoveries.load(Ordering::SeqCst), 3);
+    handler.collect_stand_in_issue_events().await.unwrap();
+    assert!(store
+        .pending_issue_feedback(52, "mac")
+        .unwrap()
+        .iter()
+        .any(|feedback| feedback["event"]["commentId"] == "after-reopen"));
+    assert_eq!(subscription()["cursor"], 11);
+    polled();
+
+    // Completion and reopening can both happen between two exact reads.
+    // Even if discovery still sees this Issue as active, the next page must
+    // rebase the old grant to the most recent actual reopening.
+    let terminal_again = (activation + chrono::Duration::nanoseconds(3)).to_rfc3339();
+    // Source history can record both ordered transitions within one clock tick.
+    let reopened_again = terminal_again.clone();
+    *terminal.lock().unwrap() = json!(terminal_again);
+    *reopened.lock().unwrap() = json!(reopened_again);
+    handler.collect_stand_in_issue_events().await.unwrap();
+    assert_eq!(polled().len(), 1);
+    assert_eq!(subscription()["status"], "terminal");
+    assert_eq!(subscription()["terminalAt"], terminal_again);
+    handler.collect_stand_in_issue_events().await.unwrap();
+    assert_eq!(subscription()["status"], "active");
+    assert_eq!(subscription()["activation"], reopened_again);
+    assert_eq!(polled()[0]["since"], reopened_again);
+
+    // Revocation, unlike a confirmed terminal interval, ends the old grant.
+    granted.store(false, Ordering::SeqCst);
+    handler
+        .remote_comment_scope_cache
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .expire();
+    handler.collect_stand_in_issue_events().await.unwrap();
+    assert_eq!(polled().len(), 1);
+    let revoked = subscription();
+    assert_eq!(revoked["status"], "revoked");
+    let expired = (chrono::Utc::now() - chrono::Duration::seconds(61)).to_rfc3339();
+    rusqlite::Connection::open(handler.task_store_path.as_ref())
+        .unwrap()
+        .execute(
+            "UPDATE loop_items SET metadata=json_set(metadata,'$.revokedAt',?1) WHERE id=?2",
+            rusqlite::params![expired, revoked["id"].as_str().unwrap()],
+        )
+        .unwrap();
+    granted.store(true, Ordering::SeqCst);
+    handler
+        .remote_comment_scope_cache
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .expire();
+    handler.collect_stand_in_issue_events().await.unwrap();
+    let restored = subscription();
+    assert_eq!(restored["status"], "active");
+    assert_ne!(restored["activation"], reopened_again);
+    assert_eq!(polled()[0]["since"], restored["activation"]);
     server.abort();
 }

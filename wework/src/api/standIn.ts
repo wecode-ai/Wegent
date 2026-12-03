@@ -140,10 +140,16 @@ export interface StandInProcessingStatus {
   pendingCount: number
   running: boolean
   feedbackAttention?: {
-    dingTalkAmbiguousCount: number
-    dingTalkDeletedCount: number
-    issueDeletedByRole: Record<string, number>
+    dingTalkAmbiguousCount?: number
+    dingTalkDeletedCount?: number
+    issueDeletedByRole?: Record<string, number>
     issueRetentionGapsByRole?: Record<string, number>
+    errors?: {
+      owner?: string
+      issueDeleted?: string
+      issueRetentionGaps?: string
+      dingTalk?: string
+    }
   }
   nextCheckAt?: string
   lastCheckAt?: string

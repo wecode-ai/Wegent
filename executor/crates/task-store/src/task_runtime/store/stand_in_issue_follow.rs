@@ -27,7 +27,10 @@ fn passive_reactivation(spec: &Value, previous: &Value) -> Value {
         if let Some((reopened, closed)) =
             timestamp(&spec["reopenedAt"]).zip(timestamp(&previous["terminalAt"]))
         {
-            if reopened > closed && reopened.with_timezone(&Utc) <= Utc::now() {
+            if reopened >= closed
+                && timestamp(&previous["activation"]).is_some_and(|prior| reopened > prior)
+                && reopened.with_timezone(&Utc) <= Utc::now()
+            {
                 return json!(timestamp(&spec["activation"])
                     .map_or(reopened, |activation| activation.max(reopened))
                     .to_rfc3339());
@@ -250,6 +253,23 @@ impl LocalTaskStore {
         spec: &Value,
         status: &str,
     ) -> Result<bool, TaskRuntimeError> {
+        self.settle_issue_comment_subscription_at(spec, status, &Value::Null)
+    }
+
+    pub fn settle_terminal_issue_comment_subscription(
+        &self,
+        spec: &Value,
+        terminal_at: &Value,
+    ) -> Result<bool, TaskRuntimeError> {
+        self.settle_issue_comment_subscription_at(spec, "terminal", terminal_at)
+    }
+
+    fn settle_issue_comment_subscription_at(
+        &self,
+        spec: &Value,
+        status: &str,
+        terminal_at: &Value,
+    ) -> Result<bool, TaskRuntimeError> {
         let id = spec["id"]
             .as_str()
             .ok_or_else(|| invalid("Missing subscription identity"))?;
@@ -261,6 +281,7 @@ impl LocalTaskStore {
         if record["userId"] != spec["userId"]
             || record["deviceId"] != spec["deviceId"]
             || record["activation"] != spec["activation"]
+            || record["createdAt"] != spec["createdAt"]
             || record["status"] != "active"
         {
             return Ok(false);
@@ -270,7 +291,9 @@ impl LocalTaskStore {
             record["revokedAt"] = json!(now());
         }
         if status == "terminal" {
-            record["terminalAt"] = json!(now());
+            // A delayed feed response can arrive after the next reopen.
+            // Only the source's confirmed transition establishes this boundary.
+            record["terminalAt"] = terminal_at.clone();
         }
         write(&tx, SUBSCRIPTION, &record)?;
         tx.commit()?;
@@ -598,7 +621,7 @@ impl LocalTaskStore {
                 continue;
             }
             if let Some(batch_id) = feedback["batchId"].as_str() {
-                if read(&tx, batch_id, BATCH)?.is_some_and(|batch| batch["status"] == "claimed") {
+                if read(&tx, batch_id, BATCH)?.is_some_and(|batch| batch["status"] == "pending") {
                     return Err(invalid(
                         "Pending feedback delivery is still in progress; retry after it settles",
                     ));

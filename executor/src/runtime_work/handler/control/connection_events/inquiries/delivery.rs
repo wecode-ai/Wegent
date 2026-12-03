@@ -163,9 +163,10 @@ impl RuntimeWorkRpcHandler {
                     json!(now_ms() + super::super::poll_schedule::INTERVAL_MS);
                 Ok(())
             })?;
+            let send_task_id = field(&record, "send_task_id")?;
             let result = crate::runtime_work::dingtalk::reply_send_status(
                 field(&record["source"], "profile")?,
-                field(&record, "send_task_id")?,
+                send_task_id,
             )
             .await;
             let result = match result {
@@ -206,7 +207,7 @@ impl RuntimeWorkRpcHandler {
                     return self.mark_inquiry_unsent(
                         field(&record, "observation_id")?,
                         id,
-                        "receipting",
+                        Some(send_task_id),
                         "failed",
                         "dingtalk_send_failed",
                     );

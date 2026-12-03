@@ -26,6 +26,8 @@ it('offers connection settings only for a verified owner-mismatch failure', () =
     error: null,
     setStatus: vi.fn(),
     setError: vi.fn(),
+    reload: vi.fn(),
+    refreshing: false,
   }
   const { rerender } = render(<StandInProcessingNotice {...props} snapshot={snapshot} />)
 
@@ -57,8 +59,13 @@ it('shows actionable feedback for the owner or the selected assistant without ex
     issueRetentionGapsByRole: { allocator: 1 },
   }
   const onReview = vi.fn()
+  const onRetry = vi.fn()
   const { rerender } = render(
-    <StandInFeedbackAttention counts={feedbackAttentionForRole(attention)} onReview={onReview} />
+    <StandInFeedbackAttention
+      counts={feedbackAttentionForRole(attention)}
+      onReview={onReview}
+      onRetry={onRetry}
+    />
   )
   expect(screen.getByRole('status').textContent).toContain('钉钉回复待确认归属 2 条')
   expect(screen.getByRole('status').textContent).toContain('事项反馈待恢复 3 条')
@@ -70,6 +77,7 @@ it('shows actionable feedback for the owner or the selected assistant without ex
     <StandInFeedbackAttention
       counts={feedbackAttentionForRole(attention, 'allocator')}
       onReview={onReview}
+      onRetry={onRetry}
       disabled
     />
   )
@@ -81,7 +89,67 @@ it('shows actionable feedback for the owner or the selected assistant without ex
     <StandInFeedbackAttention
       counts={feedbackAttentionForRole(attention, 'other')}
       onReview={onReview}
+      onRetry={onRetry}
     />
   )
   expect(screen.queryByRole('status')).toBeNull()
+})
+
+it('shows feedback read failures beside healthy counts, including when no counts are known', () => {
+  const onReview = vi.fn()
+  const onRetry = vi.fn()
+  const props = { onReview, onRetry }
+  const { rerender } = render(
+    <StandInFeedbackAttention
+      {...props}
+      counts={feedbackAttentionForRole({
+        issueDeletedByRole: { '@primary': 2 },
+        errors: { dingTalk: 'control_storage_failed' },
+      })}
+    />
+  )
+  expect(screen.getByRole('status')).toHaveTextContent('事项反馈待恢复 2 条')
+  expect(screen.getByRole('alert')).toHaveTextContent('钉钉反馈读取失败')
+  fireEvent.click(screen.getByTestId('stand-in-feedback-retry'))
+  expect(onRetry).toHaveBeenCalledOnce()
+  expect(screen.getByRole('button', { name: '在对话中处理' })).toBeInTheDocument()
+  rerender(
+    <StandInFeedbackAttention
+      {...props}
+      counts={feedbackAttentionForRole(
+        {
+          errors: { dingTalk: 'control_storage_failed' },
+        },
+        'other'
+      )}
+    />
+  )
+  expect(screen.queryByRole('alert')).toBeNull()
+  rerender(
+    <StandInFeedbackAttention
+      {...props}
+      counts={feedbackAttentionForRole(
+        { errors: { issueDeleted: 'stand_in_settings' } },
+        'allocator'
+      )}
+      retrying
+    />
+  )
+  expect(screen.getByRole('alert')).toHaveTextContent('事项反馈读取失败')
+  expect(screen.queryByRole('status')).toBeNull()
+  expect(screen.queryByRole('button', { name: '在对话中处理' })).toBeNull()
+  expect(screen.getByTestId('stand-in-feedback-retry')).toBeDisabled()
+  rerender(
+    <StandInFeedbackAttention
+      {...props}
+      counts={feedbackAttentionForRole({
+        issueDeletedByRole: {},
+        issueRetentionGapsByRole: {},
+        dingTalkAmbiguousCount: 0,
+        dingTalkDeletedCount: 0,
+      })}
+    />
+  )
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.queryByTestId('stand-in-feedback-attention')).toBeNull()
 })

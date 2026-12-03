@@ -11,7 +11,22 @@ export function feedbackAttentionForRole(
   const inquiries = roleId === '@primary' ? (attention?.dingTalkDeletedCount ?? 0) : 0
   const issues = attention?.issueDeletedByRole?.[roleId] ?? 0
   const gaps = attention?.issueRetentionGapsByRole?.[roleId] ?? 0
-  return { ambiguous, inquiries, issues, gaps, total: ambiguous + inquiries + issues + gaps }
+  const ownerUnavailable = !!attention?.errors?.owner
+  const issueUnavailable = !!(
+    attention?.errors?.issueDeleted || attention?.errors?.issueRetentionGaps
+  )
+  const dingTalkUnavailable = roleId === '@primary' && !!attention?.errors?.dingTalk
+  return {
+    ambiguous,
+    inquiries,
+    issues,
+    gaps,
+    total: ambiguous + inquiries + issues + gaps,
+    ownerUnavailable,
+    issueUnavailable,
+    dingTalkUnavailable,
+    unavailable: ownerUnavailable || issueUnavailable || dingTalkUnavailable,
+  }
 }
 
 export function standInProcessingFailure(
