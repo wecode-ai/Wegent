@@ -20,7 +20,7 @@ const INLINE_MARKER = new RegExp(
 const SLUG = /connectorSlug`?\s*[=:]\s*`?([A-Za-z0-9_.:-]+)`?/
 const CODE_ATOM = /^`[A-Za-z0-9_.:=-]+`$/
 const CONNECTOR_OAUTH_URL = 'wegent://modal/connector-oauth'
-const LEADING_CLOSER = /^\s*(?:`{3,}|~{3,}|-->)[ \t]*\r?\n/
+const MARKDOWN_CLOSER_LINE = /^ {0,3}(?:`{3,}|~{3,}|-->)[ \t]*\r?\n/gm
 
 interface MarkerLine {
   original: string
@@ -119,22 +119,31 @@ export function connectorAuthSlugs(text: string): string[] {
 /** Ignore a closer written for the full answer when displaying a separate text block. */
 export function standaloneConnectorAuthBlock(text: string, precedingBlocks: readonly string[]) {
   if (!precedingBlocks.length || !AUTH_MARKER.test(text)) return text
-  const closer = LEADING_CLOSER.exec(text)
+  const closer = [...text.matchAll(MARKDOWN_CLOSER_LINE)].at(-1)
   if (!closer) return text
 
-  const remainder = text.slice(closer[0].length)
-  const slugs = connectorAuthSlugs(remainder)
-  if (!slugs.length) return text
+  const before = text.slice(0, closer.index)
+  const after = text.slice(closer.index + closer[0].length)
+  if (!connectorAuthSlugs(after).length) return text
 
   const preceding = precedingBlocks.join('\n\n')
-  const probe = `${preceding}\n\nwegent-connector-authorization-probe`
-  const previousLiteralConsumesProbe = collectMarkdownLiteralRanges(probe).some(
-    range => range.start < preceding.length && range.end > preceding.length + 2
-  )
-  if (!previousLiteralConsumesProbe) return text
+  const combined = `${preceding}\n\n${before}`
+  if (
+    !consumesAuthorizationSeparator(preceding) ||
+    !consumesAuthorizationSeparator(combined) ||
+    consumesAuthorizationSeparator(combined + closer[0]) ||
+    consumesAuthorizationSeparator(before)
+  ) {
+    return text
+  }
+  return (before.trim() ? before : '') + after.trimStart()
+}
 
-  const continued = new Set(connectorAuthSlugs(`${preceding}\n\n${text}`))
-  return slugs.every(slug => continued.has(slug)) ? remainder.trimStart() : text
+function consumesAuthorizationSeparator(text: string): boolean {
+  const probe = `${text}\n\nwegent-connector-authorization-probe`
+  return collectMarkdownLiteralRanges(probe).some(
+    range => range.start < text.length && range.end > text.length + 2
+  )
 }
 
 export function renderConnectorAuthLinks(text: string, authorizeLabel: string): string {

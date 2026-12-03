@@ -24,6 +24,13 @@ describe('stripConnectorAuthMarkers', () => {
         renderConnectorAuthLinks(standaloneConnectorAuthBlock(guidance, [previous]), 'Authorize')
       ).toBe(link)
       expect(standaloneConnectorAuthBlock(guidance, ['An ordinary paragraph'])).toBe(guidance)
+      const before = 'Text belongs to the new block.\n\n'
+      expect(
+        renderConnectorAuthLinks(
+          standaloneConnectorAuthBlock(before + guidance, [previous]),
+          'Authorize'
+        )
+      ).toBe(before + link)
     }
   )
 
