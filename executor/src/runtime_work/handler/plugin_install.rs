@@ -8,6 +8,9 @@ use toml_edit::{value, DocumentMut};
 
 mod configuration_sessions;
 pub(super) use configuration_sessions::begin_plugin_configuration_mutation;
+use configuration_sessions::{
+    bundled_plugin_cache_is_current_async, prepare_bundled_plugin_sync_async,
+};
 
 const WEWORK_PERSONAL_MARKETPLACE: &str = "wework-personal";
 #[derive(Clone, Debug)]
@@ -66,21 +69,19 @@ impl RuntimeWorkRpcHandler {
         target: LocalPluginInstallTarget,
     ) -> Result<Value, AppIpcError> {
         // Unchanged plugins remain usable while unrelated work or RPCs are active.
-        let check_target = target.clone();
-        let current = tokio::task::spawn_blocking(move || {
-            let _lock = crate::local::personal_marketplace_lock::acquire_personal_marketplace_lock(
-                &check_target
-                    .codex_home
-                    .join("plugins/cache/wework-personal"),
-            )?;
-            bundled_plugin_cache_is_current(&check_target)
-        })
-        .await
-        .map_err(|error| AppIpcError::new("bundled_plugin_update_failed", error.to_string()))?
-        .map_err(|error| AppIpcError::new("bundled_plugin_update_failed", error))?;
+        let current = bundled_plugin_cache_is_current_async(&target)
+            .await
+            .map_err(|error| AppIpcError::new("bundled_plugin_update_failed", error))?;
         if current {
             return Ok(json!({"status": "ready", "updated": false}));
         }
+        self.sync_changed_bundled_plugin_target(target).await
+    }
+
+    async fn sync_changed_bundled_plugin_target(
+        &self,
+        target: LocalPluginInstallTarget,
+    ) -> Result<Value, AppIpcError> {
         // Native marketplace edits and full config rewrites share one transaction boundary.
         let _configuration = self.bundled_plugin_marketplace_reconciliation.lock().await;
         let name = target.plugin_key.clone();
@@ -108,6 +109,10 @@ impl RuntimeWorkRpcHandler {
         let result = self
             .codex_app_server
             .mutate_configuration_if_idle(|| async move {
+                // A queued sync may already have been completed by the previous transaction.
+                let Some(sync) = prepare_bundled_plugin_sync_async(&target).await? else {
+                    return Ok((false, false));
+                };
                 let configuration = begin_plugin_configuration_mutation(
                     target.cache_root.parent().expect("Versioned plugin cache"),
                 )
@@ -115,7 +120,7 @@ impl RuntimeWorkRpcHandler {
                 .map_err(|error| error.message)?;
                 tokio::task::spawn_blocking(move || {
                     let _configuration = configuration;
-                    sync_bundled_plugin_files(&target)
+                    sync.commit()
                 })
                 .await
                 .map_err(|error| error.to_string())?
@@ -391,49 +396,10 @@ fn install_local_plugin_files(target: &LocalPluginInstallTarget) -> Result<(), S
     })
 }
 
+#[cfg(test)]
 fn sync_bundled_plugin_files(target: &LocalPluginInstallTarget) -> Result<(bool, bool), String> {
-    use crate::local::{
-        personal_marketplace_lock::acquire_personal_marketplace_lock, plugin_cache,
-    };
-    let _lock = acquire_personal_marketplace_lock(
-        &target.codex_home.join("plugins/cache/wework-personal"),
-    )?;
-    let configured = bundled_plugin_is_configured(target)?;
-    if configured && plugin_cache::cache_matches_source(&target.source_root, &target.cache_root)? {
-        return Ok((false, false));
-    }
-    plugin_cache::replace_cache(&target.source_root, &target.cache_root, || {
-        if configured {
-            Ok(())
-        } else {
-            set_plugin_config_enabled(&target.codex_home, &target.plugin_key, true)
-        }
-    })?;
-    Ok((true, true))
-}
-
-fn bundled_plugin_cache_is_current(target: &LocalPluginInstallTarget) -> Result<bool, String> {
-    Ok(bundled_plugin_is_configured(target)?
-        && crate::local::plugin_cache::cache_matches_source(
-            &target.source_root,
-            &target.cache_root,
-        )?)
-}
-
-fn bundled_plugin_is_configured(target: &LocalPluginInstallTarget) -> Result<bool, String> {
-    let config_path = target.codex_home.join("config.toml");
-    let content = match fs::read_to_string(&config_path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(error.to_string()),
-    };
-    let document = content
-        .parse::<DocumentMut>()
-        .map_err(|_| "Invalid Codex config".to_owned())?;
-    Ok(document
-        .get("plugins")
-        .and_then(|plugins| plugins.get(&target.plugin_key))
-        .is_some())
+    configuration_sessions::prepare_bundled_plugin_sync(target.clone())?
+        .map_or(Ok((false, false)), |sync| sync.commit())
 }
 
 fn uninstall_local_plugin_files(target: &LocalPluginUninstallTarget) -> Result<(), String> {
@@ -652,6 +618,45 @@ mod tests {
             config.contains("synthetic-source"),
             "The full rewrite discarded the completed native edit"
         );
+        #[cfg(unix)]
+        {
+            write_configuration_fixture(&target.source_root);
+            assert!(!bundled_plugin_cache_is_current_async(&target)
+                .await
+                .unwrap());
+            let transaction = handler
+                .bundled_plugin_marketplace_reconciliation
+                .lock()
+                .await;
+            let syncing = handler.sync_changed_bundled_plugin_target(target.clone());
+            tokio::pin!(syncing);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), &mut syncing)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(sync_bundled_plugin_files(&target).unwrap(), (true, true));
+            let pid = open_configuration_fixture(
+                &target.cache_root,
+                &root.path().join("configuration.pid"),
+            )
+            .await;
+            drop(transaction);
+            assert_eq!(
+                syncing.await.unwrap(),
+                json!({"status":"ready", "updated":false})
+            );
+            assert_eq!(
+                unsafe { libc::kill(pid, 0) },
+                0,
+                "A queued no-op sync must preserve the settings draft"
+            );
+            super::super::super::local_connector_auth::cancel_plugin_configuration_sessions(
+                &target.cache_root,
+            )
+            .await;
+            assert_configuration_reaped(pid);
+        }
     }
 
     #[tokio::test]

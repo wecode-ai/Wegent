@@ -30,6 +30,17 @@ const ERROR_FIELDS = {
   response: 'items_path',
   provider: 'profile',
 }
+const MAPPING_DEFAULTS = {
+  request: { query_param: 'q', limit_param: 'limit', extra_params: '{}' },
+  response: {
+    items_path: 'results',
+    title_field: 'title',
+    url_field: 'url',
+    snippet_field: 'snippet',
+    content_field: '',
+    published_at_field: '',
+  },
+}
 
 function readSessionToken(window) {
   let token = window.location.hash.slice(1)
@@ -62,12 +73,15 @@ export async function initializeSettingsPage(window) {
   let config = { default_provider: null, providers: [], examples: {} }
   let selectedId = null
   let dirty = false
-  let mappingDirty = false
+  let requestDirty = false
+  let responseDirty = false
   let busy = false
   let closed = false
   let cancelling = false
   let currentMessage = null
   const drafts = new Map()
+  const fieldErrors = new Map()
+  let providersById = new Map()
   const token = readSessionToken(window)
   const t = (key, values = {}) => {
     let value = messages[language][key] ?? messages[language].settings_error
@@ -75,7 +89,12 @@ export async function initializeSettingsPage(window) {
       value = value.replaceAll(`{${name}}`, String(item))
     return value
   }
-  const selected = () => config.providers.find(provider => provider.id === selectedId)
+  const selected = () => providersById.get(selectedId)
+
+  function receiveConfig(value) {
+    config = value
+    providersById = new Map(config.providers.map(provider => [provider.id, provider]))
+  }
 
   function renderMessage() {
     element('status').textContent = currentMessage
@@ -89,33 +108,47 @@ export async function initializeSettingsPage(window) {
     renderMessage()
   }
 
+  function clearFieldError(field) {
+    if (!fieldErrors.has(field)) return
+    const description = fieldErrors.get(field)
+    field.removeAttribute('aria-invalid')
+    if (description === null) field.removeAttribute('aria-describedby')
+    else field.setAttribute('aria-describedby', description)
+    fieldErrors.delete(field)
+  }
+
+  function clearFieldErrors() {
+    for (const field of fieldErrors.keys()) clearFieldError(field)
+  }
+
   function updateControls() {
+    const profile = selected()
     element('editor').disabled = busy || closed
     element('profile').disabled = busy || closed
     element('add').disabled = busy || closed
     element('test_query').disabled = busy || closed
     element('discard').disabled = busy || closed || !dirty
     element('set-default').disabled =
-      busy || closed || dirty || !selected()?.configured || selectedId === config.default_provider
-    element('test').disabled = busy || closed || dirty || !selected()?.configured
+      busy || closed || dirty || !profile?.configured || selectedId === config.default_provider
+    element('test').disabled = busy || closed || dirty || !profile?.configured
     element('finish').disabled =
-      busy ||
-      closed ||
-      dirty ||
-      !config.providers.some(
-        provider => provider.id === config.default_provider && provider.configured
-      )
+      busy || closed || dirty || !providersById.get(config.default_provider)?.configured
     element('cancel').disabled = closed || cancelling
     element('header-field').hidden = element('auth_mode').value !== 'header'
     element('key-field').hidden = element('auth_mode').value === 'none'
     element('generic-fields').hidden = element('adapter').value !== 'generic_json'
+    for (const group of ['request', 'response']) {
+      const redacted = profile?.[`${group}_redacted`] === true
+      element(`replace-${group}-field`).hidden = !redacted
+      element(`${group}-mapping`).disabled = redacted && !element(`replace_${group}`).checked
+    }
     element('profile-status').textContent = dirty
       ? t('unsaved')
-      : selected()
-        ? t(selected().configured ? 'ready' : 'not_ready')
+      : profile
+        ? t(profile.configured ? 'ready' : 'not_ready')
         : t('new_profile')
     element('credential-status').textContent = t(
-      selected()?.auth.has_credentials ? 'saved_key' : 'no_key'
+      profile?.auth.has_credentials ? 'saved_key' : 'no_key'
     )
   }
 
@@ -152,8 +185,11 @@ export async function initializeSettingsPage(window) {
     return {
       fields: Object.fromEntries(FORM_FIELDS.map(id => [id, element(id).value])),
       allowHttp: element('allow_http').checked,
+      replaceRequest: element('replace_request').checked,
+      replaceResponse: element('replace_response').checked,
       dirty,
-      mappingDirty,
+      requestDirty,
+      responseDirty,
     }
   }
 
@@ -191,26 +227,36 @@ export async function initializeSettingsPage(window) {
       published_at_field: fields.published_at ?? '',
     }
     for (const [field, item] of Object.entries(values)) element(field).value = item
+    for (const group of ['request', 'response']) {
+      if (profile?.[`${group}_redacted`]) {
+        for (const field of Object.keys(MAPPING_DEFAULTS[group])) element(field).value = ''
+      }
+    }
     element('allow_http').checked = value.allow_http === true
+    element('replace_request').checked = false
+    element('replace_response').checked = false
     dirty = false
-    mappingDirty = false
-    element('mapping-warning').hidden = !profile?.mapping_redacted
+    requestDirty = false
+    responseDirty = false
+    element('mapping-warning').hidden = !profile?.request_redacted && !profile?.response_redacted
     const draft = drafts.get(id)
     if (draft) {
       for (const [field, item] of Object.entries(draft.fields)) element(field).value = item
       element('allow_http').checked = draft.allowHttp
+      element('replace_request').checked = draft.replaceRequest
+      element('replace_response').checked = draft.replaceResponse
       dirty = draft.dirty
-      mappingDirty = draft.mappingDirty
+      requestDirty = draft.requestDirty
+      responseDirty = draft.responseDirty
     }
-    document
-      .querySelectorAll('[aria-invalid="true"]')
-      .forEach(node => node.removeAttribute('aria-invalid'))
+    clearFieldErrors()
     element('results').replaceChildren()
     renderProfiles()
     updateControls()
   }
 
   function showError(failure) {
+    clearFieldErrors()
     const data = failure.error ?? { code: 'settings_error' }
     const key = Object.hasOwn(messages[language], data.reason)
       ? data.reason
@@ -221,8 +267,13 @@ export async function initializeSettingsPage(window) {
     const field = element(ERROR_FIELDS[data.field] ?? data.field)
     if (field) {
       if (field.closest('details')) field.closest('details').open = true
+      const description = field.getAttribute('aria-describedby')
+      fieldErrors.set(field, description)
       field.setAttribute('aria-invalid', 'true')
-      field.setAttribute('aria-describedby', 'status')
+      field.setAttribute(
+        'aria-describedby',
+        [...new Set([...(description?.split(/\s+/).filter(Boolean) ?? []), 'status'])].join(' ')
+      )
       field.focus()
     }
   }
@@ -253,6 +304,7 @@ export async function initializeSettingsPage(window) {
 
   async function action(work, pending = 'busy') {
     if (busy || closed) return
+    clearFieldErrors()
     busy = true
     notify(pending)
     updateControls()
@@ -281,7 +333,14 @@ export async function initializeSettingsPage(window) {
       auth: { mode: element('auth_mode').value, header: element('auth_header').value },
       api_key: element('auth_mode').value === 'none' ? '' : element('api_key').value,
     }
-    if (body.adapter === 'generic_json' && (!selected()?.mapping_redacted || mappingDirty)) {
+    const profile = selected()
+    const newMapping = profile?.adapter !== 'generic_json'
+    if (
+      body.adapter === 'generic_json' &&
+      (profile?.request_redacted
+        ? element('replace_request').checked && requestDirty
+        : newMapping || !profile.request || requestDirty)
+    ) {
       let extra
       try {
         extra = JSON.parse(element('extra_params').value)
@@ -295,6 +354,13 @@ export async function initializeSettingsPage(window) {
         limit_param: element('limit_param').value || null,
         extra_params: extra,
       }
+    }
+    if (
+      body.adapter === 'generic_json' &&
+      (profile?.response_redacted
+        ? element('replace_response').checked && responseDirty
+        : newMapping || !profile.response || responseDirty)
+    ) {
       const fields = {
         title: element('title_field').value,
         url: element('url_field').value,
@@ -308,18 +374,27 @@ export async function initializeSettingsPage(window) {
     return body
   }
 
-  element('provider-form').addEventListener('input', event => {
+  function editProfile(event) {
     dirty = true
-    if (event.target.closest('#generic-fields')) mappingDirty = true
-    event.target.removeAttribute('aria-invalid')
+    const target = event.target
+    for (const [group, changed] of [
+      ['request', requestDirty],
+      ['response', responseDirty],
+    ]) {
+      if (target.id === `replace_${group}` && target.checked && !changed) {
+        for (const [field, value] of Object.entries(MAPPING_DEFAULTS[group]))
+          element(field).value = value
+      }
+    }
+    if (target.closest('#request-mapping') || target.id === 'replace_request') requestDirty = true
+    if (target.closest('#response-mapping') || target.id === 'replace_response')
+      responseDirty = true
+    clearFieldError(target)
     updateControls()
-  })
-  element('provider-form').addEventListener('change', event => {
-    dirty = true
-    if (event.target.closest('#generic-fields') || event.target.id === 'adapter')
-      mappingDirty = true
-    updateControls()
-  })
+  }
+
+  element('provider-form').addEventListener('input', editProfile)
+  element('provider-form').addEventListener('change', editProfile)
   element('language').addEventListener('change', () => {
     language = element('language').value
     translate()
@@ -348,7 +423,7 @@ export async function initializeSettingsPage(window) {
     event.preventDefault()
     void action(async () => {
       const body = providerBody()
-      config = await request('/api/provider', body)
+      receiveConfig(await request('/api/provider', body))
       if (closed) return
       drafts.delete(selectedId)
       selectedId = body.id.trim()
@@ -360,7 +435,7 @@ export async function initializeSettingsPage(window) {
     'click',
     () =>
       void action(async () => {
-        config = await request('/api/default', { provider: selectedId })
+        receiveConfig(await request('/api/default', { provider: selectedId }))
         if (closed) return
         renderProfiles()
         notify('default_saved')
@@ -374,12 +449,12 @@ export async function initializeSettingsPage(window) {
           notify('save_first', true)
           return
         }
+        element('results').replaceChildren()
         const result = await request('/api/test', {
           provider: selectedId,
           query: element('test_query').value,
         })
         if (closed) return
-        element('results').replaceChildren()
         for (const [index, item] of result.results.entries()) {
           const li = document.createElement('li')
           const link = document.createElement('a')
@@ -449,11 +524,8 @@ export async function initializeSettingsPage(window) {
   })
   translate()
   await action(async () => {
-    config = await request('/api/config')
-    selectedId =
-      config.providers.find(provider => provider.id === config.default_provider)?.id ??
-      config.providers[0]?.id ??
-      null
+    receiveConfig(await request('/api/config'))
+    selectedId = providersById.get(config.default_provider)?.id ?? config.providers[0]?.id ?? null
     fillProfile(selected(), selectedId)
     currentMessage = null
     renderMessage()

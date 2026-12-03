@@ -12,10 +12,12 @@ export async function privateFile(filename, contents) {
   }
 }
 
-export async function persistConfig(filename, config) {
+export async function persistConfig(filename, config, validateContents = () => {}) {
+  const contents = `${JSON.stringify(config, null, 2)}\n`
+  validateContents(contents)
   const temporary = path.join(path.dirname(filename), `.config-${randomUUID()}.tmp`)
   try {
-    await privateFile(temporary, `${JSON.stringify(config, null, 2)}\n`)
+    await privateFile(temporary, contents)
     await rename(temporary, filename)
   } finally {
     await unlink(temporary).catch(() => {})

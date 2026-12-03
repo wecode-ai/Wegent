@@ -19,7 +19,7 @@
         --text: #242424;
         --muted: #666666;
         --stroke: #e2e2e2;
-        --control-stroke: #d4d4d4;
+        --control-stroke: #8d8d8d;
         --focus: #2669b8;
         --danger: #a32525;
       }
@@ -31,7 +31,7 @@
           --text: #eeeeee;
           --muted: #aaaaaa;
           --stroke: #505050;
-          --control-stroke: #606060;
+          --control-stroke: #808080;
           --focus: #89baff;
           --danger: #ffb0ac;
         }
@@ -256,6 +256,12 @@
       }
       #generic-fields > .hint {
         margin: 0 0 16px;
+      }
+      .mapping-fields {
+        margin: 0;
+      }
+      .mapping-replacement {
+        margin-bottom: 16px;
       }
       .actions {
         display: flex;
@@ -549,75 +555,104 @@
                 <p id="mapping-warning" class="hint" hidden data-i18n="mapping_warning">
                   现有映射包含私密字段，未修改高级映射时会保留原配置。
                 </p>
-                <div class="row">
-                  <div class="field">
-                    <label for="query_param" data-i18n="query_param">搜索词参数名</label
-                    ><input id="query_param" value="q" data-testid="search-settings-query-param" />
+                <label id="replace-request-field" class="check mapping-replacement" hidden>
+                  <input
+                    id="replace_request"
+                    type="checkbox"
+                    data-testid="search-settings-replace-request"
+                    aria-describedby="mapping-warning"
+                  />
+                  <span data-i18n="replace_request">替换请求映射</span>
+                </label>
+                <fieldset id="request-mapping" class="mapping-fields">
+                  <div class="row">
+                    <div class="field">
+                      <label for="query_param" data-i18n="query_param">搜索词参数名</label
+                      ><input
+                        id="query_param"
+                        value="q"
+                        data-testid="search-settings-query-param"
+                      />
+                    </div>
+                    <div class="field">
+                      <label for="limit_param" data-i18n="limit_param">数量参数名（可留空）</label
+                      ><input
+                        id="limit_param"
+                        value="limit"
+                        data-testid="search-settings-limit-param"
+                      />
+                    </div>
                   </div>
                   <div class="field">
-                    <label for="limit_param" data-i18n="limit_param">数量参数名（可留空）</label
-                    ><input
-                      id="limit_param"
-                      value="limit"
-                      data-testid="search-settings-limit-param"
-                    />
-                  </div>
-                </div>
-                <div class="field">
-                  <label for="extra_params" data-i18n="extra_params"
-                    >额外公开参数（JSON 对象）</label
-                  ><textarea
-                    id="extra_params"
-                    spellcheck="false"
-                    data-testid="search-settings-extra-params"
-                  >
+                    <label for="extra_params" data-i18n="extra_params"
+                      >额外公开参数（JSON 对象）</label
+                    ><textarea
+                      id="extra_params"
+                      spellcheck="false"
+                      data-testid="search-settings-extra-params"
+                    >
 {}</textarea
-                  >
-                  <p class="hint" data-i18n="extra_hint">
-                    搜索参数放在这里，凭据使用上面的认证设置。
-                  </p>
-                </div>
-                <div class="field">
-                  <label for="items_path" data-i18n="items_path">结果数组路径（根数组留空）</label
-                  ><input
-                    id="items_path"
-                    value="results"
-                    data-testid="search-settings-items-path"
+                    >
+                    <p class="hint" data-i18n="extra_hint">
+                      搜索参数放在这里，凭据使用上面的认证设置。
+                    </p>
+                  </div>
+                </fieldset>
+                <label id="replace-response-field" class="check mapping-replacement" hidden>
+                  <input
+                    id="replace_response"
+                    type="checkbox"
+                    data-testid="search-settings-replace-response"
+                    aria-describedby="mapping-warning"
                   />
-                </div>
-                <div class="row">
+                  <span data-i18n="replace_response">替换响应映射</span>
+                </label>
+                <fieldset id="response-mapping" class="mapping-fields">
                   <div class="field">
-                    <label for="title_field" data-i18n="title_field">标题字段</label
+                    <label for="items_path" data-i18n="items_path">结果数组路径（根数组留空）</label
                     ><input
-                      id="title_field"
-                      value="title"
-                      data-testid="search-settings-title-field"
+                      id="items_path"
+                      value="results"
+                      data-testid="search-settings-items-path"
                     />
                   </div>
-                  <div class="field">
-                    <label for="url_field" data-i18n="url_field">链接字段</label
-                    ><input id="url_field" value="url" data-testid="search-settings-url-field" />
-                  </div>
-                </div>
-                <div class="field">
-                  <label for="snippet_field" data-i18n="snippet_field">摘要字段</label
-                  ><input
-                    id="snippet_field"
-                    value="snippet"
-                    data-testid="search-settings-snippet-field"
-                  />
-                </div>
-                <div class="row">
-                  <div class="field">
-                    <label for="content_field" data-i18n="content_field">正文字段（可留空）</label
-                    ><input id="content_field" data-testid="search-settings-content-field" />
+                  <div class="row">
+                    <div class="field">
+                      <label for="title_field" data-i18n="title_field">标题字段</label
+                      ><input
+                        id="title_field"
+                        value="title"
+                        data-testid="search-settings-title-field"
+                      />
+                    </div>
+                    <div class="field">
+                      <label for="url_field" data-i18n="url_field">链接字段</label
+                      ><input id="url_field" value="url" data-testid="search-settings-url-field" />
+                    </div>
                   </div>
                   <div class="field">
-                    <label for="published_at_field" data-i18n="published_at_field"
-                      >发布日期字段（可留空）</label
-                    ><input id="published_at_field" data-testid="search-settings-published-field" />
+                    <label for="snippet_field" data-i18n="snippet_field">摘要字段</label
+                    ><input
+                      id="snippet_field"
+                      value="snippet"
+                      data-testid="search-settings-snippet-field"
+                    />
                   </div>
-                </div>
+                  <div class="row">
+                    <div class="field">
+                      <label for="content_field" data-i18n="content_field">正文字段（可留空）</label
+                      ><input id="content_field" data-testid="search-settings-content-field" />
+                    </div>
+                    <div class="field">
+                      <label for="published_at_field" data-i18n="published_at_field"
+                        >发布日期字段（可留空）</label
+                      ><input
+                        id="published_at_field"
+                        data-testid="search-settings-published-field"
+                      />
+                    </div>
+                  </div>
+                </fieldset>
               </div>
             </div>
           </details>

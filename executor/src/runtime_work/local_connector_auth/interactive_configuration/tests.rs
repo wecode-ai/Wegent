@@ -199,9 +199,71 @@ done"#
 }
 
 #[tokio::test]
+async fn terminal_status_after_a_live_reopen_request_starts_a_new_process() {
+    for status in ["configured", "cancelled"] {
+        let root = fixture(&format!(
+            r#"printf '{{"status":"opened"}}\n'
+if [ ! -e first.started ]; then
+  : > first.started
+  IFS= read -r request
+  [ "$request" = open ]
+  printf 'reopen\n' > events
+  IFS= read -r request < terminal
+  printf '{{"status":"{status}"}}\n'
+  IFS= read -r request < finish
+  exit 0
+fi
+while IFS= read -r request; do
+  [ "$request" = open ]
+  printf '{{"status":"opened"}}\n'
+done"#
+        ));
+        let mut terminal = pipe(root.path(), "terminal");
+        let mut finish = pipe(root.path(), "finish");
+        let events = AsyncFd::new(pipe(root.path(), "events")).unwrap();
+        assert_eq!(
+            open(root.path(), &command(), TIMEOUT).await.unwrap(),
+            json!({"status":"opened"})
+        );
+        let mut phase = sessions()
+            .lock()
+            .unwrap()
+            .get(&root.path().canonicalize().unwrap())
+            .unwrap()
+            .phase
+            .clone();
+        let target = root.path().to_owned();
+        let reopening = tokio::spawn(async move { open(&target, &command(), TIMEOUT).await });
+        assert_eq!(event(&events).await, "reopen\n");
+        assert_eq!(pids(root.path()).len(), 1);
+        terminal.write_all(b"close\n").unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(TIMEOUT),
+            phase.wait_for(|phase| *phase == Phase::Closing),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        finish.write_all(b"exit\n").unwrap();
+        assert_eq!(
+            reopening.await.unwrap().unwrap(),
+            json!({"status":"opened"})
+        );
+        assert!(
+            *phase.borrow() == Phase::Closed,
+            "A successful terminal response must close normally"
+        );
+        let children = pids(root.path());
+        assert_eq!(children.len(), 2);
+        assert_reaped(children[0]);
+        stop(root.path(), children[1]).await;
+    }
+}
+
+#[tokio::test]
 async fn startup_and_reopen_failures_reap_without_leaking_or_retrying() {
     for reopen in [false, true] {
-        for failure in ["timeout", "invalid", "exit"] {
+        for failure in ["timeout", "invalid", "exit", "terminal_nonzero"] {
             let mut body = String::new();
             if reopen {
                 body.push_str(
@@ -214,7 +276,10 @@ async fn startup_and_reopen_failures_reap_without_leaking_or_retrying() {
                     "printf '{{\"status\":\"invalid\",\"api_key\":\"{SECRET}\"}}\\n'\n"
                 ));
             }
-            body.push_str(if failure == "exit" {
+            if failure == "terminal_nonzero" {
+                body.push_str("printf '{\"status\":\"configured\"}\\n'\n");
+            }
+            body.push_str(if matches!(failure, "exit" | "terminal_nonzero") {
                 "exit 1"
             } else {
                 "exec sleep 30"
@@ -241,12 +306,28 @@ async fn startup_and_reopen_failures_reap_without_leaking_or_retrying() {
 #[tokio::test]
 async fn buffered_opened_then_configured_and_successful_exit_is_acknowledged() {
     let root = fixture(
-        r#"printf '%s\n' '{"status":"opened","api_key":"synthetic-private-configuration-output"}' '{"status":"configured"}'
+        r#"printf 'ready\n' > events
+IFS= read -r request < terminal
+printf '%s\n' '{"status":"opened","api_key":"synthetic-private-configuration-output"}' '{"status":"configured"}'
 exit 0"#,
     );
-    assert_eq!(
-        open(root.path(), &command(), TIMEOUT).await.unwrap(),
-        json!({"status":"opened"})
+    let mut terminal = pipe(root.path(), "terminal");
+    let events = AsyncFd::new(pipe(root.path(), "events")).unwrap();
+    let target = root.path().to_owned();
+    let opening = tokio::spawn(async move { open(&target, &command(), TIMEOUT).await });
+    assert_eq!(event(&events).await, "ready\n");
+    let mut phase = sessions()
+        .lock()
+        .unwrap()
+        .get(&root.path().canonicalize().unwrap())
+        .unwrap()
+        .phase
+        .clone();
+    terminal.write_all(b"finish\n").unwrap();
+    assert_eq!(opening.await.unwrap().unwrap(), json!({"status":"opened"}));
+    assert!(
+        closed_normally(&mut phase).await,
+        "Buffered opened and configured must close normally"
     );
     removed(root.path()).await;
     let children = pids(root.path());
@@ -268,6 +349,61 @@ async fn cancelling_the_startup_rpc_reaps_the_unacknowledged_child() {
     let children = pids(root.path());
     assert_eq!(children.len(), 1);
     assert_reaped(children[0]);
+}
+
+#[tokio::test]
+async fn package_mutations_invalidate_declarations_before_session_admission() {
+    use wegent_plugin_packages::plugin_configuration::{
+        read_configuration, PluginConfiguration, CONFIGURATION_FILENAME,
+    };
+    let root = fixture(
+        r#"printf '%s' "$1" > selected.argument
+printf '{"status":"opened"}\n'
+while IFS= read -r request; do
+  printf '{"status":"opened"}\n'
+done"#,
+    );
+    let before = super::super::configuration_generation();
+    fs::write(
+        root.path().join(CONFIGURATION_FILENAME),
+        r#"{"command":["settings.sh","old"],"mode":"interactive"}"#,
+    )
+    .unwrap();
+    let selected =
+        PluginConfiguration::parse(read_configuration(root.path()).unwrap().unwrap()).unwrap();
+    let mutation =
+        super::super::MarketplaceRemoval::begin(root.path().canonicalize().unwrap()).unwrap();
+    let during = super::super::configuration_generation();
+    fs::write(
+        root.path().join(CONFIGURATION_FILENAME),
+        r#"{"command":["settings.sh","new"],"mode":"interactive"}"#,
+    )
+    .unwrap();
+    drop(mutation);
+    for generation in [before, during] {
+        assert!(
+            open_selected(root.path(), &selected.command, TIMEOUT, generation)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(!registered(root.path()));
+        assert!(
+            !root.path().join("child.pids").exists(),
+            "A stale declaration must not launch a child"
+        );
+    }
+    let selected =
+        PluginConfiguration::parse(read_configuration(root.path()).unwrap().unwrap()).unwrap();
+    assert_eq!(
+        open(root.path(), &selected.command, TIMEOUT).await.unwrap(),
+        json!({"status":"opened"})
+    );
+    assert_eq!(
+        fs::read_to_string(root.path().join("selected.argument")).unwrap(),
+        "new"
+    );
+    stop(root.path(), pids(root.path())[0]).await;
 }
 
 #[tokio::test]

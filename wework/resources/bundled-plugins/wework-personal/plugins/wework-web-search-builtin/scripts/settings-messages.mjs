@@ -28,7 +28,9 @@ export const messages = {
     max_results: '单次结果上限',
     max_results_hint: '未指定数量时也使用此值；单次请求可以减少返回数量。',
     generic_hint: '适配 GET JSON 搜索接口。字段映射使用点分隔路径。',
-    mapping_warning: '现有映射包含私密字段，未修改高级映射时会保留原配置。',
+    mapping_warning: '现有映射包含私密字段。勾选替换后请重填该组全部映射，保存时将替换该组原配置。',
+    replace_request: '替换请求映射',
+    replace_response: '替换响应映射',
     query_param: '搜索词参数名',
     limit_param: '数量参数名（可留空）',
     extra_params: '额外公开参数（JSON 对象）',
@@ -83,6 +85,8 @@ export const messages = {
     duplicate_provider: '此配置标识已存在，请使用其他标识。',
     credential_missing: '请在本机填写此服务的 API key 或认证头值。',
     credential_file_unavailable: '无法读取已有凭据，请重新输入并保存。',
+    credential_origin_changed: '更换服务域名后请重新输入凭据。',
+    config_too_large: '保存后的搜索配置超过容量上限，请减少服务配置或高级参数。',
     public_parameters_required: '额外参数只支持公开的字符串、数字和布尔值；凭据使用认证设置。',
   },
   en: {
@@ -118,7 +122,9 @@ export const messages = {
       'Also used when no count is specified. Individual requests may return fewer results.',
     generic_hint: 'Connect a GET JSON search API. Field mappings use dot-separated paths.',
     mapping_warning:
-      'The existing mapping contains private fields. It is retained unless you edit the advanced mapping.',
+      'The existing mapping contains private fields. Select replacement and enter every field in that group; saving replaces its original mapping.',
+    replace_request: 'Replace request mapping',
+    replace_response: 'Replace response mapping',
     query_param: 'Query parameter name',
     limit_param: 'Result count parameter (optional)',
     extra_params: 'Extra public parameters (JSON object)',
@@ -174,6 +180,9 @@ export const messages = {
     duplicate_provider: 'This profile ID already exists. Choose another ID.',
     credential_missing: 'Enter the API key or authentication header value locally.',
     credential_file_unavailable: 'Cannot read the saved credential. Enter it again and save.',
+    credential_origin_changed: 'Enter the credential again after changing the service origin.',
+    config_too_large:
+      'The saved search configuration is too large. Reduce profiles or advanced parameters.',
     public_parameters_required:
       'Extra parameters accept public strings, numbers and booleans. Use authentication settings for credentials.',
   },

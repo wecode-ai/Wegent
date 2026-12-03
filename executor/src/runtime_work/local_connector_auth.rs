@@ -30,8 +30,11 @@ mod commands;
 pub(crate) use commands::run_configuration_command;
 use commands::run_plugin_command;
 mod interactive_configuration;
+#[cfg(test)]
+pub(crate) use interactive_configuration::open as open_interactive_configuration;
 pub(crate) use interactive_configuration::{
-    cancel as cancel_plugin_configuration_sessions, open as open_interactive_configuration,
+    cancel as cancel_plugin_configuration_sessions,
+    open_selected as open_selected_interactive_configuration,
 };
 mod resolution;
 pub(crate) use resolution::resolve_installed_plugin_root;
@@ -81,6 +84,7 @@ const DEFAULT_COMMAND_TIMEOUT_SECONDS: u64 = 45;
 
 #[derive(Default)]
 struct MarketplaceAuth {
+    mutation_generation: u64,
     removals: HashMap<PathBuf, MarketplaceRemovalPhase>,
     cleaning_by_home: HashMap<PathBuf, BTreeMap<PathBuf, String>>,
     qr_operations: HashMap<Uuid, (PathBuf, watch::Receiver<()>)>,
@@ -88,6 +92,10 @@ struct MarketplaceAuth {
 
 fn marketplace_auth() -> &'static std::sync::Mutex<MarketplaceAuth> {
     MARKETPLACE_AUTH.get_or_init(Default::default)
+}
+
+pub(crate) fn configuration_generation() -> u64 {
+    marketplace_auth().lock().unwrap().mutation_generation
 }
 
 enum MarketplaceRemovalPhase {
@@ -134,6 +142,7 @@ impl MarketplaceRemoval {
             ));
         };
         entry.insert(MarketplaceRemovalPhase::Draining);
+        auth.mutation_generation = auth.mutation_generation.wrapping_add(1);
         Ok(Self(cache))
     }
 
@@ -200,7 +209,11 @@ impl MarketplaceRemoval {
 impl Drop for MarketplaceRemoval {
     fn drop(&mut self) {
         let mut auth = marketplace_auth().lock().unwrap();
-        if let Some(MarketplaceRemovalPhase::CleaningUp(home)) = auth.removals.remove(&self.0) {
+        let removed = auth.removals.remove(&self.0);
+        if removed.is_some() {
+            auth.mutation_generation = auth.mutation_generation.wrapping_add(1);
+        }
+        if let Some(MarketplaceRemovalPhase::CleaningUp(home)) = removed {
             auth.remove_cleaning(&self.0, &home);
         }
     }

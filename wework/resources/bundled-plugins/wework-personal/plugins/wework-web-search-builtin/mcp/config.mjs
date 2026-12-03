@@ -5,7 +5,7 @@ import path from 'node:path'
 
 const CONFIG_FILE = Symbol('configFile')
 const MISSING_CREDENTIAL = Symbol('missingCredential')
-const MAX_CONFIG_BYTES = 256 * 1024
+export const MAX_CONFIG_BYTES = 256 * 1024
 const MAX_SECRET_BYTES = 64 * 1024
 const ADAPTERS = new Set(['searxng', 'generic_json'])
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/

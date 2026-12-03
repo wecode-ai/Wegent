@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { test } from 'node:test'
-import { loadConfig, resolveProvider } from '../mcp/config.mjs'
+import { MAX_CONFIG_BYTES, loadConfig, resolveProvider } from '../mcp/config.mjs'
 import { settingsHealth, startSettings } from './settings.mjs'
 
 async function fixture(t) {
@@ -17,17 +17,31 @@ async function fixture(t) {
 }
 
 async function session(t, files, options = {}) {
+  const owner = new AbortController()
+  let outcome
+  t.after(async () => {
+    owner.abort()
+    await outcome
+  })
   let opened
   const ready = new Promise(resolve => {
     opened = resolve
   })
-  const outcome = startSettings({
+  outcome = startSettings({
     configFile: files.configFile,
     openBrowser: opened,
     timeoutMs: 10_000,
     ...options,
+    signal: options.signal ? AbortSignal.any([owner.signal, options.signal]) : owner.signal,
   })
-  const url = new URL(await ready)
+  const url = new URL(
+    await Promise.race([
+      ready,
+      outcome.then(() => {
+        throw new Error('Search settings closed before opening.')
+      }),
+    ])
+  )
   const token = url.hash.slice(1)
   const origin = url.origin
   const request = (route, body, extra = {}) =>
@@ -41,10 +55,6 @@ async function session(t, files, options = {}) {
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })
-  t.after(async () => {
-    await request('/api/cancel', {}).catch(() => {})
-    await outcome
-  })
   return { origin, token, outcome, request }
 }
 
@@ -287,6 +297,9 @@ test('standalone settings report only the final result without managed protocol 
 test('default search settings outlive timed sessions and still close on completion or cancellation', async t => {
   const files = await fixture(t)
   t.mock.timers.enable({ apis: ['setTimeout'] })
+  await assert.rejects(session(t, files, { signal: AbortSignal.abort() }), {
+    message: 'Search settings closed before opening.',
+  })
   const unbounded = await session(t, files, { timeoutMs: undefined })
   const bounded = await session(t, files, { timeoutMs: 100 })
   t.mock.timers.tick(24 * 60 * 60 * 1000)
@@ -321,14 +334,40 @@ test('settings save private credentials, preserve blank keys, rotate owned files
   }
   response = await current.request(
     '/api/provider',
-    profile({ previous_id: 'primary', api_key: '', name: 'Edited search' })
+    profile({
+      previous_id: 'primary',
+      api_key: '',
+      name: 'Edited search',
+      base_url: 'https://SEARCH.example.invalid:443/renamed',
+    })
   )
   assert.equal(response.status, 200)
   saved = JSON.parse(await readFile(files.configFile, 'utf8'))
   assert.equal(saved.providers.primary.auth.value_file, previousFile)
+  const before = await readFile(files.configFile, 'utf8')
+  const contents = await readdir(path.dirname(files.configFile))
+  for (const base_url of [
+    'https://other.example.invalid/api',
+    'https://search.example.invalid:444/api',
+    'http://search.example.invalid/api',
+  ]) {
+    const rejected = await current.request(
+      '/api/provider',
+      profile({ previous_id: 'primary', api_key: '', base_url, allow_http: true })
+    )
+    assert.equal(rejected.status, 400)
+    assert.equal((await rejected.json()).error.reason, 'credential_origin_changed')
+    assert.equal(await readFile(files.configFile, 'utf8'), before)
+    assert.deepEqual(await readdir(path.dirname(files.configFile)), contents)
+    assert.equal((await readFile(previousFile, 'utf8')).trim(), 'Custom SYNTHETIC-SECRET')
+  }
   response = await current.request(
     '/api/provider',
-    profile({ previous_id: 'primary', api_key: 'Custom SYNTHETIC-ROTATED' })
+    profile({
+      previous_id: 'primary',
+      api_key: 'Custom SYNTHETIC-ROTATED',
+      base_url: 'https://other.example.invalid/api',
+    })
   )
   assert.equal(response.status, 200)
   await assert.rejects(readFile(previousFile), { code: 'ENOENT' })
@@ -343,6 +382,48 @@ test('settings save private credentials, preserve blank keys, rotate owned files
   assert.equal((await current.outcome).status, 'configured')
 })
 
+test('renaming a provider retains environment credentials only within the saved origin', async t => {
+  const files = await fixture(t)
+  const current = await session(t, files)
+  const binding = 'WEWORK_SEARCH_SETTINGS_ORIGIN_TEST_KEY'
+  const previous = process.env[binding]
+  process.env[binding] = 'SYNTHETIC-ENV-CREDENTIAL'
+  t.after(() => {
+    if (previous === undefined) delete process.env[binding]
+    else process.env[binding] = previous
+  })
+  assert.equal((await current.request('/api/provider', profile())).status, 200)
+  const config = await loadConfig(files)
+  const credentialFile = config.providers.primary.auth.value_file
+  config.providers.primary.auth = { mode: 'bearer', value_env: binding }
+  await writeFile(files.configFile, JSON.stringify(config))
+  const update = profile({
+    id: 'renamed',
+    previous_id: 'primary',
+    auth: { mode: 'bearer' },
+    api_key: '',
+    base_url: 'https://SEARCH.example.invalid:443/renamed',
+  })
+  assert.equal((await current.request('/api/provider', update)).status, 200)
+  assert.equal((await loadConfig(files)).providers.renamed.auth.value_env, binding)
+  const before = await readFile(files.configFile, 'utf8')
+  const rejected = await current.request('/api/provider', {
+    ...update,
+    previous_id: 'renamed',
+    base_url: 'https://other.example.invalid/api',
+  })
+  assert.equal(rejected.status, 400)
+  assert.deepEqual((await rejected.json()).error, {
+    code: 'invalid_request',
+    message: 'Check the highlighted search settings.',
+    field: 'api_key',
+    reason: 'credential_origin_changed',
+  })
+  assert.equal(await readFile(files.configFile, 'utf8'), before)
+  assert.equal((await readFile(credentialFile, 'utf8')).trim(), 'Custom SYNTHETIC-SECRET')
+  assert.equal(process.env[binding], 'SYNTHETIC-ENV-CREDENTIAL')
+})
+
 test('invalid updates leave persisted configuration and externally owned credentials intact', async t => {
   const files = await fixture(t)
   const current = await session(t, files)
@@ -355,7 +436,8 @@ test('invalid updates leave persisted configuration and externally owned credent
   await writeFile(files.configFile, JSON.stringify(config))
   let visible = await (await current.request('/api/config')).json()
   assert.equal(visible.providers[0].response, null)
-  assert.equal(visible.providers[0].mapping_redacted, true)
+  assert.equal(visible.providers[0].request_redacted, false)
+  assert.equal(visible.providers[0].response_redacted, true)
   assert.equal(JSON.stringify(visible).includes('SYNTHETIC'), false)
   const before = await readFile(files.configFile, 'utf8')
   const contents = await readdir(path.dirname(files.configFile))
@@ -367,7 +449,11 @@ test('invalid updates leave persisted configuration and externally owned credent
   assert.equal((await rejected.text()).includes('SYNTHETIC'), false)
   assert.equal(await readFile(files.configFile, 'utf8'), before)
   assert.deepEqual(await readdir(path.dirname(files.configFile)), contents)
-  const body = profile({ previous_id: 'primary', api_key: 'Custom SYNTHETIC-NEW' })
+  const body = profile({
+    previous_id: 'primary',
+    api_key: 'Custom SYNTHETIC-NEW',
+    base_url: 'https://other.example.invalid/api',
+  })
   delete body.response
   assert.equal((await current.request('/api/provider', body)).status, 200)
   assert.equal(await readFile(external, 'utf8'), 'Custom SYNTHETIC-EXTERNAL')
@@ -396,6 +482,49 @@ test('multiple profiles can be selected as default without modifying the other p
   assert.equal((await current.request('/api/cancel', {})).status, 200)
   assert.equal((await current.outcome).status, 'cancelled')
   assert.equal((await settingsHealth(files)).status, 'configured')
+})
+
+test('settings cap exact serialized UTF-8 bytes and preserve config and keys when save or default exceeds it', async t => {
+  const files = await fixture(t)
+  const current = await session(t, files)
+  assert.equal((await current.request('/api/provider', profile())).status, 200)
+  assert.equal(
+    (
+      await current.request(
+        '/api/provider',
+        profile({ id: 'secondary', api_key: '', auth: { mode: 'none' } })
+      )
+    ).status,
+    200
+  )
+  const config = await loadConfig(files)
+  config.padding = ''
+  const available = MAX_CONFIG_BYTES - Buffer.byteLength(`${JSON.stringify(config, null, 2)}\n`)
+  config.padding = '界'.repeat(Math.floor(available / 3)) + 'x'.repeat(available % 3)
+  await writeFile(files.configFile, JSON.stringify(config))
+  assert.equal((await current.request('/api/default', { provider: 'primary' })).status, 200)
+  const before = await readFile(files.configFile, 'utf8')
+  assert.equal(Buffer.byteLength(before), MAX_CONFIG_BYTES)
+  const contents = await readdir(path.dirname(files.configFile))
+  const credentialFile = config.providers.primary.auth.value_file
+  for (const [route, body, field] of [
+    [
+      '/api/provider',
+      profile({ previous_id: 'primary', name: 'Primary search!', api_key: 'SYNTHETIC-NEW' }),
+      'id',
+    ],
+    ['/api/default', { provider: 'secondary' }, 'provider'],
+  ]) {
+    const response = await current.request(route, body)
+    assert.equal(response.status, 400)
+    const { error } = await response.json()
+    assert.equal(error.field, field)
+    assert.equal(error.reason, 'config_too_large')
+    assert.equal(await readFile(files.configFile, 'utf8'), before)
+    assert.deepEqual(await readdir(path.dirname(files.configFile)), contents)
+    assert.equal((await readFile(credentialFile, 'utf8')).trim(), 'Custom SYNTHETIC-SECRET')
+    assert.equal((await resolveProvider(await loadConfig(files))).id, 'primary')
+  }
 })
 
 test('settings reject forged host, origin, token and oversized bodies without leaking session tokens', async t => {
@@ -429,6 +558,33 @@ test('settings reject forged host, origin, token and oversized bodies without le
     request.end()
   })
   assert.equal(hostStatus, 403)
+  for (const contentType of ['Application/JSON', 'application/json ; charset=utf-8']) {
+    const response = await current.request(
+      '/api/default',
+      { provider: 'missing' },
+      { 'Content-Type': contentType }
+    )
+    assert.equal(response.status, 400)
+    assert.equal((await response.json()).error.reason, 'provider_missing')
+  }
+  for (const contentType of ['text/plain', 'application/jsonp']) {
+    const response = await current.request('/api/provider', profile(), {
+      'Content-Type': contentType,
+    })
+    assert.equal(response.status, 400)
+    assert.equal((await response.json()).error.reason, 'json_invalid')
+  }
+  const malformed = await fetch(`${current.origin}/api/provider`, {
+    method: 'POST',
+    headers: {
+      Origin: current.origin,
+      'X-Search-Settings-Token': current.token,
+      'Content-Type': 'Application/JSON ; charset=utf-8',
+    },
+    body: '{',
+  })
+  assert.equal(malformed.status, 400)
+  assert.equal((await malformed.json()).error.reason, 'json_invalid')
   const huge = await current.request('/api/provider', { value: 'SYNTHETIC'.repeat(10_000) })
   assert.equal(huge.status, 400)
   assert.equal((await huge.text()).includes('SYNTHETIC'), false)

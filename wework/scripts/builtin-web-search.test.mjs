@@ -213,99 +213,211 @@ function editField(window, field, id, value, event = 'input') {
 }
 
 test('search settings preserve invalid drafts and keep saved credentials write-only across reopening', async () => {
-  await withSettingsPage(async ({ window, field, reopen, filename, original }) => {
-    const key = 'SYNTHETIC-SEARCH-HEADER-CREDENTIAL'
-    editField(window, field, 'auth_mode', 'header', 'change')
-    editField(window, field, 'auth_header', 'Authorization')
-    editField(window, field, 'api_key', key)
-    editField(window, field, 'name', 'Updated primary')
-    editField(window, field, 'extra_params', '{"format":')
-    field('advanced').open = false
-    const invalid = observeSettings(
-      window,
-      () =>
-        field('extra_params').getAttribute('aria-invalid') === 'true' &&
-        field('advanced').open &&
-        window.document.activeElement === field('extra_params') &&
-        !field('save').disabled,
-      'focus invalid JSON and retain the unsaved profile'
-    )
-    field('save').click()
-    await invalid
-    expect(field('api_key').value).toBe(key)
-    expect(field('name').value).toBe('Updated primary')
-    expect(await readFile(filename, 'utf8')).toBe(original)
-    expect(window.document.body.textContent).not.toContain(key)
+  await withSettingsPage(
+    async ({ window, field, reopen, filename, original }) => {
+      const initial = JSON.parse(original)
+      const key = 'SYNTHETIC-SEARCH-HEADER-CREDENTIAL'
+      editField(window, field, 'base_url', 'ftp://search.example.org/search')
+      const invalidUrl = observeSettings(
+        window,
+        () => field('base_url').getAttribute('aria-invalid') === 'true' && !field('save').disabled,
+        'associate the endpoint error with its persistent hint'
+      )
+      field('save').click()
+      await invalidUrl
+      expect(field('base_url').getAttribute('aria-describedby')).toBe('url-hint status')
+      editField(window, field, 'base_url', 'https://search.example.org/search')
+      expect(field('base_url').hasAttribute('aria-invalid')).toBe(false)
+      expect(field('base_url').getAttribute('aria-describedby')).toBe('url-hint')
 
-    editField(window, field, 'extra_params', '{"format":"compact","offset":0}')
-    const saved = observeSettings(
-      window,
-      () => field('api_key').value === '' && !field('save').disabled,
-      'save the private credential and clear its input'
-    )
-    field('save').click()
-    await saved
-    const config = JSON.parse(await readFile(filename, 'utf8'))
-    const provider = config.providers.primary
-    expect(provider.name).toBe('Updated primary')
-    expect(provider.auth.mode).toBe('header')
-    expect(provider.auth.header).toBe('Authorization')
-    expect((await readFile(provider.auth.value_file, 'utf8')).trim()).toBe(key)
-    expect(JSON.stringify(config)).not.toContain(key)
-    expect(provider.request.extra_params).toEqual({ format: 'compact', offset: 0 })
+      editField(window, field, 'auth_mode', 'header', 'change')
+      const missingKey = observeSettings(
+        window,
+        () => field('api_key').getAttribute('aria-invalid') === 'true' && !field('save').disabled,
+        'associate a missing credential with its persistent hint'
+      )
+      field('save').click()
+      await missingKey
+      expect(field('api_key').getAttribute('aria-describedby')).toBe('key-hint status')
+      field('add').click()
+      expect(field('api_key').getAttribute('aria-describedby')).toBe('key-hint')
+      editField(window, field, 'profile', 'primary', 'change')
+      expect(field('api_key').hasAttribute('aria-invalid')).toBe(false)
+      expect(field('api_key').getAttribute('aria-describedby')).toBe('key-hint')
+      editField(window, field, 'auth_header', 'Authorization')
+      editField(window, field, 'api_key', key)
+      editField(window, field, 'name', 'Updated primary')
+      editField(window, field, 'extra_params', '{"format":')
+      field('advanced').open = false
+      const invalid = observeSettings(
+        window,
+        () =>
+          field('extra_params').getAttribute('aria-invalid') === 'true' &&
+          field('advanced').open &&
+          window.document.activeElement === field('extra_params') &&
+          !field('save').disabled,
+        'focus invalid JSON and retain the unsaved profile'
+      )
+      field('save').click()
+      await invalid
+      expect(field('api_key').value).toBe(key)
+      expect(field('name').value).toBe('Updated primary')
+      expect(await readFile(filename, 'utf8')).toBe(original)
+      expect(window.document.body.textContent).not.toContain(key)
+      expect(field('replace-response-field').hidden).toBe(false)
+      expect(field('response-mapping').disabled).toBe(true)
+      expect(field('items_path').value).toBe('')
 
-    const reopened = await reopen({ reload: true })
-    expect(reopened.field('profile').value).toBe('primary')
-    expect(reopened.window.location.hash).toBe('')
-    expect(reopened.field('api_key').value).toBe('')
-    expect(reopened.field('name').value).toBe('Updated primary')
-    expect(reopened.field('auth_mode').value).toBe('header')
-    expect(reopened.window.document.body.textContent).not.toContain(key)
-    editField(reopened.window, reopened.field, 'name', 'Reopened primary')
-    const resaved = observeSettings(
-      reopened.window,
-      () =>
-        !reopened.field('save').disabled &&
-        /Reopened primary/.test(reopened.field('profile').selectedOptions[0]?.textContent ?? ''),
-      'save a reopened profile while retaining its credential'
-    )
-    reopened.field('save').click()
-    await resaved
-    const updated = JSON.parse(await readFile(filename, 'utf8')).providers.primary
-    expect(updated.name).toBe('Reopened primary')
-    expect(updated.auth.value_file).toBe(provider.auth.value_file)
-    expect((await readFile(updated.auth.value_file, 'utf8')).trim()).toBe(key)
-    expect(JSON.stringify({ ...reopened.window.sessionStorage })).not.toContain(key)
-    const cancelled = observeSettings(
-      reopened.window,
-      () =>
-        reopened.field('cancel').disabled &&
-        /closed|已关闭/.test(reopened.field('status').textContent),
-      'clear the retained session authentication after explicit cancellation'
-    )
-    reopened.field('cancel').click()
-    await cancelled
-    expect(reopened.window.sessionStorage.getItem('wework-web-search-settings-token')).toBeNull()
-  })
+      editField(window, field, 'extra_params', '{"format":"compact","offset":0}')
+      editField(window, field, 'query_param', 'search')
+      const saved = observeSettings(
+        window,
+        () => field('api_key').value === '' && !field('save').disabled,
+        'save the private credential and clear its input'
+      )
+      field('save').click()
+      await saved
+      const config = JSON.parse(await readFile(filename, 'utf8'))
+      const provider = config.providers.primary
+      expect(provider.name).toBe('Updated primary')
+      expect(provider.auth.mode).toBe('header')
+      expect(provider.auth.header).toBe('Authorization')
+      expect((await readFile(provider.auth.value_file, 'utf8')).trim()).toBe(key)
+      expect(JSON.stringify(config)).not.toContain(key)
+      expect(provider.request.extra_params).toEqual({ format: 'compact', offset: 0 })
+      expect(provider.request.query_param).toBe('search')
+      expect(provider.response).toEqual(initial.providers.primary.response)
+      expect(field('api_key').getAttribute('aria-describedby')).toBe('key-hint')
+      expect(field('base_url').getAttribute('aria-describedby')).toBe('url-hint')
+
+      const reopened = await reopen({ reload: true })
+      expect(reopened.field('profile').value).toBe('primary')
+      expect(reopened.window.location.hash).toBe('')
+      expect(reopened.field('api_key').value).toBe('')
+      expect(reopened.field('name').value).toBe('Updated primary')
+      expect(reopened.field('auth_mode').value).toBe('header')
+      expect(reopened.window.document.body.textContent).not.toContain(key)
+      editField(reopened.window, reopened.field, 'name', 'Reopened primary')
+      const resaved = observeSettings(
+        reopened.window,
+        () =>
+          !reopened.field('save').disabled &&
+          /Reopened primary/.test(reopened.field('profile').selectedOptions[0]?.textContent ?? ''),
+        'save a reopened profile while retaining its credential'
+      )
+      reopened.field('save').click()
+      await resaved
+      const updated = JSON.parse(await readFile(filename, 'utf8')).providers.primary
+      expect(updated.name).toBe('Reopened primary')
+      expect(updated.auth.value_file).toBe(provider.auth.value_file)
+      expect((await readFile(updated.auth.value_file, 'utf8')).trim()).toBe(key)
+      expect(JSON.stringify({ ...reopened.window.sessionStorage })).not.toContain(key)
+
+      reopened.field('replace_response').click()
+      expect(reopened.field('response-mapping').disabled).toBe(false)
+      expect(reopened.field('items_path').value).toBe('results')
+      editField(reopened.window, reopened.field, 'items_path', 'replacement.items')
+      reopened.field('discard').click()
+      expect(reopened.field('replace_response').checked).toBe(false)
+      expect(reopened.field('response-mapping').disabled).toBe(true)
+      expect(JSON.parse(await readFile(filename, 'utf8')).providers.primary.response).toEqual(
+        initial.providers.primary.response
+      )
+
+      reopened.field('replace_response').click()
+      editField(reopened.window, reopened.field, 'items_path', 'replacement.items')
+      reopened.field('add').click()
+      editField(reopened.window, reopened.field, 'profile', 'primary', 'change')
+      expect(reopened.field('replace_response').checked).toBe(true)
+      expect(reopened.field('response-mapping').disabled).toBe(false)
+      expect(reopened.field('items_path').value).toBe('replacement.items')
+      const replaced = observeSettings(
+        reopened.window,
+        () => reopened.field('replace-response-field').hidden && !reopened.field('save').disabled,
+        'replace only the explicitly selected redacted mapping after restoring a draft'
+      )
+      reopened.field('save').click()
+      await replaced
+      const replacedProfile = JSON.parse(await readFile(filename, 'utf8')).providers.primary
+      expect(replacedProfile.response).toEqual({
+        items_path: 'replacement.items',
+        fields: { title: 'title', url: 'url', snippet: 'snippet' },
+      })
+      expect(replacedProfile.request).toEqual(updated.request)
+      const cancelled = observeSettings(
+        reopened.window,
+        () =>
+          reopened.field('cancel').disabled &&
+          /closed|已关闭/.test(reopened.field('status').textContent),
+        'clear the retained session authentication after explicit cancellation'
+      )
+      reopened.field('cancel').click()
+      await cancelled
+      expect(reopened.window.sessionStorage.getItem('wework-web-search-settings-token')).toBeNull()
+    },
+    {
+      version: 1,
+      default_provider: 'primary',
+      providers: {
+        primary: {
+          name: 'Primary search',
+          adapter: 'generic_json',
+          base_url: 'https://search.example.org/search',
+          auth: { mode: 'none' },
+          request: { query_param: 'q', limit_param: 'limit' },
+          response: {
+            items_path: 'data.hits',
+            fields: { title: 'name', url: 'link', snippet: 'description' },
+            private_token: 'SYNTHETIC-PRIVATE-MAPPING',
+          },
+        },
+      },
+    }
+  )
 }, 10_000)
 
-test('cancelling search settings interrupts an in-flight real HTTP search and closes the page', async () => {
+test('search settings clear stale results after a real HTTP timeout and cancel an in-flight search', async () => {
   let started
   let aborted
+  let timeoutStarted
+  let timeoutAborted
   const requestStarted = new Promise(resolve => {
     started = resolve
   })
   const requestAborted = new Promise(resolve => {
     aborted = resolve
   })
+  const timeoutRequestStarted = new Promise(resolve => {
+    timeoutStarted = resolve
+  })
+  const timeoutRequestAborted = new Promise(resolve => {
+    timeoutAborted = resolve
+  })
   const sockets = new Set()
-  const server = createServer((_request, response) => {
+  const server = createServer((request, response) => {
+    const query = new URL(request.url, 'http://localhost').searchParams.get('q')
+    if (query === 'success') {
+      response.writeHead(200, { 'Content-Type': 'application/json' })
+      response.end(
+        JSON.stringify({
+          results: [
+            {
+              title: 'Earlier successful result',
+              url: 'https://example.org/earlier',
+              content: 'Earlier query',
+            },
+          ],
+        })
+      )
+      return
+    }
     response.once('close', () => {
-      if (!response.writableEnded) aborted()
+      if (!response.writableEnded) (query === 'timeout' ? timeoutAborted : aborted)()
     })
     response.writeHead(200, { 'Content-Type': 'application/json' })
     response.flushHeaders()
-    started()
+    if (query === 'timeout') timeoutStarted()
+    else started()
   })
   server.on('connection', socket => {
     sockets.add(socket)
@@ -319,6 +431,31 @@ test('cancelling search settings interrupts an in-flight real HTTP search and cl
     await withSettingsPage(
       async ({ window, field }) => {
         // This protocol integration check uses a real local HTTP transport.
+        editField(window, field, 'test_query', 'success')
+        const succeeded = observeSettings(
+          window,
+          () => field('results').querySelector('a') && !field('test').disabled,
+          'render the successful query result before the next test'
+        )
+        field('test').click()
+        await succeeded
+        expect(field('results').querySelector('a').href).toBe('https://example.org/earlier')
+
+        editField(window, field, 'test_query', 'timeout')
+        const timedOut = observeSettings(
+          window,
+          () => field('status').dataset.error === 'true' && !field('test').disabled,
+          'report the second query timeout without retaining the earlier links'
+        )
+        field('test').click()
+        expect(field('results').children.length).toBe(0)
+        await waitForSearchEvent(timeoutRequestStarted, 'start the timeout query upstream')
+        await timedOut
+        await waitForSearchEvent(timeoutRequestAborted, 'abort the timed-out upstream response')
+        expect(field('status').textContent).toMatch(/timed out|超时/)
+        expect(field('results').children.length).toBe(0)
+
+        editField(window, field, 'test_query', 'cancel')
         const searching = observeSettings(
           window,
           () => field('editor').disabled && !field('cancel').disabled,
@@ -346,7 +483,7 @@ test('cancelling search settings interrupts an in-flight real HTTP search and cl
             adapter: 'searxng',
             base_url: `http://127.0.0.1:${server.address().port}/search`,
             auth: { mode: 'none' },
-            timeout_seconds: 30,
+            timeout_seconds: 1,
           },
         },
       }

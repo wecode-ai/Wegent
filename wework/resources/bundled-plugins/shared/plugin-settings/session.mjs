@@ -17,7 +17,7 @@ export function sendJson(response, status, value) {
 }
 
 export async function readBody(request, maximum = 64 * 1024) {
-  if (request.headers['content-type']?.split(';')[0] !== 'application/json') {
+  if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     throw new SettingsRequestError('invalid_request', 'json_invalid')
   }
   const chunks = []

@@ -4,6 +4,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
   SearchError,
+  MAX_CONFIG_BYTES,
   configPath,
   configStatus,
   containsPrivateFields,
@@ -118,8 +119,8 @@ async function publicConfig(configFile, current) {
       },
       request: containsPrivateFields(provider?.request) ? null : (provider?.request ?? null),
       response: containsPrivateFields(provider?.response) ? null : (provider?.response ?? null),
-      mapping_redacted:
-        containsPrivateFields(provider?.request) || containsPrivateFields(provider?.response),
+      request_redacted: containsPrivateFields(provider?.request),
+      response_redacted: containsPrivateFields(provider?.response),
       configured: configured.has(id),
     })),
     examples: exampleConfig.providers,
@@ -189,6 +190,13 @@ async function saveProvider(body, configFile) {
   const previous = update.previousId ? config.providers[update.previousId] : null
   const provider = { ...previous, ...update.provider }
   if (update.provider.auth.mode !== 'none' && !update.key) {
+    const previousUrl = safeUrl(previous)
+    if (
+      previous &&
+      (!previousUrl || new URL(previousUrl).origin !== new URL(provider.base_url).origin)
+    ) {
+      throw invalid('api_key', 'credential_origin_changed')
+    }
     for (const key of ['value_file', 'value_env']) {
       if (previous?.auth?.[key]) provider.auth[key] = previous.auth[key]
     }
@@ -213,7 +221,7 @@ async function saveProvider(body, configFile) {
     if (!config.default_provider || config.default_provider === update.previousId)
       config.default_provider = update.id
     await resolveProvider(config, update.id)
-    await persistConfig(configFile, config)
+    await persistSearchConfig(configFile, config, 'id')
   } catch (failure) {
     if (credentialFile) await unlink(credentialFile).catch(() => {})
     throw failure
@@ -228,12 +236,20 @@ async function saveProvider(body, configFile) {
   return publicConfig(configFile, config)
 }
 
+function persistSearchConfig(configFile, config, field) {
+  return persistConfig(configFile, config, contents => {
+    if (Buffer.byteLength(contents, 'utf8') > MAX_CONFIG_BYTES) {
+      throw invalid(field, 'config_too_large')
+    }
+  })
+}
+
 async function setDefault(body, configFile) {
   const provider = text(body?.provider, 'provider', 128)
   const config = await loadConfig({ configFile })
   await resolveProvider(config, provider)
   config.default_provider = provider
-  await persistConfig(configFile, config)
+  await persistSearchConfig(configFile, config, 'provider')
   return publicConfig(configFile, config)
 }
 

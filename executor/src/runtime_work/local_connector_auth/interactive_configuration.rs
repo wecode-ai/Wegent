@@ -84,79 +84,99 @@ fn failed() -> AppIpcError {
     )
 }
 
+#[cfg(test)]
 pub(crate) async fn open(
     root: &Path,
     command: &[String],
     timeout_seconds: u64,
 ) -> Result<Value, AppIpcError> {
-    let root = root.canonicalize().map_err(|_| failed())?;
     loop {
-        let (reply, response) = oneshot::channel();
-        let mut first = Some(reply);
-        let existing = {
-            let mut sessions = sessions()
-                .lock()
-                .expect("configuration session registry should not be poisoned");
-            // Registration and marketplace draining use the same lock ordering as browser auth.
-            super::marketplace_auth()
-                .lock()
-                .unwrap()
-                .check_removal(&root)?;
-            if let Some(session) = sessions.get(&root) {
-                Some(session.clone())
-            } else {
-                let identity = Uuid::new_v4();
-                let (requests, receiver) = mpsc::channel(1);
-                let (cancel, cancellation) = watch::channel(false);
-                let (phase, state) = watch::channel(Phase::Running);
-                sessions.insert(
-                    root.clone(),
-                    Session {
-                        identity,
-                        requests,
-                        cancel,
-                        phase: state,
-                    },
-                );
-                tokio::spawn(supervise(
-                    Registration {
-                        root: root.clone(),
-                        identity,
-                        phase,
-                    },
-                    command.to_vec(),
-                    timeout_seconds,
-                    receiver,
-                    cancellation,
-                    first.take().unwrap(),
-                ));
-                None
-            }
-        };
-        if let Some(mut existing) = existing {
-            let running = *existing.phase.borrow() == Phase::Running;
-            if !running {
-                if closed_normally(&mut existing.phase).await {
-                    continue;
-                }
-                return Err(failed());
-            }
-            let sent = tokio::time::timeout(
-                Duration::from_secs(timeout_seconds),
-                existing.requests.send(first.take().unwrap()),
-            )
-            .await;
-            match sent {
-                Ok(Ok(())) => {}
-                Ok(Err(_)) if closed_normally(&mut existing.phase).await => continue,
-                _ => return Err(failed()),
-            }
+        if let Some(result) = open_selected(
+            root,
+            command,
+            timeout_seconds,
+            super::configuration_generation(),
+        )
+        .await?
+        {
+            return Ok(result);
         }
-        match response.await.map_err(|_| failed())? {
-            OpenReply::Opened => return Ok(json!({"status":"opened"})),
-            OpenReply::Restart => continue,
-            OpenReply::Failed => return Err(failed()),
+    }
+}
+
+pub(crate) async fn open_selected(
+    root: &Path,
+    command: &[String],
+    timeout_seconds: u64,
+    generation: u64,
+) -> Result<Option<Value>, AppIpcError> {
+    let root = root.canonicalize().map_err(|_| failed())?;
+    let (reply, response) = oneshot::channel();
+    let mut first = Some(reply);
+    let existing = {
+        let mut sessions = sessions()
+            .lock()
+            .expect("configuration session registry should not be poisoned");
+        // Registration and marketplace draining use the same lock ordering as browser auth.
+        let auth = super::marketplace_auth().lock().unwrap();
+        auth.check_removal(&root)?;
+        if auth.mutation_generation != generation {
+            return Ok(None);
         }
+        if let Some(session) = sessions.get(&root) {
+            Some(session.clone())
+        } else {
+            let identity = Uuid::new_v4();
+            let (requests, receiver) = mpsc::channel(1);
+            let (cancel, cancellation) = watch::channel(false);
+            let (phase, state) = watch::channel(Phase::Running);
+            sessions.insert(
+                root.clone(),
+                Session {
+                    identity,
+                    requests,
+                    cancel,
+                    phase: state,
+                },
+            );
+            tokio::spawn(supervise(
+                Registration {
+                    root: root.clone(),
+                    identity,
+                    phase,
+                },
+                command.to_vec(),
+                timeout_seconds,
+                receiver,
+                cancellation,
+                first.take().unwrap(),
+            ));
+            None
+        }
+    };
+    if let Some(mut existing) = existing {
+        let running = *existing.phase.borrow() == Phase::Running;
+        if !running {
+            if closed_normally(&mut existing.phase).await {
+                return Ok(None);
+            }
+            return Err(failed());
+        }
+        let sent = tokio::time::timeout(
+            Duration::from_secs(timeout_seconds),
+            existing.requests.send(first.take().unwrap()),
+        )
+        .await;
+        match sent {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) if closed_normally(&mut existing.phase).await => return Ok(None),
+            _ => return Err(failed()),
+        }
+    }
+    match response.await.map_err(|_| failed())? {
+        OpenReply::Opened => Ok(Some(json!({"status":"opened"}))),
+        OpenReply::Restart => Ok(None),
+        OpenReply::Failed => Err(failed()),
     }
 }
 
@@ -273,12 +293,20 @@ impl Process {
         Ok(())
     }
 
-    async fn reopen(&mut self, timeout_seconds: u64) -> Result<(), AppIpcError> {
+    async fn reopen(&mut self, timeout_seconds: u64) -> Result<Status, AppIpcError> {
         tokio::time::timeout(Duration::from_secs(timeout_seconds), async {
             let input = self.input.as_mut().ok_or_else(failed)?;
-            input.write_all(b"open\n").await.map_err(|_| failed())?;
-            input.flush().await.map_err(|_| failed())?;
-            self.acknowledge().await
+            let sent = async {
+                input.write_all(b"open\n").await?;
+                input.flush().await
+            }
+            .await;
+            // A live child may close normally while this open request is being written.
+            let status = read_status(&mut self.output).await?;
+            if status == Status::Opened && sent.is_err() {
+                return Err(failed());
+            }
+            Ok(status)
         })
         .await
         .map_err(|_| failed())?
@@ -336,7 +364,9 @@ impl Process {
         tokio::select! {
             biased;
             _ = cancelled(cancel) => Err(failed()),
-            result = self.reopen(timeout_seconds) => result.map(|()| None),
+            result = self.reopen(timeout_seconds) => result.map(|status| {
+                (status != Status::Opened).then_some(status)
+            }),
         }
     }
 
