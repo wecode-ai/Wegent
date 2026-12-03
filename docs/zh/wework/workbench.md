@@ -273,7 +273,7 @@ macOS 预置包含 VS Code、VSCodium、Cursor、Zed、Neovide、Emacs、MacVim�
 
 Windows 预置包含 VS Code、VSCodium、Cursor、Zed、Neovide、Emacs、Sublime Text、Windsurf、IntelliJ IDEA、PyCharm、WebStorm、GoLand、CLion、Rider、PhpStorm、Android Studio、Visual Studio 2022、EditPlus、Windows Terminal、CMD、PowerShell 和资源管理器。MacVim 仅适用于 macOS。Linux 桌面版只提供文件管理器入口，不提供其它预置编辑器或终端。
 
-Rex 会话使用 `[Wework]<项目名> (<路径短哈希>)` 命名，短哈希取规范化工作路径 SHA-256 的前 6 位，用于区分同名项目，每个工作路径复用各自的会话。首次打开工作区时，Wework 通过 `rex new <名称> --cwd <目录>` 创建会话，再次打开同一工作区时会复用已有会话，不再重复创建。随后使用官方 `session.select` 客户端动作切换到该会话和窗口。Rex 需要在“设置 → 通用”中开启**远程控制**，否则 Wework 会保留已创建的会话并提示如何开启。其它预置工具使用各应用稳定的打开路径方式。纯终端 TUI 工具（如 `nvim`、`hx`、`vim`）需要终端宿主，当前不作为打开方式提供。
+预置工具使用各应用稳定的打开路径方式。纯终端 TUI 工具（如 `nvim`、`hx` 和 `vim`）需要终端宿主，当前不作为打开方式提供。
 
 右侧工作区用于浏览项目文件、预览内容和审核变更。多目录项目会在文件标签中显示文件夹选择器；切换文件夹只改变文件树和预览根目录，不会改变任务、终端或对话使用的执行目录。
 

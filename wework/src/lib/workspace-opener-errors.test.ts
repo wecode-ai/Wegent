@@ -33,7 +33,7 @@ describe('workspace opener error messages', () => {
     ).toBe('workbench.workspace_opener_target_missing')
   })
 
-  test('keeps target-missing guidance when the target path matches Rex wording', () => {
+  test('keeps target-missing guidance when the target path matches app wording', () => {
     expect(
       workspaceOpenerErrorMessage(
         new Error('Workspace target not found: /workspace/Remote Control/readme.md'),
@@ -43,7 +43,7 @@ describe('workspace opener error messages', () => {
     ).toBe('workbench.workspace_opener_target_missing')
   })
 
-  test('keeps target-missing guidance when the path matches Rex CLI wording', () => {
+  test('keeps target-missing guidance when the path matches launcher wording', () => {
     expect(
       workspaceOpenerErrorMessage(
         new Error('Workspace target not found: /work/rex cli was not found/readme.md'),
@@ -59,35 +59,5 @@ describe('workspace opener error messages', () => {
     )
     expect(workspaceOpenerShortcutErrorMessage(undefined, translate)).toBeUndefined()
     expect(workspaceOpenerShortcutErrorMessage('raw host error', translate)).toBe('raw host error')
-  })
-
-  test('explains when Rex cannot identify the target app client', () => {
-    expect(
-      workspaceOpenerErrorMessage(
-        new Error('Rex app client is ambiguous: multiple Rex app clients are connected'),
-        'Rex',
-        translate
-      )
-    ).toBe('workbench.workspace_opener_rex_client_ambiguous')
-  })
-
-  test('explains how to recover when Rex cannot activate its new session', () => {
-    expect(
-      workspaceOpenerErrorMessage(
-        new Error('Rex session activation failed: Rex.app is not accepting actions'),
-        'Rex',
-        translate
-      )
-    ).toBe('workbench.workspace_opener_rex_activation_failed')
-  })
-
-  test('explains how to recover when Rex server discovery fails', () => {
-    expect(
-      workspaceOpenerErrorMessage(
-        new Error('Rex server is not available: whoami failed'),
-        'Rex',
-        translate
-      )
-    ).toBe('workbench.workspace_opener_rex_server_unavailable')
   })
 })

@@ -161,16 +161,7 @@ export function WorkspaceOpenersSettingsPage() {
             <span data-testid={`workspace-opener-label-${opener.id}`}>{label}</span>
           </span>
         }
-        description={
-          opener.id === 'rex' ? (
-            <span className="grid min-h-8 gap-0.5 pl-10 pt-1.5 leading-4">
-              <span>{t('workbench.workspace_openers_rex_remote_control_hint')}</span>
-              <span>{t('workbench.workspace_openers_rex_session_hint')}</span>
-            </span>
-          ) : (
-            <span className="block min-h-8 pl-10 pt-1.5" aria-hidden="true" />
-          )
-        }
+        description={<span className="block min-h-8 pl-10 pt-1.5" aria-hidden="true" />}
       >
         <div className="flex items-center gap-1">
           {canReorder && (

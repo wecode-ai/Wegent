@@ -3,7 +3,6 @@ import { access, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promis
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join } from 'node:path'
 import { promisify } from 'node:util'
-import { launchMacRexWorkspace } from './rex-workspace-openers.js'
 import { createLazyWindowsShortcutDiscovery } from './windows-shortcut-discovery.js'
 
 const execFileAsync = promisify(execFile)
@@ -542,13 +541,6 @@ export async function openLocalWorkspace(
     const applicationPath = opener ? await resolveMacApplication(opener) : null
     if (!applicationPath) {
       throw new Error(`Workspace opener ${openerId} is not installed`)
-    }
-    if (openerId === 'rex') {
-      await launchMacRexWorkspace(applicationPath, workspacePath, {
-        launchApplication: launchMacApplication,
-        pathExists,
-      })
-      return
     }
     await launchMacApplication(applicationPath, workspacePath)
     return
