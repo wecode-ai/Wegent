@@ -226,6 +226,7 @@ export function LocalHarnessSessionRow({
       <ControlButton
         variant="unstyled"
         type="button"
+        data-sidebar-shortcut-task={onOpen ? true : undefined}
         data-testid={`local-harness-session-row-${session.sessionId}`}
         onClick={() => onOpen?.(session.sessionId)}
         aria-current={selected ? 'page' : undefined}
