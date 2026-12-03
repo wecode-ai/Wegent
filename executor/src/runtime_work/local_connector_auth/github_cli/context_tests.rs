@@ -1,5 +1,5 @@
 use super::*;
-use std::{os::unix::fs::PermissionsExt, path::Path};
+use std::{os::unix::fs::symlink, path::Path};
 
 const CASE_ENV: &str = "WEGENT_GITHUB_CONTEXT_TEST_CASE";
 const FIXTURE_ENV: &str = "WEGENT_GITHUB_CONTEXT_FIXTURE";
@@ -124,42 +124,10 @@ async fn authentication_operations_keep_their_initial_profile_during_sync() {
         let bin = root.join("bin");
         fs::create_dir_all(&bin).unwrap();
         fs::create_dir_all(root.join("native")).unwrap();
-        let gh = bin.join("gh");
-        fs::write(&gh, r#"#!/bin/sh
-root=$WEGENT_GITHUB_CONTEXT_FIXTURE
-printf '%s|%s\n' "$1 $2" "$GH_CONFIG_DIR" >> "$root/calls"
-barrier() {
-  : > "$root/entered"
-  while [ ! -f "$root/release" ]; do sleep 0.01; done
-}
-case "$1 $2" in
-  'api user')
-    if [ "$WEGENT_GITHUB_CONTEXT_TEST_CASE" = initial_health ]; then barrier; fi
-    test -f "$GH_CONFIG_DIR/ready" || exit 4 ;;
-  'config get')
-    if [ ! -f "$GH_CONFIG_DIR/active" ]; then
-      printf 'could not find key "user"\n' >&2; exit 1
-    fi
-    if [ "$WEGENT_GITHUB_CONTEXT_TEST_CASE" = logout ] && [ ! -f "$root/entered" ]; then barrier; fi
-    printf 'review-user\n'
-    ;;
-  'auth logout')
-    rm "$GH_CONFIG_DIR/active"
-    : > "$GH_CONFIG_DIR/logout-written"
-    ;;
-  'auth login')
-    printf '! First copy your one-time code: ABCD-1234\nOpen this URL to continue in your web browser: https://github.com/login/device\n' >&2
-    if [ "$WEGENT_GITHUB_CONTEXT_TEST_CASE" = login_verification ]; then
-      barrier
-    else
-      : > "$GH_CONFIG_DIR/ready"
-    fi
-    : > "$GH_CONFIG_DIR/login-written"
-    ;;
-  *) exit 99 ;;
-esac
-"#).unwrap();
-        fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
+        // Parallel forks can retain a fresh script's writer and cause ETXTBSY.
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/github-cli-context.sh");
+        symlink(fixture, bin.join("gh")).unwrap();
         let mut child = Command::new(env::current_exe().unwrap());
         child
             .args(["--exact", "runtime_work::local_connector_auth::github_cli::context_tests::authentication_operations_keep_their_initial_profile_during_sync"])
