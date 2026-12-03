@@ -619,7 +619,7 @@ fn improved(outcomes: &[Preference]) -> bool {
 }
 
 impl RuntimeWorkRpcHandler {
-    pub(super) fn run_stand_in_learning(&self, payload: Value) -> Result<Value, AppIpcError> {
+    pub(super) async fn run_stand_in_learning(&self, payload: Value) -> Result<Value, AppIpcError> {
         let user = super::runtime_owner::runtime_user(&payload)?;
         self.verify_local_stand_in_owner(user)?;
         let role_id = match payload.get("roleId") {
@@ -655,11 +655,12 @@ impl RuntimeWorkRpcHandler {
                 return Ok(json!({"status":"already_evaluated"}))
             }
         };
+        let model = self.prepare_learning_model(user, &role).await?;
         let handler = self.clone();
         tokio::spawn(async move {
             let _guard = guard;
             if let Err(error) = handler
-                .evaluate_stand_in_role(None, &store, &settings, &role, samples, evidence)
+                .evaluate_stand_in_role(None, &store, &settings, &role, (samples, evidence), model)
                 .await
             {
                 log_executor_event("Manual stand-in evaluation failed", &[("code", error.code)]);
@@ -743,8 +744,17 @@ impl RuntimeWorkRpcHandler {
         if let TrainingSelection::Ready { samples, evidence } =
             Self::select_stand_in_training(store, settings, role)?
         {
-            self.evaluate_stand_in_role(Some(run), store, settings, role, samples, evidence)
-                .await?;
+            let (user, _, _, _) = Self::training_identity(settings, role)?;
+            let model = self.prepare_learning_model(user, role).await?;
+            self.evaluate_stand_in_role(
+                Some(run),
+                store,
+                settings,
+                role,
+                (samples, evidence),
+                model,
+            )
+            .await?;
         }
         Ok(())
     }
@@ -796,24 +806,24 @@ impl RuntimeWorkRpcHandler {
         Ok((user, version, role_id, device))
     }
 
-    async fn evaluate_stand_in_role(
+    pub(super) async fn prepare_learning_model(
         &self,
-        scheduled_run: Option<&AutomationRun>,
-        store: &LocalTaskStore,
-        settings: &Value,
+        user: i64,
         role: &Value,
-        samples: Samples,
-        evidence: Value,
-    ) -> Result<(), AppIpcError> {
-        let (user, version, role_id, device) = Self::training_identity(settings, role)?;
+    ) -> Result<ExecutionRequest, AppIpcError> {
         let mut config = json!({"model":role["model"],"modelOptions":role["modelOptions"],"userId":user,"teamRef":role["teamRef"]});
-        if role_id == "@primary" {
-            config["reviewModel"] = role["reviewModel"].clone();
-        }
+        let selection = if role["selfLearningModel"].is_object() {
+            &role["selfLearningModel"]
+        } else if role["id"] == "@primary" {
+            &role["reviewModel"]
+        } else {
+            &Value::Null
+        };
+        super::stand_in_agent::apply_background_model(&mut config, selection);
         let payload = self
-            .prepare_stand_in_review_execution(
+            .prepare_background_stand_in_execution(
                 json!({"message":"Evaluate role behavior"}),
-                &mut config,
+                &config,
             )
             .await?;
         let mut model = execution_request(&payload)
@@ -821,6 +831,19 @@ impl RuntimeWorkRpcHandler {
         self.apply_backend_connection(&mut model);
         model.use_ephemeral_codex_thread();
         model.extra.insert("enable_tools".into(), json!(false));
+        Ok(model)
+    }
+
+    async fn evaluate_stand_in_role(
+        &self,
+        scheduled_run: Option<&AutomationRun>,
+        store: &LocalTaskStore,
+        settings: &Value,
+        role: &Value,
+        (samples, evidence): (Samples, Value),
+        model: ExecutionRequest,
+    ) -> Result<(), AppIpcError> {
+        let (user, version, role_id, device) = Self::training_identity(settings, role)?;
         let evaluation = Evaluation {
             handler: self,
             store,

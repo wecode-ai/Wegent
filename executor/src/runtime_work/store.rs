@@ -708,13 +708,24 @@ impl RuntimeWorkStore {
     }
 
     pub fn is_deleted_archived_task_id(&self, task_id: &str) -> bool {
+        self.read_deleted_archived_ids(|ids| ids.contains_key(task_id))
+    }
+
+    pub(super) fn deleted_archived_ids(&self) -> std::collections::HashSet<String> {
+        self.read_deleted_archived_ids(|ids| ids.keys().cloned().collect())
+    }
+
+    fn read_deleted_archived_ids<T: Default>(
+        &self,
+        read: impl FnOnce(&HashMap<String, i64>) -> T,
+    ) -> T {
         self.refresh_index_from_disk_if_changed();
         let Some(mut index) = self.index.lock().ok() else {
-            return false;
+            return T::default();
         };
         let before_deleted_count = index.deleted_archived_task_ids.len();
         prune_deleted_archived_task_ids(&mut index.deleted_archived_task_ids, current_time_ms());
-        let deleted = index.deleted_archived_task_ids.contains_key(task_id);
+        let deleted = read(&index.deleted_archived_task_ids);
         let should_persist = index.deleted_archived_task_ids.len() != before_deleted_count;
         drop(index);
         if should_persist {

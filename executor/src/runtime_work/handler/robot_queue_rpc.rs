@@ -362,7 +362,11 @@ impl RuntimeWorkRpcHandler {
         if bound_ids.is_empty() {
             return;
         }
-        let links = self.collect_bound_links(&bound_ids).await;
+        let (links, _) = self
+            .collect_links_catalog(false, Some(CODEX_THREAD_LIST_MAX_ITEMS), |link| {
+                bound_ids.contains(&link.local_task_id)
+            })
+            .await;
         let observations = links
             .iter()
             .filter_map(|link| {

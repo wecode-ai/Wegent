@@ -845,17 +845,10 @@ fn payload_runtime_is_codex(payload: &Value) -> bool {
         .unwrap_or(true)
 }
 
-fn is_cached_codex_link_hidden(
-    link: &RuntimeTaskLink,
-    discovered_thread_ids: &HashSet<String>,
-) -> bool {
-    is_codex_runtime(&link.runtime)
-        && !link.running
-        && link
-            .thread_id
-            .as_ref()
-            .is_some_and(|thread_id| discovered_thread_ids.contains(thread_id))
-        && link.status != "archived"
+fn thread_already_listed(link: &RuntimeTaskLink, thread_ids: &HashSet<String>) -> bool {
+    link.thread_id
+        .as_ref()
+        .is_some_and(|id| thread_ids.contains(id))
 }
 
 fn is_claude_runtime(runtime: &str) -> bool {

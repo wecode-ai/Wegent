@@ -17,9 +17,11 @@ import type { MobileAssistant } from '@/domain/mobileAssistant'
 import { assistantDeviceWritable, findAssistantDevice } from '@/domain/mobileAssistant'
 import type { RuntimePermissionMode } from '@/services/runtimePermissionPreference'
 import type { RuntimeApi } from '@/services/runtimeApi'
-import type { DeviceInfo, RunnerModel } from '@/types/runtime'
+import type { DeviceInfo } from '@/types/runtime'
 import {
+  cloudRunnerModelIdentity,
   runnerModelIdentity,
+  type RunnerModelIdentity,
   runnerModelKey,
 } from '../../../packages/collaboration/src/agent-form/runnerRouting'
 import { ErrorNotice } from './errors/ErrorNotice'
@@ -71,6 +73,7 @@ export function AssistantProfileForm(props: Props) {
   const [avatar, setAvatar] = useState(props.avatar)
   const [preferences, setPreferences] = useState(assistant?.settings?.preferences ?? '')
   const [learning, setLearning] = useState(assistant?.settings?.selfLearningEnabled === true)
+  const [learningModel, setLearningModel] = useState(assistant?.settings?.selfLearningModel)
   const [detail, setDetail] = useState<'connections' | 'memory' | 'report' | null>(null)
   const [memories, setMemories] = useState<
     Awaited<ReturnType<RuntimeApi['assistantMemories']>>['items'] | null
@@ -83,7 +86,6 @@ export function AssistantProfileForm(props: Props) {
   const [model, setModel] = useState(assistant?.settings?.model)
   const [collaboration, setCollaboration] = useState(assistant?.settings?.collaboration)
   const [taskPermissions, setTaskPermissions] = useState(assistant?.settings?.taskPermissions)
-  const [catalog, setCatalog] = useState<RunnerModel[] | null>(null)
   const [error, setError] = useState<unknown>(null)
   const [saving, setSaving] = useState(false)
   const pending = useRef(false)
@@ -92,16 +94,6 @@ export function AssistantProfileForm(props: Props) {
   const canEditBehavior =
     writable && deviceId === assistant?.deviceId && Boolean(assistant?.settings)
   useEffect(() => setAvatar(props.avatar), [props.avatar])
-
-  const loadModels = async () => {
-    setError(null)
-    try {
-      const response = await api.assistantModels(deviceId)
-      setCatalog(response.models)
-    } catch (cause) {
-      setError(cause)
-    }
-  }
 
   const openDetail = async (next: typeof detail) => {
     const target = detail === next ? null : next
@@ -138,6 +130,9 @@ export function AssistantProfileForm(props: Props) {
           : {}),
         ...(learning !== (stored?.selfLearningEnabled === true)
           ? { selfLearningEnabled: learning }
+          : {}),
+        ...(learningModel !== stored?.selfLearningModel
+          ? { selfLearningModel: learningModel }
           : {}),
         ...(enabled !== (stored?.enabled ?? true) ? { enabled } : {}),
         ...((model && runnerModelKey(model)) !== (previousModel && runnerModelKey(previousModel))
@@ -324,25 +319,15 @@ export function AssistantProfileForm(props: Props) {
             )}
             <Text variant="titleMedium">运行环境</Text>
             <Text>工作区 · {assistant.settings?.workspace?.projectKey ?? '执行器默认'}</Text>
-            <Text>模型 · {model?.model_id ?? '执行器默认模型'}</Text>
-            {canEditBehavior && (
-              <GlassAction onPress={() => void loadModels()} testID="assistant-profile-models">
-                选择模型
-              </GlassAction>
-            )}
-            {catalog?.map(entry => (
-              <GlassAction
-                key={`${entry.runtime}:${entry.provider}:${entry.model_id}`}
-                selected={Boolean(model && runnerModelKey(model) === runnerModelKey(entry))}
-                onPress={() => {
-                  setModel(runnerModelIdentity(entry))
-                  setCatalog(null)
-                }}
-                testID={`assistant-profile-model-${entry.model_id}`}
-              >
-                {entry.label}
-              </GlassAction>
-            ))}
+            <AssistantModelField
+              key={`runtime-${deviceId}`}
+              api={api}
+              deviceId={deviceId}
+              editable={canEditBehavior}
+              value={model}
+              onChange={setModel}
+              onError={setError}
+            />
             <View style={styles.fieldRow}>
               <Text>接收项目事项</Text>
               <Switch
@@ -407,6 +392,16 @@ export function AssistantProfileForm(props: Props) {
                 testID="assistant-profile-learning"
               />
             </View>
+            <AssistantModelField
+              learning
+              key={deviceId}
+              api={api}
+              deviceId={deviceId}
+              editable={canEditBehavior}
+              value={learningModel?.model}
+              onChange={next => setLearningModel(next ? { model: next } : undefined)}
+              onError={setError}
+            />
             <GlassAction
               onPress={() => void openDetail('report')}
               testID="assistant-profile-learning-report"
@@ -477,6 +472,114 @@ function SettingsInput({
           style={[styles.input, multiline && styles.multiline, { color: colors.onBackground }]}
         />
       </LiquidGlassSurface>
+    </View>
+  )
+}
+
+function AssistantModelField({
+  api,
+  deviceId,
+  editable,
+  value,
+  onChange,
+  onError,
+  learning = false,
+}: {
+  api: RuntimeApi
+  deviceId: string
+  editable: boolean
+  value?: RunnerModelIdentity | null
+  onChange(value?: RunnerModelIdentity): void
+  onError(error: unknown): void
+  learning?: boolean
+}) {
+  type ModelEntry = { identity: RunnerModelIdentity; label: string }
+  const [nativeEntries, setNativeEntries] = useState<ModelEntry[]>()
+  const [cloudEntries, setCloudEntries] = useState<ModelEntry[]>()
+  const [open, setOpen] = useState(false)
+  const [status, setStatus] = useState<'idle' | 'loading' | 'ready' | 'failed'>('idle')
+  const loading = status === 'loading'
+  const entries = [...(nativeEntries ?? []), ...(cloudEntries ?? [])]
+  const load = async () => {
+    setOpen(true)
+    setStatus('loading')
+    onError(null)
+    const native = api.assistantModels(deviceId).then(({ models }) => {
+      setNativeEntries(
+        models
+          .filter(entry => !learning || entry.runtime === 'codex')
+          .map(entry => ({ identity: runnerModelIdentity(entry), label: entry.label }))
+      )
+    })
+    const cloud = learning
+      ? api.listModels().then(({ data }) => {
+          setCloudEntries(
+            data.flatMap(model => {
+              const identity = cloudRunnerModelIdentity(model, 'codex')
+              return identity ? [{ identity, label: model.displayName ?? model.name }] : []
+            })
+          )
+        })
+      : undefined
+    const reportFailure = (error: unknown) => {
+      onError(error)
+      return false
+    }
+    const results = await Promise.all([native.catch(reportFailure), cloud?.catch(reportFailure)])
+    setStatus(results.includes(false) ? 'failed' : 'ready')
+  }
+  return (
+    <View>
+      <Text>
+        {learning ? '学习模型' : '模型'} ·{' '}
+        {value?.model_id ?? (learning ? '沿用默认设置' : '执行器默认模型')}
+      </Text>
+      {editable && (
+        <>
+          <GlassAction
+            testID={learning ? 'assistant-learning-model-select' : 'assistant-profile-models'}
+            disabled={loading}
+            loading={loading}
+            onPress={() => void load()}
+          >
+            {learning ? '选择学习模型' : '选择模型'}
+          </GlassAction>
+          {learning && value && (
+            <GlassAction
+              testID="assistant-learning-model-reset"
+              onPress={() => {
+                onChange(undefined)
+                setOpen(false)
+              }}
+            >
+              恢复默认
+            </GlassAction>
+          )}
+          {open && status === 'ready' && entries.length === 0 && <Text>暂无可用模型</Text>}
+          {open &&
+            entries.map(entry => {
+              const key = runnerModelKey(entry.identity)
+              const selected = Boolean(value && runnerModelKey(value) === key)
+              return (
+                <GlassAction
+                  key={key}
+                  selected={selected}
+                  testID={
+                    learning
+                      ? `assistant-learning-model-${key}`
+                      : `assistant-profile-model-${entry.identity.model_id}`
+                  }
+                  onPress={() => {
+                    if (!selected) onChange(entry.identity)
+                    setOpen(false)
+                  }}
+                >
+                  {entry.label}
+                </GlassAction>
+              )
+            })}
+        </>
+      )}
     </View>
   )
 }

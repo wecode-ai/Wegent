@@ -675,6 +675,10 @@ impl CodexAppServerClient {
         handle: CodexAppServerHandle,
         response_rx: oneshot::Receiver<Result<Value, String>>,
     ) -> Result<Value, String> {
+        let _read = auth_mode::request_is_read_only(method).then(|| PendingCodexRequest {
+            request_id,
+            handle: handle.clone(),
+        });
         let message = json!({
             "method": method,
             "id": request_id,
@@ -1999,6 +2003,30 @@ impl CodexAppServerProcess {
 impl Drop for CodexAppServerProcess {
     fn drop(&mut self) {
         self.reader_task.abort();
+    }
+}
+
+struct PendingCodexRequest {
+    request_id: u64,
+    handle: CodexAppServerHandle,
+}
+
+impl Drop for PendingCodexRequest {
+    fn drop(&mut self) {
+        // A cancelled read or configuration reload has no receiver. Its pending entry
+        // would indefinitely defer recovery of the invalidated process.
+        if let Ok(mut pending) = self.handle.pending.try_lock() {
+            if pending.remove(&self.request_id).is_some() {
+                self.handle
+                    .notifications
+                    .thread_activity_changed
+                    .notify_waiters();
+            }
+        } else {
+            let handle = self.handle.clone();
+            let request_id = self.request_id;
+            tokio::spawn(async move { handle.remove_pending(request_id).await });
+        }
     }
 }
 
