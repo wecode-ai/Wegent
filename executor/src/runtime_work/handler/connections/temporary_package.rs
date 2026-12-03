@@ -68,7 +68,7 @@ pub(super) fn stage(
 
 impl ApprovalRequest {
     fn preview(&self) -> Value {
-        json!({"status":"approval_required","approvalId":self.id,"name":self.name,
+        json!({"providerIds":[],"status":"approval_required","approvalId":self.id,"name":self.name,
             "version":self.version,"sha256":self.sha256,"scope":self.scope})
     }
 }
@@ -237,7 +237,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(pending["status"], "approval_required");
-        assert!(pending.get("providerIds").is_none());
+        assert_eq!(pending["providerIds"], json!([]));
         let id = pending["approvalId"].as_str().unwrap();
         let stored: ApprovalRequest = serde_json::from_slice(
             &fs::read(pending_dir(&store, &owner, "conversation").join(format!("{id}.json")))
