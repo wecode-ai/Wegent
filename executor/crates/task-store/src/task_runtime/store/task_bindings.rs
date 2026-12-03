@@ -291,7 +291,7 @@ impl LocalTaskStore {
                 | "error"
         );
         let candidate_tasks = {
-            let mut statement = transaction.prepare(
+            let mut statement = transaction.prepare_cached(
                 "UPDATE loop_items
                  SET metadata = json_set(
                          COALESCE(metadata, '{}'),
@@ -345,7 +345,7 @@ impl LocalTaskStore {
                         (
                             "sqlite_vm_steps",
                             statement
-                                .get_status(rusqlite::StatementStatus::VmStep)
+                                .reset_status(rusqlite::StatementStatus::VmStep)
                                 .to_string(),
                         ),
                     ],

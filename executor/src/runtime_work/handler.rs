@@ -1132,6 +1132,24 @@ impl RuntimeWorkRpcHandler {
                 &[("count", removed_worktree_turn_count.to_string())],
             );
         }
+        let queued_goals: HashSet<_> = queued_turns
+            .iter()
+            .filter(|turn| {
+                turn.request.extra.get(RESUME_GOAL_ONLY_MARKER) == Some(&Value::Bool(true))
+            })
+            .map(|turn| turn.local_task_id.as_str())
+            .collect();
+        store.restore_goal_execution_statuses(|task| match active_goal_turns.get(task) {
+            Some(turn)
+                if turn.request.extra.get(GOAL_NEEDS_ATTENTION_MARKER)
+                    == Some(&Value::Bool(true)) =>
+            {
+                Some("needsAttention")
+            }
+            Some(_) => Some("recovering"),
+            None if queued_goals.contains(task) => Some("recovering"),
+            None => None,
+        });
         let automation_store =
             AutomationStore::new(super::store::runtime_work_dir().join("automations.json"));
         if turn_queue_read {
@@ -1217,27 +1235,6 @@ impl RuntimeWorkRpcHandler {
             connection_subscribers: Arc::new(Mutex::new(Default::default())),
             connection_observation_wakeup: Arc::new(tokio::sync::Notify::new()),
         };
-        for (local_task_id, turn) in handler
-            .active_goal_turns
-            .lock()
-            .expect("active Goal turn map lock should not be poisoned")
-            .iter()
-        {
-            handler.set_goal_execution_status(
-                local_task_id,
-                if turn
-                    .request
-                    .extra
-                    .get(GOAL_NEEDS_ATTENTION_MARKER)
-                    .and_then(Value::as_bool)
-                    == Some(true)
-                {
-                    Some("needsAttention")
-                } else {
-                    Some("recovering")
-                },
-            );
-        }
         let queued = handler
             .turn_scheduler
             .lock()
@@ -1512,7 +1509,20 @@ impl RuntimeWorkRpcHandler {
             self.reconcile_and_resume_persisted_turns().await;
         }
         let stand_in_operation = self.stand_in_operation(method, &payload);
+        let receipt = self.conversation_receipt(method, &payload);
         let result = self.dispatch_method(method, payload).await;
+        if let Some((user, channel, identity)) = receipt {
+            if result.as_ref().is_ok_and(|v| {
+                v["accepted"] != false && v["success"] != false && v["pending"] != true
+            }) {
+                self.record_message(
+                    user,
+                    crate::task_runtime::stand_in_telemetry::MessageDirection::Received,
+                    channel,
+                    identity,
+                );
+            }
+        }
         if let Some((user, operation, properties)) = stand_in_operation {
             // Successful configuration diffs are recorded in the settings transaction.
             if operation != "configuration" || result.is_err() {

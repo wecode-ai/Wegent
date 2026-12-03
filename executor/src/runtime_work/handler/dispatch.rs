@@ -140,7 +140,7 @@ impl RuntimeWorkRpcHandler {
                 boxed_rpc(move || async move { self.stand_in_proposal(payload, false).await })
             }
             "runtime.stand_in.learning.run" => {
-                boxed_rpc(move || async move { self.run_stand_in_learning(payload) })
+                boxed_rpc(move || async move { self.run_stand_in_learning(payload).await })
             }
             "runtime.stand_in.proposal.resolve" => {
                 boxed_rpc(move || async move { self.stand_in_proposal(payload, true).await })

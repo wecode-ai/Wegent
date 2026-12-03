@@ -9,7 +9,7 @@ from fastapi import HTTPException
 
 from app.mcp_server.auth import MCPAuthInfo
 from app.mcp_server.tools.decorator import mcp_tool
-from app.services.board_tools import access, candidates, queries, reads, writes
+from app.services.board_tools import access, candidates, members, queries, reads, writes
 from app.services.board_tools.protocol import TOOLS, counts, error_result, validate
 from shared.telemetry.decorators import trace_sync
 
@@ -22,6 +22,8 @@ def dispatch(
 
     validate(name, arguments)
     with single.SessionLocal() as db:
+        if name in members.TOOLS:
+            return members.call(db, token, name, arguments)
         if name == "search_board_items":
             return queries.search(db, token, arguments)
         if name == "aggregate_board_items":

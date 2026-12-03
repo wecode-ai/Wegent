@@ -685,6 +685,8 @@ export function createDesktopScenario({
   const countReasoningDelta = () => reasoningDeltasSent++
   const measuredBatches = new Map()
   return {
+    // Capture GC timings from the processes whose CPU is measured in this run.
+    electronLaunchArguments: enforceBudgets ? ['--js-flags=--trace-gc'] : [],
     async prepareApp() {
       const runtimeWork = join(executorHome, 'runtime-work')
       await mkdir(runtimeWork, { recursive: true })

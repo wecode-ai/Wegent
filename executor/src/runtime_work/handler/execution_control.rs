@@ -467,7 +467,12 @@ impl RuntimeWorkRpcHandler {
             link.updated_at = now_ms();
             link.completed_at = Some(link.updated_at);
             link.status = "cancelled".to_owned();
-            link.interaction_status = None;
+            // Async Codex questions are answered by a subsequent message, even after stop.
+            if link.runtime != "codex"
+                || link.interaction_status.as_deref() != Some(INTERACTION_AWAITING_USER_REPLY)
+            {
+                link.interaction_status = None;
+            }
             crate::runtime_work::lifecycle::settle_native_execution(link, "cancelled");
             apply_local_execution_state(link, false, None);
             // A missing claim acknowledges the stop to replacement admission.

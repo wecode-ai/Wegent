@@ -511,6 +511,22 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn record_stand_in_issue_wakeup(&self, task_id: &str, binding: &Value) {
+        if let Some(comment) = binding["triggerCommentId"].as_str() {
+            if let Some(user) = self
+                .store
+                .read_task(task_id, |link| {
+                    link.runtime_handle["origin"]["userId"].as_i64()
+                })
+                .flatten()
+            {
+                self.record_message(
+                    user,
+                    crate::task_runtime::stand_in_telemetry::MessageDirection::Received,
+                    "project_comment",
+                    json!([task_id, comment]),
+                );
+            }
+        }
         self.store.update_task(task_id, |task| {
             if !task.runtime_handle["standInIssueWakeups"].is_array() {
                 task.runtime_handle["standInIssueWakeups"] = json!([]);

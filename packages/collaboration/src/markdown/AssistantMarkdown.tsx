@@ -414,6 +414,12 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
     }),
     [headingClasses, variant, sourceLineAnchors]
   )
+  // Streamdown's memo comparator skips the plugin and component props. Refresh
+  // its context when those inputs change, and retain it across text deltas.
+  const linkSafety = useMemo(
+    () => ({ enabled: false }),
+    [components, remarkPlugins, isStreaming]
+  )
 
   return (
     <MarkdownCustomLinkContext.Provider value={renderLink}>
@@ -439,7 +445,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
                   }
                   isAnimating={false}
                   controls={false}
-                  linkSafety={{ enabled: false }}
+                  linkSafety={linkSafety}
                   lineNumbers={false}
                   urlTransform={transformMarkdownUrl}
                   components={components}
