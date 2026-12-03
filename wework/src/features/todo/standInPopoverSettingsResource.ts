@@ -14,6 +14,7 @@ import {
   type StandInRole,
 } from '@/api/personalStandIn'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import { reportStandInError } from '@/lib/stand-in-error-message'
 import { findWorkbenchDevice, getWorkbenchDeviceIds } from '@/lib/workbench-device'
 import type { DeviceInfo } from '@/types/api'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
@@ -23,6 +24,7 @@ import {
   resolveReachableStandInDevice,
 } from './standInAccountInstanceSource'
 import { availableStandInDevices } from './standInDevices'
+import { getStandInAccountStopIntent } from './standInLocalInstanceSource'
 import { projectRefKey, updateProjectSource, type ProjectSource } from './standInProjects'
 
 export interface ProjectStandInAssistant {
@@ -43,6 +45,15 @@ export interface ProjectStandInSnapshot {
   assistants: ProjectStandInAssistant[]
   account: PersonalAssistantAccount | null
   profilesByDevice: ReadonlyMap<string, PersonalStandInSettings>
+  loadError?: unknown
+}
+
+export function canonicalizeProjectStandInDevice(
+  candidate: string | undefined,
+  localDeviceId: string,
+  devices: DeviceInfo[]
+): string | undefined {
+  return resolveReachableStandInDevice(candidate, localDeviceId, devices)
 }
 
 function connectProjectCollaboration(
@@ -154,25 +165,51 @@ export function buildProjectStandInAssistants({
   devices: DeviceInfo[]
   userId: number
 }): ProjectStandInAssistant[] {
+  const canonicalPrimaryDevice =
+    canonicalizeProjectStandInDevice(primaryDeviceId, localDeviceId, devices) ?? primaryDeviceId
+  const canonicalProfiles = new Map<string, PersonalStandInSettings>()
+  for (const [deviceKey, profile] of profilesByDevice) {
+    const canonical =
+      canonicalizeProjectStandInDevice(deviceKey, localDeviceId, devices) ?? deviceKey
+    if (!canonicalProfiles.has(canonical) || canonical === deviceKey) {
+      canonicalProfiles.set(canonical, profile)
+    }
+  }
+
   const knownDevices = new Set(
-    [primaryDeviceId, localDeviceId, ...devices.flatMap(getWorkbenchDeviceIds)].filter(Boolean)
+    [
+      canonicalPrimaryDevice,
+      localDeviceId,
+      ...devices.flatMap(getWorkbenchDeviceIds),
+      ...canonicalProfiles.keys(),
+    ].filter(Boolean)
   )
   const isKnownDevice = (id: string) => knownDevices.has(id)
-  const configuredPrimary = configuredPrimaryStandInDevice(account ?? undefined)
+  const canonicalConfiguredPrimary = canonicalizeProjectStandInDevice(
+    configuredPrimaryStandInDevice(account ?? undefined),
+    localDeviceId,
+    devices
+  )
   const assistants: ProjectStandInAssistant[] = []
 
-  if (primaryDeviceId) {
-    const primaryProfile = profilesByDevice.get(primaryDeviceId)
-    const stopped = Boolean(primaryProfile?.lifecycle?.status)
+  const isDeviceStopped = (device: string, profile: PersonalStandInSettings | undefined) =>
+    Boolean(
+      profile?.lifecycle?.status ||
+      (account && getStandInAccountStopIntent(account, device, devices))
+    )
+
+  if (canonicalPrimaryDevice) {
+    const primaryProfile = canonicalProfiles.get(canonicalPrimaryDevice)
+    const stopped = isDeviceStopped(canonicalPrimaryDevice, primaryProfile)
     const reachable = Boolean(primaryProfile) && !stopped
     const localProjectUnavailable =
-      projectRef.store === 'local' && primaryDeviceId !== localDeviceId
+      projectRef.store === 'local' && canonicalPrimaryDevice !== localDeviceId
     const primaryIdentity = primaryProfile?.primary
     const primaryDefinition = account?.definitions.find(entry => entry.roleId === '@primary')
     assistants.push({
       id: '@primary',
       isPrimary: true,
-      deviceId: primaryDeviceId,
+      deviceId: canonicalPrimaryDevice,
       name: '',
       prompt: primaryDefinition?.ghost.spec.systemPrompt ?? primaryIdentity?.prompt ?? '',
       enabledForProject: Boolean(
@@ -194,16 +231,21 @@ export function buildProjectStandInAssistants({
 
   for (const definition of account?.definitions ?? []) {
     if (definition.roleId === '@primary' || retired.has(definition.roleId)) continue
-    const targetDevice = resolveAssistantExecutionDevice(
+    const canonicalConfigured = canonicalizeProjectStandInDevice(
       definition.bot.spec?.execution_policy?.environment_id,
-      configuredPrimary,
-      primaryDeviceId,
+      localDeviceId,
+      devices
+    )
+    const targetDevice = resolveAssistantExecutionDevice(
+      canonicalConfigured,
+      canonicalConfiguredPrimary,
+      canonicalPrimaryDevice,
       isKnownDevice
     )
     if (!targetDevice) continue
-    const profile = profilesByDevice.get(targetDevice)
+    const profile = canonicalProfiles.get(targetDevice)
     const role = profile?.roles.find(item => item.id === definition.roleId)
-    const stopped = Boolean(profile?.lifecycle?.status)
+    const stopped = isDeviceStopped(targetDevice, profile)
     const reachable = Boolean(profile) && !stopped
     const localProjectUnavailable = projectRef.store === 'local' && targetDevice !== localDeviceId
     const key = role?.migrationSource ?? JSON.stringify([targetDevice, userId, definition.roleId])
@@ -228,38 +270,42 @@ export function buildProjectStandInAssistants({
   }
 
   const orderedDevices = [
-    ...new Set([primaryDeviceId, localDeviceId, ...[...profilesByDevice.keys()].sort()]),
+    ...new Set([canonicalPrimaryDevice, localDeviceId, ...[...canonicalProfiles.keys()].sort()]),
   ].filter(Boolean)
 
   for (const device of orderedDevices) {
-    const profile = profilesByDevice.get(device)
+    const profile = canonicalProfiles.get(device)
     if (!profile) continue
-    const stopped = Boolean(profile.lifecycle?.status)
     for (const role of profile.roles) {
       if (retired.has(role.id)) continue
-      if (device !== primaryDeviceId && !role.name && !role.prompt && !role.enabled) continue
-      const ownerDevice = role.executionDeviceId || device
-      if (ownerDevice !== device && profilesByDevice.has(ownerDevice)) continue
+      if (device !== canonicalPrimaryDevice && !role.name && !role.prompt && !role.enabled) continue
+      const rawOwner = role.executionDeviceId?.trim()
+      const ownerDevice = rawOwner
+        ? (canonicalizeProjectStandInDevice(rawOwner, localDeviceId, devices) ?? rawOwner)
+        : device
+      if (ownerDevice !== device && canonicalProfiles.has(ownerDevice)) continue
       const key = role.migrationSource ?? JSON.stringify([ownerDevice, userId, role.id])
       const deviceRoleKey = `${ownerDevice}:${role.id}`
       if (seenKeys.has(key) || seenDeviceRoles.has(deviceRoleKey)) continue
       seenKeys.add(key)
       seenDeviceRoles.add(deviceRoleKey)
-      const ownerProfile = profilesByDevice.get(ownerDevice) ?? profile
-      const ownerStopped = Boolean(ownerProfile.lifecycle?.status) || stopped
-      const reachable = !ownerStopped
+      // Never inherit reachability or enabled state from a redirecting source device.
+      const ownerProfile = canonicalProfiles.get(ownerDevice)
+      const ownerRole = ownerProfile?.roles.find(item => item.id === role.id)
+      const ownerStopped = isDeviceStopped(ownerDevice, ownerProfile)
+      const reachable = Boolean(ownerProfile) && !ownerStopped
       const localProjectUnavailable = projectRef.store === 'local' && ownerDevice !== localDeviceId
       assistants.push({
         id: role.id,
         isPrimary: false,
         deviceId: ownerDevice,
-        name: role.name,
-        prompt: role.prompt,
+        name: ownerRole?.name || role.name,
+        prompt: ownerRole?.prompt ?? role.prompt,
         enabledForProject: Boolean(
           reachable &&
           !localProjectUnavailable &&
-          role.enabled &&
-          roleIncludesProject(role, projectRef)
+          ownerRole?.enabled &&
+          roleIncludesProject(ownerRole, projectRef)
         ),
         reachable,
         stopped: ownerStopped,
@@ -289,7 +335,9 @@ export function createStandInPopoverSettingsResource({
   const identify = services.getLocalRuntimeSidebarIdentity
   const accountApi = userId !== LOCAL_USER.id ? services.personalAssistantAccountApi : undefined
   const deviceKey = devices
-    .map(item => `${item.device_id}:${item.status}`)
+    .map(
+      item => `${getWorkbenchDeviceIds(item).join(',')}:${item.device_type ?? ''}:${item.status}`
+    )
     .sort()
     .join('\n')
 
@@ -303,25 +351,33 @@ export function createStandInPopoverSettingsResource({
       deviceKey,
     ]),
     async signal => {
+      let firstError: unknown
       const [identity, account] = await Promise.all([
         identify?.() ?? Promise.resolve(null),
-        accountApi ? accountApi.get(signal).catch(() => null) : Promise.resolve(null),
+        accountApi
+          ? accountApi.get(signal).catch(cause => {
+              if (signal.aborted) throw cause
+              if (!firstError) firstError = cause
+              reportStandInError('load_cloud_assistant', cause)
+              return null
+            })
+          : Promise.resolve(null),
       ])
       signal.throwIfAborted()
       const localDeviceId = identity?.deviceId ?? ''
 
       let primaryDeviceId =
-        resolveReachableStandInDevice(
+        canonicalizeProjectStandInDevice(
           configuredPrimaryStandInDevice(account ?? undefined),
           localDeviceId,
           devices
-        ) ?? resolveReachableStandInDevice(deviceId, localDeviceId, devices)
+        ) ?? canonicalizeProjectStandInDevice(deviceId, localDeviceId, devices)
 
       if (!primaryDeviceId && localDeviceId) {
         const binding = await api.binding(localDeviceId).catch(() => null)
         signal.throwIfAborted()
         if (binding?.target?.userId === userId) {
-          primaryDeviceId = resolveReachableStandInDevice(
+          primaryDeviceId = canonicalizeProjectStandInDevice(
             binding.target.deviceId,
             localDeviceId,
             devices
@@ -341,12 +397,16 @@ export function createStandInPopoverSettingsResource({
         [
           primaryDeviceId,
           localDeviceId,
-          ...availableStandInDevices(devices).map(item => item.device_id),
+          ...availableStandInDevices(devices).map(
+            item =>
+              canonicalizeProjectStandInDevice(item.device_id, localDeviceId, devices) ??
+              item.device_id
+          ),
         ].filter(Boolean)
       )
 
       for (const definition of account?.definitions ?? []) {
-        const resolved = resolveReachableStandInDevice(
+        const resolved = canonicalizeProjectStandInDevice(
           definition.bot.spec?.execution_policy?.environment_id,
           localDeviceId,
           devices
@@ -361,7 +421,15 @@ export function createStandInPopoverSettingsResource({
         return known?.status !== 'offline'
       })
       const discovered = new Set(pending)
-      let firstError: unknown
+
+      const enqueueDevice = (candidate: string | undefined) => {
+        const resolved = canonicalizeProjectStandInDevice(candidate, localDeviceId, devices)
+        if (!resolved || discovered.has(resolved)) return
+        const known = findWorkbenchDevice(devices, resolved)
+        if (resolved !== localDeviceId && known?.status === 'offline') return
+        discovered.add(resolved)
+        pending.push(resolved)
+      }
 
       while (pending.length) {
         signal.throwIfAborted()
@@ -373,22 +441,24 @@ export function createStandInPopoverSettingsResource({
                 deviceSettingsOnly: true,
               })
               if (signal.aborted) return
-              if (profile.userId !== userId || profile.executionDeviceId !== targetDevice) return
-              profilesByDevice.set(targetDevice, profile)
-              for (const route of profile.delegationRoutes ?? []) {
-                const routeDevice = resolveReachableStandInDevice(
-                  route.executionDeviceId,
+              const reportedDevice =
+                canonicalizeProjectStandInDevice(
+                  profile.executionDeviceId,
                   localDeviceId,
                   devices
-                )
-                if (!routeDevice || discovered.has(routeDevice)) continue
-                const known = findWorkbenchDevice(devices, routeDevice)
-                if (routeDevice !== localDeviceId && known?.status === 'offline') continue
-                discovered.add(routeDevice)
-                pending.push(routeDevice)
+                ) ?? profile.executionDeviceId
+              if (profile.userId !== userId || reportedDevice !== targetDevice) return
+              profilesByDevice.set(targetDevice, profile)
+              for (const route of profile.delegationRoutes ?? []) {
+                enqueueDevice(route.executionDeviceId)
+              }
+              for (const role of profile.roles) {
+                enqueueDevice(role.executionDeviceId)
               }
             } catch (cause) {
+              if (signal.aborted) return
               if (!firstError) firstError = cause
+              reportStandInError('load_settings', cause, targetDevice)
             }
           })
         )
@@ -414,6 +484,7 @@ export function createStandInPopoverSettingsResource({
         assistants,
         account,
         profilesByDevice,
+        ...(firstError !== undefined ? { loadError: firstError } : {}),
       }
     },
     { refreshOnSubscribe: true }
@@ -430,8 +501,14 @@ export function createStandInPopoverSettingsResource({
           void resource.reload()
           return
         }
+        const canonicalDevice =
+          canonicalizeProjectStandInDevice(
+            value.executionDeviceId,
+            current.localDeviceId,
+            devices
+          ) ?? value.executionDeviceId
         const nextProfiles = new Map(current.profilesByDevice)
-        nextProfiles.set(value.executionDeviceId, value)
+        nextProfiles.set(canonicalDevice, value)
         const assistants = buildProjectStandInAssistants({
           projectRef,
           localDeviceId: current.localDeviceId,

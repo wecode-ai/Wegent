@@ -15,6 +15,7 @@ import { getIdleResourceSnapshot, subscribeIdleResource } from '@wegent/chat-cor
 import { createPortal } from 'react-dom'
 import {
   applyProjectToggleToSettings,
+  canonicalizeProjectStandInDevice,
   createStandInPopoverSettingsResource,
   type ProjectStandInAssistant,
 } from './standInPopoverSettingsResource'
@@ -42,7 +43,7 @@ export function StandInPopover({
   const cloud = useOptionalCloudConnection()
   const connected = cloud.isConnected && !!cloud.user
   const [open, setOpen] = useState(false)
-  const [savingId, setSavingId] = useState<string | null>(null)
+  const [pendingToggle, setPendingToggle] = useState<{ key: string; enabled: boolean } | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
   const dialogRef = useRef<HTMLElement>(null)
 
@@ -77,13 +78,19 @@ export function StandInPopover({
   if (!services?.standInApi || userId == null) return null
 
   const snapshot = settingsSnapshot.data
-  const assistants = snapshot?.assistants ?? []
+  const savingId = pendingToggle?.key ?? null
+  const assistants = (snapshot?.assistants ?? []).map(item =>
+    pendingToggle && `${item.deviceId}:${item.id}` === pendingToggle.key
+      ? { ...item, enabledForProject: pendingToggle.enabled }
+      : item
+  )
   const enabled = assistants.some(item => item.enabledForProject)
   const loading = settingsSnapshot.status === 'idle' || settingsSnapshot.status === 'loading'
-  const loadError =
-    settingsSnapshot.status === 'error'
-      ? getStandInErrorMessage(settingsSnapshot.error, 'load_settings_failed')
-      : null
+  const rawLoadError =
+    settingsSnapshot.status === 'error' ? settingsSnapshot.error : snapshot?.loadError
+  const loadError = rawLoadError
+    ? getStandInErrorMessage(rawLoadError, 'load_settings_failed')
+    : null
 
   const requestClose = () => {
     if (savingId !== null) return
@@ -94,13 +101,19 @@ export function StandInPopover({
   const handleToggle = async (assistant: ProjectStandInAssistant, nextEnabled: boolean) => {
     if (!services.standInApi || savingId !== null) return
     const key = `${assistant.deviceId}:${assistant.id}`
-    setSavingId(key)
+    setPendingToggle({ key, enabled: nextEnabled })
     setSaveError(null)
     try {
       const latest = await services.standInApi.personalGet(userId, assistant.deviceId, {
         deviceSettingsOnly: true,
       })
-      if (latest.userId !== userId || latest.executionDeviceId !== assistant.deviceId) {
+      const reportedDevice =
+        canonicalizeProjectStandInDevice(
+          latest.executionDeviceId,
+          snapshot?.localDeviceId ?? '',
+          devices
+        ) ?? latest.executionDeviceId
+      if (latest.userId !== userId || reportedDevice !== assistant.deviceId) {
         throw Object.assign(new Error('Assistant device mismatch'), { code: 'permission_denied' })
       }
       const nextSettings = applyProjectToggleToSettings(latest, assistant, projectRef, nextEnabled)
@@ -109,7 +122,7 @@ export function StandInPopover({
       reportStandInError('save_settings', cause, assistant.deviceId)
       setSaveError(getStandInErrorMessage(cause, 'save_settings_failed'))
     } finally {
-      setSavingId(null)
+      setPendingToggle(null)
     }
   }
 

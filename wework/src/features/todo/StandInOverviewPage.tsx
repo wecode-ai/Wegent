@@ -481,6 +481,7 @@ export function StandInOverviewPage({
     const create = chooser?.mode === 'create'
     setChooser({ mode: 'collapsed' })
     if (create) {
+      setCreateViaChat(true)
       if (primaryDeviceId && (primaryDeviceId !== deviceId || linkedRole) && onSelectLocation) {
         onStarterRequestChange?.({
           id: --transferredDraftSequence,
@@ -493,7 +494,6 @@ export function StandInOverviewPage({
       setSelectedTeam(null)
       setSelectedShare(null)
       setRoleId(undefined)
-      setCreateViaChat(true)
     }
     overview.draftExample(prompt)
   }
@@ -1005,7 +1005,10 @@ export function StandInOverviewPage({
                     : undefined
                 }
                 showTemplates={chooser ? chooser.mode !== 'collapsed' : undefined}
-                onSubmitWhileTemplatesOpen={() => setChooser({ mode: 'collapsed' })}
+                onSubmitWhileTemplatesOpen={() => {
+                  if (chooser?.mode === 'create') setCreateViaChat(true)
+                  setChooser({ mode: 'collapsed' })
+                }}
                 onOpenTemplates={
                   !team && !shared
                     ? (trigger, expanded) =>
@@ -1416,6 +1419,8 @@ export function StandInOverviewPage({
         props.initialProfileId ||
         profile ||
         chooser?.mode === 'create' ||
+        createViaChat ||
+        Boolean(transferredDraft) ||
         (roleId && primaryDeviceId && primaryDeviceId !== deviceId) ||
         (!saved && state.error)
       )}

@@ -288,4 +288,177 @@ describe('project stand-in assistants model', () => {
     expect(created.collaboration.allProjects).toBe(false)
     expect(created.collaboration.projects).toEqual([cloudProject])
   })
+
+  it('canonicalizes device aliases across account definitions and profiles without duplicating assistants', () => {
+    const devices: DeviceInfo[] = [
+      {
+        ...makeDevice('local-dev'),
+        runtime_instance_id: 'rt-local',
+      } as DeviceInfo,
+      {
+        ...makeDevice('cloud-dev'),
+        runtime_instance_id: 'rt-cloud',
+      } as DeviceInfo,
+    ]
+    const cloudRole = {
+      ...newStandInRole('rt-cloud', 'reviewer'),
+      name: 'Cloud Reviewer',
+      enabled: true,
+      collaboration: {
+        enabled: true,
+        allProjects: false,
+        projects: [cloudProject],
+        excludedProjects: [],
+        tags: [],
+      },
+    }
+    const localRedirect = {
+      ...newStandInRole('rt-cloud', 'reviewer'),
+      name: 'Stale Local Redirect',
+      enabled: false,
+    }
+    const localDocs = {
+      ...newStandInRole('local-device', 'docs'),
+      name: 'Local Docs',
+      enabled: true,
+      collaboration: {
+        enabled: true,
+        allProjects: false,
+        projects: [cloudProject],
+        excludedProjects: [],
+        tags: [],
+      },
+    }
+
+    const assistants = buildProjectStandInAssistants({
+      projectRef: cloudProject,
+      localDeviceId: 'local-dev',
+      primaryDeviceId: 'local-device',
+      account: makeAccount([
+        { roleId: '@primary', name: '默认助理', deviceId: 'local-device' },
+        { roleId: 'reviewer', name: 'Cloud Reviewer', deviceId: 'rt-cloud' },
+      ]),
+      profilesByDevice: new Map([
+        [
+          'rt-local',
+          {
+            userId: 7,
+            executionDeviceId: 'local-dev',
+            version: 1,
+            primary: { enabled: true, prompt: '', preferences: '' },
+            roles: [localRedirect, localDocs],
+          },
+        ],
+        [
+          'rt-cloud',
+          {
+            userId: 7,
+            executionDeviceId: 'cloud-dev',
+            version: 2,
+            roles: [cloudRole],
+          },
+        ],
+      ]),
+      devices,
+      userId: 7,
+    })
+
+    expect(
+      assistants.map(item => [item.id, item.deviceId, item.reachable, item.enabledForProject])
+    ).toEqual([
+      ['@primary', 'local-dev', true, false],
+      ['reviewer', 'cloud-dev', true, true],
+      ['docs', 'local-dev', true, true],
+    ])
+  })
+
+  it('marks redirected profile roles unreachable when the target device profile failed to load', () => {
+    const redirectedRole = {
+      ...newStandInRole('cloud-dev', 'remote-only'),
+      name: 'Remote Only',
+      enabled: true,
+      collaboration: {
+        enabled: true,
+        allProjects: true,
+        projects: [],
+        excludedProjects: [],
+        tags: [],
+      },
+    }
+
+    const assistants = buildProjectStandInAssistants({
+      projectRef: cloudProject,
+      localDeviceId: 'local-dev',
+      primaryDeviceId: 'local-dev',
+      account: null,
+      profilesByDevice: new Map([
+        [
+          'local-dev',
+          {
+            userId: 7,
+            executionDeviceId: 'local-dev',
+            version: 1,
+            primary: { enabled: true, prompt: '', preferences: '' },
+            roles: [redirectedRole],
+          },
+        ],
+      ]),
+      devices: [makeDevice('local-dev'), makeDevice('cloud-dev', 'offline')],
+      userId: 7,
+    })
+
+    const remote = assistants.find(item => item.id === 'remote-only')
+    expect(remote).toMatchObject({
+      id: 'remote-only',
+      deviceId: 'cloud-dev',
+      name: 'Remote Only',
+      reachable: false,
+      enabledForProject: false,
+    })
+  })
+
+  it('treats assistants on devices with an active account stop intent as stopped and disabled', () => {
+    const account: PersonalAssistantAccount = {
+      ...makeAccount([{ roleId: '@primary', name: '默认助理', deviceId: 'cloud-dev' }]),
+      stopIntents: [{ deviceId: 'cloud-dev', generation: 2 }],
+    }
+    const assistants = buildProjectStandInAssistants({
+      projectRef: cloudProject,
+      localDeviceId: 'local-dev',
+      primaryDeviceId: 'cloud-dev',
+      account,
+      profilesByDevice: new Map([
+        [
+          'cloud-dev',
+          {
+            userId: 7,
+            executionDeviceId: 'cloud-dev',
+            version: 1,
+            primary: {
+              enabled: true,
+              prompt: '',
+              preferences: '',
+              collaboration: {
+                enabled: true,
+                allProjects: true,
+                projects: [],
+                excludedProjects: [],
+                tags: [],
+              },
+            },
+            roles: [],
+          },
+        ],
+      ]),
+      devices: [makeDevice('local-dev'), makeDevice('cloud-dev')],
+      userId: 7,
+    })
+
+    expect(assistants[0]).toMatchObject({
+      id: '@primary',
+      stopped: true,
+      reachable: false,
+      enabledForProject: false,
+    })
+  })
 })
