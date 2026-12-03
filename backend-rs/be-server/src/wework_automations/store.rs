@@ -94,10 +94,13 @@ pub(super) fn conflict(message: &'static str) -> FastApiError {
 }
 
 pub(super) async fn list(app: &AppState, owner: i64, after: i64) -> MysqlResult<Vec<Arrangement>> {
-    app.mysql.fetch_all(
-        format!("SELECT {COLUMNS}{FROM} WHERE {ACTIVE} AND k.user_id=? AND k.id>? ORDER BY k.id LIMIT 100"),
-        (owner, after),
-    ).await
+    // The App and Web list the same account rows immediately after either side saves.
+    app.mysql.with_transaction(async |tx| {
+        tx.fetch_all(
+            format!("SELECT {COLUMNS}{FROM} WHERE {ACTIVE} AND k.user_id=? AND k.id>? ORDER BY k.id LIMIT 100"),
+            (owner, after),
+        ).await
+    }).await
 }
 
 pub(super) async fn get(
@@ -106,10 +109,13 @@ pub(super) async fn get(
     name: &str,
 ) -> Result<Arrangement, FastApiError> {
     app.mysql
-        .fetch_optional(
-            format!("SELECT {COLUMNS}{FROM} WHERE {ACTIVE} AND k.user_id=? AND k.name=?"),
-            (owner, name),
-        )
+        .with_transaction(async |tx| {
+            tx.fetch_optional(
+                format!("SELECT {COLUMNS}{FROM} WHERE {ACTIVE} AND k.user_id=? AND k.name=?"),
+                (owner, name),
+            )
+            .await
+        })
         .await
         .map_err(storage_error)?
         .ok_or_else(missing)
@@ -328,23 +334,19 @@ pub(super) async fn create(
     definition.validate()?;
     let next = next_if_enabled(&definition, now, false)?;
     let name = super::random_id().map_err(|_| crate::devices::internal_error())?;
-    let inserted = app
-        .mysql
+    app.mysql
         .with_transaction(async |tx| {
             lock_device_owner(tx, owner).await?;
             let Some(device) = target(tx, owner, &definition.execution.target().device_id).await?
             else {
-                return Ok(false);
+                return Ok(None);
             };
-            insert(tx, owner, &name, &definition, &device, next, None).await?;
-            Ok(true)
+            let id = insert(tx, owner, &name, &definition, &device, next, None).await?;
+            lock_arrangement(tx, owner, id).await
         })
         .await
-        .map_err(storage_error)?;
-    if !inserted {
-        return Err(conflict("Choose an available execution device"));
-    }
-    get(app, owner, &name).await
+        .map_err(storage_error)?
+        .ok_or_else(|| conflict("Choose an available execution device"))
 }
 
 pub(super) async fn insert(
@@ -416,15 +418,14 @@ pub(super) async fn update(
         || old.prompt != definition.prompt
         || old.execution != definition.execution
         || matches!(change, Change::Rebind);
-    let updated = app
-        .mysql
+    app.mysql
         .with_transaction(async |tx| {
             lock_device_owner(tx, current.user_id).await?;
             let Some(row) = lock_arrangement(tx, current.user_id, current.id).await? else {
-                return Ok(false);
+                return Ok(None);
             };
             if row.version != expected || row.version != current.version {
-                return Ok(false);
+                return Ok(None);
             }
             let once_finished = !rescheduled
                 && row.last_run_at().is_some()
@@ -448,7 +449,7 @@ pub(super) async fn update(
                 )
                 .await?
                 else {
-                    return Ok(false);
+                    return Ok(None);
                 };
                 if let Some(value) = device.json["spec"]["deviceType"].as_str() {
                     device_type = value.to_owned();
@@ -481,16 +482,11 @@ pub(super) async fn update(
             if execution_changed {
                 run_store::supersede_pending(tx, current.id).await?;
             }
-            Ok(true)
+            lock_arrangement(tx, current.user_id, current.id).await
         })
         .await
-        .map_err(storage_error)?;
-    if !updated {
-        return Err(conflict(
-            "Arrangement changed or its execution device is unavailable",
-        ));
-    }
-    get(app, current.user_id, &current.name).await
+        .map_err(storage_error)?
+        .ok_or_else(|| conflict("Arrangement changed or its execution device is unavailable"))
 }
 
 pub(super) async fn delete(
@@ -530,15 +526,14 @@ pub(super) async fn manual(
     let now = Utc::now().naive_utc();
     let definition = row.definition()?;
     let key = format!("manual:{key}");
-    let result = app
-        .mysql
+    app.mysql
         .with_transaction(async |tx| {
             lock_device_owner(tx, row.user_id).await?;
             let Some(current) = lock_arrangement(tx, row.user_id, row.id).await? else {
                 return Ok(None);
             };
             if let Some(id) = run_store::existing(tx, row.id, row.user_id, &key).await? {
-                return Ok(Some(id));
+                return run_store::run_on(tx, id).await;
             }
             if current.version != row.version {
                 return Ok(None);
@@ -566,15 +561,11 @@ pub(super) async fn manual(
                 },
             )
             .await?;
-            Ok(Some(id))
+            run_store::run_on(tx, id).await
         })
         .await
         .map_err(storage_error)?
-        .ok_or_else(|| conflict("Arrangement changed or needs a device"))?;
-    run_store::run(app, result)
-        .await
-        .map_err(storage_error)?
-        .ok_or_else(missing)
+        .ok_or_else(|| conflict("Arrangement changed or needs a device"))
 }
 
 pub(super) async fn scheduled(

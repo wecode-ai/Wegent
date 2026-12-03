@@ -71,10 +71,12 @@ fn execution_status(status: &str) -> &'static str {
 }
 
 pub(super) async fn runs(app: &AppState, row: &Arrangement, before: i64) -> MysqlResult<Vec<Run>> {
-    app.mysql.fetch_all(
-        format!("SELECT {COLUMNS}{FROM} WHERE r.subscription_id=? AND r.user_id=? AND r.id<? AND r.trigger_type='wework' ORDER BY r.id DESC LIMIT 100"),
-        (row.id, row.user_id, before),
-    ).await
+    app.mysql.with_transaction(async |tx| {
+        tx.fetch_all(
+            format!("SELECT {COLUMNS}{FROM} WHERE r.subscription_id=? AND r.user_id=? AND r.id<? AND r.trigger_type='wework' ORDER BY r.id DESC LIMIT 100"),
+            (row.id, row.user_id, before),
+        ).await
+    }).await
 }
 
 pub(super) async fn run(app: &AppState, id: i64) -> MysqlResult<Option<Run>> {
@@ -84,6 +86,14 @@ pub(super) async fn run(app: &AppState, id: i64) -> MysqlResult<Option<Run>> {
             (id,),
         )
         .await
+}
+
+pub(super) async fn run_on(tx: &mut impl MysqlTransaction, id: i64) -> MysqlResult<Option<Run>> {
+    tx.fetch_optional(
+        format!("SELECT {COLUMNS}{FROM} WHERE r.id=? AND r.trigger_type='wework'"),
+        (id,),
+    )
+    .await
 }
 
 pub(super) async fn existing(
