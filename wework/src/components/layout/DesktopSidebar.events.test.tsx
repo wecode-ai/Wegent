@@ -135,6 +135,44 @@ describe('DesktopSidebar event waits', () => {
   })
 })
 
+test('numbers the expanded task list and releases shortcut hints when the window loses focus', () => {
+  const onOpenRuntimeTask = vi.fn()
+  renderSidebar({
+    onOpenRuntimeTask,
+    runtimeWork: {
+      projects: [],
+      chats: [
+        {
+          deviceId: 'local-device',
+          available: true,
+          workspaceKind: 'chat',
+          tasks: ['first', 'second'].map(taskId => ({
+            taskId,
+            title: taskId,
+            runtime: 'codex',
+            running: false,
+            status: 'done',
+          })),
+        },
+      ],
+      totalTasks: 2,
+    },
+  })
+  const viewport = screen.getByTestId('sidebar-worklists-scroll')
+  fireEvent.keyDown(window, { key: 'Meta', metaKey: true })
+  expect(viewport).toHaveAttribute('data-show-task-numbers')
+  fireEvent.keyDown(window, { key: '2', code: 'Digit2', metaKey: true })
+  const secondTask = viewport.querySelectorAll('[data-sidebar-shortcut-task]')[1]
+  expect(onOpenRuntimeTask).toHaveBeenCalledWith(
+    expect.objectContaining({ taskId: secondTask.textContent })
+  )
+  fireEvent.keyUp(window, { key: 'Meta' })
+  expect(viewport).not.toHaveAttribute('data-show-task-numbers')
+  fireEvent.keyDown(window, { key: 'Meta', metaKey: true })
+  fireEvent.blur(window)
+  expect(viewport).not.toHaveAttribute('data-show-task-numbers')
+})
+
 test('keeps the loaded empty task list visible while refreshing and after a refresh failure', () => {
   const rerender = renderSidebar({
     runtimeWork: null,

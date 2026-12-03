@@ -242,6 +242,21 @@ describe('WorkspaceTabStrip', () => {
     )
   })
 
+  test('switches visible tabs with shifted digits and brackets while leaving unshifted digits to tasks', () => {
+    renderStrip('', ['task', 'board'], '/', true, '/todo')
+    const task = screen.getByTestId('workspace-tab-select-fixed-task')
+    const board = screen.getByTestId('workspace-tab-select-fixed-board')
+    fireEvent.keyDown(window, { key: '2', code: 'Digit2', metaKey: true })
+    expect(task).toHaveAttribute('aria-selected', 'true')
+    const modifiers = { metaKey: true, shiftKey: true }
+    fireEvent.keyDown(window, { ...modifiers, key: '@', code: 'Digit2' })
+    expect(board).toHaveAttribute('aria-selected', 'true')
+    fireEvent.keyDown(window, { ...modifiers, key: '{', code: 'BracketLeft' })
+    expect(task).toHaveAttribute('aria-selected', 'true')
+    fireEvent.keyDown(window, { ...modifiers, key: '}', code: 'BracketRight' })
+    expect(board).toHaveAttribute('aria-selected', 'true')
+  })
+
   test('selects fixed tabs in both directions', async () => {
     const user = userEvent.setup()
     renderStrip('', undefined, '/', true, '/todo')

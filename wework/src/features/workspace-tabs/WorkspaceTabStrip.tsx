@@ -22,6 +22,7 @@ import {
 } from '@/features/notifications/RuntimeInteractionsContext'
 import { openRuntimeInteractionsTab } from '@/features/notifications/runtimeInteractionsNavigation'
 import { useTranslation } from '@/hooks/useTranslation'
+import { navigationShortcutKey } from '@/lib/keybindings'
 import { navigateTo } from '@/lib/navigation'
 import { getDesktopWindowLabel } from '@/lib/runtime-environment'
 import { cn } from '@/lib/utils'
@@ -389,13 +390,21 @@ export function WorkspaceTabStrip({
       restoreClosedTab()
       return
     }
-    if (!event.shiftKey && /^[1-9]$/.test(event.key)) {
-      const index = event.key === '9' ? visibleTabs.length - 1 : Number(event.key) - 1
-      const tab = visibleTabs[index]
-      if (!tab) return
-      event.preventDefault()
-      selectTab(tab.id)
+    if (!event.shiftKey) return
+    const key = navigationShortcutKey(event)
+    let tab: WorkspaceTab | undefined
+    if (key === '[' || key === ']') {
+      const available = visibleTabs.filter(tab => tab.kind !== 'agent' || agentAvailable)
+      const current = available.findIndex(tab => tab.id === visibleActiveTabId)
+      const offset = key === '[' ? -1 : 1
+      tab = available.at((current + offset) % available.length)
+    } else if (/^[1-9]$/.test(key)) {
+      tab = visibleTabs[Number(key) - 1]
     }
+    if (!tab) return
+    event.preventDefault()
+    if (tab.kind === 'agent' && !agentAvailable) setCloudConnectionOpen(true)
+    else selectTab(tab.id)
   })
 
   const openNewTab = (kind: WorkspaceTabKind) => {

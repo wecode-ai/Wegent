@@ -2,6 +2,9 @@ import type { KeyboardInputEvent, WebContents } from 'electron'
 import { HostCapabilityError } from './capability-router.js'
 
 const KEYS: Record<string, string> = {
+  '1': '1',
+  '[': '[',
+  ']': ']',
   Tab: 'Tab',
   Enter: 'Enter',
   Backspace: 'Backspace',

@@ -348,6 +348,16 @@ async function verifyBackgroundCompletionRestore({
   await control.command('waitFor', `[data-testid="${taskRowTestId}"]`, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
+  const firstTask = '[data-sidebar-shortcut-task]:not([inert] *, [aria-hidden="true"] *)'
+  const buttonId = await control.command('getAttribute', firstTask, { value: 'data-testid' })
+  assert.ok(buttonId.startsWith('runtime-local-task-open-'), 'Expected a numbered conversation')
+  const primary = process.platform === 'darwin' ? 'Meta' : 'Control'
+  await control.command('nativePress', composerSelector, { key: `${primary}+1` })
+  await control.command('waitFor', `[aria-current="page"] > [data-testid="${buttonId}"]`, {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', newChatSelector)
+  await control.command('waitFor', composerSelector, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
 }
 
 async function waitForTaskRowByText(control, expectedText) {
