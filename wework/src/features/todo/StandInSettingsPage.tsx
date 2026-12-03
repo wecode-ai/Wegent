@@ -76,6 +76,7 @@ type View =
   | StandInSettingsShortcut['id']
 export interface StandInSettingsHandle {
   requestClose(): void
+  requestEscape?(): void
   requestLeave(action: () => void): void
 }
 
@@ -98,6 +99,7 @@ interface StandInSettingsPageProps {
   onDeleted?(): void
   onSavingChange?(saving: boolean): void
   onOpenPersonalSettings?(roleId: string, deviceId: string): void
+  inDrawer?: boolean
   initialCalendar?: boolean
   onCalendarViewChange?(open: boolean): void
   ref?: Ref<StandInSettingsHandle>
@@ -127,6 +129,7 @@ function StandInSettingsEditor({
   onDeleted,
   onSavingChange,
   onOpenPersonalSettings,
+  inDrawer = false,
   initialCalendar = false,
   onCalendarViewChange,
   ref,
@@ -342,6 +345,7 @@ function StandInSettingsEditor({
   }
   useImperativeHandle(ref, () => ({
     requestClose: closeSettings,
+    requestEscape: close,
     requestLeave,
   }))
   const savedRole = saved?.roles.find(row => row.id === role?.id)
@@ -546,7 +550,7 @@ function StandInSettingsEditor({
       testId="stand-in-page"
       contentTestId="stand-in-settings"
       onClose={close}
-      active={Boolean(initialCreate || initialProfileId) && !confirmDiscard}
+      active={!inDrawer && Boolean(initialCreate || initialProfileId) && !confirmDiscard}
       embedded={Boolean(initialProject)}
       calendarOpen={calendarOpen}
     >
