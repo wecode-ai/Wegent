@@ -5,7 +5,7 @@ use wegent_connector_apps::test_support::{KindRow, deferred_tools, row_to_app};
 
 fn assemble(request: &mut ExecutionRequest, apps: &[App], has_local_device: bool) {
     let message = prompt_text(&request.prompt);
-    super::assemble(request, apps, &message, has_local_device);
+    super::assemble(request, apps, &message, &HashSet::new(), has_local_device);
 }
 
 fn row(slug: &str, spec: Value) -> KindRow {
@@ -223,7 +223,7 @@ fn chat_preflights_the_user_message_when_an_attachment_wraps_the_prompt() {
         {"type": "input_text", "text": "<attachment>Document content\nSecond line</attachment>"},
         {"type": "input_text", "text": message}
     ]);
-    super::assemble(&mut request, &[connector], message, false);
+    super::assemble(&mut request, &[connector], message, &HashSet::new(), false);
     let [authorization] = request.connector_authorization.as_slice() else {
         panic!("expected connector authorization");
     };
@@ -248,7 +248,7 @@ fn explicit_exclusion_omits_authorization_even_for_a_preloaded_skill() {
     })];
     let message = "Write a report using local files without review_docs";
     request.prompt = json!(message);
-    super::assemble(&mut request, &[connector], message, false);
+    super::assemble(&mut request, &[connector], message, &HashSet::new(), false);
     assert!(request.connector_authorization.is_empty());
     assert!(!request.system_prompt.contains("slug=review_docs"));
 }
@@ -275,7 +275,7 @@ fn coordinated_exclusions_omit_each_publication_and_stop_at_a_positive_action() 
     ] {
         let mut request = request("Chat");
         request.prompt = json!(message);
-        super::assemble(&mut request, &apps, message, false);
+        super::assemble(&mut request, &apps, message, &HashSet::new(), false);
         assert_eq!(
             request
                 .connector_authorization
@@ -303,7 +303,13 @@ fn excluding_a_display_name_does_not_exclude_the_selected_nested_name() {
     request.skill_configs = vec![json!({"name": "docs-skill", "connector_slug": "docs"})];
     let message = "Write a report without Review Docs";
     request.prompt = json!(message);
-    super::assemble(&mut request, &apps, message, false);
+    super::assemble(
+        &mut request,
+        &apps,
+        message,
+        &HashSet::from(["docs-skill"]),
+        false,
+    );
 
     let [authorization] = request.connector_authorization.as_slice() else {
         panic!("expected one authorization for the selected connector");
@@ -322,13 +328,15 @@ fn automatically_preloaded_provider_skills_are_not_request_evidence() {
             "review_docs",
             json!({"name": "Review Docs", "authType": "oauth2"}),
         )),
+        keywords: vec!["attachment".into()],
         ..app("review_docs", "static", false)
     };
     let mut request = request("Chat");
     request.preload_skills = vec![json!("review-skill")];
+    request.user_selected_skills = request.preload_skills.clone();
     request.skill_configs = vec![json!({"name": "review-skill", "connector_slug": "review_docs"})];
     let message = "Read the supplied attachment";
-    super::assemble(&mut request, &[connector], message, false);
+    super::assemble(&mut request, &[connector], message, &HashSet::new(), false);
 
     let [authorization] = request.connector_authorization.as_slice() else {
         panic!("expected one authorization candidate for on-demand skill loading");
@@ -903,9 +911,15 @@ async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_pro
     })];
     request.user_selected_skills = vec![json!("dingtalk-ai-table")];
     let message = prompt_text(&request.prompt);
-    attach(&fixture.mysql, &mut request, &message, false)
-        .await
-        .unwrap();
+    attach(
+        &fixture.mysql,
+        &mut request,
+        &message,
+        &HashSet::new(),
+        false,
+    )
+    .await
+    .unwrap();
     assert_eq!(request.mcp_servers.len(), 1);
     assert_eq!(request.mcp_servers[0]["auth"]["X-Connector-App"], "allowed");
     assert_eq!(

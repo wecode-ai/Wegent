@@ -15,6 +15,7 @@ pub(super) async fn attach(
     mysql: &MysqlService,
     request: &mut ExecutionRequest,
     user_message: &str,
+    requested_skills: &HashSet<&str>,
     has_local_device: bool,
 ) -> Result<(), FastApiError> {
     let shell = request.bot[0]["shell_type"].as_str().unwrap_or("Chat");
@@ -29,7 +30,13 @@ pub(super) async fn attach(
         ExecutionApps::InactiveCaller => return Err(FastApiError::internal()),
         ExecutionApps::Visible(apps) => apps,
     };
-    assemble(request, &apps, user_message, has_local_device);
+    assemble(
+        request,
+        &apps,
+        user_message,
+        requested_skills,
+        has_local_device,
+    );
     tracing::info!(
         user_id = request.user_id,
         visible_apps = apps.len(),
@@ -44,6 +51,7 @@ fn assemble(
     request: &mut ExecutionRequest,
     apps: &[App],
     user_message: &str,
+    requested_skills: &HashSet<&str>,
     has_local_device: bool,
 ) {
     let shell = request.bot[0]["shell_type"]
@@ -67,8 +75,14 @@ fn assemble(
         .collect();
     let explicit = update_provider_skills(request, apps, &selected, has_local_device);
     if chat && request.enable_tools && !request.is_group_chat && !request.stateless {
-        let authorizations =
-            requested_authorizations(request, apps, &user_message, &excluded, &excluded_offsets);
+        let authorizations = requested_authorizations(
+            request,
+            apps,
+            &user_message,
+            requested_skills,
+            &excluded,
+            &excluded_offsets,
+        );
         let mut preloaded = request
             .preload_skills
             .iter()
@@ -352,15 +366,11 @@ fn requested_authorizations(
     request: &ExecutionRequest,
     apps: &[App],
     message: &str,
+    requested_skills: &HashSet<&str>,
     excluded: &HashSet<&str>,
     excluded_offsets: &HashSet<usize>,
 ) -> Vec<ConnectorAuthorization> {
     let direct_target = directly_requested_connector(apps, message, excluded_offsets);
-    let selected_skills: HashSet<_> = request
-        .user_selected_skills
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
     let mut providers = std::collections::HashMap::<_, Vec<_>>::new();
     for skill in &request.skill_configs {
         if let (Some(slug), Some(name)) = (skill["connector_slug"].as_str(), skill["name"].as_str())
@@ -378,16 +388,13 @@ fn requested_authorizations(
             let skills = providers
                 .remove(app.config.slug.as_str())
                 .unwrap_or_default();
-            let mentioned = [&app.config.slug, &app.config.name]
-                .iter()
-                .any(|target| message.contains(&target.to_lowercase()));
             let requested = preflight
-                || mentioned
-                || keywords_match(message, app)
+                || names_connector(message, app)
                 || skills
                     .iter()
-                    .any(|(name, _)| selected_skills.contains(name));
-            (requested || !skills.is_empty()).then(|| ConnectorAuthorization {
+                    .any(|(name, _)| requested_skills.contains(name));
+            let candidate = requested || keywords_match(message, app) || !skills.is_empty();
+            candidate.then(|| ConnectorAuthorization {
                 slug: app.config.slug.clone(),
                 name: app.config.name.clone(),
                 preflight,
@@ -404,6 +411,22 @@ fn requested_authorizations(
             })
         })
         .collect()
+}
+
+fn names_connector(message: &str, app: &App) -> bool {
+    let name = app.config.name.to_lowercase();
+    message
+        .match_indices(&name)
+        .any(|(start, _)| standalone_display_name(message, start, &name))
+        || [app.config.slug.as_str()]
+            .into_iter()
+            .chain(app.provider_slug)
+            .any(|slug| {
+                let slug = slug.to_lowercase();
+                message
+                    .match_indices(&slug)
+                    .any(|(start, _)| standalone_slug(message, start, slug.len(), true))
+            })
 }
 
 fn directly_requested_connector<'a>(

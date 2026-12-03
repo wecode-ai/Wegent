@@ -16,6 +16,7 @@
 //! already-resolved session, composing the staged helpers rather than
 //! reimplementing them.
 use serde_json::Value;
+use std::collections::HashSet;
 
 use crate::RequestServices;
 use wegent_http_compat::FastApiError;
@@ -1197,8 +1198,21 @@ async fn build_request_with_runtime(
     .await?;
     let has_local_device = execution_device_id(input.task_json, &request.workspace).is_some();
     if !connections.project_group {
-        super::connectors::attach(state.mysql, &mut request, input.message, has_local_device)
-            .await?;
+        // The resolved skill lists also contain provider keyword and binding
+        // preloads. Only caller picks and bound knowledge identify intent here.
+        let requested_connector_skills: HashSet<_> = preload_skills
+            .iter()
+            .filter_map(|skill| skill.as_str().or_else(|| skill["name"].as_str()))
+            .chain(knowledge.provider_skills.iter().map(String::as_str))
+            .collect();
+        super::connectors::attach(
+            state.mysql,
+            &mut request,
+            input.message,
+            &requested_connector_skills,
+            has_local_device,
+        )
+        .await?;
     }
     // Compile only after late Skill resolution and connector authorization
     // have established the final tool surface. Otherwise stale personal MCP
