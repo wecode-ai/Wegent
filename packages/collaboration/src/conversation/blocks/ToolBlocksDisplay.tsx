@@ -96,7 +96,7 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
   forceExpanded = false,
   processingPhase = 'live',
   showInterToolThinking = false,
-  thinkingContent = '',
+  thinkingContent,
   showThinkingBlocks = false,
   showSummary = true,
   stateKey,

@@ -224,7 +224,33 @@ class RuntimeMessageSource(BaseModel):
 class RuntimeConnectionEventSource(BaseModel):
     """Attribution for a host-delivered connection event."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     source: Literal["connection_event"]
+    source_name: Optional[str] = Field(
+        default=None,
+        alias="sourceName",
+        exclude_if=lambda value: value is None,
+    )
+
+
+class RuntimeConnectionWorkSource(BaseModel):
+    """Attribution for an automated stand-in connection work source event."""
+
+    source: Literal["connection_work"]
+
+
+class RuntimeStandInActivitySource(BaseModel):
+    """Attribution for an automated stand-in activity update."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    source: Literal["stand_in_activity"]
+    task_id: Optional[str] = Field(
+        default=None,
+        alias="taskId",
+        exclude_if=lambda value: value is None,
+    )
 
 
 class NormalizedRuntimeMessage(BaseModel):
@@ -248,7 +274,12 @@ class NormalizedRuntimeMessage(BaseModel):
     subtask_id: Optional[str | int] = Field(default=None, alias="subtaskId")
     status: Optional[str] = None
     created_at: Optional[str | int] = Field(default=None, alias="createdAt")
-    source: Optional[RuntimeMessageSource | RuntimeConnectionEventSource] = None
+    source: Optional[
+        RuntimeMessageSource
+        | RuntimeConnectionEventSource
+        | RuntimeConnectionWorkSource
+        | RuntimeStandInActivitySource
+    ] = None
     attachments: list[dict[str, Any]] = Field(default_factory=list)
     blocks: list[dict[str, Any]] = Field(default_factory=list)
     file_changes: Optional[dict[str, Any]] = Field(default=None, alias="fileChanges")

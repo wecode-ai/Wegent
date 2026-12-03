@@ -97,8 +97,14 @@ export function pendingRequestUserInputPayloads(
 ): RequestUserInputPayload[] {
   const asyncPayloads: RequestUserInputPayload[] = []
   let planPayload: RequestUserInputPayload | null = null
+  let humanReplySeen = false
   for (const message of [...messages].reverse()) {
     if (isDeliveredRequestUserInputReply(message)) {
+      if (message.runtimeGuidance === true) {
+        // Steered guidance can answer async questions without settling a still-blocking approval.
+        humanReplySeen = true
+        continue
+      }
       break
     }
 
@@ -106,10 +112,12 @@ export function pendingRequestUserInputPayloads(
       if (!isPendingRequestUserInputBlock(block, hiddenRequestUserInputIds)) continue
       const payload = block.renderPayload
       if (!isAsyncRequestUserInputPayload(payload)) return [payload]
-      asyncPayloads.unshift(payload)
+      if (!humanReplySeen) asyncPayloads.unshift(payload)
     }
 
-    planPayload ??= pendingImplementationPlanPayload(message, hiddenRequestUserInputIds)
+    if (!humanReplySeen) {
+      planPayload ??= pendingImplementationPlanPayload(message, hiddenRequestUserInputIds)
+    }
   }
   if (asyncPayloads.length === 0) return planPayload ? [planPayload] : []
   const seen = new Set<string>()
