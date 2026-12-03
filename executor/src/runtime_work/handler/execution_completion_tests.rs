@@ -15,6 +15,59 @@ fn active_task(label: &str) -> (RuntimeWorkRpcHandler, PathBuf, u64) {
 }
 
 #[test]
+fn native_turn_binding_claims_execution_before_waiting_for_task_index() {
+    let (handler, root, execution) = active_task("native-bind-lock-order");
+    handler.store.update_task("task", |link| {
+        crate::runtime_work::lifecycle::begin_native_request(link);
+    });
+
+    let binding_handler = handler.clone();
+    let (binding, claimed) = handler
+        .store
+        .read_task("task", |_| {
+            let binding = std::thread::spawn(move || {
+                binding_handler.bind_native_turn_start(
+                    "task",
+                    &ExecutionRequest::default(),
+                    execution,
+                    "thread",
+                    "turn",
+                );
+            });
+            // Completion of another task uses the same pair of global mutexes.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let claimed = loop {
+                if matches!(
+                    handler.active_local_executions.try_lock(),
+                    Err(TryLockError::WouldBlock)
+                ) {
+                    break true;
+                }
+                if Instant::now() >= deadline {
+                    break false;
+                }
+                std::thread::yield_now();
+            };
+            (binding, claimed)
+        })
+        .unwrap();
+
+    binding.join().unwrap();
+    assert!(claimed, "turn binding must use completion's lock order");
+    assert_eq!(
+        handler
+            .local_task_link("task")
+            .unwrap()
+            .execution_state
+            .unwrap()
+            .turn_id
+            .as_deref(),
+        Some("turn")
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn completion_keeps_its_claim_until_the_terminal_state_is_written() {
     for cancelled in [false, true] {
         let (handler, root, execution) = active_task("completion-claim");

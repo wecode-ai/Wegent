@@ -248,11 +248,38 @@ impl RuntimeWorkRpcHandler {
         local_task_id: &str,
         execution_id: u64,
     ) -> bool {
-        self.active_local_executions
+        self.lock_current_local_task_execution(local_task_id, execution_id)
+            .is_some()
+    }
+
+    /// Claim execution ownership before entering the task index.
+    fn lock_current_local_task_execution(
+        &self,
+        local_task_id: &str,
+        execution_id: u64,
+    ) -> Option<std::sync::MutexGuard<'_, HashMap<String, ActiveLocalExecution>>> {
+        let active = self
+            .active_local_executions
             .lock()
-            .expect("active local execution map lock should not be poisoned")
+            .expect("active local execution map lock should not be poisoned");
+        active
             .get(local_task_id)
             .is_some_and(|control| control.execution_id == execution_id)
+            .then_some(active)
+    }
+
+    pub(super) fn update_current_local_task(
+        &self,
+        local_task_id: &str,
+        execution_id: u64,
+        update: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> Option<RuntimeTaskLink> {
+        let active = self.lock_current_local_task_execution(local_task_id, execution_id)?;
+        self.store.update_task(local_task_id, |link| {
+            update(link);
+            // Preserve the claim through mutation and release it before persistence.
+            drop(active);
+        })
     }
 
     pub(super) fn is_local_task_execution_accepting_notifications(
@@ -758,16 +785,10 @@ impl RuntimeWorkRpcHandler {
         status: &str,
         update: impl FnOnce(&mut RuntimeTaskLink),
     ) -> bool {
-        let mut active = self
-            .active_local_executions
-            .lock()
-            .expect("active local execution map lock should not be poisoned");
-        if !active
-            .get(local_task_id)
-            .is_some_and(|control| control.execution_id == execution_id)
-        {
+        let Some(mut active) = self.lock_current_local_task_execution(local_task_id, execution_id)
+        else {
             return false;
-        }
+        };
         let updated = self.store.update_task(local_task_id, |link| {
             update(link);
             active.remove(local_task_id);
