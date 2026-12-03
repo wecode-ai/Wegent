@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 
 const TIMING_HEADER = /^Wall time: \d+(?:\.\d+)? seconds\nOutput:(?:\n|$)/
 const CODE_MODE_HEADER = /^Script completed[\s\S]*\nOutput:\n$/
@@ -36,6 +37,31 @@ export function modelRequestTexts(body, role) {
         : [item.output === undefined ? (item.content ?? '') : modelToolOutputText(item.output)]
     )
     .join('\n')
+}
+
+export function currentSavedAssistantInstructions(body) {
+  const parts = [
+    ...modelRequestTexts(body, 'developer').matchAll(
+      /<wework\.stand-in\.instructions\.\d+>Current saved assistant instructions \(revision ([a-f\d]{64}), part (\d+)\)\.[^\n]*\n([\s\S]*?)<\/wework\.stand-in\.instructions\.\d+>/g
+    ),
+  ]
+  const revision = parts.at(-1)?.[1]
+  assert.ok(revision, 'The native model must receive a saved assistant instruction revision')
+  // Native history can contain multiple turns with the same revision, including
+  // earlier turns before a saved prompt was changed and restored.
+  const current = new Map(
+    parts.filter(part => part[1] === revision).map(part => [Number(part[2]), part[3]])
+  )
+  const instructions = [...current.keys()]
+    .sort((a, b) => a - b)
+    .map(part => current.get(part))
+    .join('')
+  assert.equal(
+    createHash('sha256').update(instructions).digest('hex'),
+    revision,
+    'The native model must receive all bytes of the latest saved assistant instructions'
+  )
+  return instructions
 }
 
 export function readPreparedQuestionAttachmentPath(answers, filename) {

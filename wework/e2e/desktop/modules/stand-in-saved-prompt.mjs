@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { modelRequestTexts } from './model-tool-output.mjs'
+import { currentSavedAssistantInstructions, modelRequestTexts } from './model-tool-output.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import {
   assistantMessage,
@@ -34,18 +34,7 @@ export function createSavedPromptStory({ modelResponseTimeoutMs }) {
       const user = modelRequestTexts(body, 'user')
       if (!user.includes(`${REQUEST}:${phase}`)) return false
 
-      const developer = modelRequestTexts(body, 'developer')
-      const parts = [
-        ...developer.matchAll(
-          /<wework\.stand-in\.instructions\.\d+>Current saved assistant instructions \(revision ([a-f\d]+), part (\d+)\)\.[^\n]*\n([\s\S]*?)<\/wework\.stand-in\.instructions\.\d+>/g
-        ),
-      ]
-      const revision = parts.at(-1)?.[1]
-      const current = parts
-        .filter(part => part[1] === revision)
-        .sort((a, b) => Number(a[2]) - Number(b[2]))
-        .map(part => part[3])
-        .join('')
+      const current = currentSavedAssistantInstructions(body)
       const expected = phase === 'before' ? ORIGINAL : UPDATED
       assert.equal(
         current.split('\nUser preferences:')[0],
