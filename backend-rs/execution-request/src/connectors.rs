@@ -408,7 +408,7 @@ fn directly_requested_connector<'a>(apps: &'a [App], message: &str) -> Option<&'
                     standalone_display_name(message, *start, &name)
                         && requests_connector_action(message, *start)
                 })
-                .map(|(start, _)| (start, start + name.len())),
+                .map(|(start, _)| (start, start + name.len(), app.config.slug.as_str())),
         );
         if name_mentions.len() != count {
             ambiguous_name |= named_app.replace(app).is_some();
@@ -417,14 +417,15 @@ fn directly_requested_connector<'a>(apps: &'a [App], message: &str) -> Option<&'
     // A word inside a display-name mention isn't an explicit publication slug.
     // Track the farthest end so overlap checks also cover nested names.
     name_mentions.sort_unstable();
+    let mut covered_ends = Vec::with_capacity(name_mentions.len());
     let mut farthest_end = 0;
-    for (_, end) in &mut name_mentions {
+    for (_, end, _) in &name_mentions {
         farthest_end = farthest_end.max(*end);
-        *end = farthest_end;
+        covered_ends.push(farthest_end);
     }
     // Resolve each occurrence at its strongest matching tier. A second
     // occurrence can name a different publication at a weaker tier.
-    let mut slug_mentions = std::collections::HashMap::new();
+    let mut slug_mentions = std::collections::BTreeMap::new();
     for (tier, (allow_trailing_period, use_provider_slug)) in
         [(false, false), (false, true), (true, false), (true, true)]
             .into_iter()
@@ -441,17 +442,18 @@ fn directly_requested_connector<'a>(apps: &'a [App], message: &str) -> Option<&'
             }
             .to_lowercase();
             for (start, _) in message.match_indices(&slug) {
-                let before_end =
-                    name_mentions.partition_point(|(offset, _)| *offset < start + slug.len());
-                let inside_name = before_end > 0 && name_mentions[before_end - 1].1 > start;
+                let end = start + slug.len();
+                let before_end = name_mentions.partition_point(|(offset, _, _)| *offset < end);
+                let inside_name = before_end > 0 && covered_ends[before_end - 1] > start;
                 if !inside_name
                     && standalone_slug(message, start, slug.len(), allow_trailing_period)
                     && requests_connector_action(message, start)
                 {
                     let publication = app.config.slug.as_str();
-                    let (matched_tier, target) = slug_mentions
-                        .entry(start)
-                        .or_insert((tier, Some(publication)));
+                    let (matched_tier, _, target) =
+                        slug_mentions
+                            .entry(start)
+                            .or_insert((tier, end, Some(publication)));
                     if *matched_tier == tier && *target != Some(publication) {
                         *target = None;
                     }
@@ -459,13 +461,33 @@ fn directly_requested_connector<'a>(apps: &'a [App], message: &str) -> Option<&'
             }
         }
     }
-    let mut targets = slug_mentions.into_values().map(|(_, target)| target);
+    let mut targets = slug_mentions.values().map(|(_, _, target)| *target);
     if let Some(first) = targets.next() {
-        return first.filter(|_| targets.all(|target| target == first));
+        let target = first.filter(|_| targets.all(|target| target == first))?;
+        let has_other_named_target = name_mentions.into_iter().any(|(start, end, name_slug)| {
+            name_slug != target
+                && (slug_mentions
+                    .range(end..)
+                    .next()
+                    .is_some_and(|(&next, _)| joins_connector_mentions(&message[end..next]))
+                    || slug_mentions.range(..start).next_back().is_some_and(
+                        |(_, &(_, previous_end, _))| {
+                            joins_connector_mentions(&message[previous_end..start])
+                        },
+                    ))
+        });
+        return (!has_other_named_target).then_some(target);
     }
     named_app
         .filter(|_| !ambiguous_name)
         .map(|app| app.config.slug.as_str())
+}
+
+fn joins_connector_mentions(between: &str) -> bool {
+    matches!(
+        between.trim(),
+        "and" | "or" | "and/or" | "," | "，" | "、" | "和" | "或" | "与"
+    )
 }
 
 fn standalone_display_name(message: &str, start: usize, name: &str) -> bool {

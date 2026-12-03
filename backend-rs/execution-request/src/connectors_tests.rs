@@ -167,6 +167,12 @@ fn chat_authorization_does_not_borrow_grants_from_another_publication() {
             named_apps.as_slice(),
             Some("review_docs"),
         ),
+        ("Read from Docs or review_docs", named_apps.as_slice(), None),
+        (
+            "Read from review_docs and Docs",
+            named_apps.as_slice(),
+            None,
+        ),
         ("Read from external-docs", named_apps.as_slice(), None),
         ("Read from Docs.other", named_apps.as_slice(), None),
         ("Read from external.Docs", named_apps.as_slice(), None),
