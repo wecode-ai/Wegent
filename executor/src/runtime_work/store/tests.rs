@@ -948,3 +948,32 @@ fn unchanged_task_list_does_not_wait_for_the_persistence_lock() {
         1
     );
 }
+
+#[test]
+fn updating_a_loaded_task_can_enter_while_an_external_refresh_is_pending() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("runtime.json");
+    let store = RuntimeWorkStore::new(path.clone());
+    store.upsert_task(RuntimeTaskLink::new_pending(
+        "task".into(),
+        "".into(),
+        "".into(),
+    ));
+
+    let persistence = store.write_lock.lock().unwrap();
+    // Model an external write with a different signature and valid persisted data.
+    let mut persisted = fs::read(&path).unwrap();
+    persisted.push(b'\n');
+    fs::write(path, persisted).unwrap();
+    let worker = store.clone();
+    let (sender, receiver) = mpsc::channel();
+    let thread =
+        std::thread::spawn(move || worker.update_loaded_task("task", |_| sender.send(()).unwrap()));
+    let entered = receiver.recv_timeout(Duration::from_secs(2));
+    drop(persistence);
+    assert!(thread.join().unwrap().is_some());
+    entered.expect("loaded index mutation waited on disk refresh");
+}

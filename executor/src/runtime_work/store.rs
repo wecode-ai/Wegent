@@ -879,7 +879,17 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> Option<RuntimeTaskLink> {
-        self.update_task_with_persistence(local_task_id, updater, true, Clone::clone)
+        self.refresh_index_from_disk_if_changed();
+        self.update_loaded_task(local_task_id, updater)
+    }
+
+    /// Update a task after the caller has refreshed the index outside its ownership guard.
+    pub(super) fn update_loaded_task(
+        &self,
+        local_task_id: &str,
+        updater: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> Option<RuntimeTaskLink> {
+        self.update_loaded_task_with_persistence(local_task_id, updater, true, Clone::clone)
     }
 
     /// Mutate metadata without copying the task's in-memory transcript into a discarded result.
@@ -888,7 +898,16 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> Option<()> {
-        self.update_task_with_persistence(local_task_id, updater, true, |_| ())
+        self.refresh_index_from_disk_if_changed();
+        self.update_loaded_task_without_snapshot(local_task_id, updater)
+    }
+
+    pub(super) fn update_loaded_task_without_snapshot(
+        &self,
+        local_task_id: &str,
+        updater: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> Option<()> {
+        self.update_loaded_task_with_persistence(local_task_id, updater, true, |_| ())
     }
 
     /// Commit durable application metadata before making the update visible in memory.
@@ -970,14 +989,13 @@ impl RuntimeWorkStore {
         Some(updated)
     }
 
-    fn update_task_with_persistence<T>(
+    fn update_loaded_task_with_persistence<T>(
         &self,
         local_task_id: &str,
         updater: impl FnOnce(&mut RuntimeTaskLink),
         persist: bool,
         snapshot: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> Option<T> {
-        self.refresh_index_from_disk_if_changed();
         let mut index = self.index.lock().ok()?;
         let task = index.tasks.get_mut(local_task_id)?;
         let previous_workspace = workspace_task_key(&task.workspace_path);

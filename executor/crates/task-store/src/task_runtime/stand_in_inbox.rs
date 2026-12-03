@@ -757,26 +757,67 @@ impl LocalTaskStore {
             .collect()
     }
 
-    pub fn stand_in_source_errors(&self, user: i64) -> Result<Vec<Value>, TaskRuntimeError> {
+    pub fn stand_in_source_errors(
+        &self,
+        user: i64,
+        settings: &Value,
+    ) -> Result<Vec<Value>, TaskRuntimeError> {
+        let active_version = settings["lifecycle"]["status"]
+            .is_null()
+            .then(|| settings["version"].as_i64())
+            .flatten();
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT metadata, updated_at FROM loop_items WHERE resource_type='stand_in_source'
+            "SELECT metadata, updated_at, 0 FROM loop_items WHERE resource_type='stand_in_source'
              AND json_extract(metadata,'$.userId')=?1
              AND json_extract(metadata,'$.error') IS NOT NULL
              UNION ALL
-             SELECT metadata, updated_at FROM loop_items WHERE parent_id=?2 AND resource_type=?3
+             SELECT metadata, updated_at, 1 FROM loop_items
+              WHERE parent_id=?2 AND resource_type=?3 AND version=?4
               AND json_type(metadata,'$.error')='object'
              ORDER BY updated_at DESC",
         )?;
-        let rows = statement
-            .query_map(params![user, personal_key(user), BOUNDARY_TYPE], |row| {
-                row.get::<_, String>(0)
-            })?;
+        let rows = statement.query_map(
+            params![user, personal_key(user), BOUNDARY_TYPE, active_version],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(2)?)),
+        )?;
         let mut seen = std::collections::HashSet::new();
+        let mut pending_grants = None;
         let mut errors = Vec::new();
         for row in rows {
-            let state: Value = serde_json::from_str(&row?)
+            let (metadata, ordered) = row?;
+            let state: Value = serde_json::from_str(&metadata)
                 .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
+            if ordered {
+                let grants = pending_grants.get_or_insert_with(|| {
+                    settings["roles"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|role| Some((role["id"].as_str()?, role)))
+                        .chain(std::iter::once(("@primary", &settings["primary"])))
+                        .filter(|(_, role)| role["enabled"] == true)
+                        .map(|(id, role)| {
+                            let grants = role["connections"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter(|source| {
+                                    super::personal_stand_in::source_needs_ordered_boundary(source)
+                                })
+                                .collect::<std::collections::HashSet<_>>();
+                            (id, grants)
+                        })
+                        .collect::<std::collections::HashMap<_, _>>()
+                });
+                if !state["roleId"]
+                    .as_str()
+                    .and_then(|role| grants.get(role))
+                    .is_some_and(|grants| grants.contains(&state["source"]))
+                {
+                    continue;
+                }
+            }
             if seen.insert(stand_in_source_key(user, &state["source"])) {
                 errors.push(state);
             }

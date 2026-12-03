@@ -90,7 +90,7 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
         let profiles = handler.maintenance_stand_in_profiles().unwrap();
         handler.poll_connection_stand_ins(&profiles).await.unwrap();
         assert_eq!(*calls.lock().unwrap(), ["initialize"]);
-        let failure = store.stand_in_source_errors(7).unwrap().remove(0);
+        let failure = store.stand_in_source_errors(7, &started).unwrap().remove(0);
         assert_eq!(failure["error"]["code"], "email_connection_failed");
         assert_eq!(failure["error"]["retryable"], true);
         assert!(failure.get("checkpoint").is_none());
@@ -127,7 +127,7 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
             grant,
             &json!({"position":{"partition":"mailbox","sequence":50}})
         ));
-        assert!(store.stand_in_source_errors(7).unwrap().is_empty());
+        assert!(store.stand_in_source_errors(7, &saved).unwrap().is_empty());
         let ready = handler
             .personal_stand_in_settings(json!({"userId":7}), false)
             .await

@@ -266,7 +266,7 @@ fn shared_mailbox_collects_for_a_recipient_that_became_ready_in_this_pass() {
             .known_stand_in_message(7, "new-reader", &source, "mail-9")
             .unwrap()
             .is_none());
-        assert_eq!(store.stand_in_source_errors(7).unwrap().len(), 1);
+        assert_eq!(store.stand_in_source_errors(7, &saved).unwrap().len(), 1);
         for role in saved["roles"].as_array().unwrap() {
             let retry = store
                 .stand_in_ordered_retry(
@@ -489,6 +489,13 @@ async fn resumed_git_transfer_uses_confirmed_cursor_until_its_boundary_commits()
     assert_eq!(blocked["error"]["retryable"], false);
     assert!(blocked.get("retryAt").is_none());
     assert!(read().get("initializingSources").is_none());
+    assert_eq!(store.stand_in_source_errors(7, &read()).unwrap().len(), 1);
+    let mut older_settings = read();
+    older_settings["version"] = json!(version.as_i64().unwrap() - 1);
+    assert!(store
+        .stand_in_source_errors(7, &older_settings)
+        .unwrap()
+        .is_empty());
 
     let receivers = GitReceiverIndex::default();
     handler
@@ -518,6 +525,9 @@ async fn resumed_git_transfer_uses_confirmed_cursor_until_its_boundary_commits()
     let mut prepared = pending.clone();
     prepared["generation"] = json!("new");
     prepared.as_object_mut().unwrap().remove("pendingTakeover");
+    store
+        .save_stand_in_ordered_retry(7, "@primary", pending, version, blocked)
+        .unwrap();
     assert!(store
         .current_pending_stand_in_receiver(7, "@primary", pending, &resumed["version"])
         .unwrap());
@@ -533,6 +543,11 @@ async fn resumed_git_transfer_uses_confirmed_cursor_until_its_boundary_commits()
         store.read_personal_stand_in(7, "mac").unwrap()["primary"]["connections"][0],
         bound
     );
+    assert!(store
+        .stand_in_ordered_retry(7, "@primary", pending, &version)
+        .unwrap()
+        .is_object());
+    assert!(store.stand_in_source_errors(7, &read()).unwrap().is_empty());
     let boundary = async |mut source: Value| {
         source["operation"] = json!("boundary");
         handler.git_connection_webhook(source).await.unwrap()

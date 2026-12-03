@@ -336,7 +336,7 @@ impl RuntimeWorkRpcHandler {
         }
         let identities = stand_in_identities(&settings);
         let errors = store
-            .stand_in_source_errors(user)
+            .stand_in_source_errors(user, &settings)
             .map_err(settings_error)?
             .into_iter()
             .filter(|state| {
