@@ -1,4 +1,5 @@
 use super::*;
+use crate::workbench_control::read_budget::ReadBudget;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -88,7 +89,12 @@ pub(super) async fn discovery(
         }
     }
     let account = match context.personal_project_catalog.as_ref() {
-        Some(source) => crate::workbench_control::personal_account_connection(source)
+        Some(source) => ReadBudget::catalog()
+            .read(
+                "backend",
+                "projects.account",
+                crate::workbench_control::personal_account_connection(source),
+            )
             .await
             .map_err(|error| error.message)?,
         None => None,
