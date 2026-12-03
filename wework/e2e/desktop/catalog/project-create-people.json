@@ -13,13 +13,14 @@
       "expected": 2865,
       "max": 4298
     },
-    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+    "reason": "Original checkpoint budget retained for both cases in one environment. Baseline from Wework E2E runs 46483107072 and 46487411607 includes background work."
   },
   "order": 28021,
-  "scenario": "./scenarios/project-create-people.scenario.mjs",
+  "scenario": "./scenarios/project-create-people-suite.scenario.mjs",
   "scenarioOnly": true,
   "ci": { "core": { "order": 28021, "shard": 8, "position": 5021 } },
   "paths": [
+    "wework/e2e/desktop/scenarios/project-create-people.scenario.mjs",
     "packages/collaboration/src/project-create/*",
     "packages/collaboration/src/controls/MemberSearchPicker.tsx",
     "packages/collaboration/src/platform/CollaborationPlatformApp.tsx"
