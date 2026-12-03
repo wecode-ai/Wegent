@@ -362,15 +362,30 @@ impl RuntimeWorkRpcHandler {
         if bound_ids.is_empty() {
             return;
         }
-        for link in self.collect_bound_links(&bound_ids).await {
-            if let Some(status) = self.runtime_link_issue_execution_status(&link) {
-                self.project_bound_task_status_in(
-                    &store,
-                    &link.local_task_id,
-                    status,
-                    next_runtime_status_observation(),
-                );
-            }
+        let links = self.collect_bound_links(&bound_ids).await;
+        let observations = links
+            .iter()
+            .filter_map(|link| {
+                self.runtime_link_issue_execution_status(link)
+                    .map(|status| {
+                        (
+                            link.local_task_id.as_str(),
+                            status,
+                            next_runtime_status_observation(),
+                        )
+                    })
+            })
+            .collect::<Vec<_>>();
+        match store.project_bound_task_statuses(&self.device_id, &observations) {
+            Ok(0) => {}
+            Ok(changed) => log_executor_event(
+                "runtime task Issue statuses reconciled",
+                &[("changed", changed.to_string())],
+            ),
+            Err(error) => log_executor_event(
+                "runtime task Issue status reconciliation failed",
+                &[("error", error.to_string())],
+            ),
         }
     }
 

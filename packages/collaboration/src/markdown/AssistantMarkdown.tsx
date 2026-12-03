@@ -74,6 +74,8 @@ const STREAMING_DIAGRAM_LANGUAGES = new Map([
 const MarkdownStreamingContext = createContext(false)
 const completeMarkdownSource = (content: string) => [content]
 const markdownPlugins = { math }
+// Keep Streamdown's context stable for blocks that already finished streaming.
+const markdownLinkSafety = { enabled: false }
 
 type MarkdownPositionedNode = { position?: { start?: { line?: number } } }
 
@@ -439,7 +441,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
                   }
                   isAnimating={false}
                   controls={false}
-                  linkSafety={{ enabled: false }}
+                  linkSafety={markdownLinkSafety}
                   lineNumbers={false}
                   urlTransform={transformMarkdownUrl}
                   components={components}
