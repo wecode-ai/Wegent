@@ -335,6 +335,10 @@ impl PersistedRuntimeTask {
 
     fn into_runtime(self) -> RuntimeTaskLink {
         let execution = self.local_execution.clone();
+        // A native Codex input request belongs to the previous process.
+        let interaction_status = self
+            .interaction_status
+            .filter(|status| self.runtime != "codex" || status != "waitingForUserInput");
         let recency_at = if self.recency_at > 0 {
             self.recency_at
         } else {
@@ -358,7 +362,7 @@ impl PersistedRuntimeTask {
             turn_status: None,
             goal_status: self.goal_status,
             goal_execution_status: self.goal_execution_status,
-            interaction_status: self.interaction_status,
+            interaction_status,
             supervisor: self.supervisor,
             git_info: None,
             created_at: self.created_at,

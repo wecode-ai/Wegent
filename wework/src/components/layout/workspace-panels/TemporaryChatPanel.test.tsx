@@ -15,6 +15,7 @@ import { I18nextProvider } from 'react-i18next'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { ToolBlocksDisplay } from '@/components/chat/blocks/ToolBlocksDisplay'
+import { createConversationMentionReference } from '@/lib/conversation-mentions'
 import { setComposerValue } from '@/test/composer'
 import {
   useComposerCatalogBinding,
@@ -1956,6 +1957,44 @@ describe('TemporaryChatPanel', () => {
     )
     expect(mocks.loadRuntimeTranscriptForPane).not.toHaveBeenCalled()
   })
+
+  it.each(['formal', 'temporary'] as const)(
+    'passes conversation references to the first turn of a %s task',
+    async kind => {
+      const create = kind === 'formal' ? mocks.createTask : mocks.createTemporaryRuntimeTask
+      create.mockResolvedValueOnce(address)
+      const source = { deviceId: 'source-device', taskId: 'source-task' }
+      const mention = createConversationMentionReference('Referenced task', source)
+      const conversationId = Buffer.from(JSON.stringify([source.deviceId, source.taskId])).toString(
+        'base64url'
+      )
+
+      render(
+        <TemporaryChatPanel
+          autoSubmitInitialInput
+          currentProject={null}
+          source={source}
+          instanceId="reference-task"
+          initialInput={mention}
+          createTask={kind === 'formal' ? mocks.createTask : undefined}
+        />
+      )
+
+      await waitFor(() =>
+        expect(create).toHaveBeenCalledWith(
+          mention,
+          expect.objectContaining({
+            additionalContext: {
+              referencedConversations: {
+                kind: 'application',
+                value: expect.stringContaining(`conv_${conversationId}`),
+              },
+            },
+          })
+        )
+      )
+    }
+  )
 
   it('creates a new formal task with the submitted text as its initial goal', async () => {
     mocks.createTask.mockImplementation(async (_message, options) => {

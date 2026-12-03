@@ -780,6 +780,29 @@ fn claude_restart_never_resurrects_a_running_process() {
 }
 
 #[test]
+fn codex_restart_keeps_async_questions_and_drops_native_input_waits() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("index.json");
+    let store = RuntimeWorkStore::new(path.clone());
+    for status in ["waitingForUserInput", "awaitingUserReply"] {
+        let mut task =
+            RuntimeTaskLink::new_pending(status.into(), "/tmp/task".into(), "Task".into());
+        task.interaction_status = Some(status.into());
+        store.upsert_task(task);
+    }
+    let restored = RuntimeWorkStore::new(path);
+    for (id, expected) in [
+        ("waitingForUserInput", None),
+        ("awaitingUserReply", Some("awaitingUserReply")),
+    ] {
+        assert_eq!(
+            restored.get_task(id).unwrap().interaction_status.as_deref(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn codex_terminal_turn_survives_cold_store_without_native_liveness() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("index.json");

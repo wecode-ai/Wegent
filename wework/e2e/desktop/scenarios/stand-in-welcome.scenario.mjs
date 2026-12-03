@@ -1,3 +1,4 @@
+import { currentSavedAssistantInstructions } from '../modules/stand-in-saved-prompt.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -22,7 +23,6 @@ import {
 } from '../modules/response-protocol.mjs'
 import { shellCommandPollResponse } from '../modules/shell-command-response.mjs'
 import { createStandInDingTalkFixture } from '../modules/stand-in-dingtalk-fixture.mjs'
-import { currentSavedAssistantInstructions } from '../modules/stand-in-saved-prompt.mjs'
 import { createWelcomeMaterialStories } from '../modules/stand-in-welcome-materials.mjs'
 import { createMeetingUserStory } from '../modules/stand-in-meeting-user-story.mjs'
 import { STORY_CHAT, STORY_USER, storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
@@ -448,15 +448,15 @@ export function createDesktopScenario(options) {
           revision,
           'The native model must receive all bytes of the current policy'
         )
-        const currentInstructions = currentSavedAssistantInstructions(body)
         const expected = isFollowUp ? updatedResponsibilities : launchResponsibilities
+        const assistantInstructions = currentSavedAssistantInstructions(body)
         assert.ok(
-          currentInstructions.includes(expected),
+          assistantInstructions.includes(expected),
           'The native model must receive the current role policy'
         )
         if (isFollowUp) {
           assert.ok(
-            !currentInstructions.includes(launchResponsibilities),
+            !assistantInstructions.includes(launchResponsibilities),
             'The current policy must supersede the earlier role policy'
           )
         }

@@ -1594,11 +1594,18 @@ impl RuntimeWorkRpcHandler {
                 is_codex_runtime(&link.runtime)
                     && stand_in_guidance_during_interaction(link, owner_input)
             });
+        // Source follow-ups belong in the durable automatic queue, which waits
+        // for unresolved interactions and revalidates authorization at launch.
         let automatic_stand_in_waiting = payload["automaticStandIn"] == true
             && existing_link.as_ref().is_some_and(|link| {
                 link.interaction_status
                     .as_deref()
                     .is_some_and(|status| !status.is_empty())
+                    && !(from_event
+                        && matches!(
+                            link.runtime_handle["origin"]["type"].as_str(),
+                            Some("connection_work" | "dingtalk_work")
+                        ))
             });
         if automatic_stand_in_waiting && !active_stand_in {
             return Ok(stand_in_waiting_for_user());
@@ -2564,9 +2571,6 @@ impl RuntimeWorkRpcHandler {
                 }
                 if let Some(command) = command {
                     self.persist_guidance_command(&command.key(), None).await?;
-                }
-                if result["code"] == "user_input_pending" && payload["automaticStandIn"] == true {
-                    return Ok(Some(stand_in_waiting_for_user()));
                 }
                 Ok(None)
             }
