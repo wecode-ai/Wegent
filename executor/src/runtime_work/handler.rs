@@ -1062,6 +1062,15 @@ impl RuntimeWorkRpcHandler {
             command.state != command_journal::CommandState::RecoveryRequired || known_native
         });
         command_journal::restore_interrupted_turns(&store, &mut persisted_turns);
+        store.restore_goal_execution_statuses(|task| {
+            persisted_turns.active_goal_turns.get(task).map(|turn| {
+                if turn.request.extra.get(GOAL_NEEDS_ATTENTION_MARKER) == Some(&Value::Bool(true)) {
+                    "needsAttention"
+                } else {
+                    "recovering"
+                }
+            })
+        });
         let active_goal_turns = persisted_turns.active_goal_turns.clone();
         let command_journal = persisted_turns.commands;
         for turn in persisted_turns.active_goal_turns.values_mut() {
@@ -1209,27 +1218,6 @@ impl RuntimeWorkRpcHandler {
             connection_subscribers: Arc::new(Mutex::new(Default::default())),
             connection_observation_wakeup: Arc::new(tokio::sync::Notify::new()),
         };
-        for (local_task_id, turn) in handler
-            .active_goal_turns
-            .lock()
-            .expect("active Goal turn map lock should not be poisoned")
-            .iter()
-        {
-            handler.set_goal_execution_status(
-                local_task_id,
-                if turn
-                    .request
-                    .extra
-                    .get(GOAL_NEEDS_ATTENTION_MARKER)
-                    .and_then(Value::as_bool)
-                    == Some(true)
-                {
-                    Some("needsAttention")
-                } else {
-                    Some("recovering")
-                },
-            );
-        }
         let queued = handler
             .turn_scheduler
             .lock()

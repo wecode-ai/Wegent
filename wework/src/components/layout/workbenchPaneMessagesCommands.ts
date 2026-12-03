@@ -627,18 +627,17 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
   }
 
   const sendQueuedMessageAsGuidance = async (
-    queuedMessage: RuntimePaneQueuedMessage,
-    forceActiveTurn = false
+    queuedMessage: RuntimePaneQueuedMessage
   ): Promise<boolean> => {
-    const { currentRuntime, currentRuntimeTask, queuedMessageBusyBlocks, sendRuntimePaneGuidance } =
-      sessionOwner.frame
     const {
-      readCurrentPaneBusy,
-      retainRuntimeQueuedMessage,
-      sendRuntimeMessage,
-      setError,
-      setQueuedMessages,
-    } = sessionOwner.commands
+      currentRuntime,
+      currentRuntimeTask,
+      lifecycleStore,
+      queuedMessageBusyBlocks,
+      sendRuntimePaneGuidance,
+    } = sessionOwner.frame
+    const { retainRuntimeQueuedMessage, sendRuntimeMessage, setError, setQueuedMessages } =
+      sessionOwner.commands
 
     const id = queuedMessage.id
     queuedMessageBusyBlocks.delete(id)
@@ -657,7 +656,11 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
     if (queuedMessage.status === 'sending') return false
 
     setError(null)
-    if (queuedMessage.requestUserInputResponse || (!readCurrentPaneBusy() && !forceActiveTurn)) {
+    const lifecycle = lifecycleStore.getTask(currentRuntimeTask)
+    const hasGuidanceTarget =
+      lifecycle?.turn.active ||
+      (!lifecycle?.task?.executionState && lifecycle?.execution.running && lifecycle.task?.running)
+    if (queuedMessage.requestUserInputResponse || !hasGuidanceTarget) {
       setQueuedMessages(messages =>
         messages.map(message =>
           message.id === id

@@ -565,6 +565,34 @@ impl RuntimeWorkStore {
         store
     }
 
+    /// Reconcile the shared index with the Goals this executor actually recovered.
+    pub(super) fn restore_goal_execution_statuses(
+        &self,
+        recovered_status: impl Fn(&str) -> Option<&'static str>,
+    ) {
+        let mut index = self.index.lock().expect("runtime work index poisoned");
+        let mut changed = false;
+        for task in index.tasks.values_mut() {
+            let previous = task.goal_execution_status.as_deref();
+            let next = recovered_status(&task.local_task_id).or_else(|| {
+                (task.goal_status.as_deref() == Some("active")
+                    && super::util::is_codex_runtime(&task.runtime)
+                    && matches!(previous, Some("running" | "recovering")))
+                .then_some("needsAttention")
+            });
+            if let Some(status) = next.filter(|status| Some(*status) != previous) {
+                task.goal_execution_status = Some(status.to_owned());
+                task.snapshot_revision =
+                    Some(next_snapshot_revision(task.snapshot_revision.as_deref()));
+                changed = true;
+            }
+        }
+        drop(index);
+        if changed {
+            self.persist_current_index();
+        }
+    }
+
     pub fn list_task_summaries(&self, include_archived: bool) -> Vec<RuntimeTaskLink> {
         self.list_filtered_task_summaries(include_archived, |_| true)
     }
