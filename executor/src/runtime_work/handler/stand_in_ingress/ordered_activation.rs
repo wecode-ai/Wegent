@@ -3,8 +3,106 @@ use super::*;
 use crate::runtime_work::git_connections;
 use crate::runtime_work::handler::git_connections::{CheckedGitRepository, GitReceiverIndex};
 use std::collections::hash_map::Entry;
+use std::sync::Mutex;
 
 type ReceiverBoundaryKey = (Option<String>, Option<String>, bool);
+
+struct OrderedGrant<'a> {
+    role: &'a Value,
+    source: &'a Value,
+    version: &'a Value,
+}
+
+#[derive(Default)]
+pub(super) struct OrderedGrantSnapshot(Mutex<Option<OrderedGrantIndex>>);
+
+struct OrderedGrantIndex {
+    version: i64,
+    roles: HashMap<String, OrderedRoleGrants>,
+}
+
+struct OrderedRoleGrants {
+    device: Option<String>,
+    sources: HashMap<String, Value>,
+}
+
+impl OrderedGrantIndex {
+    fn new(version: i64, mut settings: Value) -> Self {
+        let primary = settings
+            .as_object_mut()
+            .and_then(|fields| fields.remove("primary"));
+        let roles = settings["roles"]
+            .as_array_mut()
+            .map(std::mem::take)
+            .unwrap_or_default();
+        let roles = primary
+            .into_iter()
+            .map(|role| ("@primary".to_owned(), role))
+            .chain(
+                roles
+                    .into_iter()
+                    .filter_map(|role| Some((role["id"].as_str()?.to_owned(), role))),
+            )
+            .filter(|(_, role)| role["enabled"] == true)
+            .map(|(id, mut role)| {
+                let device = role["executionDeviceId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned);
+                let sources = role["connections"]
+                    .as_array_mut()
+                    .map(std::mem::take)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(source_needs_ordered_boundary)
+                    .map(|source| (collection_grant_key(&source), source))
+                    .collect();
+                (id, OrderedRoleGrants { device, sources })
+            })
+            .collect();
+        Self { version, roles }
+    }
+}
+
+impl OrderedGrantSnapshot {
+    fn matches(
+        &self,
+        handler: &RuntimeWorkRpcHandler,
+        store: &LocalTaskStore,
+        user: i64,
+        version: i64,
+        grant: &OrderedGrant<'_>,
+    ) -> Result<bool, AppIpcError> {
+        let mut current = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if current
+            .as_ref()
+            .is_none_or(|index| index.version != version)
+        {
+            // Concurrent source groups share one projected profile for each observed revision.
+            let settings = store
+                .read_personal_stand_in(user, &handler.device_id)
+                .map_err(settings_error)?;
+            if settings["version"].as_i64() != Some(version)
+                || !settings["lifecycle"]["status"].is_null()
+            {
+                return Ok(false);
+            }
+            *current = Some(OrderedGrantIndex::new(version, settings));
+        }
+        let role = current
+            .as_ref()
+            .and_then(|index| index.roles.get(grant.role.as_str()?));
+        Ok(role.is_some_and(|role| {
+            role.device
+                .as_deref()
+                .is_none_or(|device| handler.stand_in_device_runs_here(device))
+                && role.sources.get(&collection_grant_key(grant.source)) == Some(grant.source)
+        }))
+    }
+}
 
 pub(super) enum OrderedActivation<T> {
     Ready(T),
@@ -41,14 +139,16 @@ fn ordered_retry_result(
 
 pub(super) struct OrderedConnectionPass<'a> {
     receivers: &'a GitReceiverIndex,
+    grants: &'a OrderedGrantSnapshot,
     boundaries: HashMap<ReceiverBoundaryKey, Result<Value, AppIpcError>>,
     repositories: HashMap<String, Result<CheckedGitRepository, AppIpcError>>,
 }
 
 impl<'a> OrderedConnectionPass<'a> {
-    pub(super) fn new(receivers: &'a GitReceiverIndex) -> Self {
+    pub(super) fn new(receivers: &'a GitReceiverIndex, grants: &'a OrderedGrantSnapshot) -> Self {
         Self {
             receivers,
+            grants,
             boundaries: HashMap::new(),
             repositories: HashMap::new(),
         }
@@ -133,7 +233,12 @@ impl RuntimeWorkRpcHandler {
         }
 
         let result = activation.boundary(self, &pending).await;
-        self.apply_ordered_boundary_result(store, user, role_id, &pending, &version, result)
+        let grant = OrderedGrant {
+            role: role_id,
+            source: &pending,
+            version: &version,
+        };
+        self.apply_ordered_boundary_result(store, user, grant, result, activation.grants)
             .await
     }
 
@@ -148,11 +253,16 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<OrderedActivation<(Value, Value)>, AppIpcError> {
         let role_id = &role["id"];
         let receivers = activation.receivers;
+        let grant = OrderedGrant {
+            role: role_id,
+            source: pending,
+            version,
+        };
         let repository = match activation.git_repository(self, pending).await {
             Ok(repository) => repository,
             Err(error) => {
                 return self
-                    .defer_ordered_activation(store, user, role_id, pending, version, error)
+                    .defer_ordered_activation(store, user, grant, error, activation.grants)
                     .await;
             }
         };
@@ -184,7 +294,7 @@ impl RuntimeWorkRpcHandler {
         };
         if let Err(error) = binding.await {
             return self
-                .defer_ordered_activation(store, user, role_id, pending, version, error)
+                .defer_ordered_activation(store, user, grant, error, activation.grants)
                 .await;
         }
         receivers.record_binding(&prepared, &self.device_id);
@@ -197,12 +307,11 @@ impl RuntimeWorkRpcHandler {
         &self,
         store: &LocalTaskStore,
         user: i64,
-        role_id: &Value,
-        source: &Value,
-        version: &Value,
+        grant: OrderedGrant<'_>,
         error: AppIpcError,
+        grants: &OrderedGrantSnapshot,
     ) -> Result<OrderedActivation<T>, AppIpcError> {
-        self.apply_ordered_boundary_result(store, user, role_id, source, version, Err(error))
+        self.apply_ordered_boundary_result(store, user, grant, Err(error), grants)
             .await
             .map(|outcome| match outcome {
                 OrderedActivation::Blocked => OrderedActivation::Blocked,
@@ -278,43 +387,31 @@ impl RuntimeWorkRpcHandler {
         &self,
         store: &LocalTaskStore,
         user: i64,
-        role_id: &Value,
-        pending: &Value,
-        version: &Value,
+        grant: OrderedGrant<'_>,
         result: Result<Value, AppIpcError>,
+        grants: &OrderedGrantSnapshot,
     ) -> Result<OrderedActivation<Value>, AppIpcError> {
         let processing = self.task_send_gate(&format!("stand-in-processing:{user}"));
         let _processing = processing.lock().await;
         self.verify_local_stand_in_owner(user)?;
-        let version = if store
-            .current_stand_in_ordered_version(user, version)
+        let Some(version) = store
+            .active_stand_in_ordered_version(user)
             .map_err(settings_error)?
-        {
-            version.clone()
-        } else {
-            // An adjacent settings edit can advance the revision with the same intake grant.
-            // A changed source or a new activation stamp cannot reuse this result.
-            let mut settings = store
-                .read_personal_stand_in(user, &self.device_id)
-                .map_err(settings_error)?;
-            if self
-                .ordered_connection_mut(&mut settings, role_id, pending)
-                .is_none()
-            {
-                return Ok(OrderedActivation::Deferred);
-            }
-            settings["version"].clone()
+        else {
+            return Ok(OrderedActivation::Deferred);
         };
+        if grant.version.as_i64() != Some(version)
+            && !grants.matches(self, store, user, version, &grant)?
+        {
+            return Ok(OrderedActivation::Deferred);
+        }
+        let version = json!(version);
+        let role = grant.role.as_str().unwrap_or_default();
+        let pending = grant.source;
         match result {
             Ok(boundary) => {
                 let inserted = store
-                    .save_stand_in_ordered_boundary(
-                        user,
-                        role_id.as_str().unwrap_or_default(),
-                        pending,
-                        &version,
-                        &boundary,
-                    )
+                    .save_stand_in_ordered_boundary(user, role, pending, &version, &boundary)
                     .map_err(settings_error)?;
                 if inserted {
                     let mut source = pending.clone();
@@ -324,7 +421,6 @@ impl RuntimeWorkRpcHandler {
                 }
             }
             Err(error) => {
-                let role = role_id.as_str().unwrap_or_default();
                 let state = store
                     .stand_in_ordered_retry(user, role, pending, &version)
                     .map_err(settings_error)?;
@@ -340,41 +436,6 @@ impl RuntimeWorkRpcHandler {
             }
         }
         Ok(OrderedActivation::Deferred)
-    }
-
-    fn ordered_connection_mut<'a>(
-        &self,
-        settings: &'a mut Value,
-        role_id: &Value,
-        pending: &Value,
-    ) -> Option<&'a mut Value> {
-        if !settings["lifecycle"]["status"].is_null() {
-            return None;
-        }
-        let role = self.ordered_role_mut(settings, role_id)?;
-        if role["enabled"] != true {
-            return None;
-        }
-        role["connections"]
-            .as_array_mut()?
-            .iter_mut()
-            .find(|source| **source == *pending)
-    }
-
-    fn ordered_role_mut<'a>(
-        &self,
-        settings: &'a mut Value,
-        role_id: &Value,
-    ) -> Option<&'a mut Value> {
-        let role = if role_id == "@primary" {
-            settings.get_mut("primary")
-        } else {
-            settings["roles"]
-                .as_array_mut()?
-                .iter_mut()
-                .find(|role| role["id"] == *role_id)
-        }?;
-        self.stand_in_role_runs_here(role).then_some(role)
     }
 }
 

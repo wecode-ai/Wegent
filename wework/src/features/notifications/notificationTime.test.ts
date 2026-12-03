@@ -27,3 +27,9 @@ test('formats local notification dates with the current day and year rules', () 
     vi.useRealTimers()
   }
 })
+
+test('leaves malformed notification timestamps blank', () => {
+  const outOfRange = 8.64e15 + 1
+  expect(formatNotificationTime(outOfRange)).toBe('')
+  expect(formatNotificationDateTime(new Date(outOfRange))).toBe('')
+})

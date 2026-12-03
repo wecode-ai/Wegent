@@ -7,6 +7,42 @@ use crate::task_runtime::personal_stand_in::{
     stand_in_identities, IssueIntakeTrigger, VerifiedPersonalSettings,
 };
 
+fn inactive_settings_keep_grants(payload: &Value, previous: &Value) -> bool {
+    let settings = &payload["settings"];
+    if previous["lifecycle"]["status"].is_null()
+        || settings["version"] != previous["version"]
+        || settings["executionDeviceId"] != previous["executionDeviceId"]
+        || payload.get("transferRoleId").is_some()
+        || payload.get("ownedTeam").is_some()
+        || payload.get("copyTeamRoleId").is_some()
+    {
+        return false;
+    }
+    let same_grants = |before: &Value, after: &Value| {
+        before["executionDeviceId"] == after["executionDeviceId"]
+            && before["connections"] == after["connections"]
+    };
+    let Some((before, after)) = previous["roles"]
+        .as_array()
+        .zip(settings["roles"].as_array())
+    else {
+        return false;
+    };
+    if before.len() != after.len() || !same_grants(&previous["primary"], &settings["primary"]) {
+        return false;
+    }
+    let mut roles: std::collections::HashMap<_, _> = before
+        .iter()
+        .filter_map(|role| Some((role["id"].as_str()?, role)))
+        .collect();
+    after.iter().all(|role| {
+        role["id"]
+            .as_str()
+            .and_then(|id| roles.remove(id))
+            .is_some_and(|before| same_grants(before, role))
+    })
+}
+
 pub(super) fn issue_role_config(
     role: &Value,
     user: i64,
@@ -747,12 +783,23 @@ impl RuntimeWorkRpcHandler {
                     .map_err(settings_error);
             }
             let git_settings = self.task_send_gate(&format!("stand-in-git-settings:{user}"));
-            let _git_settings = git_settings.lock().await;
+            let mut git_guard = git_settings.try_lock().ok();
             let gate = self.task_send_gate(&format!("stand-in-processing:{user}"));
-            let _guard = gate.lock().await;
-            let previous = store
+            let mut processing = gate.lock().await;
+            let mut previous = store
                 .personal_stand_in(user, &self.device_id)
                 .map_err(settings_error)?;
+            if git_guard.is_none() && !inactive_settings_keep_grants(&payload, &previous) {
+                // Only local edits of an inactive profile can overlap receiver operations.
+                // Never wait for the Git gate while holding the processing gate.
+                drop(processing);
+                git_guard = Some(git_settings.lock().await);
+                processing = gate.lock().await;
+                previous = store
+                    .personal_stand_in(user, &self.device_id)
+                    .map_err(settings_error)?;
+            }
+            let (_git_guard, _processing) = (git_guard, processing);
             let mut settings = payload["settings"].clone();
             if let Some(fields) = settings.as_object_mut() {
                 fields.remove("transferredTeamDefinition");

@@ -199,9 +199,10 @@ impl RuntimeWorkRpcHandler {
             let store_ref = &store;
             let version = &settings["version"];
             let receivers = &super::git_connections::GitReceiverIndex::default();
+            let grants = &ordered_activation::OrderedGrantSnapshot::default();
             stream::iter(sources.into_values())
                 .for_each_concurrent(4, |source| async move {
-                    self.poll_connection_group(store_ref, user, source, version, receivers)
+                    self.poll_connection_group(store_ref, user, source, version, receivers, grants)
                         .await;
                 })
                 .await;
@@ -289,10 +290,11 @@ impl RuntimeWorkRpcHandler {
         mut group: ConnectionGroup<'_>,
         version: &Value,
         receivers: &super::git_connections::GitReceiverIndex,
+        grants: &ordered_activation::OrderedGrantSnapshot,
     ) {
         // These identities share one cursor. Bind new readers before fetching its page.
         let mut deferred_transfers = HashSet::new();
-        let mut activation = ordered_activation::OrderedConnectionPass::new(receivers);
+        let mut activation = ordered_activation::OrderedConnectionPass::new(receivers, grants);
         for (role, source) in std::mem::take(&mut group.pending) {
             match self
                 .reconcile_ordered_connection(store, user, role, source, version, &mut activation)
@@ -625,6 +627,15 @@ impl<'a> ConnectionGroup<'a> {
     }
 }
 
+fn collection_grant_key(source: &Value) -> String {
+    json!([
+        source_collection_namespace(source),
+        source["kind"],
+        source["id"]
+    ])
+    .to_string()
+}
+
 fn collection_sources<'a>(
     identities: impl IntoIterator<Item = &'a Value>,
 ) -> BTreeMap<String, ConnectionGroup<'a>> {
@@ -637,13 +648,7 @@ fn collection_sources<'a>(
             if requires_dingtalk_delegation(identity, source) {
                 continue;
             }
-            let key = json!([
-                source_collection_namespace(source),
-                source["kind"],
-                source["id"]
-            ])
-            .to_string();
-            let group = sources.entry(key).or_default();
+            let group = sources.entry(collection_grant_key(source)).or_default();
             if source_needs_ordered_boundary(source) {
                 group.pending.push((identity, source));
             } else {

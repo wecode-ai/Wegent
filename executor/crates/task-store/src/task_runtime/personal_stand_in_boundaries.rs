@@ -260,14 +260,26 @@ impl LocalTaskStore {
         let Some(version) = version.as_i64() else {
             return Ok(false);
         };
-        Ok(self.connection()?.query_row(
-            "SELECT COALESCE((SELECT CASE WHEN status IS NULL THEN
-              json_extract(metadata,'$.version') IS ?2 AND json_extract(metadata,'$.lifecycle.status') IS NULL
-              ELSE version=?2 AND status='active' END
-              FROM loop_items WHERE id=?1 AND resource_type='personal_stand_in'), ?2=0)",
-            params![personal_key(user), version],
-            |row| row.get(0),
-        )?)
+        Ok(self.active_stand_in_ordered_version(user)? == Some(version))
+    }
+
+    pub fn active_stand_in_ordered_version(
+        &self,
+        user: i64,
+    ) -> Result<Option<i64>, TaskRuntimeError> {
+        let version = self
+            .connection()?
+            .query_row(
+                "SELECT CASE WHEN status='active' THEN version
+              WHEN status IS NULL AND json_extract(metadata,'$.lifecycle.status') IS NULL
+                AND json_type(metadata,'$.version')='integer'
+              THEN json_extract(metadata,'$.version') END
+              FROM loop_items WHERE id=?1 AND resource_type='personal_stand_in'",
+                params![personal_key(user)],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .optional()?;
+        Ok(version.unwrap_or(Some(0)))
     }
 
     pub fn current_pending_stand_in_receiver(

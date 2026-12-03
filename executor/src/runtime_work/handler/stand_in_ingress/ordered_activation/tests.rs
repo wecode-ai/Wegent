@@ -53,6 +53,40 @@ fn stopped_settings_validate_a_new_scoped_provider_without_revalidating_saved_gr
     });
 }
 
+#[tokio::test]
+async fn stopped_settings_save_while_a_receiver_operation_holds_the_git_gate() {
+    let root = tempfile::tempdir().unwrap();
+    let mut handler = RuntimeWorkRpcHandler::new("mac", "/bin/false");
+    handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+    let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    let mut settings = store.personal_stand_in(0, "mac").unwrap();
+    settings["primary"] = json!({"enabled":true,"prompt":"Original","preferences":"",
+        "connections":[{"providerId":"@wegent/dsh-connection-git/github",
+            "profile":"account","kind":"repository","id":"42","name":"owner/repo",
+            "policy":{"automatic":false,"askBeforeAct":true}}]});
+    store.save_personal_stand_in(0, "mac", settings).unwrap();
+    let git_gate = handler.task_send_gate("stand-in-git-settings:0");
+    let _git = git_gate.lock().await;
+    store
+        .transition_personal_stand_in(0, "mac", "stop")
+        .unwrap();
+    let mut draft = store.read_personal_stand_in(0, "mac").unwrap();
+    let lifecycle = draft["lifecycle"].clone();
+    draft["primary"]["prompt"] = json!("Updated while stopping");
+    let request = handler.personal_stand_in_settings(json!({"userId":0,"settings":draft}), true);
+    tokio::time::timeout(std::time::Duration::from_secs(1), request)
+        .await
+        .expect("saving responsibilities must not wait for a receiver request")
+        .unwrap();
+    let saved = store.read_personal_stand_in(0, "mac").unwrap();
+    assert_eq!(saved["lifecycle"], lifecycle);
+    assert_eq!(saved["primary"]["prompt"], "Updated while stopping");
+    assert_eq!(
+        saved["primary"]["connections"],
+        draft["primary"]["connections"]
+    );
+}
+
 #[test]
 fn shared_webhook_initial_fetch_keeps_the_lowest_boundary_without_a_checkpoint() {
     let current = json!({"providerId":"@wegent/dsh-connection-git/github","kind":"repository",
@@ -141,10 +175,13 @@ fn blocked_webhook_handoff_keeps_its_error_while_ready_assistant_receives_new_ev
                 .apply_ordered_boundary_result(
                     &store,
                     7,
-                    &json!("handoff"),
-                    pending,
-                    &saved["version"],
+                    OrderedGrant {
+                        role: &json!("handoff"),
+                        source: pending,
+                        version: &saved["version"],
+                    },
                     Err(AppIpcError::new(code, "Could not verify a receiver")),
+                    &OrderedGrantSnapshot::default(),
                 )
                 .await
                 .unwrap();
@@ -473,13 +510,16 @@ async fn resumed_git_transfer_uses_confirmed_cursor_until_its_boundary_commits()
         .apply_ordered_boundary_result(
             &store,
             7,
-            &role["id"],
-            pending,
-            version,
+            OrderedGrant {
+                role: &role["id"],
+                source: pending,
+                version,
+            },
             Err(AppIpcError::new(
                 "git_binding_changed",
                 "Subscription unavailable",
             )),
+            &OrderedGrantSnapshot::default(),
         )
         .await
         .unwrap();
@@ -505,7 +545,7 @@ async fn resumed_git_transfer_uses_confirmed_cursor_until_its_boundary_commits()
             &role,
             pending,
             version,
-            &mut OrderedConnectionPass::new(&receivers),
+            &mut OrderedConnectionPass::new(&receivers, &OrderedGrantSnapshot::default()),
         )
         .await
         .unwrap();
@@ -570,7 +610,17 @@ async fn resumed_git_transfer_uses_confirmed_cursor_until_its_boundary_commits()
         )
         .unwrap();
     handler
-        .apply_ordered_boundary_result(&store, 7, &role["id"], &bound, &version, Ok(transferred))
+        .apply_ordered_boundary_result(
+            &store,
+            7,
+            OrderedGrant {
+                role: &role["id"],
+                source: &bound,
+                version: &version,
+            },
+            Ok(transferred),
+            &OrderedGrantSnapshot::default(),
+        )
         .await
         .unwrap();
     assert_eq!(
