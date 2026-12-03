@@ -1,4 +1,4 @@
-//! Native developer instructions own policy; turn context carries runtime facts and revision.
+//! Native developer instructions and turn context carry the current host policy.
 use super::*;
 use sha2::{Digest, Sha256};
 
@@ -101,9 +101,9 @@ pub(super) fn additional_context(
         let policy = text(request, launch_config);
         let revision = revision(&policy);
         let value = if external_work::applies(request) {
-            // Source turns load their current developer instructions at native thread admission.
+            // Native resume can retain previous developer messages in the model input.
             format!(
-                "Current Wework runtime policy revision: {revision}. Use the policy with this revision in the current native developer instructions. It supersedes earlier Wework host-policy parts and policy-file references. Preserve independent application context, higher-priority instructions, and native permissions."
+                "Current Wework runtime policy revision: {revision}. The complete policy below supersedes earlier Wework host-policy parts and policy-file references. Preserve independent application context, higher-priority instructions, and native permissions.\n\n{policy}"
             )
         } else {
             let path = snapshot_path(launch_config, &revision);

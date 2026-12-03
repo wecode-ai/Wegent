@@ -46,6 +46,7 @@ const addedRole = { id: 'welcome-release-notes', name: '发布说明校对助理
 const addRequest = '请添加「发布说明校对助理」，只校对我在对话中发给它的发布说明。'
 const launchResponsibilities =
   '读取获准的本地《产品客服手册》v3。手册明确覆盖的内容在原消息下直接回复并注明章节。没有依据、与新消息冲突、改期或客户承诺均先私下找我确认。'
+const updatedResponsibilities = '待复测结论，以客服手册 v4 的答复规则处理。'
 const handbookQuestion = '请问今天上线的验收窗口是几点？'
 const handbookReply = '根据《产品客服手册》v3 第 2 节，本次验收窗口是 18:00。'
 const handbookMessageId = 'welcome-launch-handbook'
@@ -334,6 +335,24 @@ export function createDesktopScenario(options) {
       modelResponseTimeoutMs,
       'Wait for the reply receipt before sending another message in the same chat'
     )
+    const { task: originalTask } = await rpc(control, 'runtime.tasks.get', {
+      taskId: replied.taskId,
+    })
+    assert.ok(originalTask.threadId, 'The initial source work must have a native thread')
+    const settings = await load(control)
+    await rpc(control, 'runtime.stand_in.personal.save', {
+      userId: options.userId ?? STORY_USER,
+      settings: {
+        ...settings,
+        roles: settings.roles.map(role =>
+          role.id === roleId ? { ...role, prompt: updatedResponsibilities } : role
+        ),
+      },
+    })
+    assert.equal(
+      (await load(control)).roles.find(role => role.id === roleId).prompt,
+      updatedResponsibilities
+    )
     await writeFile(
       messagesPath,
       dingTalkMessages([knownQuestion, groupMessage(uncertainMessageId, sourceMessage)])
@@ -354,6 +373,13 @@ export function createDesktopScenario(options) {
         ),
       modelResponseTimeoutMs,
       'The private work must report the launch blocker and draft a reply'
+    )
+    assert.equal(work.taskId, replied.taskId, 'Follow-up must reuse the same source task')
+    const { task: followUpTask } = await rpc(control, 'runtime.tasks.get', { taskId: work.taskId })
+    assert.equal(
+      followUpTask.threadId,
+      originalTask.threadId,
+      'Follow-up must reuse the native thread'
     )
     assert.ok((await fixture.operations()).includes('selected-group-messages'))
     assert.equal((await fixture.operations()).filter(operation => operation === 'send').length, 1)
@@ -391,7 +417,30 @@ export function createDesktopScenario(options) {
         .map(modelMessageText)
         .reverse()
         .find(text => text.startsWith('Handle only these newly received source events'))
-      if (event?.includes(uncertainMessageId)) {
+      const isFollowUp = event?.includes(uncertainMessageId)
+      if (isFollowUp || event?.includes(handbookMessageId)) {
+        const sourcePolicy = body.input
+          .filter(item => item.role === 'developer')
+          .map(modelMessageText)
+          .findLast(message => message.includes('<wework.host-policy.z-manifest>'))
+        const expected = isFollowUp ? updatedResponsibilities : launchResponsibilities
+        assert.ok(
+          sourcePolicy?.includes(expected),
+          'The native model must receive the current role policy'
+        )
+        if (isFollowUp) {
+          assert.ok(
+            !sourcePolicy.includes(launchResponsibilities),
+            'The current policy must supersede the earlier role policy'
+          )
+        }
+        assert.doesNotMatch(
+          sourcePolicy,
+          /runtime-policies\/[a-f0-9]{64}\/SKILL\.md/,
+          'The source policy must be supplied without a policy skill read'
+        )
+      }
+      if (isFollowUp) {
         if (!has(body, 'welcome-uncertain-read_work')) {
           events = call(body, 'read_work', {}, 'welcome-uncertain')
         } else {

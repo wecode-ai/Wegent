@@ -277,7 +277,8 @@ fn source_follow_up_uses_the_current_native_policy_without_publishing_a_skill() 
         original["additionalContext"][MANIFEST_KEY]
     );
     assert!(manifest.contains(revision));
-    assert!(manifest.contains("current native developer instructions"));
+    assert!(manifest.ends_with(&effective_instructions::text(&request, &launch)));
+    assert!(!manifest.contains("Previous source policy"));
     assert!(!manifest.contains("SKILL.md"));
     assert!(context.get("role").is_none());
     assert_eq!(context["source"]["value"], "New source event");
