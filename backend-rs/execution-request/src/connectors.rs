@@ -511,14 +511,9 @@ fn directly_requested_connector<'a>(
                         .take_while(|(offset, _, _)| *offset == start)
                         .any(|(_, name_end, _)| *name_end == end);
                 let explicitly_qualified = same_span
-                    && message[end..]
-                        .trim_start()
-                        .strip_prefix('(')
-                        .and_then(|rest| rest.split_once(')'))
-                        .is_some_and(|(qualifier, _)| {
-                            let qualifier = qualifier.trim().trim_matches('`');
-                            qualifier != slug && publication_slugs.contains(qualifier)
-                        });
+                    && publication_qualifier(&message[end..]).is_some_and(|(qualifier, _)| {
+                        qualifier != slug && publication_slugs.contains(qualifier)
+                    });
                 if (!overlaps_name || (same_span && !explicitly_qualified))
                     && !excluded_offsets.contains(&start)
                     && standalone_slug(message, start, slug.len(), allow_trailing_period)
@@ -565,6 +560,14 @@ fn joins_connector_mentions(between: &str) -> bool {
     )
 }
 
+fn publication_qualifier(suffix: &str) -> Option<(&str, usize)> {
+    let (qualifier, rest) = suffix.trim_start().strip_prefix('(')?.split_once(')')?;
+    Some((
+        qualifier.trim().trim_matches('`'),
+        suffix.len() - rest.len(),
+    ))
+}
+
 fn standalone_display_name(message: &str, start: usize, name: &str) -> bool {
     let is_word = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-');
     let Some(first) = name.bytes().next() else {
@@ -604,6 +607,10 @@ fn standalone_slug(
 fn connector_exclusions<'a>(apps: &'a [App], message: &str) -> (HashSet<&'a str>, HashSet<usize>) {
     use std::cmp::Reverse;
 
+    let publications: std::collections::HashMap<_, _> = apps
+        .iter()
+        .map(|app| (app.config.slug.to_lowercase(), app.config.slug.as_str()))
+        .collect();
     let mut mentions = Vec::new();
     for app in apps {
         let slug = app.config.slug.as_str();
@@ -617,7 +624,15 @@ fn connector_exclusions<'a>(apps: &'a [App], message: &str) -> (HashSet<&'a str>
                 let end = start + target.len();
                 if rank == 4 {
                     if standalone_display_name(message, start, &target) {
-                        mentions.push((start, Reverse(end), rank, slug));
+                        let qualified = publication_qualifier(&message[end..]).and_then(
+                            |(qualifier, length)| {
+                                publications
+                                    .get(qualifier)
+                                    .map(|publication| (end + length, *publication))
+                            },
+                        );
+                        let (end, publication) = qualified.unwrap_or((end, slug));
+                        mentions.push((start, Reverse(end), rank, publication));
                     }
                 } else if standalone_slug(message, start, target.len(), true) {
                     let rank = if standalone_slug(message, start, target.len(), false) {

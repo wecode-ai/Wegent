@@ -403,6 +403,37 @@ fn exact_connector_slug_takes_priority_over_an_identical_display_name() {
 }
 
 #[test]
+fn a_qualified_exclusion_only_excludes_the_named_publication() {
+    let apps = [("review_docs", "Review Workspace"), ("docs", "Docs")].map(|(slug, name)| App {
+        config: row_to_app(&row(
+            slug,
+            json!({"name": name, "authType": "oauth2", "toolLoadingMode": "static"}),
+        )),
+        ..app(slug, "static", false)
+    });
+    let mut request = request("Chat");
+    let message = "Write a report without Docs (`review_docs`)";
+    request.prompt = json!(message);
+    request.skill_configs = vec![json!({"name": "docs-skill", "connector_slug": "docs"})];
+    super::assemble(
+        &mut request,
+        &apps,
+        message,
+        &HashSet::from(["docs-skill"]),
+        false,
+    );
+
+    let [authorization] = request.connector_authorization.as_slice() else {
+        panic!("expected authorization for only the explicitly selected connector");
+    };
+    assert_eq!(authorization.slug, "docs");
+    assert!(authorization.requested);
+    assert!(!authorization.preflight);
+    assert!(request.system_prompt.contains("slug=docs"));
+    assert!(!request.system_prompt.contains("slug=review_docs"));
+}
+
+#[test]
 fn chat_authorizes_the_published_alias_when_the_builtin_slug_is_requested() {
     let alias = App {
         config: row_to_app(&row(
