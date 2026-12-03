@@ -385,22 +385,6 @@ impl RuntimeTurnScheduler {
         }
         self.active_task_ids
             .insert(turn.local_task_id.clone(), reservation);
-        log_executor_event(
-            "runtime turn reservation admitted",
-            &[
-                ("task_id", turn.local_task_id.clone()),
-                ("owner", reservation.owner.0.to_string()),
-                (
-                    "command_id",
-                    turn.request
-                        .extra
-                        .get("runtime_command_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
-                ),
-            ],
-        );
         turn
     }
 

@@ -5,10 +5,7 @@
 use super::{serve_desktop_endpoint, DeviceConfig};
 use crate::services::capability_activation;
 use serde_json::{json, Value};
-use std::{
-    sync::mpsc,
-    time::{Duration, Instant},
-};
+use std::{sync::mpsc, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::windows::named_pipe::ClientOptions,
@@ -56,19 +53,10 @@ async fn named_pipe_health_responds_while_plugin_recovery_is_pending() {
         .expect("plugin recovery did not start")
         .expect("plugin recovery worker exited before starting");
 
-    let client_started = Instant::now();
-    let log_client_phase = |phase| {
-        eprintln!(
-            "Windows recovery health client phase={phase} elapsed_ms={}",
-            client_started.elapsed().as_millis()
-        );
-    };
     let client = timeout(STEP_TIMEOUT, async {
-        log_client_phase("opening_pipe");
         let pipe = ClientOptions::new()
             .open(&endpoint)
             .expect("the Windows named pipe must accept clients during recovery");
-        log_client_phase("pipe_opened");
         let (reader, mut writer) = tokio::io::split(pipe);
         let mut lines = BufReader::new(reader).lines();
         let auth = json!({"type": "authenticate", "protocol_version": 1, "token": OWNER_TOKEN});
@@ -76,11 +64,9 @@ async fn named_pipe_health_responds_while_plugin_recovery_is_pending() {
             .write_all(format!("{auth}\n").as_bytes())
             .await
             .unwrap();
-        log_client_phase("authentication_written");
         let auth_line = lines.next_line().await.unwrap().unwrap();
         let auth_reply: Value = serde_json::from_str(&auth_line).unwrap();
         assert_eq!(auth_reply["ok"], true, "named pipe authentication failed");
-        log_client_phase("authenticated");
 
         let health = json!({
             "type": "request",
@@ -92,13 +78,11 @@ async fn named_pipe_health_responds_while_plugin_recovery_is_pending() {
             .write_all(format!("{health}\n").as_bytes())
             .await
             .unwrap();
-        log_client_phase("health_written");
         while let Some(line) = lines.next_line().await.unwrap() {
             let reply: Value = serde_json::from_str(&line).unwrap();
             if reply["id"] == "health" {
                 assert_eq!(reply["ok"], true);
                 assert_eq!(reply["result"], json!({"status": "healthy"}));
-                log_client_phase("health_received");
                 return (lines, writer);
             }
         }

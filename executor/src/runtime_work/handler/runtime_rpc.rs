@@ -18,61 +18,6 @@ fn bind_personal_runtime_token(payload: &mut Value, token: &str) {
     }
 }
 
-struct CodexRpcTiming {
-    query_id: String,
-    method: String,
-    gate_mode: &'static str,
-    stage: &'static str,
-    started: Instant,
-    gate_wait_ms: Option<u128>,
-    outcome: &'static str,
-}
-
-impl CodexRpcTiming {
-    fn new(method: &str, read_only: bool) -> Self {
-        let timing = Self {
-            query_id: uuid::Uuid::new_v4().to_string(),
-            method: method.to_owned(),
-            gate_mode: if read_only { "read" } else { "write" },
-            stage: "admission",
-            started: Instant::now(),
-            gate_wait_ms: None,
-            outcome: "cancelled",
-        };
-        log_executor_event("codex app server RPC started", &timing.fields());
-        timing
-    }
-
-    fn fields(&self) -> Vec<(&'static str, String)> {
-        vec![
-            ("query_id", self.query_id.clone()),
-            ("nested_method", self.method.clone()),
-            ("gate_mode", self.gate_mode.to_owned()),
-            ("stage", self.stage.to_owned()),
-            ("elapsed_ms", self.started.elapsed().as_millis().to_string()),
-            (
-                "gate_wait_ms",
-                self.gate_wait_ms
-                    .map_or_else(|| "pending".to_owned(), |ms| ms.to_string()),
-            ),
-        ]
-    }
-
-    fn acquired(&mut self, waiting: Instant) {
-        self.gate_wait_ms = Some(waiting.elapsed().as_millis());
-        self.stage = "executing";
-        log_executor_event("codex app server RPC gate acquired", &self.fields());
-    }
-}
-
-impl Drop for CodexRpcTiming {
-    fn drop(&mut self) {
-        let mut fields = self.fields();
-        fields.push(("outcome", self.outcome.to_owned()));
-        log_executor_event("codex app server RPC finished", &fields);
-    }
-}
-
 impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
     fn running_platform_task_ids(&self, scope: &str) -> Vec<String> {
         self.active_platform_tasks(scope)
@@ -263,44 +208,29 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
                     format!("Unsupported Codex app-server method: {method}"),
                 ));
             }
-            let read_only = is_read_only_plugin_app_server_method(&method);
-            let mut timing = CodexRpcTiming::new(&method, read_only);
-            let result = if method == "marketplace/remove"
-                && data["params"].get("confirmedPluginIds").is_some()
+            if method == "marketplace/remove" && data["params"].get("confirmedPluginIds").is_some()
             {
-                timing.stage = "managed_removal";
-                self.remove_marketplace_with_plugins(data["params"].clone())
+                return self
+                    .remove_marketplace_with_plugins(data["params"].clone())
+                    .await;
+            }
+            // Keep configuration writes ordered before taking the native restart gate.
+            let _marketplace_mutation = if matches!(
+                method.as_str(),
+                "marketplace/add" | "marketplace/remove" | "marketplace/upgrade"
+            ) {
+                Some(self.bundled_plugin_marketplace_reconciliation.lock().await)
+            } else {
+                None
+            };
+            if is_read_only_plugin_app_server_method(&method) {
+                let _restart_guard = codex_app_server_restart_gate().read().await;
+                self.execute_codex_app_server_rpc(method, data).await
+            } else {
+                let restart_guard = codex_app_server_restart_gate().write().await;
+                self.handle_codex_app_server_rpc_locked(method, data, &restart_guard)
                     .await
-            } else {
-                // Keep configuration writes ordered before taking the native restart gate.
-                timing.stage = "marketplace_gate";
-                let _marketplace_mutation = if matches!(
-                    method.as_str(),
-                    "marketplace/add" | "marketplace/remove" | "marketplace/upgrade"
-                ) {
-                    Some(self.bundled_plugin_marketplace_reconciliation.lock().await)
-                } else {
-                    None
-                };
-                timing.stage = "restart_gate";
-                let waiting = Instant::now();
-                if read_only {
-                    let _restart_guard = codex_app_server_restart_gate().read().await;
-                    timing.acquired(waiting);
-                    self.execute_codex_app_server_rpc(method, data).await
-                } else {
-                    let restart_guard = codex_app_server_restart_gate().write().await;
-                    timing.acquired(waiting);
-                    self.handle_codex_app_server_rpc_locked(method, data, &restart_guard)
-                        .await
-                }
-            };
-            timing.outcome = if result.is_ok() {
-                "succeeded"
-            } else {
-                "failed"
-            };
-            result
+            }
         })
     }
 }

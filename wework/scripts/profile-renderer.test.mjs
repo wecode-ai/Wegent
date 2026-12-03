@@ -2,16 +2,8 @@
 import { runInNewContext } from 'node:vm'
 import { expect, test } from 'vitest'
 import { formatRendererThreadTiming, installTurnUpdateProbe } from './profile-renderer.mjs'
-import {
-  concurrentPercent,
-  parseCpuCounters,
-  parseThreadCpuCounters,
-  peakTenSecondCpu,
-} from './profile-renderer-cpu.mjs'
-import {
-  formatRendererMetricWindow,
-  readRendererCatalogActivity,
-} from './renderer-profile-diagnostics.mjs'
+import { concurrentPercent, parseCpuCounters, peakTenSecondCpu } from './profile-renderer-cpu.mjs'
+import { readRendererCatalogActivity } from './renderer-profile-diagnostics.mjs'
 
 test('exports only allowlisted renderer trace timing and preserves missing thread duration', () => {
   const primary = { pid: 10, tid: 2 }
@@ -162,34 +154,6 @@ test('retains CPU counters and only packaged renderer asset locations', () => {
   })
   expect(JSON.stringify(result)).not.toContain('private')
   expect(JSON.stringify(result)).not.toContain('127.0.0.1')
-
-  const metrics = formatRendererMetricWindow(
-    {
-      renderer: {
-        ScriptDuration: 1,
-        LayoutDuration: NaN,
-        JSHeapUsedSize: 300,
-        Nodes: 20,
-        privateField: 'private-metric',
-      },
-    },
-    { renderer: { ScriptDuration: 1.25, LayoutDuration: 0.1, JSHeapUsedSize: 200 } }
-  )
-  expect(metrics.start.ScriptDuration).toBe(1)
-  expect(metrics.end.ScriptDuration).toBe(1.25)
-  expect(metrics.delta.ScriptDuration).toBe(0.25)
-  expect(metrics.delta.JSHeapUsedSize).toBe(-100)
-  expect(metrics.start.LayoutDuration).toBe('unknown')
-  expect(metrics.delta.LayoutDuration).toBe('unknown')
-  expect(metrics.end.Nodes).toBe('unknown')
-  expect(metrics.delta.Nodes).toBe('unknown')
-  expect(metrics.start.Documents).toBe('unknown')
-  expect(JSON.stringify(metrics)).not.toContain('private')
-  expect(formatRendererMetricWindow(undefined, { rendererMetricsUnavailable: true })).toEqual({
-    start: expect.objectContaining({ ScriptDuration: 'unknown' }),
-    end: expect.objectContaining({ ScriptDuration: 'unknown' }),
-    delta: expect.objectContaining({ ScriptDuration: 'unknown' }),
-  })
 })
 
 test('reads E2E counters without scanning retained marks or importing renderer helpers', () => {
@@ -234,49 +198,6 @@ test('separates executor CPU from multiple renderers regardless of ps row order'
   expect(() => parseCpuCounters(rows.slice(1).join('\n'), [10, 20], 30)).toThrow(
     'Missing CPU sample for PID(s): 30'
   )
-
-  const threadRows = [
-    'USER PID TT %CPU STAT PRI STIME UTIME COMMAND',
-    'private-user 20 ?? 0.0 S 31T 0:00.03 0:00.20 PRIVATE_COMMAND 20 0:00.20 0:00.03',
-    '                 PRIVATE_ARGUMENTS 20 0:00.10 0:00.02',
-    'private-user 10 ?? 0.0 S 31T 0:00.05 0:00.50 PRIVATE_COMMAND 10 0:00.50 0:00.05',
-  ]
-  const threads = parseThreadCpuCounters(threadRows.join('\n'), [10, 20])
-  expect(threads).toEqual({
-    threadIdentity: 'unknown',
-    threadCount: 3,
-    userSeconds: 0.8,
-    systemSeconds: 0.1,
-    processes: [
-      { pid: 10, threads: [{ userSeconds: 0.5, systemSeconds: 0.05 }] },
-      {
-        pid: 20,
-        threads: [
-          { userSeconds: 0.2, systemSeconds: 0.03 },
-          { userSeconds: 0.1, systemSeconds: 0.02 },
-        ],
-      },
-    ],
-  })
-  expect(JSON.stringify(threads)).not.toContain('private')
-  expect(JSON.stringify(threads)).not.toContain('PRIVATE')
-  expect(() => parseThreadCpuCounters(threadRows.slice(0, 3).join('\n'), [10, 20])).toThrow(
-    'Missing renderer PID in thread CPU sample'
-  )
-  for (const invalid of [
-    'PRIVATE_COMMAND',
-    'PRIVATE_COMMAND 10 invalid 0:00.01',
-    'PRIVATE_COMMAND 10 0:60.00 0:00.01',
-    'PRIVATE_COMMAND 30 0:00.01 0:00.01',
-  ]) {
-    try {
-      parseThreadCpuCounters(invalid, [10])
-      expect.fail('Malformed thread CPU samples must be rejected')
-    } catch (error) {
-      expect(error.message).toMatch(/(?:Invalid|Unexpected).*thread CPU sample/)
-      expect(error.message).not.toContain('PRIVATE_COMMAND')
-    }
-  }
 })
 
 test('measures executor concurrency against the same windows as the renderer', () => {

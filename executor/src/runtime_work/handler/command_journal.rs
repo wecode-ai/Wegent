@@ -674,15 +674,6 @@ impl RuntimeWorkRpcHandler {
         reservation_owner: Option<ReservationOwner>,
         operation: tokio::sync::OwnedMutexGuard<()>,
     ) {
-        log_executor_event(
-            "runtime command cleanup",
-            &[
-                ("task_id", task.to_owned()),
-                ("command_id", id.unwrap_or_default().to_owned()),
-                ("generation", generation.to_string()),
-                ("owner", format!("{reservation_owner:?}")),
-            ],
-        );
         {
             if self
                 .active_local_executions

@@ -2875,22 +2875,6 @@ impl RuntimeWorkRpcHandler {
         if self.native_task_holds_capacity(local_task_id) {
             return;
         }
-        log_executor_event(
-            "runtime turn reservation releasing",
-            &[
-                ("task_id", local_task_id.to_owned()),
-                ("owner", format!("{current:?}")),
-                (
-                    "reason",
-                    match (release, already_released) {
-                        (_, true) => "already_released",
-                        (ReservationRelease::Owned(_), false) => "owned_completion",
-                        (ReservationRelease::TaskControl, false) => "native_terminal",
-                    }
-                    .to_owned(),
-                ),
-            ],
-        );
         let (previous, turns, remaining_turns) = {
             let mut scheduler = self
                 .turn_scheduler
