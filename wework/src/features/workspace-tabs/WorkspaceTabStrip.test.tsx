@@ -884,6 +884,19 @@ describe('WorkspaceTabStrip', () => {
     expect(screen.getByTestId('workspace-tab-context-menu')).toBeVisible()
   })
 
+  test('cycles from the position of an active offline agent tab', () => {
+    renderStrip('', undefined, '/app/wegent', true, '/todo')
+    expect(screen.getByTestId('workspace-tab-select-fixed-agent')).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    fireEvent.keyDown(window, { key: '{', code: 'BracketLeft', shiftKey: true, metaKey: true })
+    expect(screen.getByTestId('workspace-tab-select-fixed-board')).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+  })
+
   test('opens cloud connection when the default agent tab is unavailable', async () => {
     const user = userEvent.setup()
     renderStrip()

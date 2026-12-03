@@ -394,10 +394,15 @@ export function WorkspaceTabStrip({
     const key = navigationShortcutKey(event)
     let tab: WorkspaceTab | undefined
     if (key === '[' || key === ']') {
-      const available = visibleTabs.filter(tab => tab.kind !== 'agent' || agentAvailable)
-      const current = available.findIndex(tab => tab.id === visibleActiveTabId)
-      const offset = key === '[' ? -1 : 1
-      tab = available.at((current + offset) % available.length)
+      const current = visibleTabs.findIndex(tab => tab.id === visibleActiveTabId)
+      const direction = key === '[' ? -1 : 1
+      for (let step = 1; step < visibleTabs.length; step++) {
+        const candidate = visibleTabs.at((current + step * direction) % visibleTabs.length)!
+        if (candidate.kind !== 'agent' || agentAvailable) {
+          tab = candidate
+          break
+        }
+      }
     } else if (/^[1-9]$/.test(key)) {
       tab = visibleTabs[Number(key) - 1]
     }
