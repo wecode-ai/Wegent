@@ -478,9 +478,11 @@ export class TaskStateMachine {
     for (const [id, historical] of older) {
       const live = existing.get(historical.subtaskId)
       if (!live) continue
-      older.delete(id)
       if (historical.type === 'ai') {
-        messages.set(live.id, mergeHistoricalAssistant(historical, live))
+        messages.delete(live.id)
+        older.set(id, mergeHistoricalAssistant(historical, live))
+      } else {
+        older.delete(id)
       }
     }
     onBeforeMerge?.()

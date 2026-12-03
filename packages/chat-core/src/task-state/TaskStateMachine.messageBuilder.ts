@@ -34,6 +34,7 @@ export function mergeHistoricalAssistant(
   return {
     ...historical,
     ...live,
+    id: historical.id,
     content,
     timestamp: historical.timestamp,
     messageId: historical.messageId ?? live.messageId,

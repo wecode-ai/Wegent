@@ -64,7 +64,7 @@ describe('TaskStateMachine', () => {
     await machine.recover({ force: true, reason: 'websocket-reconnect' })
 
     const snapshot = machine.getState()
-    expect(Array.from(snapshot.messages.values(), message => message.subtaskId).sort((a, b) => a! - b!)).toEqual(
+    expect(Array.from(snapshot.messages.values(), message => message.subtaskId)).toEqual(
       Array.from({ length: 103 }, (_, index) => index + 1)
     )
     expect(snapshot.historyBefore).toBeNull()
