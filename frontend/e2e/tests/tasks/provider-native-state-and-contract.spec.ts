@@ -326,7 +326,7 @@ test.describe('Provider-native binding state and contracts', () => {
       expect(continuedContexts).not.toContainEqual(
         expect.objectContaining({ knowledge_id: otherKnowledgeBase.id })
       )
-      const calls = collectTaskToolCalls(task).filter(call => call.name === toolName)
+      const calls = collectTaskToolCalls(task).filter(call => call.name.endsWith(toolName))
       expect(calls).toHaveLength(1)
       expect(calls[0].input).toEqual({ value: prompt })
       expect(JSON.stringify(calls[0].output)).toContain(CONNECTOR_OAUTH_TOOL_RESULT)
