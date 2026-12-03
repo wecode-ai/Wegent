@@ -1698,6 +1698,18 @@ def _compile_runtime_task_create(
 ) -> CompiledRuntimeTaskCreate:
     """Compile one already resolved runtime target."""
 
+    if request.project_space is not None:
+        space = request.project_space
+        origin = dict(request.origin or {})
+        for key in ("project_store", "cloud_project_id", "loopItemId", "loop_item_id"):
+            origin.pop(key, None)
+        origin.update(projectStore="backend", cloudProjectId=space.space_id)
+        if space.item_id is not None:
+            origin["loopItemId"] = space.item_id
+        request = request.model_copy(
+            update={"cloud_project_id": space.space_id, "origin": origin}
+        )
+
     identity_request = request
     if request.compile_on_device and request.model_type == RUNTIME_MODEL_TYPE:
         # Native model credentials and provider configuration belong to the target device.
@@ -4600,11 +4612,7 @@ def _build_direct_wework_runtime_execution_request(
     auth_token = create_task_token(
         project_group_execution=group_execution,
         personal_runtime_control=(
-            allow_personal_runtime_control
-            and not group_execution
-            and request.project_space is None
-            and not request.cloud_project_id
-            and origin.get("type") not in {"connection_work", "dingtalk_work"}
+            allow_personal_runtime_control and _unbound_personal_turn(request)
         ),
         task_id=0,
         subtask_id=0,
@@ -4846,6 +4854,42 @@ def _project_group_execution(request: RuntimeTaskCreateRequest) -> bool:
     parent = str(origin.get("collaboration_dispatch_execution_id") or "")
     return origin.get("dispatch_kind") == "collaboration_group" or (
         parent.isascii() and parent.isdecimal() and int(parent) > 0
+    )
+
+
+def _unbound_personal_turn(request: RuntimeTaskCreateRequest) -> bool:
+    origin = request.origin or {}
+    return (
+        request.wegent_team_id is None
+        and request.project_space is None
+        and not request.cloud_project_id
+        and not any(
+            origin.get(field) is not None
+            for field in (
+                "cloudProjectId",
+                "cloud_project_id",
+                "projectStore",
+                "project_store",
+                "dispatchId",
+                "dispatch_id",
+                "dispatchRole",
+                "dispatch_role",
+                "managerAgentId",
+                "manager_agent_id",
+                "project_coordination",
+            )
+        )
+        and not _project_group_execution(request)
+        and origin.get("type")
+        not in {
+            "connection_work",
+            "dingtalk_work",
+            "issue_dispatch",
+            "project_coordinator",
+            "stand_in_coordinator",
+            "stand_in_schedule",
+            "stand_in_task",
+        }
     )
 
 
@@ -5281,7 +5325,7 @@ def _build_runtime_send_execution_request(
         user_id=user_id,
         request=request,
         target=target,
-        allow_personal_runtime_control=True,
+        allow_personal_runtime_control=handle.get("personalRuntimeControl") is True,
     )
     execution_request.new_session = False
     return execution_request

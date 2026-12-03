@@ -1486,6 +1486,16 @@ impl RuntimeWorkRpcHandler {
     }
 
     async fn dispatch(&self, method: &str, payload: Value) -> Result<Value, AppIpcError> {
+        self.dispatch_with_personal_control(method, payload, false)
+            .await
+    }
+
+    async fn dispatch_with_personal_control(
+        &self,
+        method: &str,
+        payload: Value,
+        personal_control: bool,
+    ) -> Result<Value, AppIpcError> {
         if method.starts_with("runtime.codex.plugin.")
             || method.starts_with("runtime.codex.marketplace.")
             || method.starts_with("runtime.connections.dependencies.")
@@ -1513,7 +1523,18 @@ impl RuntimeWorkRpcHandler {
         }
         let stand_in_operation = self.stand_in_operation(method, &payload);
         let receipt = self.conversation_receipt(method, &payload);
-        let result = self.dispatch_method(method, payload).await;
+        let result = match method {
+            "runtime.tasks.create" if personal_control => {
+                self.create_personal_control_task(payload).await
+            }
+            "runtime.tasks.create_from_intent" if personal_control => {
+                match self.compile_creation_intent(payload).await {
+                    Ok(compiled) => self.create_personal_control_task(compiled).await,
+                    Err(error) => Err(error),
+                }
+            }
+            _ => self.dispatch_method(method, payload).await,
+        };
         if let Some((user, channel, identity)) = receipt {
             if result.as_ref().is_ok_and(|v| {
                 v["accepted"] != false && v["success"] != false && v["pending"] != true

@@ -191,7 +191,12 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
             if let Some(token) = data["personalRuntimeToken"].as_str() {
                 bind_personal_runtime_token(&mut payload, token);
             }
-            self.dispatch(&method, payload).await
+            if data["personalRuntimeControl"] == true {
+                self.dispatch_with_personal_control(&method, payload, true)
+                    .await
+            } else {
+                self.dispatch(&method, payload).await
+            }
         })
     }
 
