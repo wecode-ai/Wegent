@@ -19612,6 +19612,48 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('assistant-stopped-notice')).toHaveTextContent('已停止')
   })
 
+  test.each([false, true])(
+    'sends a recovering Goal follow-up without a guidance turn (running=%s)',
+    async running => {
+      const work = createRuntimeWork()
+      Object.assign(work.projects[0].deviceWorkspaces[0].tasks[0], {
+        runtime: 'codex',
+        running,
+        goalStatus: 'active',
+        goalExecutionStatus: 'recovering',
+      })
+      const api = createRuntimeWorkApiMock({
+        listRuntimeWork: vi.fn().mockResolvedValue(work),
+        getRuntimeGoal: vi.fn().mockResolvedValue({
+          accepted: true,
+          goal: createRuntimeGoal({ status: 'active' }),
+        }),
+        getRuntimeTranscript: vi.fn().mockResolvedValue({
+          taskId: 'runtime-a',
+          workspacePath: '/workspace/project-alpha',
+          runtime: 'codex',
+          messages: [],
+        }),
+      })
+      renderWorkbench(
+        <>
+          <RuntimeOpenProbe />
+          <FollowUpProbe />
+        </>,
+        createWorkbenchServices({ runtimeWorkApi: api as WorkbenchServices['runtimeWorkApi'] })
+      )
+      await userEvent.click(await screen.findByText('open runtime a'))
+      await waitFor(() =>
+        expect(screen.getByTestId('current-runtime-task-running')).toHaveTextContent('running')
+      )
+      await userEvent.click(screen.getByText('set follow-up'))
+      await userEvent.click(screen.getByTestId('capture-idle-follow-up-send'))
+      await userEvent.click(screen.getByText('send follow-up as guidance'))
+      await waitFor(() => expect(api.sendRuntimeMessage).toHaveBeenCalledTimes(1))
+      expect(api.guideRuntimeTask).not.toHaveBeenCalled()
+    }
+  )
+
   test('sends queued guidance through native runtime guidance without DB task context', async () => {
     let streamHandlers: ChatStreamHandlers = {}
     const subscribe = vi.fn((handlers: ChatStreamHandlers) => {
