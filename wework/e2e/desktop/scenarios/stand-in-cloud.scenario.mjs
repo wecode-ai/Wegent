@@ -686,6 +686,15 @@ export function createDesktopScenario({
           [[cloud.deviceId, cloud.taskId]],
           'Following up after a notification must keep the original Issue binding'
         )
+        await remoteControlAuth.verify({
+          request,
+          rpc,
+          until,
+          timeoutMs: modelResponseTimeoutMs,
+          projectId: project.id,
+          transcriptTask: cloud,
+          expectedReply: NOTIFICATION_REPLY,
+        })
         const requestsBeforeArchive = agentRequests
         await verifyArchivedStandInNotification({
           control,
@@ -832,13 +841,6 @@ export function createDesktopScenario({
           '0',
           'Retired secondary role must keep its sidebar badge hidden'
         )
-        await remoteControlAuth.verify({
-          request,
-          rpc,
-          until,
-          timeoutMs: modelResponseTimeoutMs,
-          projectId: project.id,
-        })
       } finally {
         socket.disconnect()
       }

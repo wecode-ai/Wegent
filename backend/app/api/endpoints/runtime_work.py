@@ -348,14 +348,16 @@ async def search_runtime_workspace_endpoint(
 async def get_runtime_transcript_endpoint(
     address: RuntimeTranscriptRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_runtime_control_user),
+    account: RuntimeAccount = Depends(get_runtime_control_account),
 ):
     """Read a native runtime transcript from the owning online local executor."""
 
+    current_user = get_runtime_control_user(account)
     return await runtime_work_service.get_runtime_transcript(
         db=db,
         user_id=current_user.id,
         address=address,
+        **({"identity_only": True} if account.via_control_task else {}),
     )
 
 

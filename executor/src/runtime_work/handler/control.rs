@@ -365,18 +365,54 @@ impl RuntimeWorkRpcHandler {
         device: &str,
         task: &str,
     ) -> Result<(), AppIpcError> {
-        let query = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("device_id", device)
-            .append_pair("task_id", task)
-            .finish();
         self.control_http(
             context,
             reqwest::Method::GET,
-            &format!("/v1/runtime-tasks/cloud-context?{query}"),
+            &cloud_task_context_path(device, task),
             None,
         )
         .await
-        .map(|_| ())
+        .and_then(|value| authorize_cloud_context_response(&value))
+    }
+
+    pub(super) async fn authorize_device_transcript(
+        &self,
+        owner: i64,
+        payload: &Value,
+    ) -> Result<(), AppIpcError> {
+        let denied = || {
+            AppIpcError::new(
+                "permission_denied",
+                "The transcript is outside the device read scope",
+            )
+        };
+        let task_id = runtime_task_id(payload).ok_or_else(denied)?;
+        let cloud = self
+            .store
+            .read_retained_task(&task_id, |link| {
+                let requested = runtime_session_id_from_payload(payload);
+                if requested.is_some() && requested != runtime_session_id_from_link(link) {
+                    return None;
+                }
+                Some(cloud_bound(link))
+            })
+            .flatten()
+            .ok_or_else(denied)?;
+        if cloud {
+            let connection = self.require_runtime_connection()?;
+            if Self::local_connection_user(&connection)? != owner {
+                return Err(denied());
+            }
+            let context = Self::runtime_http_on(
+                &connection,
+                reqwest::Method::GET,
+                &cloud_task_context_path(&self.device_id, &task_id),
+                None,
+            )
+            .await?;
+            authorize_cloud_context_response(&context)?;
+        }
+        Ok(())
     }
 
     /// Read access keeps working for a task that carries no project binding.
@@ -780,21 +816,44 @@ fn control_target_restriction(device: &str, task: &str, origin: Option<&Value>) 
 }
 
 fn cloud_bound(link: &RuntimeTaskLink) -> bool {
-    if link.runtime_handle["origin"]["projectStore"] == "local"
-        || link.runtime_handle["origin"]["project_store"] == "local"
-    {
+    let origin =
+        crate::runtime_work::util::runtime_origin(&link.runtime_handle).unwrap_or(&Value::Null);
+    if origin["projectStore"] == "local" || origin["project_store"] == "local" {
         return false;
     }
     link.runtime_handle
         .get("cloudProjectId")
         .or_else(|| link.runtime_handle.get("cloud_project_id"))
         .is_some_and(|v| !v.is_null())
-        || link.runtime_handle["origin"]
+        || origin
             .get("cloudProjectId")
-            .or_else(|| link.runtime_handle["origin"].get("cloud_project_id"))
+            .or_else(|| origin.get("cloud_project_id"))
             .is_some_and(|v| !v.is_null())
-        || link.runtime_handle["origin"]["projectStore"] == "cloud"
-        || link.runtime_handle["origin"]["project_store"] == "cloud"
+        || ["projectStore", "project_store"]
+            .iter()
+            .any(|key| matches!(origin[*key].as_str(), Some("backend" | "cloud")))
+}
+
+fn cloud_task_context_path(device: &str, task: &str) -> String {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("device_id", device)
+        .append_pair("task_id", task)
+        .finish();
+    format!("/v1/runtime-tasks/cloud-context?{query}")
+}
+
+fn authorize_cloud_context_response(context: &Value) -> Result<(), AppIpcError> {
+    if context["loop_item_id"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty())
+        && context["loop_item"]["can_view_detail"] != true
+    {
+        return Err(AppIpcError::new(
+            "permission_denied",
+            "The account cannot read the conversation's Issue",
+        ));
+    }
+    Ok(())
 }
 
 fn canonical_pr(raw: &str) -> Result<String, AppIpcError> {

@@ -191,6 +191,21 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
             if let Some(token) = data["personalRuntimeToken"].as_str() {
                 bind_personal_runtime_token(&mut payload, token);
             }
+            let device_transcript_method = match method.as_str() {
+                "runtime.device_read.transcript" => Some("runtime.tasks.transcript"),
+                "runtime.device_read.transcript.search" => Some("runtime.tasks.transcript.search"),
+                _ => None,
+            };
+            if let Some(read_method) = device_transcript_method {
+                let owner = data["personalDeviceReadUserId"].as_i64().ok_or_else(|| {
+                    AppIpcError::new(
+                        "permission_denied",
+                        "A verified device read route is required",
+                    )
+                })?;
+                self.authorize_device_transcript(owner, &payload).await?;
+                return self.dispatch(read_method, payload).await;
+            }
             if data["personalRuntimeControl"] == true {
                 self.dispatch_with_personal_control(&method, payload, true)
                     .await

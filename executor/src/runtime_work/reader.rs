@@ -17,6 +17,7 @@ use crate::{
 pub(super) struct RuntimeReader {
     transport: SocketIoTransport,
     budget: ReadBudget,
+    personal_device_read: bool,
 }
 
 impl RuntimeReader {
@@ -75,7 +76,15 @@ impl RuntimeReader {
                     })
             })
             .await?;
-        Ok(Self { transport, budget })
+        Ok(Self {
+            transport,
+            budget,
+            personal_device_read: device_read,
+        })
+    }
+
+    pub(super) fn enforces_transcript_access(&self) -> bool {
+        self.personal_device_read
     }
 
     pub(super) fn remaining(&self) -> Duration {

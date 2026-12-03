@@ -25,10 +25,11 @@ const modelSelection = {
   options: CLOUD_PUBLIC_MODEL_OPTIONS,
 }
 
-function requestTool(body, operation) {
+function requestTool(body, operation, targetConversation) {
   const args = {
     list_devices: { status: ['online', 'busy'] },
     list_conversations: { include_archived: true },
+    read_conversation: { conversation_id: targetConversation },
     create_conversation: {
       message: CHILD,
       options: {
@@ -52,12 +53,19 @@ function requestTool(body, operation) {
   }).events
 }
 
-function assertToolResult(body, operation, projectId) {
+function assertToolResult(body, operation, projectId, transcriptMarker) {
   const output = readMcpToolOutput(body, `remote-control-${operation}`)
   const result = JSON.parse(output)
   if (operation === 'create_conversation') {
     assert.equal(result.accepted, true, `Remote ${operation} failed: ${output}`)
     assert.equal(result.device_id, CLOUD_DEVICE_ID)
+    return
+  }
+  if (operation === 'read_conversation') {
+    assert.ok(
+      Array.isArray(result.messages) && JSON.stringify(result.messages).includes(transcriptMarker),
+      `Remote ${operation} failed: ${output}`
+    )
     return
   }
 
@@ -91,10 +99,18 @@ function assertToolResult(body, operation, projectId) {
 
 export function createRemoteControlAuthProbe() {
   const progress = new EventEmitter()
-  const operations = ['list_devices', 'list_conversations', 'list_spaces', 'create_conversation']
+  const operations = [
+    'list_devices',
+    'list_conversations',
+    'list_spaces',
+    'read_conversation',
+    'create_conversation',
+  ]
   let step = 0
   let error
   let expectedProject
+  let targetConversation
+  let transcriptMarker
 
   return {
     respond(body) {
@@ -105,13 +121,13 @@ export function createRemoteControlAuthProbe() {
       if (!operation) return null
 
       if (!requestContainsToolOutput(body, `remote-control-${operation}`)) {
-        return requestTool(body, operation)
+        return requestTool(body, operation, targetConversation)
       }
       try {
-        assertToolResult(body, operation, expectedProject)
+        assertToolResult(body, operation, expectedProject, transcriptMarker)
         step += 1
         if (continued && step < operations.length) {
-          return requestTool(body, operations[step])
+          return requestTool(body, operations[step], targetConversation)
         }
       } catch (failure) {
         error = failure
@@ -120,8 +136,10 @@ export function createRemoteControlAuthProbe() {
       return [assistantMessage('Remote control probe completed.')]
     },
 
-    async verify({ request, rpc, until, timeoutMs, projectId }) {
+    async verify({ request, rpc, until, timeoutMs, projectId, transcriptTask, expectedReply }) {
       expectedProject = projectId
+      targetConversation = `conv_${Buffer.from(JSON.stringify([transcriptTask.deviceId, transcriptTask.taskId])).toString('base64url')}`
+      transcriptMarker = expectedReply
       const task = await request('/runtime-work/create', {
         schemaVersion: 2,
         deviceId: REMOTE_DOCKER_DEVICE_ID,
