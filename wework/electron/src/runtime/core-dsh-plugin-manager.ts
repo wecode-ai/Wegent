@@ -125,6 +125,7 @@ export interface CoreDshPluginManagerOptions {
   confirmInstall?: (request: CoreDshPluginInstallRequest) => Promise<boolean>
   failedPlugins?: ReadonlySet<string>
   managedPackages?: ReadonlySet<string>
+  onPluginMutated?: (name: string) => void
 }
 
 export interface CoreDshPluginInstallRequest {
@@ -204,6 +205,7 @@ export class CoreDshPluginManager {
         await this.writeState(state)
         await this.writeActiveBundles(after, state)
         await this.preflight()
+        return name
       },
       async () => {
         validateSpec(spec)
@@ -230,6 +232,7 @@ export class CoreDshPluginManager {
         await this.writeActiveBundles(manifest, state)
         await this.writeDevelopmentPatch(source.sourceRoot)
         await this.preflight()
+        this.options.onPluginMutated?.(source.name)
         return source
       } catch (error) {
         logPluginCommand(this.options.environment, { stage: 'rollback-started' })
@@ -250,6 +253,7 @@ export class CoreDshPluginManager {
         await this.runPnpm(['update', name])
         await this.requireBundle(name)
         await this.preflight()
+        return name
       },
       async () => {
         validateMutableName(name)
@@ -278,6 +282,7 @@ export class CoreDshPluginManager {
       await this.writeState(state)
       await this.writeActiveBundles(manifest, state)
       await this.preflight()
+      return name
     })
   }
 
@@ -294,6 +299,7 @@ export class CoreDshPluginManager {
       await this.writeState(state)
       await this.writeActiveBundles(next, state)
       await this.preflight()
+      return name
     })
   }
 
@@ -307,7 +313,7 @@ export class CoreDshPluginManager {
   }
 
   private mutate(
-    action: () => Promise<void>,
+    action: () => Promise<string | void>,
     authorize?: () => Promise<void>
   ): Promise<CoreDshPlugin[]> {
     return this.serial(async () => {
@@ -317,7 +323,8 @@ export class CoreDshPluginManager {
       const snapshot = await this.snapshot()
       try {
         logPluginCommand(this.options.environment, { stage: 'mutation-started' })
-        await action()
+        const mutatedPlugin = await action()
+        if (mutatedPlugin) this.options.onPluginMutated?.(mutatedPlugin)
         logPluginCommand(this.options.environment, { stage: 'inventory-started' })
         const inventory = await this.readInventory()
         logPluginCommand(this.options.environment, { stage: 'mutation-completed' })

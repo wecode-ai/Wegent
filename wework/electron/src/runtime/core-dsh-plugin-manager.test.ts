@@ -637,6 +637,34 @@ try {
       await fixture.remove()
     }
   })
+
+  test('notifies mutation listeners before reading inventory so repaired plugins clear loadFailed', async () => {
+    const failedPlugins = new Set(['dsh-alpha'])
+    const mutated: string[] = []
+    const fixture = await createFixture({
+      failedPlugins,
+      onPluginMutated: name => {
+        mutated.push(name)
+        failedPlugins.delete(name)
+      },
+    })
+    try {
+      const manager = fixture.manager()
+      const before = await manager.list()
+      expect(before.find(item => item.name === 'dsh-alpha')?.loadFailed).toBe(true)
+
+      const afterEnable = await manager.setEnabled('dsh-alpha', true)
+      expect(mutated).toEqual(['dsh-alpha'])
+      expect(afterEnable.find(item => item.name === 'dsh-alpha')?.loadFailed).toBeUndefined()
+
+      failedPlugins.add('dsh-alpha')
+      const afterUpdate = await manager.update('dsh-alpha')
+      expect(mutated).toEqual(['dsh-alpha', 'dsh-alpha'])
+      expect(afterUpdate.find(item => item.name === 'dsh-alpha')?.loadFailed).toBeUndefined()
+    } finally {
+      await fixture.remove()
+    }
+  })
 })
 
 async function createFixture(
@@ -645,6 +673,7 @@ async function createFixture(
     realCommands?: boolean
     confirmInstall?: ((request: CoreDshPluginInstallRequest) => Promise<boolean>) | null
     failedPlugins?: ReadonlySet<string>
+    onPluginMutated?: (name: string) => void
     runCommand?: (
       command: string,
       args: string[],
@@ -723,6 +752,7 @@ async function createFixture(
             ? undefined
             : (options.confirmInstall ?? (async () => true)),
         failedPlugins: options.failedPlugins,
+        onPluginMutated: options.onPluginMutated,
         runCommand: options.realCommands
           ? undefined
           : (options.runCommand ??

@@ -240,8 +240,22 @@ export async function selectCoreDshRuntime(
     }
     pluginRoots[plugin.name] = join(pluginsRoot, plugin.directory)
   }
+  return {
+    ...runtime,
+    pluginRoots,
+    internalUiPackages: internalPlugins.map(plugin => plugin.name),
+    internalUiBundles: internalPlugins.map(plugin => plugin.bundle),
+  }
+}
+
+async function validateEnabledCorePlugins(
+  pluginRoots: Record<string, string>,
+  enabledBundles: readonly string[]
+): Promise<void> {
+  const enabled = enabledBundles.filter(name => Object.hasOwn(pluginRoots, name))
   await Promise.all(
-    Object.entries(pluginRoots).map(async ([name, pluginRoot]) => {
+    enabled.map(async name => {
+      const pluginRoot = pluginRoots[name]
       const path = join(pluginRoot, 'package.json')
       try {
         const manifest = await readLocalJson(path, isJsonObject)
@@ -255,12 +269,6 @@ export async function selectCoreDshRuntime(
       }
     })
   )
-  return {
-    ...runtime,
-    pluginRoots,
-    internalUiPackages: internalPlugins.map(plugin => plugin.name),
-    internalUiBundles: internalPlugins.map(plugin => plugin.bundle),
-  }
 }
 
 async function readInternalCorePlugins(
@@ -338,6 +346,7 @@ async function prepareProfile(options: {
       ? [...CORE_BUNDLES, ...(options.runtime.internalUiBundles ?? [])]
       : [...CORE_HOST_BUNDLES]
   ).filter(name => !OPTIONAL_CORE_BUNDLES.has(name) || !disabled.has(name))
+  await validateEnabledCorePlugins(options.runtime.pluginRoots, managedBundles)
   const managedDependencies = managedCoreDependencies(options.runtime, options.managedUiPlugins)
   const managedDependencyNames = Object.keys(managedDependencies)
   const expectedStamp: ProfileStamp = {

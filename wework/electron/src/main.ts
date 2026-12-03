@@ -181,6 +181,7 @@ import {
   showStartupRollback,
   showUnreadablePreferences,
 } from './host/startup-notices.js'
+import { ApplicationShutdownCoordinator } from './host/application-shutdown.js'
 import { AppUpdateLogger } from './host/app-update-logger.js'
 import { CloudCredentialError, CloudCredentialService } from './host/cloud-credential-service.js'
 import { PluginNativeAuthorization } from './host/plugin-native-authorization.js'
@@ -432,7 +433,26 @@ let computerUseStartupScheduled = false
 let electronNodeRuntimePromise: Promise<ElectronNodeRuntime> | null = null
 let pythonRuntimeManagerPromise: Promise<PythonRuntimeManager> | null = null
 let quitting = false
-let shutdownPromise: Promise<void> | null = null
+const applicationShutdown = new ApplicationShutdownCoordinator({
+  cancelStartupPresentation: () => {
+    rendererStartupReady.cancel()
+    presentStartupWindow.cancel()
+  },
+  stopServices: () => traceShutdownStep('application', shutdown),
+  closeStartupSplash: async () => {
+    // Native quit must close the startup splash explicitly so its close guard
+    // cannot block app.quit() after recovery kept the splash open.
+    await traceShutdownStep('startup-splash', () => startupSplash?.close())
+  },
+  closeLocalStores,
+  awaitReleaseConfirmation: () => releaseConfirmation,
+  onError: error =>
+    console.error('[shutdown] failed to stop desktop services or flush stores', error),
+  onStateChange: state => {
+    quitting = state.isShuttingDown
+  },
+})
+const isShuttingDown = (): boolean => applicationShutdown.isShuttingDown
 let dockVisible = true
 let e2eForegroundActivationAllowed = false
 let preferences: PreferencesStore | null = null
@@ -486,7 +506,7 @@ const pluginDevelopmentChildRuntime =
         },
         requestStop: () => requestApplicationShutdown(() => app.quit()),
         getCoreDshPid: () => desktopRuntime?.diagnostics().coreDshPid ?? null,
-        isShuttingDown: () => quitting || !desktopRuntime,
+        isShuttingDown: () => isShuttingDown() || !desktopRuntime,
       })
     : null
 let trayManager: ElectronTrayManager<Electron.Menu | null, Tray> | null = null
@@ -1091,7 +1111,7 @@ const loadPrimaryDshView = createSingleFlight(async (): Promise<void> => {
   contents.on('responsive', () => rendererHealth.responsive())
   contents.once('render-process-gone', (_event, details) => {
     primaryDshLoaded = false
-    if (quitting) return
+    if (isShuttingDown()) return
     if (!rendererHealth.crashed(details.reason)) {
       runtimeError = 'DSH renderer repeatedly crashed'
       return
@@ -1152,11 +1172,11 @@ const loadPrimaryDshView = createSingleFlight(async (): Promise<void> => {
         contents,
         plugins.filter(plugin => plugin.enabled && plugin.canToggle).map(plugin => plugin.name)
       )
-      if (!pluginName || quitting || contents.isDestroyed()) return
+      if (!pluginName || isShuttingDown() || contents.isDestroyed()) return
       console.warn('[core-dsh] plugin failed to load', { pluginName })
       logStartupStep('core-dsh-plugin-load', 'failed', { plugin: pluginName })
       await runtimeStartPromise
-      if (!quitting && (await desktopRuntime?.isolateFailedStartupPlugin(pluginName))) {
+      if (!isShuttingDown() && (await desktopRuntime?.isolateFailedStartupPlugin(pluginName))) {
         await restartPrimaryCoreDsh()
       }
     })
@@ -1717,7 +1737,7 @@ async function createWindow(
     // readiness, so a user closing it through the native close button means
     // quitting the application instead of dismissing the window.
     onCloseRequest: () => {
-      if (quitting) return
+      if (applicationShutdown.isExiting) return
       requestApplicationShutdown(() => app.quit())
     },
   })
@@ -1733,7 +1753,7 @@ async function createWindow(
   })
   mainWindow.on('resize', layoutPrimaryView)
   mainWindow.on('close', event => {
-    if (quitting) return
+    if (applicationShutdown.isExiting) return
     if (pluginDevelopmentInstance) {
       requestApplicationShutdown(() => app.quit())
       return
@@ -1953,20 +1973,30 @@ async function confirmRunningRelease(): Promise<void> {
 }
 
 async function reportStartupNotices(): Promise<void> {
-  if (quitting) return
+  if (isShuttingDown()) return
   const parent = mainWindow ?? undefined
   const id = process.env.WEWORK_ACTIVE_RELEASE_ID
-  const rollback = id && (await releaseStore.startupRollbackNotice(id))
-  if (rollback) {
-    await showStartupRollback(rollback, parent)
-    await releaseStore.acknowledgeStartupRollback()
+  if (id) {
+    try {
+      const rollback = await releaseStore.startupRollbackNotice(id)
+      if (rollback && !isShuttingDown()) {
+        await showStartupRollback(rollback, parent)
+        await releaseStore.acknowledgeStartupRollback()
+      }
+    } catch (error) {
+      console.warn('[startup] rollback notice failed', error)
+    }
   }
   if (
     preferences?.readFailure &&
-    !quitting &&
+    !isShuttingDown() &&
     process.env.WEWORK_E2E_SUPPRESS_STARTUP_NOTICES !== '1'
   ) {
-    await showUnreadablePreferences(preferences.readFailure, mainWindow ?? undefined)
+    try {
+      await showUnreadablePreferences(preferences.readFailure, mainWindow ?? undefined)
+    } catch (error) {
+      console.warn('[startup] unreadable preferences notice failed', error)
+    }
   }
 }
 
@@ -1977,7 +2007,7 @@ async function reactivateMainWindow(): Promise<void> {
 async function reactivateWorkbenchWindow(preferredWindow: BrowserWindow | null): Promise<void> {
   if (focusStartupRecoveryIfActive()) return
   if (focusStartupSplashIfActive()) return
-  if (quitting) return
+  if (isShuttingDown()) return
   if (keepE2EWindowInBackground) {
     e2eForegroundActivationAllowed = true
     app.setActivationPolicy('regular')
@@ -1996,7 +2026,7 @@ function dispatchTrayAction(action: TrayAction): void {
     return
   }
   void activateTrayAction(action, reactivateMainWindow, readyAction => {
-    if (!quitting) desktopHostEvents.publish('tray.action', readyAction)
+    if (!isShuttingDown()) desktopHostEvents.publish('tray.action', readyAction)
   }).catch(error => {
     console.error('[window] failed to handle tray action', error)
   })
@@ -2387,7 +2417,7 @@ function installIpc(): void {
   )
 }
 
-async function shutdown(keepStartupSplash: boolean): Promise<void> {
+async function shutdown(): Promise<void> {
   await traceShutdownStep('main-window-state', () => mainWindowState?.stop()).catch(error => {
     console.error('[window-state] Failed to save main window geometry during shutdown', error)
   })
@@ -2429,9 +2459,6 @@ async function shutdown(keepStartupSplash: boolean): Promise<void> {
   }
   workspaceWindows.clear()
   disposeSystemDragWindow()
-  // Native quit must close the startup splash explicitly. Recovery keeps it
-  // available to report failures before exiting through app.exit().
-  if (!keepStartupSplash) await traceShutdownStep('startup-splash', () => startupSplash?.close())
   popoutWindow?.destroy()
   popoutWindow = null
   popoutWindowCreationPromise = null
@@ -2439,26 +2466,35 @@ async function shutdown(keepStartupSplash: boolean): Promise<void> {
   popoutWindowMode = 'composer'
   popoutShortcut?.dispose()
   popoutShortcut = null
-  const appshotsService = appshots
-  appshots = null
-  const browserManagerStop = traceShutdownStep('browser-manager', () => embeddedBrowser?.stop())
   browserAnnotations = null
-  const browserBridge = embeddedBrowserBridge
-  embeddedBrowserBridge = null
-  const controlBridge = desktopControlBridge
-  desktopControlBridge = null
-  const computerUseService = computerUse
-  computerUse = null
-  const development = pluginDevelopment
-  pluginDevelopment = null
   const stoppedServices = await Promise.allSettled([
-    browserManagerStop,
+    traceShutdownStep('browser-manager', () => embeddedBrowser?.stop()),
     traceShutdownStep('model-diagnostics', () => modelDiagnosticsServer?.stop()),
-    traceShutdownStep('browser-bridge', () => browserBridge?.stop()),
-    traceShutdownStep('control-bridge', () => controlBridge?.stop()),
-    traceShutdownStep('computer-use', () => computerUseService?.stop()),
-    traceShutdownStep('appshots', () => appshotsService?.stop()),
-    traceShutdownStep('plugin-development', () => development?.stop()),
+    traceShutdownStep('browser-bridge', async () => {
+      const target = embeddedBrowserBridge
+      await target?.stop()
+      if (embeddedBrowserBridge === target) embeddedBrowserBridge = null
+    }),
+    traceShutdownStep('control-bridge', async () => {
+      const target = desktopControlBridge
+      await target?.stop()
+      if (desktopControlBridge === target) desktopControlBridge = null
+    }),
+    traceShutdownStep('computer-use', async () => {
+      const target = computerUse
+      await target?.stop()
+      if (computerUse === target) computerUse = null
+    }),
+    traceShutdownStep('appshots', async () => {
+      const target = appshots
+      await target?.stop()
+      if (appshots === target) appshots = null
+    }),
+    traceShutdownStep('plugin-development', async () => {
+      const target = pluginDevelopment
+      await target?.stop()
+      if (pluginDevelopment === target) pluginDevelopment = null
+    }),
     traceShutdownStep('desktop-runtime', () => desktopRuntime?.stop()),
   ])
   await traceShutdownStep('workspace-catalog-log', () => localWorkspaceCatalogLog.flush()).catch(
@@ -2479,13 +2515,7 @@ async function shutdown(keepStartupSplash: boolean): Promise<void> {
 }
 
 function requestApplicationShutdown(exit: () => void): void {
-  void prepareApplicationShutdown()
-    .finally(closeLocalStores)
-    .finally(() => releaseConfirmation)
-    .catch(error =>
-      console.error('[shutdown] failed to stop desktop services or flush stores', error)
-    )
-    .finally(exit)
+  void applicationShutdown.requestExit(exit)
 }
 
 async function closeLocalStores(): Promise<void> {
@@ -2495,12 +2525,7 @@ async function closeLocalStores(): Promise<void> {
 }
 
 function prepareApplicationShutdown(keepStartupSplash = false): Promise<void> {
-  if (shutdownPromise) return shutdownPromise
-  quitting = true
-  rendererStartupReady.cancel()
-  presentStartupWindow.cancel()
-  shutdownPromise = traceShutdownStep('application', () => shutdown(keepStartupSplash))
-  return shutdownPromise
+  return applicationShutdown.prepare(keepStartupSplash)
 }
 
 function smartAppRuntimeHost(): SmartAppRuntimeHost | null {
@@ -3184,14 +3209,14 @@ function currentElectronLaunch(): { command: string; args: string[] } {
 }
 
 function scheduleComputerUseStartup(): void {
-  if (computerUseStartupScheduled || quitting) return
+  if (computerUseStartupScheduled || isShuttingDown()) return
   const service = computerUse
   const store = preferences
   if (!service || !store) return
   computerUseStartupScheduled = true
   setImmediate(() => {
     void restoreComputerUseAfterStartup({
-      isShuttingDown: () => quitting || computerUse !== service,
+      isShuttingDown: () => isShuttingDown() || computerUse !== service,
       readPreferences: () => store.read(),
       setEnabled: enabled => service.restoreEnabled(enabled),
     }).catch(error => {
@@ -3375,21 +3400,21 @@ if (hasSingleInstanceLock) {
         },
       })
       desktopPreferences = new DesktopPreferencesController(preferences, {
-        isShuttingDown: () => quitting,
+        isShuttingDown,
         configurePopoutShortcut: shortcut => popoutShortcut?.configure(shortcut),
         configureAppshotsShortcut: shortcut => {
           if (!appshots) throw new Error('Appshots are unavailable')
           appshots.configure(shortcut)
         },
         setPerformanceRecordingEnabled: async enabled => {
-          if (quitting && enabled) throw new Error('The application is shutting down')
+          if (isShuttingDown() && enabled) throw new Error('The application is shutting down')
           if (!performanceRecorder) throw new Error('Performance recorder is unavailable')
           await performanceRecorder.setEnabled(enabled)
         },
       })
       rendererStorage = createDesktopRendererStorage(app.getPath('userData'), {
         enabled: pythonRuntimeEnabled,
-        isShuttingDown: () => quitting,
+        isShuttingDown,
         python: () => pythonRuntimeManagerPromise,
         development: () => pluginDevelopment,
       })
@@ -3483,7 +3508,7 @@ if (hasSingleInstanceLock) {
       const initialBounds = initialSplash?.getBounds()
       startStartupMaintenance('desktop preferences', async () => {
         const settings = await preferenceStore.read()
-        if (quitting) return
+        if (isShuttingDown()) return
         desktopAppearance.update(settings)
         void desktopDownloadPolicy.update(settings)
         nativeTheme.on('updated', () => desktopAppearance.update())
@@ -3840,7 +3865,7 @@ function managedPythonRuntime(): Promise<PythonRuntimeManager> {
       environment: nodeRuntime.environment,
       resolveDownloads: pythonRuntimeDownloads,
       hasPluginDemand: async () => {
-        if (!desktopRuntime || quitting) return false
+        if (!desktopRuntime || isShuttingDown()) return false
         const result = await desktopRuntime.requestExecutor<{ demanded: boolean }>(
           'runtime.python.has_demand'
         )
@@ -3941,7 +3966,7 @@ registerApplicationActivation(app, {
 })
 
 app.on('before-quit', event => {
-  if (quitting) return
+  if (applicationShutdown.isExiting) return
   event.preventDefault()
   requestApplicationShutdown(() => app.quit())
 })

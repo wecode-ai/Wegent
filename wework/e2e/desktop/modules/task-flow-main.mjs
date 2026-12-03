@@ -347,10 +347,15 @@ const PROJECT_QUICK_PHRASE_CONTENT = 'Review the project constraints before impl
 const DEFAULT_ISSUE_ADDITIONAL_CONTEXT =
   'WEWORK_DESKTOP_E2E_DEFAULT_ISSUE_CONTEXT: preserve this acceptance criterion.'
 
+function escapeLogPath(filePath) {
+  return filePath
+    .split('\\')
+    .map(segment => segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('\\\\{1,2}')
+}
+
 function startupFailurePattern(dataFile) {
-  return new RegExp(
-    `\\[startup\\] failure[\\s\\S]{0,4000}?${dataFile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`
-  )
+  return new RegExp(`\\[startup\\] failure[\\s\\S]{0,4000}?${escapeLogPath(dataFile)}`)
 }
 
 async function waitForLocalExecutorRequestCompletion(control, completedCount, message) {

@@ -1,4 +1,5 @@
 import { assertExecutorWorkbenchCompatibility } from './workbench-executor-schema.js'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { HostPipeServer } from '../host/host-pipe.js'
 import {
@@ -235,6 +236,11 @@ export class DesktopRuntime {
     return true
   }
 
+  private clearStartupPluginIsolation(name: string): void {
+    this.startupPluginOverrides.delete(name)
+    this.failedCorePlugins.delete(name)
+  }
+
   installCoreDshPlugin(spec: string): Promise<CoreDshPlugin[]> {
     return this.requiredCoreDshPlugins().install(spec)
   }
@@ -415,6 +421,7 @@ export class DesktopRuntime {
         confirmInstall: this.options.confirmPluginInstall,
         failedPlugins: this.failedCorePlugins,
         managedPackages: managedRuntime.managedPackages,
+        onPluginMutated: name => this.clearStartupPluginIsolation(name),
       })
       if (this.options.readWorkbenchMode) {
         recordReleaseDiagnostic('core-preparation', { phase: 'mode-read-start' }, true)
@@ -436,13 +443,16 @@ export class DesktopRuntime {
     const deviceId = await this.resolveDesktopDeviceId()
     if (this.lifecycleGeneration !== generation) return null
     if (managedRuntime) {
+      const overridePath = join(managedRuntime.dshHome, 'wework-startup-plugin-overrides.json')
       let patch: string | undefined
       if (this.startupPluginOverrides.size) {
-        patch = join(managedRuntime.dshHome, 'wework-startup-plugin-overrides.json')
+        patch = overridePath
         await atomicReleaseWrite(
           patch,
           JSON.stringify([...this.startupPluginOverrides.values()].flat())
         )
+      } else {
+        await rm(overridePath, { force: true }).catch(() => {})
       }
       const launch = createCoreDshLaunch(managedRuntime, 0, patch)
       command = launch.command

@@ -17,6 +17,7 @@ import { promisify } from 'node:util'
 import { hashReleaseAsset } from '../../../scripts/lib/portable-desktop-release.mjs'
 import { compareVersions } from '../../../electron/src/runtime/upgrade-policy.mjs'
 import { createSingleRootLocalProject } from '../modules/shared.mjs'
+import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 import { createUpgradeConversationContinuity } from '../modules/upgrade-conversation-continuity.mjs'
 import { createUpgradeGoalContinuity } from '../modules/upgrade-goal-continuity.mjs'
 import { createUpgradeAuxiliaryHistory } from '../modules/upgrade-auxiliary-history.mjs'
@@ -696,11 +697,38 @@ export async function createDesktopScenario(options) {
       await continuity.assertThread()
       await assertSelectedComposition(pair.to.version)
       if (process.platform === 'win32') {
-        const confirmed = JSON.parse(await readFile(join(root, 'last-activation.json'), 'utf8'))
-        assert.equal(confirmed.to, targetReleaseId)
-        assert.equal((await readFile(join(root, 'healthy'), 'utf8')).trim(), confirmed.token)
-        assert.equal((await readFile(join(root, 'active'), 'utf8')).trim(), confirmed.to)
-        assert.equal((await readFile(join(root, 'previousHealthy'), 'utf8')).trim(), confirmed.from)
+        const markers = await waitForValue(
+          async () => {
+            try {
+              const confirmed = JSON.parse(
+                await readFile(join(root, 'last-activation.json'), 'utf8')
+              )
+              const [healthy, active, previousHealthy] = await Promise.all([
+                readFile(join(root, 'healthy'), 'utf8'),
+                readFile(join(root, 'active'), 'utf8'),
+                readFile(join(root, 'previousHealthy'), 'utf8'),
+              ])
+              return {
+                confirmed,
+                healthy: healthy.trim(),
+                active: active.trim(),
+                previousHealthy: previousHealthy.trim(),
+              }
+            } catch (error) {
+              if (error?.code === 'ENOENT' || error instanceof SyntaxError) return null
+              throw error
+            }
+          },
+          state =>
+            Boolean(state) &&
+            state.confirmed.to === targetReleaseId &&
+            state.healthy === state.confirmed.token &&
+            state.active === state.confirmed.to &&
+            state.previousHealthy === state.confirmed.from,
+          'Windows release confirmation markers did not reach the confirmed target state',
+          workbenchReadyTimeoutMs
+        )
+        assert.equal(markers.confirmed.to, targetReleaseId)
       }
       assert.ok(
         modelRequests > beforeRequests,

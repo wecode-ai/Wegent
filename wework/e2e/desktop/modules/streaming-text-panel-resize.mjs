@@ -155,12 +155,8 @@ async function toggleAndSample(control, { resultDir, name, open, pinned, marker 
   assert.ok(firstAnchor, `${name}: the anchor must be mounted in the baseline frame`)
   const firstOffset = firstAnchor.top - initial.top
   let leftInitialWidth = false
-  let measuredFinalWidth = false
   for (const frame of sample.frames) {
     const atInitialWidth = Math.abs(frame.clientWidth - initial.clientWidth) <= 1
-    const atFinalWidth = Math.abs(frame.clientWidth - final.clientWidth) <= 1
-    const firstFrameAtFinalWidth = atFinalWidth && !measuredFinalWidth
-    measuredFinalWidth ||= atFinalWidth
     assert.ok(
       frame.connected && (atInitialWidth || Math.abs(frame.clientWidth - final.clientWidth) <= 1),
       `${name}: the conversation had an intermediate width or lost its viewport: ${JSON.stringify(frame)}`
@@ -183,10 +179,7 @@ async function toggleAndSample(control, { resultDir, name, open, pinned, marker 
         anchor.top < frame.top + frame.height,
       `${name}: the visible text anchor was lost or remounted: ${JSON.stringify(frame)}`
     )
-    // The width commit can land between animation frames. Its scroll correction
-    // then runs before paint, so the first sampled frame at the new width may
-    // still show the pre-correction offset. The next frame proves stability.
-    if (!pinned && !firstFrameAtFinalWidth) {
+    if (!pinned) {
       assert.ok(
         Math.abs(anchor.top - frame.top - firstOffset) <= 2,
         `${name}: the visible text moved relative to the viewport: ${JSON.stringify({ firstOffset, frame })}`

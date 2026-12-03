@@ -6,6 +6,7 @@ import { serializePathOperation } from './path-operation-queue.js'
 import { parseRollbackHistory, type ReleaseRollbackRecord } from './release-update-history.js'
 import { planReleaseCleanup } from './release-cleanup.js'
 import { isJsonObject, LocalJsonReadError, readLocalJson } from './local-json.js'
+import { recordReleaseDiagnostic } from './release-diagnostics.js'
 
 export type ReleasePruneResult = { status: 'completed' } | { status: 'skipped'; reason: string }
 
@@ -327,8 +328,11 @@ export class ReleaseStore {
     await this.finishActivation()
   }
 
-  async rollback({ installerTakeover = false } = {}): Promise<DesktopRelease> {
-    return this.serial(() => this.rollbackRelease(installerTakeover))
+  async rollback({
+    installerTakeover = false,
+    platform = process.platform,
+  } = {}): Promise<DesktopRelease> {
+    return this.serial(() => this.rollbackRelease(installerTakeover, platform))
   }
 
   async recoverUnstartedActivation(sourceId: string, prepare: () => Promise<void>): Promise<void> {
@@ -368,7 +372,10 @@ export class ReleaseStore {
     })
   }
 
-  private async rollbackRelease(installerTakeover = false): Promise<DesktopRelease> {
+  private async rollbackRelease(
+    installerTakeover = false,
+    platform: NodeJS.Platform = process.platform
+  ): Promise<DesktopRelease> {
     const activation = await this.activation()
     if (!activation) throw new Error('No release activation to roll back')
     const previous = await this.read(activation.from)
@@ -410,41 +417,72 @@ export class ReleaseStore {
       join(this.root, 'bridge'),
       previous.macosInstallation?.payloadExecutable ?? previous.executable
     )
+    if (activation.rollbackRequested) await rm(join(this.root, 'previousHealthy'), { force: true })
+    await this.finishActivation()
     if (
-      process.platform === 'win32' &&
+      platform === 'win32' &&
       !installerTakeover &&
       !activation.rollbackRequested &&
       attempted === activation.token
     ) {
+      await this.recordStartupRollbackNotice(activation.token, previous, rejected)
+    }
+    return previous
+  }
+
+  private async recordStartupRollbackNotice(
+    token: string,
+    previous: DesktopRelease,
+    rejected: DesktopRelease
+  ): Promise<void> {
+    let reason = 'interrupted'
+    try {
       const failure = await optionalText(join(this.root, 'failure-reason'))
       const [failedToken, failedReason] = failure?.split(/\r?\n/) ?? []
-      const reason = failedToken === activation.token ? failedReason : 'interrupted'
-      const notice: StartupRollbackNotice = {
-        releaseId: previous.id,
-        failedVersion: rejected.version,
-        restoredVersion: previous.version,
-        reason,
-      }
+      if (failedToken === token && failedReason) reason = failedReason
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? 'READ_FAILED'
+      recordReleaseDiagnostic('startup-rollback-reason-unreadable', { code }, true)
+      console.warn('[release] Could not read rollback failure reason; using default', { code })
+    }
+    const notice: StartupRollbackNotice = {
+      releaseId: previous.id,
+      failedVersion: rejected.version,
+      restoredVersion: previous.version,
+      reason,
+    }
+    try {
       await atomicReleaseWrite(
         join(this.root, 'startup-rollback-notice.json'),
         JSON.stringify(notice)
       )
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? 'WRITE_FAILED'
+      recordReleaseDiagnostic('startup-rollback-notice-write-failed', { code }, true)
+      console.warn('[release] Could not persist startup rollback notice', { code })
     }
-    if (activation.rollbackRequested) await rm(join(this.root, 'previousHealthy'), { force: true })
-    await this.finishActivation()
-    return previous
   }
 
   async startupRollbackNotice(id: string): Promise<StartupRollbackNotice | null> {
-    const notice = await readLocalJson(
-      join(this.root, 'startup-rollback-notice.json'),
-      (value): value is StartupRollbackNotice =>
-        isJsonObject(value) &&
-        ['releaseId', 'failedVersion', 'restoredVersion', 'reason'].every(
-          key => typeof value[key] === 'string'
-        )
-    )
-    return notice?.releaseId === id ? notice : null
+    try {
+      const notice = await readLocalJson(
+        join(this.root, 'startup-rollback-notice.json'),
+        (value): value is StartupRollbackNotice =>
+          isJsonObject(value) &&
+          ['releaseId', 'failedVersion', 'restoredVersion', 'reason'].every(
+            key => typeof value[key] === 'string'
+          )
+      )
+      return notice?.releaseId === id ? notice : null
+    } catch (error) {
+      const code =
+        error instanceof LocalJsonReadError
+          ? error.code
+          : ((error as NodeJS.ErrnoException).code ?? 'READ_FAILED')
+      recordReleaseDiagnostic('startup-rollback-notice-unreadable', { code }, true)
+      console.warn('[release] Ignoring unreadable startup rollback notice', { code })
+      return null
+    }
   }
 
   async acknowledgeStartupRollback(): Promise<void> {

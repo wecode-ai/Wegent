@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -93,4 +93,62 @@ test('keeps the transaction when a data restore requires explicit consent', asyn
   await expect(settleReleaseBeforeStartup(store, root, confirmRestore, true)).resolves.toBe(false)
   expect(confirmRestore).toHaveBeenCalledOnce()
   await expect(store.activation()).resolves.toEqual(activation)
+})
+
+test('ignores malformed or unreadable Windows installation markers without blocking startup', async () => {
+  const { store, executable, marker } = await fixture()
+  await writeFile(marker, '0.6.7\nnot-a-filetime-token')
+  await expect(pendingWindowsInstallation(store, executable, '0.6.7', 'win32')).resolves.toBeNull()
+  await expect(readFile(marker, 'utf8')).resolves.toBe('0.6.7\nnot-a-filetime-token')
+
+  await rm(marker, { force: true })
+  await mkdir(marker)
+  await expect(pendingWindowsInstallation(store, executable, '0.6.7', 'win32')).resolves.toBeNull()
+})
+
+test('recovers profile switching after an interruption between moving live to legacy and publishing the link', async () => {
+  const { root, store, executable } = await fixture()
+  const live = currentCoreProfile(root)
+  const source: DesktopRelease = {
+    id: 'source',
+    version: '0.6.5',
+    executable,
+    resources: join(root, 'resources'),
+    runtimeRoot: join(root, 'runtime'),
+    profileRoot: live,
+    dataSchema: 1,
+    readableDataSchemas: [1],
+    schemaVersion: 1,
+  }
+  await mkdir(live, { recursive: true })
+  await writeFile(join(live, 'package.json'), '{"name":"interrupted-profile"}')
+  await store.save(source)
+  await writeFile(join(store.root, 'active'), source.id)
+
+  const installed = windowsInstallationId('0.6.7', token)
+  const slotProfile = join(store.slot(installed), 'profile')
+  // Simulate an interruption right after staging completed and live was moved
+  // to legacy-profile, before selectReleaseProfile published the symlink.
+  await mkdir(slotProfile, { recursive: true })
+  await writeFile(join(slotProfile, 'package.json'), '{"name":"staged-profile"}')
+  await writeFile(join(store.slot(installed), 'profile-staged'), source.id)
+  await rename(live, join(store.root, 'legacy-profile'))
+
+  await expect(prepareWindowsInstallationProfile(store, root, installed)).resolves.toBeUndefined()
+  expect(await realpath(live)).toBe(await realpath(slotProfile))
+  await expect(readFile(join(slotProfile, 'package.json'), 'utf8')).resolves.toContain(
+    'staged-profile'
+  )
+
+  // Also verify recovery if the staged marker and target were missing while legacy holds the source.
+  const installedFromLegacy = windowsInstallationId('0.6.8', '134000000000012346')
+  const legacyTarget = join(store.slot(installedFromLegacy), 'profile')
+  await rm(live, { force: true })
+  await expect(
+    prepareWindowsInstallationProfile(store, root, installedFromLegacy)
+  ).resolves.toBeUndefined()
+  expect(await realpath(live)).toBe(await realpath(legacyTarget))
+  await expect(readFile(join(legacyTarget, 'package.json'), 'utf8')).resolves.toContain(
+    'interrupted-profile'
+  )
 })
