@@ -73,7 +73,10 @@ export function createPopoutWindowSource() {
             isWeWorkExecutorVersionCompatible(device.executor_version)
         )
         if (local) {
-          restoring = current => current.standaloneChatKey !== state.standaloneChatKey
+          restoring = current =>
+            current.currentProject === null &&
+            current.currentRuntimeTask === null &&
+            current.standaloneDeviceId === local.device_id
           selectStandaloneDevice(local.device_id, { navigate: false })
         } else setWorkbenchError(input.localDeviceRequired)
       }
