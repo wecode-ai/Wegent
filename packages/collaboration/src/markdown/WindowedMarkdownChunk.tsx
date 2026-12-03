@@ -11,7 +11,7 @@ import { splitMarkdownCodeBlocks } from './markdownCodeBlocks'
 import { diagramPreviewHeight } from './diagramLayout'
 import {
   isNearMarkdownViewport as isNearViewport,
-  MARKDOWN_ROOT_MARGIN as ROOT_MARGIN,
+  observeMarkdownViewport,
   windowViewport,
 } from './markdownViewport'
 import {
@@ -78,8 +78,8 @@ export function WindowedMarkdownChunk({
     shouldRender && !diagnosticsEnabled
       ? undefined
       : retainedLayout?.content === content
-      ? retainedLayout.height
-      : estimateMarkdownChunkHeight(content, scope?.rootFontSize)
+        ? retainedLayout.height
+        : estimateMarkdownChunkHeight(content, scope?.rootFontSize)
 
   const saveRenderedLayout = useCallback(
     (rect: DOMRect) => {
@@ -255,48 +255,43 @@ export function WindowedMarkdownChunk({
     const chunk = chunkRef.current
     if (!chunk) return
     const root = getChunkRoot(scope, chunkRef.current)
-    const observer = new IntersectionObserver(
-      entries => {
-        const entry = entries[0]
-        if (!entry) return
-        const rect = chunk.getBoundingClientRect()
-        const viewport = root?.getBoundingClientRect() ?? windowViewport()
-        // Entries describe an earlier layout. Recheck before a late callback demotes a visible chunk.
-        const near = viewportHasSize(viewport) && isNearViewport(rect, viewport)
-        if (isConversationDiagnosticsEnabled()) {
-          recordConversationDiagnostic('markdown-intersection', {
-            ...diagnosticDetailsRef.current,
-            ...getConversationDiagnosticContext(chunk),
-            chunkIndex,
-            contentLength: currentRef.current.content.length,
-            eager: currentRef.current.eager,
-            rendered: currentRef.current.rendered,
-            nearViewport: near,
-            lineCount: currentRef.current.content.split('\n').length,
-            intersection: entry.intersectionRatio,
-            height: rect.height,
-            width: rect.width,
-            rootHeight: entry.rootBounds?.height ?? 0,
-            intersectionHeight: entry.intersectionRect?.height ?? 0,
-            targetTop: entry.boundingClientRect?.top ?? rect.top,
-            scrollerTop: viewport.top,
-            scrollerHeight: viewport.height,
-          })
-          diagnosticLayoutRef.current = {
-            height: rect.height,
-            measuredAtMs: performance.now(),
-          }
+    return observeMarkdownViewport(root, chunk, entries => {
+      const entry = entries[0]
+      if (!entry) return
+      const rect = chunk.getBoundingClientRect()
+      const viewport = root?.getBoundingClientRect() ?? windowViewport()
+      // Entries describe an earlier layout. Recheck before a late callback demotes a visible chunk.
+      const near = viewportHasSize(viewport) && isNearViewport(rect, viewport)
+      if (isConversationDiagnosticsEnabled()) {
+        recordConversationDiagnostic('markdown-intersection', {
+          ...diagnosticDetailsRef.current,
+          ...getConversationDiagnosticContext(chunk),
+          chunkIndex,
+          contentLength: currentRef.current.content.length,
+          eager: currentRef.current.eager,
+          rendered: currentRef.current.rendered,
+          nearViewport: near,
+          lineCount: currentRef.current.content.split('\n').length,
+          intersection: entry.intersectionRatio,
+          height: rect.height,
+          width: rect.width,
+          rootHeight: entry.rootBounds?.height ?? 0,
+          intersectionHeight: entry.intersectionRect?.height ?? 0,
+          targetTop: entry.boundingClientRect?.top ?? rect.top,
+          scrollerTop: viewport.top,
+          scrollerHeight: viewport.height,
+        })
+        diagnosticLayoutRef.current = {
+          height: rect.height,
+          measuredAtMs: performance.now(),
         }
-        if (!near && currentRef.current.rendered) {
-          saveRenderedLayout(rect)
-          retainPlaceholderLayout(rect)
-        }
-        setNearViewport(near)
-      },
-      { root, rootMargin: ROOT_MARGIN }
-    )
-    observer.observe(chunk)
-    return () => observer.disconnect()
+      }
+      if (!near && currentRef.current.rendered) {
+        saveRenderedLayout(rect)
+        retainPlaceholderLayout(rect)
+      }
+      setNearViewport(near)
+    })
   }, [chunkIndex, effectiveEager, scope, saveRenderedLayout, retainPlaceholderLayout])
 
   useLayoutEffect(() => {
