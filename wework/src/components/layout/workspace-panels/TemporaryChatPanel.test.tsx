@@ -1967,20 +1967,14 @@ describe('TemporaryChatPanel', () => {
         />
       )
 
-      await waitFor(() =>
-        expect(create).toHaveBeenCalledWith(
-          mention,
-          expect.objectContaining({
-            additionalContext: {
-              referencedConversations: {
-                kind: 'application',
-                value: expect.stringMatching(/reference:[0-9a-f]{12}:1/),
-                addresses: expect.any(Object),
-              },
-            },
-          })
-        )
-      )
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(1))
+      const [message, options] = create.mock.lastCall!
+      expect(message).toBe(mention)
+      const context = options.additionalContext.referencedConversations
+      expect(context.kind).toBe('application')
+      const reference = context.value.match(/reference:[0-9a-f]{12}:1/)?.[0]
+      expect(reference).toBeDefined()
+      expect(context.addresses).toEqual({ [reference!]: [source.deviceId, source.taskId] })
     }
   )
 

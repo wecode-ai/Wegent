@@ -165,12 +165,11 @@ impl RuntimeWorkRpcHandler {
         let Ok(mut active_items) = self.active_codex_transcript_items.lock() else {
             return;
         };
-        if active_items
-            .get(local_task_id)
-            .is_some_and(|active| active.thread_id == thread_id && active.turn_id == turn_id)
-        {
-            return;
-        }
+        let guidance_references = active_items
+            .get_mut(local_task_id)
+            .filter(|active| active.thread_id == thread_id && active.turn_id == turn_id)
+            .map(|active| std::mem::take(&mut active.guidance_references))
+            .unwrap_or_default();
         active_items.insert(
             local_task_id.to_owned(),
             ActiveCodexTranscriptItems {
@@ -179,7 +178,7 @@ impl RuntimeWorkRpcHandler {
                 private_discussion,
                 items: Vec::new(),
                 user_input_requests: HashMap::new(),
-                guidance_references: HashMap::new(),
+                guidance_references,
             },
         );
         if let Some(active) = active_items.get(local_task_id) {

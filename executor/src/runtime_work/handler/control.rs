@@ -247,7 +247,17 @@ impl RuntimeWorkRpcHandler {
         if !is_current {
             return;
         }
-        self.begin_active_codex_transcript(task_id, thread_id, turn_id);
+        let initialized = self
+            .active_codex_transcript_items
+            .lock()
+            .is_ok_and(|items| {
+                items
+                    .get(task_id)
+                    .is_some_and(|turn| turn.thread_id == thread_id && turn.turn_id == turn_id)
+            });
+        if !initialized {
+            self.begin_active_codex_transcript(task_id, thread_id, turn_id);
+        }
         let Ok(mut active) = self.active_codex_transcript_items.lock() else {
             return;
         };
