@@ -39,6 +39,7 @@ fn apply_turn_completed_at(blocks: &mut [Value], completed_at: Option<i64>) {
 
 pub(super) struct AssistantTurnAccumulation {
     pub(super) blocks: Vec<Value>,
+    tool_block_positions: HashMap<String, usize>,
     pub(super) file_changes: Option<Value>,
     assistant_parts: Vec<AssistantTextPart>,
     item_order: Vec<AssistantItemIdentity>,
@@ -63,6 +64,7 @@ impl AssistantTurnAccumulation {
     pub(super) fn new(file_changes: Option<Value>) -> Self {
         Self {
             blocks: Vec::new(),
+            tool_block_positions: HashMap::new(),
             file_changes,
             assistant_parts: Vec::new(),
             item_order: Vec::new(),
@@ -99,6 +101,7 @@ impl AssistantTurnAccumulation {
 
     fn clear_after_emit(&mut self) {
         self.blocks.clear();
+        self.tool_block_positions.clear();
         self.file_changes = None;
         self.assistant_parts.clear();
         self.item_order.clear();
@@ -118,13 +121,14 @@ impl AssistantTurnAccumulation {
         } else {
             previous_block_count.min(self.blocks.len())
         };
-        self.item_order.extend(
-            self.blocks[block_start..]
-                .iter()
-                .enumerate()
-                .filter(|(_, block)| !is_projected_guidance_block(block))
-                .map(|(index, _)| AssistantItemIdentity::Block(block_start + index)),
-        );
+        for (index, block) in self.blocks.iter().enumerate().skip(block_start) {
+            if let Some(call_id) = block.get("tool_use_id").and_then(Value::as_str) {
+                self.tool_block_positions.insert(call_id.to_owned(), index);
+            }
+            if !is_projected_guidance_block(block) {
+                self.item_order.push(AssistantItemIdentity::Block(index));
+            }
+        }
 
         let part_start = if started_new_segment {
             0
@@ -133,6 +137,11 @@ impl AssistantTurnAccumulation {
         };
         self.item_order
             .extend((part_start..self.assistant_parts.len()).map(AssistantItemIdentity::Text));
+    }
+
+    pub(super) fn tool_block_mut(&mut self, call_id: &str) -> Option<&mut Value> {
+        let index = *self.tool_block_positions.get(call_id)?;
+        self.blocks.get_mut(index)
     }
 
     pub(super) fn record_item_positions(
