@@ -8,7 +8,11 @@ import { startResourceBudget } from '../resource-budget-report.mjs'
 import { tmpdir } from 'node:os'
 import { appendFile } from 'node:fs/promises'
 import { startAsyncResourceDiagnostics } from '../../../../.github/scripts/node-async-resource-diagnostics.mjs'
-import { closeExitedProcessOutput, flushProcessOutput } from '../process-output.mjs'
+import {
+  abortProcessOutput,
+  closeExitedProcessOutput,
+  flushProcessOutput,
+} from '../process-output.mjs'
 import { processIsAlive } from '../process-lifecycle.mjs'
 import { launchWindowsOwnedApplication } from '../windows-owned-process.mjs'
 import { simulatedDeviceApplicationId } from './simulated-device-identity.mjs'
@@ -5076,6 +5080,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         console.error('[desktop-e2e-teardown]', {
           label,
           status: 'failed',
+          error,
           elapsedMs: Date.now() - startedAt,
         })
       }
@@ -5099,6 +5104,8 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         await stopDesktopAppProcess(app)
         applicationStopped = true
       } catch (error) {
+        // A live application can keep its pipes open after a failed stop.
+        abortProcessOutput(appLogPath, error)
         shutdownErrors.push(error)
       }
       if (shutdownErrors.length > 1) {
