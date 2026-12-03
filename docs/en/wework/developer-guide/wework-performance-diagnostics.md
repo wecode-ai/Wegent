@@ -14,6 +14,12 @@ The runner measures from desktop controller readiness to checkpoint completion. 
 
 Initial budgets use `"observe"` to report overruns. After calibrating with stable CI samples, use `"enforce"` to fail the existing E2E job when actual work exceeds `max`. Include observed counts and the extra work in a PR that raises a limit. Verify collection processing with a larger candidate set and the same page or batch limit.
 
+## Local SQLite operation budgets
+
+The executor local task store and DSH transcript outbox CI tests exercise real SQLite and enforce separate limits on read and write statements. Fixture setup and transaction control are outside the measurement window or excluded from the counts. A bulk update counts as one write. Rows affected and disk bytes require separate measurement.
+
+`board_operations_have_bounded_sqlite_io` covers board listing, reordering and archive pagination. `dsh/transcript-sync/outbox.test.mjs` covers appending to an existing offline session and forking its queue. Both exercise 2 and 64 records. To budget another hot operation, measure its normal entry point in the existing suite and verify the result and persisted state.
+
 ## Debugging Multiple Instances
 
 For everyday development, `pnpm --filter wework dev:mac` shares development history under `~/.wegent/development/workbench` across worktrees, separately from release data. Window state, logs, device identity, and IPC remain separate per worktree. The retained `--executor-isolation` argument is accepted; development data isolation is always enabled.

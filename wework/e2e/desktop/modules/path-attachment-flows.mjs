@@ -959,6 +959,41 @@ async function verifyPastedWorkspacePaths({ composerSelector, control, workspace
   )
 }
 
+export async function verifyWorkspaceFileDrag(control, composerSelector, filename) {
+  await control.command('waitFor', `[data-item-path="${filename}"]`, {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('dragDataTransferStart', `[data-item-path="${filename}"]`)
+  await waitForSystemDragPanelVisibility(
+    control,
+    true,
+    'Dragging a right-sidebar workspace file did not show the system drag panel'
+  )
+  await control.command('dragDataTransferEnd', `[data-item-path="${filename}"]`, {
+    target: composerSelector,
+  })
+  await waitForSystemDragPanelVisibility(
+    control,
+    false,
+    'The system drag panel did not close after the workspace-file drag ended'
+  )
+  await control.command(
+    'waitFor',
+    `[data-testid="composer-path-chip-${filename.replace(/[^a-zA-Z0-9_-]/g, '-')}"]`,
+    {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    }
+  )
+  const sidebarDragSnapshot = JSON.parse(
+    await control.command('snapshot', ACTIVE_WORKBENCH_SELECTOR)
+  )
+  assert.equal(
+    sidebarDragSnapshot.testIds.includes('attachment-badge'),
+    false,
+    'Dragging a right-sidebar workspace file copied it into attachment uploads'
+  )
+}
+
 async function verifyDroppedWorkspacePaths({ composerSelector, control }) {
   const taskPrompt = 'WEWORK_DESKTOP_E2E_WORKSPACE_SELECTION_STREAMING'
   control.setScenario('workspace_selection_streaming')
@@ -1009,34 +1044,7 @@ async function verifyDroppedWorkspacePaths({ composerSelector, control }) {
     text: workspacePath.replaceAll('\\', '/'),
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
-  await control.command('waitFor', `[data-item-path="${DROPPED_PATH_FILE_NAME}"]`, {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('dragDataTransferStart', `[data-item-path="${DROPPED_PATH_FILE_NAME}"]`)
-  await waitForSystemDragPanelVisibility(
-    control,
-    true,
-    'Dragging a right-sidebar workspace file did not show the system drag panel'
-  )
-  await control.command('dragDataTransferEnd', `[data-item-path="${DROPPED_PATH_FILE_NAME}"]`, {
-    target: composerSelector,
-  })
-  await waitForSystemDragPanelVisibility(
-    control,
-    false,
-    'The system drag panel did not close after the workspace-file drag ended'
-  )
-  await control.command('waitFor', '[data-testid="composer-path-chip-dropped-context-md"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  const sidebarDragSnapshot = JSON.parse(
-    await control.command('snapshot', ACTIVE_WORKBENCH_SELECTOR)
-  )
-  assert.equal(
-    sidebarDragSnapshot.testIds.includes('attachment-badge'),
-    false,
-    'Dragging a right-sidebar workspace file copied it into attachment uploads'
-  )
+  await verifyWorkspaceFileDrag(control, composerSelector, DROPPED_PATH_FILE_NAME)
   await captureVerificationScreenshot(control, 'right-sidebar-workspace-file-drag.png')
   await control.command('fill', composerSelector, { value: '' })
 
@@ -1211,7 +1219,7 @@ async function verifyDroppedWorkspacePaths({ composerSelector, control }) {
   )
 }
 
-async function verifySideChatAttachmentIsolation({
+export async function verifySideChatImageSubmission({
   control,
   expectedCompletionText = COMPLETION_TEXT,
   taskRowTestId,
@@ -1237,7 +1245,6 @@ async function verifySideChatAttachmentIsolation({
     ACTIVE_WORKBENCH_SELECTOR
   )
   control.setScenario('side_chat_attachment')
-  await new Promise(resolvePromise => setTimeout(resolvePromise, 500))
   const visibleEntryPoint = async () => {
     const [newTabCount, chatOptionCount] = await Promise.all([
       control
@@ -1364,6 +1371,18 @@ async function verifySideChatAttachmentIsolation({
   )
   await captureVerificationScreenshot(control, '03-side-chat-sent-main-clean.png')
 
+  const requests = control.scenarioRequests.get('side_chat_attachment') ?? []
+  assert.equal(requests.length, 1, 'The side chat did not send exactly one model request')
+  const requestText = JSON.stringify(requests[0].body)
+  assert.ok(requestText.includes(SIDE_CHAT_PROMPT), 'The side-chat prompt was not forwarded')
+  assert.ok(requestText.includes(SIDE_CHAT_FILENAME), 'The side-chat attachment was not forwarded')
+  return { sideChatSelector, sideComposerSelector, sideSendButtonSelector }
+}
+
+async function verifySideChatAttachmentIsolation(options) {
+  const { control } = options
+  const { sideChatSelector, sideComposerSelector, sideSendButtonSelector } =
+    await verifySideChatImageSubmission(options)
   control.setScenario('side_chat_guidance')
   await control.command('fill', sideComposerSelector, { value: SIDE_CHAT_GUIDANCE_INITIAL })
   await control.command('clickWhenEnabled', sideSendButtonSelector, {
@@ -1614,12 +1633,6 @@ async function verifySideChatAttachmentIsolation({
     'Sending an image comment must leave the unsent side-chat draft unchanged'
   )
   await control.command('click', '[data-testid="toggle-right-workspace-panel-button"]')
-
-  const requests = control.scenarioRequests.get('side_chat_attachment') ?? []
-  assert.equal(requests.length, 1, 'The side chat did not send exactly one model request')
-  const requestText = JSON.stringify(requests[0].body)
-  assert.ok(requestText.includes(SIDE_CHAT_PROMPT), 'The side-chat prompt was not forwarded')
-  assert.ok(requestText.includes(SIDE_CHAT_FILENAME), 'The side-chat attachment was not forwarded')
 }
 
 export {

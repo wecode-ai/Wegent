@@ -2288,7 +2288,11 @@ jobs:
           # Exercise the SDK against the same Manager and envd image while browser tests run.
           sandbox_probe_pid=
           if [[ "${{ matrix.suite }}" == sandbox ]]; then
-            (cd backend && uv run --no-sync python -m tests.e2e.sandbox_command_deadline) &
+            (
+              cd backend
+              uv run --no-sync python -m tests.e2e.sandbox_command_deadline &&
+                uv run --no-sync python -m tests.e2e.sandbox_shared_skill
+            ) &
             sandbox_probe_pid=$!
           fi
 

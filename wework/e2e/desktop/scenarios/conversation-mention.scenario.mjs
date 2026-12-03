@@ -1,3 +1,4 @@
+import { loadedCompactionModelUrl } from './loaded-compaction-profile.mjs'
 import { conversationReferenceReadEvents } from '../modules/conversation-reference-model.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { readRequestBody as readJson } from '../modules/response-protocol.mjs'
@@ -238,6 +239,11 @@ export function createDesktopScenario({
   return {
     codexConfigToml: '\n[features]\nplugins = false\n',
     requiresCloudEnvironment: CLOUD_ONLY,
+    requiresNativeCloudAuthorization: CLOUD_ONLY,
+
+    prepareRemoteEnvironment({ appEnvironment, modelServerUrl }) {
+      appEnvironment.CODEX_OSS_BASE_URL = loadedCompactionModelUrl(modelServerUrl)
+    },
 
     async prepareCloud(environment) {
       cloud = environment

@@ -37,6 +37,7 @@ use crate::{
     runtime_instance_matches,
 };
 
+use super::mcp_app_ownership;
 use super::runtime_rpc_policy::{self, STAND_IN_ROLE_START_METHOD, TaskGrant};
 
 /// `DEFAULT_RUNTIME_RPC_TIMEOUT_SECONDS`.
@@ -318,6 +319,11 @@ pub async fn call(
     } else {
         None
     };
+    let mut payload = payload;
+    if personal_runtime_token.is_some() && method == RUNTIME_TASK_CREATE_METHOD {
+        bind_personal_create_command(&mut payload, user_id);
+    }
+    let accepts_null_result = accepts_null_result(method, &payload);
     let mut request = runtime_request_envelope(method, payload, user_id, &route.runtime_device_id)
         .map_err(|message| CallFailure::Rpc(rpc_error("bad_request", message)))?;
     if let Some(token) = personal_runtime_token {
@@ -358,6 +364,7 @@ pub async fn call(
         method,
         route.response_device_id(),
         &route.logical_device_id,
+        accepts_null_result,
     )
     .map_err(|error| CallFailure::Rpc(*error))
 }
@@ -377,14 +384,22 @@ fn stand_in_owner_payload(method: &str, user_id: i64, payload: &Value) -> bool {
     }
 }
 
+fn accepts_null_result(method: &str, payload: &Value) -> bool {
+    // Optional reads return null when there is no suggestion or no MCP App
+    // associated with the source invocation.
+    method == "runtime.stand_in.proposal.get"
+        || (method == mcp_app_ownership::METHOD
+            && (payload["method"].is_null() || payload["method"] == "discover"))
+}
+
 fn project_runtime_result(
     result: Value,
     method: &str,
     runtime_device_id: &str,
     logical_device_id: &str,
+    accepts_null_result: bool,
 ) -> Result<Value, Box<RuntimeRpcError>> {
-    // A proposal read returns null when the assistant has no pending suggestion.
-    if result.is_null() && method == "runtime.stand_in.proposal.get" {
+    if result.is_null() && accepts_null_result {
         return Ok(result);
     }
     let result = result.as_object().ok_or_else(|| {
@@ -455,6 +470,42 @@ fn can_issue_personal_runtime_token(
         ]
         .iter()
         .all(|key| payload[*key].is_null())
+}
+
+fn bind_personal_create_command(payload: &mut Value, user_id: i64) {
+    if payload.get("commandId").is_some()
+        || payload["schemaVersion"] != 2
+        || payload["runtime"] != "codex"
+        || payload["ephemeral"] == true
+        || !payload["initialGoal"].is_null()
+        || !payload["initialSupervisor"].is_null()
+        || !payload["taskId"].as_str().is_some_and(|id| !id.is_empty())
+    {
+        return;
+    }
+    let Some(command_id) = payload["clientUserMessageId"]
+        .as_str()
+        .filter(|id| !id.is_empty() && id.len() <= 256 && id.trim() == *id)
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    let request_key = if payload.get("executionRequest").is_some() {
+        "executionRequest"
+    } else {
+        "execution_request"
+    };
+    let Some(request) = payload[request_key].as_object_mut() else {
+        return;
+    };
+    if request
+        .get("automation_info")
+        .is_some_and(|value| !value.is_null())
+    {
+        return;
+    }
+    request.insert("user_id".into(), json!(user_id));
+    payload["commandId"] = json!(command_id);
 }
 
 fn runtime_request_envelope(

@@ -33,12 +33,14 @@ export function DesktopWindowControls({
         <ControlButton
           variant="unstyled"
           type="button"
+          data-sidebar-toggle
           data-testid={
             toggleTestId ?? (sidebarCollapsed ? 'expand-sidebar-button' : 'collapse-sidebar-button')
           }
           onClick={onToggleSidebar}
           className={cn(DESKTOP_TOP_BAR_BUTTON_CLASS, buttonClassName)}
           aria-label={toggleLabel}
+          aria-expanded={!sidebarCollapsed}
         >
           <PanelLeft />
         </ControlButton>

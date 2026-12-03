@@ -241,15 +241,25 @@ fn cloud_device_identity_tracks_registration_without_changing_local_identity() {
 
 #[tokio::test]
 async fn cloud_denials_identify_the_request_without_leaking_response_content() {
-    let router = Router::new().route(
-        "/api/v1/loop-items/issue/tasks",
-        post(|Json(body): Json<Value>| async move {
-            (
-                StatusCode::FORBIDDEN,
-                Json(json!({"detail":body["detail"]})),
-            )
-        }),
-    );
+    let router = Router::new()
+        .route(
+            "/api/v1/loop-items/issue/tasks",
+            post(|Json(body): Json<Value>| async move {
+                (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({"detail":body["detail"]})),
+                )
+            }),
+        )
+        .route(
+            "/api/v1/assistant-shares/7/assistant/revoked/snapshot/direct",
+            get(|| async {
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({"detail":"Assistant share not found"})),
+                )
+            }),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let backend_url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
@@ -285,6 +295,20 @@ async fn cloud_denials_identify_the_request_without_leaking_response_content() {
             )
         );
         assert!(!error.message.contains("secret"));
+    }
+    for (share, expected) in [
+        ("revoked", "assistant_share_unavailable"),
+        ("unregistered", "cloud_request_failed"),
+    ] {
+        let error = handler
+            .runtime_http(
+                reqwest::Method::GET,
+                &format!("/v1/assistant-shares/7/assistant/{share}/snapshot/direct"),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, expected);
     }
     server.abort();
 }

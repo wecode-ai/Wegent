@@ -17,6 +17,10 @@
   },
   "order": 145000,
   "cloudOnly": true,
+  "paths": [
+    "wework/e2e/desktop/scenarios/archived-fork-cleanup.scenario.mjs",
+    "wework/e2e/desktop/scenarios/archived-worktree-cleanup.scenario.mjs"
+  ],
   "ci": {
     "cloud": {
       "order": 11000,

@@ -463,10 +463,10 @@ impl RuntimeWorkRpcHandler {
             .timeout(SUPERVISOR_EVALUATION_TIMEOUT)
             .build()
             .map_err(|error| error.to_string())?
-            .post(format!(
-                "{}/api/model-runtime/responses",
-                connection.backend_url.trim_end_matches('/')
-            ))
+            .post(crate::agents::runtime_capabilities::api_url(
+                &connection.backend_url,
+                "/api/model-runtime/responses",
+            )?)
             .bearer_auth(connection.auth_token)
             .json(&json!({
                 "model": model_ref["name"],

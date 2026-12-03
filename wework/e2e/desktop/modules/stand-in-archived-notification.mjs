@@ -10,11 +10,19 @@ export async function verifyArchivedStandInNotification({
   taskId,
   userId,
   uiTimeoutMs,
+  assignmentNotice,
+  rpc = (method, payload) => requestExecutor(control, method, payload, uiTimeoutMs),
+  readArchiveCode = async taskId => (await rpc('runtime.tasks.get', { taskId })).code,
 }) {
-  const rpc = (method, payload) => requestExecutor(control, method, payload, uiTimeoutMs)
-  const inbox = await request('/v1/wework-notifications?category=collaboration')
-  const notice = inbox.items.find(row => row.payload.itemId === issueId)
-  assert.ok(notice, 'The archived execution must have its original assignment notification')
+  const notice =
+    assignmentNotice ??
+    (await request('/v1/wework-notifications?category=collaboration')).items.find(
+      row => row.payload.itemId === issueId
+    )
+  assert.ok(
+    notice?.payload.humanAssignmentId,
+    'The archived execution must have its original assignment notification'
+  )
   const assignments = [
     { projectId, itemId: issueId, humanAssignmentId: notice.payload.humanAssignmentId },
   ]
@@ -41,7 +49,7 @@ export async function verifyArchivedStandInNotification({
     '0'
   )
   assert.equal(
-    (await rpc('runtime.tasks.get', { taskId })).code,
+    await readArchiveCode(taskId),
     'task_archived',
     'Reading notification history must not restore or rerun the archived execution'
   )

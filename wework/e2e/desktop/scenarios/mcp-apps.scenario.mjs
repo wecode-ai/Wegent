@@ -34,6 +34,7 @@ export function createDesktopScenario({
   uiTimeoutMs,
   modelResponseTimeoutMs,
   captureScreenshot,
+  cloudProject,
 }) {
   const ordinaryMcp = createOrdinaryMcpRegression({ uiTimeoutMs, modelResponseTimeoutMs })
   // Native turns can reopen the stdio server. Keep the test counter scoped to the scenario.
@@ -77,7 +78,8 @@ export function createDesktopScenario({
       return true
     },
     async verify(control) {
-      await createSingleRootLocalProject(control, workspacePath, 'mcp-apps')
+      if (cloudProject) await cloudProject.open()
+      else await createSingleRootLocalProject(control, workspacePath, 'mcp-apps')
       await selectE2EModel(control)
       await control.command('fill', composer, { value: prompt })
       await control.command('press', composer, { key: 'Enter' })
@@ -92,22 +94,20 @@ export function createDesktopScenario({
         .workbench.currentRuntimeTask
       assert.ok(address.taskId)
       const callId = await readNativeMcpCallId(control, address, 'counter', 'show_app', uiTimeoutMs)
-      const discoveredApp = await requestExecutor(
-        control,
-        'runtime.mcp_apps.request',
-        { address, callId, method: 'discover' },
-        uiTimeoutMs
-      )
+      const rpc =
+        cloudProject?.rpc ??
+        ((method, params) => requestExecutor(control, method, params, uiTimeoutMs))
+      await cloudProject?.verifyTaskOwner(address.taskId)
+      const discoveredApp = await rpc('runtime.mcp_apps.request', {
+        address,
+        callId,
+        method: 'discover',
+      })
       assert.equal(discoveredApp.server, 'counter')
       assert.ok(discoveredApp.resourceUri.startsWith('ui://'))
       assert.equal(Object.hasOwn(discoveredApp, 'resource'), false)
       assert.equal(
-        await requestExecutor(
-          control,
-          'runtime.mcp_apps.request',
-          { address, callId: 'foreign', method: 'discover' },
-          uiTimeoutMs
-        ),
+        await rpc('runtime.mcp_apps.request', { address, callId: 'foreign', method: 'discover' }),
         null
       )
       const origin = await control.command('getLocationOrigin', 'body')
@@ -137,6 +137,35 @@ export function createDesktopScenario({
         return result.result
       }
       assert.equal(await frameAction('document-status', 'body'), 200)
+      const leaveTask = async () => {
+        await control.command('click', '[data-testid="new-chat-button"]')
+        await control.command('waitFor', composer)
+        await control.command('waitFor', '[data-testid="mcp-app-frame"]', { visible: false })
+        const releaseDeadline = Date.now() + uiTimeoutMs
+        let released = false
+        do {
+          if ((await frameAction('document-status', 'body')) === 404) {
+            released = true
+            break
+          }
+          await new Promise(resolve => setTimeout(resolve, 100))
+        } while (Date.now() < releaseDeadline)
+        assert.ok(released, 'Leaving the task must release its app document')
+      }
+      if (cloudProject) {
+        frameUrl = await verifyMcpReplacementSession(
+          control,
+          callId,
+          () => frameAction('sessions', 'body'),
+          uiTimeoutMs
+        )
+        await leaveTask()
+        await cloudProject.open()
+        await selectE2EModel(control)
+        await ordinaryMcp.verify(control, rpc)
+        await cloudProject.verifyCurrentTask()
+        return
+      }
       const waitText = (text, deadline = Date.now() + uiTimeoutMs) =>
         waitForMcpAppText(frameAction, text, deadline)
       const dismissRightPanel = async () => {
@@ -433,19 +462,7 @@ export function createDesktopScenario({
       await waitText('Counter 7')
       await frameAction('click', '#refresh')
       await waitText('Counter 8')
-      await control.command('click', '[data-testid="new-chat-button"]')
-      await control.command('waitFor', composer)
-      await control.command('waitFor', '[data-testid="mcp-app-frame"]', { visible: false })
-      const releaseDeadline = Date.now() + uiTimeoutMs
-      let released = false
-      do {
-        if ((await frameAction('document-status', 'body')) === 404) {
-          released = true
-          break
-        }
-        await new Promise(resolve => setTimeout(resolve, 100))
-      } while (Date.now() < releaseDeadline)
-      assert.ok(released, 'Leaving the task must release its app document')
+      await leaveTask()
       assert.ok(calls >= 8)
       await selectE2EModel(control)
       await ordinaryMcp.verify(control)

@@ -761,7 +761,9 @@ fn cloud_conversation_search_preserves_visible_titles_and_reports_failed_checks(
                             let status = if address["task_id"] == "cloud-denied" {
                                 StatusCode::FORBIDDEN
                             } else if address["task_id"] == "cloud-unbound" {
-                                StatusCode::NOT_FOUND
+                                return (StatusCode::NOT_FOUND, Json(json!({"detail":"Cloud context not found"})));
+                            } else if address["task_id"] == "cloud-route-missing" {
+                                return (StatusCode::NOT_FOUND, Json(json!({"detail":"Not Found"})));
                             } else if invalid {
                                 StatusCode::UNPROCESSABLE_ENTITY
                             } else {
@@ -786,7 +788,7 @@ fn cloud_conversation_search_preserves_visible_titles_and_reports_failed_checks(
             caller.thread_id = None;
             handler.store.upsert_task(caller);
             let title = "发个评论帮我@control-e2e";
-            for task in ["cloud-visible", "cloud-denied", "cloud-unbound"] {
+            for task in ["cloud-visible", "cloud-denied", "cloud-unbound", "cloud-route-missing"] {
                 let mut link = seed(&handler, task);
                 link.title = title.into();
                 link.runtime_handle["cloudProjectId"] = json!("project");
@@ -814,7 +816,7 @@ fn cloud_conversation_search_preserves_visible_titles_and_reports_failed_checks(
             assert_eq!(visible, vec![unbound_id.as_str(), visible_id.as_str()]);
             assert_eq!(
                 result["coverage"]["unavailable_reasons"]["permission_denied"],
-                1
+                2
             );
             let unbound = handler
                 .control_operation(
@@ -849,7 +851,7 @@ fn cloud_conversation_search_preserves_visible_titles_and_reports_failed_checks(
                     .iter()
                     .any(|item| item["conversation_id"] == id));
             }
-            assert_eq!(listed["coverage"]["unavailable_count"], 1);
+            assert_eq!(listed["coverage"]["unavailable_count"], 2);
             assert_eq!(listed["coverage"]["authorized_index_complete"], false);
 
             invalid.store(true, Ordering::SeqCst);
@@ -860,10 +862,10 @@ fn cloud_conversation_search_preserves_visible_titles_and_reports_failed_checks(
             let failed_items = failed["items"].as_array().unwrap();
             assert_eq!(failed_items.len(), 1);
             assert_eq!(failed_items[0]["conversation_id"], unbound_id);
-            assert_eq!(failed["coverage"]["unavailable_count"], 2);
+            assert_eq!(failed["coverage"]["unavailable_count"], 3);
             assert_eq!(
                 failed["coverage"]["unavailable_reasons"],
-                json!({"permission_denied":1,"backend_validation_error":1})
+                json!({"permission_denied":2,"backend_validation_error":1})
             );
             ctx.request.auth_token = None;
             let disconnected = handler
@@ -873,7 +875,7 @@ fn cloud_conversation_search_preserves_visible_titles_and_reports_failed_checks(
             assert!(disconnected["items"].as_array().unwrap().is_empty());
             assert_eq!(
                 disconnected["coverage"]["unavailable_reasons"]["cloud_unavailable"],
-                3
+                4
             );
             assert!(!disconnected.to_string().contains("synthetic-session-token"));
             handler.codex_app_server.restart().await;

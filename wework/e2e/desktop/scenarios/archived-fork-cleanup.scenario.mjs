@@ -1,10 +1,12 @@
+import { selectExecutionMode } from '../modules/cloud-worktree-flows.mjs'
 import assert from 'node:assert/strict'
+import { seedHistoryRetention } from '../modules/history-retention.mjs'
 import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { createSse, streamingTextEvents } from '../modules/response-protocol.mjs'
 import {
   findRuntimeWorkTask,
-  waitForCompletedRuntimeTaskThread,
+  waitForCompletedOwnerTaskThread,
 } from '../modules/runtime-task-evidence.mjs'
 
 const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
@@ -23,11 +25,10 @@ function taskAddress(task) {
   }
 }
 
-async function waitForTask(control, taskId, timeoutMs) {
+async function waitForTask(readTask, taskId, timeoutMs) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    const runtimeWork = JSON.parse(await control.command('getLocalRuntimeWork', 'body'))
-    const task = findRuntimeWorkTask(runtimeWork, taskId)
+    const task = await readTask(taskId)
     if (task?.threadId?.trim()) return task
     await new Promise(resolve => setTimeout(resolve, 100))
   }
@@ -60,7 +61,14 @@ async function latestTurnId(rpc, task) {
   return turnId
 }
 
-export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelResponseTimeoutMs }) {
+export function createDesktopScenario({
+  executorHome,
+  codexSqliteHome,
+  workspacePath,
+  uiTimeoutMs,
+  modelResponseTimeoutMs,
+  cloudProject,
+}) {
   return {
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
@@ -74,11 +82,29 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
       return true
     },
     async verify(control) {
-      const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
-      await createSingleRootLocalProject(control, workspacePath, '归档分叉清理验证')
+      const rpc =
+        cloudProject?.rpc ??
+        ((method, params) => requestExecutor(control, method, params, uiTimeoutMs))
+      const readTask =
+        cloudProject?.readTask ??
+        (async taskId =>
+          findRuntimeWorkTask(
+            JSON.parse(await control.command('getLocalRuntimeWork', 'body')),
+            taskId
+          ))
+      if (cloudProject) {
+        await cloudProject.open()
+        await selectExecutionMode(control, 'current_workspace')
+      } else {
+        await createSingleRootLocalProject(control, workspacePath, '归档分叉清理验证')
+      }
       await control.command('waitFor', INPUT)
       await selectE2EModel(control)
       await control.command('fill', INPUT, { value: 'Reply ARCHIVED_FORK_CLEANUP_READY.' })
+      await control.command('waitFor', `${ACTIVE} [data-testid="send-message-button"]`, {
+        enabled: true,
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('press', INPUT, { key: 'Enter' })
       await control.command('waitFor', `${ACTIVE} [data-testid="message-assistant"]`, {
         text: ANSWER,
@@ -87,12 +113,11 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
 
       const debug = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
       const selected = debug.workbench.currentRuntimeTask
-      const threadId = await waitForCompletedRuntimeTaskThread(
-        control,
-        selected.taskId,
-        uiTimeoutMs
-      )
-      const rootTask = await waitForTask(control, selected.taskId, uiTimeoutMs)
+      if (cloudProject) assert.equal(selected.deviceId, cloudProject.deviceId)
+      const threadId = await waitForCompletedOwnerTaskThread(readTask, selected.taskId, uiTimeoutMs)
+      const rootTask = await waitForTask(readTask, selected.taskId, uiTimeoutMs)
+      assert.equal(rootTask.workspacePath, workspacePath)
+      const retention = await seedHistoryRetention(executorHome, codexSqliteHome, threadId)
       const chain = [
         {
           deviceId: selected.deviceId,
@@ -114,12 +139,13 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
         })
         assert.equal(fork.accepted, true, JSON.stringify(fork))
         assert.equal(fork.setupError ?? null, null, JSON.stringify(fork))
-        const targetTask = await waitForTask(control, fork.target.taskId, uiTimeoutMs)
+        const targetTask = await waitForTask(readTask, fork.target.taskId, uiTimeoutMs)
         assert.equal(
           targetTask.parent?.taskId,
           source.taskId,
           'Each real Codex fork must reference the previous thread'
         )
+        assert.equal(targetTask.workspacePath, rootTask.workspacePath)
         chain.push({
           deviceId: selected.deviceId,
           taskId: targetTask.taskId,
@@ -143,8 +169,11 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
       )
 
       await control.command('navigate', 'body', { value: '/settings/archived-conversations' })
-      const parentSuffix = `${chain[0].deviceId}-${chain[0].taskId}`.replace(/[^a-zA-Z0-9_-]/g, '-')
-      const parentDelete = `[data-testid="archived-delete-button-${parentSuffix}"]`
+      const deleteSelectors = chain.map(task => {
+        const suffix = `${task.deviceId}-${task.taskId}`.replace(/[^a-zA-Z0-9_-]/g, '-')
+        return `[data-testid="archived-delete-button-${suffix}"]`
+      })
+      const [parentDelete] = deleteSelectors
       await control.command('waitFor', parentDelete)
       await control.command('click', parentDelete)
       await control.command(
@@ -156,6 +185,12 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
         timeoutMs: uiTimeoutMs,
       })
       await waitForArchivedTasks(rpc, [chain[0].taskId], true, uiTimeoutMs)
+      // Cleanup can report its failure before the cloud archive refresh restores the row.
+      await control.command('waitFor', parentDelete, {
+        visible: true,
+        enabled: true,
+        timeoutMs: uiTimeoutMs,
+      })
       assert.equal(
         Number(await control.command('getElementCount', parentDelete)),
         1,
@@ -174,6 +209,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
       await control.command('startRuntimeCleanupRecorder', 'body', {
         value: JSON.stringify({ taskIds }),
       })
+      await retention.verifyExpired()
       const deleted = await rpc('runtime.archived_conversations.delete_bulk', {
         items: chain.map(taskAddress),
       })
@@ -195,6 +231,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
           `Runtime cleanup failed for ${task.taskId}: ${JSON.stringify(result)}`
         )
       }
+      await retention.verifyDeleted()
       for (const task of chain) {
         await assert.rejects(
           () =>
@@ -216,8 +253,18 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
       await control.command('navigate', 'body', { value: '/' })
       await control.command('navigate', 'body', { value: '/settings/archived-conversations' })
       await control.command('waitFor', '[data-testid="archived-conversations-settings-page"]')
+      await control.command('waitFor', '[data-testid="archived-operation-error"]', {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+      // Reopening settings can render cached rows before the cloud archive refresh completes.
+      const chainDelete = deleteSelectors.join(', ')
+      await control.command('waitFor', chainDelete, {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
       assert.equal(
-        Number(await control.command('getElementCount', parentDelete)),
+        Number(await control.command('getElementCount', chainDelete)),
         0,
         'The complete fork chain must be removed after batch cleanup'
       )

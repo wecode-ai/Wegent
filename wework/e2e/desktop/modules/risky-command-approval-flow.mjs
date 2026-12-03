@@ -60,11 +60,13 @@ export async function selectRiskyCommandApproval(control, mode) {
   )
 }
 
-export async function verifyRiskyCommandApproval(control, workspacePath) {
+export async function verifyRiskyCommandApproval(control, workspacePath, verifyTaskOwner) {
   const trigger = '[data-testid="permission-mode-menu-button"]'
   const confirm = '[data-testid="full-access-confirm-submit"]'
   const allow = '[data-testid="request-user-input-option-__codex_approval-0"]'
 
+  await control.command('click', trigger)
+  await control.command('click', '[data-testid="permission-mode-workspace-write"]')
   await control.command('click', trigger)
   await control.command('click', '[data-testid="permission-mode-full-access"]')
   for (const mode of ['manual', 'ai', 'automatic', 'ai']) {
@@ -131,6 +133,7 @@ export async function verifyRiskyCommandApproval(control, workspacePath) {
   const { workbench } = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
   const taskId = workbench.currentRuntimeTask?.taskId
   assert.ok(taskId, 'The risky-command conversation must have a runtime task')
+  await verifyTaskOwner?.(taskId)
   const taskRow = `[data-testid="runtime-local-task-row-${taskId}"]`
   for (const [mode, labels] of [
     ['automatic', ['Run risky commands automatically', '自动执行高危命令']],

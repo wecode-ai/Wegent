@@ -14,7 +14,7 @@ use crate::{
     server::local_model_proxy::{upstream_from_model_config, GatewayCredentials},
 };
 
-use super::runtime_capabilities::api_url;
+use super::{backend_url::backend_identity_path, runtime_capabilities::api_url};
 
 pub(crate) type ConnectionSnapshot = Arc<Mutex<Option<ConnectionConfig>>>;
 
@@ -161,7 +161,10 @@ async fn live_credentials(
         Arc::clone(snapshot),
         connection.backend_url.clone(),
         gateway.to_owned(),
-        api_url(&connection.backend_url, "/api/devices/runtime-owner")?,
+        api_url(
+            &connection.backend_url,
+            &format!("/api{}", backend_identity_path(&connection.auth_token)),
+        )?,
         user_id,
     );
     credentials.verify().await.map_err(|error| error.detail)?;
@@ -175,7 +178,13 @@ async fn gateway_token_owner(backend_url: &str, token: &str) -> Option<i64> {
         .build()
         .ok()?;
     let response = client
-        .get(api_url(backend_url, "/api/users/me").ok()?)
+        .get(
+            api_url(
+                backend_url,
+                &format!("/api{}", backend_identity_path(token)),
+            )
+            .ok()?,
+        )
         .bearer_auth(token)
         .timeout(Duration::from_secs(5))
         .send()

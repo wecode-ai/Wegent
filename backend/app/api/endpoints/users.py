@@ -810,7 +810,7 @@ async def search_users(
         default=20, ge=1, le=100, description="Maximum results to return"
     ),
     db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
+    account: security.RuntimeAccount = Depends(security.get_runtime_account),
 ):
     """
     Search users by username or email.
@@ -819,7 +819,7 @@ async def search_users(
     # Search users by username or email (case-insensitive)
     query = db.query(User).filter(
         User.is_active == True,
-        User.id != current_user.id,  # Exclude current user
+        User.id != account.user.id,  # Exclude current user
     )
 
     # Search in username and email

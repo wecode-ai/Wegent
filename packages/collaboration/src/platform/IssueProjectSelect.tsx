@@ -15,7 +15,7 @@ export function IssueProjectSelect({
   onChange,
 }: {
   projects: CollaborationProject[]
-  value: string
+  value: string | null
   disabled?: boolean
   className?: string
   placeholder?: string
