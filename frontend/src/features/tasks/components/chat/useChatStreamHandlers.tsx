@@ -907,6 +907,9 @@ export function useChatStreamHandlers({
     removeExpiredGuidance,
   } = useGuidanceQueue({
     taskId: activeTaskId,
+    activeSubtaskId: activeStreamSubtaskId,
+    turnSettled: Boolean(runtimeDerived?.isTerminal && !isStreaming),
+    messages: taskState?.messages,
   })
 
   useGuidanceSocketHandlers({
@@ -1259,6 +1262,7 @@ export function useChatStreamHandlers({
       const guidanceId = `guidance-${activeTaskId}-${nonce}`
       enqueueGuidance({
         taskId: activeTaskId,
+        subtaskId,
         guidanceId,
         content: message,
       })
