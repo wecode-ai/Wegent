@@ -96,6 +96,7 @@ mod ci_lint_probe;
 pub mod cloud_device_deletion;
 mod cloud_projects;
 mod collaboration_templates;
+mod wework_automations;
 pub use wegent_backend_config as config;
 mod conversion_callback;
 pub(crate) use wegent_resource_store::crd;

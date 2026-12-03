@@ -8,5 +8,7 @@ use wegent_http_compat::FastApiError;
 /// counts as success so a request can retry the registration cleanup.
 #[async_trait::async_trait]
 pub trait CloudDeviceDestroyer: Send + Sync {
+    async fn is_absent(&self, sandbox_id: &str) -> Result<bool, FastApiError>;
+
     async fn destroy(&self, record_id: i64, sandbox_id: &str) -> Result<(), FastApiError>;
 }

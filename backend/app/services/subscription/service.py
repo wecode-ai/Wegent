@@ -249,6 +249,10 @@ class SubscriptionService:
         user_id: int,
     ) -> SubscriptionInDB:
         """Create a new Subscription configuration."""
+        if subscription_in.namespace == "wework-arrangements":
+            raise HTTPException(
+                status_code=400, detail="Use the Wework arrangement interface"
+            )
         # Validate trigger configuration
         self._validate_trigger_config(
             subscription_in.trigger_type,
@@ -407,6 +411,7 @@ class SubscriptionService:
                 Kind.id == subscription_id,
                 Kind.user_id == user_id,
                 Kind.kind == "Subscription",
+                Kind.namespace != "wework-arrangements",
                 Kind.is_active == True,
             )
             .first()
@@ -437,6 +442,7 @@ class SubscriptionService:
         query = db.query(Kind).filter(
             Kind.user_id == user_id,
             Kind.kind == "Subscription",
+            Kind.namespace != "wework-arrangements",
             Kind.is_active == True,
         )
 
@@ -530,6 +536,7 @@ class SubscriptionService:
                 Kind.id == subscription_id,
                 Kind.user_id == user_id,
                 Kind.kind == "Subscription",
+                Kind.namespace != "wework-arrangements",
                 Kind.is_active == True,
             )
             .first()
@@ -821,6 +828,7 @@ class SubscriptionService:
                 Kind.id == subscription_id,
                 Kind.user_id == user_id,
                 Kind.kind == "Subscription",
+                Kind.namespace != "wework-arrangements",
                 Kind.is_active == True,
             )
             .first()
@@ -855,6 +863,7 @@ class SubscriptionService:
                 Kind.id == subscription_id,
                 Kind.user_id == user_id,
                 Kind.kind == "Subscription",
+                Kind.namespace != "wework-arrangements",
                 Kind.is_active == True,
             )
             .first()
@@ -909,6 +918,7 @@ class SubscriptionService:
                 Kind.id == subscription_id,
                 Kind.user_id == user_id,
                 Kind.kind == "Subscription",
+                Kind.namespace != "wework-arrangements",
                 Kind.is_active == True,
             )
             .first()
@@ -944,6 +954,7 @@ class SubscriptionService:
             db.query(Kind)
             .filter(
                 Kind.kind == "Subscription",
+                Kind.namespace != "wework-arrangements",
                 Kind.is_active == True,
             )
             .all()

@@ -139,6 +139,7 @@ def _load_subscription_execution_context(
         .filter(
             Kind.id == subscription_id,
             Kind.kind == "Subscription",
+            Kind.namespace != "wework-arrangements",
             Kind.is_active == True,
         )
         .first()
@@ -171,6 +172,7 @@ def _load_subscription_execution_context(
             .filter(
                 Kind.id == source_subscription_id,
                 Kind.kind == "Subscription",
+                Kind.namespace != "wework-arrangements",
                 Kind.is_active == True,
             )
             .first()
@@ -830,6 +832,7 @@ def _iter_active_subscription_id_batches(
             db.query(Kind.id)
             .filter(
                 Kind.kind == "Subscription",
+                Kind.namespace != "wework-arrangements",
                 Kind.is_active == True,
                 Kind.id > last_seen_id,
             )
@@ -857,6 +860,7 @@ def _load_active_subscription(db: Session, subscription_id: int):
         .filter(
             Kind.id == subscription_id,
             Kind.kind == "Subscription",
+            Kind.namespace != "wework-arrangements",
             Kind.is_active == True,
         )
         .first()
@@ -1263,6 +1267,7 @@ def _recover_stale_pending_executions(db: Session) -> int:
             db.query(BackgroundExecution)
             .filter(
                 BackgroundExecution.status == BackgroundExecutionStatus.PENDING.value,
+                BackgroundExecution.trigger_type != "wework",
                 BackgroundExecution.created_at < stale_threshold,
                 BackgroundExecution.task_id == 0,  # Never linked to a task
             )
@@ -1427,6 +1432,7 @@ def _cleanup_stale_running_executions(db: Session) -> int:
             db.query(BackgroundExecution)
             .filter(
                 BackgroundExecution.status == BackgroundExecutionStatus.RUNNING.value,
+                BackgroundExecution.trigger_type != "wework",
                 BackgroundExecution.started_at < stale_threshold,
             )
             .limit(50)

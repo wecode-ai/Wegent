@@ -95,8 +95,10 @@ while [[ -z "$artifact_id" ]]; do
   producer_state="untracked"
   producer_ready=true
   if [[ -n "$source_workflow" ]]; then
+    # GitHub filters can omit fork runs that are present in the workflow feed.
+    # Keep the feed bounded and match the exact head and event locally.
     runs_json="$(request_json \
-      "$api_url/repos/$repository/actions/workflows/$source_workflow/runs?head_sha=$source_head_sha&event=$source_event&per_page=100")"
+      "$api_url/repos/$repository/actions/workflows/$source_workflow/runs?per_page=100")"
     source_run="$(node -e '
 const fs = require("node:fs")
 const [sha, event] = process.argv.slice(1)

@@ -43,6 +43,7 @@ pub(crate) fn register_public_jobs(
     crate::external_agents::register_jobs(registry, state.clone())?;
     robot::register(registry, state.clone())?;
     subscription::register(registry, state.clone())?;
+    crate::wework_automations::register(registry, state.clone())?;
     wegent_knowledge_jobs::register(
         registry,
         Arc::new(wegent_knowledge_jobs::KnowledgeJobState {

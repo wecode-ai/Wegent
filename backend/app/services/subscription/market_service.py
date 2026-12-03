@@ -104,6 +104,7 @@ class SubscriptionMarketService:
         # Query all active subscriptions
         query = db.query(Kind).filter(
             Kind.kind == "Subscription",
+            Kind.namespace != "wework-arrangements",
             Kind.is_active == True,
         )
 
@@ -215,6 +216,7 @@ class SubscriptionMarketService:
             .filter(
                 Kind.id == subscription_id,
                 Kind.kind == "Subscription",
+                Kind.namespace != "wework-arrangements",
                 Kind.is_active == True,
             )
             .first()
@@ -307,6 +309,7 @@ class SubscriptionMarketService:
             .filter(
                 Kind.id == source_subscription_id,
                 Kind.kind == "Subscription",
+                Kind.namespace != "wework-arrangements",
                 Kind.is_active == True,
             )
             .first()
@@ -360,6 +363,7 @@ class SubscriptionMarketService:
             .filter(
                 Kind.user_id == renter_user_id,
                 Kind.kind == "Subscription",
+                Kind.namespace != "wework-arrangements",
                 Kind.name == request.name,
                 Kind.namespace == "default",
                 Kind.is_active == True,
@@ -593,6 +597,7 @@ class SubscriptionMarketService:
         query = db.query(Kind).filter(
             Kind.user_id == user_id,
             Kind.kind == "Subscription",
+            Kind.namespace != "wework-arrangements",
             Kind.is_active == True,
         )
 
@@ -710,6 +715,7 @@ class SubscriptionMarketService:
             .filter(
                 Kind.id == subscription_id,
                 Kind.kind == "Subscription",
+                Kind.namespace != "wework-arrangements",
                 Kind.is_active == True,
             )
             .first()
@@ -730,6 +736,7 @@ class SubscriptionMarketService:
         query = db.query(Kind).filter(
             Kind.user_id == user_id,
             Kind.kind == "Subscription",
+            Kind.namespace != "wework-arrangements",
             Kind.is_active == True,
         )
 
@@ -750,6 +757,7 @@ class SubscriptionMarketService:
         query = db.query(Kind).filter(
             Kind.user_id == user_id,
             Kind.kind == "Subscription",
+            Kind.namespace != "wework-arrangements",
             Kind.is_active == True,
         )
 

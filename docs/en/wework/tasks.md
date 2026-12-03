@@ -124,6 +124,8 @@ PR status in the interface shares connector collection with conversation subscri
 
 <a id="personal-schedules"></a>
 
+Cloud arrangements are saved to your account and triggered on the server. After you remove the execution device, the arrangement and its run history remain in **Scheduled tasks** with the status **Needs a new device**. Open the arrangement, select an available device, confirm its project or conversation, and save. In Wegent, sign in to the same account and open **Feed → Mine → Wework arrangements** to view history or pause and resume. Schedules that run locally are saved on that device.
+
 ### Personal scheduled tasks
 
 In the **Codex conversation composer**, describe an operation such as “Create a task for today at 18:00”. The AI can generate an interactive interface inside the message for that scenario, prefill known values and let you complete missing fields in its form. Submitting calls real tools and displays their results in place. New schedules inherit the current conversation’s model, workspace and execution settings; Wework must remain running on the owning device.

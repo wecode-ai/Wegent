@@ -30,6 +30,8 @@ mod schedule;
 #[path = "subscription_state.rs"]
 pub(crate) mod state;
 
+pub(crate) use schedule::arrangement_batch;
+
 use super::BackgroundJobRegistry;
 use crate::AppState;
 use std::{sync::Arc, time::Duration};
