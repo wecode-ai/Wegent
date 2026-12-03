@@ -15,6 +15,7 @@ import {
 } from '@/features/plugins/pluginDeviceApi'
 import { createPluginApi } from '@/api/plugins'
 import { createHttpClient } from '@/api/http'
+import { linkRecentRuntimeModelAccount } from './remoteModelDefaults'
 export function useWorkbenchServiceGraph(
   workbenchIdentity: User,
   cloudConnection: ReturnType<typeof useOptionalCloudConnection>,
@@ -26,7 +27,12 @@ export function useWorkbenchServiceGraph(
       user_name: workbenchIdentity.user_name,
       email: workbenchIdentity.email,
     }),
-    [workbenchIdentity.email, workbenchIdentity.id, workbenchIdentity.user_name]
+    [
+      cloudConnection.apiBaseUrl,
+      workbenchIdentity.email,
+      workbenchIdentity.id,
+      workbenchIdentity.user_name,
+    ]
   )
   const resolvedServices = useMemo(
     () =>
@@ -51,6 +57,7 @@ export function useWorkbenchServiceGraph(
       services,
     ]
   )
+  linkRecentRuntimeModelAccount(cloudConnection.user, resolvedServices.recentRuntimeModel)
   const executorClient = useMemo(() => {
     return createExecutorClientForWorkbenchServices(resolvedServices)
   }, [resolvedServices])

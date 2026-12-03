@@ -14,7 +14,14 @@ import { MenuSelect } from '@/components/common/MenuSelect'
 import { CloudTodoModal } from '@/features/todo/CloudTodoModal'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
-import { isSupportedModelFamily } from '@/lib/model-ui'
+import { getDefaultModelOptions, isSupportedModelFamily, modelSelectionKey } from '@/lib/model-ui'
+import { modelSelectionIdentityOptions } from '@/features/workbench/runtimeModelSelection'
+import { useRemoteModelCatalog } from '@/features/workbench/useRemoteModelCatalog'
+import {
+  remoteDefaultModel,
+  usesRemoteModelDefaults,
+} from '@/features/workbench/remoteModelDefaults'
+import { useRecentRuntimeModel } from '@/features/workbench/useRecentRuntimeModel'
 
 import {
   SettingsGroup,
@@ -31,6 +38,8 @@ interface RuntimeSettingsPageProps {
   deliveryApi?: Pick<NonNullable<WorkbenchServices['deliveryApi']>, 'listCloudProjects'>
   deviceApi?: Pick<NonNullable<WorkbenchServices['deviceApi']>, 'listDevices'>
   modelApi?: Pick<NonNullable<WorkbenchServices['modelApi']>, 'listModels'>
+  recentRuntimeModel?: WorkbenchServices['recentRuntimeModel']
+  standInApi?: Pick<NonNullable<WorkbenchServices['standInApi']>, 'catalog'>
 }
 
 function createRuntimeSettingsResources({
@@ -62,9 +71,7 @@ function createRuntimeSettingsResources({
     ),
     models: createAsyncResource('settings/runtime-models', async () => {
       const response = await (modelApi?.listModels() ?? Promise.resolve({ data: [] }))
-      return response.data
-        .filter(isSupportedModelFamily)
-        .map(item => ({ name: item.name, type: item.type }))
+      return response.data.filter(isSupportedModelFamily)
     }),
   }
 }
@@ -76,7 +83,9 @@ export function RuntimeSettingsPage(props: RuntimeSettingsPageProps) {
     source.runtimeProfileApi !== props.runtimeProfileApi ||
     source.deliveryApi !== props.deliveryApi ||
     source.deviceApi !== props.deviceApi ||
-    source.modelApi !== props.modelApi
+    source.modelApi !== props.modelApi ||
+    source.recentRuntimeModel !== props.recentRuntimeModel ||
+    source.standInApi !== props.standInApi
   ) {
     setSource({ ...props, revision: source.revision + 1 })
   }
@@ -156,10 +165,23 @@ function RuntimeSettingsContent(
     selectedDevice?.device_type === 'cloud' || selectedDevice?.device_type === 'remote'
       ? 'cloud'
       : 'local'
-  const modelOptions = models
-    .filter(candidate => environment === 'local' || candidate.type !== 'runtime')
-    .map(candidate => ({ value: candidate.name, label: candidate.name }))
-  const model = modelDraft ?? modelOptions[0]?.value ?? ''
+  const recentModel = useRecentRuntimeModel(props.recentRuntimeModel)
+  const remote = usesRemoteModelDefaults(selectedDevice)
+  const remoteCatalog = useRemoteModelCatalog(props.standInApi, deviceId, creating && remote)
+  const eligibleModels = remote
+    ? [...models.filter(candidate => candidate.type !== 'runtime'), ...(remoteCatalog.data ?? [])]
+    : models
+  const modelOptions = eligibleModels.map(candidate => ({
+    value: modelSelectionKey(candidate),
+    label: candidate.name,
+  }))
+  const preferredModel = remote
+    ? remoteDefaultModel(eligibleModels, recentModel, remoteCatalog.data)
+    : eligibleModels[0]
+  const selectedModel =
+    eligibleModels.find(candidate => modelSelectionKey(candidate) === modelDraft) ?? preferredModel
+  const modelPending = !modelDraft && recentModel?.modelType === 'runtime' && remoteCatalog.pending
+  const model = selectedModel ? modelSelectionKey(selectedModel) : ''
   const profileOptions = profiles.map(profile => ({ value: profile.id, label: profile.name }))
 
   const openCreate = () => {
@@ -171,13 +193,18 @@ function RuntimeSettingsContent(
   }
 
   const create = async () => {
-    if (!name.trim() || !deviceId) return
+    if (modelPending || !name.trim() || !deviceId || !selectedModel) return
     await perform('create', async () => {
       await runtimeProfileApi.create({
         name: name.trim(),
         executionEnvironment: environment,
         executionDeviceId: deviceId,
-        model,
+        model: selectedModel.name,
+        modelType: selectedModel.type,
+        modelOptions: {
+          ...getDefaultModelOptions(selectedModel),
+          ...modelSelectionIdentityOptions(selectedModel),
+        },
       })
       if (!resources.profiles.hasSubscribers()) return
       setCreating(false)
@@ -384,7 +411,7 @@ function RuntimeSettingsContent(
                 size="sm"
                 type="button"
                 data-testid="runtime-profile-save"
-                disabled={busyKey !== null || !name.trim() || !deviceId || !model}
+                disabled={busyKey !== null || modelPending || !name.trim() || !deviceId || !model}
                 onClick={() => void create()}
               >
                 {busyKey === 'create' ? (

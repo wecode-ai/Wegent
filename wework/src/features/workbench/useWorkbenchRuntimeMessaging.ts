@@ -7,6 +7,7 @@ import {
   isAsyncRequestUserInputPayload,
   requestUserInputResponseAttachments,
 } from '@wegent/chat-core/runtime-user-input'
+import { findModelForSelection } from '@wegent/chat-core/runtime-model-selection'
 import { pendingRequestUserInputPayload } from '@/components/layout/requestUserInputOverlay'
 import { useCallback, useRef } from 'react'
 import type { Dispatch } from 'react'
@@ -22,7 +23,8 @@ import {
   isDeviceBelowWeWorkVersion,
   isWeWorkCompatibleDevice,
 } from '@/lib/device-capabilities'
-import { isSameModelSelection } from '@/lib/model-ui'
+import { getDefaultModelOptions, isSameModelSelection } from '@/lib/model-ui'
+import { remoteDefaultModel, usesRemoteModelDefaults } from './remoteModelDefaults'
 import {
   resolvePreparingAttachments,
   localRuntimeAttachments,
@@ -1010,12 +1012,19 @@ export function useWorkbenchRuntimeMessaging({
         projectId: activeProject?.id ?? null,
         message,
       }
+      const remote = usesRemoteModelDefaults(
+        findWorkbenchDevice(state.devices, activeDeviceId ?? '')
+      )
+      const selected = modelSelection.getSelectedModel?.() ?? modelSelection.selectedModel
       const selectedModel =
-        modelSelection.getSelectedModel?.() ??
-        modelSelection.selectedModel ??
-        resolveAutomaticModel(modelSelection.models)
+        selected ??
+        (remote
+          ? remoteDefaultModel(modelSelection.models, services.recentRuntimeModel?.getSnapshot())
+          : resolveAutomaticModel(modelSelection.models))
       const selectedModelOptions =
-        modelSelection.getSelectedModelOptions?.() ?? modelSelection.selectedModelOptions
+        selected || !selectedModel
+          ? (modelSelection.getSelectedModelOptions?.() ?? modelSelection.selectedModelOptions)
+          : getDefaultModelOptions(selectedModel)
 
       if (activeProject && projectExecutionMode !== 'current_workspace') {
         const branch = projectWorktreeBranch?.trim()
@@ -1079,6 +1088,7 @@ export function useWorkbenchRuntimeMessaging({
       state.runtimeWork,
       state.selectedDeviceWorkspaceId,
       state.standaloneDeviceId,
+      services.recentRuntimeModel,
     ]
   )
 
@@ -1131,11 +1141,7 @@ export function useWorkbenchRuntimeMessaging({
       const overrideSelection = options?.modelSelection ?? null
       const selectedModel = hasOverrideSelection
         ? overrideSelection
-          ? (modelSelection.models.find(
-              model =>
-                model.name === overrideSelection.modelName &&
-                (!overrideSelection.modelType || model.type === overrideSelection.modelType)
-            ) ?? null)
+          ? findModelForSelection(modelSelection.models, overrideSelection)
           : null
         : (modelSelection.getSelectedModel?.() ??
           modelSelection.selectedModel ??
@@ -1236,7 +1242,13 @@ export function useWorkbenchRuntimeMessaging({
         )
         return false
       }
-      const runtime = options?.runtime ?? inferRuntimeName(selectedModel)
+      const actualModel = executionModel.modelId
+        ? findModelForSelection(
+            modelSelection.models,
+            modelSelectionFromCreateRequest(executionModel)
+          )
+        : selectedModel
+      const runtime = options?.runtime ?? inferRuntimeName(actualModel)
       const friendlyTitle =
         runtime === 'codex'
           ? typeof options?.origin?.generatedIssueTitle === 'string' && !options?.ephemeral
@@ -1458,10 +1470,10 @@ export function useWorkbenchRuntimeMessaging({
         modelType: executionModel.modelType ?? null,
         modelOptions,
         modelSelection:
-          selectedModel && executionModel.modelId
+          executionModel.modelType && executionModel.modelId
             ? {
                 modelName: executionModel.modelId,
-                modelType: executionModel.modelType ?? selectedModel.type,
+                modelType: executionModel.modelType,
                 options: executionModel.modelOptions ?? {},
               }
             : (options?.modelSelection ?? null),
@@ -2021,6 +2033,7 @@ export function useWorkbenchRuntimeMessaging({
         onError: options?.onError,
         onRuntimeTaskOptimisticOpen: options?.onRuntimeTaskOptimisticOpen,
         ephemeral: true,
+        runtime: options?.runtime,
         executionModel,
         modelSelection: executionModel?.modelId
           ? modelSelectionFromCreateRequest(executionModel)

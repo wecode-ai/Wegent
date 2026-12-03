@@ -13,6 +13,7 @@ export interface TemporaryChatPanelProps {
   currentProject: ProjectWithTasks | null
   source: RuntimeTaskAddress | null
   instanceId: string
+  executionDeviceId?: string | null
   testId?: string
   initialInput?: string
   draftRequest?: { id: number; text: string }

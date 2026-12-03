@@ -32,11 +32,13 @@ export function useWorkbenchModels({
   locked,
   enabled = true,
   filterModel,
+  targetNativeModels,
   scopeKey = DEFAULT_MODEL_SCOPE_KEY,
   persistSelection = true,
   selectionConfig,
   defaultSelectionConfig,
   fallbackWhenConfiguredModelUnavailable = true,
+  recomputeAutomaticSelection = false,
   selectionReady = true,
   onSelectionChange,
   onScopedCommandApprovalChange,
@@ -44,9 +46,13 @@ export function useWorkbenchModels({
 }: UseWorkbenchModelsOptions) {
   const traceId = useId()
   const source = useMemo(() => createWorkbenchModelSource(api, traceId), [api, traceId])
+  const getModels = useCallback(
+    () => source.getModels(filterModel, targetNativeModels),
+    [source, filterModel, targetNativeModels]
+  )
   const derive = useCallback(
     (snapshot = source.getSnapshot()) =>
-      deriveWorkbenchModelSelection(snapshot, source.getModels(filterModel), {
+      deriveWorkbenchModelSelection(snapshot, getModels(), {
         api,
         locked,
         enabled,
@@ -56,10 +62,12 @@ export function useWorkbenchModels({
         selectionConfig,
         defaultSelectionConfig,
         fallbackWhenConfiguredModelUnavailable,
+        recomputeAutomaticSelection,
         selectionReady,
       }),
     [
       source,
+      getModels,
       api,
       locked,
       enabled,
@@ -69,6 +77,7 @@ export function useWorkbenchModels({
       selectionConfig,
       defaultSelectionConfig,
       fallbackWhenConfiguredModelUnavailable,
+      recomputeAutomaticSelection,
       selectionReady,
     ]
   )
@@ -78,7 +87,7 @@ export function useWorkbenchModels({
       enabled,
       selectionReady,
       scopeKey,
-      models: source.getModels(filterModel),
+      models: getModels(),
       config: view.effectiveSelectionConfig,
       selectionKey: view.selectionKey,
       fallback: fallbackWhenConfiguredModelUnavailable,
@@ -92,7 +101,7 @@ export function useWorkbenchModels({
     enabled,
     selectionReady,
     scopeKey,
-    source,
+    getModels,
     filterModel,
     fallbackWhenConfiguredModelUnavailable,
     selectionConfig,
@@ -112,7 +121,7 @@ export function useWorkbenchModels({
     isSelectionReady,
     modelSelectionDiagnostics,
   } = modelView
-  const models = source.getModels(filterModel)
+  const models = getModels()
   const refreshModels = source.refreshModels
   useDOMEvent<Event>(
     'window',

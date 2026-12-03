@@ -40,6 +40,12 @@ import { runtimeContextUsageMetrics } from '@/lib/runtime-context-usage'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import { isDeviceRuntimeProject } from '@/lib/runtime-project-state'
 import { WORKBENCH_NEW_CHAT_REQUEST_EVENT } from '@/lib/workbenchComposerFocus'
+import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
+import { findWorkbenchDevice, getActiveWorkbenchDeviceId } from '@/lib/workbench-device'
+import { worktreeWorkspaceDeviceId } from '@/lib/worktree-availability'
+import { remoteDefaultModelSelection, usesRemoteModelDefaults } from './remoteModelDefaults'
+import { useRemoteModelCatalog } from './useRemoteModelCatalog'
+import { useRecentRuntimeModel } from './useRecentRuntimeModel'
 import { normalizeAiModelId } from '@/telemetry/modelCatalog'
 import type { LocalDeviceApp, PluginPathComponent, RuntimeTaskAddress, User } from '@/types/api'
 import { useCallback, useContext, useMemo, useState, useSyncExternalStore } from 'react'
@@ -322,7 +328,6 @@ export function OwnedWorkbenchProvider({
   const [trialPluginAppByScope, setTrialPluginAppByScope] = useState<
     Record<string, LocalDeviceApp>
   >({})
-  const composerError = composerErrorByScope[projectChatScopeKey] ?? null
   const trialTemplates = trialTemplatesByScope[projectChatScopeKey] ?? EMPTY_PLUGIN_TRIAL_TEMPLATES
   const trialPluginName = trialPluginNameByScope[projectChatScopeKey] ?? ''
   const trialPluginApp = trialPluginAppByScope[projectChatScopeKey]
@@ -409,20 +414,85 @@ export function OwnedWorkbenchProvider({
       ? (runtimeProject?.aiSettings?.modelSelection ?? null)
       : null
   }, [state.currentProject, state.currentRuntimeTask, state.runtimeWork])
-  const savedTaskModelSelection = resolveRuntimeTaskSummary(
-    state.currentRuntimeTask
-  )?.modelSelection
+  const taskModelSelection = resolveRuntimeTaskSummary(state.currentRuntimeTask)?.modelSelection
+  const taskRuntimeHandle = state.currentRuntimeTask?.runtimeHandle
+  const savedTaskModelSelection = useMemo(
+    () => taskModelSelection ?? modelSelectionFromRuntimeHandle(taskRuntimeHandle),
+    [taskModelSelection, taskRuntimeHandle]
+  )
+  const taskDeviceId = state.currentRuntimeTask?.deviceId
+  const taskWorkspacePath = state.currentRuntimeTask?.workspacePath
+  const needsProjectWorkspace = taskDeviceId == null || taskWorkspacePath == null
+  const projectId = activeProject?.id
+  const { devices, runtimeWork, selectedDeviceWorkspaceId, standaloneDeviceId } = state
+  const projectWorkspace = useMemo(
+    () =>
+      needsProjectWorkspace && projectId != null
+        ? findProjectDeviceWorkspace(runtimeWork, projectId, selectedDeviceWorkspaceId)
+        : null,
+    [needsProjectWorkspace, projectId, runtimeWork, selectedDeviceWorkspaceId]
+  )
+  const activeModelDeviceId = useMemo(() => {
+    if (taskDeviceId != null) return taskDeviceId
+    if (projectWorkspace) {
+      return worktreeWorkspaceDeviceId(projectWorkspace) ?? projectWorkspace.deviceId
+    }
+    return getActiveWorkbenchDeviceId({
+      currentProject: activeProject,
+      standaloneDeviceId: activeProject
+        ? undefined
+        : getPreferredStandaloneDeviceId(devices, standaloneDeviceId),
+    })
+  }, [activeProject, devices, projectWorkspace, standaloneDeviceId, taskDeviceId])
+  const activeModelDeviceIsRemote = useMemo(
+    () => usesRemoteModelDefaults(findWorkbenchDevice(devices, activeModelDeviceId)),
+    [activeModelDeviceId, devices]
+  )
+  const remoteModelPolicy = activeModelDeviceIsRemote && !state.currentRuntimeTask
+  const recentRuntimeModel = useRecentRuntimeModel(
+    resolvedServices.recentRuntimeModel,
+    remoteModelPolicy
+  )
+  const needsTargetModel =
+    (savedTaskModelSelection ?? projectModelSelection ?? recentRuntimeModel)?.modelType ===
+    'runtime'
+  const draftRemoteCatalog = useRemoteModelCatalog(
+    resolvedServices.standInApi,
+    activeModelDeviceId,
+    remoteModelPolicy || (activeModelDeviceIsRemote && needsTargetModel)
+  )
+  const { reload: reloadTargetModels, status: targetCatalogStatus } = draftRemoteCatalog
+  const composerError =
+    composerErrorByScope[projectChatScopeKey] ??
+    (targetCatalogStatus === 'error' ? t('workbench.device_model_catalog_failed') : null)
   const modelSelectionConfig = useMemo(() => {
     if (state.currentRuntimeTask) {
-      return (
-        savedTaskModelSelection ??
-        modelSelectionFromRuntimeHandle(state.currentRuntimeTask.runtimeHandle) ??
-        null
-      )
+      return savedTaskModelSelection
     }
-    return projectModelSelection ?? getNewChatModelSelection(currentUser) ?? null
-  }, [currentUser, projectModelSelection, savedTaskModelSelection, state.currentRuntimeTask])
-  const defaultModelSelectionConfig = defaultNewChatModelSelection
+    const preference = getNewChatModelSelection(currentUser)
+    if (projectModelSelection || !remoteModelPolicy) return projectModelSelection ?? preference
+    const approval = preference?.options?.[RUNTIME_COMMAND_APPROVAL_OPTION]
+    return approval
+      ? {
+          modelName: '',
+          modelType: null,
+          options: { [RUNTIME_COMMAND_APPROVAL_OPTION]: approval },
+        }
+      : null
+  }, [
+    currentUser,
+    projectModelSelection,
+    remoteModelPolicy,
+    savedTaskModelSelection,
+    state.currentRuntimeTask,
+  ])
+  const defaultModelSelectionConfig = useCallback(
+    (models: import('@/types/api').UnifiedModel[]) =>
+      remoteModelPolicy
+        ? remoteDefaultModelSelection(models, recentRuntimeModel, draftRemoteCatalog.data)
+        : defaultNewChatModelSelection(models),
+    [remoteModelPolicy, recentRuntimeModel, draftRemoteCatalog.data]
+  )
   const persistNewChatModelSelection = usePersistNewChatModelSelection({
     latestUserPreferencesRef,
     dispatch,
@@ -453,17 +523,25 @@ export function OwnedWorkbenchProvider({
     locked: false,
     enabled: taskComposerCatalogsEnabled,
     scopeKey: modelSelectionScopeKey,
-    persistSelection: !state.currentRuntimeTask && !projectModelSelection,
+    persistSelection: !state.currentRuntimeTask && !projectModelSelection && !remoteModelPolicy,
+    recomputeAutomaticSelection: remoteModelPolicy,
+    targetNativeModels: draftRemoteCatalog.data,
     selectionConfig: modelSelectionConfig,
     defaultSelectionConfig: defaultModelSelectionConfig,
     fallbackWhenConfiguredModelUnavailable: !state.currentRuntimeTask,
-    selectionReady: !state.isBootstrapping,
+    selectionReady: !state.isBootstrapping && !(needsTargetModel && draftRemoteCatalog.pending),
     onSelectionChange: persistNewChatModelSelection,
     onScopedCommandApprovalChange: persistNewChatCommandApproval,
     onSelectionBlocked: handleBlockedModelSelection,
   })
   const { refreshModels } = modelSelection
-  const handleModelSelectorOpenChange = useHandleModelSelectorOpenChange({ refreshModels })
+  const refreshComposerModels = useCallback(() => {
+    refreshModels()
+    if (targetCatalogStatus === 'error') void reloadTargetModels?.()
+  }, [refreshModels, reloadTargetModels, targetCatalogStatus])
+  const handleModelSelectorOpenChange = useHandleModelSelectorOpenChange({
+    refreshModels: refreshComposerModels,
+  })
   const activeModel = useMemo(() => {
     if (!state.currentRuntimeTask) return null
     const configuredModel = findModelForSelection(modelSelection.models, modelSelectionConfig)
@@ -652,7 +730,7 @@ export function OwnedWorkbenchProvider({
     refreshWorkLists,
   })
 
-  const startNewChat = useStartNewChat({
+  const openNewChat = useStartNewChat({
     canNavigateWorkspaceTab,
     state,
     ownershipKey,
@@ -661,16 +739,16 @@ export function OwnedWorkbenchProvider({
     user,
     setDraftInputForScope,
   })
+  const startNewChat = useCallback<typeof openNewChat>(
+    (...args) => {
+      void resolvedServices.recentRuntimeModel?.refresh()
+      return openNewChat(...args)
+    },
+    [openNewChat, resolvedServices.recentRuntimeModel]
+  )
 
   const localSkillsWorkspacePath =
-    state.currentRuntimeTask?.workspacePath ??
-    findProjectDeviceWorkspace(
-      state.runtimeWork,
-      activeProject?.id,
-      state.selectedDeviceWorkspaceId
-    )?.workspacePath ??
-    state.standaloneWorkspacePath ??
-    null
+    taskWorkspacePath ?? projectWorkspace?.workspacePath ?? state.standaloneWorkspacePath ?? null
   const listLocalSkills = useListLocalSkills({
     localSkillsWorkspacePath,
     localPluginApi,

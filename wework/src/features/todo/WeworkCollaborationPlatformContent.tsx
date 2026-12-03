@@ -72,11 +72,8 @@ import { generateCollaborationGroupDraft } from '@/features/collaboration/collab
 
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 
-import { getNewChatModelSelection } from '@/features/workbench/workbenchProviderHelpers'
-import {
-  defaultNewChatModelSelection,
-  modelSelectionIdentityOptions,
-} from '@/features/workbench/runtimeModelSelection'
+import { companyDefaultModel } from '@/features/workbench/remoteModelDefaults'
+import { modelSelectionIdentityOptions } from '@/features/workbench/runtimeModelSelection'
 import { getDefaultModelOptions, getModelDisplayLabel } from '@/lib/model-ui'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 
@@ -99,8 +96,17 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
     const models = response.data.filter(
       model => model.isActive !== false && !model.compatibilityDisabled
     )
-    const defaultSelection =
-      getNewChatModelSelection(props.user) ?? defaultNewChatModelSelection(models)
+    const companyModel = companyDefaultModel(models)
+    const defaultSelection = companyModel
+      ? {
+          modelName: companyModel.name,
+          modelType: companyModel.type,
+          options: {
+            ...getDefaultModelOptions(companyModel),
+            ...modelSelectionIdentityOptions(companyModel),
+          },
+        }
+      : null
     return {
       models: models.map(model => ({
         modelName: model.name,
@@ -113,7 +119,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
       })),
       defaultSelection,
     }
-  }, [props.services.modelApi, props.user])
+  }, [props.services.modelApi])
   const [issueSearchOpen, setIssueSearchOpen] = useState(false)
   const [issueSearchQuery, setIssueSearchQuery] = useState('')
   useWindowEvent(
@@ -262,6 +268,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
         undefined,
         {
           userId: Number(cloudConnection.user?.id ?? props.user.id),
+          recentRuntimeModel: props.services.recentRuntimeModel,
           standInApi: props.services.standInApi,
           personalAssistantAccountApi: props.services.personalAssistantAccountApi,
           getLocalRuntimeSidebarIdentity: props.services.getLocalRuntimeSidebarIdentity,
@@ -271,6 +278,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
       cloudConnection.user?.id,
       props.user.id,
       props.services.standInApi,
+      props.services.recentRuntimeModel,
       props.services.personalAssistantAccountApi,
       props.services.getLocalRuntimeSidebarIdentity,
       props.services.agentResourceApi,

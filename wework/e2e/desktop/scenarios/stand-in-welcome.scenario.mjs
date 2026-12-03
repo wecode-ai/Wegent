@@ -233,7 +233,9 @@ export function createDesktopScenario(options) {
     await captureScreenshot(control, '02-dingtalk-editable-draft.png')
     const before = await storyUntil(
       () => load(control),
-      settings => settings.primary?.model?.model_id === model.model_id,
+      settings =>
+        settings.primary?.model?.model_id === model.model_id &&
+        (!model.cloud_model || settings.primary.model.cloud_model?.name === model.cloud_model.name),
       uiTimeoutMs,
       'Selecting the first template must prepare the default assistant model'
     )

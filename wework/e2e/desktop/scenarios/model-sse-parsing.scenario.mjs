@@ -68,6 +68,8 @@ async function verifyHistoryRecovery(
     `${ACTIVE_COMPOSER_SELECTOR} [data-testid^="conversation-chip-"]`,
     { text: HISTORY_ERROR_PROMPT, visible: true, timeoutMs }
   )
+  // Recovery opens a fresh draft, so choose the provider which owns this test response.
+  await selectE2EModel(control, responsesModel.optionIds, responsesModel.labels)
   await control.command('pasteText', ACTIVE_COMPOSER_SELECTOR, {
     value: HISTORY_CONTINUE_PROMPT,
   })

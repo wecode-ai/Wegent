@@ -113,13 +113,19 @@ export function ProjectRuntimeSettings({
   const current = profiles.find(profile => profile.id === defaultId)
   const selected = profiles.find(profile => profile.id === selectedId)
   const environment = catalog?.environments.find(item => item.deviceId === deviceId)
-  const model = modelIndex === '' ? undefined : catalog?.models[Number(modelIndex)]
   const models =
     catalog?.models.flatMap((item, index) =>
       environment?.executionEnvironment === 'cloud' && item.type === 'runtime'
         ? []
         : [{ ...item, index }]
     ) ?? []
+  const preference =
+    environment?.executionEnvironment === 'cloud' && modelIndex === ''
+      ? api.runtimeProfiles.preferredModel?.(models)
+      : undefined
+  const preferredIndex = preference ? models.find(item => item === preference)?.index : undefined
+  const effectiveIndex = modelIndex || (preferredIndex === undefined ? '' : String(preferredIndex))
+  const model = models.find(item => String(item.index) === effectiveIndex)
 
   async function save() {
     if (saving || (creating ? !name.trim() || !environment || !model : !complete(selected))) return
@@ -312,7 +318,7 @@ export function ProjectRuntimeSettings({
                 <span className="mb-1 block">{t('runtimeSettings.model', '模型')}</span>
                 <SelectRoot
                   disabled={saving || !environment}
-                  value={String(modelIndex)}
+                  value={effectiveIndex}
                   onValueChange={selectedValue => {
                     if (selectedValue === null) return
                     return setModelIndex(selectedValue)

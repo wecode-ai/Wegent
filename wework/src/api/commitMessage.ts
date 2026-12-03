@@ -5,11 +5,18 @@ import {
   selectedModelExecutionFields,
 } from '@/features/workbench/runtimeModelSelection'
 import { titleModelForGeneration } from '@/features/workbench/useWorkbenchRuntimeMessaging'
+import {
+  companyDefaultModel,
+  usesRemoteModelDefaults,
+} from '@/features/workbench/remoteModelDefaults'
+import { findWorkbenchDevice } from '@/lib/workbench-device'
+import type { DeviceInfo } from '@/types/api'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { CommitMessageGenerator } from './environment'
 
 export function createCommitMessageGenerator(
-  services: Pick<WorkbenchServices, 'modelApi' | 'textGenerationApi'>
+  services: Pick<WorkbenchServices, 'modelApi' | 'textGenerationApi'>,
+  devices: DeviceInfo[] = []
 ): CommitMessageGenerator {
   return async ({ deviceId, stagedDiff }) => {
     if (!services.textGenerationApi) {
@@ -19,10 +26,13 @@ export function createCommitMessageGenerator(
       getAppPreferences(),
       services.modelApi.listModels(),
     ])
+    const automaticModel = usesRemoteModelDefaults(findWorkbenchDevice(devices, deviceId))
+      ? companyDefaultModel(models)
+      : resolveAutomaticModel(models)
     const model = titleModelForGeneration(
       preferences,
       models,
-      selectedModelExecutionFields(resolveAutomaticModel(models), {})
+      selectedModelExecutionFields(automaticModel, {})
     )
     if (!model) {
       throw new Error(i18n.t('workbench.environment_commit_generation_unavailable'))

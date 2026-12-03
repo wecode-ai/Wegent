@@ -515,6 +515,7 @@ export interface WorkspaceAutomationModel {
   label: string;
   type: "public" | "user" | "group" | "runtime" | null;
   options: Record<string, string>;
+  isDefault?: boolean;
 }
 
 export interface WorkspaceAutomationPlugin {
@@ -1073,6 +1074,7 @@ export interface SharedWorkspaceIncomingHooksApi {
 }
 
 export interface SharedWorkspaceRuntimeProfilesApi {
+  preferredModel?(models: WorkspaceAutomationModel[]): WorkspaceAutomationModel | undefined;
   list(): Promise<WorkspaceRuntimeProfile[]>;
   create(input: Record<string, unknown>): Promise<WorkspaceRuntimeProfile>;
   update(

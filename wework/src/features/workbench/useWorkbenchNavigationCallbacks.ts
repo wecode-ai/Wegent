@@ -253,7 +253,7 @@ export function useSelectStandaloneDevice({
         type: 'project_cleared',
         standaloneDeviceId,
         standaloneWorkspacePath: null,
-        startFreshChat: true,
+        startFreshChat: Boolean(state.currentProject || state.currentRuntimeTask),
       })
       if (options?.navigate !== false) navigateTo('/')
     },
@@ -262,6 +262,8 @@ export function useSelectStandaloneDevice({
       ownershipKey,
       state.devices,
       state.standaloneDeviceId,
+      state.currentProject,
+      state.currentRuntimeTask,
       user.preferences?.default_execution_target,
       dispatch,
     ]

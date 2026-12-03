@@ -56,6 +56,7 @@ import {
   registeredCloudDeviceIdentity,
 } from './canonicalCloudTaskPort'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import { recentRuntimeModelForAccount } from '@/features/workbench/remoteModelDefaults'
 import {
   notifyWorkbenchCloudArchivesChanged,
   notifyWorkbenchCloudSearchResults,
@@ -418,6 +419,7 @@ export function createHybridWorkbenchServices(
     transportKind: 'backend-relay',
     runtimeIpc: cloudRuntimeIpc,
   })
+  const recentRuntimeModel = recentRuntimeModelForAccount(options.user, cloudServices.userApi)
   const cloudModelGateway = {
     baseUrl: `${options.apiBaseUrl.replace(/\/+$/, '')}/runtime-work/llm-responses-proxy`,
     apiKey: options.token,
@@ -1262,6 +1264,9 @@ export function createHybridWorkbenchServices(
       return routeByAddress(data.address).revertRuntimeFileChanges(data)
     },
     sendRuntimeMessage(data: RuntimeSendRequest) {
+      if (!data.requestUserInputResponse && !data.request_user_input_response) {
+        recentRuntimeModel?.trackInteractiveMessage(data.clientUserMessageId)
+      }
       if (
         isLocalDeviceId(data.address.deviceId) &&
         (data.origin?.projectStore === 'local' ||
@@ -1273,6 +1278,7 @@ export function createHybridWorkbenchServices(
       return routeByAddress(data.address).sendRuntimeMessage(data)
     },
     interruptAndSendRuntimeMessage(data) {
+      recentRuntimeModel?.trackInteractiveMessage(data.clientUserMessageId)
       if (
         isLocalDeviceId(data.address.deviceId) &&
         (data.origin?.projectStore === 'local' ||
@@ -1539,6 +1545,7 @@ export function createHybridWorkbenchServices(
       data: RuntimeTaskCreateRequest,
       ...dispatchHooks: [beforeDispatch?: () => Promise<void>]
     ) {
+      recentRuntimeModel?.trackInteractiveMessage(data.clientUserMessageId)
       if (data.origin?.projectStore === 'local') {
         return localProjectServices.runtimeWorkApi!.createRuntimeTask(data, ...dispatchHooks)
       }
@@ -1884,6 +1891,7 @@ export function createHybridWorkbenchServices(
       refresh(options) {
         localModels.refresh({ invalidate: options?.invalidateLocal })
         cloudModels.refresh()
+        void recentRuntimeModel?.refresh()
       },
       getModel: cloudServices.modelApi.getModel,
       async listModels(): Promise<UnifiedModelListResponse> {
@@ -1962,6 +1970,9 @@ export function createHybridWorkbenchServices(
         message,
         options
       ) {
+        if (message && typeof options?.clientUserMessageId === 'string') {
+          recentRuntimeModel?.trackInteractiveMessage(options.clientUserMessageId)
+        }
         return (await standInApiForDevice(deviceId)).projectConversation(
           userId,
           deviceId,
@@ -2099,6 +2110,9 @@ export function createHybridWorkbenchServices(
         )
       },
       async conversation(userId, deviceId, message, roleId, options) {
+        if (message && typeof options?.clientUserMessageId === 'string') {
+          recentRuntimeModel?.trackInteractiveMessage(options.clientUserMessageId)
+        }
         return (await standInApiForDevice(deviceId)).conversation(
           userId,
           deviceId,
@@ -2252,6 +2266,7 @@ export function createHybridWorkbenchServices(
         uploadLocalAttachmentToCloud(attachment, cloudServices.attachmentApi!.uploadAttachment),
     },
     userApi: cloudServices.userApi,
+    recentRuntimeModel,
     cloudBackgroundApi: {
       listTeams: cloudServices.teamApi.listTeams,
       listDevices: async requestOptions =>

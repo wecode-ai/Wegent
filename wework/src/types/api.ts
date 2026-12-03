@@ -170,6 +170,10 @@ export interface User {
   preferences?: UserPreferences | null
 }
 
+export interface RecentRuntimeModel extends ModelSelectionConfig {
+  usedAt: number
+}
+
 export interface UserPreferences {
   send_key?: 'enter' | 'cmd_enter'
   follow_up_behavior?: 'queue' | 'guide'
@@ -182,6 +186,7 @@ export interface UserPreferences {
   } | null
   default_execution_target?: string | null
   wework_new_chat_model_selection?: ModelSelectionConfig | null
+  wework_recent_non_codex_model?: RecentRuntimeModel | null
   wework_project_execution_mode?: ProjectExecutionMode | null
   wework_project_work_preferences?: Record<string, ProjectWorkPreference> | null
   runtime_configs?: Record<

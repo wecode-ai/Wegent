@@ -264,7 +264,7 @@ test('initializes a cloud device with an eligible model after the lazy catalog l
   api.modelApi.listModels.mockResolvedValue({
     data: [
       { name: 'local-runtime', type: 'runtime' },
-      { name: 'cloud-model', type: 'public' },
+      { name: 'cloud-model', type: 'public', namespace: 'company', resourceUserId: 0 },
     ],
   })
   render(page(api))
@@ -277,6 +277,8 @@ test('initializes a cloud device with an eligible model after the lazy catalog l
       executionEnvironment: 'cloud',
       executionDeviceId: 'cloud',
       model: 'cloud-model',
+      modelType: 'public',
+      modelOptions: { weworkCloudModelNamespace: 'company', weworkCloudModelResourceUserId: '0' },
     })
   )
 })

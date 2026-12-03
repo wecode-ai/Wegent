@@ -51,6 +51,8 @@ export interface AutomationDraft {
   goalEnabled: boolean
   notificationPolicy: AutomationNotificationPolicy
   modelId: string
+  modelSelected?: boolean
+  reasoningOverride?: string
   modelType: string
   modelOptions: ModelOptions
 }
@@ -472,7 +474,9 @@ function runtimeGoalCreateInput(value: unknown): RuntimeGoalCreateInput | null {
   }
 }
 
-function continuationAddressFromAutomation(automation: Automation): RuntimeTaskAddress | null {
+export function continuationAddressFromAutomation(
+  automation: Automation
+): RuntimeTaskAddress | null {
   const payload = automation.continuationPayload
   if (!payload || typeof payload !== 'object') return null
   const addressValue = payload.address

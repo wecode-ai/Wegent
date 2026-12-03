@@ -31,6 +31,7 @@ import { createSkillApi } from '@/api/skills'
 import { createTaskApi } from '@/api/tasks'
 import { createTeamApi } from '@/api/teams'
 import { createUserApi } from '@/api/users'
+import type { RecentRuntimeModelSource } from './remoteModelDefaults'
 import { isDesktopRuntime } from '@/lib/runtime-environment'
 import { isLocalFirstAppRuntime } from '@/lib/runtime-mode'
 import type { RemoteTerminalClientFactory } from '@/lib/remote-terminal-socket'
@@ -270,6 +271,7 @@ export interface WorkbenchServices {
   }
   executorClient?: ExecutorClient
   userApi?: ReturnType<typeof createUserApi>
+  recentRuntimeModel?: RecentRuntimeModelSource
   socketClient?: Pick<AuthenticatedSocketClient, 'ensureConnected' | 'dispose'>
   recoverRuntimeConnections?: () => Promise<void>
   projectChatClient?: ProjectChatClient

@@ -83,6 +83,7 @@ export function mapAutomationExecutionCatalog(
       .map((model) => ({
         name: String(model.name ?? ""),
         label: String(model.displayName ?? model.name ?? ""),
+        ...(recordValue(recordValue(model.config).ui).defaultModel === true && { isDefault: true }),
         type: ["public", "user", "group", "runtime"].includes(
           String(model.type),
         )

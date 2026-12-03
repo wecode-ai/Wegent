@@ -28,6 +28,7 @@ interface TemporaryChatDraftPort {
 }
 export interface TemporaryChatSessionOptions {
   instanceId: string
+  draftTargetKey?: string
   address: RuntimeTaskAddress | null
   initialAddress: RuntimeTaskAddress | null
   initialInput: string
@@ -521,6 +522,8 @@ export function createTemporaryChatSession() {
         getSnapshot: read,
         commands: {
           isCurrent: () => currentScope(requested),
+          isDraftTargetCurrent: () =>
+            currentScope(requested) && options?.draftTargetKey === requested.draftTargetKey,
           setInput: (value: SetStateAction<string>) => {
             if (currentScope(requested)) writeInput(value)
           },

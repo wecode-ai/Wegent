@@ -154,6 +154,7 @@
     }
   },
   "workbench": {
+    "device_model_catalog_failed": "无法读取此设备的模型。重新打开模型列表可重试。",
     "dismiss_attachment_error": "关闭附件错误",
     "reply_prediction_generating": "正在生成建议…",
     "reply_prediction_accept": "接受建议",

@@ -28,11 +28,13 @@ export interface UseWorkbenchModelsOptions {
   locked: boolean
   enabled?: boolean
   filterModel?: (model: UnifiedModel) => boolean
+  targetNativeModels?: UnifiedModel[]
   scopeKey?: string
   persistSelection?: boolean
   selectionConfig?: ModelSelectionConfig | null
   defaultSelectionConfig?: (models: UnifiedModel[]) => ModelSelectionConfig | null
   fallbackWhenConfiguredModelUnavailable?: boolean
+  recomputeAutomaticSelection?: boolean
   selectionReady?: boolean
   onSelectionChange?: (selection: ModelSelectionConfig) => void
   onScopedCommandApprovalChange?: (mode: RuntimeCommandApprovalMode) => void
@@ -143,12 +145,18 @@ export function deriveWorkbenchModelSelection(
     selectionConfig,
     defaultSelectionConfig,
     fallbackWhenConfiguredModelUnavailable = true,
+    recomputeAutomaticSelection = false,
   }: UseWorkbenchModelsOptions
 ) {
   const selectedModel = snapshot.selectedModelByScope[scopeKey] ?? null
   const selectedModelOptions = snapshot.selectedModelOptionsByScope[scopeKey] ?? EMPTY_MODEL_OPTIONS
+  const suggestedDefault = recomputeAutomaticSelection ? defaultSelectionConfig?.(models) : null
   const currentDefaultModel =
-    !selectionConfig?.modelName && selectedModel
+    !selectionConfig?.modelName &&
+    selectedModel &&
+    (!recomputeAutomaticSelection ||
+      snapshot.locallySelectedReplacementByScope[scopeKey] ||
+      findModelForSelection([selectedModel], suggestedDefault))
       ? models.find(model => isSameModelSelection(model, selectedModel))
       : null
   const resolvedSelectionConfig =
@@ -157,7 +165,9 @@ export function deriveWorkbenchModelSelection(
       ? selectionConfig
       : currentDefaultModel
         ? toSelectionConfig(currentDefaultModel, selectedModelOptions)
-        : (defaultSelectionConfig?.(models) ?? selectionConfig ?? null)
+        : ((recomputeAutomaticSelection ? suggestedDefault : defaultSelectionConfig?.(models)) ??
+          selectionConfig ??
+          null)
   const commandApproval = selectionConfig?.options?.[RUNTIME_COMMAND_APPROVAL_OPTION]
   const effectiveSelectionConfig =
     commandApproval !== undefined &&

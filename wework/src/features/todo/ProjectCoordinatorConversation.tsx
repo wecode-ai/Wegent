@@ -446,6 +446,7 @@ function ProjectCoordinatorChat({
       source={null}
       instanceId={`project-coordinator:${userId}:${storage}:${project.id}:${group.id}:${deviceId}`}
       testId="project-coordinator-chat"
+      executionDeviceId={deviceId}
       initialAddress={initial.address}
       sendEphemeral={false}
       showExecutionTools={false}

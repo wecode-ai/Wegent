@@ -21,6 +21,7 @@ function SelectionDialog({ pending, close }: { pending: Pending; close(): void }
   )
   const routing = useAgentRouting(api, pending.request.runtime, 'execution', {
     cloudOnly: pending.request.cloud_only,
+    selectModelAtLaunch: pending.request.model_policy.mode === 'user_select',
   })
   const legacyFixedModel =
     pending.request.model_policy.mode === 'fixed' && !pending.request.model_policy.model.source

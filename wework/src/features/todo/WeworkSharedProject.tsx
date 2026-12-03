@@ -1,3 +1,5 @@
+import { remoteDefaultModel } from '@/features/workbench/remoteModelDefaults'
+import type { ModelSelectionConfig, UnifiedModel } from '@/types/api'
 import { reportInvitedIssueViewed } from '@/telemetry/businessEvents'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { createWeworkProjectSession } from './weworkProjectSession'
@@ -76,6 +78,33 @@ import {
   workspaceExecutionAddress,
 } from './weworkCollaborationRuntime'
 import type { WeworkSharedProjectProps } from './weworkCollaborationTypes'
+type RuntimeModelOptions = Parameters<
+  NonNullable<SharedWorkspaceApi['runtimeProfiles']['preferredModel']>
+>[0]
+
+function preferredProjectRuntimeModel(
+  models: RuntimeModelOptions,
+  recent?: ModelSelectionConfig | null
+) {
+  const entries = models.flatMap(option => {
+    if (!option.type) return []
+    const owner = option.options.weworkCloudModelResourceUserId
+    const model: UnifiedModel = {
+      name: option.name,
+      type: option.type,
+      namespace: option.options.weworkCloudModelNamespace,
+      resourceUserId: owner === undefined ? undefined : Number(owner),
+      config: { ui: { defaultModel: option.isDefault } },
+    }
+    return [{ model, option }]
+  })
+  const selected = remoteDefaultModel(
+    entries.map(entry => entry.model),
+    recent
+  )
+  return entries.find(entry => entry.model === selected)?.option
+}
+
 export function WeworkSharedProject({
   workspaceActive,
   api,
@@ -181,10 +210,16 @@ export function WeworkSharedProject({
     }),
     [api, project.id, workspaceId, hasFullWorkspaceAccess, session]
   )
-  const standInWorkspaceApi = useMemo(
+  const standInWorkspaceApi = useMemo<SharedWorkspaceApi>(
     () => ({
       ...scopedApi,
       projects: projectCatalogApi ?? api.projects,
+      runtimeProfiles: {
+        ...scopedApi.runtimeProfiles,
+        preferredModel(models) {
+          return preferredProjectRuntimeModel(models, services.recentRuntimeModel?.getSnapshot())
+        },
+      },
       standIn:
         services.standInApi && services.getLocalRuntimeSidebarIdentity
           ? bindProjectStandInApi(
@@ -201,6 +236,7 @@ export function WeworkSharedProject({
       projectCatalogApi,
       services.standInApi,
       services.getLocalRuntimeSidebarIdentity,
+      services.recentRuntimeModel,
       userId,
       project.project_store,
     ]
@@ -218,6 +254,7 @@ export function WeworkSharedProject({
           : undefined,
         {
           userId: Number(cloudConnection.user?.id ?? userId),
+          recentRuntimeModel: services.recentRuntimeModel,
           standInApi: services.standInApi,
           personalAssistantAccountApi: services.personalAssistantAccountApi,
           getLocalRuntimeSidebarIdentity: services.getLocalRuntimeSidebarIdentity,
@@ -227,6 +264,7 @@ export function WeworkSharedProject({
       cloudConnection.user?.id,
       userId,
       services.standInApi,
+      services.recentRuntimeModel,
       services.personalAssistantAccountApi,
       services.getLocalRuntimeSidebarIdentity,
       services.agentResourceApi,

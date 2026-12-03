@@ -75,6 +75,11 @@ interface TemporaryChatSendContext extends Pick<
   >
   selectedModelFields: ReturnType<typeof selectedModelExecutionFields>
   temporaryExecutionModel?: ReturnType<typeof selectedModelExecutionFields>
+  temporaryRuntime?: 'codex' | 'claude_code'
+  prepareDraftExecution?(): Promise<{
+    executionModel: ReturnType<typeof selectedModelExecutionFields>
+    runtime?: 'codex' | 'claude_code'
+  } | null>
   runtimeContext: TemporaryChatPanelProps['runtimeContext']
   sendQueuedMessageAsGuidance(
     message: RuntimePaneQueuedMessage,
@@ -127,6 +132,7 @@ export async function sendTemporaryChatMessage(
     sideChatProjectChat,
     selectedModelFields,
     temporaryExecutionModel,
+    temporaryRuntime,
     runtimeContext,
     sendQueuedMessageAsGuidance,
     sendRuntimePaneMessage,
@@ -293,6 +299,19 @@ export async function sendTemporaryChatMessage(
       id: queuedMessage.id,
     })
     setMessages(current => [...current, optimisticUserMessage])
+    const prepare = context.prepareDraftExecution
+    const prepared = prepare ? await prepare() : null
+    const currentTarget = !prepare || sessionCommands.isDraftTargetCurrent()
+    if (prepare && (!prepared || !currentTarget)) {
+      if (sessionCommands.isCurrent()) {
+        setMessages(current => current.filter(message => message.id !== queuedMessage.id))
+        setSending(false)
+        if (currentTarget) setError(t('standIn.errors.model_unavailable'))
+        restoreInput()
+        restoreAttachments()
+      }
+      return false
+    }
     const handleOptimisticOpen = (nextAddress: RuntimeTaskAddress) => {
       if (!sessionCommands.isCurrent()) return
       optimisticAddress = nextAddress
@@ -300,12 +319,13 @@ export async function sendTemporaryChatMessage(
       setMessages(getRuntimeConversationMessages(nextAddress))
       setAddress(nextAddress)
     }
+    const runtime = prepared ? prepared.runtime : temporaryRuntime
     targetAddress = createTask
       ? await createTask(message, {
           attachments: messageAttachments,
           ...(additionalContext ? { additionalContext } : {}),
           initialGoal,
-          executionModel: selectedModelFields,
+          executionModel: prepared ? prepared.executionModel : selectedModelFields,
           optimisticUserMessage,
           onError: handleError,
           onRuntimeTaskOptimisticOpen: handleOptimisticOpen,
@@ -313,7 +333,8 @@ export async function sendTemporaryChatMessage(
       : await createTemporaryRuntimeTask(message, {
           project: currentProject,
           source,
-          executionModel: temporaryExecutionModel,
+          executionModel: prepared ? prepared.executionModel : temporaryExecutionModel,
+          ...(runtime && { runtime }),
           attachments: messageAttachments,
           ...(additionalContext ? { additionalContext } : {}),
           optimisticUserMessage,
