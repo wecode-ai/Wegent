@@ -81,7 +81,7 @@ impl RuntimeWorkRpcHandler {
                 return;
             }
 
-            let store = match LocalTaskStore::open(self.task_store_path.as_ref()) {
+            let store = match self.issue_store_pool.open(&self.task_store_path) {
                 Ok(store) => store,
                 Err(error) => {
                     log_executor_event(
@@ -266,7 +266,7 @@ impl RuntimeWorkRpcHandler {
                 )
                 .collect::<Vec<_>>()
         };
-        let Ok(store) = LocalTaskStore::open(self.task_store_path.as_ref()) else {
+        let Ok(store) = self.issue_store_pool.open(&self.task_store_path) else {
             return;
         };
         for runtime_task_id in runtime_task_ids {
@@ -345,7 +345,7 @@ impl RuntimeWorkRpcHandler {
         if !self.task_store_path.exists() {
             return;
         }
-        let store = LocalTaskStore::open(self.task_store_path.as_ref());
+        let store = self.issue_store_pool.open(&self.task_store_path);
         let (store, bound_ids) = match store.and_then(|store| {
             let ids = store.bound_runtime_task_ids(&self.device_id)?;
             Ok((store, ids))
@@ -362,16 +362,14 @@ impl RuntimeWorkRpcHandler {
         if bound_ids.is_empty() {
             return;
         }
-        for link in self.collect_links(false).await {
-            if bound_ids.contains(&link.local_task_id) {
-                if let Some(status) = self.runtime_link_issue_execution_status(&link) {
-                    self.project_bound_task_status_in(
-                        &store,
-                        &link.local_task_id,
-                        status,
-                        next_runtime_status_observation(),
-                    );
-                }
+        for link in self.collect_bound_links(&bound_ids).await {
+            if let Some(status) = self.runtime_link_issue_execution_status(&link) {
+                self.project_bound_task_status_in(
+                    &store,
+                    &link.local_task_id,
+                    status,
+                    next_runtime_status_observation(),
+                );
             }
         }
     }
@@ -385,7 +383,7 @@ impl RuntimeWorkRpcHandler {
         if !self.task_store_path.exists() {
             return;
         }
-        let store = match LocalTaskStore::open(self.task_store_path.as_ref()) {
+        let store = match self.issue_store_pool.open(&self.task_store_path) {
             Ok(store) => store,
             Err(error) => {
                 log_executor_event(
@@ -514,7 +512,9 @@ impl RuntimeWorkRpcHandler {
         {
             return;
         }
-        if let Err(error) = LocalTaskStore::open(self.task_store_path.as_ref())
+        if let Err(error) = self
+            .issue_store_pool
+            .open(&self.task_store_path)
             .and_then(|store| store.update_execution_progress(local_task_id, content))
         {
             log_executor_event(
@@ -531,7 +531,9 @@ impl RuntimeWorkRpcHandler {
         if super::super::util::is_private_discussion(request) {
             return;
         }
-        if let Err(error) = LocalTaskStore::open(self.task_store_path.as_ref())
+        if let Err(error) = self
+            .issue_store_pool
+            .open(&self.task_store_path)
             .and_then(|store| store.mark_runtime_running(local_task_id))
         {
             log_executor_event(
@@ -561,7 +563,7 @@ impl RuntimeWorkRpcHandler {
             return;
         }
         let result = (|| {
-            let store = LocalTaskStore::open(self.task_store_path.as_ref())?;
+            let store = self.issue_store_pool.open(&self.task_store_path)?;
             let result_text = result_content.unwrap_or_default();
             let error_text = error.unwrap_or_else(|| "Local runtime run failed".to_owned());
             let (comment_status, comment_content) = match status {

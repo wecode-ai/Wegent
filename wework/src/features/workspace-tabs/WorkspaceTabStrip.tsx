@@ -100,6 +100,24 @@ function clampMenuPosition(position: MenuPosition, width: number, height: number
   }
 }
 
+interface WorkspaceTabButtonProps {
+  tab: WorkspaceTab
+  active: boolean
+  draggedTabId: string | null
+  onDragStartTab: (tabId: string) => void
+  onDragEndTab: () => void
+  onDragOverTab: (tabId: string) => void
+  onContextMenu: (position: MenuPosition, tabId: string) => void
+  agentAvailable: boolean
+  onUnavailableAgent: () => void
+  issueAssignmentCount: number | null
+}
+
+function PendingWorkspaceTabButton(props: WorkspaceTabButtonProps) {
+  const interactions = useRuntimeInteractions()
+  return <WorkspaceTabButton {...props} interactions={interactions} />
+}
+
 function WorkspaceTabButton({
   tab,
   active,
@@ -111,25 +129,13 @@ function WorkspaceTabButton({
   agentAvailable,
   onUnavailableAgent,
   issueAssignmentCount,
-}: {
-  tab: WorkspaceTab
-  active: boolean
-  draggedTabId: string | null
-  onDragStartTab: (tabId: string) => void
-  onDragEndTab: () => void
-  onDragOverTab: (tabId: string) => void
-  onContextMenu: (position: MenuPosition, tabId: string) => void
-  agentAvailable: boolean
-  onUnavailableAgent: () => void
-  issueAssignmentCount: number | null
-}) {
+  interactions,
+}: WorkspaceTabButtonProps & { interactions?: ReturnType<typeof useRuntimeInteractions> }) {
   const { t } = useTranslation('common')
   const { selectTab, closeTab } = useWorkspaceTabs()
-  const interactions = useRuntimeInteractions()
   const pendingTab = tab.contentRoute.split('?', 1)[0] === INTERACTIONS_PATH
   const pendingCount =
     interactions &&
-    pendingTab &&
     (!interactions.projectItemsSupported || interactions.pendingProjectCount != null)
       ? interactions.pending.length + (interactions.pendingProjectCount ?? 0)
       : null
@@ -352,6 +358,7 @@ export function WorkspaceTabStrip({
     ? focusedTabId
     : visibleActiveTabId
 
+  const revealTabIndex = visibleTabs.findIndex(tab => tab.id === rovingTabId)
   const bindTabStrip = useCallback(
     (strip: HTMLDivElement | null) => {
       if (!strip) return
@@ -359,11 +366,9 @@ export function WorkspaceTabStrip({
         const width = strip.clientWidth
         if (!width) return
         strip.style.setProperty('--workspace-tab-viewport-width', `${width}px`)
-        const targetId = visibleTabs.find(tab => tab.id === rovingTabId)?.id ?? visibleActiveTabId
-        const active = Array.from(strip.querySelectorAll<HTMLElement>('[role="tab"]')).find(
-          tab => tab.dataset.tabId === targetId
-        )?.parentElement
-        if (!active) return
+        const element = strip.querySelectorAll<HTMLElement>('[role="tab"]')[revealTabIndex]
+        const active = element?.parentElement
+        if (!active || element.dataset.tabId !== rovingTabId) return
         const viewport = strip.getBoundingClientRect()
         const tab = active.getBoundingClientRect()
         if (tab.left < viewport.left) strip.scrollLeft += tab.left - viewport.left
@@ -374,7 +379,7 @@ export function WorkspaceTabStrip({
       observer.observe(strip)
       return () => observer.disconnect()
     },
-    [rovingTabId, visibleActiveTabId, visibleTabs]
+    [revealTabIndex, rovingTabId]
   )
 
   useDOMEvent<KeyboardEvent>('window', 'keydown', event => {
@@ -561,38 +566,44 @@ export function WorkspaceTabStrip({
               if (!event.currentTarget.contains(event.relatedTarget)) setFocusedTabId(null)
             }}
           >
-            {visibleTabs.map((tab, index) => (
-              <div
-                key={tab.id}
-                className={cn(
-                  'flex h-full items-center',
-                  index > 0 &&
-                    !tab.fixed &&
-                    visibleTabs[index - 1]?.fixed &&
-                    'ml-1 border-l border-border/70 pl-1'
-                )}
-              >
-                <WorkspaceTabButton
-                  tab={tab}
-                  issueAssignmentCount={
-                    tab.kind === 'board' && tab.fixed ? issueAssignmentCount : null
-                  }
-                  active={tab.id === visibleActiveTabId}
-                  draggedTabId={draggedTabId}
-                  onDragStartTab={setDraggedTabId}
-                  onDragEndTab={() => setDraggedTabId(null)}
-                  onDragOverTab={targetId => {
-                    if (draggedTabId) moveTab(draggedTabId, targetId)
-                  }}
-                  onContextMenu={(position, tabId) => {
-                    setAddMenuOpen(false)
-                    setContextMenu({ tabId, ...position })
-                  }}
-                  agentAvailable={agentAvailable}
-                  onUnavailableAgent={() => setCloudConnectionOpen(true)}
-                />
-              </div>
-            ))}
+            {visibleTabs.map((tab, index) => {
+              const TabButton =
+                tab.contentRoute.split('?', 1)[0] === INTERACTIONS_PATH
+                  ? PendingWorkspaceTabButton
+                  : WorkspaceTabButton
+              return (
+                <div
+                  key={tab.id}
+                  className={cn(
+                    'flex h-full items-center',
+                    index > 0 &&
+                      !tab.fixed &&
+                      visibleTabs[index - 1]?.fixed &&
+                      'ml-1 border-l border-border/70 pl-1'
+                  )}
+                >
+                  <TabButton
+                    tab={tab}
+                    issueAssignmentCount={
+                      tab.kind === 'board' && tab.fixed ? issueAssignmentCount : null
+                    }
+                    active={tab.id === visibleActiveTabId}
+                    draggedTabId={draggedTabId}
+                    onDragStartTab={setDraggedTabId}
+                    onDragEndTab={() => setDraggedTabId(null)}
+                    onDragOverTab={targetId => {
+                      if (draggedTabId) moveTab(draggedTabId, targetId)
+                    }}
+                    onContextMenu={(position, tabId) => {
+                      setAddMenuOpen(false)
+                      setContextMenu({ tabId, ...position })
+                    }}
+                    agentAvailable={agentAvailable}
+                    onUnavailableAgent={() => setCloudConnectionOpen(true)}
+                  />
+                </div>
+              )
+            })}
           </TabsList>
         </TabsRoot>
         <ActionMenu

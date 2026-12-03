@@ -14,7 +14,7 @@ use tokio::{
     time::{Duration, Instant},
 };
 
-use super::backend::runtime_rpc_encoding::encode_app_ipc_response;
+use super::backend::runtime_rpc_encoding::{encode_app_ipc_response, serialize_app_ipc_response};
 use super::event_stream::{event_sequence, ExecutorEventHub};
 mod connection_read_scope;
 mod project_listing;
@@ -326,6 +326,7 @@ pub struct AppIpcServer {
     event_hub: ExecutorEventHub,
     bundled_plugin_marketplace: Arc<BlockingSingleFlight<BundledPluginMarketplace>>,
     project_listing: Arc<Mutex<()>>,
+    task_store_pool: Arc<crate::task_runtime::LocalTaskStorePool>,
     history_read_admission: Arc<ReadAdmission>,
     connection_read_admission: Arc<ReadAdmission>,
     connection_read_only: bool,
@@ -348,6 +349,7 @@ impl Default for AppIpcServer {
             event_hub,
             bundled_plugin_marketplace: Arc::new(BlockingSingleFlight::default()),
             project_listing: Arc::new(Mutex::new(())),
+            task_store_pool: Arc::default(),
             history_read_admission: new_history_read_admission(),
             connection_read_admission: new_connection_read_admission(),
             connection_read_only: false,
@@ -453,6 +455,14 @@ impl AppIpcServer {
     }
 
     pub async fn handle_line(&self, line: &str) -> Option<Value> {
+        let mut response = self.handle_request_line(line).await?;
+        if let Some(result) = response.get_mut("result") {
+            *result = encode_app_ipc_response("app_ipc_request", result.take());
+        }
+        Some(response)
+    }
+
+    async fn handle_request_line(&self, line: &str) -> Option<Value> {
         if line.trim().is_empty() {
             return None;
         }
@@ -977,7 +987,16 @@ impl AppIpcServer {
                     handler.reconcile_bound_task_statuses().await;
                 }
             }
-            let result = handle_task_runtime_request(method, params).await?;
+            let store = self
+                .task_store_pool
+                .open(&crate::task_runtime::LocalTaskStore::default_path())
+                .map_err(task_runtime_error)?;
+            let result = handle_task_runtime_request(
+                TaskRuntime::new(store).map_err(task_runtime_error)?,
+                method,
+                params,
+            )
+            .await?;
             if should_reconcile_after {
                 if let Some(handler) = &self.runtime_work_handler {
                     handler.reconcile_bound_task_statuses().await;
@@ -1478,10 +1497,10 @@ impl AppIpcServer {
                                 admitted_ms = Some(started_at.elapsed().as_millis());
                                 if let Some(id) = request_id.as_ref().filter(|_| git_read) {
                                     crate::runtime_work::git_connections::GIT_READ_REQUEST_ID
-                                        .scope(id.clone(), server.handle_line(&request_line))
+                                        .scope(id.clone(), server.handle_request_line(&request_line))
                                         .await
                                 } else {
-                                    server.handle_line(&request_line).await
+                                    server.handle_request_line(&request_line).await
                                 }
                             } => response,
                         };
@@ -1498,10 +1517,10 @@ impl AppIpcServer {
                             );
                         }
 
-                        if let Some(response) = outcome {
+                        if let Some(mut response) = outcome {
                             let ok = response.get("ok").and_then(Value::as_bool);
                             let elapsed_ms = started_at.elapsed().as_millis();
-                            let encoded_response = serde_json::to_vec(&response);
+                            let encoded_response = serialize_app_ipc_response(&mut response);
                             let response_bytes = encoded_response.as_ref().map_or(0, Vec::len);
                             log_app_ipc_request(
                                 "app IPC request finished",
@@ -2154,8 +2173,11 @@ fn app_ipc_event_data(message: &Value) -> Option<&Value> {
         .and_then(|payload| payload.get("data"))
 }
 
-async fn handle_task_runtime_request(method: &str, params: Value) -> Result<Value, AppIpcError> {
-    let runtime = TaskRuntime::from_env().map_err(task_runtime_error)?;
+async fn handle_task_runtime_request(
+    runtime: TaskRuntime,
+    method: &str,
+    params: Value,
+) -> Result<Value, AppIpcError> {
     match method {
         "dws.auth_status" => serialize_task_value(
             runtime
@@ -4007,7 +4029,7 @@ fn response_message(request_id: &str, result: Value) -> Value {
         "id": request_id,
         "ok": true,
     });
-    response["result"] = encode_app_ipc_response("app_ipc_request", result);
+    response["result"] = result;
     response
 }
 

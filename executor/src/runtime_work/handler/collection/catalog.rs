@@ -9,7 +9,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         archived: bool,
     ) -> Vec<RuntimeTaskLink> {
-        self.collect_links_catalog(archived, Some(CODEX_THREAD_LIST_MAX_ITEMS))
+        self.collect_links_catalog(archived, Some(CODEX_THREAD_LIST_MAX_ITEMS), None)
             .await
             .0
     }
@@ -18,13 +18,23 @@ impl RuntimeWorkRpcHandler {
         &self,
         archived: bool,
     ) -> (Vec<RuntimeTaskLink>, bool) {
-        self.collect_links_catalog(archived, None).await
+        self.collect_links_catalog(archived, None, None).await
+    }
+
+    pub(in crate::runtime_work::handler) async fn collect_bound_links(
+        &self,
+        ids: &HashSet<String>,
+    ) -> Vec<RuntimeTaskLink> {
+        self.collect_links_catalog(false, Some(CODEX_THREAD_LIST_MAX_ITEMS), Some(ids))
+            .await
+            .0
     }
 
     async fn collect_links_catalog(
         &self,
         archived: bool,
         limit: Option<usize>,
+        bound_ids: Option<&HashSet<String>>,
     ) -> (Vec<RuntimeTaskLink>, bool) {
         let started_at = Instant::now();
         let mut links = Vec::new();
@@ -51,62 +61,68 @@ impl RuntimeWorkRpcHandler {
             .flatten()
             .map(|session| session.thread_id)
             .collect();
+        let owners = self.store.catalog_thread_owners();
         for thread in threads {
-            if string_field(&thread, "id").is_some_and(|id| closed_threads.contains(&id)) {
-                continue;
-            }
             let thread_started_at = Instant::now();
-            let thread_id = string_field(&thread, "id").unwrap_or_else(|| "none".to_owned());
-            if let Some(mut link) = self.link_from_thread(&thread) {
-                log_slow_runtime_collect_thread(
-                    archived,
-                    &thread_id,
-                    thread_started_at,
-                    &thread,
-                    &link,
-                );
-                if link.ephemeral
-                    || (link.runtime_handle["origin"]["type"] == "stand_in_coordinator"
-                        && link.interaction_status.is_none())
-                {
-                    continue;
-                }
-                if self.archived_link_is_deleted(&link) {
-                    log_executor_event(
-                        "runtime work codex link hidden by deleted marker",
-                        &[
-                            ("archived_query", archived.to_string()),
-                            ("local_task_id", link.local_task_id.clone()),
-                            (
-                                "thread_id",
-                                link.thread_id.as_deref().unwrap_or("none").to_owned(),
-                            ),
-                            ("workspace_path", link.workspace_path.clone()),
-                        ],
-                    );
-                    continue;
-                }
-                if archived {
-                    link.status = "archived".to_owned();
-                    link.running = false;
-                    link.continuable = false;
-                } else if link.status == "archived" {
-                    continue;
-                }
-                link.list_order = Some(links.len());
-                if let Some(thread_id) = &link.thread_id {
-                    discovered_thread_ids.insert(thread_id.clone());
-                }
-                discovered_local_task_ids.insert(link.local_task_id.clone());
-                links.push(link);
-            } else {
+            let Some(thread_id) = thread["id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+            else {
                 complete = false;
                 log_slow_runtime_collect_thread_missing(
                     archived,
-                    &thread_id,
+                    "none",
                     thread_started_at,
                     &thread,
                 );
+                continue;
+            };
+            if closed_threads.contains(thread_id) {
+                continue;
+            }
+            let owner = owners.get(thread_id);
+            let local_link = owner.and_then(|id| {
+                self.store
+                    .read_loaded_task(id, RuntimeTaskLink::list_summary)
+            });
+            let mut link = self.link_from_thread(&thread, local_link);
+            log_slow_runtime_collect_thread(archived, thread_id, thread_started_at, &thread, &link);
+            if link.ephemeral
+                || (link.runtime_handle["origin"]["type"] == "stand_in_coordinator"
+                    && link.interaction_status.is_none())
+            {
+                continue;
+            }
+            if self.archived_link_is_deleted(&link) {
+                log_executor_event(
+                    "runtime work codex link hidden by deleted marker",
+                    &[
+                        ("archived_query", archived.to_string()),
+                        ("local_task_id", link.local_task_id.clone()),
+                        (
+                            "thread_id",
+                            link.thread_id.as_deref().unwrap_or("none").to_owned(),
+                        ),
+                        ("workspace_path", link.workspace_path.clone()),
+                    ],
+                );
+                continue;
+            }
+            if archived {
+                link.status = "archived".to_owned();
+                link.running = false;
+                link.continuable = false;
+            } else if link.status == "archived" {
+                continue;
+            }
+            link.list_order = Some(links.len());
+            if let Some(thread_id) = &link.thread_id {
+                discovered_thread_ids.insert(thread_id.clone());
+            }
+            discovered_local_task_ids.insert(link.local_task_id.clone());
+            if bound_ids.is_none_or(|ids| ids.contains(&link.local_task_id)) {
+                links.push(link);
             }
         }
         log_runtime_collect_diagnostic(
@@ -122,7 +138,7 @@ impl RuntimeWorkRpcHandler {
 
         self.merge_local_task_links(
             archived,
-            |_| true,
+            |link| bound_ids.is_none_or(|ids| ids.contains(&link.local_task_id)),
             &mut links,
             &discovered_thread_ids,
             &discovered_local_task_ids,
@@ -211,7 +227,7 @@ impl RuntimeWorkRpcHandler {
         self.ensure_notification_router().await;
         loop {
             let params = codex_thread_list_params(archived, cursor.as_deref());
-            let response = match self.codex_app_server.request("thread/list", params).await {
+            let mut response = match self.codex_app_server.request("thread/list", params).await {
                 Ok(response) => response,
                 Err(error) => {
                     complete = false;
@@ -228,7 +244,7 @@ impl RuntimeWorkRpcHandler {
                     break;
                 }
             };
-            let Some(data) = response.get("data").and_then(Value::as_array) else {
+            let Some(data) = response.get_mut("data").and_then(Value::as_array_mut) else {
                 complete = false;
                 log_executor_event(
                     "runtime work thread list malformed",
@@ -243,7 +259,7 @@ impl RuntimeWorkRpcHandler {
                 break;
             };
             pages += 1;
-            threads.extend(data.iter().cloned());
+            threads.append(data);
             cursor = string_field(&response, "nextCursor");
             if cursor.is_none() {
                 break;

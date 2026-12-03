@@ -533,6 +533,13 @@ struct IndexFileSignature {
     modified_ms: u128,
 }
 
+fn provider_thread_ids(link: &RuntimeTaskLink) -> impl Iterator<Item = &str> {
+    let session = (link.runtime == "claude_code")
+        .then(|| link.runtime_handle["executorSession"]["sessionId"].as_str())
+        .flatten();
+    link.thread_id.as_deref().into_iter().chain(session)
+}
+
 impl RuntimeWorkStore {
     pub(super) fn index_path(&self) -> &Path {
         &self.index_path
@@ -674,6 +681,21 @@ impl RuntimeWorkStore {
         self.index.lock().ok()?.tasks.get(local_task_id).map(read)
     }
 
+    pub(super) fn catalog_thread_owners(&self) -> HashMap<String, String> {
+        self.refresh_index_from_disk_if_changed();
+        let mut owners = HashMap::new();
+        if let Ok(index) = self.index.lock() {
+            for (id, link) in index.tasks.iter() {
+                for thread in provider_thread_ids(link) {
+                    owners
+                        .entry(thread.to_owned())
+                        .or_insert_with(|| id.clone());
+                }
+            }
+        }
+        owners
+    }
+
     pub fn find_summary_by_thread_id(&self, thread_id: &str) -> Option<RuntimeTaskLink> {
         self.refresh_index_from_disk_if_changed();
         self.index
@@ -681,12 +703,7 @@ impl RuntimeWorkStore {
             .ok()?
             .tasks
             .values()
-            .find(|link| {
-                link.thread_id.as_deref() == Some(thread_id)
-                    || (link.runtime == "claude_code"
-                        && link.runtime_handle["executorSession"]["sessionId"].as_str()
-                            == Some(thread_id))
-            })
+            .find(|link| provider_thread_ids(link).any(|id| id == thread_id))
             .map(RuntimeTaskLink::list_summary)
     }
 

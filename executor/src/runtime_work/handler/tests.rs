@@ -4787,9 +4787,10 @@ fn task_list_keeps_the_persisted_workspace_when_provider_cwd_changes() {
         "turns": [{"status": "completed"}]
     });
 
-    let link = handler
-        .link_from_thread(&provider_thread)
-        .expect("persisted task should produce a task link");
+    let link = handler.link_from_thread(
+        &provider_thread,
+        handler.local_task_by_thread_id("thread-1"),
+    );
 
     assert_eq!(link.workspace_path, "/tmp/task-workspace");
     assert_eq!(
