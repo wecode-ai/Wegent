@@ -1198,7 +1198,11 @@ fn persist_personal_settings(
     super::stand_in_ghost_proposals::retire_stale_candidates(connection, user, &value["version"])?;
     super::stand_in_inbox::queue_removed_git_connections(connection, user, previous, &value)?;
     super::stand_in_inbox::queue_removed_temporary_connections(
-        connection, user, options.backend, previous, &value,
+        connection,
+        user,
+        options.backend,
+        previous,
+        &value,
     )?;
     super::stand_in_processing::update_processing_configuration(
         connection, user, previous, &value,
