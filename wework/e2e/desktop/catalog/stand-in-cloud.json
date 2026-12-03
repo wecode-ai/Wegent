@@ -13,7 +13,7 @@
       "expected": 11666,
       "max": 17499
     },
-    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work. The existing headroom covers two personal turns on the registered remote Executor and their catalog reads."
   },
   "order": 51000,
   "scenario": "./scenarios/stand-in-cloud.scenario.mjs",
@@ -22,7 +22,8 @@
     "wework/e2e/desktop/modules/stand-in-instance-flows.mjs",
     "wework/e2e/desktop/modules/stand-in-assignment-delivery.mjs",
     "wework/e2e/desktop/modules/stand-in-archived-notification.mjs",
-    "wework/e2e/desktop/modules/stand-in-cloud-action-confirmation.mjs"
+    "wework/e2e/desktop/modules/stand-in-cloud-action-confirmation.mjs",
+    "wework/e2e/desktop/modules/remote-control-auth.mjs"
   ],
   "ci": {
     "cloud": {
