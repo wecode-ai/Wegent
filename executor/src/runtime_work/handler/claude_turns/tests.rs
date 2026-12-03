@@ -376,6 +376,72 @@ fn claude_goal_uses_native_print_mode_command_and_persists_state() {
 }
 
 #[test]
+fn claude_stand_in_policy_update_preserves_goal_and_slash_commands() {
+    let (_directory, handler) = isolated_handler();
+    handler.upsert_local_task(RuntimeTaskLink::new_pending_with_runtime(
+        "claude-goal-policy".to_owned(),
+        "/tmp/project".to_owned(),
+        "Goal task".to_owned(),
+        "claude_code",
+    ));
+    let mut goal_request = ExecutionRequest {
+        prompt: Value::String("original visible message".to_owned()),
+        system_prompt: "Base instructions".to_owned(),
+        ..ExecutionRequest::default()
+    };
+    handler.prepare_claude_goal(
+        "claude-goal-policy",
+        &mut goal_request,
+        &json!({
+            "initialGoal": {
+                "objective": "keep slash command at index 0",
+                "status": "active",
+            },
+        }),
+    );
+    goal_request.extra.insert(
+        "additionalContext".to_owned(),
+        json!({
+            "wework.stand-in.policy-update": {
+                "value": "Updated assistant rules v2."
+            }
+        }),
+    );
+
+    assert!(!apply_claude_stand_in_policy_update(&mut goal_request));
+    assert_eq!(
+        goal_request.prompt,
+        json!("/goal keep slash command at index 0")
+    );
+    assert!(goal_request
+        .system_prompt
+        .contains("Updated assistant rules v2."));
+
+    let mut regular_request = ExecutionRequest {
+        prompt: Value::String("normal follow-up message".to_owned()),
+        system_prompt: "Base instructions".to_owned(),
+        ..ExecutionRequest::default()
+    };
+    regular_request.extra.insert(
+        "additionalContext".to_owned(),
+        json!({
+            "wework.stand-in.policy-update": {
+                "value": "Updated assistant rules v2."
+            }
+        }),
+    );
+
+    assert!(apply_claude_stand_in_policy_update(&mut regular_request));
+    assert_eq!(
+        regular_request.prompt,
+        json!("[System policy update]\nUpdated assistant rules v2.\n\nnormal follow-up message")
+    );
+    assert!(regular_request
+        .system_prompt
+        .contains("Updated assistant rules v2."));
+}
+
+#[test]
 fn claude_goal_status_update_preserves_objective() {
     let (_directory, handler) = isolated_handler();
     let mut link = RuntimeTaskLink::new_pending_with_runtime(
