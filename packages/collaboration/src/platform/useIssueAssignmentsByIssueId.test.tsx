@@ -113,8 +113,8 @@ describe('useIssueAssignmentsByIssueId', () => {
     } as unknown as SharedWorkspaceAssignmentsApi
     let current: ReturnType<typeof useIssueAssignmentsByIssueId> | undefined
     const pair = [issue, otherIssue]
-    function Harness() {
-      current = useIssueAssignmentsByIssueId({ assignmentsApi, issues: pair })
+    function Harness({ entries = pair }: { entries?: CollaborationIssue[] }) {
+      current = useIssueAssignmentsByIssueId({ assignmentsApi, issues: entries })
       return null
     }
     await act(async () => root.render(<Harness />))
@@ -127,6 +127,8 @@ describe('useIssueAssignmentsByIssueId', () => {
       [issue.id]: [assignment],
       [otherIssue.id]: [otherAssignment],
     })
+    await act(async () => root.render(<Harness entries={[otherIssue, issue]} />))
+    expect(assignmentsApi.list).toHaveBeenCalledTimes(2)
   })
 
   it('isolates the same issue ID across API owners and ignores detached responses', async () => {
@@ -152,21 +154,25 @@ describe('useIssueAssignmentsByIssueId', () => {
     expect(current?.assignmentsByIssueId[issue.id]).toEqual([nextAssignment])
   })
 
-  it('retains settled assignments on refresh failure and drops removed issues', async () => {
+  it('keeps assignment reads stable during row updates and refreshes when the view is reopened', async () => {
     const assignmentsApi = {
       list: vi.fn().mockResolvedValueOnce([assignment]).mockRejectedValueOnce(new Error('offline')),
     } as unknown as SharedWorkspaceAssignmentsApi
     let current: ReturnType<typeof useIssueAssignmentsByIssueId> | undefined
-    function Harness({ entries }: { entries: CollaborationIssue[] }) {
+    function Harness({ entries, enabled }: { entries: CollaborationIssue[]; enabled?: boolean }) {
       current = useIssueAssignmentsByIssueId({
         assignmentsApi,
         issues: entries,
+        enabled,
       })
       return null
     }
     await act(async () => root.render(<Harness entries={issues} />))
     expect(current?.assignmentsByIssueId[issue.id]).toEqual([assignment])
-    await act(async () => root.render(<Harness entries={[...issues]} />))
+    await act(async () => root.render(<Harness entries={[{ ...issue, title: 'Updated title' }]} />))
+    expect(assignmentsApi.list).toHaveBeenCalledExactlyOnceWith(issue.id)
+    await act(async () => root.render(<Harness entries={issues} enabled={false} />))
+    await act(async () => root.render(<Harness entries={issues} />))
     expect(assignmentsApi.list).toHaveBeenCalledTimes(2)
     expect(current?.assignmentsByIssueId[issue.id]).toEqual([assignment])
     await act(async () => root.render(<Harness entries={[]} />))
