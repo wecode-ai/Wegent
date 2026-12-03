@@ -999,6 +999,8 @@ export function createLocalDeliveryApi(
 ): LocalProjectSpaceApi {
   const taskProjects = new Map<string, CloudProjectId>()
   const trackProjectTaskOnce = createProjectTaskTrackingSingleFlight()
+  const myWorkListeners = new Set<() => void>()
+  const notifyMyWorkChanged = () => myWorkListeners.forEach(listener => listener())
   let cachedProjectRecords: LocalLoopItemRecord[] | null = null
   let projectCatalogGeneration = 0
   let projectRecordsRequest: {
@@ -1099,10 +1101,17 @@ export function createLocalDeliveryApi(
       todo,
     })
     taskProjects.set(record.id, projectId)
+    notifyMyWorkChanged()
     return localTask(record)
   }
 
   const api = {
+    subscribeMyWorkChanges(listener: () => void) {
+      myWorkListeners.add(listener)
+      return () => {
+        myWorkListeners.delete(listener)
+      }
+    },
     async adoptPersonalTeam(
       userId: number,
       projectId: string,
@@ -1447,6 +1456,7 @@ export function createLocalDeliveryApi(
         },
       })
       taskProjects.set(record.id, projectId)
+      notifyMyWorkChanged()
       return localTask(record)
     },
     async updateLoopItem(itemId: string, data: Record<string, unknown> & { version: number }) {
@@ -1555,6 +1565,7 @@ export function createLocalDeliveryApi(
         task_id: itemId,
       })
       taskProjects.delete(itemId)
+      notifyMyWorkChanged()
     },
     async listArchivedLoopItems(
       projectId: CloudProjectId,
@@ -1581,6 +1592,7 @@ export function createLocalDeliveryApi(
         task_id: itemId,
       })
       rememberTasks(projectId, records)
+      notifyMyWorkChanged()
       return { items: records.map(record => localTask(record)) }
     },
     async reorderLoopItems(

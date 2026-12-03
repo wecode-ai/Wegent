@@ -106,17 +106,16 @@ export function createRuntimeInteractionsSource(
   initialOptions: InteractionSourceOptions
 ) {
   let context = initialOptions
-  const inbox = createRuntimeInteractionInboxState(context.source?.services, cached)
+  const inbox = createRuntimeInteractionInboxState(context.source?.services)
   let inboxSnapshot = inbox.getSnapshot()
   let issueDiscovery = { ...inboxSnapshot, refresh: inbox.refresh, discover: inbox.discover }
   let stopInbox: (() => void) | undefined
   const cacheKey = `wework.interactions:${accountKey}:pending`
   const acceptancePrefix = `wework.interactions:${accountKey}:accepted:`
   const historyKey = `wework.interactions:${accountKey}:history`
-  const cachedNative = cached.filter(item => !item.sharedRequest)
   let loaded: Record<string, RuntimeInteraction[]> = {}
-  for (const item of cachedNative) (loaded[item.task.key] ??= []).push(item)
-  let inventory: RuntimeTaskReminderItem[] = cachedNative.map(item => item.task)
+  for (const item of cached) (loaded[item.task.key] ??= []).push(item)
+  let inventory: RuntimeTaskReminderItem[] = cached.map(item => item.task)
   let errors: Record<string, string> = {}
   let busy = new Set<string>()
   const inFlight = new Set<string>()
@@ -128,7 +127,6 @@ export function createRuntimeInteractionsSource(
   let reportedOfflineDevices = new Set<string>()
   let loading = false
   let replyNotice: string | null = null
-  let projectCount = { key: historyKey, count: null as number | null }
   let history = readInteractionHistory(historyKey)
   let submitted = new Set(history.filter(item => !item.resolvedIssueQuestion).map(item => item.id))
   const delivered = createStandInRecordStore(`wework.interactions:${accountKey}:delivered`)
@@ -180,12 +178,6 @@ export function createRuntimeInteractionsSource(
     replyNotice = next
     publish()
   }
-  const setProjectCount = (value: SetStateAction<typeof projectCount>) => {
-    const next = update(value, projectCount)
-    if (next === projectCount) return
-    projectCount = next
-    publish()
-  }
   const setHistory = (value: SetStateAction<typeof history>) => {
     const next = update(value, history)
     history = next
@@ -213,12 +205,6 @@ export function createRuntimeInteractionsSource(
     if (next === preferences) return
     preferences = next
     publish()
-  }
-
-  const reportProjectPendingCount = (count: number | null) => {
-    setProjectCount(current =>
-      current.key === historyKey && current.count === count ? current : { key: historyKey, count }
-    )
   }
 
   const registerView = (owner: string, id: string | null) => {
@@ -875,28 +861,11 @@ export function createRuntimeInteractionsSource(
       nativeItems = [...Object.values(loaded).flat(), ...issueDiscovery.items]
     }
     notice = noticeIds.map(id => pending.find(item => item.id === id)).find(Boolean) ?? null
-    const projectItemsSupported = Boolean(
-      context.source?.services?.projectSpaceApis?.local ||
-      context.source?.services?.projectSpaceApis?.cloud
-    )
-    const nextValueInputs = [
-      pending,
-      projectItemsSupported,
-      projectCount,
-      history,
-      errors,
-      issueDiscovery.errors,
-      busy,
-      loading,
-      notice,
-    ]
+    const nextValueInputs = [pending, history, errors, issueDiscovery.errors, busy, loading, notice]
     if (!value || changed(valueInputs, nextValueInputs)) {
       valueInputs = nextValueInputs
       value = {
         pending,
-        projectItemsSupported,
-        pendingProjectCount: projectCount.key === historyKey ? projectCount.count : null,
-        reportProjectPendingCount,
         history,
         errors: { ...errors, ...issueDiscovery.errors },
         busy,

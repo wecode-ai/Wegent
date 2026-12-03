@@ -629,6 +629,7 @@ pub struct RuntimeWorkRpcHandler {
     archived_delete_tx: mpsc::UnboundedSender<RuntimeTaskLink>,
     automation_store: AutomationStore,
     task_store_path: Arc<PathBuf>,
+    issue_store_pool: Arc<crate::task_runtime::LocalTaskStorePool>,
     store: RuntimeWorkStore,
     worktrees: WorktreeManager,
     worktree_reconciliation_state: Arc<AsyncMutex<WorktreeReconciliationState>>,
@@ -712,6 +713,7 @@ struct ActiveCodexTranscriptItems {
     items: Vec<Value>,
     // Keep settled request IDs until the turn ends so replay cannot reopen them.
     user_input_requests: HashMap<String, bool>,
+    guidance_references: HashMap<String, Value>,
 }
 
 #[derive(Clone)]
@@ -1216,6 +1218,7 @@ impl RuntimeWorkRpcHandler {
             archived_delete_tx,
             automation_store,
             task_store_path: Arc::new(LocalTaskStore::default_path()),
+            issue_store_pool: Arc::default(),
             store,
             worktrees,
             worktree_reconciliation_state: Arc::new(AsyncMutex::new(

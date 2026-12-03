@@ -307,14 +307,13 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), TaskRuntimeError> {
 pub(super) fn runtime_query_indexes_are_current(
     connection: &Connection,
 ) -> Result<bool, rusqlite::Error> {
-    connection.query_row(
-        "SELECT count(*) = 6 FROM sqlite_master WHERE type = 'index'
+    let sql = "SELECT count(*) = 6 FROM sqlite_master WHERE type = 'index'
          AND name IN ('ix_loop_items_bound_runtime_task', 'ix_loop_items_unfinished_arrangement_user',
                       'ix_coordination_assignment_attempt', 'ix_stand_in_role_request_root', 'ix_stand_in_role_request_parent',
-                      'ix_loop_items_git_sent_event')",
-        [],
-        |row| row.get(0),
-    )
+                      'ix_loop_items_git_sent_event')";
+    connection
+        .prepare_cached(sql)?
+        .query_row([], |row| row.get(0))
 }
 
 fn ensure_runtime_query_indexes(connection: &Connection) -> Result<(), rusqlite::Error> {
@@ -354,24 +353,24 @@ fn ensure_runtime_query_indexes(connection: &Connection) -> Result<(), rusqlite:
 }
 
 pub(super) fn schema_is_current(connection: &Connection) -> Result<bool, rusqlite::Error> {
-    let migration_table_exists = connection.query_row(
-        "SELECT EXISTS(
+    let migration_table_exists = connection
+        .prepare_cached(
+            "SELECT EXISTS(
             SELECT 1 FROM sqlite_master
             WHERE type = 'table' AND name = 'schema_migrations'
          )",
-        [],
-        |row| row.get::<_, bool>(0),
-    )?;
+        )?
+        .query_row([], |row| row.get::<_, bool>(0))?;
     if !migration_table_exists {
         return Ok(false);
     }
-    connection.query_row(
-        "SELECT EXISTS(
+    connection
+        .prepare_cached(
+            "SELECT EXISTS(
             SELECT 1 FROM schema_migrations WHERE version = ?1
          )",
-        [LOCAL_SCHEMA_VERSION],
-        |row| row.get::<_, bool>(0),
-    )
+        )?
+        .query_row([LOCAL_SCHEMA_VERSION], |row| row.get::<_, bool>(0))
 }
 
 pub(super) fn ensure_default_work_item_project(
@@ -386,8 +385,9 @@ pub(super) fn ensure_default_work_item_project(
 pub(super) fn default_work_item_project_is_current(
     connection: &Connection,
 ) -> Result<bool, rusqlite::Error> {
-    connection.query_row(
-        "SELECT EXISTS(
+    connection
+        .prepare_cached(
+            "SELECT EXISTS(
             SELECT 1 FROM loop_items
             WHERE id = ?1 AND resource_type = 'project'
               AND project_key = ?2
@@ -395,9 +395,11 @@ pub(super) fn default_work_item_project_is_current(
               AND deleted_at IS NULL
               AND json_extract(metadata, '$.system_kind') = 'default_work_items'
          )",
-        params![DEFAULT_WORK_ITEM_PROJECT_ID, DEFAULT_WORK_ITEM_PROJECT_KEY],
-        |row| row.get::<_, bool>(0),
-    )
+        )?
+        .query_row(
+            params![DEFAULT_WORK_ITEM_PROJECT_ID, DEFAULT_WORK_ITEM_PROJECT_KEY],
+            |row| row.get::<_, bool>(0),
+        )
 }
 
 fn repair_default_work_item_project(connection: &Connection) -> Result<(), TaskRuntimeError> {

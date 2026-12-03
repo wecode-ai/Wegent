@@ -284,6 +284,28 @@ fn runtime_notification_preparation_preserves_stand_in_approval_limits() {
 }
 
 #[tokio::test]
+async fn prediction_fork_events_reach_observers_without_entering_runtime_task_routing() {
+    let hub = CodexNotificationHub::new();
+    let mut runtime = hub.subscribe_runtime();
+    let mut observer = hub.subscribe_all();
+    for message in [
+        json!({"method":"thread/started","params":{"thread":{"id":"fork","threadSource":"composer_predictions"}}}),
+        json!({"method":"turn/completed","params":{"threadId":"fork"}}),
+        json!({"method":"thread/closed","params":{"threadId":"fork"}}),
+    ] {
+        hub.send(message.clone()).await;
+        assert_eq!(observer.recv().await.unwrap()["method"], message["method"]);
+    }
+    hub.send(json!({"method":"turn/completed","params":{"threadId":"parent"}}))
+        .await;
+    assert_eq!(
+        runtime.recv().await.unwrap()["params"]["threadId"],
+        "parent"
+    );
+    assert!(hub.prediction_threads.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn runtime_interaction_settlement_joins_the_native_mailbox_in_order() {
     let hub = CodexNotificationHub::new();
     let mut runtime = hub.subscribe_runtime();
