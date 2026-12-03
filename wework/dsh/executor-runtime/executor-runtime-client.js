@@ -255,6 +255,7 @@ export class ExecutorRuntimeClient {
 }
 
 export function executorRequestTimeoutMs(method, defaultTimeoutMs) {
+  if (method === 'executor.plugins.configuration.open') return 27 * 60_000 + 5_000
   const preparesPython =
     method === 'executor.plugin_auth.migrate' ||
     method === 'executor.plugin_auth.run' ||

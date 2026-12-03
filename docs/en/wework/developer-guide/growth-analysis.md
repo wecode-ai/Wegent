@@ -22,6 +22,28 @@ Use only versions that support the relevant events and correlation keys for pair
 
 Segment navigation_link_opened by entry and destination to study return paths. Native denotes completed navigation via the OS link queue; in_app denotes completed navigation via an in-app link. Compare subsequent value actions within the session and repeat use the following week. These events carry no URL, referrer or resource ID and cannot attribute an invitation to an individual sender.
 
+## Guest issue reach
+
+`invited_issue_detail_viewed` records a visible issue detail panel for a guest with detail access, at most once per opening. Reopening can produce another event. Cohort distinct IDs by their first observed guest detail view in a calendar week. Measure the share with a subsequent desktop value action within seven days and compare two consecutive weekly cohorts after both have had seven days of follow-up. Project member invitations and issue guest access are different grants, so sender-side member invitations cannot supply the denominator for this metric.
+
+## Check copy event coverage
+
+Compare successful copies by platform, build version and output kind. Older desktop builds can omit the kind and can attribute copies from shared Markdown surfaces to chat. These kinds cover task-backed main chats, ordinary temporary chats with a task address, and task execution details. Temporary chats without a task address and assistant-only views are excluded. The coverage query retains missing kinds. To measure desktop assistant copy adoption, compare supported builds and restrict the numerator to copies with output_kind equal to assistant_message, code_block or table. Repeated copies are legitimate actions. Distinct IDs measure reach, while raw event counts alone cannot identify duplicate delivery.
+
+For mobile, cohort opted-in, sampled installation IDs by their first observed mobile_app_installed on a supported build. Once each installation has 24 hours of follow-up, measure the fraction with a subsequent successful assistant output copy within 24 hours. Mobile covers full replies and code blocks. Report mobile and desktop separately.
+
+```sql
+SELECT event, properties.app_version AS version, properties.output_kind AS kind,
+       count() AS copies, uniqExact(distinct_id) AS identifiers
+FROM events
+WHERE ((event = 'ai_output_action_completed' AND properties.action = 'copy')
+       OR event = 'mobile_ai_output_copied')
+  AND timestamp >= toStartOfDay(now()) - INTERVAL 7 DAY
+  AND timestamp < toStartOfDay(now())
+GROUP BY event, version, kind
+ORDER BY version, copies DESC
+```
+
 ## Weekly cohort query
 
 Use the following HogQL to count previous-week creators, first-window adopters, repeat adopters and newly observed adopters. Fix the cutoff, timezone and versions for reproducible reports. Include only cohorts with a full observation window.
@@ -33,17 +55,23 @@ SELECT count() AS creators,
        countIf(first_value = 0 AND next_value > 0) AS newly_observed
 FROM (
   SELECT distinct_id,
-         countIf(event = 'conversation_created' AND timestamp < now() - INTERVAL 7 DAY) AS creates,
-         countIf(value_action AND timestamp < now() - INTERVAL 7 DAY) AS first_value,
-         countIf(value_action AND timestamp >= now() - INTERVAL 7 DAY) AS next_value
+         countIf(event = 'conversation_created' AND timestamp < toStartOfDay(now()) - INTERVAL 7 DAY) AS creates,
+         countIf(value_action AND timestamp < toStartOfDay(now()) - INTERVAL 7 DAY) AS first_value,
+         countIf(value_action AND timestamp >= toStartOfDay(now()) - INTERVAL 7 DAY) AS next_value
   FROM (
     SELECT distinct_id, event, timestamp,
            (event = 'delivery_completed' OR (event = 'ai_output_action_completed'
              AND properties.action IN ('copy','apply','run','accept'))) AS value_action
-    FROM events WHERE timestamp >= now() - INTERVAL 14 DAY AND timestamp < now()
+    FROM events WHERE timestamp >= toStartOfDay(now()) - INTERVAL 14 DAY AND timestamp < toStartOfDay(now())
   )
   GROUP BY distinct_id HAVING creates > 0
 )
 ```
 
-For each proposal report the opportunity, affected population, funnel loss, alternative explanations, experiment population, primary outcome and guardrails. Segment by platform, version and first-observed week. Show absolute counts and rates and flag small samples. Use a concurrent control to estimate causal effects. Member invitation events cover sender actions. Recipient activation, acquisition channel, revenue and actual use of delivered material still lack linked evidence.
+For each proposal report the opportunity, affected population, funnel loss, alternative explanations, experiment population, primary outcome and guardrails. Segment by platform, version and first-observed week. Show absolute counts and rates and flag small samples. Use a concurrent control to estimate causal effects. Member invitation events cover sender actions. Recipient activation, acquisition channel, revenue and business acceptance of deliveries still lack linked evidence.
+
+## First-turn entry and delivery content reuse
+
+Desktop new-task submission, launch, acceptance and launch failure events share `entry_point`. The declared execution origin takes precedence (`project_chat`, `board_comment`, `board_task`, `issue_dispatch`, or `project_automation`). Other launches record their creation entry (`composer`, `temporary_chat`, or `project_task`). Group submissions by entry and use distinct `launch_id` values as the denominator. Join successful `conversation_first_turn_settled` outcomes within 24 hours on the same ID. Use mature cohorts, keep missing outcomes separate, and group older builds with missing entries separately.
+
+When a recipient other than the author successfully copies a code block or table using its copy control in a desktop delivery detail, `delivery_content_copied` records only `delivery_correlation_id` and `output_kind` (`code_block` or `table`). Count distinct deliveries copied within seven days of their first recipient view, divided by distinct viewed deliveries with a full observation window. Plain-text and attachment-only deliveries are included in that denominator. This measures one observable reuse action. Business acceptance requires a separate measure.

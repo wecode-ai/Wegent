@@ -473,8 +473,7 @@ export function ProjectCreateFormView({
                       role: 'Developer',
                     },
                   ])
-                  commands.setMemberUserIds([...state.memberUserIds, user.id])
-                  setCollaboratorPickerOpen(false)
+                  commands.setMemberUserIds(current => [...current, user.id])
                 }}
                 onSelectAgent={addAgent}
                 onSelectGroup={importGroup}

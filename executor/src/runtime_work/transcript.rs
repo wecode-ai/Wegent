@@ -263,6 +263,40 @@ fn project_transcript_checked(
     Ok(TranscriptProjection { messages, turns })
 }
 
+/// A parent can stop while a native child continues on its own.
+pub(crate) fn unsettled_children_of_interrupted_turn(turn: &Value) -> HashSet<String> {
+    let mut children = HashSet::new();
+    if !turn_interrupted(turn) {
+        return children;
+    }
+    for raw in turn["items"].as_array().into_iter().flatten() {
+        match item_type(raw).as_str() {
+            "subagentactivity" => {
+                if let Some(id) = string_field(raw, "agentThreadId")
+                    .or_else(|| string_field(raw, "agent_thread_id"))
+                {
+                    if subagent_activity_status(raw) == "streaming" {
+                        children.insert(id);
+                    } else {
+                        children.remove(&id);
+                    }
+                }
+            }
+            "collabagenttoolcall" => {
+                for id in collab_agent_ids(raw) {
+                    if collab_agent_block_status(raw, &id) == "streaming" {
+                        children.insert(id);
+                    } else {
+                        children.remove(&id);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    children
+}
+
 struct TurnTranscriptProjector<'a> {
     messages: &'a mut Vec<Value>,
     normalized_items: Vec<Value>,
@@ -275,6 +309,7 @@ struct TurnTranscriptProjector<'a> {
     completed_at: Option<i64>,
     assistant_status: &'static str,
     assistant_error: Option<String>,
+    child_terminal_statuses: Option<&'a Map<String, Value>>,
     fold_commentary: bool,
     unphased_progress_item_ids: HashSet<String>,
     options: TranscriptBuildOptions,
@@ -286,7 +321,7 @@ struct TurnTranscriptProjector<'a> {
 impl<'a> TurnTranscriptProjector<'a> {
     fn new(
         messages: &'a mut Vec<Value>,
-        turn: &Value,
+        turn: &'a Value,
         turn_index: usize,
         device_id: &'a str,
         workspace_path: &'a str,
@@ -307,6 +342,7 @@ impl<'a> TurnTranscriptProjector<'a> {
             completed_at: turn_completed_at(turn, created_at),
             assistant_status: turn_assistant_status(turn),
             assistant_error: turn_error_message(turn),
+            child_terminal_statuses: turn["childTerminalStatuses"].as_object(),
             fold_commentary: turn_should_fold_commentary(turn),
             unphased_progress_item_ids,
             assistant: AssistantTurnAccumulation::new(file_changes(turn)),
@@ -624,13 +660,7 @@ impl<'a> TurnTranscriptProjector<'a> {
                     object.insert("status".to_owned(), Value::String(status.to_owned()));
                     object.insert(
                         "agent_status".to_owned(),
-                        Value::String(if status == "done" {
-                            "done".to_owned()
-                        } else if status == "error" {
-                            "interrupted".to_owned()
-                        } else {
-                            "running".to_owned()
-                        }),
+                        Value::String(subagent_agent_status(status).to_owned()),
                     );
                 }
             }
@@ -741,6 +771,20 @@ impl<'a> TurnTranscriptProjector<'a> {
     }
 
     fn emit_assistant(&mut self, final_segment: bool) {
+        if let Some(statuses) = self.child_terminal_statuses {
+            for block in &mut self.assistant.blocks {
+                if block["type"] == "subagent" && block["status"] == "streaming" {
+                    if let Some(status) = block["agent_thread_id"]
+                        .as_str()
+                        .and_then(|id| statuses.get(id))
+                        .and_then(Value::as_str)
+                    {
+                        block["agent_status"] = json!(subagent_agent_status(status));
+                        block["status"] = json!(status);
+                    }
+                }
+            }
+        }
         let items = push_accumulated_assistant(
             self.messages,
             &mut self.assistant_segment_index,
@@ -1311,7 +1355,6 @@ fn collab_agent_block_status(item: &Value, agent_id: &str) -> &'static str {
         .and_then(|states| states.get(agent_id));
     let status = state
         .and_then(|state| string_field(state, "status"))
-        .or_else(|| string_field(item, "status"))
         .unwrap_or_default()
         .to_ascii_lowercase();
     if matches!(
@@ -1368,13 +1411,7 @@ fn collab_subagent_block(
     agent_id: &str,
     fallback_timestamp: i64,
 ) -> Value {
-    let status = item
-        .get("agentsStates")
-        .or_else(|| item.get("agents_states"))
-        .and_then(Value::as_object)
-        .and_then(|states| states.get(agent_id))
-        .map(|_| collab_agent_block_status(item, agent_id))
-        .unwrap_or("streaming");
+    let status = collab_agent_block_status(item, agent_id);
     json!({
         "id": format!("subagent-{agent_id}"),
         "type": "subagent",

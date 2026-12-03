@@ -9,8 +9,7 @@ import { useSearchParams } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { parseWeworkHandoff } from './handoff'
-
-const WEWORK_DOWNLOAD_URL = 'https://github.com/wecode-ai/Wegent/releases/latest'
+import { WEWORK_DOWNLOAD_URL } from '@wegent/collaboration/weworkLinks'
 
 function WeworkHandoffContent() {
   const { t } = useTranslation('wework-open')

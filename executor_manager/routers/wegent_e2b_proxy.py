@@ -28,7 +28,10 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from executor_manager.common.config import ROUTE_PREFIX, get_config
-from executor_manager.services.sandbox import get_sandbox_manager
+from executor_manager.services.sandbox import (
+    SandboxExecutionStorageError,
+    get_sandbox_manager,
+)
 from executor_manager.services.sandbox.manager import (
     SandboxLifecycleUnavailable,
     SandboxWorkspaceWriteUnavailable,
@@ -213,6 +216,7 @@ async def proxy_to_sandbox(sandbox_id: str, port: int, path: str, request: Reque
     try:
         # Get sandbox info including metadata
         base_url, sandbox = await _get_sandbox_info(sandbox_id)
+        body = await request.body()
         workspace_write = request.method == "POST" and path in WORKSPACE_WRITE_PATHS
         if not workspace_write:
             await _touch_sandbox_activity(sandbox)
@@ -224,9 +228,6 @@ async def proxy_to_sandbox(sandbox_id: str, port: int, path: str, request: Reque
         logger.info(
             f"[SandboxProxy] Sandbox metadata: task_type={task_type}, is_sandbox={is_sandbox}"
         )
-
-        # Read request body
-        body = await request.body()
 
         # For sandbox tasks, transform the request for executor's task dispatch endpoint
         if is_sandbox and path == "execute" and request.method == "POST":
@@ -527,6 +528,10 @@ async def _proxy_sandbox_execute(
     except json.JSONDecodeError as e:
         logger.error(f"[SandboxProxy] Failed to parse execute request: {e}")
         return _error_response("invalid_request", f"Invalid JSON: {str(e)}")
+    except SandboxExecutionStorageError as exc:
+        return _error_response(
+            "execution_storage_unavailable", str(exc), status_code=503
+        )
     except Exception as e:
         logger.error(f"[SandboxProxy] Sandbox proxy error: {e}")
         return _error_response("proxy_error", str(e))

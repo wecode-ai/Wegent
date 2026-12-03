@@ -329,15 +329,16 @@ impl RuntimeWorkRpcHandler {
         settle_inactive: bool,
     ) {
         let goal_is_active = goal_status.as_deref() == Some("active");
-        self.store.update_task(local_task_id, |link| {
-            if link.goal_status == goal_status {
-                return;
-            }
-            link.goal_status = goal_status;
-            if update_activity_time {
-                link.updated_at = now_ms();
-            }
-        });
+        self.store
+            .update_task_without_snapshot(local_task_id, |link| {
+                if link.goal_status == goal_status {
+                    return;
+                }
+                link.goal_status = goal_status;
+                if update_activity_time {
+                    link.updated_at = now_ms();
+                }
+            });
         if !goal_is_active && settle_inactive {
             self.clear_active_goal_turn(local_task_id);
         }

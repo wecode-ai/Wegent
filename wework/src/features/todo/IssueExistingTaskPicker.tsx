@@ -14,14 +14,21 @@ export interface ExistingIssueTask {
 export function IssueExistingTaskPicker({
   tasks,
   onSelect,
+  open,
+  onOpenChange,
+  loadingTasks = false,
+  taskLoadError = false,
   deviceNamesById,
 }: {
   deviceNamesById?: Readonly<Record<string, string>>
   tasks: ExistingIssueTask[]
   onSelect: (task: ExistingIssueTask) => Promise<void>
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  loadingTasks?: boolean
+  taskLoadError?: boolean
 }) {
   const { t } = useTranslation('common')
-  const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [pending, setPending] = useState(false)
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
@@ -37,7 +44,7 @@ export function IssueExistingTaskPicker({
     setError(null)
     try {
       await onSelect(task)
-      setOpen(false)
+      onOpenChange(false)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('todo.link_existing_failed'))
     } finally {
@@ -50,7 +57,7 @@ export function IssueExistingTaskPicker({
       open={open}
       onOpenChange={next => {
         if (!pending) {
-          setOpen(next)
+          onOpenChange(next)
           setQuery('')
           setError(null)
         }
@@ -99,8 +106,21 @@ export function IssueExistingTaskPicker({
               {t('todo.link_existing_failed')} {error}
             </p>
           )}
-          <div aria-busy={pending} className="min-h-0 max-h-72 overflow-y-auto overscroll-contain">
-            {candidates.length === 0 && (
+          <div
+            aria-busy={pending || loadingTasks}
+            className="min-h-0 max-h-72 overflow-y-auto overscroll-contain"
+          >
+            {taskLoadError && (
+              <p role="alert" className="p-3 text-sm text-destructive">
+                {t('workbench.runtime_work_load_failed')}
+              </p>
+            )}
+            {loadingTasks && (
+              <p role="status" className="p-3 text-sm text-text-muted">
+                {t('workbench.runtime_work_loading')}
+              </p>
+            )}
+            {!loadingTasks && !taskLoadError && candidates.length === 0 && (
               <p role="status" className="p-3 text-sm text-text-muted">
                 {query.trim() ? t('todo.no_existing_tasks') : t('todo.no_available_tasks')}
               </p>

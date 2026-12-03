@@ -6,6 +6,8 @@ sidebar_position: 59
 
 本机安装、卸载、版本更新和完整对账使用账号 HTTP 与本机 IPC，不要求 Device 注册、设备号、Socket 在线或其他设备 ACK。仍需要登录和访问 Backend。本机对话的普通插件命令保留原本机认证路径；托管账号调用使用下面的 Native 插件授权通道。云设备及旧客户端仍走原有 Device／Socket 安全路由。
 
+云 Executor 在应用 Socket 快照前通过 `GET /api/devices/runtime-owner` 验证设备密钥所属的账号。旧 Executor 使用 `POST /api/plugins/local-sync` 的 `probeOnly=true` 请求时，后端仅返回只读探测结果。本机计划和完成回执继续使用会话 JWT。快照应用前的失败以设备原始错误落盘，匹配快照的回执仍须通过代次、范围和插件项校验。
+
 插件租约 TTL 为 180 秒；首次账号元数据初始化的租约边界与切换要求见[插件写入协调](../../wework/developer-guide/plugin-write-coordination.md)。本方案不提供跨租约到期的首次创建唯一性保证。
 
 个人本地插件卸载先撤销配置，再通过原生 `plugin/list` 的 `forceRefetch` 等待在途缓存刷新，最后删除缓存。整个顺序与目录 RPC 共用宿主门控，避免旧配置快照启动的后台复制在成功返回后重建缓存。离线卸载不会启动 Codex，不要求其他对话空闲，也不重启正在执行的对话；活动连接依赖仍按完整插件标识拒绝卸载。

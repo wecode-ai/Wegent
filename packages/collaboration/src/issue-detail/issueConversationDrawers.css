@@ -175,7 +175,7 @@
         .issue-conversation-drawers-embedded
       )
     )
-    > .collaboration-platform-sidebar {
+    .collaboration-platform-sidebar {
     display: none;
   }
 }

@@ -4503,6 +4503,11 @@ def _build_team_runtime_execution_request(
         runtime_model_config=request.runtime_model_config or model_config,
         override_model_name=model_name,
         force_override=force_override,
+        **(
+            {"include_runner_policies": True}
+            if (request.origin or {}).get("type") == "project_coordinator"
+            else {}
+        ),
     )
     _apply_runtime_task_target(execution_request, target)
     _apply_runtime_create_request(execution_request, request)

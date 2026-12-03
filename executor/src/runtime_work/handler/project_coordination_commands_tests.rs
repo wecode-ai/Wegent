@@ -350,3 +350,29 @@ async fn missing_cloud_project_version_never_becomes_a_valid_null_revision() {
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn project_coordinator_accepts_cloud_team_profiles_for_materialization() {
+    let handler = RuntimeWorkRpcHandler::new("runner-a", "/bin/false");
+    let mut profile = crate::runtime_work::handler::stand_in_agent::cloud_agent_profile(&json!({
+        "wegentTeamId": 42,
+        "runtime": "wegent",
+        "executionPolicy": null,
+        "modelPolicy": null
+    }))
+    .unwrap();
+    let normalized = handler
+        .normalize_project_coordinator_agent(profile.clone())
+        .await
+        .unwrap();
+    assert_eq!(normalized["wegentTeamId"], 42);
+    profile["wegentTeamId"] = Value::Null;
+    assert_eq!(
+        handler
+            .normalize_project_coordinator_agent(profile)
+            .await
+            .unwrap_err()
+            .code,
+        "unsupported_runtime"
+    );
+}

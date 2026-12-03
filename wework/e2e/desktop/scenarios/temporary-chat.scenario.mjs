@@ -309,7 +309,7 @@ async function assertProjectMenuAttached(control) {
   return menus[0].height
 }
 
-async function verifyProjectMenuAttachment(control, timeoutMs) {
+export async function verifyProjectMenuAttachment(control, timeoutMs) {
   const triggerSelector = `${ACTIVE_SURFACE} [data-testid="project-work-button"]`
   await control.command('click', triggerSelector)
   await control.command('waitFor', '[data-testid="project-work-menu"]', {
@@ -504,17 +504,7 @@ export function createDesktopScenario({
       if (handleEmptyReplyPrediction(body, response)) return true
       const input = latestModelInputText(body)
       const responseId = `wework-temporary-chat-${Date.now()}`
-      if (filePreview.matchesRequest(body)) {
-        response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
-        response.end(
-          sse([
-            responseCreated(responseId),
-            ...filePreview.responseEvents(body),
-            responseCompleted(responseId),
-          ])
-        )
-        return true
-      }
+      if (filePreview.respond(body, response)) return true
       const match = [
         [RECOVERY_PROMPT, RECOVERY_COMPLETION],
         [LEGACY_PROMPT, LEGACY_COMPLETION],

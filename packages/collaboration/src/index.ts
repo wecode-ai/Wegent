@@ -37,6 +37,7 @@ export * from './project-create'
 export * from './project-manage'
 export * from './project-shell'
 export * from './SharedIssueDetailEditor'
+export { InvitedIssuePanel } from './issue-detail/InvitedIssuePanel'
 export type {
   CommentIssueActions,
   IssueCommentBoardContext,

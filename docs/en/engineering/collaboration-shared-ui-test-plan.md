@@ -25,6 +25,10 @@ neither host may duplicate shared business views.
 
 ## Objective
 
+### Issue saves and read receipts
+
+The Chromium test `issue-read-receipt.spec.ts` interrupts activity read requests while editing a description. It saves the edit, checks the persisted description through the API, and verifies it again after reload. When connectivity returns, the next visibility check acknowledges the activity. Component tests cover skipping Wegent read receipts for GitHub and GitLab Issues.
+
 ### Multiple comment assignment target types
 
 The comment assignment menu shares the Issue property candidates and persistence

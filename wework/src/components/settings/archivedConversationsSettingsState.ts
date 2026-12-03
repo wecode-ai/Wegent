@@ -14,7 +14,7 @@ const archivedBulkDeletedKeys = new Set<string>()
 const archivedBulkDeleteProgressListeners = new Set<BulkDeleteProgressListener>()
 const archivedBulkDeleteDeletedListeners = new Set<BulkDeleteDeletedListener>()
 
-export function beginArchivedCleanup(keys: string[]) {
+export function clearArchivedCleanupFailures(keys: string[]) {
   const previousError = getArchivedCleanupError()
   keys.forEach(key => archivedCleanupFailedKeys.delete(key))
   if (previousError !== getArchivedCleanupError()) {

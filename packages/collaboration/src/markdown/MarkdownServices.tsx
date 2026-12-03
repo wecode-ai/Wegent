@@ -1,4 +1,10 @@
 import { createContext, useContext, type ReactNode } from 'react'
+import type { GeneratedImageArtifact } from '@wegent/chat-core/generated-images'
+
+export type MarkdownOutputKind = 'code_block' | 'table'
+export const MarkdownOutputActionContext = createContext<
+  ((action: 'copy', kind: MarkdownOutputKind) => void) | undefined
+>(undefined)
 
 export interface MarkdownFileOpenOptions {
   lineStart?: number
@@ -11,7 +17,6 @@ export interface MarkdownFileOpenOptions {
 export interface MarkdownServices {
   translate: (key: string, fallback?: string) => string
   copyText: (text: string) => Promise<void>
-  onCopy?: () => void
   openExternalUrl: (url: string) => void | Promise<unknown>
   openAuthorizationUrl?: (url: string) => void | boolean | Promise<unknown>
   navigateTo?: (path: string) => void
@@ -19,6 +24,17 @@ export interface MarkdownServices {
   readLocalFile?: (path: string) => Promise<Blob>
   readMarkdownImage?: (src: string, alt?: string) => Promise<Blob>
   openMarkdownImage?: (src: string, alt?: string) => void | Promise<void>
+  renderMarkdownImage?: (image: {
+    src: string
+    alt?: string
+    title?: string
+    sourceLine?: number
+  }) => ReactNode
+  resolveImageArtifact?: (image: {
+    src: string
+    alt?: string
+    title?: string
+  }) => GeneratedImageArtifact | null | undefined
   resolveImageUrl?: (src: string) => Promise<string>
   renderVisualization?: (part: { file: string; mode?: 'wide'; title?: string }) => ReactNode
   windowMarkdown?: boolean
@@ -60,6 +76,8 @@ export const markdownMessages = {
     'workbench.diagram_retry': '重试',
     'workbench.diagram_full_screen': '全屏查看',
     'code.copy': '复制代码',
+    'code.copied': '代码已复制',
+    'code.failed': '复制失败，请重试',
     'code.wrap_on': '开启自动换行',
     'code.wrap_off': '禁用自动换行',
   },
@@ -96,6 +114,8 @@ export const markdownMessages = {
     'workbench.diagram_retry': 'Retry',
     'workbench.diagram_full_screen': 'Full screen',
     'code.copy': 'Copy code',
+    'code.copied': 'Code copied',
+    'code.failed': 'Copy failed, try again',
     'code.wrap_on': 'Enable word wrap',
     'code.wrap_off': 'Disable word wrap',
   },

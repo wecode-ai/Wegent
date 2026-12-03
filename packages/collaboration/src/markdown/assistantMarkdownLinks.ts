@@ -211,8 +211,9 @@ export function localPathFromMarkdownImageSrc(src: string): string {
   if (!src.startsWith('file://')) return src
 
   try {
-    const pathname = decodeURIComponent(new URL(src).pathname)
-    return normalizeMarkdownDrivePath(pathname)
+    const url = new URL(src)
+    const pathname = decodeURIComponent(url.pathname)
+    return url.hostname ? `//${url.hostname}${pathname}` : normalizeMarkdownDrivePath(pathname)
   } catch {
     return src
   }

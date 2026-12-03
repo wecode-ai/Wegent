@@ -181,7 +181,12 @@ export async function createDesktopScenario(options) {
   let passed = false
   let modelRequests = 0
   const continuity = createUpgradeConversationContinuity(() => control, workbenchReadyTimeoutMs)
-  const goalContinuity = createUpgradeGoalContinuity(pair, () => control, workbenchReadyTimeoutMs)
+  const goalContinuity = createUpgradeGoalContinuity(
+    pair,
+    () => control,
+    workbenchReadyTimeoutMs,
+    executorHome
+  )
   const team =
     checkpoint === 'app-rollback' &&
     pair.to.teamAssignmentProtocol === 1 &&
@@ -597,9 +602,13 @@ export async function createDesktopScenario(options) {
       }
       const readyCount = control.readyCount
       await writerWait.beforeRestart(workspace)
-      goalContinuity.beforeRestart()
+      const captureStoppedQueue = await goalContinuity.beforeRestart()
       await control.command('click', '[data-testid="app-update-restart-confirm"]')
-      await writerWait.afterRestart(root, () => goalContinuity.assertStopped())
+      await writerWait.afterRestart(
+        root,
+        () => goalContinuity.assertStopped(),
+        verifiesFailedActivation ? undefined : captureStoppedQueue
+      )
       if (verifiesFailedActivation && !pair.from.readableDataSchemas.includes(pair.to.dataSchema))
         await confirmUpgradeRecovery(root, workbenchReadyTimeoutMs)
       await control.awaitReadyAfter(readyCount, workbenchReadyTimeoutMs)
@@ -688,7 +697,7 @@ export async function createDesktopScenario(options) {
         timeoutMs: workbenchReadyTimeoutMs,
       })
       const beforeRequests = modelRequests
-      await goalContinuity.verifyResumed('upgrade')
+      await goalContinuity.verifyResumed('upgrade', preparedTarget.resources)
       if (checkpoint === 'app-rollback')
         await assertPackagedTeamProtocol(preparedTarget.resources, pair.to.teamAssignmentProtocol)
       if (team) await team.upgrade()

@@ -592,7 +592,8 @@ if ! sed -n '/^  executor-e2e-tests:/,/^  platform-e2e-summary:/p' \
   fail "Executor E2E must run Playwright from the immutable dependency image"
 fi
 
-executor_runtime_download="$(sed -n '/name: Download fork Executor E2E runtime/,/name: Restore fork Executor E2E runtime/p' "$workflow_dir/e2e-tests.yml")"
+executor_runtime_download="$(sed -n '/^  executor-e2e-tests:/,/^  platform-e2e-summary:/p' "$workflow_dir/e2e-tests.yml" |
+  sed -n '/name: Download Backend Rust E2E runtime/,/name: Restore fork Executor E2E runtime/p')"
 # GitHub expressions are matched literally in workflow source.
 # shellcheck disable=SC2016
 if ! grep -Fq '.github/scripts/download-actions-artifact.sh' <<<"$executor_runtime_download" ||

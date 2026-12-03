@@ -20,6 +20,10 @@ impl Default for ReadBudget {
 }
 
 impl ReadBudget {
+    pub(crate) fn catalog() -> Self {
+        Self::new(Duration::from_secs(10))
+    }
+
     pub(crate) fn new(duration: Duration) -> Self {
         Self {
             deadline: Instant::now() + duration,

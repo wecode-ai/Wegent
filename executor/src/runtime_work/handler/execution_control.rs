@@ -102,30 +102,36 @@ fn complete_local_execution_link(
 }
 
 impl RuntimeWorkRpcHandler {
-    pub(super) fn stop_preparing_turn_before_send_gate(
+    pub(super) async fn stop_preparing_turn_before_send_gate(
         &self,
         task_id: &str,
         role_attempt: Option<u64>,
     ) -> Result<bool, AppIpcError> {
-        let mut preparing = self
-            .preparing_turns
-            .lock()
-            .expect("preparation map poisoned");
-        let Some(preparation) = preparing.get_mut(task_id) else {
-            return Ok(false);
+        let (owner, recheck) = {
+            let mut preparing = self
+                .preparing_turns
+                .lock()
+                .expect("preparation map poisoned");
+            let Some(preparation) = preparing.get_mut(task_id) else {
+                return Ok(false);
+            };
+            self.check_role_stop_attempt(task_id, role_attempt)?;
+            let mut active = self
+                .active_local_executions
+                .lock()
+                .expect("active local execution map poisoned");
+            preparation.cancellation_requested = true;
+            if let Some(control) = active.get_mut(task_id) {
+                request_execution_stop(control);
+            }
+            (
+                preparation.owner_request.clone(),
+                preparation.quota_recheck_key.clone(),
+            )
         };
-        self.check_role_stop_attempt(task_id, role_attempt)?;
-        let owner = preparation.owner_request.clone();
-        let mut active = self
-            .active_local_executions
-            .lock()
-            .expect("active local execution map poisoned");
-        preparation.cancellation_requested = true;
-        if let Some(control) = active.get_mut(task_id) {
-            request_execution_stop(control);
+        if let Some(key) = recheck {
+            self.cancel_reserved_quota_recheck(key).await?;
         }
-        drop(active);
-        drop(preparing);
         if let Some(owner) = owner {
             self.cancel_stand_in_owner_request(task_id, &owner)?;
         }
@@ -139,6 +145,7 @@ impl RuntimeWorkRpcHandler {
             session,
             journal_session,
             command: command_id,
+            reservation_owner,
             platform: platform_task,
             run: prepare,
         } = shell;
@@ -152,6 +159,7 @@ impl RuntimeWorkRpcHandler {
             journal_session,
             generation,
             command_id,
+            reservation_owner,
         ));
         let run = prepare(generation, cancel_rx, guard.clone());
         tokio::spawn(async move {
@@ -478,11 +486,20 @@ impl RuntimeWorkRpcHandler {
         true
     }
 
-    pub(super) fn fail_local_task_execution_start(&self, local_task_id: &str, error: &AppIpcError) {
-        self.store.update_task(local_task_id, |link| {
-            apply_local_task_failure(link, error);
-        });
-        self.record_stand_in_completion_outbox(local_task_id, "failed");
+    pub(super) fn fail_local_task_execution_start(
+        &self,
+        local_task_id: &str,
+        error: &AppIpcError,
+        owner: Option<ReservationOwner>,
+    ) {
+        if self
+            .with_reservation_owner(local_task_id, owner, || {
+                self.retain_failed_runtime_task(local_task_id, error);
+            })
+            .is_none()
+        {
+            return;
+        }
         log_executor_event(
             "runtime work turn start failed",
             &[
@@ -493,7 +510,9 @@ impl RuntimeWorkRpcHandler {
         let handler = self.clone();
         let local_task_id = local_task_id.to_owned();
         tokio::spawn(async move {
-            handler.finish_scheduled_turn(&local_task_id).await;
+            handler
+                .finish_owned_scheduled_turn(&local_task_id, owner)
+                .await;
         });
     }
 
@@ -710,6 +729,30 @@ impl RuntimeWorkRpcHandler {
         thread_id: Option<String>,
         status: &str,
     ) -> bool {
+        self.finish_local_task_with_update(local_task_id, execution_id, status, |link| {
+            complete_local_execution_link(link, thread_id, status);
+        })
+    }
+
+    pub(super) fn finish_recovered_local_task(
+        &self,
+        local_task_id: &str,
+        execution_id: u64,
+        thread_id: Option<String>,
+        status: &str,
+    ) -> bool {
+        self.finish_local_task_with_update(local_task_id, execution_id, status, |link| {
+            settle_local_execution_link(link, thread_id, status);
+        })
+    }
+
+    fn finish_local_task_with_update(
+        &self,
+        local_task_id: &str,
+        execution_id: u64,
+        status: &str,
+        update: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> bool {
         let mut active = self
             .active_local_executions
             .lock()
@@ -721,7 +764,7 @@ impl RuntimeWorkRpcHandler {
             return false;
         }
         let updated = self.store.update_task(local_task_id, |link| {
-            complete_local_execution_link(link, thread_id, status);
+            update(link);
             active.remove(local_task_id);
             // Publish completion before releasing its claim, but release before any telemetry I/O.
             drop(active);

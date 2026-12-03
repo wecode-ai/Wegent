@@ -1,6 +1,8 @@
 import { waitForNewTaskRow, waitForSnapshot } from './conversation-layout.mjs'
 
 import {
+  activeTranscriptSelector,
+  assertConversationTextOrder,
   assertConversationTextNotDuplicated,
   assertConversationTextOccurrences,
   ensurePlanMode,
@@ -204,6 +206,8 @@ async function getSelectedSupervisorModel(control) {
 }
 
 async function verifyActiveGoalIdleUnreadLifecycle({
+  newChatSelector = '[data-testid="new-chat-button"]',
+  verifyTaskOwner,
   composerSelector,
   control,
   executorLogPath,
@@ -216,7 +220,7 @@ async function verifyActiveGoalIdleUnreadLifecycle({
       testId.startsWith('runtime-local-task-row-')
     )
   )
-  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('click', newChatSelector)
   await waitForBlankConversation(control, composerSelector)
   await selectE2EModel(control)
   await control.command('click', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="add-context-button"]`)
@@ -231,6 +235,7 @@ async function verifyActiveGoalIdleUnreadLifecycle({
     'WEWORK_DESKTOP_E2E_GOAL_IDLE'
   )
   const goalTaskId = goalTaskRowTestId.replace('runtime-local-task-row-', '')
+  await verifyTaskOwner?.(goalTaskId)
   const goalUnreadTestId = `runtime-local-task-unread-dot-${goalTaskId}`
   const goalRunningTestId = `runtime-local-task-running-${goalTaskId}`
   const goalDotTestId = `runtime-local-task-goal-dot-${goalTaskId}`
@@ -635,10 +640,16 @@ async function verifyActiveGoalIdleUnreadLifecycle({
   await verifyGoalDraftNavigation({ composerSelector, control, taskRowTestId: goalTaskRowTestId })
 }
 
-async function verifyBusyTurnGoalHandoff({ composerSelector, control, executorLogPath }) {
+async function verifyBusyTurnGoalHandoff({
+  newChatSelector = '[data-testid="new-chat-button"]',
+  verifyTaskOwner,
+  composerSelector,
+  control,
+  executorLogPath,
+}) {
   control.setScenario('goal_busy_handoff')
   const executorLogOffset = (await readFile(executorLogPath, 'utf8').catch(() => '')).length
-  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('click', newChatSelector)
   await waitForBlankConversation(control, composerSelector)
   await selectE2EModel(control)
   await ensurePlanMode(control)
@@ -663,6 +674,7 @@ async function verifyBusyTurnGoalHandoff({ composerSelector, control, executorLo
     'The busy Goal handoff did not expose its runtime task ID'
   )
   const goalTaskId = runningDebugSnapshot.workbench?.currentRuntimeTask?.taskId
+  await verifyTaskOwner?.(goalTaskId)
   assert.ok(goalTaskId, 'The busy Goal handoff did not expose its runtime task ID')
   const goalTaskRowTestId = `runtime-local-task-row-${goalTaskId}`
   const goalRunningTestId = `runtime-local-task-running-${goalTaskId}`
@@ -763,7 +775,13 @@ async function assertNoTaskCompletionNotification(control, selector, message) {
   })
 }
 
-async function verifyTaskSupervisorLifecycle({ composerSelector, control, readRuntimeTask }) {
+async function verifyTaskSupervisorLifecycle({
+  newChatSelector = '[data-testid="new-chat-button"]',
+  verifyTaskOwner,
+  composerSelector,
+  control,
+  readRuntimeTask,
+}) {
   await ensureExperimentalFeaturesEnabled(control)
   control.setScenario('supervisor')
   const taskRowsBeforeSupervisor = new Set(
@@ -771,7 +789,7 @@ async function verifyTaskSupervisorLifecycle({ composerSelector, control, readRu
       testId.startsWith('runtime-local-task-row-')
     )
   )
-  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('click', newChatSelector)
   await waitForBlankConversation(control, composerSelector)
   await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL)
   await control.command('click', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="add-context-button"]`)
@@ -821,6 +839,7 @@ async function verifyTaskSupervisorLifecycle({ composerSelector, control, readRu
     'WEWORK_DESKTOP_E2E_SUPERVISOR'
   )
   const supervisorTaskId = supervisorTaskRowTestId.replace('runtime-local-task-row-', '')
+  await verifyTaskOwner?.(supervisorTaskId)
   const runningSelector = `[data-testid="runtime-local-task-running-${supervisorTaskId}"]`
   const notificationSelector = `[data-testid="wework-notification-task-${supervisorTaskId}"]`
   await waitForSnapshot(
@@ -1360,6 +1379,8 @@ function releaseGoalRestartTask(control, taskId, blockerTaskId) {
 }
 
 async function verifyCloudGoalRestartRecoveryLifecycle({
+  newChatSelector = '[data-testid="new-chat-button"]',
+  verifyTaskOwner,
   composerSelector,
   control,
   executorProcessId,
@@ -1371,7 +1392,7 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
       testId.startsWith('runtime-local-task-row-')
     )
   )
-  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('click', newChatSelector)
   await waitForBlankConversation(control, composerSelector)
   await selectE2EModel(control)
   await control.command('click', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="add-context-button"]`)
@@ -1391,6 +1412,7 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
     'WEWORK_DESKTOP_E2E_GOAL_RESTART'
   )
   const goalTaskId = goalTaskRowTestId.replace('runtime-local-task-row-', '')
+  await verifyTaskOwner?.(goalTaskId)
   const goalUnreadTestId = `runtime-local-task-unread-dot-${goalTaskId}`
   const goalRunningTestId = `runtime-local-task-running-${goalTaskId}`
   await withTimeout(
@@ -1405,6 +1427,12 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
     'The cloud Goal was not visibly running before Wework restarted'
   )
 
+  const draft = 'Unsent follow-up to the cloud Goal'
+  await control.command('fill', composerSelector, { value: draft })
+  await control.command('waitFor', composerSelector, {
+    text: draft,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   await control.command('click', '[data-testid="new-chat-button"]')
   await waitForBlankConversation(control, composerSelector)
   assert.equal(
@@ -1412,7 +1440,7 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
     true,
     'The cloud executor was not alive before Wework restarted'
   )
-  await restartDesktopApp()
+  await restartDesktopApp({ forceStop: true })
   assert.equal(
     processIsAlive(executorProcessId),
     true,
@@ -1437,20 +1465,30 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
     control,
     snapshot =>
       snapshot.testIds.includes('goal-status-bar') &&
-      snapshot.testIds.includes('pause-response-button') &&
+      snapshot.testIds.includes('send-mode-menu-button') &&
       snapshotHasAssistantActivity(snapshot) &&
-      !snapshot.testIds.includes('send-message-button') &&
       snapshot.text.includes(GOAL_RESTART_INITIAL_TEXT),
     'Wework did not reconnect to the running cloud Goal after restart',
     WORKBENCH_READY_TIMEOUT_MS,
     ACTIVE_WORKBENCH_SELECTOR
   )
+  await control.command('waitFor', composerSelector, {
+    text: draft,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(await control.command('getValue', composerSelector), draft)
+  await control.command('fill', composerSelector, { value: '' })
+  await control.command('waitFor', '[data-testid="pause-response-button"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   const runningDebugSnapshot = await waitForWorkbenchDebugState(
     control,
     snapshot =>
       snapshot.workbench?.currentRuntimeTask?.taskId === goalTaskId &&
       snapshot.workbench?.lifecycleCurrentTaskRunning === true &&
-      snapshot.pane?.goal?.status === 'active',
+      snapshot.pane?.goal?.status === 'active' &&
+      snapshot.workbench?.activeLifecycle?.goalStatus === 'active',
     'The running cloud Goal did not finish hydrating after Wework restarted'
   )
   assert.equal(
@@ -1486,6 +1524,23 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
     DEFAULT_STEP_TIMEOUT_MS,
     ACTIVE_WORKBENCH_SELECTOR
   )
+  await waitForWorkbenchDebugState(
+    control,
+    snapshot =>
+      snapshot.workbench?.currentRuntimeTask?.taskId === goalTaskId &&
+      snapshot.workbench?.activeLifecycle?.task?.goalStatus === 'complete' &&
+      snapshot.workbench?.activeLifecycle?.task?.goalExecutionStatus === null &&
+      snapshot.pane?.goal === null,
+    'The completed cloud Goal must release autonomous execution and clear the active pane Goal'
+  )
+  await assertConversationTextOccurrences(control, {
+    [GOAL_RESTART_INITIAL_TEXT]: 1,
+    [GOAL_RESTART_COMPLETION_TEXT]: 1,
+  })
+  assertConversationTextOrder(await control.command('getText', activeTranscriptSelector()), [
+    GOAL_RESTART_INITIAL_TEXT,
+    GOAL_RESTART_COMPLETION_TEXT,
+  ])
 }
 
 export {

@@ -1,9 +1,29 @@
+import { availableParallelism, loadavg } from 'node:os'
+import { withTimeout } from '../e2e/desktop/modules/shared.mjs'
+
 const nativeCpuFrameCategories = new Map([
   ['(root)', 'root'],
   ['(program)', 'program'],
   ['(idle)', 'idle'],
   ['(garbage collector)', 'gc'],
 ])
+
+export async function readRendererCpuDiagnostics(command) {
+  const system = { availableParallelism: availableParallelism(), loadAverage: loadavg() }
+  try {
+    const { metrics } = await withTimeout(
+      command('Performance.getMetrics'),
+      2000,
+      'The renderer did not report CPU diagnostics'
+    )
+    return {
+      system,
+      renderer: Object.fromEntries(metrics.map(({ name, value }) => [name, value])),
+    }
+  } catch {
+    return { system, rendererMetricsUnavailable: true }
+  }
+}
 
 function rendererCpuFrame(frame = {}, rendererOrigin) {
   let asset

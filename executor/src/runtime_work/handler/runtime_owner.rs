@@ -1,5 +1,6 @@
 //! Shared connected-account verification and runtime owner selectors.
 use super::*;
+use crate::agents::backend_url::backend_identity_path;
 use sha2::{Digest, Sha256};
 
 pub(super) fn connection_owner_key(connection: &ConnectionConfig) -> [u8; 32] {
@@ -67,7 +68,11 @@ impl RuntimeWorkRpcHandler {
         let mut request = client
             .request(
                 method,
-                format!("{}/api{path}", connection.backend_url.trim_end_matches('/')),
+                crate::agents::runtime_capabilities::api_url(
+                    &connection.backend_url,
+                    &format!("/api{path}"),
+                )
+                .map_err(|error| AppIpcError::new("invalid_configuration", error))?,
             )
             .bearer_auth(&connection.auth_token)
             .timeout(Duration::from_secs(10));
@@ -108,6 +113,16 @@ impl RuntimeWorkRpcHandler {
         if !response.status().is_success() {
             let status = response.status();
             let reason = response.json::<Value>().await.ok();
+            let detail = reason.as_ref().and_then(|body| body["detail"].as_str());
+            if status == reqwest::StatusCode::NOT_FOUND
+                && path.starts_with("/v1/assistant-shares/")
+                && detail == Some("Assistant share not found")
+            {
+                return Err(AppIpcError::new(
+                    "assistant_share_unavailable",
+                    "This assistant share is no longer available",
+                ));
+            }
             let version_conflict = method == reqwest::Method::PATCH
                 && status == reqwest::StatusCode::CONFLICT
                 && reason
@@ -116,10 +131,7 @@ impl RuntimeWorkRpcHandler {
                     .and_then(Value::as_str)
                     == Some("version_conflict");
             // Only known server messages are safe to include in diagnostics.
-            let reason = match (
-                version_conflict,
-                reason.as_ref().and_then(|body| body["detail"].as_str()),
-            ) {
+            let reason = match (version_conflict, detail) {
                 (true, _) => "version_conflict",
                 (_, Some("Stand-in conversations require an active owned device")) => {
                     "active_owned_device_required"
@@ -179,7 +191,7 @@ impl RuntimeWorkRpcHandler {
             Self::runtime_http_on(
                 connection,
                 reqwest::Method::GET,
-                "/devices/runtime-owner",
+                backend_identity_path(&connection.auth_token),
                 None,
             )
             .await?["id"]
@@ -206,7 +218,7 @@ impl RuntimeWorkRpcHandler {
             let identity = Self::runtime_http_on(
                 &connection,
                 reqwest::Method::GET,
-                "/devices/runtime-owner",
+                backend_identity_path(&connection.auth_token),
                 None,
             )
             .await?;
@@ -221,8 +233,13 @@ impl RuntimeWorkRpcHandler {
                     )
                 })?
         } else if needs_identity {
-            let identity =
-                Self::runtime_http_on(&connection, reqwest::Method::GET, "/users/me", None).await?;
+            let identity = Self::runtime_http_on(
+                &connection,
+                reqwest::Method::GET,
+                backend_identity_path(&connection.auth_token),
+                None,
+            )
+            .await?;
             discovered_name = connection_user_name(&identity);
             connection
                 .authenticated_user_id

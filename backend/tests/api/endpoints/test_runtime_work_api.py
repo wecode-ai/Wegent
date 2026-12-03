@@ -272,12 +272,15 @@ def test_create_runtime_task_rejects_team_on_old_request_version(
 
 @pytest.mark.parametrize("new_session", [True, False])
 @pytest.mark.parametrize("team_id", [42, None])
+@pytest.mark.parametrize("use_device_key", [False, True])
 def test_materialize_runtime_task_returns_v2_executor_payload(
     test_client,
     test_token,
     monkeypatch,
     new_session,
     team_id,
+    use_device_key,
+    test_api_key,
 ) -> None:
     from app.api.endpoints import runtime_work
 
@@ -311,7 +314,7 @@ def test_materialize_runtime_task_returns_v2_executor_payload(
 
     response = test_client.post(
         "/api/runtime-work/materialize",
-        headers=_auth_headers(test_token),
+        headers=_auth_headers(test_api_key[0] if use_device_key else test_token),
         json={
             "schemaVersion": 3 if team_id else 2,
             "wegentTeamId": team_id,
@@ -1351,3 +1354,111 @@ def test_archive_runtime_task_rejects_non_boolean_cleanup(
     )
     assert response.status_code == 422
     service.assert_not_awaited()
+
+
+def test_runtime_send_device_key_requires_im_question_answer_and_rejects_invalid_key(
+    test_client, test_db, test_user, monkeypatch
+):
+    from app.api.endpoints import runtime_work
+    from app.services.api_key_service import create_api_key_for_remote_device
+
+    _, device_key = create_api_key_for_remote_device(
+        test_db, test_user.id, test_user.user_name
+    )
+    service = AsyncMock(
+        return_value={
+            "accepted": True,
+            "taskId": "task-1",
+            "turnId": "turn-2",
+        }
+    )
+    monkeypatch.setattr(
+        runtime_work.runtime_work_service, "send_runtime_message", service
+    )
+
+    payload = {
+        "address": {"deviceId": "device-1", "taskId": "task-1"},
+        "message": "Continue",
+    }
+
+    # Device key without imQuestionAnswer is forbidden.
+    forbidden = test_client.post(
+        "/api/runtime-work/send",
+        headers=_auth_headers(device_key),
+        json=payload,
+    )
+    assert forbidden.status_code == 403
+    assert forbidden.json()["detail"] == "Device keys require an IM question answer"
+    service.assert_not_awaited()
+
+    # Invalid device key returns 401.
+    unauthorized = test_client.post(
+        "/api/runtime-work/send",
+        headers=_auth_headers("wg-invalid-device-key"),
+        json={
+            **payload,
+            "imQuestionAnswer": {"replyToken": "tok-1", "questionId": "q-1"},
+        },
+    )
+    assert unauthorized.status_code == 401
+    assert unauthorized.json()["detail"] == "Invalid or expired API key"
+    service.assert_not_awaited()
+
+    # Valid device key with imQuestionAnswer passes through with the key owner's id.
+    allowed = test_client.post(
+        "/api/runtime-work/send",
+        headers=_auth_headers(device_key),
+        json={
+            **payload,
+            "imQuestionAnswer": {"replyToken": "tok-1", "questionId": "q-1"},
+        },
+    )
+    assert allowed.status_code == 200
+    assert allowed.json()["accepted"] is True
+    assert service.await_args.kwargs["user_id"] == test_user.id
+    assert (
+        service.await_args.kwargs["request"].im_question_answer.reply_token == "tok-1"
+    )
+    assert service.await_args.kwargs["request"].im_question_answer.question_id == "q-1"
+
+
+def test_devices_online_accepts_valid_device_key_and_rejects_invalid_key(
+    test_client, test_db, test_user, monkeypatch
+):
+    from app.api.endpoints import devices as devices_endpoint
+    from app.services.api_key_service import create_api_key_for_remote_device
+
+    _, device_key = create_api_key_for_remote_device(
+        test_db, test_user.id, test_user.user_name
+    )
+    online_mock = AsyncMock(
+        return_value=[
+            {
+                "id": 1,
+                "device_id": "cloud-dev-1",
+                "name": "Cloud Device",
+                "status": "online",
+            }
+        ]
+    )
+    monkeypatch.setattr(
+        devices_endpoint.device_service, "get_online_devices", online_mock
+    )
+
+    ok_response = test_client.get(
+        "/api/devices/online",
+        headers=_auth_headers(device_key),
+    )
+    assert ok_response.status_code == 200
+    body = ok_response.json()
+    assert body["total"] == 1
+    assert body["items"][0]["device_id"] == "cloud-dev-1"
+    online_mock.assert_awaited_once()
+    assert online_mock.await_args.args[1] == test_user.id
+
+    bad_response = test_client.get(
+        "/api/devices/online",
+        headers=_auth_headers("wg-invalid-device-key"),
+    )
+    assert bad_response.status_code == 401
+    assert bad_response.json()["detail"] == "Invalid or expired API key"

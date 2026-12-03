@@ -1,6 +1,7 @@
 import { isElectronRuntime } from './runtime-environment'
 import { navigateTo } from './navigation'
 import { getPlatform } from './platform'
+import { requestDesktopSidebarToggle } from '@/components/layout/useDesktopSidebarCollapsed'
 
 export const OPEN_TERMINAL_COMMAND = 'openTerminal'
 export const OPEN_SETTINGS_COMMAND = 'openSettings'
@@ -222,12 +223,17 @@ export function dispatchGoForwardShortcut() {
 }
 
 export function dispatchToggleSidebarShortcut() {
-  const toggleButton = document.querySelector<HTMLButtonElement>(
-    '[data-testid="collapse-sidebar-button"], [data-testid="expand-sidebar-button"]'
+  if (requestDesktopSidebarToggle()) return
+  const toggleButton = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-sidebar-toggle]')
+  ).find(
+    button =>
+      !button.disabled &&
+      !button.closest('[inert], [aria-hidden="true"]') &&
+      button.getClientRects().length > 0 &&
+      getComputedStyle(button).visibility === 'visible'
   )
-  if (toggleButton && !toggleButton.disabled) {
-    toggleButton.click()
-  }
+  toggleButton?.click()
 }
 
 export function dispatchToggleSidePanelShortcut() {

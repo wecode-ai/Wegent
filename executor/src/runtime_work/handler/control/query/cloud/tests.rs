@@ -40,7 +40,7 @@ fn cloud_query_keeps_active_pages_when_archived_history_is_denied() {
 }
 
 #[test]
-fn cloud_search_matches_workspace_titles_and_history_without_extra_matches() {
+fn cloud_search_selects_one_field_and_returns_a_content_locator() {
     use crate::runtime_work::handler::tests::ScalarEnv;
     let _lock = crate::test_env::lock();
     tokio::runtime::Builder::new_current_thread()
@@ -57,11 +57,10 @@ fn cloud_search_matches_workspace_titles_and_history_without_extra_matches() {
                     {"id":126,"client_origin":"wework","title":"Unrelated"}
                 ]})) }))
                 .route("/api/tasks/{id}", axum::routing::get(|axum::extract::Path(id): axum::extract::Path<i64>| async move {
-                    assert!(id == 125 || id == 126, "Metadata matches must not need a history read");
                     axum::Json(json!({"id":id,"client_origin":"wework","subtasks":[]}))
                 }))
                 .route("/api/subtasks", axum::routing::get(|axum::extract::Query(params): axum::extract::Query<HashMap<String,String>>| async move {
-                    let items = if params["task_id"] == "125" {json!([{"id":1,"role":"ASSISTANT","result":"alpha history"}])} else {json!([])};
+                    let items = if params["task_id"] == "125" {json!([{"id":1,"message_id":1,"role":"ASSISTANT","result":"alpha history"}])} else {json!([])};
                     axum::Json(json!({"total":items.as_array().unwrap().len(),"items":items}))
                 }));
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -71,9 +70,17 @@ fn cloud_search_matches_workspace_titles_and_history_without_extra_matches() {
             let mut context = crate::runtime_work::handler::control::tests::context("caller");
             context.request.backend_url = Some(backend);
             context.request.auth_token = Some("synthetic-token".into());
-            let result = handler.control_cloud_query(&context, "search_conversations", &json!({"query":"ALPHA"}), ReadBudget::default()).await.unwrap();
+            let result = handler.control_cloud_query(&context, "search_conversations", &json!({"query":"ALPHA","match_by":"content"}), ReadBudget::default()).await.unwrap();
             let ids: HashSet<_> = result["items"].as_array().unwrap().iter().map(|item| item["conversation_id"].as_str().unwrap()).collect();
-            assert_eq!(ids, HashSet::from(["cloudconv_123", "cloudconv_124", "cloudconv_125"]));
+            assert_eq!(ids, HashSet::from(["cloudconv_125"]));
+            let by_name = handler.control_cloud_query(&context, "search_conversations",
+                &json!({"query":"ALPHA","match_by":"name"}), ReadBudget::default()).await.unwrap();
+            assert_eq!(by_name["items"].as_array().unwrap().len(), 1);
+            assert_eq!(by_name["items"][0]["conversation_id"],"cloudconv_124");
+            let locator = &result["items"][0]["match"];
+            let page = handler.control_cloud_read(&context, "read_conversation",
+                &json!({"conversation_id":"cloudconv_125","count":1,"cursor":locator["cursor"]})).await.unwrap();
+            assert_eq!(page["messages"][0]["content"],"alpha history");
             assert_eq!(result["coverage"]["authorized_index_complete"], true);
             server.abort();
         });

@@ -5,7 +5,7 @@
 import asyncio
 from contextlib import nullcontext
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -65,6 +65,9 @@ async def test_touch_sandbox_activity_rejects_a_terminated_runtime(mocker):
     sandbox.sandbox_id = "1385"
 
     mocker.patch.object(wegent_e2b_proxy, "get_sandbox_manager", return_value=manager)
+    mocker.patch.object(
+        wegent_e2b_proxy, "_get_sandbox_info", return_value=("http://sandbox", sandbox)
+    )
 
     with pytest.raises(HTTPException) as exc_info:
         await wegent_e2b_proxy._touch_sandbox_activity(sandbox)
@@ -104,7 +107,7 @@ async def test_process_start_returns_connect_error(
     """The SDK reads the error code and message from the HTTP response root."""
     app = FastAPI()
     app.include_router(wegent_e2b_proxy.router)
-    sandbox = SimpleNamespace(metadata={"task_type": "sandbox"})
+    sandbox = SimpleNamespace(sandbox_id="sandbox-1", metadata={"task_type": "sandbox"})
     upstream_client = mocker.AsyncMock()
     upstream_client.__aenter__.return_value = upstream_client
     upstream_client.request.side_effect = upstream_error("")
@@ -114,7 +117,13 @@ async def test_process_start_returns_connect_error(
         "_get_sandbox_info",
         new=mocker.AsyncMock(return_value=("http://sandbox:8080", sandbox)),
     )
-    mocker.patch.object(wegent_e2b_proxy, "_touch_sandbox_activity")
+    mocker.patch.object(
+        wegent_e2b_proxy,
+        "get_sandbox_manager",
+        return_value=SimpleNamespace(
+            refresh_sandbox_activity=AsyncMock(return_value=(sandbox, None))
+        ),
+    )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://manager"
     ) as client:

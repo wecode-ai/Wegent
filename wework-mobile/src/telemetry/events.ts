@@ -56,6 +56,9 @@ export type MobileAnalyticsEventMap = {
   mobile_screen_viewed: {
     screen: MobileScreen
   }
+  mobile_ai_output_copied: {
+    output_kind: 'assistant_message' | 'code_block'
+  }
   mobile_task_started: {
     execution_target: MobileExecutionTarget
     run_count: number
@@ -100,6 +103,7 @@ export const MOBILE_ANALYTICS_EVENT_PROPERTY_KEYS: {
   ],
   mobile_startup_completed: ['duration_ms'],
   mobile_screen_viewed: ['screen'],
+  mobile_ai_output_copied: ['output_kind'],
   mobile_task_started: ['execution_target', 'run_count'],
   mobile_task_completed: [
     'duration_ms',
@@ -171,6 +175,7 @@ const MOBILE_SESSION_PATTERN = /^[A-Za-z0-9_-]{8,128}$/
 const MOBILE_BOUNDED_STRING_PATTERN = /^[^\s]{1,256}$/
 
 const MOBILE_ENUM_PROPERTY_VALUES: Readonly<Record<string, readonly string[]>> = {
+  output_kind: ['assistant_message', 'code_block'],
   execution_target: ['local', 'remote', 'unknown'],
   failure_reason: ['network_error', 'model_error', 'runtime_error', 'unknown'],
   previous_result: ['success', 'failure', 'cancelled'],

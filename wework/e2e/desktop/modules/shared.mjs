@@ -444,6 +444,14 @@ CLOUD_MODEL_CASES.push({
 })
 const MODEL_PROTOCOL_MATRIX_CASES = [
   ...LOCAL_MODEL_CASES.map(model => ({ ...model, source: 'local' })),
+  {
+    source: 'local',
+    protocol: 'responses',
+    providerProfileId: 'deepseek',
+    optionIds: [LOCAL_VISION_SIDECAR_CASE.mainOptionId],
+    labels: [LOCAL_VISION_SIDECAR_CASE.mainLabel],
+    modelId: LOCAL_VISION_SIDECAR_CASE.mainModelId,
+  },
   ...MODEL_PROTOCOLS.map(protocol => ({
     source: 'codex',
     protocol,
@@ -470,24 +478,15 @@ const CLOUD_EXECUTION_MODEL_PROTOCOL_MATRIX_CASES = MODEL_PROTOCOL_MATRIX_CASES.
   ...model,
   execution: 'cloud',
 }))
-const LOCAL_CUSTOM_MODEL_PROTOCOL_MATRIX_CASES = [
-  ...LOCAL_EXECUTION_MODEL_PROTOCOL_MATRIX_CASES.filter(model => model.source === 'local'),
-  {
-    execution: 'local',
-    source: 'local',
-    protocol: 'responses',
-    providerProfileId: 'deepseek',
-    optionIds: ['local-model:desktop-e2e-vision-main'],
-    labels: ['Desktop E2E DeepSeek Pro Vision Main'],
-    modelId: 'deepseek-v4-pro',
-  },
-]
+const LOCAL_CUSTOM_MODEL_PROTOCOL_MATRIX_CASES = LOCAL_EXECUTION_MODEL_PROTOCOL_MATRIX_CASES.filter(
+  model => model.source === 'local'
+)
 const MIXED_TOOL_TURN_MODEL_PROTOCOL_MATRIX_CASES = LOCAL_CUSTOM_MODEL_PROTOCOL_MATRIX_CASES.filter(
   model => model.protocol === 'chat' || model.protocol === 'anthropic'
 )
 const LOCAL_CONNECTED_MODEL_PROTOCOL_MATRIX_CASES =
   LOCAL_EXECUTION_MODEL_PROTOCOL_MATRIX_CASES.filter(model => model.source !== 'local')
-const MODEL_PROTOCOL_MATRIX_TOTAL = MODEL_PROTOCOL_MATRIX_CASES.length * 2 + 1
+const MODEL_PROTOCOL_MATRIX_TOTAL = MODEL_PROTOCOL_MATRIX_CASES.length * 2
 const MODEL_PROTOCOL_MATRIX_TEXT_PREFIX = 'WEWORK_MODEL_PROTOCOL_MATRIX_TEXT'
 const MODEL_PROTOCOL_MATRIX_TOOL_PREFIX = 'WEWORK_MODEL_PROTOCOL_MATRIX_TOOL'
 const LOCAL_MODEL_SWITCH_INITIAL_PROMPT =
@@ -823,10 +822,10 @@ async function createOfficialPluginMarketplaceFixture({ marketplaceRoot, reposit
     mkdir(marketplaceManifestDir, { recursive: true }),
     mkdir(marketplacePluginsDir, { recursive: true }),
   ])
-  await symlink(
+  await cp(
     join(repositoryRoot, 'plugins', OFFICIAL_PLUGIN_NAME),
     join(marketplacePluginsDir, OFFICIAL_PLUGIN_NAME),
-    'dir'
+    { recursive: true }
   )
   await writeFile(
     join(marketplaceManifestDir, 'marketplace.json'),
@@ -1752,7 +1751,7 @@ async function selectE2EModel(
       )
     )
   }
-  await waitForE2EModelLabel(control, labels, modelSelectorButton)
+  if (labels.length > 0) await waitForE2EModelLabel(control, labels, modelSelectorButton)
   if (expectedProviderId) {
     assert.equal(
       await control.command('getAttribute', modelSelectorButton, {

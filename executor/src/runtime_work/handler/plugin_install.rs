@@ -182,7 +182,7 @@ impl RuntimeWorkRpcHandler {
         super::super::connection_host::assert_dependency_unused(&target.plugin_key)?;
         // Catalog RPCs can launch copies that outlive their responses. Revoke
         // first, drain those workers, then remove the cache under the same gate.
-        let _restart_guard = codex_app_server_restart_gate().lock().await;
+        let _restart_guard = codex_app_server_restart_gate().write().await;
         let revoke_target = target.clone();
         tokio::task::spawn_blocking(move || {
             let _lock = crate::local::personal_marketplace_lock::acquire_personal_marketplace_lock(
@@ -711,7 +711,7 @@ mod tests {
             .lock()
             .unwrap()
             .active_task_ids
-            .insert("busy".into(), RuntimeTaskKind::Personal);
+            .insert("busy".into(), RuntimeTaskKind::Personal.into());
 
         assert_eq!(
             handler

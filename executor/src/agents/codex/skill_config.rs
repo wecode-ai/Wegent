@@ -76,22 +76,24 @@ impl CodexAppServerClient {
     }
 }
 
+pub(super) fn registered_clients() -> Vec<CodexAppServerClient> {
+    let states = shared_codex_app_server_states()
+        .lock()
+        .expect("Codex app-server shared state registry should not be poisoned");
+    states
+        .iter()
+        .map(|((binary, home), state)| CodexAppServerClient {
+            binary: binary.clone(),
+            home: home.clone(),
+            state: state.clone(),
+        })
+        .collect::<Vec<_>>()
+}
+
 /// Refresh only running processes belonging to this published capability Home.
 /// Native reload updates loaded threads' user layers for their next turn.
 pub(crate) async fn reload_skill_configuration(home: &Path) -> Result<usize, String> {
-    let clients = {
-        let states = shared_codex_app_server_states()
-            .lock()
-            .expect("Codex app-server shared state registry should not be poisoned");
-        states
-            .iter()
-            .map(|((binary, home), state)| CodexAppServerClient {
-                binary: binary.clone(),
-                home: home.clone(),
-                state: state.clone(),
-            })
-            .collect::<Vec<_>>()
-    };
+    let clients = registered_clients();
     let mut refreshed = 0;
     for client in clients {
         let state = client.state.lock().await;

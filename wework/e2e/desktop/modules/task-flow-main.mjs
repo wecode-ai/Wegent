@@ -17,6 +17,7 @@ import { waitForColdPackageStartup } from './cold-package-startup.mjs'
 import { nativeCloudAuthorizationFixture } from './native-cloud-authorization-client.mjs'
 import { readInspectorEndpoint } from './inspect-before-start.mjs'
 
+import { submitBlockedPermanentWorktree } from './cloud-permanent-worktree-flow.mjs'
 import { verifyCloudCheckpoint } from './cloud-checkpoint-flows.mjs'
 import { createCloudHistorySearchVerification } from './cloud-history-search.mjs'
 import { verifyLocalBoardUnread } from './local-board-unread.mjs'
@@ -153,7 +154,7 @@ import {
 } from './windows-network-diagnostics.mjs'
 import { collectCodexSqliteDiagnostics } from './codex-sqlite-diagnostics.mjs'
 import { collectPluginRuntimeDiagnostics } from './plugin-runtime-diagnostics.mjs'
-import { captureMacCommandDeliveryStacks } from './startup-native-stack.mjs'
+import { captureCommandDeliveryStacks } from './startup-native-stack.mjs'
 import { captureFailureFollowup, failedWaitCondition } from './failure-followup.mjs'
 import { startRendererCpuProfile } from './renderer-cpu-profile.mjs'
 import { verifyWorkspaceReviewRefresh } from './workspace-review-refresh-flow.mjs'
@@ -1126,10 +1127,12 @@ async function main() {
   const releaseAssetToken = process.env.WEWORK_E2E_RELEASE_ASSET_TOKEN
   delete process.env.WEWORK_E2E_RELEASE_ASSET_TOKEN
   validateDesktopSegmentOptions()
+  const realModel =
+    DESKTOP_SEGMENT === 'model-compatibility' ? process.env.WEWORK_E2E_REAL_MODEL : undefined
   const runsProjectPluginE2E = DESKTOP_SEGMENT === 'project-ai-settings'
   await mkdir(resultDir, { recursive: true })
   await markDesktopE2EResultActive(resultDir, { ownerProcessId: process.pid })
-  console.log(`[desktop-e2e] result directory: ${resultDir}`)
+  console.log(`[desktop-e2e] ${realModel ? 'temporary ' : ''}result directory: ${resultDir}`)
   const workspacePath = join(resultDir, 'workspace')
   const secondaryProjectPath = join(resultDir, 'Codex', 'secondary-project-root')
   const composerProjectPath = join(resultDir, 'composer-project')
@@ -1269,6 +1272,11 @@ async function main() {
   const stopAsyncDiagnostics = startAsyncResourceDiagnostics(
     join(resultDir, 'node-async-resource-diagnostics.jsonl')
   )
+  const interrupt = () => control.fail(new Error('Real model compatibility test interrupted'))
+  if (realModel) {
+    process.on('SIGINT', interrupt)
+    process.on('SIGTERM', interrupt)
+  }
   try {
     await control.start()
     // Publish bound ports for scenarios without releasing the listening sockets.
@@ -1277,6 +1285,7 @@ async function main() {
     desktopScenario = await loadDesktopScenario(process.env.WEWORK_E2E_DESKTOP_SCENARIO_MODULE, {
       appIdentifier,
       checkpoint: SELECTED_DESKTOP_SEGMENT,
+      realModel,
       async measureCheckpoint(checkpoint, run) {
         const finish = await startResourceBudget(checkpoint, cloudEnvironment, resultDir)
         try {
@@ -1346,7 +1355,16 @@ async function main() {
         modelServerUrl: control.url,
         modelCatalogOverrides: desktopScenario?.cloudModelCatalogOverrides ?? [],
         remoteExecutorType: desktopScenario?.remoteExecutorType,
-        scenarioConfigToml: shouldConfigureToolDetailsMcp() ? toolDetailsMcpConfigToml() : '',
+        scenarioConfigToml: [
+          SELECTED_DESKTOP_SEGMENT === 'resilience'
+            ? toolDetailsMcpConfigToml('prompt')
+            : shouldConfigureToolDetailsMcp()
+              ? toolDetailsMcpConfigToml()
+              : '',
+          ['model-routing', 'resilience'].includes(SELECTED_DESKTOP_SEGMENT)
+            ? '[features.multi_agent_v2]\nenabled = true\n'
+            : '',
+        ].join('\n'),
         workspacePath: desktopScenario?.remoteWorkspacePath ?? workspacePath,
       })
       const [builtExecutor] = await Promise.all([buildExecutor(), cloudEnvironment.startBackend()])
@@ -1372,7 +1390,7 @@ async function main() {
       executorBinary = await buildExecutor()
     }
     desktopScenario?.setExecutorBinary?.(executorBinary)
-    const desktopAppPromise = buildDesktopApp(appIdentifier, codexBinary)
+    const desktopAppPromise = buildDesktopApp(appIdentifier, codexBinary, Boolean(realModel))
     const desktopApp =
       cloudEnvironment && !localAssistantStory && desktopScenario?.requiresRemoteExecutor !== false
         ? (
@@ -1391,7 +1409,7 @@ async function main() {
     const appBinary = desktopApp.binaryPath
     appBundlePath = desktopApp.appBundlePath
     const resolvedAppCodexBinary = desktopApp.codexBinaryPath ?? codexBinary
-    if (!RUNS_PLUGIN_E2E) {
+    if (!RUNS_PLUGIN_E2E && !realModel) {
       const codexFixtureHome = desktopScenario?.codexFixtureHome ?? codexHome
       const usesModelRoutingSubscription = DESKTOP_SEGMENT === 'model-routing' || MODEL_SWITCH_ONLY
       const modelRoutingConfigToml = usesModelRoutingSubscription
@@ -1470,6 +1488,9 @@ async function main() {
     }
     const appEnvironment = {
       ...process.env,
+      WEWORK_E2E_REAL_MODEL_PROFILE: realModel
+        ? process.env.WEWORK_E2E_REAL_MODEL_PROFILE
+        : undefined,
       CODEX_BINARY_PATH: resolvedAppCodexBinary,
       CODEX_BIN: resolvedAppCodexBinary,
       CODEX_SQLITE_HOME: codexSqliteHome,
@@ -1939,7 +1960,11 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         `${JSON.stringify(control.modelRequests, null, 2)}\n`,
         'utf8'
       )
-      console.log(`Wework desktop extension scenario E2E passed. Evidence: ${resultDir}`)
+      console.log(
+        realModel
+          ? 'Wework desktop real-model scenario E2E passed.'
+          : `Wework desktop extension scenario E2E passed. Evidence: ${resultDir}`
+      )
       return
     }
 
@@ -2252,6 +2277,11 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
       })
       await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL)
+      await control.command('click', '[data-testid="new-chat-button"]')
+      await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
+        stableMs: COMPOSER_READY_STABILITY_MS,
+        timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+      })
       await verifyAttachmentComposerClearsOnSubmit({
         composerSelector: ACTIVE_COMPOSER_SELECTOR,
         control,
@@ -4718,6 +4748,16 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
 
       phase = 'permanent-worktree-create'
       const sourceProjectId = projectId
+      const worktreeList = () =>
+        commandOutput('git', ['worktree', 'list', '--porcelain'], { cwd: workspacePath })
+      const worktreesBefore = worktreeList()
+      await submitBlockedPermanentWorktree(
+        control,
+        sourceProjectId,
+        join(executorHome, 'runtime-work'),
+        'Local Worktree Registration Failure'
+      )
+      assert.equal(worktreeList(), worktreesBefore, 'Failed registration left a local Git worktree')
       const sourceProjectMenuTestId = `project-menu-${sourceProjectId}`
       await control.command('waitFor', `[data-testid="${sourceProjectMenuTestId}"]`, {
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -4892,18 +4932,22 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     console.log(`Wework desktop task-flow E2E passed. Diagnostics: ${resultDir}`)
   } catch (error) {
     testFailed = true
+    if (realModel) {
+      await writeFile(join(resultDir, 'failure.txt'), String(error) + '\n', 'utf8')
+      throw error
+    }
     // Anchor the follow-up measurement to the failure itself; the diagnostic
     // captures below can consume several seconds of wall-clock time.
     const failedAt = Date.now()
     const finish = finishResourceBudget
     finishResourceBudget = undefined
     await finish?.({ failed: true }).catch(console.error)
-    if (String(error).includes('Timed out delivering UI action')) {
-      await captureMacCommandDeliveryStacks(app)
+    if (/Timed out (delivering|running) UI action/.test(String(error))) {
+      await captureCommandDeliveryStacks(app)
       // Sample the stalled renderer without retrying or relaxing the failed command.
       const stopProfile = await startRendererCpuProfile(
         resultDir,
-        'command-delivery-timeout.cpuprofile',
+        'command-timeout.cpuprofile',
         3000,
         { captureControlDiagnostics: true }
       )
@@ -5144,6 +5188,8 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         spawnSync(MACOS_LAUNCH_SERVICES_REGISTER, ['-u', appBundlePath])
       }
     })
+    process.off('SIGINT', interrupt)
+    process.off('SIGTERM', interrupt)
     let cleanupError
     if (teardownFailures.length === 0) {
       try {

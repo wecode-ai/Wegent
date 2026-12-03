@@ -5,6 +5,7 @@ import type {
   TurnFileChangesSummary,
 } from '@wegent/chat-core/runtime'
 import type {
+  ProcessingBlock,
   RuntimeConversationTurn,
   SubagentBlock,
   WorkbenchMessage,
@@ -15,6 +16,7 @@ import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import type { AttachmentImageServices } from '../issue-detail/AttachmentImageView'
 import { AssistantMarkdown, type AssistantMarkdownProps } from '../markdown/AssistantMarkdown'
 import { Button as ControlButton } from '../markdown/Button'
+import { MarkdownOutputActionContext, useMarkdownServices } from '../markdown/MarkdownServices'
 import type { MarkdownFileOpenOptions as WorkspaceFileOpenOptions } from '../markdown/MarkdownServices'
 import { AssistantErrorCard } from './AssistantErrorCard'
 import type { AssistantPlanOpenRequest } from './AssistantPlanCard'
@@ -22,7 +24,8 @@ import { AssistantThinkingIndicator } from './AssistantThinkingIndicator'
 import { CodexMemoryCitations, CodexReferenceList } from './CodexTurnArtifacts'
 import { useConversationTranslation } from './ConversationTranslation'
 import { FileChangesCard } from './FileChangesCard'
-import { GeneratedImageGallery, getGeneratedImages } from './GeneratedImageGallery'
+import { GeneratedImageGallery } from './GeneratedImageGallery'
+import { projectAssistantImageGallery } from './assistantImageGallery'
 import { MessageHoverActions } from './MessageHoverActions'
 import { ProcessingDurationLabel } from './ProcessingDurationLabel'
 import { useToolInteractionServices } from './ToolInteractionServices'
@@ -38,6 +41,7 @@ import {
   isCancelledAssistantMessage,
   shouldShowAssistantThinkingIndicator,
   splitProcessingBlocks,
+  type RuntimeDisplaySegment,
 } from './assistantMessagePresentation'
 import { ToolBlocksDisplay } from './blocks/ToolBlocksDisplay'
 import { WebSearchSourcesChip } from './blocks/WebSearchSources'
@@ -96,6 +100,40 @@ interface AssistantMessageProps {
   onFork?: () => Promise<void> | void
 }
 
+const splitDisplayBlocks = new WeakMap<
+  ProcessingBlock[],
+  ReturnType<typeof splitProcessingBlocks>
+>()
+
+function splitDisplayProcessingBlocks(blocks: ProcessingBlock[]) {
+  const cached = splitDisplayBlocks.get(blocks)
+  if (cached) return cached
+  // These view-owned arrays and their canonical blocks are immutable between updates.
+  const segments = splitProcessingBlocks(blocks)
+  splitDisplayBlocks.set(blocks, segments)
+  return segments
+}
+
+function retainProcessingSegments(
+  next: RuntimeDisplaySegment[],
+  previous: RuntimeDisplaySegment[]
+): RuntimeDisplaySegment[] {
+  const previousById = new Map(
+    previous.flatMap(segment =>
+      segment.kind === 'processing' ? [[segment.id, segment] as const] : []
+    )
+  )
+  return next.map(segment => {
+    if (segment.kind !== 'processing') return segment
+    const prior = previousById.get(segment.id)
+    return prior &&
+      prior.blocks.length === segment.blocks.length &&
+      prior.blocks.every((block, index) => block === segment.blocks[index])
+      ? prior
+      : segment
+  })
+}
+
 export function AssistantMessage(props: AssistantMessageProps) {
   const { message } = props
   const [projected, setProjected] = useState(() => ({
@@ -114,6 +152,10 @@ export function AssistantMessage(props: AssistantMessageProps) {
       renderProjection.blocks.every((block, index) => block === previousBlocks[index])
     ) {
       renderProjection = { ...renderProjection, blocks: previousBlocks }
+    }
+    renderProjection = {
+      ...renderProjection,
+      segments: retainProcessingSegments(renderProjection.segments, projected.result.segments),
     }
     setProjected({ message, result: renderProjection })
   }
@@ -152,6 +194,7 @@ function AssistantMessageContent({
 }: AssistantMessageProps & { renderProjection: ReturnType<typeof getAssistantRenderProjection> }) {
   const { t } = useConversationTranslation()
   const interactions = useToolInteractionServices()
+  const markdownServices = useMarkdownServices()
   const isCancelled = isCancelledAssistantMessage(message)
   const stoppedElapsedDuration =
     showProcessingStatus && isCancelled && message.stoppedNotice !== false
@@ -172,7 +215,9 @@ function AssistantMessageContent({
     [displayBlocks]
   )
   const { processingSegments, lastToolSegment, lastNarrativeSegment } = useMemo(() => {
-    const processingSegments = hasProcessingAfterContent ? [] : splitProcessingBlocks(displayBlocks)
+    const processingSegments = hasProcessingAfterContent
+      ? []
+      : splitDisplayProcessingBlocks(displayBlocks)
     const lastIndex = processingSegments.length - 1
     const endsWithTool = processingSegments[lastIndex]?.kind === 'tool'
     return {
@@ -211,7 +256,7 @@ function AssistantMessageContent({
     () =>
       hasProcessingAfterContent
         ? orderedRuntimeSegments.map(segment =>
-            segment.kind === 'content' ? [] : splitProcessingBlocks(segment.blocks)
+            segment.kind === 'content' ? [] : splitDisplayProcessingBlocks(segment.blocks)
           )
         : [],
     [hasProcessingAfterContent, orderedRuntimeSegments]
@@ -257,12 +302,33 @@ function AssistantMessageContent({
     ? []
     : getWebSearchSourceItems(getWebSearchToolBlocks(displayBlocks))
   const memoryCitations = message.memoryCitations ?? []
-  const generatedImages = useMemo(
+  const resolveImageArtifact =
+    markdownServices.readMarkdownImage || markdownServices.resolveImageUrl
+      ? undefined
+      : markdownServices.resolveImageArtifact
+  const { images: generatedImages, contentBySource } = useMemo(
     () =>
-      displayBlocks.length
-        ? getGeneratedImages(displayBlocks, t('tool_activity.image_generation_alt'))
-        : [],
-    [displayBlocks, t]
+      projectAssistantImageGallery({
+        blocks: displayBlocks,
+        contents: hasProcessingAfterContent
+          ? orderedRuntimeSegments.flatMap(segment =>
+              segment.kind === 'content' ? [segment.content] : []
+            )
+          : hasVisibleContent
+            ? [visibleContent]
+            : [],
+        fallbackAlt: t('tool_activity.image_generation_alt'),
+        resolveImageArtifact,
+      }),
+    [
+      displayBlocks,
+      hasProcessingAfterContent,
+      orderedRuntimeSegments,
+      hasVisibleContent,
+      visibleContent,
+      resolveImageArtifact,
+      t,
+    ]
   )
   const [areHoverActionsVisible, setAreHoverActionsVisible] = useState(false)
 
@@ -312,6 +378,16 @@ function AssistantMessageContent({
         />
       ))
     : null
+  const renderMessageContent = (content: string) => (
+    <MarkdownOutputActionContext.Provider value={interactions.onOutputAction}>
+      <AssistantMarkdown
+        content={contentBySource.get(content) ?? content}
+        isStreaming={isStreaming}
+        onOpenFile={onOpenWorkspaceFile}
+        renderVisualization={renderMessageVisualization}
+      />
+    </MarkdownOutputActionContext.Provider>
+  )
   const orderedRuntimeTimeline = hasProcessingAfterContent
     ? orderedRuntimeSegments.map((segment, segmentIndex) => {
         if (segment.kind === 'content') {
@@ -323,12 +399,7 @@ function AssistantMessageContent({
               data-testid="assistant-message-content"
               data-search-region-id={segment.id}
             >
-              <AssistantMarkdown
-                content={segment.content}
-                isStreaming={isStreaming}
-                onOpenFile={onOpenWorkspaceFile}
-                renderVisualization={renderMessageVisualization}
-              />
+              {renderMessageContent(segment.content)}
             </div>
           )
         }
@@ -484,12 +555,7 @@ function AssistantMessageContent({
               data-testid="assistant-message-content"
               data-search-region-id={renderProjection.finalRegion.id}
             >
-              <AssistantMarkdown
-                content={visibleContent}
-                isStreaming={isStreaming}
-                onOpenFile={onOpenWorkspaceFile}
-                renderVisualization={renderMessageVisualization}
-              />
+              {renderMessageContent(visibleContent)}
             </div>
           ) : null}
           {canShowFinalArtifacts && hasVisibleContent && webSearchSources.length > 0 && (

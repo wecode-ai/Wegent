@@ -42,6 +42,7 @@ import { raceWithTimeout } from '@/lib/promise-timeout'
 import { readStoredCloudConnection } from '@/features/cloud-connection/cloudConnectionStorage'
 import { createRequestCache } from '@wegent/chat-core/request-cache'
 import { createPluginDetailCache, type PluginDetailReadOptions } from './codexPluginDetails'
+import { isBundledPluginIdentity } from '@/components/plugins/pluginSourcePresentation'
 import {
   createVersionedInstalledCatalog,
   ExpiredPluginInventoryRequest,
@@ -511,7 +512,9 @@ let inflightWegentStoreList: { key: string; pending: Promise<InstalledPlugin[]> 
 let didHydrateReadStateSession = false
 let warmupReadStatePromise: Promise<LocalCodexPluginsState> | null = null
 const appCatalog = createSharedCodexAppCatalog(codexAppServerRequest)
-const pluginDetails = createPluginDetailCache<CodexPluginDetail>()
+const pluginDetails = createPluginDetailCache<CodexPluginDetail>(
+  detail => detail.configuration?.errorCode !== 'plugin_configuration_read_failed'
+)
 
 type PersistedReadStateEntry = {
   paramsKey: string
@@ -2095,8 +2098,8 @@ async function readPluginDetail(
   return pluginDetails.read(
     identity,
     key,
-    async () => {
-      const detail = await loadPluginDetail(marketplace, pluginName)
+    async previous => {
+      const detail = await loadPluginDetail(marketplace, pluginName, previous)
       await verifyInstalledReadCurrent(scope)
       if (accountEpoch !== getPluginMarketplaceAccountEpoch())
         throw new ExpiredPluginInventoryRequest()
@@ -2108,7 +2111,8 @@ async function readPluginDetail(
 
 async function loadPluginDetail(
   marketplace: LocalCodexMarketplace,
-  pluginName: string
+  pluginName: string,
+  previous?: CodexPluginDetail
 ): Promise<CodexPluginDetail> {
   const localMarketplace = isLocalMarketplacePath(marketplace.path)
   const response = await codexAppServerRequest<{ plugin: CodexPluginDetail }>('plugin/read', {
@@ -2119,19 +2123,27 @@ async function loadPluginDetail(
   if (!localMarketplace) return response.plugin
 
   try {
-    const manifest = await requestLocalExecutor<{ connectors?: CodexPluginConnector[] }>(
-      'executor.plugins.manifest.read',
-      {
-        marketplacePath: marketplace.path,
-        pluginName,
-      }
-    )
+    const manifest = await requestLocalExecutor<{
+      connectors?: CodexPluginConnector[]
+      configuration?: CodexPluginDetail['configuration']
+    }>('executor.plugins.manifest.read', {
+      marketplacePath: marketplace.path,
+      pluginName,
+    })
     const connectors = manifest?.connectors
-    if (!Array.isArray(connectors)) return response.plugin
     return {
       ...response.plugin,
       // The package owns host-specific fields that plugin/read may not preserve.
-      connectors,
+      ...(Array.isArray(connectors) ? { connectors } : {}),
+      configuration: manifest?.configuration
+        ? {
+            title: manifest.configuration.title ?? null,
+            description: manifest.configuration.description ?? null,
+            ...(manifest.configuration.errorCode === 'plugin_configuration_invalid'
+              ? { errorCode: 'plugin_configuration_invalid' as const }
+              : {}),
+          }
+        : null,
     }
   } catch (error) {
     console.warn('[Wework plugins] failed to read local plugin manifest', {
@@ -2139,7 +2151,17 @@ async function loadPluginDetail(
       pluginName,
       error: getErrorMessage(error, 'unknown error'),
     })
-    return response.plugin
+    return {
+      ...response.plugin,
+      ...(!response.plugin.connectors && previous?.connectors
+        ? { connectors: previous.connectors }
+        : {}),
+      configuration: {
+        title: previous?.configuration?.title ?? null,
+        description: previous?.configuration?.description ?? null,
+        errorCode: 'plugin_configuration_read_failed',
+      },
+    }
   }
 }
 
@@ -2800,6 +2822,7 @@ function rememberInstalledPluginDetail(
   componentStates?: InstalledPlugin['spec']['componentStates']
 ): void {
   if (
+    detailed.spec.components.configuration?.errorCode === 'plugin_configuration_read_failed' ||
     !cachedState ||
     scope.cloudScope !== readStoredPluginCloudScope() ||
     cachedState.cloudScope !== scope.cloudScope ||
@@ -3346,7 +3369,16 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
       if (!isElectronRuntime()) {
         throw new Error('Deleting a personal plugin requires the Wework desktop app')
       }
-      const managedMarketplacePath = await resolveWeworkPersonalMarketplacePath().catch(() => null)
+      const bundled =
+        getInitializedBundledPluginMarketplace() ??
+        (await initializeBundledPluginMarketplace().catch(() => null))
+      const managedSource =
+        bundled?.path ??
+        cachedState?.marketplaces.find(item => item.id === WEWORK_PERSONAL_MARKETPLACE_ID)?.path
+      const managedMarketplacePath =
+        managedSource && isLocalMarketplacePath(managedSource)
+          ? normalizeMarketplaceSource(managedSource)
+          : null
       const sourcePath =
         sourceMarketplacePath && isLocalMarketplacePath(sourceMarketplacePath)
           ? sourceMarketplacePath.trim()
@@ -3354,8 +3386,26 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
       if (!sourcePath) {
         throw new Error(`The ${WEWORK_PERSONAL_MARKETPLACE_ID} marketplace is unavailable`)
       }
+      const isProtectedSource = (path: string) =>
+        Boolean(
+          bundled?.path &&
+          normalizeMarketplaceSource(path) === normalizeMarketplaceSource(bundled.path) &&
+          isBundledPluginIdentity(pluginName.trim(), bundled.id, bundled)
+        )
+      if (isProtectedSource(sourcePath)) {
+        throw new Error('Built-in plugins cannot be deleted')
+      }
+      if (
+        !bundled &&
+        managedMarketplacePath &&
+        normalizeMarketplaceSource(sourcePath) === managedMarketplacePath
+      ) {
+        throw new Error('Built-in plugin declaration is unavailable')
+      }
+      const protectedManagedSource =
+        !bundled || Boolean(managedMarketplacePath && isProtectedSource(managedMarketplacePath))
       try {
-        if (managedMarketplacePath) {
+        if (managedMarketplacePath && !protectedManagedSource) {
           const commit = await requestLocalExecutor<LocalPluginInstallCommitResult>(
             'runtime.codex.plugin.uninstall_local',
             {
@@ -3368,7 +3418,7 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
           }
         }
         const marketplacePaths = new Map<string, string>()
-        for (const path of [sourcePath, managedMarketplacePath]) {
+        for (const path of [sourcePath, protectedManagedSource ? null : managedMarketplacePath]) {
           if (path) marketplacePaths.set(normalizeMarketplaceSource(path), path)
         }
         for (const marketplacePath of marketplacePaths.values()) {

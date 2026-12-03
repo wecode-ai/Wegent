@@ -158,7 +158,7 @@ def main() -> None:
     prepare_parser.add_argument("--output", type=Path, required=True)
     prepare_parser.add_argument("--helper-output", type=Path, required=True)
     prepare_parser.add_argument("--source-archive", type=Path)
-    for action in ("seed", "check"):
+    for action in ("seed", "check", "select-other"):
         store_parser = commands.add_parser(action)
         store_parser.add_argument("--source-root", type=Path, required=True)
         store_parser.add_argument("--source-archive", type=Path)

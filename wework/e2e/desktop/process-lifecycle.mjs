@@ -232,7 +232,7 @@ class OwnedProcessExitTimeoutError extends Error {}
 export async function stopOwnedProcessTree(
   child,
   snapshot,
-  { readIdentity = readNativeProcessIdentity } = {}
+  { readIdentity = readNativeProcessIdentity, isGroupAlive = processGroupIsAlive } = {}
 ) {
   // Validate once, before shutdown can orphan descendants or age the snapshot.
   const targets = ownedProcessIdentities(child, snapshot)
@@ -307,6 +307,17 @@ export async function stopOwnedProcessTree(
         targets.map(target => target.pid),
         { timeoutMs: PROCESS_STOP_TIMEOUT_MS, isAlive: state.isAlive }
       )
+    }
+  } catch (error) {
+    errors.push(error)
+  }
+  // A group can briefly outlive the last verifiable member after SIGTERM.
+  // Only signal verified groups, but require every group member to exit before restarting.
+  try {
+    if (
+      !(await waitForProcessGroupExit(() => isGroupAlive(child.pid), PROCESS_GROUP_GRACE_PERIOD_MS))
+    ) {
+      throw new Error(`Application group ${child.pid} contains unverified live members`)
     }
   } catch (error) {
     errors.push(error)
@@ -392,9 +403,6 @@ function createOwnedIdentityState(targets, readIdentity, child) {
         }
       }
       throwShutdownErrors(errors)
-      if (processGroupIsAlive(groupId)) {
-        throw new Error(`Application group ${groupId} contains unverified live members`)
-      }
       return false
     },
   }
@@ -504,19 +512,24 @@ export function processGroupIsAlive(processGroupId) {
   }
 }
 
-async function waitForProcessGroupExit(processGroupId, timeoutMs, isOwnedGroup = () => true) {
+async function waitForProcessGroupExit(isAlive, timeoutMs) {
   const startedAt = Date.now()
   while (Date.now() - startedAt < timeoutMs) {
-    if (!isOwnedGroup() || !processGroupIsAlive(processGroupId)) return true
+    if (!isAlive()) return true
     await new Promise(resolvePromise => setTimeout(resolvePromise, PROCESS_GROUP_POLL_INTERVAL_MS))
   }
-  return !isOwnedGroup() || !processGroupIsAlive(processGroupId)
+  return !isAlive()
 }
 
-export async function stopProcess(child) {
+export async function stopProcess(child, { gracefulOnly = false } = {}) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return
   logDesktopE2eSignal({ action: 'stop-process', pid: child.pid, signal: 'SIGTERM' })
   child.kill('SIGTERM')
+  if (gracefulOnly) {
+    // A dead or zombie PID does not carry the exit code used by the caller.
+    await waitForProcessExit(child, PROCESS_STOP_TIMEOUT_MS, { requireExitEvent: true })
+    return
+  }
   try {
     await waitForProcessExit(child, PROCESS_STOP_TIMEOUT_MS)
   } catch {
@@ -562,10 +575,10 @@ export async function stopProcessGroup(child, { isOwnedGroup = () => true } = {}
       await waitForProcessExit(child, PROCESS_STOP_TIMEOUT_MS)
     }
   }
-  if (await waitForProcessGroupExit(processGroupId, PROCESS_GROUP_GRACE_PERIOD_MS, isOwnedGroup))
-    return
+  const isAlive = () => isOwnedGroup() && processGroupIsAlive(processGroupId)
+  if (await waitForProcessGroupExit(isAlive, PROCESS_GROUP_GRACE_PERIOD_MS)) return
   signal('SIGKILL')
-  if (!(await waitForProcessGroupExit(processGroupId, PROCESS_STOP_TIMEOUT_MS, isOwnedGroup))) {
+  if (!(await waitForProcessGroupExit(isAlive, PROCESS_STOP_TIMEOUT_MS))) {
     throw new Error(`Timed out waiting for process group ${processGroupId} to exit`)
   }
 }

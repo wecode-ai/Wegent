@@ -552,6 +552,8 @@ export function StandInOverviewPage({
       onResolve={applyProposal}
       api={active ? api : undefined}
       deviceId={deviceId}
+      devices={props.devices}
+      runtimeWorkApi={active ? props.services.runtimeWorkApi : undefined}
     />
   )
   const proposalFailure = proposalFailureMessage && (
@@ -944,14 +946,12 @@ export function StandInOverviewPage({
                       }
                 }
                 renderDetails={team || shared ? undefined : renderDetails}
-                contentFooter={
-                  !team && !shared && !viewedProposalId && (proposalCard || proposalFailure) ? (
-                    <>
-                      {proposalCard}
-                      {proposalFailure}
-                    </>
-                  ) : null
+                timelineItem={
+                  !team && !shared && !viewedProposalId && visibleProposal?.proposal.createdAt
+                    ? { createdAt: visibleProposal.proposal.createdAt, content: proposalCard }
+                    : undefined
                 }
+                contentFooter={!team && !shared && !viewedProposalId && proposalFailure}
                 templates={
                   (!team && !shared) || chooser?.mode === 'create'
                     ? (templateTarget, visible) => (

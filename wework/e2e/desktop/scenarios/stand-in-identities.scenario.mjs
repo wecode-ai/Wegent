@@ -46,6 +46,7 @@ export function createDesktopScenario({
     uiTimeoutMs,
     modelResponseTimeoutMs,
     captureScreenshot,
+    resultDir,
   })
   let draft
   let sentProposal = false
