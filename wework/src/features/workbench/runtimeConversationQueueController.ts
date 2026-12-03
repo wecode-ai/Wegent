@@ -156,14 +156,14 @@ class RuntimeConversationQueueController {
     }
   }
 
-  async send(message: RuntimePaneQueuedMessage): Promise<void> {
+  async send(message: RuntimePaneQueuedMessage, settleOnAcceptance = false): Promise<boolean> {
     this.clearInvalidatedRequest()
     const dependencies = this.dependencies
     if (!dependencies || this.inFlight) {
       this.log('queue-send-skipped', message, {
         reason: dependencies ? 'request-in-flight' : 'no-transport',
       })
-      return
+      return false
     }
     const messages = this.messages()
     const current = messages.find(item => item.id === message.id)
@@ -171,7 +171,7 @@ class RuntimeConversationQueueController {
       this.log('queue-send-skipped', message, {
         reason: current ? 'executor-queued' : 'message-missing',
       })
-      return
+      return false
     }
     const blockingMessages = messages.filter(
       item =>
@@ -182,7 +182,7 @@ class RuntimeConversationQueueController {
         reason: 'message-sending',
         blockingMessageIds: blockingMessages.slice(0, 10).map(item => item.id),
       })
-      return
+      return false
     }
     // Claim synchronously before transport preparation can yield or notify other views.
     this.cancelCancellationRollback()
@@ -190,6 +190,8 @@ class RuntimeConversationQueueController {
     this.inFlight = operation
     this.update(message.id, {
       status: 'sending',
+      error: undefined,
+      notice: undefined,
       deliveryMode: 'message',
       awaitingTurnStart: false,
     })
@@ -204,7 +206,7 @@ class RuntimeConversationQueueController {
           sendError = error
         },
       })
-      if (!operation.isCurrent()) return
+      if (!operation.isCurrent()) return false
       this.log('queue-send-result', message, {
         accepted: result.accepted,
         runtimeQueued: result.queued,
@@ -227,7 +229,10 @@ class RuntimeConversationQueueController {
         })
       } else if (result.accepted) {
         this.busyBlocks.delete(message.id)
-        if (runtimeConversationMessageHasStartedTurn(this.address, message.id)) {
+        if (
+          settleOnAcceptance ||
+          runtimeConversationMessageHasStartedTurn(this.address, message.id)
+        ) {
           settleRuntimeConversationAcceptedMessage(this.address, message.id)
         } else {
           this.update(message.id, { awaitingTurnStart: true })
@@ -235,11 +240,13 @@ class RuntimeConversationQueueController {
       } else {
         this.recordFailure(message.id, sendError, before)
       }
+      return result.accepted || result.queued
     } catch {
-      if (!operation.isCurrent()) return
+      if (!operation.isCurrent()) return false
       this.busyBlocks.delete(message.id)
       this.log('queue-send-error', message)
       this.update(message.id, { status: 'failed', awaitingTurnStart: undefined, error: '发送失败' })
+      return false
     } finally {
       operation.dispose()
       if (this.inFlight === operation) this.inFlight = null

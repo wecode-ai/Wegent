@@ -633,11 +633,11 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
       currentRuntime,
       currentRuntimeTask,
       lifecycleStore,
+      queueController,
       queuedMessageBusyBlocks,
       sendRuntimePaneGuidance,
     } = sessionOwner.frame
-    const { retainRuntimeQueuedMessage, sendRuntimeMessage, setError, setQueuedMessages } =
-      sessionOwner.commands
+    const { setError, setQueuedMessages } = sessionOwner.commands
 
     const id = queuedMessage.id
     queuedMessageBusyBlocks.delete(id)
@@ -659,62 +659,12 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
     const lifecycle = lifecycleStore.getTask(currentRuntimeTask)
     const hasGuidanceTarget =
       lifecycle?.turn.active ||
-      (!lifecycle?.task?.executionState && lifecycle?.execution.running && lifecycle.task?.running)
+      (!lifecycle?.task?.executionState &&
+        lifecycle?.execution.running &&
+        lifecycle.task?.running &&
+        lifecycle.goalStatus !== 'active')
     if (queuedMessage.requestUserInputResponse || !hasGuidanceTarget) {
-      setQueuedMessages(messages =>
-        messages.map(message =>
-          message.id === id
-            ? { ...message, status: 'sending', error: undefined, notice: undefined }
-            : message
-        )
-      )
-      try {
-        const result = await sendRuntimeMessage(queuedMessage)
-        if (result.accepted && result.guidanceTurnId) {
-          setQueuedMessages(messages =>
-            messages.map(message =>
-              message.id === id
-                ? {
-                    ...message,
-                    status: 'sending',
-                    deliveryMode: 'guidance',
-                    awaitingGuidanceAcceptance: undefined,
-                    error: undefined,
-                    notice: '正在引导当前对话',
-                  }
-                : message
-            )
-          )
-          return true
-        }
-        if (result.queued) {
-          retainRuntimeQueuedMessage(queuedMessage, result.queuePosition)
-          return true
-        }
-        setQueuedMessages(messages =>
-          result.accepted
-            ? messages.filter(message => message.id !== id)
-            : messages.map(message =>
-                message.id === id
-                  ? { ...message, status: 'failed', notice: undefined, error: '发送失败' }
-                  : message
-              )
-        )
-        return result.accepted
-      } catch (error) {
-        console.error('[Wework] Queued runtime message send failed', {
-          id,
-          error,
-        })
-        setQueuedMessages(messages =>
-          messages.map(message =>
-            message.id === id
-              ? { ...message, status: 'failed', notice: undefined, error: '发送失败' }
-              : message
-          )
-        )
-        return false
-      }
+      return (await queueController?.send(queuedMessage, true)) ?? false
     }
 
     try {

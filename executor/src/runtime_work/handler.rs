@@ -1062,15 +1062,6 @@ impl RuntimeWorkRpcHandler {
             command.state != command_journal::CommandState::RecoveryRequired || known_native
         });
         command_journal::restore_interrupted_turns(&store, &mut persisted_turns);
-        store.restore_goal_execution_statuses(|task| {
-            persisted_turns.active_goal_turns.get(task).map(|turn| {
-                if turn.request.extra.get(GOAL_NEEDS_ATTENTION_MARKER) == Some(&Value::Bool(true)) {
-                    "needsAttention"
-                } else {
-                    "recovering"
-                }
-            })
-        });
         let active_goal_turns = persisted_turns.active_goal_turns.clone();
         let command_journal = persisted_turns.commands;
         for turn in persisted_turns.active_goal_turns.values_mut() {
@@ -1133,6 +1124,24 @@ impl RuntimeWorkRpcHandler {
                 &[("count", removed_worktree_turn_count.to_string())],
             );
         }
+        let queued_goals: HashSet<_> = queued_turns
+            .iter()
+            .filter(|turn| {
+                turn.request.extra.get(RESUME_GOAL_ONLY_MARKER) == Some(&Value::Bool(true))
+            })
+            .map(|turn| turn.local_task_id.as_str())
+            .collect();
+        store.restore_goal_execution_statuses(|task| match active_goal_turns.get(task) {
+            Some(turn)
+                if turn.request.extra.get(GOAL_NEEDS_ATTENTION_MARKER)
+                    == Some(&Value::Bool(true)) =>
+            {
+                Some("needsAttention")
+            }
+            Some(_) => Some("recovering"),
+            None if queued_goals.contains(task) => Some("recovering"),
+            None => None,
+        });
         let automation_store =
             AutomationStore::new(super::store::runtime_work_dir().join("automations.json"));
         if turn_queue_read {
