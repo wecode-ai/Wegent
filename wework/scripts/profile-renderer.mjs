@@ -419,6 +419,7 @@ async function measureConcurrentTasks({
   observeForegroundText,
   mark,
   windowState,
+  enableRendererMetrics,
   readRendererMetrics,
   sampleCpu,
   concurrentResponses,
@@ -546,6 +547,7 @@ async function measureConcurrentTasks({
     '[data-testid="workspace-tab-select-pending-interactions"]'
   )
   await control.command('waitFor', pendingIssueSelector, { timeoutMs: uiTimeoutMs })
+  await enableRendererMetrics?.()
   const pendingStartMetrics = await readRendererMetrics?.()
   assert.ok(
     [...concurrentResponses.values()].every(response => !response.writableEnded),
@@ -554,6 +556,7 @@ async function measureConcurrentTasks({
   await mark('concurrent-pending-start')
   const pendingSamples = [await sampleCpu()]
   const refreshes = []
+  const pendingUpdates = []
   const boundIssues = issues.slice(0, taskIds.length)
   const pendingActions = [...pendingGoalUpdatePieces, ...pendingScrollPieces].sort((a, b) => a - b)
   for (const piece of pendingActions) {
@@ -568,7 +571,10 @@ async function measureConcurrentTasks({
       pendingSamples.push(await sampleCpu())
       continue
     }
+    // Keep diagnostic endpoints separate from the CPU budget's existing samples.
+    const beforeRefresh = await sampleCpu()
     refreshes.push(await measureBoundRefresh(rpc, projectId, taskIds, boundIssues, executorLog))
+    const afterRefresh = await sampleCpu()
     const index = pendingGoalUpdatePieces.indexOf(piece)
     const taskId = taskIds[index + 1]
     const goal = await rpc('runtime.tasks.goal.set', {
@@ -579,6 +585,7 @@ async function measureConcurrentTasks({
     assert.equal(goal.goal?.status, 'active', goal.error)
     const cleared = await rpc('runtime.tasks.goal.clear', { taskId })
     assert.equal(cleared.success, true, cleared.error)
+    pendingUpdates.push({ piece, beforeRefresh, afterRefresh, afterGoal: await sampleCpu() })
   }
   await Promise.all([...finishConcurrent.values()].map(entry => entry.promise))
   await waitForValue(
@@ -594,6 +601,7 @@ async function measureConcurrentTasks({
     boundRefresh: { databaseIssueCount, refreshes },
     concurrentCpuSamples: { foreground: foregroundSamples, pending: pendingSamples },
     pendingRendererMetrics: { start: pendingStartMetrics, end: pendingEndMetrics },
+    pendingUpdates,
     foregroundWindow: { before: foregroundBefore, after: foregroundAfter },
   }
 }
@@ -955,6 +963,9 @@ export function createDesktopScenario({
       }
       let recording = false
       const command = (method, params) => client({ action: 'command', target, method, params })
+      const enableRendererMetrics = enforceBudgets
+        ? () => command('Performance.enable', { timeDomain: 'timeTicks' })
+        : undefined
       const readRendererMetrics = enforceBudgets
         ? () => readRendererCpuDiagnostics(command)
         : undefined
@@ -1036,7 +1047,7 @@ export function createDesktopScenario({
           if (threadTiming) markSingleTask = mark
         }
         // Read same-run CDP counters outside the process CPU measurement windows.
-        if (enforceBudgets) await command('Performance.enable', { timeDomain: 'timeTicks' })
+        await enableRendererMetrics?.()
         const idleStartMetrics = await readRendererMetrics?.()
         const executorPid = await currentExecutorPid(control)
         assert.ok(executorPid, 'The isolated executor did not report its PID')
@@ -1134,6 +1145,7 @@ export function createDesktopScenario({
           `window.__weworkProfileTurnUpdates.stop(${JSON.stringify(taskId)})`
         )
         probingTurnUpdates = false
+        // Keep CDP performance collection out of the foreground CPU window.
         if (enforceBudgets) await command('Performance.disable')
         assert.ok(
           turnUpdates.some(update => update.status === 'started'),
@@ -1141,25 +1153,32 @@ export function createDesktopScenario({
         )
         await sampleHeap('settled')
         if (measureProcesses) await sampleProcesses('settled')
-        const { boundRefresh, concurrentCpuSamples, foregroundWindow, pendingRendererMetrics } =
-          await measureConcurrentTasks({
-            control,
-            workspacePath,
-            executorHome,
-            executorLog,
-            uiTimeoutMs,
-            modelResponseTimeoutMs,
-            observeForegroundText: text => observeText(client, target, text, textTimeoutMs),
-            mark,
-            windowState,
-            readRendererMetrics,
-            sampleCpu,
-            concurrentResponses,
-            getForegroundToolsSent: () => foregroundToolsSent,
-            startConcurrent,
-            finishConcurrent,
-            streamMilestones,
-          })
+        const {
+          boundRefresh,
+          concurrentCpuSamples,
+          foregroundWindow,
+          pendingRendererMetrics,
+          pendingUpdates,
+        } = await measureConcurrentTasks({
+          control,
+          workspacePath,
+          executorHome,
+          executorLog,
+          uiTimeoutMs,
+          modelResponseTimeoutMs,
+          observeForegroundText: text => observeText(client, target, text, textTimeoutMs),
+          mark,
+          windowState,
+          enableRendererMetrics,
+          readRendererMetrics,
+          sampleCpu,
+          concurrentResponses,
+          getForegroundToolsSent: () => foregroundToolsSent,
+          startConcurrent,
+          finishConcurrent,
+          streamMilestones,
+        })
+        if (enforceBudgets) await command('Performance.disable')
         concurrentCpuEvidence = concurrentCpuSamples
         await sampleHeap('ten-tasks')
         const measuredToolsSent = [...measuredBatches.values()].reduce(
@@ -1220,6 +1239,7 @@ export function createDesktopScenario({
           executorConcurrentCpuPercent,
           concurrentCpuSamples,
           pendingRendererMetrics,
+          pendingUpdates,
           turnUpdates,
           heapSamples: samples,
           processSamples,

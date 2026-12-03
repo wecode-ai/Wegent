@@ -83,6 +83,7 @@ import {
   MODEL_PROTOCOL_MATRIX_TIMEOUT_MS,
   MODEL_PROTOCOL_MATRIX_TOTAL,
   MODEL_PROVIDER_ID,
+  MODEL_REQUEST_TIMEOUT_MS,
   RETRY_CODEX_ERROR_TEXT,
   RETRY_COMPLETION_TEXT,
   RETRY_PROMPT,
@@ -1149,11 +1150,7 @@ export async function verifyDisabledRemoteSessionCapabilities(
   await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL)
   control.setPersonalRemoteCloudInitialScenario(cloudEnvironment.backendUrl, ownerId)
   await sendPrompt(control, ACTIVE_COMPOSER_SELECTOR, CLOUD_TASK_PROMPT)
-  await withTimeout(
-    control.awaitScenarioRequestCount('cloud_initial', 2),
-    WORKBENCH_READY_TIMEOUT_MS,
-    'The generated remote Executor did not complete its model tool loop'
-  )
+  await control.awaitScenarioRequestCount('cloud_initial', 2, MODEL_REQUEST_TIMEOUT_MS)
   const runningTaskSnapshot = await waitForWorkbenchDebugState(
     control,
     snapshot =>

@@ -156,3 +156,27 @@ it('settles queued requests through explicit approval, cancellation and owner di
   expect(await requests.confirm('Stale action')).toBe(false)
   expect(await requests.prompt('Stale input')).toBeNull()
 })
+
+it('looks up labels only for an active request and uses the current locale', async () => {
+  let requests!: ReturnType<typeof useDialogRequests>
+  const translate = vi.fn((locale: string, key: string, fallback: string) =>
+    locale === 'en' && key === 'common.confirm' ? 'Confirm' : fallback
+  )
+  function Host({ locale }: { locale: string }) {
+    requests = useDialogRequests((key, fallback) => translate(locale, key, fallback))
+    return requests.dialogs
+  }
+
+  await act(async () => root.render(createElement(Host, { locale: 'zh' })))
+  await act(async () => root.render(createElement(Host, { locale: 'en' })))
+  expect(translate).not.toHaveBeenCalled()
+
+  await act(async () => {
+    void requests.confirm('Delete resource?')
+  })
+  const confirm = document.querySelector('[data-testid="confirmation-request-confirm"]')
+  expect(confirm?.textContent).toBe('Confirm')
+
+  await act(async () => root.render(createElement(Host, { locale: 'zh' })))
+  expect(confirm?.textContent).toBe('确认')
+})
