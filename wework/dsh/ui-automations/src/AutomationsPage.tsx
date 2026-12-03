@@ -8,11 +8,16 @@ import {
   automationModelFields,
   automationProjectTargetForPath,
   buildAutomationProjectOptions,
+  continuationAddressFromAutomation,
   emptyAutomationDraft,
   initialGoalFromAutomationDraft,
   scheduleFromAutomationDraft,
   type AutomationDraft,
 } from './automationDraft'
+import { remoteDefaultModel } from '@/features/workbench/remoteModelDefaults'
+import { useRecentRuntimeModel } from '@/features/workbench/useRecentRuntimeModel'
+import { getDefaultModelOptions } from '@/lib/model-ui'
+import { isSameRuntimeTaskAddress } from '@/features/workbench/workbenchRuntimeHelpers'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
 import { WORKBENCH_AUTOMATIONS_CHANGED_EVENT } from '@/features/workbench/workbenchCloudDataEvents'
 import { useIsMobile } from '@/hooks/useIsMobile'
@@ -23,7 +28,7 @@ import { runtimeProjectUiId } from '@/lib/runtime-project'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import { getWorkbenchDeviceIds, resolveWorkbenchDeviceId } from '@/lib/workbench-device'
 import { track } from '@/telemetry/client'
-import type { RuntimeSendRequest, RuntimeTaskAddress, RuntimeTaskCreateRequest } from '@/types/api'
+import type { RuntimeTaskAddress, RuntimeTaskCreateRequest } from '@/types/api'
 import type {
   Automation,
   AutomationMutation,
@@ -100,7 +105,7 @@ export function AutomationsPage({
   const {
     selectedAutomationId,
     editing,
-    draft,
+    draft: storedDraft,
     saving,
     dirty,
     pendingNavigation,
@@ -109,6 +114,20 @@ export function AutomationsPage({
     draftError,
     dismissedReadErrors,
   } = useSyncExternalStore(subscribeDraft, source.getSnapshot, source.getSnapshot)
+  const recentModel = useRecentRuntimeModel(services.recentRuntimeModel)
+  const remoteDraft =
+    storedDraft?.source === 'cloud' && storedDraft.conversationMode === 'independent'
+  const useRemoteDefault = remoteDraft && !editing && !standInOwner && !storedDraft.modelSelected
+  const automaticModel = useRemoteDefault
+    ? remoteDefaultModel(projectChat.models, recentModel)
+    : null
+  const draft =
+    storedDraft && useRemoteDefault
+      ? {
+          ...storedDraft,
+          ...automationModelFields(automaticModel, getDefaultModelOptions(automaticModel)),
+        }
+      : storedDraft
   const {
     setSelectedAutomationId,
     setEditing,
@@ -302,7 +321,9 @@ export function AutomationsPage({
     if (!draft) return
     const reasoningEffort = draft.modelOptions.reasoningEffort ?? 'medium'
     const modelFields = automationModelFields(model, model ? { reasoningEffort } : {})
-    setDraft(current => (current ? { ...current, ...modelFields } : current))
+    setDraft(current =>
+      current ? { ...current, ...modelFields, modelSelected: Boolean(model) } : current
+    )
     setDirty(true)
   }
 
@@ -341,6 +362,9 @@ export function AutomationsPage({
     if (!draft.deviceId) {
       throw new Error(t('todo.automation_target_required', '请选择设备'))
     }
+    if (useRemoteDefault && !draft.modelId) {
+      throw new Error(t('workbench.model_disabled_unavailable'))
+    }
     const project = draft.conversationMode === 'independent' ? draft.projectTarget : null
     const projectTarget =
       project?.workspacePath &&
@@ -366,7 +390,7 @@ export function AutomationsPage({
       message: draft.prompt.trim(),
       title: draft.name.trim(),
       ...(initialGoal ? { initialGoal } : {}),
-      ...(draft.modelId
+      ...(draft.conversationMode === 'independent' && draft.modelId
         ? {
             modelId: draft.modelId,
             modelType: draft.modelType as RuntimeTaskCreateRequest['modelType'],
@@ -374,17 +398,29 @@ export function AutomationsPage({
           }
         : {}),
     }
+    const existingContinuation =
+      editing?.conversationMode === 'continue_thread' &&
+      draft.continuationAddress &&
+      isSameRuntimeTaskAddress(
+        continuationAddressFromAutomation(editing),
+        draft.continuationAddress
+      )
+        ? editing.continuationPayload
+        : null
+    // A saved override belongs to that continuation only. A newly chosen task
+    // inherits its own model, even if this draft was previously independent.
+    const previousModelId = existingContinuation?.modelId ?? (existingContinuation && draft.modelId)
     const continuationPayload =
       draft.conversationMode === 'continue_thread' && draft.continuationAddress
         ? {
             address: draft.continuationAddress,
             message: draft.prompt.trim(),
             ...(initialGoal ? { initialGoal } : {}),
-            ...(draft.modelId
+            ...(previousModelId
               ? {
-                  modelId: draft.modelId,
-                  modelType: draft.modelType as RuntimeSendRequest['modelType'],
-                  modelOptions: draft.modelOptions,
+                  modelId: previousModelId,
+                  modelType: existingContinuation?.modelType ?? draft.modelType,
+                  modelOptions: existingContinuation?.modelOptions ?? draft.modelOptions,
                 }
               : {}),
           }

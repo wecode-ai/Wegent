@@ -152,6 +152,7 @@ function AutomaticIssueTaskComposer({
     <TemporaryChatPanel
       {...panelProps}
       currentProject={project}
+      executionDeviceId={taskRequest?.deviceId ?? inheritFromTask?.deviceId}
       createTask={createConversation}
       projectWork={
         projectWork

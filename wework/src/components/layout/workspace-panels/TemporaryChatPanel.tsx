@@ -16,6 +16,14 @@ import { conversationOutcomePresentation } from './conversationOutcomePresentati
 import { selectPrivateHistory } from '@/lib/privateConversationHistory'
 import { useRuntimeInteractionInputHost } from '@/features/notifications/useRuntimeInteractionInputHost'
 
+import {
+  remoteDefaultModel,
+  usesRemoteModelDefaults,
+} from '@/features/workbench/remoteModelDefaults'
+import { useRecentRuntimeModel } from '@/features/workbench/useRecentRuntimeModel'
+import { findProjectDeviceWorkspace } from '@/features/workbench/workbenchRuntimeHelpers'
+import { getActiveWorkbenchDeviceId } from '@/lib/workbench-device'
+import { worktreeWorkspaceDeviceId } from '@/lib/worktree-availability'
 import { modelSelectionKey } from '@wegent/collaboration/controls/model-ui'
 import { useStandInActiveModelProvider } from './useStandInActiveModelProvider'
 import { StandInNotificationPrompt } from '@/features/todo/StandInNotificationPrompt'
@@ -107,6 +115,7 @@ export function TemporaryChatPanel({
   currentProject,
   source,
   instanceId,
+  executionDeviceId,
   testId = 'right-workspace-chat-panel',
   initialInput = '',
   draftRequest,
@@ -296,8 +305,30 @@ export function TemporaryChatPanel({
     model: UnifiedModel | null
     options: ModelOptions
   } | null>(null)
-  const draftSelectedModel = draftModel ? draftModel.model : projectChat.selectedModel
-  const draftSelectedOptions = draftModel?.options ?? projectChat.selectedModelOptions
+  const recentModel = useRecentRuntimeModel(services.recentRuntimeModel)
+  const projectWorkspace = findProjectDeviceWorkspace(
+    state.runtimeWork,
+    currentProject?.id,
+    projectWork?.selectedDeviceWorkspaceId ?? state.selectedDeviceWorkspaceId
+  )
+  const draftDeviceId =
+    executionDeviceId ??
+    source?.deviceId ??
+    worktreeWorkspaceDeviceId(projectWorkspace) ??
+    projectWorkspace?.deviceId ??
+    getActiveWorkbenchDeviceId({
+      currentProject,
+      standaloneDeviceId: projectWork?.currentStandaloneDeviceId ?? state.standaloneDeviceId,
+    })
+  const remoteDraft =
+    !address && usesRemoteModelDefaults(findWorkbenchDevice(state.devices, draftDeviceId))
+  const automaticModel = remoteDraft
+    ? remoteDefaultModel(projectChat.models, recentModel)
+    : projectChat.selectedModel
+  const draftSelectedModel = draftModel ? draftModel.model : automaticModel
+  const draftSelectedOptions =
+    draftModel?.options ??
+    (remoteDraft ? getDefaultModelOptions(automaticModel) : projectChat.selectedModelOptions)
   const taskModelIdentityPending = modelControls
     ? modelControls.loading ||
       Boolean(modelControls.unavailable) ||
@@ -340,6 +371,9 @@ export function TemporaryChatPanel({
             activeModel: null,
             selectedModel: draftSelectedModel,
             selectedModelOptions: draftSelectedOptions,
+            isModelSelectionReady: remoteDraft
+              ? Boolean(draftSelectedModel)
+              : projectChat.isModelSelectionReady,
             setSelectedModel: (model: UnifiedModel | null) =>
               setDraftModel({
                 model,
@@ -409,6 +443,7 @@ export function TemporaryChatPanel({
       projectChat,
       draftSelectedModel,
       draftSelectedOptions,
+      remoteDraft,
       taskPermissions,
       taskModelSelection,
       instanceId,

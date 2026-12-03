@@ -1,5 +1,7 @@
 import {
   cloudRunnerModels,
+  runnerModelCatalog,
+  runnerModelKey,
   runnerSupportsModel,
   type ProjectAgentConfigurationHost,
   type SharedWorkspaceApi,
@@ -7,6 +9,7 @@ import {
 
 import type { createAgentResourceApi } from '@/api/agentResources'
 import type { createLocalProjectChatAgentApi } from '@/api/local/localDelivery'
+import { remoteDefaultModel } from '@/features/workbench/remoteModelDefaults'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { ProjectChatAgentEditor } from '@/features/todo/ProjectChatAgentEditor'
 import { PersonalTeamAdoption } from './PersonalTeamAdoption'
@@ -36,7 +39,10 @@ export function createWeworkProjectAgentConfigurationHost(
   },
   personal?: Pick<
     WorkbenchServices,
-    'standInApi' | 'getLocalRuntimeSidebarIdentity' | 'personalAssistantAccountApi'
+    | 'standInApi'
+    | 'getLocalRuntimeSidebarIdentity'
+    | 'personalAssistantAccountApi'
+    | 'recentRuntimeModel'
   > & {
     userId: number
   }
@@ -111,16 +117,38 @@ export function createWeworkProjectAgentConfigurationHost(
             if (!current) throw new Error('template_environment_unavailable')
             return { models: current.models.filter(model => model.runtime === runtime) }
           },
-          async listTemplateCloudAgentModels(runtime) {
+          async listTemplateCloudAgentModels(runtime, projectId, context) {
+            const cloud = context?.location === 'cloud' && agentResourceApi
             const [environments, models] = await Promise.all([
-              localAgentApi.listRunnerEnvironments(),
-              localAgentApi.listModels(),
+              cloud ? cloud.listEnvironments(projectId) : localAgentApi.listRunnerEnvironments(),
+              cloud ? cloud.listModels() : localAgentApi.listModels(),
             ])
-            const current = environments.length === 1 ? environments[0] : undefined
-            if (!current) throw new Error('template_environment_unavailable')
-            return cloudRunnerModels(models).filter(
-              model => model.runtime === runtime && runnerSupportsModel(current, model)
+            const current = context?.environmentId
+              ? environments.find(item => item.id === context.environmentId)
+              : environments.length === 1
+                ? environments[0]
+                : undefined
+            const candidates = cloudRunnerModels(models).filter(
+              model =>
+                model.runtime === runtime &&
+                (!cloud || !current || current.project_authorized) &&
+                (!current || runnerSupportsModel(current, model))
             )
+            if (!cloud) return candidates
+            const entries = runnerModelCatalog([], models, runtime).filter(entry =>
+              candidates.some(
+                candidate => runnerModelKey(candidate) === runnerModelKey(entry.identity)
+              )
+            )
+            const preferred = remoteDefaultModel(
+              entries.map(entry => entry.model),
+              personal?.recentRuntimeModel?.getSnapshot()
+            )
+            const identity = entries.find(entry => entry.model === preferred)?.identity
+            return candidates.map(model => ({
+              ...model,
+              is_default: Boolean(identity && runnerModelKey(model) === runnerModelKey(identity)),
+            }))
           },
         }
       : {}),

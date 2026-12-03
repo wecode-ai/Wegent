@@ -45,6 +45,12 @@ class UserModelSelectionPreference(BaseModel):
     options: dict[str, str] = Field(default_factory=dict)
 
 
+class RecentRuntimeModelPreference(UserModelSelectionPreference):
+    """A model that produced a response in a user-initiated WeWork conversation."""
+
+    usedAt: int = Field(gt=0)
+
+
 class UserRuntimeConfigPreference(BaseModel):
     """User-level runtime configuration preference."""
 
@@ -99,6 +105,7 @@ class UserPreferences(BaseModel):
     # Default execution target: 'cloud' for cloud mode, or device_id for a specific device
     default_execution_target: Optional[str] = None
     wework_new_chat_model_selection: Optional[UserModelSelectionPreference] = None
+    wework_recent_non_codex_model: Optional[RecentRuntimeModelPreference] = None
     wework_project_execution_mode: Literal["current_workspace", "git_worktree"] = (
         "current_workspace"
     )

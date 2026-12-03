@@ -39,6 +39,9 @@ function runtimeConfigPath(runtime: UserRuntime) {
 
 export function createUserApi(client: HttpClient) {
   return {
+    getCurrentUser(): Promise<User> {
+      return client.get('/users/me')
+    },
     updateCurrentUser(data: UpdateCurrentUserRequest): Promise<User> {
       return client.put('/users/me', data)
     },

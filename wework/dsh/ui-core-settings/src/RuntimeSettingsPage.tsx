@@ -15,6 +15,11 @@ import { CloudTodoModal } from '@/features/todo/CloudTodoModal'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
 import { isSupportedModelFamily } from '@/lib/model-ui'
+import {
+  remoteDefaultModel,
+  usesRemoteModelDefaults,
+} from '@/features/workbench/remoteModelDefaults'
+import { useRecentRuntimeModel } from '@/features/workbench/useRecentRuntimeModel'
 
 import {
   SettingsGroup,
@@ -31,6 +36,7 @@ interface RuntimeSettingsPageProps {
   deliveryApi?: Pick<NonNullable<WorkbenchServices['deliveryApi']>, 'listCloudProjects'>
   deviceApi?: Pick<NonNullable<WorkbenchServices['deviceApi']>, 'listDevices'>
   modelApi?: Pick<NonNullable<WorkbenchServices['modelApi']>, 'listModels'>
+  recentRuntimeModel?: WorkbenchServices['recentRuntimeModel']
 }
 
 function createRuntimeSettingsResources({
@@ -62,9 +68,7 @@ function createRuntimeSettingsResources({
     ),
     models: createAsyncResource('settings/runtime-models', async () => {
       const response = await (modelApi?.listModels() ?? Promise.resolve({ data: [] }))
-      return response.data
-        .filter(isSupportedModelFamily)
-        .map(item => ({ name: item.name, type: item.type }))
+      return response.data.filter(isSupportedModelFamily)
     }),
   }
 }
@@ -76,7 +80,8 @@ export function RuntimeSettingsPage(props: RuntimeSettingsPageProps) {
     source.runtimeProfileApi !== props.runtimeProfileApi ||
     source.deliveryApi !== props.deliveryApi ||
     source.deviceApi !== props.deviceApi ||
-    source.modelApi !== props.modelApi
+    source.modelApi !== props.modelApi ||
+    source.recentRuntimeModel !== props.recentRuntimeModel
   ) {
     setSource({ ...props, revision: source.revision + 1 })
   }
@@ -156,10 +161,21 @@ function RuntimeSettingsContent(
     selectedDevice?.device_type === 'cloud' || selectedDevice?.device_type === 'remote'
       ? 'cloud'
       : 'local'
-  const modelOptions = models
-    .filter(candidate => environment === 'local' || candidate.type !== 'runtime')
-    .map(candidate => ({ value: candidate.name, label: candidate.name }))
-  const model = modelDraft ?? modelOptions[0]?.value ?? ''
+  const recentModel = useRecentRuntimeModel(props.recentRuntimeModel)
+  const eligibleModels = models.filter(
+    candidate => environment === 'local' || candidate.type !== 'runtime'
+  )
+  const modelOptions = eligibleModels.map(candidate => ({
+    value: candidate.name,
+    label: candidate.name,
+  }))
+  const preferredModel = usesRemoteModelDefaults(selectedDevice)
+    ? remoteDefaultModel(eligibleModels, recentModel)?.name
+    : modelOptions[0]?.value
+  const model =
+    modelDraft !== null && modelOptions.some(option => option.value === modelDraft)
+      ? modelDraft
+      : (preferredModel ?? '')
   const profileOptions = profiles.map(profile => ({ value: profile.id, label: profile.name }))
 
   const openCreate = () => {
@@ -171,7 +187,7 @@ function RuntimeSettingsContent(
   }
 
   const create = async () => {
-    if (!name.trim() || !deviceId) return
+    if (!name.trim() || !deviceId || !model) return
     await perform('create', async () => {
       await runtimeProfileApi.create({
         name: name.trim(),

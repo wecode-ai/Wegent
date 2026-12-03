@@ -288,9 +288,20 @@ class UserService(BaseService[User, UserUpdate, UserUpdate]):
         new_default_target = None
 
         if obj_in.preferences is not None:
-            # Merge with existing preferences or set new ones
+            # Compare and merge against the latest row across devices.
+            db.refresh(user, attribute_names=["preferences"], with_for_update=True)
             existing_prefs = json.loads(user.preferences) if user.preferences else {}
             new_prefs = obj_in.preferences.model_dump(exclude_unset=True)
+            recent_key = "wework_recent_non_codex_model"
+            recent = new_prefs.get(recent_key)
+            previous = existing_prefs.get(recent_key)
+            if (
+                isinstance(recent, dict)
+                and isinstance(previous, dict)
+                and isinstance(previous.get("usedAt"), int)
+                and recent["usedAt"] < previous["usedAt"]
+            ):
+                new_prefs.pop(recent_key)
 
             # Check if default_execution_target is changing
             old_default_target = existing_prefs.get("default_execution_target")

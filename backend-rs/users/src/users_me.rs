@@ -209,6 +209,8 @@ struct EchoedPreferences {
     #[serde(default)]
     wework_new_chat_model_selection: Option<ModelSelectionPreference>,
     #[serde(default)]
+    wework_recent_non_codex_model: Option<brz_json::RawJson>,
+    #[serde(default)]
     wework_project_execution_mode: Option<String>,
     #[serde(default)]
     wework_project_work_preferences: Option<brz_json::RawJson>,
@@ -356,6 +358,8 @@ struct PreferencesResponse {
     composer_quick_phrases: Option<Vec<ComposerQuickPhraseResponse>>,
     default_execution_target: Option<String>,
     wework_new_chat_model_selection: Option<ModelSelectionResponse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wework_recent_non_codex_model: Option<brz_json::RawJson>,
     wework_project_execution_mode: String,
     #[serde(flatten)]
     extra: crate::user_profile::ErasedFields,
@@ -410,6 +414,7 @@ fn preferences_view(
         composer_quick_phrases,
         default_execution_target: source.default_execution_target,
         wework_new_chat_model_selection: selection,
+        wework_recent_non_codex_model: source.wework_recent_non_codex_model,
         wework_project_execution_mode: source
             .wework_project_execution_mode
             .unwrap_or_else(|| "current_workspace".to_string()),
@@ -831,6 +836,22 @@ mod tests {
         assert_eq!(
             body["preferences"]["wework_new_chat_model_selection"],
             json!({"modelName": "m", "modelType": null, "options": {}})
+        );
+    }
+
+    #[test]
+    fn returns_wework_recent_model_separately_from_new_chat_selection() {
+        let recent = json!({"modelName":"managed","modelType":"public","options":{},"usedAt":42});
+        let preferences = json!({
+            "wework_recent_non_codex_model": recent,
+            "wework_new_chat_model_selection": {"modelName":"official","modelType":"runtime"}
+        });
+        let body =
+            serde_json::to_value(user_in_db_response(&user_row(&preferences.to_string()))).unwrap();
+        assert_eq!(body["preferences"]["wework_recent_non_codex_model"], recent);
+        assert_eq!(
+            body["preferences"]["wework_new_chat_model_selection"]["modelName"],
+            "official"
         );
     }
 

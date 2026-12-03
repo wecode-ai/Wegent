@@ -1,6 +1,13 @@
 import { raceWithTimeout } from '@/lib/promise-timeout'
 import { getStandInErrorMessage, reportStandInError } from '@/lib/stand-in-error-message'
-import { useMemo, useSyncExternalStore } from 'react'
+import { useContext, useMemo, useSyncExternalStore } from 'react'
+import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
+import {
+  remoteDefaultModel,
+  usesRemoteModelDefaults,
+} from '@/features/workbench/remoteModelDefaults'
+import { useRecentRuntimeModel } from '@/features/workbench/useRecentRuntimeModel'
+import { findWorkbenchDevice } from '@/lib/workbench-device'
 import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import {
@@ -165,6 +172,9 @@ export function useStandInModels(
   active = true
 ) {
   const deviceId = draft.executionDeviceId
+  const devices = useContext(WorkbenchContext)?.state.devices ?? []
+  const recent = useRecentRuntimeModel(services?.recentRuntimeModel)
+  const remote = usesRemoteModelDefaults(findWorkbenchDevice(devices, deviceId))
   const store = useMemo(
     () => createStandInModelCatalog(services, deviceId, runtime),
     [services, deviceId, runtime]
@@ -188,9 +198,18 @@ export function useStandInModels(
     ],
     [active, readyCatalog]
   )
-  // Cloud entries never supply an implicit default.
   const defaults = entries.filter(entry => entry.isDefault)
-  const defaultIdentity = defaults.length === 1 ? defaults[0].identity : null
+  const preferred = remote
+    ? remoteDefaultModel(
+        entries.map(entry => entry.model),
+        recent
+      )
+    : null
+  const defaultIdentity = remote
+    ? (entries.find(entry => entry.model === preferred)?.identity ?? null)
+    : defaults.length === 1
+      ? defaults[0].identity
+      : null
   const identity = draft.model ?? defaultIdentity
   const selectedEntry = useMemo(
     () =>
@@ -230,7 +249,9 @@ export function useStandInModels(
       model === selectedModel
         ? identity?.source === 'cloud'
           ? 'cloud'
-          : 'native'
+          : !identity && remote
+            ? 'cloud'
+            : 'native'
         : model?.type === 'runtime'
           ? 'native'
           : 'cloud'

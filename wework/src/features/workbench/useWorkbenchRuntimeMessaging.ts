@@ -22,7 +22,8 @@ import {
   isDeviceBelowWeWorkVersion,
   isWeWorkCompatibleDevice,
 } from '@/lib/device-capabilities'
-import { isSameModelSelection } from '@/lib/model-ui'
+import { getDefaultModelOptions, isSameModelSelection } from '@/lib/model-ui'
+import { remoteDefaultModel, usesRemoteModelDefaults } from './remoteModelDefaults'
 import {
   resolvePreparingAttachments,
   localRuntimeAttachments,
@@ -1010,12 +1011,18 @@ export function useWorkbenchRuntimeMessaging({
         projectId: activeProject?.id ?? null,
         message,
       }
+      const remote = usesRemoteModelDefaults(
+        findWorkbenchDevice(state.devices, activeDeviceId ?? '')
+      )
+      const selected = modelSelection.getSelectedModel?.() ?? modelSelection.selectedModel
       const selectedModel =
-        modelSelection.getSelectedModel?.() ??
-        modelSelection.selectedModel ??
-        resolveAutomaticModel(modelSelection.models)
-      const selectedModelOptions =
-        modelSelection.getSelectedModelOptions?.() ?? modelSelection.selectedModelOptions
+        selected ??
+        (remote
+          ? remoteDefaultModel(modelSelection.models, services.recentRuntimeModel?.getSnapshot())
+          : resolveAutomaticModel(modelSelection.models))
+      const selectedModelOptions = selected
+        ? (modelSelection.getSelectedModelOptions?.() ?? modelSelection.selectedModelOptions)
+        : getDefaultModelOptions(selectedModel)
 
       if (activeProject && projectExecutionMode !== 'current_workspace') {
         const branch = projectWorktreeBranch?.trim()
@@ -1079,6 +1086,7 @@ export function useWorkbenchRuntimeMessaging({
       state.runtimeWork,
       state.selectedDeviceWorkspaceId,
       state.standaloneDeviceId,
+      services.recentRuntimeModel,
     ]
   )
 
@@ -1170,6 +1178,15 @@ export function useWorkbenchRuntimeMessaging({
               modelType: intent.modelType,
               modelOptions: intent.modelOptions,
             })
+      if (
+        !executionModel.modelId &&
+        usesRemoteModelDefaults(
+          findWorkbenchDevice(state.devices, options.sideSource?.deviceId ?? activeDeviceId ?? '')
+        )
+      ) {
+        reportSendBlocked(i18n.t('workbench.model_disabled_unavailable'), undefined, options)
+        return false
+      }
       const modelOptions = {
         ...executionModel.modelOptions,
         ...(options.collaborationMode && { collaborationMode: options.collaborationMode }),

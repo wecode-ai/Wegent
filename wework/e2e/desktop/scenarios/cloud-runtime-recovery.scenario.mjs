@@ -1,9 +1,11 @@
 import { assertFeedbackModelSnapshot } from '../modules/task-feedback-model-identity.mjs'
 import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
+import { inputUserMessageTexts } from '../modules/desktop-server.mjs'
 import { join } from 'node:path'
 import { createDesktopScenario as createCloudModelRecovery } from './cloud-model-recovery.scenario.mjs'
 import {
+  ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
   CLOUD_DEVICE_ID,
   CLOUD_PUBLIC_MODEL_NAME,
@@ -19,6 +21,7 @@ import {
   responseCompleted,
 } from '../modules/response-protocol.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
+import { until } from '../modules/plugin-regression-fixture.mjs'
 import { waitForTranscriptState } from '../modules/transcript-restoration.mjs'
 import { createRuntimeNotificationReconnect } from '../modules/runtime-notification-reconnect.mjs'
 import { createRuntimeImQuestions } from '../modules/runtime-im-questions.mjs'
@@ -33,6 +36,8 @@ const PROMPT = 'WEWORK_E2E_CLOUD_STREAM_RECOVERY'
 const PARTIAL = 'CLOUD_STREAM_PARTIAL'
 const COMPLETED = `${PARTIAL}_COMPLETED_WHILE_DISCONNECTED`
 const ASSISTANT = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`
+const MODEL_PREFERENCE_PROMPT = 'WEWORK_E2E_CLOUD_MODEL_PREFERENCE'
+const MODEL_PREFERENCE_REPLY = 'Cloud model preference reply received'
 const PAUSE = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="pause-response-button"]`
 
 export async function assertSingleRecoveredCloudAnswer(control) {
@@ -105,7 +110,25 @@ export function createDesktopScenario(options) {
         )
         return true
       }
-      if (!JSON.stringify(body).includes(PROMPT)) return false
+      const input = JSON.stringify(body)
+      if (inputUserMessageTexts(body).at(-1)?.includes(MODEL_PREFERENCE_PROMPT)) {
+        const stream = streamingTextEvents(
+          'cloud-model-preference',
+          MODEL_PREFERENCE_REPLY,
+          'final_answer'
+        )
+        response.writeHead(200, { 'content-type': 'text/event-stream' })
+        const deltas = stream.chunks.map(delta => ({
+          type: 'response.output_text.delta',
+          item_id: stream.itemId,
+          output_index: 0,
+          content_index: 0,
+          delta,
+        }))
+        response.end(createSse([...stream.start, ...deltas, ...stream.finish]))
+        return true
+      }
+      if (!input.includes(PROMPT)) return false
       assert.equal(finishModel, undefined, 'The held cloud model request was duplicated')
       const stream = streamingTextEvents('cloud-stream-recovery', COMPLETED, 'final_answer')
       const delta = (text, offset) => ({
@@ -215,6 +238,20 @@ export function createDesktopScenario(options) {
         )
         assert.equal(control.readyCount, readyCount, 'Cloud recovery required a renderer reload')
         await assertFeedbackModelSnapshot(control, address, CLOUD_PUBLIC_MODEL_NAME)
+        await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: MODEL_PREFERENCE_PROMPT })
+        await control.command('clickWhenEnabled', '[data-testid="send-message-button"]')
+        await control.command('waitFor', ASSISTANT, {
+          text: MODEL_PREFERENCE_REPLY,
+          timeoutMs: options.modelResponseTimeoutMs,
+        })
+        await until(
+          () => request('/api/users/me'),
+          account =>
+            account.preferences?.wework_recent_non_codex_model?.modelName ===
+            CLOUD_PUBLIC_MODEL_NAME,
+          'A real cloud conversation reply did not record its model on the account',
+          10_000
+        )
       } finally {
         finishModel?.()
         proxy.disconnectWebSockets(false)

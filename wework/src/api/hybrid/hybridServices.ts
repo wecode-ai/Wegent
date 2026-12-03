@@ -56,6 +56,7 @@ import {
   registeredCloudDeviceIdentity,
 } from './canonicalCloudTaskPort'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import { recentRuntimeModelForAccount } from '@/features/workbench/remoteModelDefaults'
 import {
   notifyWorkbenchCloudArchivesChanged,
   notifyWorkbenchCloudSearchResults,
@@ -144,6 +145,7 @@ export interface HybridWorkbenchServicesOptions {
   socketPath: string
   token: string
   user: User
+  recentModelAccount?: User | null
 }
 
 function runtimeAddressDebug(address: RuntimeTaskAddress): Record<string, unknown> {
@@ -418,6 +420,10 @@ export function createHybridWorkbenchServices(
     transportKind: 'backend-relay',
     runtimeIpc: cloudRuntimeIpc,
   })
+  const recentRuntimeModel = recentRuntimeModelForAccount(
+    options.recentModelAccount ?? options.user,
+    cloudServices.userApi
+  )
   const cloudModelGateway = {
     baseUrl: `${options.apiBaseUrl.replace(/\/+$/, '')}/runtime-work/llm-responses-proxy`,
     apiKey: options.token,
@@ -1884,6 +1890,7 @@ export function createHybridWorkbenchServices(
       refresh(options) {
         localModels.refresh({ invalidate: options?.invalidateLocal })
         cloudModels.refresh()
+        void recentRuntimeModel?.refresh()
       },
       getModel: cloudServices.modelApi.getModel,
       async listModels(): Promise<UnifiedModelListResponse> {
@@ -2252,6 +2259,7 @@ export function createHybridWorkbenchServices(
         uploadLocalAttachmentToCloud(attachment, cloudServices.attachmentApi!.uploadAttachment),
     },
     userApi: cloudServices.userApi,
+    recentRuntimeModel,
     cloudBackgroundApi: {
       listTeams: cloudServices.teamApi.listTeams,
       listDevices: async requestOptions =>

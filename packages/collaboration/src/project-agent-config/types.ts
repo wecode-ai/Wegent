@@ -31,6 +31,7 @@ export interface ProjectAgentConfigurationHost {
   listTemplateCloudAgentModels?(
     runtime: "codex" | "claude_code",
     projectId?: string,
+    context?: { environmentId?: string; location?: "local" | "cloud" },
   ): Promise<import("../agent-form/runnerRouting").RunnerModel[]>;
   listTemplateAgentEnvironments?(
     projectId: string,

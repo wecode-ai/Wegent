@@ -218,6 +218,7 @@ export function WeworkSharedProject({
           : undefined,
         {
           userId: Number(cloudConnection.user?.id ?? userId),
+          recentRuntimeModel: services.recentRuntimeModel,
           standInApi: services.standInApi,
           personalAssistantAccountApi: services.personalAssistantAccountApi,
           getLocalRuntimeSidebarIdentity: services.getLocalRuntimeSidebarIdentity,
@@ -227,6 +228,7 @@ export function WeworkSharedProject({
       cloudConnection.user?.id,
       userId,
       services.standInApi,
+      services.recentRuntimeModel,
       services.personalAssistantAccountApi,
       services.getLocalRuntimeSidebarIdentity,
       services.agentResourceApi,

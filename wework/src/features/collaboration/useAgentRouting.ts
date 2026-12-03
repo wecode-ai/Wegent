@@ -1,4 +1,12 @@
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useMemo, useState, useSyncExternalStore } from 'react'
+import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
+import { useRecentRuntimeModel } from '@/features/workbench/useRecentRuntimeModel'
+import {
+  remoteDefaultModel,
+  usesRemoteModelDefaults,
+} from '@/features/workbench/remoteModelDefaults'
+import { findWorkbenchDevice } from '@/lib/workbench-device'
+import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
 import {
   createAsyncResource,
   getIdleResourceSnapshot,
@@ -9,6 +17,7 @@ import {
   policyModels,
   runnerModelKey,
   cloudRunnerModels,
+  runnerModelCatalog,
   runnerSupportsModel,
   type AgentExecutionPolicy,
   type AgentModelPolicy,
@@ -35,6 +44,7 @@ interface RoutingDraft {
   model: RunnerModelIdentity | null
   /** The fixed model came from a saved policy and may be hidden from the catalog. */
   modelPersisted: boolean
+  modelIsDefault?: boolean
   initializeModel: boolean
   unchanged: boolean
 }
@@ -49,12 +59,17 @@ export function useAgentRouting(
     cloudOnly = false,
     creation = false,
     defer = false,
+    selectModelAtLaunch = false,
   }: {
     cloudOnly?: boolean
     creation?: boolean
     defer?: boolean
+    selectModelAtLaunch?: boolean
   } = {}
 ) {
+  const workbench = useContext(WorkbenchContext)
+  const connected = useContext(CloudConnectionContext)?.isConnected
+  const recent = useRecentRuntimeModel(workbench?.services.recentRuntimeModel)
   const [traceId] = useState(createModelLoadingTrace)
   const [activated, setActivated] = useState(!defer)
   const [environmentPickerOpen, setEnvironmentPickerOpen] = useState(false)
@@ -100,8 +115,12 @@ export function useAgentRouting(
         executionPolicy: policy,
         unchanged: false,
         // A device's native identity cannot be carried to another device.
-        model: current.model?.source === 'cloud' ? current.model : null,
-        modelPersisted: current.model?.source === 'cloud' ? current.modelPersisted : false,
+        model: current.model?.source === 'cloud' && !current.modelIsDefault ? current.model : null,
+        modelPersisted:
+          current.model?.source === 'cloud' && !current.modelIsDefault
+            ? current.modelPersisted
+            : false,
+        initializeModel: current.initializeModel || Boolean(current.modelIsDefault),
       }))
     },
     [setDraft]
@@ -112,6 +131,7 @@ export function useAgentRouting(
       setDraft(current => ({
         ...current,
         modelMode: mode,
+        modelIsDefault: false,
         modelPersisted: false,
         initializeModel: false,
         unchanged: false,
@@ -125,6 +145,7 @@ export function useAgentRouting(
       setDraft(current => ({
         ...current,
         model,
+        modelIsDefault: false,
         modelPersisted: false,
         initializeModel: false,
         unchanged: false,
@@ -229,11 +250,37 @@ export function useAgentRouting(
     !loading &&
     !cloudLoading
   ) {
-    const defaultModel = models[0]
+    const remote = selectedEnvironment
+      ? usesRemoteModelDefaults(
+          findWorkbenchDevice(workbench?.state.devices ?? [], selectedEnvironment.device_key)
+        ) ||
+        cloudOnly ||
+        (!workbench && Boolean(connected))
+      : Boolean(connected || workbench?.services.recentRuntimeModel)
+    const eligible = remote
+      ? runnerModelCatalog(
+          models.filter(model => model.source !== 'cloud'),
+          cloudCatalog.data ?? EMPTY_MODELS,
+          runtime
+        ).filter(
+          entry =>
+            models.some(model => runnerModelKey(model) === runnerModelKey(entry.identity)) &&
+            ((creation && executionPolicy?.mode !== 'fixed') ||
+              candidates.some(device => runnerSupportsModel(device, entry.identity)))
+        )
+      : []
+    const preferred = remoteDefaultModel(
+      eligible.map(entry => entry.model),
+      recent
+    )
+    const defaultModel = remote
+      ? eligible.find(entry => entry.model === preferred)?.identity
+      : models[0]
     if (defaultModel && (defaultModel.source === 'cloud' || !nativeLoading)) {
       initializedDraft = {
         ...initializedDraft,
         initializeModel: false,
+        modelIsDefault: true,
         model: {
           runtime: defaultModel.runtime,
           provider: defaultModel.provider,
@@ -267,11 +314,11 @@ export function useAgentRouting(
         modelMode: modelPolicy?.mode ?? 'fixed',
         model: modelPolicy?.model ?? null,
         modelPersisted: modelPolicy?.mode === 'fixed' && modelPolicy.model?.source === 'cloud',
-        initializeModel: false,
+        initializeModel: selectModelAtLaunch && !modelPolicy,
         unchanged: true,
       })
     },
-    [setDraft]
+    [selectModelAtLaunch]
   )
   const error =
     [

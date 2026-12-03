@@ -1,10 +1,8 @@
 import { getAppPreferences } from '@/desktop/appPreferences'
 import i18n from '@/i18n'
-import {
-  resolveAutomaticModel,
-  selectedModelExecutionFields,
-} from '@/features/workbench/runtimeModelSelection'
+import { selectedModelExecutionFields } from '@/features/workbench/runtimeModelSelection'
 import { titleModelForGeneration } from '@/features/workbench/useWorkbenchRuntimeMessaging'
+import { companyDefaultModel } from '@/features/workbench/remoteModelDefaults'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { CommitMessageGenerator } from './environment'
 
@@ -22,7 +20,7 @@ export function createCommitMessageGenerator(
     const model = titleModelForGeneration(
       preferences,
       models,
-      selectedModelExecutionFields(resolveAutomaticModel(models), {})
+      selectedModelExecutionFields(companyDefaultModel(models), {})
     )
     if (!model) {
       throw new Error(i18n.t('workbench.environment_commit_generation_unavailable'))

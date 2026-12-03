@@ -37,6 +37,7 @@ export function useWorkbenchModels({
   selectionConfig,
   defaultSelectionConfig,
   fallbackWhenConfiguredModelUnavailable = true,
+  recomputeAutomaticSelection = false,
   selectionReady = true,
   onSelectionChange,
   onScopedCommandApprovalChange,
@@ -56,6 +57,7 @@ export function useWorkbenchModels({
         selectionConfig,
         defaultSelectionConfig,
         fallbackWhenConfiguredModelUnavailable,
+        recomputeAutomaticSelection,
         selectionReady,
       }),
     [
@@ -69,6 +71,7 @@ export function useWorkbenchModels({
       selectionConfig,
       defaultSelectionConfig,
       fallbackWhenConfiguredModelUnavailable,
+      recomputeAutomaticSelection,
       selectionReady,
     ]
   )

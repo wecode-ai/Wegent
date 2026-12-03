@@ -40,6 +40,11 @@ import { runtimeContextUsageMetrics } from '@/lib/runtime-context-usage'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import { isDeviceRuntimeProject } from '@/lib/runtime-project-state'
 import { WORKBENCH_NEW_CHAT_REQUEST_EVENT } from '@/lib/workbenchComposerFocus'
+import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
+import { findWorkbenchDevice, getActiveWorkbenchDeviceId } from '@/lib/workbench-device'
+import { worktreeWorkspaceDeviceId } from '@/lib/worktree-availability'
+import { remoteDefaultModelSelection, usesRemoteModelDefaults } from './remoteModelDefaults'
+import { useRecentRuntimeModel } from './useRecentRuntimeModel'
 import { normalizeAiModelId } from '@/telemetry/modelCatalog'
 import type { LocalDeviceApp, PluginPathComponent, RuntimeTaskAddress, User } from '@/types/api'
 import { useCallback, useContext, useMemo, useState, useSyncExternalStore } from 'react'
@@ -412,6 +417,21 @@ export function OwnedWorkbenchProvider({
   const savedTaskModelSelection = resolveRuntimeTaskSummary(
     state.currentRuntimeTask
   )?.modelSelection
+  const draftWorkspace = findProjectDeviceWorkspace(
+    state.runtimeWork,
+    state.currentProject?.id,
+    state.selectedDeviceWorkspaceId
+  )
+  const draftDeviceId = draftWorkspace
+    ? (worktreeWorkspaceDeviceId(draftWorkspace) ?? draftWorkspace.deviceId)
+    : getActiveWorkbenchDeviceId({
+        currentProject: state.currentProject,
+        standaloneDeviceId: getPreferredStandaloneDeviceId(state.devices, state.standaloneDeviceId),
+      })
+  const remoteModelPolicy =
+    !state.currentRuntimeTask &&
+    usesRemoteModelDefaults(findWorkbenchDevice(state.devices, draftDeviceId ?? ''))
+  const recentRuntimeModel = useRecentRuntimeModel(resolvedServices.recentRuntimeModel)
   const modelSelectionConfig = useMemo(() => {
     if (state.currentRuntimeTask) {
       return (
@@ -420,9 +440,30 @@ export function OwnedWorkbenchProvider({
         null
       )
     }
-    return projectModelSelection ?? getNewChatModelSelection(currentUser) ?? null
-  }, [currentUser, projectModelSelection, savedTaskModelSelection, state.currentRuntimeTask])
-  const defaultModelSelectionConfig = defaultNewChatModelSelection
+    const preference = getNewChatModelSelection(currentUser)
+    if (projectModelSelection || !remoteModelPolicy) return projectModelSelection ?? preference
+    const approval = preference?.options?.[RUNTIME_COMMAND_APPROVAL_OPTION]
+    return approval
+      ? {
+          modelName: '',
+          modelType: null,
+          options: { [RUNTIME_COMMAND_APPROVAL_OPTION]: approval },
+        }
+      : null
+  }, [
+    currentUser,
+    projectModelSelection,
+    remoteModelPolicy,
+    savedTaskModelSelection,
+    state.currentRuntimeTask,
+  ])
+  const defaultModelSelectionConfig = useCallback(
+    (models: import('@/types/api').UnifiedModel[]) =>
+      remoteModelPolicy
+        ? remoteDefaultModelSelection(models, recentRuntimeModel)
+        : defaultNewChatModelSelection(models),
+    [remoteModelPolicy, recentRuntimeModel]
+  )
   const persistNewChatModelSelection = usePersistNewChatModelSelection({
     latestUserPreferencesRef,
     dispatch,
@@ -453,7 +494,8 @@ export function OwnedWorkbenchProvider({
     locked: false,
     enabled: taskComposerCatalogsEnabled,
     scopeKey: modelSelectionScopeKey,
-    persistSelection: !state.currentRuntimeTask && !projectModelSelection,
+    persistSelection: !state.currentRuntimeTask && !projectModelSelection && !remoteModelPolicy,
+    recomputeAutomaticSelection: remoteModelPolicy,
     selectionConfig: modelSelectionConfig,
     defaultSelectionConfig: defaultModelSelectionConfig,
     fallbackWhenConfiguredModelUnavailable: !state.currentRuntimeTask,
@@ -652,7 +694,7 @@ export function OwnedWorkbenchProvider({
     refreshWorkLists,
   })
 
-  const startNewChat = useStartNewChat({
+  const openNewChat = useStartNewChat({
     canNavigateWorkspaceTab,
     state,
     ownershipKey,
@@ -661,6 +703,13 @@ export function OwnedWorkbenchProvider({
     user,
     setDraftInputForScope,
   })
+  const startNewChat = useCallback<typeof openNewChat>(
+    (...args) => {
+      void resolvedServices.recentRuntimeModel?.refresh()
+      return openNewChat(...args)
+    },
+    [openNewChat, resolvedServices.recentRuntimeModel]
+  )
 
   const localSkillsWorkspacePath =
     state.currentRuntimeTask?.workspacePath ??

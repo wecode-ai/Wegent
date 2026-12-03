@@ -33,6 +33,7 @@ export interface UseWorkbenchModelsOptions {
   selectionConfig?: ModelSelectionConfig | null
   defaultSelectionConfig?: (models: UnifiedModel[]) => ModelSelectionConfig | null
   fallbackWhenConfiguredModelUnavailable?: boolean
+  recomputeAutomaticSelection?: boolean
   selectionReady?: boolean
   onSelectionChange?: (selection: ModelSelectionConfig) => void
   onScopedCommandApprovalChange?: (mode: RuntimeCommandApprovalMode) => void
@@ -143,12 +144,15 @@ export function deriveWorkbenchModelSelection(
     selectionConfig,
     defaultSelectionConfig,
     fallbackWhenConfiguredModelUnavailable = true,
+    recomputeAutomaticSelection = false,
   }: UseWorkbenchModelsOptions
 ) {
   const selectedModel = snapshot.selectedModelByScope[scopeKey] ?? null
   const selectedModelOptions = snapshot.selectedModelOptionsByScope[scopeKey] ?? EMPTY_MODEL_OPTIONS
   const currentDefaultModel =
-    !selectionConfig?.modelName && selectedModel
+    !selectionConfig?.modelName &&
+    selectedModel &&
+    (!recomputeAutomaticSelection || snapshot.locallySelectedReplacementByScope[scopeKey])
       ? models.find(model => isSameModelSelection(model, selectedModel))
       : null
   const resolvedSelectionConfig =

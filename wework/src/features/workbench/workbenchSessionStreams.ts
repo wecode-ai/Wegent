@@ -30,6 +30,7 @@ import { installMainRuntimeWorkChangedListener } from '@/desktop/runtimeWorkSync
 import { installLocalWorkspaceOpenListener } from '@/desktop/localWorkspaceOpen'
 import { disposeDesktopListener } from '@/desktop/disposeDesktopListener'
 import type { RuntimeTaskAddress } from '@/types/api'
+import { observeRecentRuntimeModels } from './recentRuntimeModelEvents'
 
 export interface WorkbenchStreamInput {
   services: WorkbenchServices
@@ -164,6 +165,7 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
     if (services?.chatStream !== next.chatStream) {
       unsubscribeWork?.()
       unsubscribeWork = next.chatStream.subscribe({
+        ...observeRecentRuntimeModels(next, owner.isHeld),
         onRuntimeWorkChanged: payload => {
           if (!owner.isHeld()) return
           if (payload.archiveCleanup) {

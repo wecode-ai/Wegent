@@ -39,6 +39,7 @@ export function useWorkbenchServiceGraph(
         socketPath: cloudConnection.socketPath,
         token: cloudConnection.token,
         user: runtimeServiceUser,
+        recentModelAccount: cloudConnection.user,
       }),
     [
       cloudConnection.apiBaseUrl,
@@ -47,6 +48,7 @@ export function useWorkbenchServiceGraph(
       cloudConnection.socketBaseUrl,
       cloudConnection.socketPath,
       cloudConnection.token,
+      cloudConnection.user,
       runtimeServiceUser,
       services,
     ]
