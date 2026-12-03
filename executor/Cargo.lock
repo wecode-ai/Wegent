@@ -3069,13 +3069,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wegent-image-mcp"
-version = "0.1.0"
-dependencies = [
- "serde_json",
-]
-
-[[package]]
 name = "wegent-local-task-store"
 version = "0.1.0"
 dependencies = [
