@@ -7,8 +7,6 @@ import {
   type RuntimeInteraction,
 } from './runtimeInteractions'
 import { parseWeworkScheme } from './scheme'
-import { issueHumanInteraction } from './issueHumanInteractions'
-import type { IssueHumanRequest } from '@wegent/collaboration'
 
 function read(key: string): unknown {
   try {
@@ -70,6 +68,7 @@ export function readPendingInteractionCache(key: string): RuntimeInteraction[] {
   return rows.flatMap<RuntimeInteraction>(row => {
     if (
       !record(row) ||
+      row.sharedRequest != null ||
       !record(row.address) ||
       typeof row.address.deviceId !== 'string' ||
       typeof row.address.taskId !== 'string' ||
@@ -85,40 +84,6 @@ export function readPendingInteractionCache(key: string): RuntimeInteraction[] {
     )
       return []
     const address = { deviceId: row.address.deviceId, taskId: row.address.taskId }
-    if (
-      record(row.sharedRequest) &&
-      ['local', 'backend'].includes(String(row.projectStore)) &&
-      [
-        'id',
-        'project_id',
-        'issue_id',
-        'root_comment_id',
-        'runtime_device_id',
-        'runtime_task_id',
-        'item_id',
-        'question',
-        'created_at',
-        'updated_at',
-      ].every(
-        key =>
-          typeof row.sharedRequest === 'object' &&
-          row.sharedRequest !== null &&
-          typeof (row.sharedRequest as Record<string, unknown>)[key] === 'string'
-      ) &&
-      ['pending', 'answering', 'resolved', 'cancelled'].includes(String(row.sharedRequest.status))
-    ) {
-      const item = issueHumanInteraction(
-        row.sharedRequest as unknown as IssueHumanRequest,
-        row.projectStore as 'local' | 'backend'
-      )
-      return [
-        {
-          ...item,
-          cached: true,
-          task: { ...item.task, workspace: { ...item.task.workspace, available: false } },
-        },
-      ]
-    }
     const task = {
       key: `${address.deviceId}\0${address.taskId}`,
       address,
@@ -158,20 +123,20 @@ export function readPendingInteractionCache(key: string): RuntimeInteraction[] {
 }
 
 export function pendingInteractionCache(items: RuntimeInteraction[]) {
-  return items.map(item => ({
-    address: { deviceId: item.task.address.deviceId, taskId: item.task.address.taskId },
-    requestKey: item.requestKey,
-    source: interactionSource(item),
-    title: item.task.task.title,
-    runtime: item.task.task.runtime,
-    workspacePath: item.task.task.workspacePath,
-    question: item.question,
-    createdAt: item.createdAt,
-    originalUrl: interactionOriginalScheme(item),
-    sourceMessageIds: item.sourceMessageIds,
-    sharedRequest: item.sharedRequest,
-    projectStore: item.project?.store,
-  }))
+  return items
+    .filter(item => !item.sharedRequest)
+    .map(item => ({
+      address: { deviceId: item.task.address.deviceId, taskId: item.task.address.taskId },
+      requestKey: item.requestKey,
+      source: interactionSource(item),
+      title: item.task.task.title,
+      runtime: item.task.task.runtime,
+      workspacePath: item.task.task.workspacePath,
+      question: item.question,
+      createdAt: item.createdAt,
+      originalUrl: interactionOriginalScheme(item),
+      sourceMessageIds: item.sourceMessageIds,
+    }))
 }
 
 function interactionHistoryRows(value: unknown): InteractionHistory[] {

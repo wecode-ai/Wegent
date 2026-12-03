@@ -23,6 +23,11 @@ const ROLE = 'source-reply-story'
 const ROLE_CHAT = `stand-in-chat-${STORY_USER}-role-${ROLE}`
 const PROVIDER = '@wegent/dsh-connection-dingtalk/dingtalk'
 const CARD = '[data-testid="request-user-input-card"]'
+const FOLLOWUP = {
+  id: `${MARKER}-queued-followup`,
+  text: `${MARKER}-queued-followup：先记录这项补充，不用发送群回复。`,
+  outcome: '已在原工作中记录审批期间送达的补充。',
+}
 export const REPLY_STORY_VALUES = Object.fromEntries(
   [1, 2, 3].map(phase => [
     phase,
@@ -49,6 +54,7 @@ export function createDingTalkReplyStory(options) {
     providerId: PROVIDER,
     mode: 'reply',
     expected: phase => REPLY_STORY_VALUES[phase],
+    followup: FOLLOWUP,
   })
   async function replies() {
     const value = await readFile(join(root, 'replies.jsonl'), 'utf8')
@@ -58,7 +64,7 @@ export function createDingTalkReplyStory(options) {
       .filter(Boolean)
       .map(line => JSON.parse(line))
   }
-  async function publish(phase) {
+  async function publish(phase, message = REPLY_STORY_VALUES[phase]) {
     const value = REPLY_STORY_VALUES[phase]
     await writeFile(
       join(root, 'mentions.json'),
@@ -74,13 +80,14 @@ export function createDingTalkReplyStory(options) {
               title: 'Source story group',
               messages: [
                 {
-                  openMessageId: value.messageId,
-                  content: value.text,
+                  openMessageId: message.id ?? value.messageId,
+                  content: message.text,
                   senderOpenDingTalkId: 'source-story-sender',
                   sender: 'Source story sender',
                   createTime: new Date().toISOString(),
                   openConvThreadId: `story-topic-${phase}`,
                   sendType: 'user',
+                  ...(message.id ? { quotedMessage: { openMessageId: value.messageId } } : {}),
                 },
               ],
             },
@@ -291,11 +298,29 @@ export function createDingTalkReplyStory(options) {
         await rm(imagePath)
         model.phase = 2
         await publish(2)
-        await pendingApproval(control, rpc, 2)
+        const secondWork = await pendingApproval(control, rpc, 2)
         assert.equal(
           (await replies()).length,
           1,
           'The next mention still requires a native decision'
+        )
+        // A colleague's follow-up belongs to the same work even while its reply needs approval.
+        await publish(2, FOLLOWUP)
+        await storyUntil(
+          () =>
+            rpc('runtime.stand_in.work.messages', { userId: STORY_USER, workId: secondWork.id }),
+          value =>
+            value.messages?.some(
+              message => message.id === FOLLOWUP.id && message.dispatchStatus === 'sent'
+            ),
+          options.modelResponseTimeoutMs,
+          'The original work must accept the follow-up before the approval is answered'
+        )
+        await control.command('waitFor', CARD, { text: REPLY_STORY_VALUES[2].reply, visible: true })
+        assert.equal(
+          (await replies()).length,
+          1,
+          'Queued input must leave the original approval in force'
         )
         model.nativeCancellationRequested = true
         await control.command(
@@ -305,9 +330,27 @@ export function createDingTalkReplyStory(options) {
         await assertStoryOutcome(
           control,
           rpc,
-          '本次回复已取消，未发送。',
+          FOLLOWUP.outcome,
           options.modelResponseTimeoutMs,
           ROLE
+        )
+        const continued = await rpc('runtime.tasks.transcript', { taskId: secondWork.taskId })
+        // The assistant can report the newest completion when two turns finish
+        // together. The original work must still record the cancellation.
+        assert.ok(
+          continued.messages.some(
+            message =>
+              message.role === 'assistant' && message.content?.includes('本次回复已取消，未发送。')
+          ),
+          'The original conversation must record the cancelled reply'
+        )
+        assert.equal((await replies()).length, 1, 'Cancelling approval must not send a group reply')
+        assert.equal(
+          continued.messages.filter(
+            message => message.role === 'assistant' && message.content?.includes(FOLLOWUP.outcome)
+          ).length,
+          1,
+          'The original conversation must handle the follow-up exactly once'
         )
         await openStoryPrimary(control)
         await control.command('fill', `${STORY_CHAT} [data-testid="chat-message-input"]`, {

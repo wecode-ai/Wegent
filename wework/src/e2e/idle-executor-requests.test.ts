@@ -26,6 +26,7 @@ const fixture = () => [
   row('runtime.worktrees.capabilities'),
   row('runtime.stand_in.telemetry.configure', 500, { consentEnabled: false }),
   row('executor.events'),
+  row('todos.my_work'),
   ...windows.flatMap(window => [
     row('executor.describe', window.start + 100),
     row('runtime.tasks.list', window.start + 200, { pendingOnly: true, preferCached: true }),
@@ -143,6 +144,7 @@ for (const method of [
   'runtime.worktrees.capabilities',
   'runtime.stand_in.telemetry.configure',
   'executor.events',
+  'todos.my_work',
 ]) {
   test(`idle contract rejects duplicate ${method}`, () => {
     assert.throws(() => assertIdleExecutorTraffic([...fixture(), row(method, 1200)], windows))
