@@ -1803,6 +1803,7 @@ struct CodexNotificationHub {
     runtime: RuntimeNotificationSubscribers,
     threads: Arc<StdMutex<HashMap<String, broadcast::Sender<CodexNotification>>>>,
     native_activity: Arc<StdMutex<CodexNativeActivity>>,
+    prediction_threads: Arc<StdMutex<HashSet<String>>>,
     mcp_recovery: Arc<mcp_recovery::McpRecovery>,
     pending_server_interactions: Arc<StdMutex<HashMap<String, PendingServerInteraction>>>,
     thread_activity_changed: Arc<tokio::sync::Notify>,
@@ -1830,6 +1831,7 @@ impl CodexNotificationHub {
             runtime,
             threads: Arc::new(StdMutex::new(HashMap::new())),
             native_activity: Arc::new(StdMutex::new(CodexNativeActivity::default())),
+            prediction_threads: Arc::default(),
             mcp_recovery: Arc::new(mcp_recovery::McpRecovery::default()),
             pending_server_interactions: Arc::default(),
             thread_activity_changed,
@@ -1918,10 +1920,15 @@ impl CodexNotificationHub {
                 ],
             );
         }
-        self.send_runtime(message.clone()).await;
-        let _ = self.all.send(message.clone());
         let thread_id =
             stream_thread_id(message_params(&message)).or_else(|| stream_thread_id(&message));
+        if !thread_id
+            .as_deref()
+            .is_some_and(|id| self.is_prediction_notification(id, &message))
+        {
+            self.send_runtime(message.clone()).await;
+        }
+        let _ = self.all.send(message.clone());
         let mut threads = self
             .threads
             .lock()
