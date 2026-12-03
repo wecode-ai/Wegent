@@ -232,6 +232,7 @@ fn visible_cases(
         role.unwrap_or("@primary"),
         Some(evidence),
     )?
+    .0
     .into_iter()
     .filter(|case| {
         case["id"]
