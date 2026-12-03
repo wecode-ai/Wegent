@@ -5,6 +5,7 @@ use super::personal_stand_in::{
 };
 use super::*;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 fn stand_in_source_key(user: i64, source: &Value) -> String {
     stand_in_record_key(
@@ -439,6 +440,157 @@ impl LocalTaskStore {
         })?;
         let connection = self.connection()?;
         queue_git_disconnect(&connection, user, subscription, &source["generation"])
+    }
+}
+
+pub fn temporary_assistant_packages(
+    settings: &Value,
+) -> BTreeMap<(String, String), (String, Value)> {
+    let mut packages = BTreeMap::new();
+    for role in super::personal_stand_in::stand_in_identities(settings) {
+        let Some(role_id) = role["id"].as_str() else {
+            continue;
+        };
+        for source in role["connections"].as_array().into_iter().flatten() {
+            let Some(provider) = source["providerId"]
+                .as_str()
+                .filter(|id| id.starts_with("temporary-connection:"))
+            else {
+                continue;
+            };
+            let Some((package, _)) = provider.split_once('/') else {
+                continue;
+            };
+            packages.insert(
+                (role_id.to_owned(), package.to_owned()),
+                (provider.to_owned(), role["executionDeviceId"].clone()),
+            );
+        }
+    }
+    packages
+}
+
+pub(super) fn queue_removed_temporary_connections(
+    connection: &Connection,
+    user: i64,
+    backend: Option<&str>,
+    previous: &Value,
+    saved: &Value,
+) -> Result<(), TaskRuntimeError> {
+    let previous = temporary_assistant_packages(previous);
+    if previous.is_empty() {
+        return Ok(());
+    }
+    let retained = temporary_assistant_packages(saved);
+    for ((role, package), (provider, device)) in previous {
+        if retained
+            .get(&(role.clone(), package.clone()))
+            .is_some_and(|(_, current)| *current == device)
+        {
+            continue;
+        }
+        let id = stand_in_record_key(
+            "temporary-connection-cleanup",
+            &json!([backend, user, role, package, device]),
+        );
+        write_record(
+            connection,
+            &id,
+            "stand_in_temporary_connection_cleanup",
+            &json!({"id":id,"userId":user,"backend":backend,"roleId":role,"package":package,"providerId":provider,"executionDeviceId":device}),
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn temporary_cleanup_survives_reopen_and_is_bound_to_account_and_backend() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("tasks.sqlite");
+    let store = LocalTaskStore::open(&path).unwrap();
+    let backend = Some("https://backend.example");
+    let previous =
+        json!({"primary":{"connections":[{"providerId":"temporary-connection:package/provider"}]}});
+    {
+        let mut guard = store.connection().unwrap();
+        let transaction = guard.transaction().unwrap();
+        queue_removed_temporary_connections(&transaction, 7, backend, &previous, &json!({}))
+            .unwrap();
+        transaction.commit().unwrap();
+    }
+    drop(store);
+    let reopened = LocalTaskStore::open(&path).unwrap();
+    assert!(reopened
+        .pending_temporary_connection_cleanups(8, backend)
+        .unwrap()
+        .is_empty());
+    assert!(reopened
+        .pending_temporary_connection_cleanups(7, Some("https://other.example"))
+        .unwrap()
+        .is_empty());
+    let pending = reopened
+        .pending_temporary_connection_cleanups(7, backend)
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["roleId"], "@primary");
+    let id = pending[0]["id"].as_str().unwrap();
+    reopened
+        .record_temporary_connection_cleanup(id, false)
+        .unwrap();
+    assert_eq!(
+        reopened
+            .pending_temporary_connection_cleanups(7, backend)
+            .unwrap(),
+        pending
+    );
+    reopened
+        .record_temporary_connection_cleanup(id, true)
+        .unwrap();
+    assert!(reopened
+        .pending_temporary_connection_cleanups(7, backend)
+        .unwrap()
+        .is_empty());
+}
+
+impl LocalTaskStore {
+    pub fn pending_temporary_connection_cleanups(
+        &self,
+        user: i64,
+        backend: Option<&str>,
+    ) -> Result<Vec<Value>, TaskRuntimeError> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(
+            "SELECT metadata FROM loop_items
+             WHERE resource_type='stand_in_temporary_connection_cleanup'
+             AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.backend') IS ?2
+             ORDER BY updated_at,id LIMIT 8",
+        )?;
+        let rows = statement.query_map(params![user, backend], |row| row.get::<_, String>(0))?;
+        rows.map(|row| {
+            serde_json::from_str(&row?).map_err(|e| TaskRuntimeError::Invalid(e.to_string()))
+        })
+        .collect()
+    }
+
+    pub fn record_temporary_connection_cleanup(
+        &self,
+        id: &str,
+        completed: bool,
+    ) -> Result<(), TaskRuntimeError> {
+        let connection = self.connection()?;
+        if completed {
+            connection.execute(
+                "DELETE FROM loop_items WHERE id=?1 AND resource_type='stand_in_temporary_connection_cleanup'",
+                params![id],
+            )?;
+        } else {
+            connection.execute(
+                "UPDATE loop_items SET updated_at=?2 WHERE id=?1 AND resource_type='stand_in_temporary_connection_cleanup'",
+                params![id, now()],
+            )?;
+        }
+        Ok(())
     }
 
     pub fn pending_git_disconnects(&self, user: i64) -> Result<Vec<Value>, TaskRuntimeError> {

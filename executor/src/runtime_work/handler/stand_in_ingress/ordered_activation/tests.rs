@@ -1,6 +1,59 @@
 use super::*;
 
 #[test]
+fn stopped_settings_validate_a_new_scoped_provider_without_revalidating_saved_grants() {
+    crate::test_env::run_with_executor_home(async {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let app = axum::Router::new().route(
+            "/wework/connections/v1/rpc",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                recorded.lock().unwrap().push(body);
+                async {
+                    axum::Json(json!({"ok":false,"error":{"code":"connection_scope_invalid"}}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let handler = RuntimeWorkRpcHandler::new("mac", "/bin/false");
+        handler
+            .configure_connection_host(json!({
+                "url":format!("http://{address}/wework/connections/v1/rpc"),"token":"a".repeat(64)
+            }))
+            .unwrap();
+        let previous = json!({"userId":7,"executionDeviceId":"mac","roles":[],
+        "lifecycle":{"status":"stopped"},"primary":{"enabled":false,"connections":[
+                {"providerId":"temporary-connection:one/source","profile":"account","kind":"item","id":"old"},
+                {"providerId":"@wegent/dsh-connection-git/github","profile":"account",
+                    "kind":"repository","id":"42","name":"owner/repo"}
+        ]}});
+        let mut draft = previous.clone();
+        draft["primary"]["enabled"] = json!(true);
+        draft["primary"]["prompt"] = json!("Updated responsibilities");
+        handler
+            .prepare_connection_boundaries(&mut draft, &previous)
+            .await
+            .unwrap();
+        assert!(calls.lock().unwrap().is_empty());
+
+        draft["primary"]["connections"][0]["id"] = json!("new");
+        let error = handler
+            .prepare_connection_boundaries(&mut draft, &previous)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "connection_scope_invalid");
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["method"], "validate");
+        assert_eq!(calls[0]["scope"], "assistant:7:@primary");
+        assert_eq!(calls[0]["input"]["id"], "new");
+        server.abort();
+    });
+}
+
+#[test]
 fn shared_webhook_initial_fetch_keeps_the_lowest_boundary_without_a_checkpoint() {
     let current = json!({"providerId":"@wegent/dsh-connection-git/github","kind":"repository",
         "profile":"account","id":"42","subscriptionId":"receiver","generation":"current",

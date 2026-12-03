@@ -1,16 +1,17 @@
 //! Every connected identity receives source messages under its saved session policy.
 use super::stand_in::settings_error;
 use super::*;
-use std::borrow::{Borrow, Cow};
-use std::collections::BTreeMap;
-
-mod ordered_activation;
+use crate::runtime_work::connection_host::{assistant_scope, call_scoped, is_temporary_provider};
 use crate::task_runtime::personal_stand_in::{
     ordered_boundary_position, requires_dingtalk_delegation, source_collection_namespace,
     source_provider, source_uses_ordered_boundary, stand_in_collection_connection,
     stand_in_connection, stand_in_identities,
 };
 use crate::task_runtime::stand_in_projection::project_visible_work;
+use std::borrow::{Borrow, Cow};
+use std::collections::BTreeMap;
+
+mod ordered_activation;
 
 #[derive(Clone, Copy)]
 enum ConnectionSubscriber {
@@ -18,7 +19,7 @@ enum ConnectionSubscriber {
     Conversation,
     Observations,
     SidebarLease,
-    GitDisconnects,
+    DisconnectedProviders,
 }
 
 #[derive(Default)]
@@ -80,7 +81,7 @@ impl RuntimeWorkRpcHandler {
             (ConnectionSubscriber::Conversation, true),
             (ConnectionSubscriber::Observations, true),
             (ConnectionSubscriber::SidebarLease, maintenance),
-            (ConnectionSubscriber::GitDisconnects, maintenance),
+            (ConnectionSubscriber::DisconnectedProviders, maintenance),
         ] {
             let index = kind as usize;
             if !enabled
@@ -94,7 +95,8 @@ impl RuntimeWorkRpcHandler {
             let profiles = profiles.clone();
             subscribers.jobs[index] = Some(runtime.spawn(async move {
                 let result = match kind {
-                    ConnectionSubscriber::Assistant | ConnectionSubscriber::GitDisconnects => {
+                    ConnectionSubscriber::Assistant
+                    | ConnectionSubscriber::DisconnectedProviders => {
                         // Provider jobs run independently but share the same settings read.
                         match profiles
                             .expect("maintenance subscriber")
@@ -105,7 +107,7 @@ impl RuntimeWorkRpcHandler {
                                 ConnectionSubscriber::Assistant => {
                                     handler.poll_connection_stand_ins(settings).await
                                 }
-                                _ => handler.poll_git_disconnections(settings).await,
+                                _ => handler.poll_disconnected_providers(settings).await,
                             },
                             Err(error) => Err(error.clone()),
                         }
@@ -134,7 +136,7 @@ impl RuntimeWorkRpcHandler {
             .map_err(settings_error)
     }
 
-    async fn poll_git_disconnections(&self, profiles: &[Value]) -> Result<(), AppIpcError> {
+    async fn poll_disconnected_providers(&self, profiles: &[Value]) -> Result<(), AppIpcError> {
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         for settings in profiles {
             let user = settings["userId"].as_i64().unwrap_or_default();
@@ -148,6 +150,19 @@ impl RuntimeWorkRpcHandler {
             if let Err(error) = self.reconcile_git_disconnects(&store, user).await {
                 log_executor_event(
                     "Stand-in Git disconnection reconciliation deferred",
+                    &[("code", error.code)],
+                );
+            }
+            let gate = self.task_send_gate(&format!("stand-in-git-settings:{user}"));
+            let Ok(_guard) = gate.try_lock() else {
+                continue;
+            };
+            if let Err(error) = self
+                .reconcile_temporary_connection_cleanups(&store, user)
+                .await
+            {
+                log_executor_event(
+                    "Temporary assistant connection cleanup deferred",
                     &[("code", error.code)],
                 );
             }
@@ -345,13 +360,25 @@ impl RuntimeWorkRpcHandler {
                 Value::Null
             }
         });
-        let page = self
-            .connection_call(
-                "collectObservation",
-                Some(source_provider(source)),
-                json!({"source":source,"checkpoint":checkpoint}),
-            )
-            .await?;
+        let provider = source_provider(source);
+        let scope = if is_temporary_provider(provider) {
+            let [role] = roles else {
+                return Err(AppIpcError::new(
+                    "connection_scope_invalid",
+                    "Temporary provider requires exactly one bound assistant",
+                ));
+            };
+            role["id"].as_str().map(|role| assistant_scope(user, role))
+        } else {
+            None
+        };
+        let page = call_scoped(
+            "collectObservation",
+            Some(provider),
+            json!({"source":source,"checkpoint":checkpoint}),
+            scope.as_deref(),
+        )
+        .await?;
         let messages = page["events"]
             .as_array()
             .ok_or_else(|| {

@@ -46,6 +46,9 @@ export interface WeworkDesktopControlBridgeOptions {
   projectRoot: string | null
   registryDirectory: string
   window: () => DesktopWindow | null
+  installPlugin?: (
+    projectRoot: string
+  ) => Promise<{ name: string; version: string; sha256: string }>
   smartApps?: () => SmartAppControlService | null
   ensurePython?: () => Promise<unknown>
   pythonStatus?: () => Promise<unknown>
@@ -287,6 +290,15 @@ export class WeworkDesktopControlBridge {
         writeResponse(response, 200, { ok: true, data: this.status() })
         return
       }
+      if (request.method === 'POST' && request.url === '/connection/install') {
+        const input = await readJsonBody(request)
+        if (!this.options.installPlugin) throw new Error('Plugin installation unavailable')
+        const identity = await this.options.installPlugin(
+          requiredAbsolutePath(input.projectRoot, 'projectRoot')
+        )
+        writeResponse(response, 200, { ok: true, data: { installed: true, ...identity } })
+        return
+      }
       if (request.method === 'POST' && request.url === '/smart-app') {
         const input = await readJsonBody(request)
         writeResponse(response, 200, { ok: true, data: await this.dispatchSmartApp(input) })
@@ -492,7 +504,7 @@ async function readJsonBody(
 
 function requiredAbsolutePath(value: unknown, field: string): string {
   if (typeof value !== 'string' || !value.trim() || !isAbsolute(value)) {
-    throw new Error(`Smart App ${field} must be an absolute path`)
+    throw new Error(`${field} must be an absolute path`)
   }
   return value
 }

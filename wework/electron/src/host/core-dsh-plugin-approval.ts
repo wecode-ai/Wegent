@@ -11,7 +11,8 @@ export function coreDshPluginInstallDialog(
     if (!value) throw new Error(`Native plugin approval translation missing: ${key}`)
     return value
   }
-  const updating = request.action === 'update'
+  const mode = request.action
+  const title = mode === 'install' ? 'native_title' : `native_${mode}_title`
   // Escape bidi controls as well as newlines so source text cannot impersonate the warning.
   const source = JSON.stringify(request.spec).replace(
     /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,
@@ -19,10 +20,10 @@ export function coreDshPluginInstallDialog(
   )
   return {
     type: 'warning',
-    title: text(updating ? 'native_update_title' : 'native_title'),
-    message: text(updating ? 'update_confirm_title' : 'install_confirm_title'),
-    detail: `${text('source')}: ${source}\n\n${text(updating ? 'update_confirm_description' : 'install_confirm_description')}`,
-    buttons: [text('cancel'), text(updating ? 'allow_update' : 'allow_install')],
+    title: text(title),
+    message: text(`${mode}_confirm_title`),
+    detail: `${text('source')}: ${source}\n\n${text(`${mode}_confirm_description`)}`,
+    buttons: [text('cancel'), text(`allow_${mode}`)],
     defaultId: 0,
     cancelId: 0,
     noLink: true,

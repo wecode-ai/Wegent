@@ -7,12 +7,10 @@ use super::*;
 // Build the selected future outside the dispatcher: debug builds otherwise reserve
 // stack temporaries for every branch even though only one route executes.
 #[inline(never)]
-pub(super) fn boxed_rpc<'a, T, F, Fut>(
-    operation: F,
-) -> Pin<Box<dyn Future<Output = Result<T, AppIpcError>> + Send + 'a>>
+pub(super) fn boxed_rpc<'a, T, F, Fut>(operation: F) -> Pin<Box<dyn Future<Output = T> + Send + 'a>>
 where
     F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<T, AppIpcError>> + Send + 'a,
+    Fut: Future<Output = T> + Send + 'a,
 {
     Box::pin(operation())
 }

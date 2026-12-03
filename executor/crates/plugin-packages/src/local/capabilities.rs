@@ -309,6 +309,7 @@ pub struct PluginSyncSpec {
     checksum: Option<String>,
     download_path: Option<String>,
     component_states: Value,
+    connection_bundle: bool,
     sync_generation: Option<u64>,
 }
 
@@ -339,6 +340,25 @@ impl PluginSyncSpec {
                 .or_else(|| value.get("cloudPluginId"))
                 .or_else(|| source.and_then(|source| source.get("catalogItemId"))),
         );
+        let connection_bundle = value["connection_bundle"] == true;
+        if connection_bundle {
+            let confirmation = &value["confirmed_release"];
+            let digest = confirmation["sha256"].as_str().filter(|digest| {
+                digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            });
+            if confirmation["version"].as_str() != Some(version.as_str())
+                || digest.is_none_or(|digest| {
+                    value["checksum"].as_str() != Some(&format!("sha256:{digest}"))
+                })
+            {
+                return Err(CapabilitySyncError::invalid_payload(
+                    "DSH connection package requires its confirmed version and SHA-256",
+                ));
+            }
+        }
         let key = format!("{name}@{marketplace}");
         Ok(Self {
             name,
@@ -359,6 +379,7 @@ impl PluginSyncSpec {
                 .or_else(|| value.get("componentStates"))
                 .cloned()
                 .unwrap_or_else(|| Value::Object(Map::new())),
+            connection_bundle,
             sync_generation: None,
         })
     }
@@ -398,6 +419,7 @@ impl PluginSyncSpec {
                 .get("component_states")
                 .cloned()
                 .unwrap_or_else(|| Value::Object(Map::new())),
+            connection_bundle: plugin["connection_bundle"] == true,
             sync_generation: plugin.get("plugin_sync_generation").and_then(Value::as_u64),
         }
     }
