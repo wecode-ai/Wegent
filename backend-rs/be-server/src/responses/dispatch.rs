@@ -451,7 +451,7 @@ where
     }
 }
 
-async fn send_executor(
+pub(crate) async fn send_executor(
     http: &HttpClient,
     url: &str,
     dispatch: &crate::executor_binding::DispatchRequest,
