@@ -336,10 +336,13 @@ function MessagesArea({
   const [isSharing, setIsSharing] = useState(false)
 
   // Export modal state
-  const [showExportModal, setShowExportModal] = useState(false)
-  const [exportFormat, setExportFormat] = useState<ExportFormat>('pdf')
-  const [exportableMessages, setExportableMessages] = useState<SelectableMessage[]>([])
-  const [exportHasOlderHistory, setExportHasOlderHistory] = useState(false)
+  const [preparedExport, setPreparedExport] = useState<{
+    taskId: number
+    format: ExportFormat
+    messages: SelectableMessage[]
+    hasOlderHistory: boolean
+  } | null>(null)
+  useEffect(() => setPreparedExport(null), [selectedTaskDetail?.id])
 
   // Group chat members panel state
   const [showMembersPanel, setShowMembersPanel] = useState(false)
@@ -780,12 +783,13 @@ function MessagesArea({
         return
       }
 
-      setExportableMessages(validMessages)
-      setExportHasOlderHistory(
-        taskState?.taskId === selectedTaskDetail.id && Boolean(taskState.historyBefore)
-      )
-      setExportFormat(format)
-      setShowExportModal(true)
+      setPreparedExport({
+        taskId: selectedTaskDetail.id,
+        format,
+        messages: validMessages,
+        hasOlderHistory:
+          taskState?.taskId === selectedTaskDetail.id && Boolean(taskState.historyBefore),
+      })
     },
     [selectedTaskDetail, messages, taskState?.taskId, taskState?.historyBefore, toast, t]
   )
@@ -1504,17 +1508,17 @@ function MessagesArea({
       />
 
       {/* Export Select Modal */}
-      {selectedTaskDetail?.id && (
+      {preparedExport && selectedTaskDetail?.id === preparedExport.taskId && (
         <ExportSelectModal
-          open={showExportModal}
-          onClose={() => setShowExportModal(false)}
-          messages={exportableMessages}
-          hasOlderHistory={exportHasOlderHistory}
-          taskId={selectedTaskDetail.id}
+          open
+          onClose={() => setPreparedExport(null)}
+          messages={preparedExport.messages}
+          hasOlderHistory={preparedExport.hasOlderHistory}
+          taskId={preparedExport.taskId}
           taskName={
             selectedTaskDetail?.title || selectedTaskDetail?.prompt?.slice(0, 50) || 'Chat Export'
           }
-          exportFormat={exportFormat}
+          exportFormat={preparedExport.format}
         />
       )}
 
