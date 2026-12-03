@@ -22,7 +22,9 @@
     "wework/e2e/desktop/scenarios/stand-in-identities.scenario.mjs",
     "executor/src/runtime_work/handler/stand_in_context.rs",
     "wework/e2e/desktop/modules/stand-in-proposal-regression.mjs",
-    "wework/e2e/desktop/modules/stand-in-local-device-recovery.mjs"
+    "wework/e2e/desktop/modules/stand-in-local-device-recovery.mjs",
+    "wework/e2e/desktop/modules/stand-in-saved-prompt.mjs",
+    "executor/src/runtime_work/handler/stand_in_memory.rs"
   ],
   "ci": {
     "cloud": {
