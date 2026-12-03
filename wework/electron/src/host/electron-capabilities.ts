@@ -1490,7 +1490,22 @@ export function createElectronCapabilityRouter(
     await shell.openExternal(url.toString())
   })
   router.register('shell.openPath', async params => {
-    const error = await shell.openPath(stringParam(params, 'path'))
+    const path = stringParam(params, 'path')
+    try {
+      await stat(path)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new HostCapabilityError(
+          'workspace_path_not_found',
+          `Workspace target not found: ${path}`,
+          {
+            path,
+          }
+        )
+      }
+      throw error
+    }
+    const error = await shell.openPath(path)
     if (error) throw new HostCapabilityError('open_path_failed', error)
   })
   // Administrator-published connectors authorize inside the app, so the user

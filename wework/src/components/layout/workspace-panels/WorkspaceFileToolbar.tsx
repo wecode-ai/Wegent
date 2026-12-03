@@ -232,7 +232,11 @@ export function WorkspaceFileToolbar({
         if (!/workspace target not found/i.test(detail)) void openerSnapshot.refresh()
       }
     } else {
-      await run(() => openLocalFile(filePath))
+      try {
+        await openLocalFile(filePath)
+      } catch (error) {
+        setActionError(workspaceOpenerErrorMessage(error, t('workbench.workspace_file_open'), t))
+      }
     }
     setOpening(false)
   }
