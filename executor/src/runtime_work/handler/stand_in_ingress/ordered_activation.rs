@@ -6,6 +6,19 @@ use std::collections::hash_map::Entry;
 
 type ReceiverBoundaryKey = (Option<String>, Option<String>, bool);
 
+pub(super) enum OrderedActivation<T> {
+    Ready(T),
+    Deferred,
+    Blocked,
+}
+
+fn blocks_ordered_activation(error: &AppIpcError) -> bool {
+    matches!(
+        error.code.as_str(),
+        "git_binding_changed" | "git_repository_changed"
+    )
+}
+
 fn ordered_retry_result(
     source: &Value,
     version: &Value,
@@ -13,10 +26,7 @@ fn ordered_retry_result(
     mut error: AppIpcError,
 ) -> Option<Value> {
     // An authoritative identity mismatch cannot be repaired by another lookup.
-    let blocked = matches!(
-        error.code.as_str(),
-        "git_binding_changed" | "git_repository_changed"
-    );
+    let blocked = blocks_ordered_activation(&error);
     if blocked {
         error.retry_after_ms = None;
     } else if error.retry_after_ms.is_none() {
@@ -91,7 +101,7 @@ impl RuntimeWorkRpcHandler {
         pending: &Value,
         version: &Value,
         activation: &mut OrderedConnectionPass<'_>,
-    ) -> Result<Option<Value>, AppIpcError> {
+    ) -> Result<OrderedActivation<Value>, AppIpcError> {
         let needs_binding = source_provider(pending).starts_with(git_connections::PACKAGE)
             && git_connections::uses_webhook(pending)
             && (pending["pendingTakeover"] == true || !pending["subscriptionId"].is_string());
@@ -100,20 +110,26 @@ impl RuntimeWorkRpcHandler {
         let state = store
             .stand_in_ordered_retry(user, role_id.as_str().unwrap_or_default(), pending, version)
             .map_err(settings_error)?;
-        if state["error"]["retryable"] == false || collection_retry_pending(&state, version) {
-            return Ok(None);
+        if state["error"]["retryable"] == false {
+            return Ok(OrderedActivation::Blocked);
+        }
+        if collection_retry_pending(&state, version) {
+            return Ok(OrderedActivation::Deferred);
         }
         let mut pending = pending.clone();
         let mut version = version.clone();
         if needs_binding {
-            let Some((source, saved_version)) = self
+            match self
                 .reconcile_git_binding(store, user, role, &pending, &version, activation)
                 .await?
-            else {
-                return Ok(None);
-            };
-            pending = source;
-            version = saved_version;
+            {
+                OrderedActivation::Ready((source, saved_version)) => {
+                    pending = source;
+                    version = saved_version;
+                }
+                OrderedActivation::Deferred => return Ok(OrderedActivation::Deferred),
+                OrderedActivation::Blocked => return Ok(OrderedActivation::Blocked),
+            }
         }
 
         let result = activation.boundary(self, &pending).await;
@@ -129,22 +145,15 @@ impl RuntimeWorkRpcHandler {
         pending: &Value,
         version: &Value,
         activation: &mut OrderedConnectionPass<'_>,
-    ) -> Result<Option<(Value, Value)>, AppIpcError> {
+    ) -> Result<OrderedActivation<(Value, Value)>, AppIpcError> {
         let role_id = &role["id"];
         let receivers = activation.receivers;
         let repository = match activation.git_repository(self, pending).await {
             Ok(repository) => repository,
             Err(error) => {
-                self.apply_ordered_boundary_result(
-                    store,
-                    user,
-                    role_id,
-                    pending,
-                    version,
-                    Err(error),
-                )
-                .await?;
-                return Ok(None);
+                return self
+                    .defer_ordered_activation(store, user, role_id, pending, version, error)
+                    .await;
             }
         };
 
@@ -164,7 +173,7 @@ impl RuntimeWorkRpcHandler {
                     )
                     .map_err(settings_error)?
             {
-                return Ok(None);
+                return Ok(OrderedActivation::Deferred);
             }
             self.verify_local_stand_in_owner(user)?;
         }
@@ -174,13 +183,31 @@ impl RuntimeWorkRpcHandler {
             self.apply_git_binding_change(&mut prepared, change).await
         };
         if let Err(error) = binding.await {
-            self.apply_ordered_boundary_result(store, user, role_id, pending, version, Err(error))
-                .await?;
-            return Ok(None);
+            return self
+                .defer_ordered_activation(store, user, role_id, pending, version, error)
+                .await;
         }
         receivers.record_binding(&prepared, &self.device_id);
         let _processing = processing.lock().await;
         self.record_ordered_git_binding(store, user, role, pending, version, &prepared)
+            .map(|binding| binding.map_or(OrderedActivation::Deferred, OrderedActivation::Ready))
+    }
+
+    async fn defer_ordered_activation<T>(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+        role_id: &Value,
+        source: &Value,
+        version: &Value,
+        error: AppIpcError,
+    ) -> Result<OrderedActivation<T>, AppIpcError> {
+        self.apply_ordered_boundary_result(store, user, role_id, source, version, Err(error))
+            .await
+            .map(|outcome| match outcome {
+                OrderedActivation::Blocked => OrderedActivation::Blocked,
+                _ => OrderedActivation::Deferred,
+            })
     }
 
     // Both gates are held here. A matching version still authorizes the observed grant.
@@ -255,7 +282,7 @@ impl RuntimeWorkRpcHandler {
         pending: &Value,
         version: &Value,
         result: Result<Value, AppIpcError>,
-    ) -> Result<Option<Value>, AppIpcError> {
+    ) -> Result<OrderedActivation<Value>, AppIpcError> {
         let processing = self.task_send_gate(&format!("stand-in-processing:{user}"));
         let _processing = processing.lock().await;
         self.verify_local_stand_in_owner(user)?;
@@ -274,7 +301,7 @@ impl RuntimeWorkRpcHandler {
                 .ordered_connection_mut(&mut settings, role_id, pending)
                 .is_none()
             {
-                return Ok(None);
+                return Ok(OrderedActivation::Deferred);
             }
             settings["version"].clone()
         };
@@ -293,7 +320,7 @@ impl RuntimeWorkRpcHandler {
                     let mut source = pending.clone();
                     source["boundary"] = boundary;
                     source.as_object_mut().unwrap().remove("resumePending");
-                    return Ok(Some(source));
+                    return Ok(OrderedActivation::Ready(source));
                 }
             }
             Err(error) => {
@@ -302,13 +329,17 @@ impl RuntimeWorkRpcHandler {
                     .stand_in_ordered_retry(user, role, pending, &version)
                     .map_err(settings_error)?;
                 if let Some(retry) = ordered_retry_result(pending, &version, &state, error) {
+                    let blocked = retry["error"]["retryable"] == false;
                     store
                         .save_stand_in_ordered_retry(user, role, pending, &version, retry)
                         .map_err(settings_error)?;
+                    if blocked {
+                        return Ok(OrderedActivation::Blocked);
+                    }
                 }
             }
         }
-        Ok(None)
+        Ok(OrderedActivation::Deferred)
     }
 
     fn ordered_connection_mut<'a>(

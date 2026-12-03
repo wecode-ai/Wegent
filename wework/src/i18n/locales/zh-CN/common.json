@@ -6909,6 +6909,8 @@
       "errors": {
         "git_cli_missing": "执行设备缺少 gh / glab，请在该设备安装后重试。",
         "git_account_changed": "CLI 当前账号已切换，请切回连接绑定的账号。",
+        "git_binding_changed": "Webhook 接收器已变更或不可用。请重新连接来源，恢复后将从接收器仍保留的事件继续接收。",
+        "git_repository_changed": "仓库身份已变更。请在助理设置中重新选择仓库，恢复后将从接收器仍保留的事件继续接收。",
         "connector_auth_required": "请先在执行设备登录此平台账号。",
         "git_permission_denied": "账号缺少访问权限，请检查仓库授权。",
         "git_rate_limited": "平台请求已限流，请稍后重试。",

@@ -4,6 +4,10 @@ use crate::task_runtime::personal_stand_in::{source_provider, stand_in_collectio
 
 const GIT_SUBSCRIPTIONS: &str = "/v1/git-connections/subscriptions";
 
+fn valid_receiver_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 pub(super) enum GitBindingChange {
     Existing(Value),
     Takeover(Value),
@@ -28,14 +32,7 @@ impl GitReceiverIndex {
                 let result = handler
                     .git_connection_webhook(json!({"operation":"list"}))
                     .await?;
-                Ok(Mutex::new(
-                    result["items"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|row| Some((row["id"].as_str()?.to_owned(), row.clone())))
-                        .collect(),
-                ))
+                Ok(Mutex::new(receiver_rows(result)?))
             })
             .await
             .as_ref()
@@ -66,6 +63,29 @@ impl GitReceiverIndex {
             }
         }
     }
+}
+
+fn receiver_rows(mut response: Value) -> Result<HashMap<String, Value>, AppIpcError> {
+    let invalid = || {
+        AppIpcError::new(
+            "connection_response_invalid",
+            "Invalid Git subscription list",
+        )
+    };
+    let Some(Value::Array(items)) = response.get_mut("items").map(Value::take) else {
+        return Err(invalid());
+    };
+    let mut rows = HashMap::with_capacity(items.len());
+    for row in items {
+        let id = row["id"]
+            .as_str()
+            .filter(|id| valid_receiver_id(id))
+            .ok_or_else(invalid)?;
+        if rows.insert(id.to_owned(), row).is_some() {
+            return Err(invalid());
+        }
+    }
+    Ok(rows)
 }
 
 pub(super) fn retain_established_receiver_bindings(
@@ -331,14 +351,7 @@ impl RuntimeWorkRpcHandler {
             .map_err(|_| AppIpcError::new("git_connection_invalid", "Invalid Git account"))?;
         let args = json!({"providerId":source["providerId"],"profile":source["profile"],"instance":profile[0],"repository":source["name"],"operation":"repository"});
         let repository = super::super::git_connections::read(args.clone()).await?;
-        if repository["data"]["id"].to_string().trim_matches('"')
-            != source["id"].as_str().unwrap_or_default()
-        {
-            return Err(AppIpcError::new(
-                "git_repository_changed",
-                "Repository identity changed",
-            ));
-        }
+        verify_binding_repository(&repository["data"]["id"], &source["id"])?;
         Ok(CheckedGitRepository {
             request: args,
             repository,
@@ -356,6 +369,18 @@ impl RuntimeWorkRpcHandler {
             let row = receivers.row(&source["subscriptionId"]).ok_or_else(|| {
                 AppIpcError::new("git_binding_changed", "Subscription unavailable")
             })?;
+            let repository_id_field = &row["source"]["repositoryId"];
+            if !repository_id_field.is_string()
+                || repository_id(repository_id_field).is_none()
+                || ["accountId", "instance"]
+                    .iter()
+                    .any(|key| row["source"][*key].as_str().is_none_or(str::is_empty))
+            {
+                return Err(AppIpcError::new(
+                    "connection_response_invalid",
+                    "Git subscription identity is missing",
+                ));
+            }
             if row["source"]["repositoryId"] != source["id"]
                 || row["source"]["accountId"] != repository.account_id
                 || row["source"]["instance"] != repository.request["instance"]
@@ -510,7 +535,7 @@ impl RuntimeWorkRpcHandler {
         }
         let id = payload["subscriptionId"]
             .as_str()
-            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .filter(|id| valid_receiver_id(id))
             .ok_or_else(|| AppIpcError::new("bad_request", "Invalid subscription ID"))?;
         if matches!(operation, "setup" | "boundary") {
             let mut result = self
@@ -568,6 +593,29 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
+fn repository_id(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_str()?.parse::<u64>().ok())
+        .filter(|id| *id > 0)
+}
+
+fn verify_binding_repository(actual: &Value, expected: &Value) -> Result<(), AppIpcError> {
+    let id = repository_id(actual).ok_or_else(|| {
+        AppIpcError::new(
+            "connection_response_invalid",
+            "Git repository identity is missing",
+        )
+    })?;
+    if expected.as_str() != Some(id.to_string().as_str()) {
+        return Err(AppIpcError::new(
+            "git_repository_changed",
+            "Repository identity changed",
+        ));
+    }
+    Ok(())
+}
+
 fn git_receiver_source(payload: &Value, result: &Value) -> Result<Value, AppIpcError> {
     let provider = super::super::git_connections::provider(payload)?;
     let instance = super::super::git_connections::instance(payload, provider)?;
@@ -586,4 +634,46 @@ fn git_receiver_source(payload: &Value, result: &Value) -> Result<Value, AppIpcE
         json!({"provider":provider,"instance":instance,"accountId":profile[1],
         "profile":result["profile"],"repositoryId":id,"repositoryPath":path}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn absent_git_identity_is_distinct_from_a_confirmed_repository_change() {
+        let expected = json!("42");
+        for actual in [Value::Null, json!({}), json!("null"), json!(0)] {
+            assert_eq!(
+                verify_binding_repository(&actual, &expected)
+                    .unwrap_err()
+                    .code,
+                "connection_response_invalid"
+            );
+        }
+        assert_eq!(
+            verify_binding_repository(&json!(43), &expected)
+                .unwrap_err()
+                .code,
+            "git_repository_changed"
+        );
+        verify_binding_repository(&json!(42), &expected).unwrap();
+        verify_binding_repository(&json!("42"), &expected).unwrap();
+    }
+
+    #[test]
+    fn malformed_receiver_catalog_is_distinct_from_a_confirmed_empty_list() {
+        for catalog in [
+            json!(false),
+            json!({}),
+            json!({"items":[{"name":"missing ID"}]}),
+            json!({"items":[{"id":"unknown"}]}),
+        ] {
+            assert_eq!(
+                receiver_rows(catalog).unwrap_err().code,
+                "connection_response_invalid"
+            );
+        }
+        assert!(receiver_rows(json!({"items":[]})).unwrap().is_empty());
+    }
 }

@@ -12,6 +12,7 @@ use std::borrow::{Borrow, Cow};
 use std::collections::BTreeMap;
 
 mod ordered_activation;
+use ordered_activation::OrderedActivation;
 
 #[derive(Clone, Copy)]
 enum ConnectionSubscriber {
@@ -20,12 +21,13 @@ enum ConnectionSubscriber {
     Observations,
     SidebarLease,
     DisconnectedProviders,
+    WorkRecovery,
 }
 
 #[derive(Default)]
 pub(super) struct ConnectionSubscribers {
     maintenance_at: i64,
-    jobs: [Option<tokio::task::JoinHandle<()>>; 5],
+    jobs: [Option<tokio::task::JoinHandle<()>>; 6],
 }
 
 impl RuntimeWorkRpcHandler {
@@ -70,6 +72,7 @@ impl RuntimeWorkRpcHandler {
             (ConnectionSubscriber::Observations, true),
             (ConnectionSubscriber::SidebarLease, maintenance),
             (ConnectionSubscriber::DisconnectedProviders, maintenance),
+            (ConnectionSubscriber::WorkRecovery, maintenance),
         ] {
             let index = kind as usize;
             if !enabled
@@ -84,16 +87,32 @@ impl RuntimeWorkRpcHandler {
             subscribers.jobs[index] = Some(runtime.spawn(async move {
                 let result = match kind {
                     ConnectionSubscriber::Assistant
-                    | ConnectionSubscriber::DisconnectedProviders => {
-                        // Provider jobs run independently but share the same settings read.
+                    | ConnectionSubscriber::DisconnectedProviders
+                    | ConnectionSubscriber::WorkRecovery => {
+                        // Each maintenance task shares this pass's settings snapshot.
                         match profiles
                             .expect("maintenance subscriber")
-                            .get_or_init(|| async { handler.maintenance_stand_in_profiles() })
+                            .get_or_init(|| async {
+                                handler.maintenance_stand_in_profiles().map(Arc::new)
+                            })
                             .await
                         {
                             Ok(settings) => match kind {
                                 ConnectionSubscriber::Assistant => {
                                     handler.poll_connection_stand_ins(settings).await
+                                }
+                                ConnectionSubscriber::WorkRecovery => {
+                                    let settings = settings.clone();
+                                    tokio::task::spawn_blocking(move || {
+                                        handler.recover_connection_work(&settings)
+                                    })
+                                    .await
+                                    .unwrap_or_else(|error| {
+                                        Err(AppIpcError::new(
+                                            "stand_in_work_recovery_failed",
+                                            error.to_string(),
+                                        ))
+                                    })
                                 }
                                 _ => handler.poll_disconnected_providers(settings).await,
                             },
@@ -177,7 +196,6 @@ impl RuntimeWorkRpcHandler {
                     continue;
                 }
             }
-            let pending = self.enqueue_pending_connection_work(&store, user, settings, &identities);
             let store_ref = &store;
             let version = &settings["version"];
             let receivers = &super::git_connections::GitReceiverIndex::default();
@@ -187,7 +205,18 @@ impl RuntimeWorkRpcHandler {
                         .await;
                 })
                 .await;
-            pending?;
+        }
+        Ok(())
+    }
+
+    fn recover_connection_work(&self, profiles: &[Value]) -> Result<(), AppIpcError> {
+        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        for settings in profiles {
+            let user = settings["userId"].as_i64().unwrap_or_default();
+            if self.verify_local_stand_in_owner(user).is_err() {
+                continue;
+            }
+            self.enqueue_pending_connection_work(&store, user, settings)?;
         }
         Ok(())
     }
@@ -197,12 +226,15 @@ impl RuntimeWorkRpcHandler {
         store: &LocalTaskStore,
         user: i64,
         settings: &Value,
-        identities: &[Value],
     ) -> Result<(), AppIpcError> {
-        for mut work in store
-            .list_stand_in_work(user, None)
-            .map_err(settings_error)?
-        {
+        let work = store
+            .stand_in_work_for_recovery(user)
+            .map_err(settings_error)?;
+        if work.is_empty() {
+            return Ok(());
+        }
+        let identities = stand_in_identities(settings);
+        for mut work in work {
             self.reconcile_connection_dispatch(store, user, &mut work)?;
             let messages = store
                 .stand_in_messages(user, work["id"].as_str().unwrap_or_default())
@@ -266,13 +298,16 @@ impl RuntimeWorkRpcHandler {
                 .reconcile_ordered_connection(store, user, role, source, version, &mut activation)
                 .await
             {
-                Ok(Some(ready)) => {
+                Ok(OrderedActivation::Ready(ready)) => {
                     // Intake needs the recipient ID and the one newly prepared grant.
                     let recipient = json!({"id":role["id"],"connections":[ready]});
                     group.add_ready(&ready, Cow::Owned(recipient));
                     continue;
                 }
-                Ok(None) => {}
+                // A rejected grant retains its own retry record but cannot
+                // reserve the shared receiver on behalf of an invalid identity.
+                Ok(OrderedActivation::Blocked) => continue,
+                Ok(OrderedActivation::Deferred) => {}
                 Err(error) => log_executor_event(
                     "Stand-in source reconciliation deferred",
                     &[("code", error.code)],

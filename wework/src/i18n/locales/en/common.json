@@ -6928,6 +6928,8 @@
       "errors": {
         "git_cli_missing": "Install gh / glab on the execution device and retry.",
         "git_account_changed": "The active CLI account changed. Switch back to the bound account.",
+        "git_binding_changed": "The webhook receiver changed or is unavailable. Reconnect the source to resume from the events still retained by the receiver.",
+        "git_repository_changed": "The repository identity changed. Select the repository again in assistant settings to resume from the events still retained by the receiver.",
         "connector_auth_required": "Sign in to this platform on the execution device first.",
         "git_permission_denied": "The account does not have the required repository permissions.",
         "git_rate_limited": "Platform rate limit reached. Retry later.",

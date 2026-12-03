@@ -85,6 +85,110 @@ fn shared_webhook_initial_fetch_keeps_the_lowest_boundary_without_a_checkpoint()
 }
 
 #[test]
+fn blocked_webhook_handoff_keeps_its_error_while_ready_assistant_receives_new_events() {
+    crate::test_env::run_with_executor_home(async {
+        let root = tempfile::tempdir().unwrap();
+        let receiver = "a".repeat(64);
+        let partition = receiver.clone();
+        let app = axum::Router::new().route(
+            "/wework/connections/v1/rpc",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                assert_eq!(body["method"], "collectObservation");
+                assert_eq!(body["input"]["checkpoint"]["sequence"], 9);
+                let response = json!({"ok":true,"result":{
+                    "events":[{"id":"delivery-10","text":"New event","at":"2026-12-01T00:00:00Z",
+                        "position":{"partition":partition,"sequence":10}}],
+                    "nextCheckpoint":{"sequence":10}
+                }});
+                async move { axum::Json(response) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut handler = RuntimeWorkRpcHandler::new("mac", "/bin/false");
+        handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+        handler
+            .configure_connection_host(json!({
+                "url":format!("http://{address}/wework/connections/v1/rpc"),"token":"a".repeat(64)
+            }))
+            .unwrap();
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        let mut settings = store.personal_stand_in(7, "mac").unwrap();
+        let ready = json!({"providerId":"@wegent/dsh-connection-git/github","profile":"account",
+            "kind":"repository","id":"42","name":"owner/repo","subscriptionId":receiver,
+            "generation":"current","boundary":{"partition":receiver,"sequence":7},
+            "policy":{"automatic":false,"askBeforeAct":true}});
+        let mut pending = ready.clone();
+        pending.as_object_mut().unwrap().remove("boundary");
+        pending["pendingTakeover"] = json!(true);
+        pending["resumePending"] = json!(true);
+        let mut role = crate::test_env::stand_in_role("mac");
+        role["id"] = json!("handoff");
+        role["enabled"] = json!(true);
+        role["connections"] = json!([pending]);
+        settings["roles"] = json!([role]);
+        settings["primary"] =
+            json!({"enabled":true,"prompt":"","preferences":"","connections":[ready]});
+        let saved = store.save_personal_stand_in(7, "mac", settings).unwrap();
+        let ready = &saved["primary"]["connections"][0];
+        let pending = &saved["roles"][0]["connections"][0];
+        store
+            .save_stand_in_source(7, ready, &json!({"checkpoint":{"sequence":9}}))
+            .unwrap();
+        let record_failure = async |code| {
+            handler
+                .apply_ordered_boundary_result(
+                    &store,
+                    7,
+                    &json!("handoff"),
+                    pending,
+                    &saved["version"],
+                    Err(AppIpcError::new(code, "Could not verify a receiver")),
+                )
+                .await
+                .unwrap();
+        };
+        let poll = async || {
+            handler
+                .poll_connection_stand_ins(std::slice::from_ref(&saved))
+                .await
+                .unwrap();
+        };
+
+        record_failure("connection_response_invalid").await;
+        poll().await;
+        assert_eq!(
+            store.stand_in_source(7, ready).unwrap()["checkpoint"]["sequence"],
+            9
+        );
+
+        record_failure("git_repository_changed").await;
+        poll().await;
+
+        assert!(store
+            .known_stand_in_message(7, "@primary", ready, "delivery-10")
+            .unwrap()
+            .is_some());
+        assert!(store
+            .known_stand_in_message(7, "handoff", pending, "delivery-10")
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            store.stand_in_source(7, ready).unwrap()["checkpoint"]["sequence"],
+            10
+        );
+        assert_eq!(
+            store
+                .stand_in_ordered_retry(7, "handoff", pending, &saved["version"])
+                .unwrap()["error"]["code"],
+            "git_repository_changed"
+        );
+        server.abort();
+    });
+}
+
+#[test]
 fn shared_mailbox_collects_for_a_recipient_that_became_ready_in_this_pass() {
     crate::test_env::run_with_executor_home(async {
         let root = tempfile::tempdir().unwrap();

@@ -354,7 +354,11 @@ fn read_stand_in_messages(
     user: i64,
     work: &str,
 ) -> Result<Vec<Value>, TaskRuntimeError> {
-    let mut statement = connection.prepare("SELECT metadata FROM loop_items WHERE resource_type='stand_in_message' AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.workId')=?2 ORDER BY created_at,id")?;
+    let mut statement = connection.prepare_cached(
+        "SELECT metadata FROM loop_items WHERE resource_type='stand_in_message'
+         AND json_valid(metadata) AND json_extract(metadata,'$.userId')=?1
+         AND json_extract(metadata,'$.workId')=?2 ORDER BY created_at,id",
+    )?;
     let rows = statement.query_map(params![user, work], |row| row.get::<_, String>(0))?;
     rows.map(|raw| {
         serde_json::from_str(&raw?).map_err(|error| TaskRuntimeError::Invalid(error.to_string()))
@@ -847,6 +851,35 @@ impl LocalTaskStore {
         read_stand_in_messages(&connection, user, work)
     }
 
+    /// A hidden message can mask visible pending work in the stored summary.
+    /// Select by pending messages as well as sending summaries that need receipt recovery.
+    pub fn stand_in_work_for_recovery(&self, user: i64) -> Result<Vec<Value>, TaskRuntimeError> {
+        let connection = self.connection()?;
+        // Drive lookups from candidates even when an index covers all historical work rows.
+        let mut statement = connection.prepare_cached(
+            "WITH candidates(id) AS (
+               SELECT id FROM loop_items WHERE resource_type='stand_in_work'
+                 AND CASE WHEN json_valid(metadata)
+                   THEN json_extract(metadata,'$.status')='sending' ELSE 0 END
+                 AND json_extract(metadata,'$.userId')=?1
+               UNION
+               SELECT json_extract(metadata,'$.workId') FROM loop_items
+                 WHERE resource_type='stand_in_message' AND CASE WHEN json_valid(metadata)
+                   THEN json_extract(metadata,'$.dispatchStatus')='pending' ELSE 0 END
+                 AND json_extract(metadata,'$.userId')=?1
+             ) SELECT work.metadata FROM candidates
+             CROSS JOIN loop_items work ON work.id=candidates.id AND work.resource_type='stand_in_work'
+              AND json_valid(work.metadata) AND json_extract(work.metadata,'$.userId')=?1
+             ORDER BY work.updated_at DESC",
+        )?;
+        let rows = statement.query_map([user], |row| row.get::<_, String>(0))?;
+        rows.map(|raw| {
+            serde_json::from_str(&raw?)
+                .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))
+        })
+        .collect()
+    }
+
     pub fn known_stand_in_message(
         &self,
         user: i64,
@@ -1134,6 +1167,51 @@ fn same_delegated_scope(left: &Value, right: &Value) -> bool {
 #[cfg(test)]
 mod organization_tests {
     use super::*;
+
+    #[test]
+    fn recovery_selects_sending_work_and_pending_messages_without_completed_history() {
+        let root = tempfile::tempdir().unwrap();
+        let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
+        {
+            let connection = store.connection().unwrap();
+            for (id, user, status) in [
+                ("sending", 7, "sending"),
+                ("masked", 7, "needs_grouping"),
+                ("completed", 7, "sent"),
+                ("other-user", 8, "sending"),
+            ] {
+                write_record(
+                    &connection,
+                    id,
+                    "stand_in_work",
+                    &json!({"id":id,"userId":user,"status":status}),
+                )
+                .unwrap();
+            }
+            for (id, user, work, status) in [
+                ("pending", 7, "masked", "pending"),
+                ("also-pending", 7, "masked", "pending"),
+                ("sent", 7, "completed", "sent"),
+                ("unrelated", 8, "completed", "pending"),
+                ("cross-owner-reference", 7, "other-user", "pending"),
+            ] {
+                write_record(
+                    &connection,
+                    id,
+                    "stand_in_message",
+                    &json!({"userId":user,"workId":work,"dispatchStatus":status}),
+                )
+                .unwrap();
+            }
+        }
+        let work = store.stand_in_work_for_recovery(7).unwrap();
+        assert_eq!(
+            work.iter()
+                .filter_map(|row| row["id"].as_str())
+                .collect::<std::collections::BTreeSet<_>>(),
+            std::collections::BTreeSet::from(["masked", "sending"])
+        );
+    }
 
     #[test]
     fn dispatch_failures_survive_reopening_and_regrouping() {
