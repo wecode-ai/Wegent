@@ -136,7 +136,7 @@ printf '%s\n' "$@" > ${quote(openedMarker)}
       'MimeType=inode/directory;text/plain;',
       'NoDisplay=true',
       '',
-    ].join('\\n')
+    ].join('\n')
   )
   await writeFile(
     join(config, 'mimeapps.list'),
