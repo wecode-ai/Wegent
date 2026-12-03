@@ -242,6 +242,9 @@ async fn record_reconciliation_result(
                 if outdated {
                     return Ok(Some(latest));
                 }
+                lease
+                    .commit_plugin_revisions(&mut *session, revisions)
+                    .await?;
                 write_sync_state_document(
                     &mut session,
                     sync_state.id,
@@ -258,9 +261,6 @@ async fn record_reconciliation_result(
                     lease.installation_ids(),
                 )
                 .await?;
-                lease
-                    .commit_plugin_revisions(&mut *session, revisions)
-                    .await?;
                 Ok(None)
             },
         )
@@ -320,10 +320,10 @@ async fn desired_plugins(
                     }
                 };
                 if changed > 0 {
-                    touch_desired_state(&mut session, user_id).await?;
                     lease
                         .commit_plugin_revisions(&mut *session, revisions)
                         .await?;
+                    touch_desired_state(&mut session, user_id).await?;
                 }
                 Ok(payload)
             },

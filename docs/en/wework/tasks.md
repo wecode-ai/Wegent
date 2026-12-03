@@ -38,6 +38,10 @@ Goals may be active, paused, blocked, budget/usage-limited or complete. Exhauste
 
 After restarting the app, start a stopped Goal in its original conversation. Wework restores the conversation’s execution configuration before continuing the original Goal, preserving its objective, budget and recorded usage.
 
+### Task recovery after quitting Wework
+
+When Wework reopens on the same device, it queues interrupted local Codex work, including ordinary tasks and active Goals. Ordinary tasks continue from the saved execution history in the original conversation, with one copy of the user message. Completed and cancelled tasks stay settled. Work whose native start cannot be confirmed remains available for review.
+
 ### Model overload and quota recovery
 
 Local Codex tasks automatically retry an overloaded model after 10 seconds, 30 seconds, 2 minutes and 5 minutes. The countdown appears in the conversation. Recovery continues the original conversation and model with completed tool history preserved.
@@ -56,7 +60,7 @@ During the initial task load, the desktop sidebar shows **Loading tasks…** bel
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Search                           | Click the magnifying glass, enter keywords, select with arrow keys and Enter or click a result; close with X                                                                                                                                                                                                                                                                                                                                                              |
 | Show more / Show less            | Expand a project, then use **Show more** at the bottom of its task list to reveal up to 10 more tasks per click, or **Show less** to return to the default list. **Show more** appears only while eligible tasks remain hidden; **Show less** appears after the visible limit is expanded beyond the initial five. Running and queued tasks remain visible outside the five-task limit, and pinned tasks also remain visible. Neither action changes task execution state |
-| Running projects                 | When any task in a project starts running, a neutral running indicator appears beside the project name, with a count when multiple tasks are running. The indicator stays visible while the project is collapsed, and starting a task does not change whether the project is expanded |
+| Running projects                 | A collapsed project shows one spinner beside its name until the last running task ends. Expand the project to see running indicators on individual task rows |
 | Priority / collapse read / board | Use the task-view dropdown to choose an action, then click the main icon to execute it; expand read conversations from the menu after collapsing them                                                                                                                                                                                                                                                                                                                     |
 | Queued executions                | Hover for up/down actions; use the right-click menu to move to the front. Force-start requests immediate execution, so consider resource usage                                                                                                                                                                                                                                                                                                                            |
 | Pin, unread and archive          | Use the task-row actions to pin/unpin, mark read/unread or archive; restore from Archived tasks in settings                                                                                                                                                                                                                                                                                                                                                               |
@@ -72,6 +76,8 @@ The full source message is shown with the selection highlighted. Only highlighte
 Messages retain transcript order. An empty checkbox means excluded, a minus means only the selected fragment, and a check means the whole message. Click a message to deselect or reselect it. Use the button in its top right to switch between the selected fragment and the whole message.
 
 In a desktop task, select **Share as issue** above the composer. It opens the same creation view as the collaboration sidebar. Edit the title at the top. On the left, choose participants, assign the issue and optionally link a project. You are the default assignee. On the right, choose what to share and enter a **Description**. Sign in to your team's Wework service if prompted.
+
+Tasks in the same local project preselect the last project you chose for sharing, even if you canceled. Choose the independent issue option to clear that preference.
 
 - Leave participants and the project blank and select **Create Issue** to keep the issue private. Select colleagues and choose **Create and share** to notify them.
 - Choose a project to place the issue on its board under the project's default issue visibility.
@@ -275,7 +281,7 @@ In Codex tasks using official OAuth, official GPT and third-party models share t
 
 ## Control a running task
 
-When a task starts running, its project row shows an aggregate running indicator, with a count when multiple tasks are running. The indicator stays visible while the project is collapsed, and starting a task leaves the project's expanded state unchanged. Expanding or collapsing the task-history list does not change execution state. When you continue a conversation, completion from an earlier turn does not end the new running turn; its indicator clears when the current turn ends.
+A collapsed project shows one spinner until its last running task ends. In an expanded project, individual task rows show their running status. Expanding or collapsing the task-history list does not change execution state. When you continue a conversation, completion from an earlier turn does not end the new running turn; its indicator clears when the current turn ends.
 
 Context compaction is shown as complete only after its turn succeeds. Plugin synchronization and idle-only process restarts wait during compaction, and a failed or interrupted compaction is not shown as successful.
 A response timeout does not mean compaction has stopped. A live compaction retains its activity protection until its native turn ends; use Pause to interrupt it.

@@ -12,6 +12,7 @@ async fn check_replacement_is_not_cancelled(with_execution: bool) {
         "task".into(),
         PreparingTurn {
             owner_request: None,
+            quota_recheck_key: None,
             cancellation_requested: false,
         },
     );
@@ -52,6 +53,7 @@ async fn check_replacement_is_not_cancelled(with_execution: bool) {
         "task".into(),
         PreparingTurn {
             owner_request: None,
+            quota_recheck_key: None,
             cancellation_requested: false,
         },
     );

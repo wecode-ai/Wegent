@@ -310,6 +310,66 @@ mod tests;
 #[path = "quota_recovery_tests.rs"]
 mod quota_tests;
 
+pub(super) async fn verify_interrupted_turn(
+    client: &super::CodexAppServerClient,
+    thread_id: &str,
+    previous_turn: &str,
+) -> Result<Option<super::CodexAppServerTurn>, String> {
+    let cursor = crate::runtime_work::codex_timeline::turn_cursor(previous_turn);
+    let page = crate::runtime_work::codex_timeline::load_timeline_page(
+        client,
+        json!({}),
+        thread_id,
+        Some(&cursor),
+        1,
+        true,
+        false,
+    )
+    .await
+    .map_err(|err| format!("Interrupted turn history is unavailable: {err}"))?;
+    recovered_interrupted_turn(thread_id, previous_turn, &page.thread)
+}
+
+fn recovered_interrupted_turn(
+    thread_id: &str,
+    previous_turn: &str,
+    thread: &Value,
+) -> Result<Option<super::CodexAppServerTurn>, String> {
+    let latest = thread["turns"]
+        .as_array()
+        .and_then(|turns| turns.last())
+        .filter(|turn| turn["id"] == previous_turn)
+        .filter(|_| {
+            thread["timelineLatestTurnId"]
+                .as_str()
+                .is_none_or(|latest| latest == previous_turn)
+        })
+        .ok_or("Interrupted turn is no longer the latest turn of this conversation")?;
+    if latest["timelineCompleted"] == true {
+        return Ok(Some(super::completed_native_codex_turn(thread_id, latest)));
+    }
+    let children = crate::runtime_work::unsettled_children_of_interrupted_turn(latest);
+    if !children.is_empty() {
+        // A fresh parent turn cannot own children left running by the interrupted
+        // turn. Keep that original turn interrupted, including its child history.
+        super::log_executor_event(
+            "codex interrupted parent retained with unsettled children",
+            &[
+                ("thread_id", thread_id.to_owned()),
+                ("turn_id", previous_turn.to_owned()),
+                ("child_count", children.len().to_string()),
+            ],
+        );
+        return Ok(Some(super::completed_native_codex_turn(thread_id, latest)));
+    }
+    // The native turn list normalizes orphaned turns to interrupted. Only a
+    // persisted timeline completion distinguishes a settled interruption.
+    match latest["status"].as_str() {
+        Some("inProgress" | "interrupted") => Ok(None),
+        _ => Err("Interrupted turn has no verifiable native outcome".to_owned()),
+    }
+}
+
 pub(super) fn continuation_params(mut params: Value) -> Value {
     // Empty native input resumes the saved history without replaying the task,
     // attachments, user-message identity, or already merged additional context.

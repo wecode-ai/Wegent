@@ -23,7 +23,6 @@ interface CursorPoint {
 export function createBrowserAgentCursorPort() {
   let currentPoint: CursorPoint | null = null
   let animationFrame: number | null = null
-  let arrivalTimer: number | null = null
   let acknowledgedSequence = 0
   let visible = false
   let currentLabel: string | null = null
@@ -31,9 +30,7 @@ export function createBrowserAgentCursorPort() {
   const activeRipples = new Set<() => void>()
   function stop() {
     if (animationFrame !== null) window.cancelAnimationFrame(animationFrame)
-    if (arrivalTimer !== null) window.clearTimeout(arrivalTimer)
     animationFrame = null
-    arrivalTimer = null
   }
   function clearRipples() {
     for (const removeRipple of Array.from(activeRipples)) {
@@ -78,7 +75,6 @@ export function createBrowserAgentCursorPort() {
         if (lease !== binding) return
         diagnostic('unbind', {
           animationPending: animationFrame !== null,
-          arrivalPending: arrivalTimer !== null,
         })
         lease = null
         stop()
@@ -91,25 +87,15 @@ export function createBrowserAgentCursorPort() {
         clearRipples()
         return cleanup
       }
-      const scheduleArrival = (delayMs: number) => {
-        if (cursor.moveSequence <= acknowledgedSequence) {
-          diagnostic('already-acknowledged', { acknowledgedSequence })
-          return
-        }
-        const scheduledAt = performance.now()
-        diagnostic('arrival-scheduled', { delayMs })
-        arrivalTimer = window.setTimeout(() => {
-          arrivalTimer = null
-          diagnostic('arrival-fired', { elapsedMs: performance.now() - scheduledAt })
-          if (!isCurrent()) return
-          acknowledgedSequence = cursor.moveSequence
-          void notifyEmbeddedBrowserAgentCursorArrived(label, cursor.moveSequence)
-            .then(() => diagnostic('acknowledged', { elapsedMs: performance.now() - scheduledAt }))
-            .catch(error => {
-              diagnostic('acknowledgement-failed')
-              console.error('Failed to acknowledge embedded browser agent cursor:', error)
-            })
-        }, delayMs)
+      const acknowledgeArrival = () => {
+        if (!isCurrent() || cursor.moveSequence <= acknowledgedSequence) return
+        acknowledgedSequence = cursor.moveSequence
+        void notifyEmbeddedBrowserAgentCursorArrived(label, cursor.moveSequence)
+          .then(() => diagnostic('acknowledged'))
+          .catch(error => {
+            diagnostic('acknowledgement-failed')
+            console.error('Failed to acknowledge embedded browser agent cursor:', error)
+          })
       }
       const point: CursorPoint = {
         x: Math.max(0, cursor.x * scale),
@@ -157,7 +143,7 @@ export function createBrowserAgentCursorPort() {
       if (!shouldMove || !previous) {
         currentPoint = point
         renderCursor(element, motionElement, point, 0, 1)
-        scheduleArrival(0)
+        acknowledgeArrival()
         triggerArrivalFeedback()
         return cleanup
       }
@@ -166,7 +152,10 @@ export function createBrowserAgentCursorPort() {
       const control = curved ? curveControlPoint(previous, point, element.parentElement) : null
       const responseSeconds = curved ? Math.min(0.28, 0.21 + distance / 6_000) : 0.19
       const maxDurationMs = responseSeconds * CURSOR_SPRING_MAX_DURATION_MULTIPLIER
-      const startedAt = performance.now()
+      // Include host-to-renderer delivery time in the motion timeline. A queued
+      // move may already have reached its destination when the overlay binds.
+      const now = performance.now()
+      const startedAt = now - Math.max(0, Date.now() - cursor.createdAtUnixMs)
       const animate = (now: number) => {
         if (!isCurrent()) return
         const elapsedMs = Math.max(0, now - startedAt)
@@ -191,13 +180,13 @@ export function createBrowserAgentCursorPort() {
           animationFrame = null
           currentPoint = point
           renderCursor(element, motionElement, point, 0, 1)
-          scheduleArrival(0)
+          acknowledgeArrival()
           triggerArrivalFeedback()
           return
         }
         animationFrame = window.requestAnimationFrame(animate)
       }
-      animationFrame = window.requestAnimationFrame(animate)
+      animate(now)
 
       return cleanup
     },

@@ -69,12 +69,14 @@ async function registeredSelection(element: HTMLElement) {
   return owned.length === 1 ? owned[0].candidate : undefined
 }
 
-function selectionValue(element: HTMLElement, ref: string): unknown {
+async function selectionValue(element: HTMLElement, ref: string): Promise<unknown> {
   if (element instanceof HTMLSelectElement) return element.value
   const declared =
     element.getAttribute('data-value') ?? element.firstElementChild?.getAttribute('data-value')
   if (declared != null) return declared
-  return selectionAgent.snapshot().find(candidate => candidate.ref === ref)?.value
+  // Page snapshots can omit closed controls on a busy workbench.
+  const found = await selectionAgent.query({ within: ref })
+  return 'error' in found ? undefined : found.find(candidate => candidate.ref === ref)?.value
 }
 
 export async function desktopControlSelectionValue(
@@ -83,7 +85,7 @@ export async function desktopControlSelectionValue(
   if (element instanceof HTMLSelectElement) return element.value
   const target = await registeredSelection(element)
   if (!target) return undefined
-  const value = selectionValue(element, target.ref)
+  const value = await selectionValue(element, target.ref)
   if (typeof value === 'string') return value
   if (value === null) return ''
   throw new Error('Selection target does not expose a scalar value')
@@ -93,47 +95,22 @@ async function waitForSelection(
   element: HTMLElement,
   ref: string,
   expected: string,
-  timeoutMs: number
+  timeoutMs: number,
+  replacementSelected?: () => boolean
 ) {
-  if (selectionValue(element, ref) === expected) return
-  await new Promise<void>((resolve, reject) => {
-    let finished = false
-    let frame = 0
-    const finish = (error?: Error) => {
-      if (finished) return
-      finished = true
-      clearTimeout(timer)
-      cancelAnimationFrame(frame)
-      observer.disconnect()
-      if (error) reject(error)
-      else resolve()
+  const deadline = performance.now() + timeoutMs
+  let actual = await selectionValue(element, ref)
+  while (!element.isConnected || actual !== expected) {
+    if (!element.isConnected && replacementSelected?.()) return
+    const remaining = deadline - performance.now()
+    if (remaining <= 0) {
+      throw new Error(
+        `Selection was not accepted: expected "${expected}", actual "${String(actual)}", connected=${element.isConnected}`
+      )
     }
-    const check = () => {
-      if (finished) return
-      if (element.isConnected && selectionValue(element, ref) === expected) finish()
-      else {
-        cancelAnimationFrame(frame)
-        frame = requestAnimationFrame(check)
-      }
-    }
-    const observer = new MutationObserver(check)
-    const timer = setTimeout(
-      () =>
-        finish(
-          new Error(
-            `Selection was not accepted: expected "${expected}", actual "${String(selectionValue(element, ref))}"`
-          )
-        ),
-      timeoutMs
-    )
-    observer.observe(document.documentElement, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      characterData: true,
-    })
-    check()
-  })
+    await waitForDomChange(element.ownerDocument.documentElement, Math.min(16, remaining))
+    actual = await selectionValue(element, ref)
+  }
 }
 
 export async function selectDesktopControlChoice(
@@ -141,7 +118,8 @@ export async function selectDesktopControlChoice(
   selection: string,
   mode: DesktopControlSelectMode = 'value',
   timeoutMs = 1000,
-  includeOptionsOnError = false
+  includeOptionsOnError = false,
+  replacementSelected?: () => boolean
 ): Promise<string> {
   if (!element.isConnected) throw new Error('Selection target is no longer mounted')
   if (!desktopControlElementEnabled(element)) throw new Error('Selection target is disabled')
@@ -151,7 +129,7 @@ export async function selectDesktopControlChoice(
         mode === 'label' ? option.label.trim() === selection.trim() : option.value === selection
       )?.value ?? selection
     const label = selectDesktopControlOption(element, selection, mode, includeOptionsOnError)
-    await waitForSelection(element, '', expected, timeoutMs)
+    await waitForSelection(element, '', expected, timeoutMs, replacementSelected)
     return label
   }
   const target = await registeredSelection(element)
@@ -174,7 +152,7 @@ export async function selectDesktopControlChoice(
     if (option.matches('[aria-disabled="true"], [data-disabled]'))
       throw new Error('Select option is disabled')
     option.click()
-    await waitForSelection(element, target.ref, '', timeoutMs)
+    await waitForSelection(element, target.ref, '', timeoutMs, replacementSelected)
     return option.textContent?.trim() ?? ''
   }
   const findOption = async () => {
@@ -204,7 +182,7 @@ export async function selectDesktopControlChoice(
       : null
     const diagnostics = includeOptionsOnError
       ? `; select=${JSON.stringify({
-          selectedValue: selectionValue(element, target.ref),
+          selectedValue: await selectionValue(element, target.ref),
           options:
             available && !('error' in available)
               ? available[0]?.items?.map(item => ({ value: item.value, label: item.label }))
@@ -213,11 +191,25 @@ export async function selectDesktopControlChoice(
       : ''
     throw new Error(`Unable to find select option by ${mode} "${selection}"${diagnostics}`)
   }
+  // Close the popup while the control is still enabled. A selection may start a pending save.
+  if (
+    target.component === 'select' &&
+    target.actions.includes('setOpen') &&
+    element.isConnected &&
+    element.getAttribute('aria-expanded') === 'true'
+  ) {
+    const closed = await selectionAgent.act({
+      steps: [{ ref: target.ref, action: 'setOpen', args: [false] }],
+    })
+    if (element.isConnected && element.getAttribute('aria-expanded') === 'true') {
+      throw new Error(closed.error?.message ?? 'Unable to close selection target')
+    }
+  }
   const result = await selectionAgent.act({
     steps: [{ ref: target.ref, action: 'setValue', args: [option.value] }],
   })
   if (!result.ok) throw new Error(result.error?.message ?? 'Unable to select option')
-  await waitForSelection(element, target.ref, option.value, timeoutMs)
+  await waitForSelection(element, target.ref, option.value, timeoutMs, replacementSelected)
   return option.label.trim()
 }
 
@@ -228,10 +220,18 @@ export function desktopControlElementEnabled(element: HTMLElement): boolean {
 export async function chooseDesktopControlChoice(
   element: HTMLElement,
   selection: string,
-  timeoutMs = 1000
+  timeoutMs = 1000,
+  replacementSelected?: () => boolean
 ): Promise<string> {
   if (element instanceof HTMLSelectElement || (await registeredSelection(element)))
-    return selectDesktopControlChoice(element, selection, 'value', timeoutMs)
+    return selectDesktopControlChoice(
+      element,
+      selection,
+      'value',
+      timeoutMs,
+      false,
+      replacementSelected
+    )
   if (!desktopControlElementEnabled(element)) throw new Error('Choice target is disabled')
   return chooseDesktopControlOption(element, selection)
 }

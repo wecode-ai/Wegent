@@ -96,7 +96,9 @@ jobs:
                 packages/chat-core/*|packages/collaboration/src/conversation/*|\
                 packages/collaboration/src/markdown/*|packages/collaboration/src/controls/*|\
                 packages/collaboration/src/composer/*|\
-                executor/src/runtime_work/*|executor/src/agents/codex/*)
+                executor/src/runtime_work/*|executor/src/agents/codex/*|\
+                executor/src/local/app_ipc*|executor/src/local/event_stream.rs|\
+                executor/crates/execution-stream/*|executor/crates/task-store/*)
                   echo 'renderer_profile=true' >> "$GITHUB_OUTPUT"
                   break
                   ;;
@@ -150,24 +152,14 @@ jobs:
         id: browser-image-check
         env:
           IMAGE: ${{ steps.image.outputs.browser-ref }}
-        run: |
-          if docker manifest inspect "$IMAGE" >/dev/null 2>&1; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
+        run: bash .github/scripts/check-wework-e2e-image.sh "$IMAGE" >> "$GITHUB_OUTPUT"
 
       - name: Check Wework desktop E2E image
         if: steps.classify.outputs.wework_desktop_e2e == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all')))
         id: desktop-image-check
         env:
           IMAGE: ${{ steps.image.outputs.desktop-ref }}
-        run: |
-          if docker manifest inspect "$IMAGE" >/dev/null 2>&1; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
+        run: bash .github/scripts/check-wework-e2e-image.sh "$IMAGE" >> "$GITHUB_OUTPUT"
 
       - name: Require existing E2E images for Fork pull requests
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && (steps.browser-image-check.outputs.exists == 'false' || steps.desktop-image-check.outputs.exists == 'false')
@@ -378,11 +370,43 @@ jobs:
           zstd --version
           zstd -t "$archive"
 
-      - name: Upload Wework desktop Core E2E build
+      - name: Split shared Wework desktop E2E archive
+        run: node .github/scripts/wework-core-e2e-transport.mjs split .ci-artifacts/wework-core-e2e-build.tar.zst
+
+      - name: Upload Wework desktop Core E2E build part 0
         uses: actions/upload-artifact@v4
         with:
-          name: wework-desktop-core-e2e-build
-          path: .ci-artifacts/wework-core-e2e-build.tar.zst
+          name: wework-desktop-core-e2e-build-part-0
+          path: |
+            .ci-artifacts/wework-core-e2e-build.tar.zst.part-0
+            .ci-artifacts/wework-core-e2e-build.tar.zst.sha256
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      - name: Upload Wework desktop Core E2E build part 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: wework-desktop-core-e2e-build-part-1
+          path: .ci-artifacts/wework-core-e2e-build.tar.zst.part-1
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      - name: Upload Wework desktop Core E2E build part 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: wework-desktop-core-e2e-build-part-2
+          path: .ci-artifacts/wework-core-e2e-build.tar.zst.part-2
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      - name: Upload Wework desktop Core E2E build part 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: wework-desktop-core-e2e-build-part-3
+          path: .ci-artifacts/wework-core-e2e-build.tar.zst.part-3
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
@@ -466,11 +490,14 @@ jobs:
       - name: Download Wework desktop Core E2E build
         uses: actions/download-artifact@v6
         with:
-          name: wework-desktop-core-e2e-build
+          pattern: wework-desktop-core-e2e-build-part-*
+          merge-multiple: true
           path: .ci-artifacts
 
       - name: Restore Wework desktop Core E2E build
-        run: .github/scripts/restore-wework-core-e2e-build.sh
+        run: |
+          node .github/scripts/wework-core-e2e-transport.mjs join .ci-artifacts/wework-core-e2e-build.tar.zst
+          .github/scripts/restore-wework-core-e2e-build.sh
 
       - name: Set up Collaboration frontend
         if: contains(matrix.segments, 'collaboration-shared-core') || contains(matrix.segments, 'collaboration-agent-automation-chain')
@@ -988,11 +1015,14 @@ jobs:
       - name: Download shared Wework desktop E2E build
         uses: actions/download-artifact@v6
         with:
-          name: wework-desktop-core-e2e-build
+          pattern: wework-desktop-core-e2e-build-part-*
+          merge-multiple: true
           path: .ci-artifacts
 
       - name: Restore shared Wework desktop E2E build
-        run: .github/scripts/restore-wework-core-e2e-build.sh
+        run: |
+          node .github/scripts/wework-core-e2e-transport.mjs join .ci-artifacts/wework-core-e2e-build.tar.zst
+          .github/scripts/restore-wework-core-e2e-build.sh
 
       - name: Restore shared Python dependencies
         uses: ./.github/actions/setup-python-uv-cache
@@ -1182,11 +1212,14 @@ jobs:
       - name: Download shared Wework desktop E2E build
         uses: actions/download-artifact@v6
         with:
-          name: wework-desktop-core-e2e-build
+          pattern: wework-desktop-core-e2e-build-part-*
+          merge-multiple: true
           path: .ci-artifacts
 
       - name: Restore shared Wework desktop E2E build
-        run: .github/scripts/restore-wework-core-e2e-build.sh
+        run: |
+          node .github/scripts/wework-core-e2e-transport.mjs join .ci-artifacts/wework-core-e2e-build.tar.zst
+          .github/scripts/restore-wework-core-e2e-build.sh
 
       - name: Run Wework desktop ${{ matrix.name }} E2E
         env:
@@ -1373,13 +1406,20 @@ jobs:
         if: steps.publication.outputs.required == 'true'
         uses: actions/download-artifact@v6
         with:
-          name: wework-desktop-core-e2e-build
+          pattern: wework-desktop-core-e2e-build-part-*
+          merge-multiple: true
           path: .ci-artifacts
 
       - name: Publish PR-scoped Wework desktop build cache
         if: steps.publication.outputs.required == 'true'
         working-directory: .ci-artifacts
         run: |
+          archive=wework-core-e2e-build.tar.zst
+          expected="$(cat "$archive.sha256")"
+          [[ "$expected" =~ ^[a-f0-9]{64}$ ]]
+          for part in 0 1 2 3; do test -s "$archive.part-$part"; done
+          cat "$archive.part-0" "$archive.part-1" "$archive.part-2" "$archive.part-3" > "$archive"
+          printf '%s  %s\n' "$expected" "$archive" | sha256sum -c -
           oras push --artifact-type application/vnd.wegent.wework-core-e2e-build.v1 \
             "$CACHE_PUBLICATION_REF" wework-core-e2e-build.tar.zst:application/zstd
 
@@ -1410,7 +1450,7 @@ jobs:
           publish: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
           include-backend: ${{ env.MACOS_COMPLETE_BUILD }}
 
-      - name: Enforce renderer performance budgets
+      - name: Enforce renderer and executor performance budgets
         id: renderer-profile
         if: needs.changes.outputs.wework_desktop_renderer_profile == 'true'
         timeout-minutes: 8

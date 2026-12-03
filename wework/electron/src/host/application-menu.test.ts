@@ -43,6 +43,7 @@ function createMenu(
   const reload = vi.fn()
   const openExternal = vi.fn(async () => undefined)
   const openProcessExplorer = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+  const cleanupComponentCache = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
   const menu = new ApplicationMenu({
     platform,
     appName: 'Wework',
@@ -61,6 +62,7 @@ function createMenu(
     openDevTools: vi.fn(),
     openLogDirectory: vi.fn(async () => undefined),
     openProcessExplorer,
+    cleanupComponentCache,
     showMain: vi.fn(async () => undefined),
     quit: vi.fn(),
     openExternal,
@@ -74,6 +76,7 @@ function createMenu(
     reload,
     openExternal,
     openProcessExplorer,
+    cleanupComponentCache,
   }
 }
 
@@ -105,6 +108,20 @@ describe('application menu model', () => {
     expect(acknowledged).toBe(false)
     ready()
     await expect(activation).resolves.toBe(true)
+  })
+
+  test('runs the component cache cleanup without a renderer dispatch round trip', async () => {
+    const { menu, built, dispatch, cleanupComponentCache } = createMenu()
+    expect(built().getMenuItemById('application.cleanupComponentCache')!.label).toBe(
+      'Clean up component cache…'
+    )
+    expect(await menu.activateForTesting('application.cleanupComponentCache', 'main')).toBe(true)
+    expect(cleanupComponentCache).toHaveBeenCalledOnce()
+    expect(dispatch).not.toHaveBeenCalled()
+    menu.setLanguage('zh-CN')
+    expect(built().getMenuItemById('application.cleanupComponentCache')!.label).toBe(
+      '清理组件缓存…'
+    )
   })
 
   test.each(['darwin', 'win32', 'linux'] as const)(
@@ -167,6 +184,7 @@ describe('application menu model', () => {
     for (const id of [
       'application.about',
       'application.settings',
+      'application.cleanupComponentCache',
       'file.newTaskTab',
       'work.tasks',
       'developer.devTools',

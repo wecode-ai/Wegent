@@ -112,8 +112,20 @@ pub fn route_binding_refs(
     requested: &mut Vec<Value>,
     available: &mut Vec<Value>,
 ) {
+    let exact_requested: HashSet<_> = requested
+        .iter()
+        .filter(|reference| reference["skill_id"].as_i64().is_some_and(|id| id > 0))
+        .filter_map(|reference| reference["name"].as_str().map(str::to_owned))
+        .collect();
     for reference in binding_refs {
         if reference.get("force_preload") == Some(&Value::Bool(true)) {
+            // An automatic binding cannot replace the caller's exact selection.
+            if reference["name"]
+                .as_str()
+                .is_some_and(|name| exact_requested.contains(name))
+            {
+                continue;
+            }
             requested.push(reference);
         } else {
             available.push(reference);

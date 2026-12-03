@@ -3,6 +3,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
+import { createIndependentIssueDraft } from './independentIssueDraft'
 import { IndependentIssueDialog } from './IndependentIssueDialog'
 import {
   createPersonalIssuesApi,
@@ -377,10 +378,22 @@ it.each([false, true])(
   }
 )
 
-it.each(['plain', 'share', 'attachment'] as const)(
+it('warns before discarding a status edit on a restored project', () => {
+  const draft = createIndependentIssueDraft(null, 1, 'Share', '41')
+  const reportDirty = vi.fn()
+  const unsubscribe = draft.subscribe(() => {}, reportDirty)
+  expect(reportDirty).toHaveBeenLastCalledWith(false)
+  draft.setProjectStatus('done')
+  expect(reportDirty).toHaveBeenLastCalledWith(true)
+  draft.setProjectStatus('')
+  expect(reportDirty).toHaveBeenLastCalledWith(false)
+  unsubscribe()
+})
+
+it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
   'submits the same draft fields with a selected project (%s)',
   async mode => {
-    const share = mode === 'share'
+    const share = mode === 'share' || mode === 'remembered'
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     vi.stubGlobal(
       'ResizeObserver',
@@ -446,6 +459,15 @@ it.each(['plain', 'share', 'attachment'] as const)(
         ],
       }),
     }
+    let failProjectLoad: (error: Error) => void
+    if (mode === 'remembered') {
+      api.projects.mockImplementationOnce(
+        () => new Promise((_, reject) => {
+          failProjectLoad = reject
+        })
+      )
+    }
+    const savePreference = vi.fn()
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
     const find = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
@@ -473,6 +495,10 @@ it.each(['plain', 'share', 'attachment'] as const)(
                     title,
                     source,
                     requestId: 'share',
+                    projectPreference: {
+                      read: () => (mode === 'remembered' ? '41' : 'missing'),
+                      save: savePreference,
+                    },
                     conversationFiles: [{ id: 'file', name: 'notes.txt', load: loadFile }],
                     excerpts: [excerpt],
                     selectedExcerpt: { excerpt, start: 0, end: 17, followingMessageIds: [] },
@@ -498,13 +524,30 @@ it.each(['plain', 'share', 'attachment'] as const)(
           />
         )
       })
+      if (mode === 'remembered') {
+        expect(find('independent-issue-save')).toHaveProperty('disabled', true)
+        expect(find('independent-issue-project')).toHaveProperty('disabled', false)
+        await act(async () => failProjectLoad(new Error('Projects unavailable')))
+        expect(find('independent-issue-save')).toHaveProperty('disabled', true)
+        await act(async () => find('issue-project-retry')?.click())
+      }
+      if (mode === 'share') {
+        await act(async () => find('independent-issue-project')?.click())
+        await act(async () => find('independent-issue-project-option-empty')?.click())
+        expect(savePreference).toHaveBeenCalledWith('')
+      }
       await act(async () => {
         editField('independent-issue-title', title)
         editField('independent-issue-description', description)
-        find('independent-issue-project')?.click()
       })
-      expect(find('independent-issue-project-option-41')).not.toBeNull()
-      await act(async () => find('independent-issue-project-option-41')?.click())
+      expect(find('independent-issue-project')?.dataset.value).toBe(
+        mode === 'remembered' ? '41' : ''
+      )
+      if (mode !== 'remembered') {
+        await act(async () => find('independent-issue-project')?.click())
+        expect(find('independent-issue-project-option-41')).not.toBeNull()
+        await act(async () => find('independent-issue-project-option-41')?.click())
+      }
       if (mode !== 'plain') await act(async () => find('select-source-file')?.click())
       expect(find('independent-issue-title')).toHaveProperty('value', title)
       expect(find('independent-issue-description')).toHaveProperty('value', description)

@@ -296,6 +296,7 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
                 selectedItemProject && issueRuntimePort(selectedItemProject.project_store, services)
                   ? {
                       work: runtimeWork,
+                      loadCloudWork: services.cloudBackgroundApi?.listRuntimeWork,
                       port: issueRuntimePort(selectedItemProject.project_store, services)!,
                       onLinked: () => setBoardRefreshNonce(value => value + 1),
                     }

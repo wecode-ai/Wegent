@@ -28,12 +28,16 @@ interface ProcessLifecycle {
     stats: string[],
     processGroupId: number
   ) => boolean | null
+  stopProcess: (child: ChildProcess, options: { gracefulOnly: boolean }) => Promise<void>
   stopProcessGroup: (child: ChildProcess) => Promise<void>
   crashOwnedProcessTree: (child: ChildProcess, snapshot: unknown) => Promise<void>
   stopOwnedProcessTree: (
     child: ChildProcess,
     snapshot: unknown,
-    options?: { readIdentity: (pid: number) => NativeIdentity | null }
+    options?: {
+      readIdentity?: (pid: number) => NativeIdentity | null
+      isGroupAlive?: (pgid: number) => boolean
+    }
   ) => Promise<void>
   windowsTaskkillArguments: (processId: number) => string[]
   waitForOwnedProcessExit: (
@@ -130,7 +134,13 @@ async function sqliteProcesses(
     async cleanup() {
       for (const pid of [detail.writerPid, detail.groupMemberPid, application.pid!]) {
         if (!pid) continue
-        if (lifecycle.processIsAlive(pid)) process.kill(pid, 'SIGKILL')
+        if (lifecycle.processIsAlive(pid)) {
+          try {
+            process.kill(pid, 'SIGKILL')
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+          }
+        }
       }
       await lifecycle.waitForOwnedProcessExit(
         { ...snapshot, capturedAt: Date.now(), degraded: [] },
@@ -324,6 +334,27 @@ describe('desktop process lifecycle', () => {
       expect(services.filter(service => service.replacement)).toEqual([])
       expect(processIsAlive(application.pid!)).toBe(false)
       expect(services.every(service => !processIsAlive(service.servicePid))).toBe(true)
+    },
+    20_000
+  )
+
+  posixTest(
+    'waits for the application group to disappear after its verified members exit',
+    async () => {
+      const { stopOwnedProcessTree } = await loadProcessLifecycle()
+      const fixture = await sqliteProcesses(false)
+      const group = -fixture.application.pid!
+      const isGroupAlive = vi.fn().mockReturnValueOnce(true).mockReturnValue(false)
+      const kill = vi.spyOn(process, 'kill')
+      try {
+        await stopOwnedProcessTree(fixture.application, fixture.snapshot, { isGroupAlive })
+        expect(isGroupAlive.mock.calls).toEqual([[-group], [-group]])
+        expect(kill).not.toHaveBeenCalledWith(group, 'SIGTERM')
+        expect(kill).not.toHaveBeenCalledWith(group, 'SIGKILL')
+      } finally {
+        kill.mockRestore()
+        await fixture.cleanup()
+      }
     },
     20_000
   )
@@ -1174,6 +1205,30 @@ describe('desktop process lifecycle', () => {
     } finally {
       kill.mockRestore()
     }
+  })
+
+  test('waits for the exit code after a graceful stop even when the native PID is gone', async () => {
+    const { stopProcess } = await loadProcessLifecycle()
+    const child = Object.assign(new EventEmitter(), {
+      pid: 2_147_483_647,
+      exitCode: null as number | null,
+      signalCode: null,
+      kill: vi.fn(),
+    })
+    let resolved = false
+    const stopped = stopProcess(child as unknown as ChildProcess, { gracefulOnly: true }).then(
+      () => {
+        resolved = true
+      }
+    )
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const stoppedBeforeExit = resolved
+    child.exitCode = 0
+    child.emit('exit', 0, null)
+    await stopped
+    expect(stoppedBeforeExit).toBe(false)
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM')
+    expect(child.exitCode).toBe(0)
   })
 
   test('observes a process that exits while the exit listener is being installed', async () => {

@@ -1,7 +1,26 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
-import { useResizableSidebar } from './useResizableSidebar'
+import { resizeDesktopSidebar, useResizableSidebar } from './useResizableSidebar'
+
+it('persists a rounded width when the last sidebar has unmounted', () => {
+  const key = 'wework.desktop.sidebar.width'
+  const previousWidth = localStorage.getItem(key)
+  const view = renderHook(useResizableSidebar)
+  try {
+    act(() => resizeDesktopSidebar(300))
+    view.unmount()
+    localStorage.setItem(key, '420')
+    resizeDesktopSidebar(300)
+    expect(localStorage.getItem(key)).toBe('300')
+    resizeDesktopSidebar(340.6)
+    expect(localStorage.getItem(key)).toBe('341')
+  } finally {
+    view.unmount()
+    if (previousWidth === null) localStorage.removeItem(key)
+    else localStorage.setItem(key, previousWidth)
+  }
+})
 
 it('releases the embedded browser shield and pending SDK drag when its sidebar unmounts', async () => {
   const storageKey = 'wework.desktop.sidebar.width'

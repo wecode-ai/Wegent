@@ -7,6 +7,7 @@ import type { PluginUninstallScope } from '../pluginUninstall'
 interface UninstallPluginDialogProps {
   pluginName: string
   scope?: PluginUninstallScope
+  confirmDisabled?: boolean
   onCancel: () => void
   onConfirm: () => void
   confirmTestId?: string
@@ -15,6 +16,7 @@ interface UninstallPluginDialogProps {
 export function UninstallPluginDialog({
   pluginName,
   scope = 'account',
+  confirmDisabled = false,
   onCancel,
   onConfirm,
   confirmTestId = 'plugin-uninstall-confirm-button',
@@ -71,6 +73,7 @@ export function UninstallPluginDialog({
             size="sm"
             type="button"
             data-testid={confirmTestId}
+            disabled={confirmDisabled}
             className="h-9 rounded-lg bg-destructive px-4 text-sm font-medium text-destructive-contrast hover:bg-destructive/90 wework:bg-red-600 wework:text-white wework:hover:bg-red-700"
             onClick={onConfirm}
           >

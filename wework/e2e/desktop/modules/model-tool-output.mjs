@@ -26,7 +26,9 @@ export function modelToolOutputText(output) {
 }
 
 export function modelRequestTexts(body, role) {
-  return (body.input ?? [])
+  const { input } = body
+  if (typeof input === 'string') return !role || role === 'user' ? input : ''
+  return (input ?? [])
     .filter(item => !role || item.role === role)
     .flatMap(item =>
       Array.isArray(item.content)

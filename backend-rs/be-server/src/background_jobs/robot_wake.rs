@@ -87,7 +87,16 @@ pub(super) async fn enqueue(app: &AppState, id: i64) -> Result<()> {
     };
     let device = target.as_ref().map_or(0, |target| target.device_id);
     let changed = dispatch.dispatch_device_id != device;
-    let delay = if device == 0 { 15 } else { 60 };
+    // Retry shortly when preparation was skipped due to a transient Issue lock.
+    let delay = if device == 0 {
+        if execution.assignment_pending() {
+            1
+        } else {
+            15
+        }
+    } else {
+        60
+    };
     let updated = app
         .mysql
         .execute(

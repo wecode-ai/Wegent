@@ -462,6 +462,7 @@ function CollaborationPlatformAppContent({
           showProjectBack={false}
           host={{
             settingsPages: host.settingsPages,
+            onInvitedIssueViewed: host.onInvitedIssueViewed,
             capabilities: {
               automation: host.capabilities.automation,
               dingtalkAitable: host.capabilities.dingtalkAitable,

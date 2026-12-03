@@ -26,22 +26,44 @@ pub async fn append_requested_skills<M: Mysql, T: UserMcpAccessTokens>(
             .await
             .map_err(super::dependency)?;
         let ghost_resolved = existing.iter().any(|existing| existing == name);
-        match requested_skill_outcome(ghost_resolved, skill.is_some()) {
+        match requested_skill_outcome(
+            ghost_resolved && reference.skill_id.is_none(),
+            skill.is_some(),
+        ) {
             RequestedSkillOutcome::Skipped => continue,
             RequestedSkillOutcome::Preloaded => record_requested_skill(result, name),
             RequestedSkillOutcome::Resolved => {
                 let Some(skill) = skill else {
                     continue;
                 };
-                if let Some(access) = access
-                    && !access
+                if let Some(access) = access {
+                    let direct_access = access
                         .can_user_access_skill(user, &skill)
                         .await
-                        .map_err(super::dependency)?
-                {
-                    continue;
+                        .map_err(super::dependency)?;
+                    if !direct_access
+                        && !(reference.skill_id.is_some()
+                            && wegent_capabilities::skills_unified::can_resolve_group_bound_skill(
+                                mysql,
+                                &access.erp_context(),
+                                user,
+                                skill.kinds_id,
+                            )
+                            .await
+                            .map_err(super::dependency)?)
+                    {
+                        continue;
+                    }
                 }
-                if !ghost_resolved {
+                if ghost_resolved {
+                    if let Some(config) =
+                        result.skills.iter_mut().find(|entry| entry["name"] == name)
+                        && config["skill_id"].as_i64() != Some(skill.kinds_id)
+                    {
+                        *config =
+                            build_skill_data_with_oauth(&skill, user_preferences, tokens).await?;
+                    }
+                } else {
                     // `_get_bot_skills` resolves the caller's preloaded Skills
                     // between the Ghost's and the injected available ones, so a
                     // requested entry lands at the Ghost boundary instead of
@@ -57,12 +79,12 @@ pub async fn append_requested_skills<M: Mysql, T: UserMcpAccessTokens>(
                         build_skill_data_with_oauth(&skill, user_preferences, tokens).await?,
                     );
                     result.preload_insert_at = at + 1;
+                    existing.push(name.to_string());
                 }
                 result.skill_refs.insert(
                     name.into(),
                     serde_json::to_value(SkillRefMeta::from_kind(&skill)).unwrap_or(Value::Null),
                 );
-                existing.push(name.to_string());
                 record_requested_skill(result, name);
             }
         }
@@ -157,9 +179,16 @@ async fn find_skill_by_ref<M: Mysql>(
 ) -> MysqlResult<Option<SkillKindRow>> {
     let name = reference.name.to_string();
     if let Some(skill_id) = reference.skill_id {
-        return mysql
+        let namespace = match reference.namespace {
+            "" => "default",
+            namespace => namespace,
+        };
+        let skill: Option<SkillKindRow> = mysql
             .fetch_optional(attached_skill_statement(), (skill_id, name))
-            .await;
+            .await?;
+        return Ok(skill.filter(|skill| {
+            skill.kinds_name == reference.name && skill.kinds_namespace == namespace
+        }));
     }
     if reference.is_public {
         return mysql
@@ -545,26 +574,32 @@ pub async fn resolve_request_preload_skills<
     let Some(leader) = bots.first_mut() else {
         return Ok(());
     };
+    add_resolved_preload_skills(leader, &missing, &skills.skill_refs);
+
+    // The execution builder compiles the complete final Skill set after
+    // connector availability has replaced any superseded personal servers.
+    Ok(())
+}
+
+fn add_resolved_preload_skills(
+    leader: &mut Value,
+    missing: &[String],
+    resolved: &serde_json::Map<String, Value>,
+) {
     let mut names: Vec<Value> = leader
         .get("skills")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    for name in &missing {
-        if !names
-            .iter()
-            .any(|existing| existing.as_str() == Some(name.as_str()))
-        {
-            names.push(Value::String(name.clone()));
-        }
-    }
+    let existing: HashSet<_> = names.iter().filter_map(Value::as_str).collect();
+    let additions: Vec<_> = missing
+        .iter()
+        .filter(|name| resolved.contains_key(name.as_str()) && !existing.contains(name.as_str()))
+        .map(|name| Value::String(name.clone()))
+        .collect();
+    names.extend(additions);
     leader["skills"] = Value::Array(names);
-
-    sync_bot_skill_refs(leader, &skills.skill_refs);
-
-    // The execution builder compiles the complete final Skill set after
-    // connector availability has replaced any superseded personal servers.
-    Ok(())
+    sync_bot_skill_refs(leader, resolved);
 }
 
 /// `_sync_skill_refs_to_bot_configs` for one bot config (`:2312-2333`): a bot
@@ -720,8 +755,7 @@ fn requested_skill_names(request: &wegent_protocol::dispatch::ExecutionRequest) 
 
 /// The explicit refs `resolve_request_preload_skills` builds for the requested
 /// names (`request_builder.py:870-889`): the stored ref's namespace/is_public
-/// and skill id, overridden to the public default for an MCP provider Skill and
-/// for `wegent-knowledge` while the request carries knowledge bases.
+/// and skill id. A provider name with no stored skill id uses the public default.
 fn user_preload_skill_refs(
     request: &wegent_protocol::dispatch::ExecutionRequest,
     requested: &[String],
@@ -748,13 +782,10 @@ fn user_preload_skill_refs(
             });
             if let Some(skill_id) = stored
                 .and_then(|reference| reference.get("skill_id"))
-                .filter(|value| !value.is_null())
+                .and_then(Value::as_i64)
             {
-                reference["skill_id"] = skill_id.clone();
-            }
-            // `SELECTED_KB_PRELOAD_SKILL` is the Source's knowledge provider
-            // Skill name; its row, id and hash come from the Skill loader.
-            if crate::mcp_provider_registry::get_mcp_service_by_skill_name(name).is_some()
+                reference["skill_id"] = Value::from(skill_id);
+            } else if crate::mcp_provider_registry::get_mcp_service_by_skill_name(name).is_some()
                 || (name == "wegent-knowledge" && has_knowledge_bases)
             {
                 reference["namespace"] = Value::String("default".to_string());

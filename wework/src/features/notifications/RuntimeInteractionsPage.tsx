@@ -1,4 +1,5 @@
 import { WorkbenchErrorBoundary } from '@/components/common/WorkbenchErrorBoundary'
+import { DesktopWorkbenchSplitLayout } from '@/components/layout/DesktopWorkbenchSplitLayout'
 import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
@@ -37,7 +38,24 @@ import { useRuntimeInteractions } from './RuntimeInteractionsContext'
 import { createRuntimeInteractionsPageState } from './runtimeInteractionsPageState'
 import { weworkIssueScheme, weworkTaskScheme } from './scheme'
 import { openWeworkScheme } from './schemeEvents'
-import { usePendingProjectIssues } from './usePendingProjectIssues'
+import { usePendingProjectIssues, type PendingProjectIssue } from './usePendingProjectIssues'
+
+const projectItemId = ({ item, store }: PendingProjectIssue) =>
+  `project-issue:${store}:${item.cloud_project_id}:${item.id}`
+const projectRequests = (row: PendingProjectIssue) =>
+  pendingIssueHumanRequests(row.item).filter(request =>
+    issueNeedsUser({ ...row.item, human_requests: [request] }, row.userId)
+  )
+const projectDismissalId = (row: PendingProjectIssue) => {
+  const requests = projectRequests(row)
+  const scope = requests.length
+    ? ':' +
+      JSON.stringify(
+        requests.map(request => [request.id, request.waiting_since ?? request.created_at]).sort()
+      )
+    : ''
+  return `${projectItemId(row)}:${issueWaitingSince(row.item, row.userId) ?? 'untracked'}${scope}`
+}
 
 interface PendingWorkRow {
   id: string
@@ -158,69 +176,55 @@ export function RuntimeInteractionsPage({
   const [page] = useState(() =>
     createRuntimeInteractionsPageState(selectedId, twoPanes, interactions)
   )
-  const projectItemId = ({ item, store }: (typeof projectIssues.items)[number]) =>
-    `project-issue:${store}:${item.cloud_project_id}:${item.id}`
-  const projectRequests = (row: (typeof projectIssues.items)[number]) =>
-    pendingIssueHumanRequests(row.item).filter(request =>
-      issueNeedsUser({ ...row.item, human_requests: [request] }, row.userId)
-    )
-  const projectDismissalId = (row: (typeof projectIssues.items)[number]) => {
-    const requests = projectRequests(row)
-    const scope = requests.length
-      ? ':' +
-        JSON.stringify(
-          requests.map(request => [request.id, request.waiting_since ?? request.created_at]).sort()
+  const projectRows = useMemo(() => {
+    const projectItems = projectIssues.items.map(row => {
+      let handledAt: number | undefined
+      const requests = row.item.human_requests?.filter(request => {
+        if (request.status !== 'pending' && request.status !== 'answering') return true
+        const question = issueHumanInteraction(request, row.store)
+        const resolution = interactions?.history.find(entry =>
+          hasRecordedIssueResolution(question, [entry])
         )
-      : ''
-    return `${projectItemId(row)}:${issueWaitingSince(row.item, row.userId) ?? 'untracked'}${scope}`
-  }
-  const projectItems = projectIssues.items.map(row => {
-    let handledAt: number | undefined
-    const requests = row.item.human_requests?.filter(request => {
-      if (request.status !== 'pending' && request.status !== 'answering') return true
-      const question = issueHumanInteraction(request, row.store)
-      const resolution = interactions?.history.find(entry =>
-        hasRecordedIssueResolution(question, [entry])
-      )
-      if (!resolution) return true
-      handledAt = Math.max(handledAt ?? 0, resolution.answeredAt)
-      return false
-    })
-    return {
-      ...row,
-      item: requests ? { ...row.item, human_requests: requests } : row.item,
-      handledAt,
-    }
-  })
-  const projectRows = projectItems.filter(row => {
-    if (
-      row.handledAt !== undefined &&
-      !pendingIssueHumanRequests(row.item).length &&
-      (!projectIssueAssignedAfter(row.item, row.userId, row.handledAt) ||
-        !projectIssueNeedsInput(row.item, row.userId))
-    )
-      return false
-    if (interactions?.isDismissed?.(projectDismissalId(row))) return false
-    const requests = projectRequests(row)
-    if (
-      requests.length > 0 &&
-      requests.every(request => {
-        const interaction = issueHumanInteraction(request, row.store)
-        return interactions?.isDismissed?.(
-          interaction.id,
-          issueQuestionIdentity(interaction),
-          issueQuestionHandoff(interaction)
-        )
+        if (!resolution) return true
+        handledAt = Math.max(handledAt ?? 0, resolution.answeredAt)
+        return false
       })
-    )
-      return false
-    return !interactions?.pending.some(
-      request =>
-        request.project?.store === row.store &&
-        String(request.project.projectId) === String(row.item.cloud_project_id) &&
-        request.project.issueId === row.item.id
-    )
-  })
+      return {
+        ...row,
+        item: requests ? { ...row.item, human_requests: requests } : row.item,
+        handledAt,
+      }
+    })
+    return projectItems.filter(row => {
+      if (
+        row.handledAt !== undefined &&
+        !pendingIssueHumanRequests(row.item).length &&
+        (!projectIssueAssignedAfter(row.item, row.userId, row.handledAt) ||
+          !projectIssueNeedsInput(row.item, row.userId))
+      )
+        return false
+      if (interactions?.isDismissed?.(projectDismissalId(row))) return false
+      const requests = projectRequests(row)
+      if (
+        requests.length > 0 &&
+        requests.every(request => {
+          const interaction = issueHumanInteraction(request, row.store)
+          return interactions?.isDismissed?.(
+            interaction.id,
+            issueQuestionIdentity(interaction),
+            issueQuestionHandoff(interaction)
+          )
+        })
+      )
+        return false
+      return !interactions?.pending.some(
+        request =>
+          request.project?.store === row.store &&
+          String(request.project.projectId) === String(row.item.cloud_project_id) &&
+          request.project.issueId === row.item.id
+      )
+    })
+  }, [projectIssues.items, interactions])
   const projectCountKnown =
     active && !projectIssues.loading && !Object.values(projectIssues.errors).some(Boolean)
   const projectCount = projectCountKnown ? projectRows.length : null
@@ -259,44 +263,58 @@ export function RuntimeInteractionsPage({
   })
   const pending = interactions?.pending ?? []
   const loading = interactions?.loading || projectIssues.loading
-  const rows: PendingWorkRow[] = history
-    ? (interactions?.history ?? []).map(item => ({
-        ...item,
-        source: interactionSource(item),
-        timestamp: item.answeredAt,
-        waitingSince: undefined as string | undefined,
-      }))
-    : [
-        ...pending.map(item => ({
-          id: item.id,
-          source: interactionSource(item),
-          timestamp: item.createdAt,
-          title: item.task.task.title,
-          question: item.question,
-          address: item.task.address,
-          originalUrl: interactionOriginalScheme(item),
-          sourceMessageIds: item.sourceMessageIds,
-          waitingSince:
-            item.sharedRequest?.waiting_since ??
-            (item.sharedRequest?.recipient_user_id == null
-              ? item.sharedRequest?.created_at
-              : undefined),
-        })),
-        ...projectRows.map(projectRow => {
-          const { item, store, userId } = projectRow
-          return {
-            id: projectItemId(projectRow),
-            dismissalId: projectDismissalId(projectRow),
-            source: 'project' as const,
-            timestamp: Date.parse(issueWaitingSince(item, userId) ?? item.updated_at),
-            title: item.project_name,
-            question: item.title,
-            originalUrl: weworkIssueScheme(String(item.cloud_project_id), item.id, store),
-            waitingSince: issueWaitingSince(item, userId),
-            projectItem: true,
-          }
-        }),
-      ]
+  const rows = useMemo<PendingWorkRow[]>(
+    () =>
+      history
+        ? (interactions?.history ?? []).map(item => ({
+            ...item,
+            source: interactionSource(item),
+            timestamp: item.answeredAt,
+            waitingSince: undefined as string | undefined,
+          }))
+        : [
+            ...(interactions?.pending ?? []).map(item => ({
+              id: item.id,
+              source: interactionSource(item),
+              timestamp: item.createdAt,
+              title: item.task.task.title,
+              question: item.question,
+              address: item.task.address,
+              originalUrl: interactionOriginalScheme(item),
+              sourceMessageIds: item.sourceMessageIds,
+              waitingSince:
+                item.sharedRequest?.waiting_since ??
+                (item.sharedRequest?.recipient_user_id == null
+                  ? item.sharedRequest?.created_at
+                  : undefined),
+            })),
+            ...projectRows.map(projectRow => {
+              const { item, store, userId } = projectRow
+              return {
+                id: projectItemId(projectRow),
+                dismissalId: projectDismissalId(projectRow),
+                source: 'project' as const,
+                timestamp: Date.parse(issueWaitingSince(item, userId) ?? item.updated_at),
+                title: item.project_name,
+                question: item.title,
+                originalUrl: weworkIssueScheme(String(item.cloud_project_id), item.id, store),
+                waitingSince: issueWaitingSince(item, userId),
+                projectItem: true,
+              }
+            }),
+          ],
+    [history, interactions, projectRows]
+  )
+  const rowGroups = useMemo(
+    () =>
+      INTERACTION_SOURCES.map(source => ({
+        source,
+        entries: rows
+          .filter(entry => entry.source === source)
+          .sort((a, b) => b.timestamp - a.timestamp),
+      })),
+    [rows]
+  )
   const dismissRows = async (entries: PendingWorkRow[]) => {
     if (!interactions || !page.beginDismiss()) return
     const isCurrent = page.capture()
@@ -405,15 +423,26 @@ export function RuntimeInteractionsPage({
   return (
     <main
       data-testid="runtime-interactions-page"
-      className="flex h-full min-h-0 min-w-0 flex-col bg-background text-text-primary"
+      className={cn(
+        'flex h-full min-h-0 min-w-0 flex-col text-text-primary',
+        twoPanes ? 'bg-transparent' : 'bg-background'
+      )}
     >
-      <div className="flex min-h-0 min-w-0 flex-1">
+      <DesktopWorkbenchSplitLayout
+        wide={twoPanes}
+        active={active}
+        className={cn('flex min-h-0 min-w-0 flex-1', twoPanes && 'relative overflow-hidden')}
+        sidebarTestId="interactions-sidebar-frame"
+        resizeTestId="interactions-sidebar-resize-handle"
+        expandTestId="interactions-expand-sidebar"
+        frameTestId="interactions-workbench-frame"
+      >
         <section
           ref={list}
           aria-label={t(history ? 'interactions.history' : 'interactions.pending')}
           className={cn(
-            'interaction-queue flex min-h-0 w-full shrink-0 flex-col bg-[rgb(var(--color-bg-subtle))]',
-            twoPanes && 'w-[clamp(17rem,27%,21rem)] border-r border-border',
+            'interaction-queue flex min-h-0 min-w-0 w-full shrink-0 flex-col',
+            twoPanes ? 'h-full' : 'bg-[rgb(var(--color-bg-subtle))]',
             !twoPanes && !showList && 'hidden'
           )}
         >
@@ -476,10 +505,7 @@ export function RuntimeInteractionsPage({
                 {t('interactions.dismiss_failed')}
               </p>
             )}
-            {INTERACTION_SOURCES.map(source => {
-              const entries = rows
-                .filter(entry => entry.source === source)
-                .sort((a, b) => b.timestamp - a.timestamp)
+            {rowGroups.map(({ source, entries }) => {
               if (!entries.length) return null
               return (
                 <div
@@ -695,7 +721,7 @@ export function RuntimeInteractionsPage({
             </div>
           )}
         </section>
-      </div>
+      </DesktopWorkbenchSplitLayout>
     </main>
   )
 }

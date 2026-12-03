@@ -22,6 +22,34 @@ const FACT = '发布计划已经确认改到周二，证据编号RECALL7319。'
 /** Extend the existing identity checkpoint; only model responses are scripted. */
 export function createDesktopScenario(options) {
   const original = createIdentities(options)
+  const context = createRecallStory(options)
+  return {
+    ...original,
+    async handleHttp(req, res, url) {
+      if (context.active && (await context.handleHttp(req, res, url))) return true
+      return original.handleHttp(req, res, url)
+    },
+    async verify(control) {
+      await original.verify(control)
+      const rpc = (method, payload) =>
+        requestExecutor(control, method, payload, options.uiTimeoutMs)
+      await context.verify(rpc, USER, `stand-in-chat-${USER}-primary`, (message, selection) =>
+        rpc('runtime.stand_in.conversation', {
+          userId: USER,
+          message,
+          options: {
+            modelId: selection.modelName,
+            modelType: selection.modelType,
+            modelOptions: selection.options,
+          },
+        })
+      )
+    },
+    diagnostics: () => ({ ...original.diagnostics(), ...context.diagnostics() }),
+  }
+}
+
+export function createRecallStory(options) {
   let active = false
   let sourceTaskId
   let call
@@ -37,9 +65,10 @@ export function createDesktopScenario(options) {
       toolCallId: call.id,
     }).events
   return {
-    ...original,
+    get active() {
+      return active
+    },
     async handleHttp(req, response, url) {
-      if (!active) return original.handleHttp(req, response, url)
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(req)
@@ -84,19 +113,15 @@ export function createDesktopScenario(options) {
             events = [assistantMessage('CONTEXT_RECALL_VERIFIED：发布改到周二。')]
           }
         }
-      } else return original.handleHttp(req, response, url)
+      } else return false
       const id = `context-response-${Date.now()}`
       response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
       response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
       return true
     },
-    async verify(control) {
-      await original.verify(control)
+    async verify(rpc, userId, taskId, query) {
       active = true
-      const rpc = (method, payload) =>
-        requestExecutor(control, method, payload, options.uiTimeoutMs)
-      const primary = (await rpc('runtime.tasks.get', { taskId: `stand-in-chat-${USER}-primary` }))
-        .task
+      const primary = (await rpc('runtime.tasks.get', { taskId })).task
       const selection = primary.runtimeHandle.modelSelection
       sourceTaskId = `context-source-${process.pid}`
       const message = `CONTEXT_SOURCE_CREATE ${QUERY} ${FACT}`
@@ -115,7 +140,7 @@ export function createDesktopScenario(options) {
             model_id: selection.modelName,
             model_provider: selection.options.runnerModelProvider,
           },
-          user_id: USER,
+          user_id: userId,
           prompt: message,
         },
       })
@@ -126,15 +151,7 @@ export function createDesktopScenario(options) {
         'Source conversation must finish',
         options.modelResponseTimeoutMs
       )
-      await rpc('runtime.stand_in.conversation', {
-        userId: USER,
-        message: `CONTEXT_QUERY_RUN ${QUERY} 发布计划`,
-        options: {
-          modelId: selection.modelName,
-          modelType: selection.modelType,
-          modelOptions: selection.options,
-        },
-      })
+      await query(`CONTEXT_QUERY_RUN ${QUERY} 发布计划`, selection)
       await until(
         () => rpc('runtime.tasks.transcript', { taskId: primary.taskId, limit: 20 }),
         value =>
@@ -147,7 +164,7 @@ export function createDesktopScenario(options) {
       assert.ok(recalled && searched)
     },
     diagnostics() {
-      return { ...original.diagnostics(), recalled, searched }
+      return { recalled, searched }
     },
   }
 }

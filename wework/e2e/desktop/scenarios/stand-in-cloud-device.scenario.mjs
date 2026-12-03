@@ -1,9 +1,15 @@
+import { createStandInProposalRegression } from '../modules/stand-in-proposal-regression.mjs'
+import { createDesktopScenario as createListConfirmation } from './stand-in-list-confirmation.scenario.mjs'
+import { verifyCloudMemoryLifecycle } from '../modules/stand-in-cloud-memory.mjs'
+import { respondToProfileMemoryTurn } from '../modules/stand-in-memory-context.mjs'
+import { verifyCloudRoleArchive } from '../modules/stand-in-cloud-archive.mjs'
+import { createNativeChatStory } from './stand-in-native-chat.scenario.mjs'
+import { createRecallStory } from './stand-in-context.scenario.mjs'
 import { readProfile, readConversationIssueState } from '../modules/stand-in-cloud-storage.mjs'
 import { verifyCloudTeamConversation } from '../modules/cloud-team-conversation.mjs'
 import { createCloudDingTalkStory } from '../modules/stand-in-cloud-dingtalk-story.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { createRequire } from 'node:module'
 import {
   openStandInManualCreate,
   openStandInDetails,
@@ -35,6 +41,11 @@ import {
   OFFLINE_SWITCH_COMPLETE,
 } from '../modules/stand-in-cloud-peer-client.mjs'
 import { CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID, fetchJson } from '../modules/shared.mjs'
+import {
+  createCloudColdStartModelHandler,
+  createCloudDeviceRpcClient,
+  verifyCloudDeviceKeySyncAndColdStart,
+} from '../modules/stand-in-cloud-cold-start.mjs'
 import {
   assistantMessage,
   createSse,
@@ -75,14 +86,21 @@ export function createDesktopScenario({
   workspacePath,
 }) {
   let cloud
+  const remoteClient = createCloudDeviceRpcClient({
+    getCloud: () => cloud,
+    deviceId: CLOUD_DEVICE_ID,
+    timeoutMs: uiTimeoutMs,
+  })
+  const remoteRpc = (method, params) => remoteClient.call(method, params)
   const support = createCloudDingTalkStory(
     { resultDir, uiTimeoutMs, workbenchReadyTimeoutMs, modelResponseTimeoutMs, captureScreenshot },
     remoteRpc,
     USER
   )
   let modelRequests = 0
+  let activeModelStory
+  const coldStartModel = createCloudColdStartModelHandler()
   const heldTurns = new Map()
-  let remoteSocket
   const peerClient = createStandInCloudPeerClient({
     resultDir,
     workspacePath,
@@ -120,37 +138,6 @@ export function createDesktopScenario({
       signal: AbortSignal.timeout(uiTimeoutMs),
     })
   }
-  async function remoteRpc(method, params) {
-    if (!remoteSocket) {
-      const { io } = createRequire(
-        new URL('../../../../packages/chat-core/package.json', import.meta.url)
-      )(process.env.WEWORK_E2E_SOCKET_IO_CLIENT || 'socket.io-client')
-      remoteSocket = io(`${cloud.backendUrl}/wework-runtime`, {
-        path: '/socket.io',
-        transports: ['websocket'],
-        auth: { token: cloud.authToken },
-        autoConnect: false,
-        forceNew: true,
-        reconnection: false,
-        timeout: uiTimeoutMs,
-      })
-      await new Promise((resolve, reject) => {
-        remoteSocket.once('connect', resolve)
-        remoteSocket.once('connect_error', reject)
-        remoteSocket.connect()
-      })
-    }
-    const ack = await remoteSocket.timeout(uiTimeoutMs).emitWithAck('runtime:request', {
-      type: 'request',
-      id: randomUUID(),
-      method,
-      params,
-      device_id: CLOUD_DEVICE_ID,
-      timeout_seconds: uiTimeoutMs / 1000,
-    })
-    assert.equal(ack.ok, true, `${method}: ${ack.error?.message}`)
-    return ack.result
-  }
   async function createRole(control, name, deviceId) {
     await openStandInManualCreate(control)
     assert.equal(
@@ -185,6 +172,23 @@ export function createDesktopScenario({
       timeoutMs: uiTimeoutMs,
     })
   }
+  async function verifyReopenedHistory(
+    control,
+    chatSelector,
+    firstReply,
+    followupReply,
+    otherReply
+  ) {
+    const text = await control.command('getText', chatSelector)
+    const firstIndex = text.indexOf(firstReply)
+    assert.ok(firstIndex >= 0, 'The reopened role lost its original reply')
+    assert.ok(
+      text.indexOf(followupReply) > firstIndex,
+      'The follow-up must follow its original reply'
+    )
+    assert.equal(text.includes(otherReply), false, 'The role rendered the other device’s reply')
+  }
+
   async function verifyStoppedTurn(control, request, taskId, threadId, holdPrompt) {
     await until(
       () => heldTurns.has(holdPrompt),
@@ -237,6 +241,11 @@ export function createDesktopScenario({
     const missingDevice = 'stand-in-unregistered-source'
     await setPrimaryDevice(missingDevice)
     await reloadMainWindow(control)
+    // The reload receipt only confirms the control bridge. Device recovery starts
+    // after the account workspace mounts in the new renderer.
+    await control.command('waitFor', testId('personal-stand-in-workspace'), {
+      timeoutMs: workbenchReadyTimeoutMs,
+    })
     const migration = testId('stand-in-migration')
     await control.command('waitFor', migration, { timeoutMs: uiTimeoutMs })
     assert.equal(await control.command('getElementCount', testId('stand-in-conversation')), '0')
@@ -455,15 +464,21 @@ export function createDesktopScenario({
     prepareApp: peerClient.prepareApp,
     async cleanup() {
       for (const { response } of heldTurns.values()) response.end()
-      remoteSocket?.disconnect()
+      remoteClient.disconnect()
       await peerClient.cleanup()
     },
     async handleHttp(req, res, url) {
+      if (activeModelStory) return activeModelStory.handleHttp(req, res, url)
       if (await support.handleHttp(req, res, url)) return true
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(req)
       const input = modelMessageText(body.input?.findLast(item => item.role === 'user'))
+      if (input.includes('MEMORY_VERIFY_'))
+        return respondToProfileMemoryTurn(body, res, row =>
+          row.content.startsWith('PROFILE_MEMORY_')
+        )
+      if (coldStartModel.tryRespond({ req, res, input })) return true
       const localReopened = input.includes(LOCAL_REOPEN_PROMPT)
       const reopened = input.includes(REOPEN_PROMPT) || localReopened
       const peerFallback = input.includes(PEER_FALLBACK_PROMPT)
@@ -600,6 +615,9 @@ export function createDesktopScenario({
       })
       await captureScreenshot(control, 'personal-assistant-04-execution-device.png')
       await reloadMainWindow(control)
+      await control.command('waitFor', testId('stand-in-overview'), {
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
       await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
       await control.command('waitFor', testId('stand-in-conversation'))
       await sendChat(control, testId('stand-in-conversation'), LOCAL_PROMPT)
@@ -869,9 +887,75 @@ export function createDesktopScenario({
         timeoutMs: modelResponseTimeoutMs,
       })
       const cloudReopened = await verifyCloudTurn(REOPEN_PROMPT, REOPEN_COMPLETE)
+      await verifyReopenedHistory(control, remoteChat, COMPLETE, REOPEN_COMPLETE, LOCAL_COMPLETE)
+      const send = message => sendChat(control, remoteChat, message)
+      try {
+        const native = createNativeChatStory({ uiTimeoutMs, modelResponseTimeoutMs })
+        activeModelStory = native
+        await native.verifyConcurrentReply(control, remoteChat, send, verifyCloudTurn)
+        const recall = createRecallStory({ workspacePath, modelResponseTimeoutMs })
+        activeModelStory = recall
+        await recall.verify(remoteRpc, USER, taskId, send)
+        activeModelStory = undefined
+        await verifyCloudMemoryLifecycle(control, remoteRpc, USER, send, verifyCloudTurn)
+      } finally {
+        activeModelStory = undefined
+      }
       assert.equal(cloudReopened.threadId, cloudFirstTurn.threadId)
       assert.notEqual(cloudReopened.turnId, cloudFirstTurn.turnId)
+      await verifyCloudRoleArchive({
+        control,
+        deviceId: CLOUD_DEVICE_ID,
+        sendChat,
+        remoteRpc,
+        userId: USER,
+        roleId: role.id,
+        taskId,
+        threadId,
+        previousPrompt: PROMPT,
+        freshPrompt: REOPEN_PROMPT + '_AFTER_ARCHIVE',
+        completion: REOPEN_COMPLETE,
+        reopenAndSend: async message => {
+          await reloadMainWindow(control)
+          await control.command('waitFor', testId('stand-in-overview'))
+          await chat(control, role.id, message)
+        },
+        modelResponseTimeoutMs,
+      })
+      const confirmation = createListConfirmation({
+        workspacePath,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+        captureScreenshot,
+        cloudRole: { id: role.id, userId: USER, deviceId: CLOUD_DEVICE_ID, rpc: remoteRpc },
+      })
+      confirmation.setCloudEnvironment(cloud)
+      activeModelStory = confirmation
+      try {
+        await confirmation.verify(control)
+      } finally {
+        activeModelStory = undefined
+      }
+      await control.command('navigate', 'body', { value: '/stand-in' })
       assert.equal(await readPrimaryDevice(), CLOUD_DEVICE_ID)
+      const workspaceProposal = createStandInProposalRegression({
+        resultDir: cloud.runtimeWorkspaceRoot,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+        targetRpc: remoteRpc,
+        roleId: role.id,
+        userId: USER,
+      })
+      activeModelStory = workspaceProposal
+      try {
+        const evidence = await workspaceProposal.verifyCloudWorkspace(control)
+        console.log('[desktop-e2e] cloud stand-in workspace proposal verified', {
+          deviceId: CLOUD_DEVICE_ID,
+          ...evidence,
+        })
+      } finally {
+        activeModelStory = undefined
+      }
       assert.deepEqual(await readStandInBinding(control, uiTimeoutMs), staleBinding)
       await stop(control)
       await reloadMainWindow(control)
@@ -896,6 +980,13 @@ export function createDesktopScenario({
         timeoutMs: modelResponseTimeoutMs,
       })
       const localReopened = await verifyLocalTurn(LOCAL_REOPEN_PROMPT, LOCAL_REOPEN_COMPLETE)
+      await verifyReopenedHistory(
+        control,
+        localChat,
+        LOCAL_COMPLETE,
+        LOCAL_REOPEN_COMPLETE,
+        REOPEN_COMPLETE
+      )
       assert.equal(localReopened.threadId, localFirstTurn.threadId)
       assert.notEqual(localReopened.turnId, localFirstTurn.turnId)
       assert.ok(
@@ -969,6 +1060,14 @@ export function createDesktopScenario({
       }
       await verifyUnreachableSourceInitialization(control, readInitialAssistant)
       await verifyRegularBinding(control, localDevice, localTeam.id)
+      const coldStartEvidence = await verifyCloudDeviceKeySyncAndColdStart({
+        cloud,
+        resultDir,
+        userId: USER,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+        observedColdStartRequests: coldStartModel.observedRequests,
+      })
       await writeFile(
         join(resultDir, 'stand-in-cloud-device-evidence.json'),
         JSON.stringify({
@@ -977,6 +1076,7 @@ export function createDesktopScenario({
           roleId: role.id,
           taskId,
           modelRequests,
+          coldStartEvidence,
           realTurnCancelled: true,
           cancellation: { local: localCancelled.task.taskId, cloud: cloudCancelled.task.taskId },
           offlineBindingRetained: true,

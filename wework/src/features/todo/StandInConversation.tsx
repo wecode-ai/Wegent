@@ -1,3 +1,4 @@
+import type { ScrollableMessageAreaProps } from '@wegent/collaboration/conversation'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
 import { standInConversationTaskId, type StandInConversationScope } from '@/api/personalStandIn'
 import { useWorkbenchTaskReminders } from '@/features/workbench/runtimeTaskReminders'
@@ -56,6 +57,7 @@ export function StandInConversation({
   hasPendingWork = false,
   draftRequest,
   onDraftRequestConsumed,
+  timelineItem,
   contentFooter,
   templates,
   showTemplates,
@@ -78,6 +80,7 @@ export function StandInConversation({
   hasPendingWork?: boolean
   draftRequest?: { id: number; text: string }
   onDraftRequestConsumed?(id: number): void
+  timelineItem?: ScrollableMessageAreaProps['timelineItem']
   contentFooter?: ReactNode
   templates?(composerTarget: HTMLElement | null, visible: boolean): ReactNode
   showTemplates?: boolean
@@ -297,6 +300,7 @@ export function StandInConversation({
         instanceId={`stand-in:${deviceId}:${identityTaskId}`}
         testId="stand-in-conversation"
         draftRequest={draftRequest}
+        timelineItem={timelineItem}
         contentFooter={
           <>
             {address && (

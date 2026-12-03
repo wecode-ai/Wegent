@@ -21,6 +21,8 @@ import {
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import { TransientNotice } from '@/components/common/TransientNotice'
 import { DesktopWorkbenchMain } from '@/components/layout/DesktopWorkbenchMain'
+import { DesktopWorkbenchFrame } from '@/components/layout/DesktopWorkbenchFrame'
+import { isDesktopRuntime } from '@/lib/runtime-environment'
 import { WorkbenchSearchDialog } from '@/components/layout/WorkbenchSearchDialog'
 import { ConnectionsSettingsPage } from '@/components/settings/ConnectionsSettingsPage'
 import { CloudTodoWorkspace } from '@/features/todo/CloudTodoWorkspace'
@@ -353,30 +355,35 @@ export function DesktopWorkbenchLayoutView({
               aria-hidden={!standInActive}
               inert={!standInActive}
             >
-              {standInActive && (
-                <DesktopWindowControls
-                  sidebarCollapsed={effectiveSidebarCollapsed}
-                  onToggleSidebar={toggleSidebar}
-                  className={cn('shrink-0', !effectiveSidebarCollapsed && 'md:hidden')}
-                  toggleTestId="stand-in-sidebar-toggle"
-                />
-              )}
-              <StandInPreferenceGate active={standInActive}>
-                {experienceEnabled => (
-                  <PersonalStandInWorkspace
-                    key={String(experienceEnabled)}
-                    contentRoute={standInRetention.contentRoute}
-                    entryRequestKey={standInRetention.entryKey}
-                    experienceEnabled={experienceEnabled}
-                    services={services}
-                    user={state.user ?? LOCAL_USER}
-                    devices={state.devices}
-                    active={standInActive}
-                    onClose={() => navigateTo('/')}
-                    onOpenTask={openRuntimeTaskOutsideHarness}
+              <DesktopWorkbenchFrame
+                frameless={!isDesktopRuntime()}
+                testId="stand-in-workbench-frame"
+              >
+                {standInActive && (
+                  <DesktopWindowControls
+                    sidebarCollapsed={effectiveSidebarCollapsed}
+                    onToggleSidebar={toggleSidebar}
+                    className={cn('shrink-0', !effectiveSidebarCollapsed && 'md:hidden')}
+                    toggleTestId="stand-in-sidebar-toggle"
                   />
                 )}
-              </StandInPreferenceGate>
+                <StandInPreferenceGate active={standInActive}>
+                  {experienceEnabled => (
+                    <PersonalStandInWorkspace
+                      key={String(experienceEnabled)}
+                      contentRoute={standInRetention.contentRoute}
+                      entryRequestKey={standInRetention.entryKey}
+                      experienceEnabled={experienceEnabled}
+                      services={services}
+                      user={state.user ?? LOCAL_USER}
+                      devices={state.devices}
+                      active={standInActive}
+                      onClose={() => navigateTo('/')}
+                      onOpenTask={openRuntimeTaskOutsideHarness}
+                    />
+                  )}
+                </StandInPreferenceGate>
+              </DesktopWorkbenchFrame>
             </div>
           )}
           {taskBoardOpen && routeActive && !settingsOpen ? (

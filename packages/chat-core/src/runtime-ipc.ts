@@ -247,13 +247,24 @@ async function emitRuntimeRequest<T>(
           return;
         }
         if (ack.ok === false || ack.error) {
-          console.warn("[Wework] Cloud runtime RPC request failed", {
-            request_id: requestId,
-            method,
-            device_id: targetDeviceId,
-            elapsed_ms: Date.now() - startedAt,
-            code: ack.error?.code,
-          });
+          console.warn(
+            "[Wework] Cloud runtime RPC request failed",
+            JSON.stringify({
+              request_id: requestId,
+              method,
+              device_id: targetDeviceId,
+              elapsed_ms: Date.now() - startedAt,
+              code: ack.error?.code,
+              retryable: ack.error?.retryable,
+              acknowledgement_matches_request: ack.id === requestId,
+              ...(method === "runtime.tasks.transcript" && {
+                transcript_limit:
+                  typeof params.limit === "number" ? params.limit : undefined,
+                transcript_transfer: params.transcriptTransfer !== undefined,
+                transcript_project_session: params.projectSession != null,
+              }),
+            }),
+          );
           reject(
             Object.assign(new Error(formatRuntimeIpcError(ack)), {
               code: ack.error?.code,

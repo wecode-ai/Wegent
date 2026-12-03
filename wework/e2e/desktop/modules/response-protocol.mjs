@@ -471,7 +471,8 @@ function matrixArtifact(model) {
 }
 
 function matrixArtifactContent(model) {
-  return `WEWORK_MATRIX_${matrixCaseId(model).toUpperCase()}_APPLY_PATCH`
+  const marker = `WEWORK_MATRIX_${matrixCaseId(model).toUpperCase()}_APPLY_PATCH`
+  return model.execution === 'cloud' && model.source === 'local' ? `${marker}_中文` : marker
 }
 
 function matrixPatch(model) {

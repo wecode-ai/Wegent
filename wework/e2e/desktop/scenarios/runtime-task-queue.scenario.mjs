@@ -5,11 +5,13 @@ import { verifyIndependentConcurrencySettings } from '../modules/runtime-concurr
 import { readRequestBody } from '../modules/response-protocol.mjs'
 import assert from 'node:assert/strict'
 import { access } from 'node:fs/promises'
+import { join } from 'node:path'
+import { verifyQueuedWorktreeCancellation } from '../modules/cloud-worktree-flows.mjs'
 
 import { ensureProjectExpandedInActiveSidebar } from '../modules/project-sidebar.mjs'
 import { waitForCompletedRuntimeTaskThread } from '../modules/runtime-task-evidence.mjs'
 import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.mjs'
-import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
+import { assertProjectRunningStatus, waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { handleEmptyReplyPrediction } from '../modules/response-protocol.mjs'
 
 const ACTIVE_WORKBENCH_SELECTOR =
@@ -19,6 +21,7 @@ const COMPOSER_SELECTOR = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="chat-messa
 const PROMPTS = {
   first: 'QUEUE_1_RUNNING_WEWORK_DESKTOP_E2E',
   second: 'QUEUE_2_WAITING_WEWORK_DESKTOP_E2E',
+  withdraw: 'QUEUE_WITHDRAW_WORKTREE_WEWORK_DESKTOP_E2E',
   third: 'QUEUE_3_WAITING_WEWORK_DESKTOP_E2E',
   fourth: 'QUEUE_4_RUNNING_BEFORE_LIMIT_INCREASE_WEWORK_DESKTOP_E2E',
   fifth: 'QUEUE_5_STARTS_AFTER_LIMIT_INCREASE_WEWORK_DESKTOP_E2E',
@@ -144,25 +147,6 @@ async function waitForSnapshot(control, predicate, message, timeoutMs) {
   throw new Error(`${message}; last testIds=${JSON.stringify(lastSnapshot?.testIds ?? [])}`)
 }
 
-async function assertProjectRunningStatus(
-  control,
-  projectId,
-  { expanded, runningCount, timeoutMs }
-) {
-  const projectButton =
-    '[data-testid="project-row-' + projectId + '"] [data-testid="project-item-button"]'
-  await control.command('waitFor', projectButton + '[aria-expanded="' + expanded + '"]', {
-    timeoutMs,
-  })
-  const runningStatus = '[data-testid="project-running-status-' + projectId + '"]'
-  await control.command('waitFor', runningStatus, { timeoutMs })
-  const label = await control.command('getAttribute', runningStatus, { value: 'aria-label' })
-  assert.ok(
-    label.includes(String(runningCount)),
-    'Project aggregate status did not include ' + runningCount + ' running tasks: ' + label
-  )
-}
-
 export async function assertQueuePosition(control, selector, expected, visible, message) {
   // Observe the expected position before a later sidebar render can replace it.
   const text = await control.command('waitFor', selector, {
@@ -242,6 +226,7 @@ async function assertRestoredFollowUps(control, prompts, timeoutMs) {
 
 export function createDesktopScenario({
   captureScreenshot,
+  executorHome,
   uiTimeoutMs,
   modelResponseTimeoutMs,
   workspacePath,
@@ -392,24 +377,49 @@ export function createDesktopScenario({
         }
       )
 
+      const requestsBefore = requests.length
+      const withdrawn = await sendNewTask(
+        control,
+        newConversationSelector,
+        knownRows,
+        PROMPTS.withdraw,
+        uiTimeoutMs,
+        'git_worktree'
+      )
+      const withdrawnState = await waitForWorkbenchDebugState(
+        control,
+        value =>
+          value.workbench?.currentRuntimeTask?.taskId === withdrawn.taskId &&
+          value.workbench.currentRuntimeTask.workspacePath,
+        'The queued task did not expose its planned local Worktree',
+        uiTimeoutMs
+      )
+      await verifyQueuedWorktreeCancellation({
+        control,
+        workspacePath,
+        queued: {
+          ...withdrawn,
+          workspacePath: withdrawnState.workbench.currentRuntimeTask.workspacePath,
+        },
+        runtimeWorkDirectory: join(executorHome, 'runtime-work'),
+        requestsBefore,
+        readModelCount: () => requests.length,
+      })
       const projectButtonSelector =
         '[data-testid="project-row-' + createdProjectId + '"] [data-testid="project-item-button"]'
       await assertProjectRunningStatus(control, createdProjectId, {
         expanded: true,
-        runningCount: 1,
         timeoutMs: uiTimeoutMs,
       })
       await control.command('click', projectButtonSelector)
       await assertProjectRunningStatus(control, createdProjectId, {
         expanded: false,
-        runningCount: 1,
         timeoutMs: uiTimeoutMs,
       })
       await captureScreenshot(control, 'runtime-queue-project-01-collapsed-running.png', 'body')
       await control.command('click', projectButtonSelector)
       await assertProjectRunningStatus(control, createdProjectId, {
         expanded: true,
-        runningCount: 1,
         timeoutMs: uiTimeoutMs,
       })
 
@@ -565,7 +575,16 @@ export function createDesktopScenario({
       )
       await assertProjectRunningStatus(control, createdProjectId, {
         expanded: true,
-        runningCount: 2,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('click', projectButtonSelector)
+      await assertProjectRunningStatus(control, createdProjectId, {
+        expanded: false,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('click', projectButtonSelector)
+      await assertProjectRunningStatus(control, createdProjectId, {
+        expanded: true,
         timeoutMs: uiTimeoutMs,
       })
       await prepareScreenshot(control)

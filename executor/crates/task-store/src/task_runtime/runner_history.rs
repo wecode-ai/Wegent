@@ -5,43 +5,39 @@ use std::collections::HashMap;
 
 use super::model::LoopItem;
 
-/// Resolve routing history once per project instead of scanning executions for each task.
-pub(super) fn enrich_project_tasks(
+/// Fetch historical bindings only for tasks in the returned list or page.
+pub(super) fn enrich_tasks<'a>(
     connection: &Connection,
-    project_id: &str,
-    tasks: &mut [LoopItem],
+    tasks: impl Iterator<Item = &'a mut LoopItem>,
 ) -> rusqlite::Result<()> {
-    if tasks
-        .iter()
-        .all(|task| task.metadata.get("runner_binding").is_some())
-    {
+    let tasks: Vec<_> = tasks
+        .filter(|task| task.metadata.get("runner_binding").is_none())
+        .collect();
+    if tasks.is_empty() {
         return Ok(());
     }
+    let ids: Vec<_> = tasks.iter().map(|task| task.id.as_str()).collect();
     let mut statement = connection.prepare(
-        "SELECT e.loop_item_id, e.runtime_device_id FROM loop_item_executions e
-         JOIN loop_items t ON t.id=e.loop_item_id
-         WHERE t.cloud_project_id=?1 AND t.resource_type='task' AND t.deleted_at IS NULL
-           AND e.runtime_device_id IS NOT NULL AND e.runtime_device_id!=''
-         UNION SELECT e.loop_item_id, e.device_id FROM loop_items e
-         JOIN loop_items t ON t.id=e.loop_item_id
-         WHERE t.cloud_project_id=?1 AND t.resource_type='task' AND t.deleted_at IS NULL
-           AND e.resource_type='execution' AND e.device_id IS NOT NULL AND e.device_id!=''",
+        "WITH selected AS MATERIALIZED (SELECT value FROM json_each(?1))
+         SELECT loop_item_id, runtime_device_id FROM loop_item_executions
+         WHERE loop_item_id IN selected AND runtime_device_id IS NOT NULL AND runtime_device_id!=''
+         UNION SELECT loop_item_id, device_id FROM loop_items
+         WHERE loop_item_id IN selected AND resource_type='execution' AND device_id IS NOT NULL AND device_id!=''",
     )?;
-    let rows = statement.query_map([project_id], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
+    let rows = statement.query_map(
+        [serde_json::to_string(&ids).expect("string IDs serialize")],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    )?;
     let mut devices_by_task: HashMap<String, Vec<String>> = HashMap::new();
     for row in rows {
         let (task_id, device) = row?;
         devices_by_task.entry(task_id).or_default().push(device);
     }
     for task in tasks {
-        if task.metadata.get("runner_binding").is_none() {
-            apply_devices(
-                &mut task.metadata,
-                devices_by_task.remove(&task.id).unwrap_or_default(),
-            );
-        }
+        apply_devices(
+            &mut task.metadata,
+            devices_by_task.remove(&task.id).unwrap_or_default(),
+        );
     }
     Ok(())
 }

@@ -27,8 +27,22 @@ const GHOST = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="chat-message-input-pre
 
 // Only the subscription model service is simulated. Electron, OAuth account
 // loading, Codex forks, proxy authorization, persistence and IPC remain real.
-export function createDesktopScenario({ resultDir, workspacePath, modelResponseTimeoutMs }) {
+export function createDesktopScenario(options) {
   const subscription = createCloudConfigModelService()
+  return {
+    ...createOfficialPredictionStory(options),
+    prepareApp: subscription.prepareApp,
+    attachServer: subscription.attachServer,
+    close: subscription.close,
+  }
+}
+
+export function createOfficialPredictionStory({
+  resultDir,
+  workspacePath,
+  modelResponseTimeoutMs,
+  cloudProject,
+}) {
   let normalRequests = 0
   let predictionRequests = 0
   const predictionThreads = new Set()
@@ -37,9 +51,6 @@ export function createDesktopScenario({ resultDir, workspacePath, modelResponseT
     modelProviderId: 'openai',
     modelId: MODEL,
     handlesReplyPredictions: true,
-    prepareApp: subscription.prepareApp,
-    attachServer: subscription.attachServer,
-    close: subscription.close,
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || url.pathname !== '/backend-api/codex/responses') return false
       const body = await readRequestBody(request)
@@ -70,7 +81,11 @@ export function createDesktopScenario({ resultDir, workspacePath, modelResponseT
         })
       )
       assert.equal(preferences.replyPredictionsEnabled, true)
-      await createSingleRootLocalProject(control, workspacePath, '官方模型回复建议回归')
+      const rpc =
+        cloudProject?.request ??
+        ((method, params) => requestExecutor(control, method, params, modelResponseTimeoutMs))
+      if (cloudProject) await cloudProject.open()
+      else await createSingleRootLocalProject(control, workspacePath, '官方模型回复建议回归')
       await selectE2EModel(control, MODEL, 'GPT-6.1 Sol', ACTIVE_WORKBENCH_SELECTOR, 'openai')
       const send = async round => {
         await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: `${MARKER} ${round}` })
@@ -102,40 +117,44 @@ export function createDesktopScenario({ resultDir, workspacePath, modelResponseT
       const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
       const address = snapshot.workbench?.currentRuntimeTask
       assert.ok(address?.taskId)
-      const { task: before } = await requestExecutor(control, 'runtime.tasks.get', { address })
+      if (cloudProject) {
+        const owner = await cloudProject.readTask()
+        assert.equal(address.deviceId, owner.deviceId)
+        assert.equal(address.taskId, owner.taskId)
+        assert.equal(owner.workspacePath, workspacePath)
+      }
+      const { task: before } = await rpc('runtime.tasks.get', { address })
       assert.ok(before.threadId)
       assert.ok(!predictionThreads.has(before.threadId), 'Prediction ran on the parent thread')
       await send(2)
       assert.equal(normalRequests, 2, 'Predictions sent a foreground message')
       assert.equal(predictionRequests, 2, 'Parent follow-up lost its inherited route')
-      const { task: after } = await requestExecutor(control, 'runtime.tasks.get', { address })
+      const { task: after } = await rpc('runtime.tasks.get', { address })
       assert.equal(after.threadId, before.threadId, 'Prediction replaced the parent conversation')
       assert.equal(predictionThreads.size, 2, 'Each prediction must use its own temporary fork')
       await waitForLogPattern(
-        join(resultDir, 'executor.log'),
+        cloudProject?.logPath ?? join(resultDir, 'executor.log'),
         /route=local_proxy_official_subscription/,
         { timeoutMs: modelResponseTimeoutMs }
       )
       await waitForValue(
-        async () => JSON.parse(await control.command('restartLocalCodexAppServerIfIdle', 'body')),
+        cloudProject
+          ? () => rpc('runtime.codex.app_server.restart', { ifIdle: true })
+          : async () =>
+              JSON.parse(await control.command('restartLocalCodexAppServerIfIdle', 'body')),
         value => value.restarted === true,
         'The native app server did not become idle before cold prediction',
         modelResponseTimeoutMs
       )
-      const cold = await requestExecutor(
-        control,
-        'runtime.text.predict_reply',
-        {
-          address,
-          requestId: randomUUID(),
-          latestTurnId: after.executionState.latestTurnId,
-        },
-        modelResponseTimeoutMs
-      )
+      const cold = await rpc('runtime.text.predict_reply', {
+        address,
+        requestId: randomUUID(),
+        latestTurnId: after.executionState.latestTurnId,
+      })
       assert.equal(cold.suggestion, SUGGESTION, 'Restored official conversation lost predictions')
       assert.equal(predictionRequests, 3)
       await send(3)
-      const { task: resumed } = await requestExecutor(control, 'runtime.tasks.get', { address })
+      const { task: resumed } = await rpc('runtime.tasks.get', { address })
       assert.equal(resumed.threadId, before.threadId)
       assert.equal(normalRequests, 3)
       assert.equal(predictionRequests, 4)

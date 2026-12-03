@@ -1,5 +1,6 @@
 //! Exercise real share grants, updates and notification transactions on an isolated schema.
 use super::*;
+use crate::auth::AppAuthenticator;
 use brz_mysql::MysqlService;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -57,7 +58,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     for (name, allow_copy) in [("weekly", true), ("release", false)] {
         publish_share(
             &state,
-            user(OWNER),
+            user(OWNER).into(),
             PublishShare {
                 recipient_user_id: RECIPIENT,
                 allow_copy,
@@ -71,7 +72,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     }
 
     assert_eq!(
-        list_shares(&state, user(OWNER))
+        list_shares(&state, user(OWNER).into())
             .await
             .unwrap()
             .publication_revisions,
@@ -96,16 +97,23 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
         StatusCode::NOT_FOUND,
     );
     assert_eq!(
-        get_snapshot(&state, user(RECIPIENT), OWNER, "team", "weekly", "direct")
-            .await
-            .err()
-            .unwrap()
-            .status(),
+        get_snapshot(
+            &state,
+            user(RECIPIENT).into(),
+            OWNER,
+            "team",
+            "weekly",
+            "direct"
+        )
+        .await
+        .err()
+        .unwrap()
+        .status(),
         StatusCode::NOT_FOUND,
     );
     let active = set_direct_use(
         &state,
-        user(RECIPIENT),
+        user(RECIPIENT).into(),
         OWNER,
         "team",
         "weekly",
@@ -115,16 +123,30 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     .unwrap();
     assert!(active.direct_enabled);
     assert_eq!(
-        get_snapshot(&state, user(RECIPIENT), OWNER, "team", "release", "copy")
-            .await
-            .err()
-            .unwrap()
-            .status(),
+        get_snapshot(
+            &state,
+            user(RECIPIENT).into(),
+            OWNER,
+            "team",
+            "release",
+            "copy"
+        )
+        .await
+        .err()
+        .unwrap()
+        .status(),
         StatusCode::NOT_FOUND,
     );
-    let copied = get_snapshot(&state, user(RECIPIENT), OWNER, "team", "weekly", "copy")
-        .await
-        .unwrap();
+    let copied = get_snapshot(
+        &state,
+        user(RECIPIENT).into(),
+        OWNER,
+        "team",
+        "weekly",
+        "copy",
+    )
+    .await
+    .unwrap();
     assert_eq!(
         copied.assistants[0].definition,
         assistant("data", "Original prompt")
@@ -132,7 +154,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     // The Executor outbox sends assistant receipts before team receipts.
     record_copy(
         &state,
-        user(RECIPIENT),
+        user(RECIPIENT).into(),
         OWNER,
         "assistant",
         "data",
@@ -141,16 +163,23 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     .await
     .unwrap();
     assert_eq!(
-        get_snapshot(&state, user(RECIPIENT), OWNER, "assistant", "data", "copy")
-            .await
-            .err()
-            .unwrap()
-            .status(),
+        get_snapshot(
+            &state,
+            user(RECIPIENT).into(),
+            OWNER,
+            "assistant",
+            "data",
+            "copy"
+        )
+        .await
+        .err()
+        .unwrap()
+        .status(),
         StatusCode::NOT_FOUND,
     );
     record_copy(
         &state,
-        user(RECIPIENT),
+        user(RECIPIENT).into(),
         OWNER,
         "team",
         "weekly",
@@ -160,7 +189,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     .unwrap();
     publish_share(
         &state,
-        user(OWNER),
+        user(OWNER).into(),
         PublishShare {
             recipient_user_id: RECIPIENT,
             allow_copy: true,
@@ -173,7 +202,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     .unwrap();
     record_copy(
         &state,
-        user(RECIPIENT),
+        user(RECIPIENT).into(),
         OWNER,
         "team",
         "release",
@@ -182,7 +211,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     .await
     .unwrap();
 
-    let derived = list_shares(&state, user(RECIPIENT)).await.unwrap();
+    let derived = list_shares(&state, user(RECIPIENT).into()).await.unwrap();
     assert_eq!(
         derived
             .received
@@ -194,7 +223,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     assert_eq!(
         get_snapshot(
             &state,
-            user(RECIPIENT),
+            user(RECIPIENT).into(),
             OWNER,
             "assistant",
             "data",
@@ -258,7 +287,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     assert_eq!(stale.status(), StatusCode::CONFLICT);
     let stale_publication = publish_share(
         &state,
-        user(OWNER),
+        user(OWNER).into(),
         PublishShare {
             recipient_user_id: STRANGER,
             allow_copy: true,
@@ -282,9 +311,16 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     )
     .await
     .unwrap();
-    let latest = get_snapshot(&state, user(RECIPIENT), OWNER, "team", "weekly", "direct")
-        .await
-        .unwrap();
+    let latest = get_snapshot(
+        &state,
+        user(RECIPIENT).into(),
+        OWNER,
+        "team",
+        "weekly",
+        "direct",
+    )
+    .await
+    .unwrap();
     assert_eq!(latest.root.revision, 2);
     assert_eq!(latest.assistants.len(), 2);
     assert_eq!(
@@ -292,39 +328,67 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
         assistant("data", "Newest prompt")
     );
 
-    revoke_share(&state, user(STRANGER), "team", "weekly", RECIPIENT)
+    revoke_share(&state, user(STRANGER).into(), "team", "weekly", RECIPIENT)
         .await
         .unwrap();
     assert!(
-        get_snapshot(&state, user(RECIPIENT), OWNER, "team", "weekly", "direct")
-            .await
-            .is_ok()
+        get_snapshot(
+            &state,
+            user(RECIPIENT).into(),
+            OWNER,
+            "team",
+            "weekly",
+            "direct"
+        )
+        .await
+        .is_ok()
     );
-    revoke_share(&state, user(OWNER), "team", "weekly", RECIPIENT)
+    revoke_share(&state, user(OWNER).into(), "team", "weekly", RECIPIENT)
         .await
         .unwrap();
     assert_eq!(
-        get_snapshot(&state, user(RECIPIENT), OWNER, "team", "weekly", "direct")
-            .await
-            .err()
-            .unwrap()
-            .status(),
+        get_snapshot(
+            &state,
+            user(RECIPIENT).into(),
+            OWNER,
+            "team",
+            "weekly",
+            "direct"
+        )
+        .await
+        .err()
+        .unwrap()
+        .status(),
         StatusCode::NOT_FOUND,
     );
     assert!(
-        get_snapshot(&state, user(RECIPIENT), OWNER, "assistant", "data", "copy")
-            .await
-            .is_ok()
+        get_snapshot(
+            &state,
+            user(RECIPIENT).into(),
+            OWNER,
+            "assistant",
+            "data",
+            "copy"
+        )
+        .await
+        .is_ok()
     );
-    revoke_share(&state, user(OWNER), "team", "release", RECIPIENT)
+    revoke_share(&state, user(OWNER).into(), "team", "release", RECIPIENT)
         .await
         .unwrap();
     assert_eq!(
-        get_snapshot(&state, user(RECIPIENT), OWNER, "assistant", "data", "copy")
-            .await
-            .err()
-            .unwrap()
-            .status(),
+        get_snapshot(
+            &state,
+            user(RECIPIENT).into(),
+            OWNER,
+            "assistant",
+            "data",
+            "copy"
+        )
+        .await
+        .err()
+        .unwrap()
+        .status(),
         StatusCode::NOT_FOUND,
     );
     super::project_binding::tests::verify(&state).await?;

@@ -52,8 +52,9 @@ beforeEach(() => {
 test('publishes runtime archives without waiting for the independent harness source', async () => {
   const pending = deferred<LocalHarnessSessionDescriptor[]>()
   harness.mockReturnValue(pending.promise)
-  const { result } = setup()
+  const { list, result } = setup()
   await waitFor(() => expect(result.current.items).toEqual([archivedItem]))
+  expect(list).toHaveBeenCalledWith({}, { forceRefresh: true })
   expect(result.current.loading).toBe(true)
   await act(async () => pending.resolve([session]))
   expect(result.current.items.map(item => item.title)).toEqual(['Greet user', 'Harness archive'])
@@ -62,11 +63,12 @@ test('publishes runtime archives without waiting for the independent harness sou
 
 test('retains valid runtime rows when the harness read fails and recovers on retry', async () => {
   harness.mockRejectedValueOnce(new Error('Harness inventory failed'))
-  const { result, resource } = setup()
+  const { result, resource, list } = setup()
   await waitFor(() => expect(result.current.loading).toBe(false))
   expect(result.current.items).toEqual([archivedItem])
   expect(result.current.failure?.cause).toBeInstanceOf(Error)
   await act(async () => resource.reload())
+  expect(list).toHaveBeenLastCalledWith({}, { forceRefresh: false })
   expect(result.current.failure).toBeNull()
 })
 
