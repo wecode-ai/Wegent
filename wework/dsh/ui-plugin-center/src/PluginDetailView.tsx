@@ -6,7 +6,15 @@ import { useTranslation } from '@/hooks/useTranslation'
 import type { PluginPublicationRequestItem } from '@/types/api'
 import { Switch } from '@wegent/collaboration/controls/Switch'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { ArrowRight, ArrowUpCircle, ExternalLink, MessageCircle, Plus, Share2 } from 'lucide-react'
+import {
+  ArrowRight,
+  ArrowUpCircle,
+  ExternalLink,
+  MessageCircle,
+  Plus,
+  Settings2,
+  Share2,
+} from 'lucide-react'
 import { useState } from 'react'
 import { BundledPluginUpdateNotice } from './BundledPluginUpdateNotice'
 import { SkillDetailDialog } from './plugin-dialogs/SkillDetailDialog'
@@ -30,9 +38,14 @@ import { installedPluginMarketplaceId } from '@/components/plugins/pluginDistrib
 import type { InstalledPluginItem } from '@/components/plugins/PluginManagementRows'
 import { PluginPublicationProgressCard } from './PluginPublicationProgressCard'
 import { PluginSourceAvatar } from '@/components/plugins/PluginSourceAvatar'
+import {
+  isBundledInstalledPlugin,
+  pluginCategoryLabel,
+} from '@/components/plugins/pluginSourcePresentation'
 
 interface PluginDetailViewProps {
   plugin: InstalledPluginItem
+  builtin?: boolean
   detailLoading?: boolean
   onBack: () => void
   backLabel?: string
@@ -60,6 +73,8 @@ interface PluginDetailViewProps {
   onManageConnector?: (slug: string) => void
   connectorAuthBySlug?: Record<string, 'connected' | 'disconnected'>
   connectorAuthBusySlug?: string | null
+  onOpenConfiguration?: () => void
+  configurationBusy?: boolean
   accessRole?: 'catalog' | 'owner' | 'recipient'
   pluginVisibility?: 'personal' | 'workspace' | 'public' | null
   shareGrantUserCount?: number
@@ -105,6 +120,7 @@ interface PluginDetailViewProps {
 
 export function PluginDetailView({
   plugin,
+  builtin,
   detailLoading = false,
   onBack,
   backLabel,
@@ -132,6 +148,8 @@ export function PluginDetailView({
   onManageConnector,
   connectorAuthBySlug,
   connectorAuthBusySlug,
+  onOpenConfiguration,
+  configurationBusy = false,
   accessRole,
   pluginVisibility = null,
   shareGrantUserCount = 0,
@@ -167,12 +185,16 @@ export function PluginDetailView({
   const [selectedSkill, setSelectedSkill] = useState<DetailComponentItem | null>(null)
 
   const raw = plugin.raw
+  const configurationReadFailed =
+    raw.spec.components.configuration?.errorCode === 'plugin_configuration_read_failed'
+  const bundled = builtin ?? isBundledInstalledPlugin(raw)
   const isInstalled = usableOnThisDevice ?? raw.spec.installState === 'installed'
   const hasMaterializedOutdatedRelease =
     raw.spec.installState === 'update_available' &&
     Boolean(raw.status.devices?.some(device => Boolean(device.actualReleaseId)))
-  const distributionLabel =
-    plugin.distribution === 'official'
+  const distributionLabel = bundled
+    ? t('workbench.plugins_source_builtin', '内置插件')
+    : plugin.distribution === 'official'
       ? t('workbench.plugins_distribution_official', 'OpenAI官方')
       : plugin.distribution === 'workspace'
         ? t('workbench.plugins_distribution_workspace', '企业内部')
@@ -181,18 +203,20 @@ export function PluginDetailView({
           : plugin.distribution === 'external'
             ? t('workbench.plugins_distribution_external', '第三方市场')
             : t('workbench.plugins_distribution_public', 'Wework官方')
-  const normalizedSourceLabel =
-    plugin.distribution === 'official' &&
-    /^(?:Codex|OpenAI)\s*(?:官方|official)$/i.test(plugin.sourceLabel.trim())
+  const normalizedSourceLabel = bundled
+    ? distributionLabel
+    : plugin.distribution === 'official' &&
+        /^(?:Codex|OpenAI)\s*(?:官方|official)$/i.test(plugin.sourceLabel.trim())
       ? distributionLabel
       : plugin.sourceLabel
   const componentItems = buildComponentItems(raw)
   const componentStates = raw.spec.componentStates || {}
   const headerMetadata = [
-    formatManifestValue(raw.spec.interface?.category) || plugin.sourceLabel,
+    pluginCategoryLabel(formatManifestValue(raw.spec.interface?.category), t) ||
+      normalizedSourceLabel,
     formatManifestValue(raw.spec.interface?.developerName) ||
       formatManifestValue(raw.spec.author) ||
-      plugin.sourceLabel,
+      normalizedSourceLabel,
   ].filter(
     (value, index, values) =>
       value &&
@@ -306,12 +330,13 @@ export function PluginDetailView({
   const PrimaryActionIcon =
     primaryActionIcon === 'install' ? Plus : primaryActionIcon === 'try' ? MessageCircle : null
   const showMenuCopy = Boolean(tertiaryActionLabel && onTertiaryAction)
+  const deleteAction = bundled ? undefined : onDeleteAction
   const showActionMenu =
     showUninstall ||
     Boolean(onEditAction) ||
     Boolean(onSyncToAccount) ||
     showMenuCopy ||
-    Boolean(onDeleteAction)
+    Boolean(deleteAction)
 
   const actionMenu = showActionMenu ? (
     <ActionMenu
@@ -358,7 +383,7 @@ export function PluginDetailView({
               },
             ]
           : []),
-        ...(onDeleteAction
+        ...(deleteAction
           ? [
               { id: 'delete-separator', label: '', separator: true },
               {
@@ -366,7 +391,7 @@ export function PluginDetailView({
                 label: deleteActionLabel || t('workbench.plugins_delete_plugin', '删除插件'),
                 danger: true,
                 disabled: deleteActionDisabled,
-                onSelect: onDeleteAction,
+                onSelect: deleteAction,
               },
             ]
           : []),
@@ -633,6 +658,69 @@ export function PluginDetailView({
               busySlug={connectorAuthBusySlug}
               onManage={onManageConnector}
             />
+
+            {raw.spec.components.configuration && (
+              <section className="mt-7 space-y-3" data-testid="plugin-configuration-section">
+                <h2 className="text-base font-medium leading-5 text-text-primary">
+                  {t('workbench.plugin_configuration_title')}
+                </h2>
+                <div className="grid grid-cols-[38px_minmax(0,1fr)_auto] items-center gap-3 rounded-xl border border-border/30 px-4 py-3">
+                  <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-surface text-text-secondary">
+                    <Settings2 className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-medium">
+                      {raw.spec.components.configuration.title ||
+                        t('workbench.plugin_configuration_default')}
+                    </h3>
+                    {raw.spec.components.configuration.errorCode ? (
+                      <p
+                        className="text-xs leading-4 text-destructive"
+                        data-testid={
+                          configurationReadFailed
+                            ? 'plugin-configuration-read-error'
+                            : 'plugin-configuration-invalid'
+                        }
+                      >
+                        {t(
+                          configurationReadFailed
+                            ? 'workbench.plugin_configuration_read_failed'
+                            : 'workbench.plugin_configuration_invalid'
+                        )}
+                      </p>
+                    ) : raw.spec.components.configuration.description ? (
+                      <p className="text-xs leading-4 text-text-secondary">
+                        {raw.spec.components.configuration.description}
+                      </p>
+                    ) : null}
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    type="button"
+                    className="min-h-11 md:min-h-8"
+                    data-testid={
+                      configurationReadFailed
+                        ? 'plugin-configuration-load-retry'
+                        : 'plugin-configuration-open'
+                    }
+                    disabled={
+                      configurationReadFailed
+                        ? detailLoading || !onRetryAction
+                        : !isInstalled || configurationBusy || !onOpenConfiguration
+                    }
+                    aria-busy={configurationReadFailed ? detailLoading : configurationBusy}
+                    onClick={configurationReadFailed ? onRetryAction : onOpenConfiguration}
+                  >
+                    {configurationReadFailed
+                      ? t('common.retry', '重试')
+                      : configurationBusy
+                        ? t('workbench.plugin_configuration_opening')
+                        : t('workbench.plugin_configuration_default')}
+                  </Button>
+                </div>
+              </section>
+            )}
 
             {capabilityItems.length > 0 && (
               <section className="mt-7 space-y-3" data-testid="plugin-detail-capabilities">

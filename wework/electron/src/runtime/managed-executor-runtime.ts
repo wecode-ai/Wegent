@@ -100,6 +100,7 @@ export class ManagedExecutorRuntime {
 }
 
 export function executorRequestTimeoutMs(method: string): number {
+  if (method === 'executor.plugins.configuration.open') return 27 * 60_000 + 5_000
   if (method === 'executor.plugins.local_sync') return 305_000
   const preparesPython =
     method === 'executor.plugin_auth.migrate' ||

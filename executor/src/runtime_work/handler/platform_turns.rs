@@ -312,6 +312,7 @@ impl RuntimeWorkRpcHandler {
         turn: SpawnTurnRequest,
         binding: Arc<Delivery>,
     ) -> PreparedShell<'_> {
+        let reservation_owner = turn.reservation_owner();
         let handler = self.clone();
         let key = (
             turn.local_task_id,
@@ -338,6 +339,7 @@ impl RuntimeWorkRpcHandler {
             session_key,
             key.0.clone(),
             Some(key.1.clone()),
+            reservation_owner,
             Some(binding.job.clone()),
             move |generation, rx, guard| {
                 binding.generation.store(generation, Ordering::SeqCst);

@@ -132,7 +132,10 @@ impl RuntimeWorkRpcHandler {
         let gate = self.task_send_gate(&format!("stand-in-processing:{}", user.unwrap_or(-1)));
         let _guard = gate.lock().await;
         if let Err(error) = self.validate_automatic_turn(&turn).await {
-            self.retain_failed_runtime_task(&turn.local_task_id, &error);
+            let _ =
+                self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
+                    self.retain_failed_runtime_task(&turn.local_task_id, &error);
+                });
             self.finish_prepared_command(&turn, super::command_journal::CommandState::Failed)
                 .await;
             return;
@@ -140,7 +143,10 @@ impl RuntimeWorkRpcHandler {
         if let Err(error) =
             self.refresh_stand_in_confirmation(&turn.local_task_id, &mut turn.request)
         {
-            self.retain_failed_runtime_task(&turn.local_task_id, &error);
+            let _ =
+                self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
+                    self.retain_failed_runtime_task(&turn.local_task_id, &error);
+                });
             self.finish_prepared_command(&turn, super::command_journal::CommandState::Failed)
                 .await;
             return;
@@ -284,6 +290,15 @@ impl RuntimeWorkRpcHandler {
         execution: Option<u64>,
     ) -> Result<bool, AppIpcError> {
         let operation = self.turn_queue_operation.clone().lock_owned().await;
+        if self
+            .turn_scheduler
+            .lock()
+            .expect("turn scheduler poisoned")
+            .reservation_owner(&turn.local_task_id)
+            != turn.reservation_owner()
+        {
+            return Ok(false);
+        }
         if execution.is_some_and(|id| {
             !self.is_local_task_execution_accepting_notifications(&turn.local_task_id, id)
         }) {
@@ -320,8 +335,10 @@ impl RuntimeWorkRpcHandler {
         let (previous, ready, queued) = {
             let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
             let previous = scheduler.clone();
-            scheduler.active_task_ids.remove(&turn.local_task_id);
-            scheduler.queued_turns.push_front(turn.clone());
+            scheduler.release_session(&turn.local_task_id);
+            let mut parked = turn.clone();
+            parked.clear_reservation_owner();
+            scheduler.queued_turns.push_front(parked);
             scheduler.refresh_automatic_waits(&self.store, None);
             let ready = scheduler.take_available();
             (previous, ready, scheduler.queued_turns.clone())
@@ -428,6 +445,7 @@ mod tests {
             "waiting-work".into(),
             execution,
             Some("automatic-followup".into()),
+            turn.reservation_owner(),
         );
         handler.register_thread_event_route(
             "original-thread",
@@ -538,6 +556,7 @@ mod tests {
             "waiting-work".into(),
             execution,
             Some("automatic-followup".into()),
+            turn.reservation_owner(),
         );
         handler.set_interaction_status("waiting-work", Some("awaitingUserReply"));
         let admit = handler
@@ -666,7 +685,7 @@ mod tests {
             .lock()
             .unwrap()
             .active_task_ids
-            .insert("waiting-work".into(), RuntimeTaskKind::Personal);
+            .insert("waiting-work".into(), RuntimeTaskKind::Personal.into());
         handler.queue_turn(automatic_turn()).await.unwrap();
         handler.set_interaction_status("waiting-work", Some("waitingForUserInput"));
         handler.finish_scheduled_turn("waiting-work").await;

@@ -1,4 +1,5 @@
 import type { Attachment } from './runtime'
+import { isAbsoluteWorkspacePath, normalizeAbsoluteWorkspacePath } from './workspace-file-contract'
 
 export interface GeneratedImageArtifact {
   id: string
@@ -9,7 +10,29 @@ export interface GeneratedImageArtifact {
   width?: number
   height?: number
   src?: string
+  savedPath?: string
   workspaceFile?: Attachment['workspace_file']
+}
+
+/** Known paths identify an artifact; its workspaceFile remains the reading authority. */
+export function getGeneratedImagePathAliases(image: GeneratedImageArtifact): string[] {
+  const source = image.workspaceFile
+  if (!source?.device_id) return []
+  const normalize = (candidate: string): string | null => {
+    if (!candidate || /^~(?:[\\/]|$)/.test(candidate)) return null
+    try {
+      return normalizeAbsoluteWorkspacePath(
+        isAbsoluteWorkspacePath(candidate) ? candidate : `${source.workspace_path}/${candidate}`,
+        'Image path must be absolute'
+      )
+    } catch {
+      return null
+    }
+  }
+  const primary = normalize(source.path)
+  if (!primary) return []
+  const alias = image.savedPath ? normalize(image.savedPath) : null
+  return alias && alias !== primary ? [primary, alias] : [primary]
 }
 
 const GENERATED_IMAGE_FILE_EXTENSIONS: Readonly<Record<string, string>> = {
@@ -48,6 +71,8 @@ export function getGeneratedImages(
     const payload = block.renderPayload
     if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return []
     const source = Reflect.get(payload, 'source')
+    const savedPath = Reflect.get(payload, 'savedPath')
+    const savedPathMetadata = typeof savedPath === 'string' && savedPath.trim() ? { savedPath } : {}
     const revisedPrompt = Reflect.get(payload, 'revisedPrompt')
     const alt =
       typeof revisedPrompt === 'string' && revisedPrompt.trim() ? revisedPrompt : fallbackAlt
@@ -74,6 +99,7 @@ export function getGeneratedImages(
           {
             id: block.id,
             alt,
+            ...savedPathMetadata,
             ...imageType,
             size: typeof size === 'number' && Number.isFinite(size) && size >= 0 ? size : 0,
             width:
@@ -102,6 +128,7 @@ export function getGeneratedImages(
           ? imageBase64
           : `data:${imageType.mimeType};base64,${imageBase64}`,
         alt,
+        ...savedPathMetadata,
         ...imageType,
         size: 0,
       },

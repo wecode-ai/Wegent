@@ -42,6 +42,7 @@ import type {
   CollaborationIssue,
   CollaborationMember,
   CollaborationProject,
+  IssueCreateDialogOptions,
 } from './types'
 
 type Messages = (typeof collaborationMessages)['zh-CN'] | (typeof collaborationMessages)['en']
@@ -95,6 +96,7 @@ interface IssueDetailProps {
 
 interface IssueCreateProps {
   defaults?: BoardIssueCreateDefaults
+  dialogOptions?: IssueCreateDialogOptions
   api: IssueDetailProps['api']
   project: CollaborationProject
   allIssues: CollaborationIssue[]
@@ -128,6 +130,7 @@ export function saveBrowserIssueAttachment(blob: Blob, filename: string): Promis
 
 export function IssueCreate({
   defaults,
+  dialogOptions,
   api,
   project,
   allIssues,
@@ -153,6 +156,7 @@ export function IssueCreate({
       <SharedIssueDetailEditor
         port={port}
         mode="create"
+        dialogOptions={dialogOptions}
         project={project as SharedEditorProject}
         allItems={allIssues as SharedEditorIssue[]}
         initialParent={defaults?.parent ?? null}

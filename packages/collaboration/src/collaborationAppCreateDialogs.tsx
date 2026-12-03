@@ -84,6 +84,7 @@ export function renderCollaborationAppCreateDialogs({
       {createIssueOpen && project && (
         <IssueCreate
           defaults={createIssueDefaults}
+          dialogOptions={host.issueCreateDialog}
           api={api}
           project={project}
           allIssues={issues}
