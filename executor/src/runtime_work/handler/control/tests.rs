@@ -1,6 +1,51 @@
 use super::*;
 
 #[test]
+fn conversation_references_from_two_guidance_messages_keep_their_targets() {
+    let root = tempfile::tempdir().unwrap();
+    let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "unused");
+    handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+    let caller = context("caller");
+    seed(&handler, "caller");
+    handler.store.update_task("caller", |link| {
+        use crate::runtime_work::lifecycle::{
+            begin_native_request, native_execution_state, project_native_execution,
+            NativeExecutionPhase,
+        };
+        link.thread_id = Some("thread".into());
+        link.runtime = "codex".into();
+        begin_native_request(link);
+        let mut state = native_execution_state(link).unwrap();
+        state.phase = NativeExecutionPhase::Running;
+        state.turn_id = Some("turn".into());
+        project_native_execution(link, &state);
+    });
+
+    let first = "reference:aaaaaaaaaaaa:1";
+    let second = "reference:bbbbbbbbbbbb:1";
+    for (reference, target) in [(first, "first-task"), (second, "second-task")] {
+        let submitted = json!({"referencedConversations": {
+            "kind": "application",
+            "addresses": {reference: ["source-device", target]},
+        }});
+        handler.record_guidance_references("caller", "thread", "turn", Some(&submitted));
+    }
+
+    // A delayed turn/started notification must preserve guidance admitted by turn/start.
+    handler.begin_active_codex_transcript("caller", "thread", "turn");
+    for (reference, task) in [(first, "first-task"), (second, "second-task")] {
+        assert_eq!(
+            handler
+                .resolve_control_reference(&caller, reference)
+                .unwrap(),
+            workbench_control::conversation_id("source-device", task)
+        );
+    }
+    handler.begin_active_codex_transcript("caller", "thread", "next-turn");
+    assert!(handler.resolve_control_reference(&caller, second).is_err());
+}
+
+#[test]
 fn conversation_view_exposes_persisted_startup_failure_without_the_execution_profile() {
     let root = tempfile::tempdir().unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");

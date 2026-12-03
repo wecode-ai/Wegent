@@ -7,6 +7,7 @@ use super::context_compaction::context_compaction_outcome;
 use super::context_compaction::wait_for_context_compaction;
 use super::turns::TurnAdmission;
 use super::*;
+use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
 
 #[path = "startup_recovery.rs"]
 mod startup_recovery;
@@ -885,6 +886,18 @@ impl RuntimeWorkRpcHandler {
                 .filter(|value| value.is_object()),
         ) {
             runtime_handle.insert("origin".to_owned(), origin.clone());
+        }
+        if super::super::conversation_sessions::is_identity_conversation(&link)
+            && link.runtime_handle["origin"]["type"] == "issue_dispatch"
+            && side_source.is_none()
+        {
+            if let Some(id) = request
+                .extra
+                .get("runtime_command_id")
+                .and_then(Value::as_str)
+            {
+                link.runtime_handle[PENDING_ISSUE_START] = json!(id);
+            }
         }
         if let Some(message) = initial_user_message {
             set_runtime_handle_messages(&mut link.runtime_handle, vec![message]);
@@ -2485,15 +2498,24 @@ impl RuntimeWorkRpcHandler {
         use super::command_journal::{CommandState, RuntimeCommand};
 
         let task = &link.local_task_id;
-        // Turn permissions are fixed at launch. A stricter input needs its own turn.
-        if (payload["origin"]["askBeforeAct"] == true
+        // Turn permissions and confirmation reviewers are fixed at launch. If confirmation
+        // policy changed in either direction, queue a new turn instead of steering.
+        let incoming_ask = payload["origin"]["askBeforeAct"] == true
             || request
                 .extra
                 .get("origin")
-                .is_some_and(|origin| origin["askBeforeAct"] == true))
-            && link.runtime_handle["executionRequest"]["origin"]["askBeforeAct"] != true
+                .is_some_and(|origin| origin["askBeforeAct"] == true);
+        let running_ask = link.runtime_handle["executionRequest"]["origin"]["askBeforeAct"] == true;
+        if (incoming_ask
+            && !running_ask
             && link.runtime_handle["executionRequest"]["runtime_permission_profile"]
-                != CODEX_READ_ONLY_PERMISSION_PROFILE
+                != CODEX_READ_ONLY_PERMISSION_PROFILE)
+            || (!incoming_ask
+                && running_ask
+                && matches!(
+                    link.runtime_handle["origin"]["type"].as_str(),
+                    Some("connection_work" | "dingtalk_work")
+                ))
         {
             return Ok(None);
         }
@@ -2723,6 +2745,12 @@ impl RuntimeWorkRpcHandler {
             .or_else(|| payload.get("additional_context"))
             .filter(|value| value.is_object())
             .cloned();
+        self.record_guidance_references(
+            &local_task_id,
+            &thread_id,
+            &turn_id,
+            additional_context.as_ref(),
+        );
         let steer_result = self
             .codex_app_server
             .steer_turn(
@@ -2785,6 +2813,12 @@ impl RuntimeWorkRpcHandler {
                         true,
                     );
                 }
+                self.record_guidance_references(
+                    &local_task_id,
+                    &thread_id,
+                    &actual_turn_id,
+                    additional_context.as_ref(),
+                );
                 self.codex_app_server
                     .steer_turn(
                         &thread_id,

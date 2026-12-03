@@ -27,9 +27,10 @@ fn workspace_task_lookup_tracks_moves_rekeys_and_persisted_changes() {
 
     let reopened = RuntimeWorkStore::new(index);
     assert_eq!(task_ids(&reopened, &new), ["task"]);
-    reopened.rekey_task("task", "renamed-task", |_| {}).unwrap();
-    assert_eq!(task_ids(&store, &new), ["renamed-task"]);
-    reopened.delete_task("renamed-task").unwrap();
+    let renamed = "renamed-\"task";
+    reopened.rekey_task("task", renamed, |_| {}).unwrap();
+    assert_eq!(task_ids(&store, &new), [renamed]);
+    reopened.delete_task(renamed).unwrap();
     assert!(task_ids(&store, &new).is_empty());
 }
 
@@ -412,6 +413,31 @@ fn transactional_metadata_updates_advance_the_same_durable_snapshot_revision() {
         changed.runtime_handle["changeRequests"]
     );
     assert!(restarted.execution_state.is_none());
+}
+
+#[test]
+fn failed_transactional_update_keeps_the_original_task() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("index.json");
+    let store = RuntimeWorkStore::new(path.clone());
+    store.upsert_task(RuntimeTaskLink::new_pending(
+        "task".into(),
+        "/tmp/original".into(),
+        "Task".into(),
+    ));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    // Keep the loaded task so the failure occurs at atomic replacement.
+    store.update_index_signature();
+
+    let result = store.try_update_task("task", |task| {
+        task.workspace_path = "/tmp/updated".into();
+    });
+    assert!(result.is_err());
+    assert_eq!(
+        store.get_task("task").unwrap().workspace_path,
+        "/tmp/original"
+    );
 }
 
 #[test]

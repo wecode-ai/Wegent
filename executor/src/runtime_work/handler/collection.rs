@@ -149,9 +149,11 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    pub(super) fn link_from_thread(&self, thread: &Value) -> Option<RuntimeTaskLink> {
-        let thread_id = string_field(thread, "id")?;
-        let local_link = self.local_task_by_thread_id(&thread_id);
+    pub(super) fn link_from_thread(
+        &self,
+        thread: &Value,
+        local_link: Option<RuntimeTaskLink>,
+    ) -> RuntimeTaskLink {
         let local_active = local_link
             .as_ref()
             .is_some_and(|link| self.is_active_local_task(&link.local_task_id));
@@ -172,7 +174,7 @@ impl RuntimeWorkRpcHandler {
         if let Some(path) = string_field(thread, "path") {
             link.runtime_handle["threadPath"] = Value::String(path);
         }
-        Some(link)
+        link
     }
 
     pub(super) fn local_task_links(&self, include_archived: bool) -> Vec<RuntimeTaskLink> {

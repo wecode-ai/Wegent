@@ -259,6 +259,43 @@ impl LocalTaskStore {
         execution_status: &str,
         observed_at_ms: i64,
     ) -> Result<usize, TaskRuntimeError> {
+        self.project_bound_task_statuses(device_id, &[(task_id, execution_status, observed_at_ms)])
+    }
+
+    pub fn project_bound_task_statuses(
+        &self,
+        device_id: &str,
+        observations: &[(&str, &str, i64)],
+    ) -> Result<usize, TaskRuntimeError> {
+        if observations.is_empty() {
+            return Ok(0);
+        }
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let timestamp = now();
+        let mut changed = 0;
+        for &(task_id, status, observed_at) in observations {
+            changed += Self::project_bound_task_status_in(
+                &transaction,
+                device_id,
+                task_id,
+                status,
+                observed_at,
+                &timestamp,
+            )?;
+        }
+        transaction.commit()?;
+        Ok(changed)
+    }
+
+    fn project_bound_task_status_in(
+        transaction: &Connection,
+        device_id: &str,
+        task_id: &str,
+        execution_status: &str,
+        observed_at_ms: i64,
+        timestamp: &str,
+    ) -> Result<usize, TaskRuntimeError> {
         if observed_at_ms <= 0 {
             return Err(TaskRuntimeError::Invalid(
                 "runtime task status observation requires a positive timestamp".to_owned(),
@@ -276,20 +313,7 @@ impl LocalTaskStore {
                 )));
             }
         };
-        let mut connection = self.connection()?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let timestamp = now();
-        let preserve_reviewed = matches!(
-            execution_status,
-            "done"
-                | "completed"
-                | "succeeded"
-                | "failed"
-                | "cancelled"
-                | "canceled"
-                | "interrupted"
-                | "error"
-        );
+        let preserve_reviewed = next_status == "in_review";
         let candidate_tasks = {
             let mut statement = transaction.prepare_cached(
                 "UPDATE loop_items
@@ -355,10 +379,10 @@ impl LocalTaskStore {
         };
         let mut changed_tasks = Vec::new();
         for item_id in candidate_tasks {
-            let task = get_item_from(&transaction, &item_id, "task")?
+            let task = get_item_from(transaction, &item_id, "task")?
                 .ok_or(TaskRuntimeError::TaskNotFound)?;
             let project = get_item_from(
-                &transaction,
+                transaction,
                 task.cloud_project_id
                     .as_deref()
                     .ok_or(TaskRuntimeError::ProjectNotFound)?,
@@ -393,9 +417,8 @@ impl LocalTaskStore {
             changed_tasks.push((item_id, task.status));
         }
         for (item_id, previous) in &changed_tasks {
-            local_automation::on_status_changed(&transaction, item_id, previous.as_deref(), None)?;
+            local_automation::on_status_changed(transaction, item_id, previous.as_deref(), None)?;
         }
-        transaction.commit()?;
         Ok(changed_tasks.len())
     }
 
