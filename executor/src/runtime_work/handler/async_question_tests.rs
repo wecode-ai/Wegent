@@ -586,3 +586,244 @@ async fn assert_async_question_attachment_groups() {
         .unwrap();
     let _ = fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn cached_command_retry_preserves_subsequent_pending_async_question() {
+    let (handler, root) = isolated_runtime_work_handler("async-question-cached-retry");
+    // Hold admission capacity so the first accepted send stays queued cleanly.
+    handler.turn_scheduler.lock().unwrap().settings = RuntimeSettings::uniform(0);
+    let mut link = RuntimeTaskLink::new_pending(
+        "task-1".into(),
+        root.to_string_lossy().into_owned(),
+        "Task".into(),
+    );
+    link.thread_id = Some("thread-1".into());
+    link.runtime_handle = json!({"lastTurnId": "turn-1"});
+    handler.upsert_local_task(link);
+
+    let command_payload = json!({
+        "taskId": "task-1",
+        "commandId": "cmd-1",
+        "clientUserMessageId": "cmd-1",
+        "message": "Original human prompt",
+        "queueIfBusy": true,
+        "executionRequest": {
+            "user_id": 7,
+            "task_id": "task-1",
+            "subtask_id": "cmd-1",
+            "prompt": "Original human prompt",
+            "project_workspace_path": root,
+            "bot": [{"shell_type": "Codex"}],
+            "model_config": {
+                "model_id": "gpt-test",
+                "base_url": "http://127.0.0.1:9/v1",
+                "api_key": "synthetic-key",
+                "protocol": "openai-responses"
+            }
+        }
+    });
+    let first = handler.send_message(command_payload.clone()).await.unwrap();
+    assert_eq!(first["accepted"], true);
+
+    // Publish a new async question after the first command was already accepted.
+    handler.persist_async_question_interaction(
+        "task-1",
+        &json!({
+            "method": "item/completed",
+            "params": {
+                "threadId": "thread-1",
+                "turnId": "turn-1",
+                "item": {
+                    "id": "q-later",
+                    "type": "agentMessage",
+                    "questions": [{"title": "Pick one", "options": ["A", "B"]}]
+                }
+            }
+        })
+        .into(),
+    );
+    assert!(handler
+        .has_pending_async_question(
+            "task-1",
+            &json!({"delivery":"async","itemId":"q-later","interactionScope":"turn-1"}),
+        )
+        .await
+        .unwrap());
+
+    // Retrying the old command hits the cached receipt and must NOT clear q-later.
+    let retry = handler.send_message(command_payload).await.unwrap();
+    assert_eq!(retry["accepted"], true);
+    assert!(
+        handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"q-later","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap(),
+        "Cached command retry must not settle questions published after initial acceptance"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn guidance_steer_race_preserves_question_published_during_steer() {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let _activation = crate::services::capability_activation::begin_execution().await;
+    let (mut handler, root) = isolated_runtime_work_handler("async-question-steer-race");
+    install_native_history(&mut handler, &root, vec![], None);
+    handler
+        .codex_app_server
+        .request("thread/read", json!({"threadId": "thread-1"}))
+        .await
+        .unwrap();
+    let request_json = json!({
+        "task_id": "task-1",
+        "subtask_id": "turn-1",
+        "prompt": "Initial",
+        "project_workspace_path": root,
+        "bot": [{"shell_type": "Codex"}],
+        "model_config": {
+            "model_id": "gpt-test",
+            "base_url": "http://127.0.0.1:9/v1",
+            "api_key": "synthetic-key",
+            "protocol": "openai-responses"
+        }
+    });
+    let request: ExecutionRequest = serde_json::from_value(request_json.clone()).unwrap();
+    let mut link = RuntimeTaskLink::new_pending(
+        "task-1".into(),
+        root.to_string_lossy().into_owned(),
+        "Task".into(),
+    );
+    link.thread_id = Some("thread-1".into());
+    link.runtime_handle = json!({
+        "lastTurnId": "turn-1",
+        "executionRequest": request_json,
+    });
+    handler.upsert_local_task(link);
+    handler.register_thread_event_route("thread-1", "task-1".into(), request, false);
+    let execution = start_test_execution(&handler, "task-1");
+    handler.record_active_codex_turn("task-1", execution, "thread-1".into(), "turn-1".into());
+    handler.route_codex_notification(
+        json!({"method": "turn/started", "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}}),
+    );
+
+    // Record q-before prior to steering an answer onto the active turn.
+    handler.persist_async_question_interaction(
+        "task-1",
+        &json!({
+            "method": "item/completed",
+            "params": {
+                "threadId": "thread-1",
+                "turnId": "turn-1",
+                "item": {
+                    "id": "q-before",
+                    "type": "agentMessage",
+                    "questions": [{"title": "First?", "options": ["Yes", "No"]}]
+                }
+            }
+        })
+        .into(),
+    );
+
+    // Gate turn/steer on a FIFO so we can publish q-during while steer_turn is in flight.
+    let steer_fifo = root.join("turn_steer.json");
+    let _ = fs::remove_file(&steer_fifo);
+    assert!(std::process::Command::new("mkfifo")
+        .arg(&steer_fifo)
+        .status()
+        .unwrap()
+        .success());
+
+    let send_handler = handler.clone();
+    let send_task = tokio::spawn(async move {
+        send_handler
+            .send_message(json!({
+                "taskId": "task-1",
+                "message": "Yes",
+                "requestUserInputResponse": {
+                    "delivery": "async",
+                    "itemId": "q-before",
+                    "interactionScope": "turn-1",
+                    "answers": {"question_1": {"answers": ["Yes"]}}
+                }
+            }))
+            .await
+    });
+
+    // Wait with a short bounded timeout for the mock app-server to open turn_steer.json,
+    // proving deliver_guidance already captured settled_through before steer_turn.await.
+    let mut gate = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&steer_fifo)
+            {
+                Ok(writer) => return writer,
+                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+                    tokio::task::yield_now().await;
+                }
+                Err(error) => panic!("Cannot open steer gate: {error}"),
+            }
+        }
+    })
+    .await
+    .expect("send_message must reach turn/steer gate within 5s");
+
+    // Publish q-during while steer_turn is in flight.
+    handler.persist_async_question_interaction(
+        "task-1",
+        &json!({
+            "method": "item/completed",
+            "params": {
+                "threadId": "thread-1",
+                "turnId": "turn-1",
+                "item": {
+                    "id": "q-during",
+                    "type": "agentMessage",
+                    "questions": [{"title": "Second?", "options": ["A", "B"]}]
+                }
+            }
+        })
+        .into(),
+    );
+
+    gate.write_all(br#"{"turnId":"turn-1"}"#).unwrap();
+    drop(gate);
+
+    let receipt = send_task.await.unwrap().unwrap();
+    assert_eq!(receipt["accepted"], true);
+    handler.finish_local_task_execution("task-1", execution);
+
+    assert!(
+        !handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"q-before","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap(),
+        "Question recorded before steer must be settled"
+    );
+    assert!(
+        handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"q-during","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap(),
+        "Question published concurrently during steer must remain pending"
+    );
+    handler
+        .codex_app_server
+        .request("test/stop", json!({}))
+        .await
+        .unwrap();
+    let _ = fs::remove_dir_all(root);
+}
