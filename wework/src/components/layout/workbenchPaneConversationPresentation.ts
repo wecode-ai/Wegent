@@ -11,8 +11,19 @@ export interface PaneTranscript {
 }
 
 function equalExcept<T extends object>(before: T, after: T, ...omitted: (keyof T)[]) {
-  const keys = new Set([...Object.keys(before), ...Object.keys(after)] as (keyof T)[])
-  return [...keys].every(key => omitted.includes(key) || Object.is(before[key], after[key]))
+  if (before === after) return true
+  for (const key of Object.keys(before) as (keyof T)[]) {
+    if (!omitted.includes(key) && !Object.is(before[key], after[key])) return false
+  }
+  for (const key of Object.keys(after) as (keyof T)[]) {
+    if (
+      !Object.prototype.propertyIsEnumerable.call(before, key) &&
+      !omitted.includes(key) &&
+      !Object.is(before[key], after[key])
+    )
+      return false
+  }
+  return true
 }
 
 function grows(before: string, after: string) {
@@ -20,7 +31,6 @@ function grows(before: string, after: string) {
 }
 
 function isReasoningUpdate(before: RuntimeConversationTurn, after: RuntimeConversationTurn) {
-  if (!equalExcept(before, after, 'items', 'streamingThinkingContent')) return false
   return before.items.every((item, index) => {
     const next = after.items[index]
     return (
@@ -48,13 +58,19 @@ export function isTranscriptOnlyStreamingUpdate(previous: Conversation, current:
     previous.turns.some(
       (turn, index) => index < previous.turns.length - 1 && turn !== current.turns[index]
     ) ||
-    before.items.length !== after.items.length
+    before.items.length !== after.items.length ||
+    !equalExcept(before, after, 'items', 'streamingThinkingContent')
   ) {
     return false
   }
-  if (isReasoningUpdate(before, after)) return true
+
+  const first = before.items.at(-1)
+  const next = after.items.at(-1)
+  if (first === next || (first?.type === 'block' && first.block.type === 'thinking')) {
+    return isReasoningUpdate(before, after)
+  }
   if (
-    !equalExcept(before, after, 'items') ||
+    !Object.is(before.streamingThinkingContent, after.streamingThinkingContent) ||
     before.items.some(
       (item, index) => index < before.items.length - 1 && item !== after.items[index]
     )
@@ -62,8 +78,6 @@ export function isTranscriptOnlyStreamingUpdate(previous: Conversation, current:
     return false
   }
 
-  const first = before.items.at(-1)
-  const next = after.items.at(-1)
   // Authorization is derived from the tail message, including its live text.
   if (latestConnectorAuthMessage(previous.messages) || latestConnectorAuthMessage(current.messages))
     return false

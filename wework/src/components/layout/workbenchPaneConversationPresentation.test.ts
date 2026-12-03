@@ -22,9 +22,19 @@ test('only an append within an established streaming reply is transcript-only', 
     { ...updated, items: [{ ...next, content: 'Replaced text' }] },
     { ...updated, items: [text, next] },
     { ...updated, contentTruncated: true },
+    { ...updated, streamingThinkingContent: 'New reasoning' },
   ]) {
     expect(isTranscriptOnlyStreamingUpdate(previous, { ...previous, turns: [changed] })).toBe(false)
   }
+  expect(
+    isTranscriptOnlyStreamingUpdate(
+      { ...previous, turns: [{ ...turn, contentTruncated: true }] },
+      {
+        ...previous,
+        turns: [updated],
+      }
+    )
+  ).toBe(false)
 })
 
 test('publishes reasoning within the transcript while keeping the pane snapshot stable', () => {
