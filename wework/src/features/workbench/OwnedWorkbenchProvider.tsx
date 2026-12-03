@@ -414,30 +414,45 @@ export function OwnedWorkbenchProvider({
       ? (runtimeProject?.aiSettings?.modelSelection ?? null)
       : null
   }, [state.currentProject, state.currentRuntimeTask, state.runtimeWork])
-  const savedTaskModelSelection =
-    resolveRuntimeTaskSummary(state.currentRuntimeTask)?.modelSelection ??
-    modelSelectionFromRuntimeHandle(state.currentRuntimeTask?.runtimeHandle)
-  const draftWorkspace = findProjectDeviceWorkspace(
-    state.runtimeWork,
-    state.currentProject?.id,
-    state.selectedDeviceWorkspaceId
+  const taskModelSelection = resolveRuntimeTaskSummary(state.currentRuntimeTask)?.modelSelection
+  const taskRuntimeHandle = state.currentRuntimeTask?.runtimeHandle
+  const savedTaskModelSelection = useMemo(
+    () => taskModelSelection ?? modelSelectionFromRuntimeHandle(taskRuntimeHandle),
+    [taskModelSelection, taskRuntimeHandle]
   )
-  const activeModelDeviceId =
-    state.currentRuntimeTask?.deviceId ??
-    (draftWorkspace
-      ? (worktreeWorkspaceDeviceId(draftWorkspace) ?? draftWorkspace.deviceId)
-      : getActiveWorkbenchDeviceId({
-          currentProject: state.currentProject,
-          standaloneDeviceId: getPreferredStandaloneDeviceId(
-            state.devices,
-            state.standaloneDeviceId
-          ),
-        }))
-  const activeModelDeviceIsRemote = usesRemoteModelDefaults(
-    findWorkbenchDevice(state.devices, activeModelDeviceId ?? '')
+  const taskDeviceId = state.currentRuntimeTask?.deviceId
+  const taskWorkspacePath = state.currentRuntimeTask?.workspacePath
+  const needsProjectWorkspace = taskDeviceId == null || taskWorkspacePath == null
+  const projectId = activeProject?.id
+  const { devices, runtimeWork, selectedDeviceWorkspaceId, standaloneDeviceId } = state
+  const projectWorkspace = useMemo(
+    () =>
+      needsProjectWorkspace && projectId != null
+        ? findProjectDeviceWorkspace(runtimeWork, projectId, selectedDeviceWorkspaceId)
+        : null,
+    [needsProjectWorkspace, projectId, runtimeWork, selectedDeviceWorkspaceId]
+  )
+  const activeModelDeviceId = useMemo(() => {
+    if (taskDeviceId != null) return taskDeviceId
+    if (projectWorkspace) {
+      return worktreeWorkspaceDeviceId(projectWorkspace) ?? projectWorkspace.deviceId
+    }
+    return getActiveWorkbenchDeviceId({
+      currentProject: activeProject,
+      standaloneDeviceId: activeProject
+        ? undefined
+        : getPreferredStandaloneDeviceId(devices, standaloneDeviceId),
+    })
+  }, [activeProject, devices, projectWorkspace, standaloneDeviceId, taskDeviceId])
+  const activeModelDeviceIsRemote = useMemo(
+    () => usesRemoteModelDefaults(findWorkbenchDevice(devices, activeModelDeviceId)),
+    [activeModelDeviceId, devices]
   )
   const remoteModelPolicy = activeModelDeviceIsRemote && !state.currentRuntimeTask
-  const recentRuntimeModel = useRecentRuntimeModel(resolvedServices.recentRuntimeModel)
+  const recentRuntimeModel = useRecentRuntimeModel(
+    resolvedServices.recentRuntimeModel,
+    remoteModelPolicy
+  )
   const needsTargetModel =
     (savedTaskModelSelection ?? projectModelSelection ?? recentRuntimeModel)?.modelType ===
     'runtime'
@@ -733,14 +748,7 @@ export function OwnedWorkbenchProvider({
   )
 
   const localSkillsWorkspacePath =
-    state.currentRuntimeTask?.workspacePath ??
-    findProjectDeviceWorkspace(
-      state.runtimeWork,
-      activeProject?.id,
-      state.selectedDeviceWorkspaceId
-    )?.workspacePath ??
-    state.standaloneWorkspacePath ??
-    null
+    taskWorkspacePath ?? projectWorkspace?.workspacePath ?? state.standaloneWorkspacePath ?? null
   const listLocalSkills = useListLocalSkills({
     localSkillsWorkspacePath,
     localPluginApi,

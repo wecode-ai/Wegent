@@ -6,12 +6,12 @@ import { recentRuntimeModelForAccount, type RecentRuntimeModelSource } from './r
 const empty = () => null
 const subscribeEmpty = () => () => {}
 
-export function useRecentRuntimeModel(source?: RecentRuntimeModelSource) {
+export function useRecentRuntimeModel(source?: RecentRuntimeModelSource, enabled = true) {
   const account = useContext(CloudConnectionContext)?.user
-  const resolved = source ?? recentRuntimeModelForAccount(account)
+  const resolved = enabled ? (source ?? recentRuntimeModelForAccount(account)) : undefined
   const recent = useSyncExternalStore(
     resolved?.subscribe ?? subscribeEmpty,
     resolved?.getSnapshot ?? empty
   )
-  return recent ?? account?.preferences?.wework_recent_non_codex_model ?? null
+  return enabled ? (recent ?? account?.preferences?.wework_recent_non_codex_model ?? null) : null
 }
