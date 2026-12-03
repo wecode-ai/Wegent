@@ -159,12 +159,14 @@ export function createAccountStandInInstanceSource({
   let abandonedActivation: { deviceId: string; binding: StandInInstanceBinding } | undefined
   let pendingSetup: Promise<void> | undefined
   let readinessRefresh: ReturnType<typeof setTimeout> | undefined
+  let activeRead: number | undefined
   const scheduleReadinessRefresh = () => {
     clearTimeout(readinessRefresh)
     readinessRefresh = undefined
     if (
       listeners.size &&
       observation?.active &&
+      activeRead === undefined &&
       !snapshot.busy &&
       snapshot.binding?.status === 'active' &&
       snapshot.initializingSources?.length
@@ -342,6 +344,8 @@ export function createAccountStandInInstanceSource({
     const owner = observation
     if (!owner?.active || !listeners.size || snapshot.busy) return
     const revision = ++readRevision
+    activeRead = revision
+    scheduleReadinessRefresh()
     const epoch = activation
     const ownerRevision = lifetime
     const current = () =>
@@ -591,6 +595,11 @@ export function createAccountStandInInstanceSource({
       publish({ error: accountError ?? mutationError })
     } catch (cause) {
       if (current()) publish({ error: { cause, fallback: 'load_settings_failed' } })
+    } finally {
+      if (activeRead === revision) {
+        activeRead = undefined
+        scheduleReadinessRefresh()
+      }
     }
   }
   const mutate = async (

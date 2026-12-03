@@ -137,12 +137,19 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
             .await
             .expect("The first source must begin initializing");
         let stop = handler.personal_stand_in_lifecycle(json!({"userId":7,"operation":"stop"}));
-        let mut stop = std::pin::pin!(stop);
-        assert!(futures_util::poll!(stop.as_mut()).is_pending());
+        let stopped = tokio::time::timeout(Duration::from_secs(2), stop)
+            .await
+            .expect("Stop must complete while the source is still initializing")
+            .unwrap();
+        assert_eq!(stopped["lifecycle"]["status"], "stopped");
         allow_initialization.notify_one();
-        assert_eq!(stop.await.unwrap()["lifecycle"]["status"], "stopped");
         activation.await.unwrap().unwrap();
         assert_eq!(*calls.lock().unwrap(), ["initialize"]);
+        let persisted = store.read_personal_stand_in(7, "mac").unwrap();
+        assert_eq!(persisted["version"], stopped["version"]);
+        assert!(persisted["primary"]["connections"][0]
+            .get("boundary")
+            .is_none());
         server.abort();
     });
 }

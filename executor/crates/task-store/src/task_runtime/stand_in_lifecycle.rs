@@ -161,7 +161,9 @@ fn restore_intake(identity: &mut Value, enabled: bool) {
             .flatten()
         {
             if source_uses_ordered_boundary(source) {
-                source.as_object_mut().unwrap().remove("boundary");
+                let source = source.as_object_mut().unwrap();
+                source.remove("boundary");
+                source.remove("resumePending");
             }
         }
     }
@@ -1123,6 +1125,12 @@ mod tests {
             "profile": "account", "kind": "inbox", "id": "INBOX", "name": "Mailbox",
             "boundary": {"partition": "mailbox", "sequence": 42},
             "policy": {"automatic": true, "askBeforeAct": true}
+        }, {
+            "providerId": "@wegent/dsh-connection-git/github",
+            "profile": "account", "kind": "repository", "id": "42", "name": "owner/repo",
+            "boundary": {"partition": "subscription", "sequence": 10},
+            "pendingTakeover": true, "resumePending": true,
+            "policy": {"automatic": true, "askBeforeAct": true}
         }]);
         let saved = store.save_personal_stand_in(7, "mac", stopped).unwrap();
         assert_eq!(saved["lifecycle"]["status"], "stopped");
@@ -1133,6 +1141,10 @@ mod tests {
         assert!(resumed["roles"][0]["connections"][0]
             .get("boundary")
             .is_none());
+        let webhook = &resumed["roles"][0]["connections"][1];
+        assert!(webhook.get("boundary").is_none());
+        assert!(webhook.get("resumePending").is_none());
+        assert_eq!(webhook["pendingTakeover"], true);
         assert_eq!(resumed["roles"][0]["enabled"], true);
         assert_eq!(
             resumed["roles"][0]["prompt"],

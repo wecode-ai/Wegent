@@ -264,57 +264,89 @@ impl RuntimeWorkRpcHandler {
         role_id: &Value,
         pending: &Value,
     ) -> Result<(), AppIpcError> {
-        // Re-read under the settings gates and release them between sources so
-        // one slow provider cannot keep the next stop behind other providers.
-        let git = self.task_send_gate(&format!("stand-in-git-settings:{user}"));
-        let _git = git.lock().await;
+        // Serialize Git binding mutations with settings saves and disconnects.
+        let git = (source_provider(pending).starts_with(super::super::git_connections::PACKAGE)
+            && super::super::git_connections::uses_webhook(pending)
+            && (pending["pendingTakeover"] == true || !pending["subscriptionId"].is_string()))
+        .then(|| self.task_send_gate(&format!("stand-in-git-settings:{user}")));
+        let _git = match &git {
+            Some(gate) => Some(gate.lock().await),
+            None => None,
+        };
+        let mut settings = store
+            .read_personal_stand_in(user, &self.device_id)
+            .map_err(settings_error)?;
+        let version = settings["version"].clone();
+        if self
+            .ordered_connection_mut(&mut settings, role_id, pending)
+            .is_none()
+        {
+            return Ok(());
+        }
+        self.verify_local_stand_in_owner(user)?;
+        let state = read_collection_state(store, user, pending)?;
+        if collection_retry_pending(&state, &version) {
+            return Ok(());
+        }
+        let mut prepared = pending.clone();
+        let result = async {
+            self.prepare_ordered_connection_transport(&mut prepared)
+                .await?;
+            self.initialize_ordered_connection(&prepared).await
+        }
+        .await;
+
         let processing = self.task_send_gate(&format!("stand-in-processing:{user}"));
         let _processing = processing.lock().await;
         let mut settings = store
             .read_personal_stand_in(user, &self.device_id)
             .map_err(settings_error)?;
-        if !settings["lifecycle"]["status"].is_null() {
+        if settings["version"] != version {
             return Ok(());
         }
+        let Some(source) = self.ordered_connection_mut(&mut settings, role_id, pending) else {
+            return Ok(());
+        };
         self.verify_local_stand_in_owner(user)?;
-        let version = settings["version"].clone();
-        let role = if role_id == "@primary" {
-            settings.get_mut("primary")
-        } else {
-            settings
-                .get_mut("roles")
-                .and_then(Value::as_array_mut)
-                .and_then(|roles| roles.iter_mut().find(|role| role["id"] == *role_id))
-        };
-        let Some(source) = role
-            .filter(|role| role["enabled"] == true && self.stand_in_role_runs_here(role))
-            .and_then(|role| role.get_mut("connections"))
-            .and_then(Value::as_array_mut)
-            .and_then(|connections| connections.iter_mut().find(|source| **source == *pending))
-        else {
-            return Ok(());
-        };
-        let state = read_collection_state(store, user, source)?;
-        if collection_retry_pending(&state, &version) {
-            return Ok(());
-        }
-        let result = async {
-            self.prepare_ordered_connection_transport(source).await?;
-            self.initialize_ordered_connection(source).await
-        }
-        .await;
         match result {
-            Ok(boundary) => source["boundary"] = boundary,
+            Ok(boundary) => prepared["boundary"] = boundary,
             Err(error) => {
-                save_collection_result(store, user, source, &version, &state, Err(error))?
+                save_collection_result(store, user, &prepared, &version, &state, Err(error))?
             }
         }
-        if *source != *pending {
+        if prepared != *pending {
+            *source = prepared;
             store
                 .save_personal_stand_in(user, &self.device_id, settings)
                 .map_err(settings_error)?;
         }
         Ok(())
+    }
+
+    fn ordered_connection_mut<'a>(
+        &self,
+        settings: &'a mut Value,
+        role_id: &Value,
+        pending: &Value,
+    ) -> Option<&'a mut Value> {
+        if !settings["lifecycle"]["status"].is_null() {
+            return None;
+        }
+        let role = if role_id == "@primary" {
+            settings.get_mut("primary")
+        } else {
+            settings["roles"]
+                .as_array_mut()?
+                .iter_mut()
+                .find(|role| role["id"] == *role_id)
+        }?;
+        if role["enabled"] != true || !self.stand_in_role_runs_here(role) {
+            return None;
+        }
+        role["connections"]
+            .as_array_mut()?
+            .iter_mut()
+            .find(|source| **source == *pending)
     }
 
     async fn poll_stand_in_connection_source(
