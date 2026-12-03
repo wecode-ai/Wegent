@@ -757,7 +757,9 @@ describe('useChatStreamHandlers queue integration', () => {
 
   it('forwards expired guidance once without sending or clearing the next draft', async () => {
     taskInputMessageMock = 'continue as a follow-up'
-    const { result, rerender } = renderQueueableHook()
+    const team = { id: 5, name: 'Team', agent_type: 'chat' } as never
+    const overrides: Partial<UseChatStreamHandlersOptions> = { selectedTeam: team }
+    const { result, rerender } = renderQueueableHook(overrides)
 
     await act(async () => {
       await result.current.handleSendGuidance()
@@ -778,6 +780,7 @@ describe('useChatStreamHandlers queue integration', () => {
       is_group_chat: false,
       subtasks: [],
     } as unknown as TaskDetail
+    overrides.selectedTeam = null
     rerender()
 
     expect(mockContextSendMessage).not.toHaveBeenCalled()
@@ -788,6 +791,10 @@ describe('useChatStreamHandlers queue integration', () => {
     act(() => {
       onGuidanceExpired(expired)
     })
+    expect(mockContextSendMessage).not.toHaveBeenCalled()
+    expect(result.current.expiredGuidanceMessages).toHaveLength(1)
+    overrides.selectedTeam = team
+    rerender()
 
     await waitFor(() => {
       expect(mockContextSendMessage).toHaveBeenCalledWith(

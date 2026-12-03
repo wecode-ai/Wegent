@@ -1083,6 +1083,26 @@ export function useChatStreamHandlers({
     []
   )
 
+  const effectiveSendRepo = useMemo(
+    () =>
+      selectedRepo ||
+      (selectedTaskDetail
+        ? {
+            git_url: selectedTaskDetail.git_url,
+            git_repo: selectedTaskDetail.git_repo,
+            git_repo_id: selectedTaskDetail.git_repo_id,
+            git_domain: selectedTaskDetail.git_domain,
+          }
+        : null),
+    [selectedRepo, selectedTaskDetail]
+  )
+  const sendRequiresRepository =
+    taskType === 'code' &&
+    showRepositorySelector &&
+    Boolean(selectedTeam && (effectiveRequiresWorkspace ?? teamRequiresWorkspace(selectedTeam))) &&
+    !effectiveSendRepo?.git_repo
+  const canForwardGuidance = Boolean(selectedTeam && !sendRequiresRepository)
+
   // Core message sending logic
   const handleSendMessage = useCallback(
     async (overrideMessage?: string, sendOptions?: SendMessageOptions) => {
@@ -1108,23 +1128,7 @@ export function useChatStreamHandlers({
         return
       }
 
-      const effectiveRepo =
-        selectedRepo ||
-        (selectedTaskDetail
-          ? {
-              git_url: selectedTaskDetail.git_url,
-              git_repo: selectedTaskDetail.git_repo,
-              git_repo_id: selectedTaskDetail.git_repo_id,
-              git_domain: selectedTaskDetail.git_domain,
-            }
-          : null)
-
-      if (
-        taskType === 'code' &&
-        showRepositorySelector &&
-        (effectiveRequiresWorkspace ?? teamRequiresWorkspace(selectedTeam)) &&
-        !effectiveRepo?.git_repo
-      ) {
+      if (sendRequiresRepository) {
         toast({
           variant: 'destructive',
           title: 'Please select a repository for code tasks',
@@ -1140,7 +1144,7 @@ export function useChatStreamHandlers({
         message,
         localMessageId,
         immediateTaskId,
-        effectiveRepo,
+        effectiveSendRepo,
         sendOptions
       )
 
@@ -1201,12 +1205,9 @@ export function useChatStreamHandlers({
       shouldHideChatInput,
       isAttachmentReadyToSend,
       toast,
-      selectedRepo,
+      effectiveSendRepo,
       currentTaskId,
-      selectedTaskDetail,
-      taskType,
-      showRepositorySelector,
-      effectiveRequiresWorkspace,
+      sendRequiresRepository,
       selectedTeam,
       prepareChatSend,
       canQueueMessage,
@@ -1228,6 +1229,7 @@ export function useChatStreamHandlers({
   const autoForwardedExpiredGuidanceRef = useRef<Set<string>>(new Set())
 
   useEffect(() => {
+    if (!canForwardGuidance) return
     for (const guidance of expiredGuidance) {
       if (
         guidance.requiresManualSend ||
@@ -1240,7 +1242,7 @@ export function useChatStreamHandlers({
       removeExpiredGuidance(guidance.guidanceId)
       void handleSendMessage(guidance.content, { guidanceFollowUp: true })
     }
-  }, [expiredGuidance, handleSendMessage, removeExpiredGuidance])
+  }, [canForwardGuidance, expiredGuidance, handleSendMessage, removeExpiredGuidance])
 
   const handleSendGuidance = useCallback(
     async (overrideMessage?: string) => {
@@ -1331,12 +1333,12 @@ export function useChatStreamHandlers({
   const sendExpiredGuidanceAsMessage = useCallback(
     async (id: string) => {
       const guidance = expiredGuidance.find(item => item.guidanceId === id)
-      if (!guidance) return
+      if (!guidance || !canForwardGuidance) return
 
       removeExpiredGuidance(id)
       await handleSendMessage(guidance.content, { guidanceFollowUp: true })
     },
-    [expiredGuidance, handleSendMessage, removeExpiredGuidance]
+    [canForwardGuidance, expiredGuidance, handleSendMessage, removeExpiredGuidance]
   )
   /**
    * Send a message with a temporary model override.
