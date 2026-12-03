@@ -180,6 +180,7 @@ function RuntimeSettingsContent(
     : eligibleModels[0]
   const selectedModel =
     eligibleModels.find(candidate => modelSelectionKey(candidate) === modelDraft) ?? preferredModel
+  const modelPending = !modelDraft && recentModel?.modelType === 'runtime' && remoteCatalog.pending
   const model = selectedModel ? modelSelectionKey(selectedModel) : ''
   const profileOptions = profiles.map(profile => ({ value: profile.id, label: profile.name }))
 
@@ -192,7 +193,7 @@ function RuntimeSettingsContent(
   }
 
   const create = async () => {
-    if (!name.trim() || !deviceId || !selectedModel) return
+    if (modelPending || !name.trim() || !deviceId || !selectedModel) return
     await perform('create', async () => {
       await runtimeProfileApi.create({
         name: name.trim(),
@@ -410,7 +411,7 @@ function RuntimeSettingsContent(
                 size="sm"
                 type="button"
                 data-testid="runtime-profile-save"
-                disabled={busyKey !== null || !name.trim() || !deviceId || !model}
+                disabled={busyKey !== null || modelPending || !name.trim() || !deviceId || !model}
                 onClick={() => void create()}
               >
                 {busyKey === 'create' ? (

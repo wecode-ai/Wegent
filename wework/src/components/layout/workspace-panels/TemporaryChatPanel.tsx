@@ -366,7 +366,8 @@ export function TemporaryChatPanel({
       Boolean(modelControls.unavailable) ||
       needsSessionConfirmation ||
       (activeProviderPending && !explicitNewSession)
-    : Boolean(address && !taskModelSelection?.selectionResolved)
+    : Boolean(address && !taskModelSelection?.selectionResolved) ||
+      (remoteDraft && !draftModel && remoteCatalog.pending)
   const modelError = modelControls?.unavailableReason
     ? t(`standIn.errors.${modelControls.unavailableReason}`)
     : (modelControls?.error ??
@@ -405,7 +406,7 @@ export function TemporaryChatPanel({
             models: mergeTargetNativeModels(projectChat.models, remoteCatalog.data),
             selectedModelOptions: draftSelectedOptions,
             isModelSelectionReady: remoteDraft
-              ? Boolean(draftSelectedModel)
+              ? Boolean(draftSelectedModel) && !taskModelIdentityPending
               : projectChat.isModelSelectionReady,
             setSelectedModel: (model: UnifiedModel | null) =>
               setDraftModel({

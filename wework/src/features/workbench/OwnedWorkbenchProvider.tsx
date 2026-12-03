@@ -510,9 +510,7 @@ export function OwnedWorkbenchProvider({
     selectionConfig: modelSelectionConfig,
     defaultSelectionConfig: defaultModelSelectionConfig,
     fallbackWhenConfiguredModelUnavailable: !state.currentRuntimeTask,
-    selectionReady:
-      !state.isBootstrapping &&
-      (!remoteModelPolicy || !!projectModelSelection || draftRemoteCatalog.status !== 'loading'),
+    selectionReady: !state.isBootstrapping && !draftRemoteCatalog.pending,
     onSelectionChange: persistNewChatModelSelection,
     onScopedCommandApprovalChange: persistNewChatCommandApproval,
     onSelectionBlocked: handleBlockedModelSelection,

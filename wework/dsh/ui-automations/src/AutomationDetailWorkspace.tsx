@@ -68,6 +68,7 @@ interface AutomationDetailWorkspaceProps {
   localDeviceIds: string[]
   cloudAvailable: boolean
   saving: boolean
+  modelPending?: boolean
   dirty: boolean
   running: boolean
   onChange: <K extends keyof AutomationDraft>(key: K, value: AutomationDraft[K]) => void
@@ -99,6 +100,7 @@ export function AutomationDetailWorkspace({
   localDeviceIds,
   cloudAvailable,
   saving,
+  modelPending,
   dirty,
   running,
   onChange,
@@ -578,7 +580,7 @@ export function AutomationDetailWorkspace({
             type="button"
             data-testid="automation-save-button"
             onClick={onSave}
-            disabled={saving || (dialogMode && !dirty)}
+            disabled={saving || modelPending || (dialogMode && !dirty)}
             className="inline-flex h-8 items-center gap-2 rounded-lg bg-text-primary px-3.5 text-sm font-medium text-background disabled:opacity-50"
           >
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : null}

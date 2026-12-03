@@ -124,6 +124,8 @@ export function AutomationsPage({
     storedDraft?.deviceId,
     Boolean(remoteDraft && !standInOwner)
   )
+  const modelPending =
+    useRemoteDefault && recentModel?.modelType === 'runtime' && remoteCatalog.pending
   const targetNativeModels = remoteCatalog.data?.filter(model => model.runtime?.family === 'codex')
   const models =
     remoteDraft && remoteCatalog.data
@@ -478,7 +480,7 @@ export function AutomationsPage({
   }
 
   const saveAutomation = async () => {
-    if (!automationApi || !draft) return
+    if (!automationApi || !draft || modelPending) return
     if (!draft.name.trim() || !draft.prompt.trim()) {
       setDraftError(t('todo.automation_name_prompt_required', '请填写名称和任务说明'))
       return
@@ -690,6 +692,7 @@ export function AutomationsPage({
             localDeviceIds={localDevices.flatMap(getWorkbenchDeviceIds)}
             cloudAvailable={cloudDevices.length > 0}
             saving={saving}
+            modelPending={modelPending}
             dirty={dirty}
             running={Boolean(editing && runningId === editing.id)}
             onChange={updateDraft}

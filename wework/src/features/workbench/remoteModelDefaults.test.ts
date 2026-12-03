@@ -84,21 +84,24 @@ it('writes only after an interactive turn produces output, and never records off
   stream.onChatChunk?.({ ...turn, content: 'actual response' })
   await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1))
   expect(source.getSnapshot()).toMatchObject(reference)
+  stream.onChatDone?.({ ...turn, result: { value: 'actual response' } })
   source.record(official, Date.now() + 1)
+  const scheduledTurn = { ...turn, subtaskId: 'schedule-turn' }
   stream.onChatStart?.({
-    ...turn,
+    ...scheduledTurn,
     clientUserMessageId: 'schedule-generated-id',
     task: { ...task, modelSelection: { modelName: 'company', modelType: 'public' } },
   })
-  stream.onChatChunk?.({ ...turn, content: 'scheduled' })
-  stream.onChatDone?.({ ...turn, result: { value: 'scheduled output' } })
+  stream.onChatChunk?.({ ...scheduledTurn, content: 'scheduled' })
+  stream.onChatDone?.({ ...scheduledTurn, result: { value: 'scheduled output' } })
+  const emptyTurn = { ...turn, subtaskId: 'empty-turn' }
   source.trackInteractiveMessage('empty-turn')
   stream.onChatStart?.({
-    ...turn,
+    ...emptyTurn,
     clientUserMessageId: 'empty-turn',
     task: { ...task, modelSelection: { modelName: 'company', modelType: 'public' } },
   })
-  stream.onChatDone?.({ ...turn, result: {} })
+  stream.onChatDone?.({ ...emptyTurn, result: {} })
   await Promise.resolve()
   expect(source.getSnapshot()).toMatchObject(reference)
   expect(write).toHaveBeenCalledTimes(1)

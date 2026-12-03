@@ -42,8 +42,9 @@ export function useRemoteModelCatalog(
     () => (enabled && api && deviceId ? remoteModelCatalog(api, deviceId) : null),
     [api, deviceId, enabled]
   )
-  return useSyncExternalStore(
+  const snapshot = useSyncExternalStore(
     catalog?.subscribe ?? subscribeIdleResource,
     catalog?.getSnapshot ?? getIdleResourceSnapshot
   )
+  return { ...snapshot, pending: Boolean(catalog && !snapshot.settled) }
 }
