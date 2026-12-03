@@ -186,11 +186,11 @@ impl RuntimeWorkIndex {
     }
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default)]
-struct PersistedRuntimeWorkIndex<T = HashMap<String, PersistedRuntimeTask>> {
+struct PersistedRuntimeWorkIndex {
     version: u64,
-    tasks: T,
+    tasks: HashMap<String, PersistedRuntimeTask>,
     workspaces: HashMap<String, RuntimeWorkspaceLink>,
     issue_conversations: HashMap<String, String>,
     identity_conversations: HashMap<String, String>,
@@ -199,6 +199,18 @@ struct PersistedRuntimeWorkIndex<T = HashMap<String, PersistedRuntimeTask>> {
     deleted_role_attempts: HashMap<String, DeletedRoleAttempt>,
     #[serde(default, deserialize_with = "deserialize_deleted_archived_task_ids")]
     deleted_archived_task_ids: HashMap<String, i64>,
+}
+
+#[derive(Serialize)]
+struct PersistedIndexMetadata<'a> {
+    version: u64,
+    workspaces: &'a HashMap<String, RuntimeWorkspaceLink>,
+    issue_conversations: &'a HashMap<String, String>,
+    identity_conversations: &'a HashMap<String, String>,
+    identity_conversation_instances: &'a HashMap<String, String>,
+    deleted_issue_wakeups: &'a HashMap<String, Vec<String>>,
+    deleted_role_attempts: &'a HashMap<String, DeletedRoleAttempt>,
+    deleted_archived_task_ids: &'a HashMap<String, i64>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -1115,21 +1127,8 @@ fn read_persisted_index_from_path(index_path: &Path) -> PersistedRuntimeWorkInde
 }
 
 fn persisted_index_into_runtime(persisted: PersistedRuntimeWorkIndex) -> RuntimeWorkIndex {
-    let mut index = RuntimeWorkIndex {
-        version: persisted.version,
-        workspace_tasks: BTreeMap::new(),
-        role_children: BTreeMap::new(),
-        tasks: IndexedTasks::default(),
-        workspaces: persisted.workspaces,
-        issue_conversations: persisted.issue_conversations,
-        identity_conversations: persisted.identity_conversations,
-        identity_conversation_instances: persisted.identity_conversation_instances,
-        deleted_issue_wakeups: persisted.deleted_issue_wakeups,
-        deleted_role_attempts: persisted.deleted_role_attempts,
-        deleted_archived_task_ids: persisted.deleted_archived_task_ids,
-    };
-    index.tasks.merge(persisted.tasks);
-    index.rebuild_task_indexes();
+    let mut index = RuntimeWorkIndex::default();
+    merge_persisted_index(&mut index, persisted);
     index
 }
 
@@ -1149,17 +1148,23 @@ fn merge_persisted_index(current: &mut RuntimeWorkIndex, persisted: PersistedRun
 fn serialize_index(index: &mut RuntimeWorkIndex) -> Result<Vec<u8>, serde_json::Error> {
     let mut deleted_archived_task_ids = index.deleted_archived_task_ids.clone();
     prune_deleted_archived_task_ids(&mut deleted_archived_task_ids, current_time_ms());
-    serde_json::to_vec(&PersistedRuntimeWorkIndex {
+    let mut payload = serde_json::to_vec(&PersistedIndexMetadata {
         version: INDEX_VERSION,
-        tasks: index.tasks.encoded()?,
-        workspaces: index.workspaces.clone(),
-        issue_conversations: index.issue_conversations.clone(),
-        identity_conversations: index.identity_conversations.clone(),
-        identity_conversation_instances: index.identity_conversation_instances.clone(),
-        deleted_issue_wakeups: index.deleted_issue_wakeups.clone(),
-        deleted_role_attempts: index.deleted_role_attempts.clone(),
-        deleted_archived_task_ids,
-    })
+        workspaces: &index.workspaces,
+        issue_conversations: &index.issue_conversations,
+        identity_conversations: &index.identity_conversations,
+        identity_conversation_instances: &index.identity_conversation_instances,
+        deleted_issue_wakeups: &index.deleted_issue_wakeups,
+        deleted_role_attempts: &index.deleted_role_attempts,
+        deleted_archived_task_ids: &deleted_archived_task_ids,
+    })?;
+    // Append the tasks member to the serialized metadata object. Task entries
+    // already include their escaped JSON keys and serialized values.
+    payload.pop();
+    payload.extend_from_slice(b",\"tasks\":");
+    index.tasks.write_encoded(&mut payload)?;
+    payload.push(b'}');
+    Ok(payload)
 }
 
 fn index_file_signature(index_path: &Path) -> Option<IndexFileSignature> {

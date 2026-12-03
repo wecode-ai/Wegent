@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use serde_json::value::{to_raw_value, RawValue};
 
 // A snapshot is one atomic file, but unchanged task records need encoding only once.
 // All mutable access to a link invalidates its persisted representation.
@@ -12,7 +11,7 @@ use serde_json::value::{to_raw_value, RawValue};
 pub(super) struct IndexedTasks {
     links: HashMap<String, RuntimeTaskLink>,
     #[serde(skip)]
-    encoded: HashMap<String, Box<RawValue>>,
+    encoded: HashMap<String, Vec<u8>>,
 }
 
 impl std::ops::Deref for IndexedTasks {
@@ -51,13 +50,23 @@ impl IndexedTasks {
         }
     }
 
-    pub(super) fn encoded(&mut self) -> serde_json::Result<&HashMap<String, Box<RawValue>>> {
-        for (id, task) in &self.links {
-            if !self.encoded.contains_key(id) {
-                let raw = to_raw_value(&PersistedRuntimeTask::from_runtime(task))?;
-                self.encoded.insert(id.clone(), raw);
+    pub(super) fn write_encoded(&mut self, output: &mut Vec<u8>) -> serde_json::Result<()> {
+        output.push(b'{');
+        for (position, (id, task)) in self.links.iter().enumerate() {
+            if position != 0 {
+                output.push(b',');
             }
+            if let Some(entry) = self.encoded.get(id) {
+                output.extend_from_slice(entry);
+                continue;
+            }
+            let mut entry = serde_json::to_vec(id)?;
+            entry.push(b':');
+            serde_json::to_writer(&mut entry, &PersistedRuntimeTask::from_runtime(task))?;
+            output.extend_from_slice(&entry);
+            self.encoded.insert(id.clone(), entry);
         }
-        Ok(&self.encoded)
+        output.push(b'}');
+        Ok(())
     }
 }
