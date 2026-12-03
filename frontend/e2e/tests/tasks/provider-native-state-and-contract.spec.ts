@@ -21,6 +21,7 @@ import {
   deleteProviderNativeResources,
   extractExternalKnowledgeRefs,
   extractTaskAnswer,
+  getEmptyMcpToolLists,
   getMcpCalls,
   getScenarioModelBodies,
   getTask,
@@ -152,16 +153,11 @@ test.describe('Provider-native binding state and contracts', () => {
     request,
   }) => {
     const prompt = '构建一个测试用的钉钉文档'
-    await configureDingTalkService(
-      request,
-      resources.token,
-      'docs',
-      true,
-      '/unavailable-personal-mcp'
-    )
+    await configureDingTalkService(request, resources.token, 'docs', true, '/mcp?service=empty')
     await scenario(request, prompt, [{ responseContent: 'The model must not write this reply.' }])
 
     const task = await sendCurrentTask(page, request, prompt)
+    expect(await getEmptyMcpToolLists(request)).toBeGreaterThan(0)
     const action = page.getByRole('link', { name: '授权钉钉文档', exact: true })
     const href = 'wegent://modal/connector-oauth?slug=dingtalk_docs'
     expect(extractTaskAnswer(task)).toContain(href)

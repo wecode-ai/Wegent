@@ -409,6 +409,14 @@ export async function getMcpCalls(request: APIRequestContext): Promise<RecordedP
   return (await response.json()) as RecordedProviderCall[]
 }
 
+export async function getEmptyMcpToolLists(request: APIRequestContext): Promise<number> {
+  const response = await request.get(
+    `${executorRequestMockUrl(request, PROVIDER_NATIVE_MOCK_URL)}/mcp-control/empty-tool-lists`
+  )
+  expect(response.status(), await response.text()).toBe(200)
+  return (await response.json()) as number
+}
+
 export async function waitForTaskTerminal(
   token: string,
   taskId: number,
