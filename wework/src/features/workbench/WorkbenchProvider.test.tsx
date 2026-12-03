@@ -9069,6 +9069,12 @@ describe('WorkbenchProvider runtime tasks', () => {
           config: { weworkModelKind: 'codex-provider', ui: { family: 'codex-provider' } },
         })
       )
+      models.push({
+        name: 'company-model',
+        type: 'public',
+        provider: 'cloud',
+        resourceUserId: 0,
+      })
       const services = createWorkbenchServices({
         getLocalRuntimeSidebarIdentity: createLocalSidebarIdentityMock(),
         deviceApi: {
@@ -9212,13 +9218,13 @@ describe('WorkbenchProvider runtime tasks', () => {
       }
       await userEvent.click(await screen.findByText('select defaults project'))
       await waitFor(() =>
-        expect(screen.getByTestId('saved-default-model')).toHaveTextContent('global-model')
+        expect(screen.getByTestId('saved-default-model')).toHaveTextContent('company-model')
       )
       await userEvent.click(screen.getByText('save defaults'))
       await waitFor(() =>
         expect(screen.getByTestId('saved-default-result')).not.toHaveTextContent('saving')
       )
-      expect(screen.getByTestId('saved-default-model')).toHaveTextContent('global-model')
+      expect(screen.getByTestId('saved-default-model')).toHaveTextContent('company-model')
       const openQuickPhrases = async () => {
         await userEvent.click(screen.getByTestId('quick-phrase-button'))
         const search = await screen.findByTestId('quick-phrase-search-input')
@@ -9498,6 +9504,9 @@ describe('WorkbenchProvider runtime tasks', () => {
     ]
     const updateCurrentUser = vi.fn().mockResolvedValue({})
     const services = createWorkbenchServices({
+      deviceApi: {
+        listDevices: vi.fn().mockResolvedValue([createDevice({ device_type: 'local' })]),
+      } as WorkbenchServices['deviceApi'],
       modelApi: {
         listModels: vi.fn().mockResolvedValue({ data: models }),
       },
@@ -9563,6 +9572,9 @@ describe('WorkbenchProvider runtime tasks', () => {
       })),
     })
     const services = createWorkbenchServices({
+      deviceApi: {
+        listDevices: vi.fn().mockResolvedValue([createDevice({ device_type: 'local' })]),
+      } as WorkbenchServices['deviceApi'],
       modelApi: {
         listModels: vi.fn().mockResolvedValue({
           data: [
@@ -10515,9 +10527,9 @@ describe('WorkbenchProvider runtime tasks', () => {
           data: [
             {
               name: 'global-model',
-              type: 'runtime',
-              provider: 'local',
-              config: { weworkModelKind: 'codex-provider' },
+              type: 'public',
+              provider: 'cloud',
+              resourceUserId: 0,
             },
           ],
         }),

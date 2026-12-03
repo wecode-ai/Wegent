@@ -1,12 +1,21 @@
 import type { ChatStreamHandlers, ChatStartPayload } from '@wegent/chat-core/runtime-stream-types'
+import type { ChatBlock } from '@wegent/chat-core/runtime'
 import {
   findModelForSelection,
   modelSelectionFromRuntimeHandle,
 } from '@wegent/chat-core/runtime-model-selection'
 import type { ModelSelectionConfig } from '@/types/api'
+import type { RecentRuntimeModelSource } from './remoteModelDefaults'
 import type { WorkbenchServices } from './workbenchServices'
 
 type Turn = Pick<ChatStartPayload, 'deviceId' | 'taskId' | 'subtaskId'>
+type PendingResponse = {
+  selection: ModelSelectionConfig | null
+  respondedAt?: number
+  lookup?: Promise<boolean>
+}
+
+const pendingByAccount = new WeakMap<RecentRuntimeModelSource, Map<string, PendingResponse>>()
 
 function turnKey(turn: Turn): string | undefined {
   return turn.taskId && turn.subtaskId
@@ -14,63 +23,94 @@ function turnKey(turn: Turn): string | undefined {
     : undefined
 }
 
-/** Observe only interactive turns and record the first model response once. */
+function isModelOutput(block: ChatBlock): boolean {
+  return block.type === 'tool'
+    ? Boolean(block.tool_name)
+    : (block.type === 'text' || block.type === 'thinking') && Boolean(block.content)
+}
+
+/** Observe only interactive turns that produce model output. */
 export function observeRecentRuntimeModels(
   services: Pick<WorkbenchServices, 'modelApi' | 'recentRuntimeModel'>,
   active: () => boolean
 ): ChatStreamHandlers {
   const history = services.recentRuntimeModel
   if (!history) return {}
-  const pending = new Map<string, ModelSelectionConfig | null>()
-  const take = (turn: Turn, selection?: ModelSelectionConfig | null) => {
-    const key = turnKey(turn)
-    if (!key || !pending.has(key) || !active()) return
-    const actual = selection ?? pending.get(key)
-    if (!actual) return
-    pending.delete(key)
-    const usedAt = Date.now()
-    void services.modelApi
-      .listModels()
-      .then(({ data }) => {
-        const model = findModelForSelection(data, actual)
-        if (model && active()) history.record(model, usedAt)
-      })
-      .catch(error => {
-        console.warn('[Wework] Could not resolve the model used by this turn', error)
-      })
+  const pending = pendingByAccount.get(history) ?? new Map<string, PendingResponse>()
+  pendingByAccount.set(history, pending)
+
+  const resolve = async (response: PendingResponse, usedAt: number) => {
+    const { data } = await services.modelApi.listModels()
+    const model = findModelForSelection(data, response.selection)
+    if (!model || !active()) return false
+    history.record(model, usedAt)
+    return true
   }
-  const remove = (turn: Turn) => {
+
+  const take = (turn: Turn, hasOutput: boolean, terminal?: Pick<ChatStartPayload, 'task'>) => {
+    if (!active()) return
     const key = turnKey(turn)
-    if (key) pending.delete(key)
+    const response = key ? pending.get(key) : undefined
+    if (!key || !response) return
+    if (hasOutput) response.respondedAt ??= Date.now()
+    const usedAt = response.respondedAt
+    if (terminal) {
+      response.selection =
+        terminal.task?.modelSelection ??
+        modelSelectionFromRuntimeHandle(terminal.task?.runtimeHandle) ??
+        response.selection
+      pending.delete(key)
+      if (usedAt && response.selection) {
+        void (response.lookup ?? Promise.resolve(false))
+          .then(recorded => recorded || resolve(response, usedAt))
+          .catch(error => {
+            console.warn('[Wework] Could not resolve the model used by this turn', error)
+          })
+      }
+    } else if (usedAt && response.selection && !response.lookup) {
+      response.lookup = resolve(response, usedAt).catch(() => false)
+    }
   }
+
   return {
     onChatStart(turn) {
-      if (!active() || !turn.clientUserMessageId || turn.runtimeGeneratedUserMessage) return
+      if (
+        !active() ||
+        !history.isInteractiveMessage(turn.clientUserMessageId) ||
+        turn.runtimeGeneratedUserMessage
+      )
+        return
       const key = turnKey(turn)
-      if (key)
-        pending.set(
-          key,
-          turn.task?.modelSelection ?? modelSelectionFromRuntimeHandle(turn.task?.runtimeHandle)
-        )
+      if (!key) return
+      const next =
+        turn.task?.modelSelection ?? modelSelectionFromRuntimeHandle(turn.task?.runtimeHandle)
+      const response = pending.get(key)
+      if (response) response.selection = next ?? response.selection
+      else {
+        if (pending.size >= 200) {
+          const oldest = pending.keys().next().value
+          if (oldest) pending.delete(oldest)
+        }
+        pending.set(key, { selection: next })
+      }
     },
     onChatChunk(turn) {
-      if (
-        turn.content ||
-        turn.result?.reasoningChunk ||
-        turn.result?.blocks?.some(block => block.type === 'tool')
-      )
-        take(turn)
+      if (turn.content || turn.result?.reasoningChunk || turn.result?.blocks?.some(isModelOutput)) {
+        take(turn, true)
+      }
     },
     onBlockCreated(turn) {
-      if (['text', 'thinking', 'tool'].includes(turn.block.type)) take(turn)
+      if (isModelOutput(turn.block)) take(turn, true)
+    },
+    onBlockUpdated(turn) {
+      if (turn.content || turn.contentDelta || turn.toolInput || turn.toolOutput) take(turn, true)
     },
     onChatDone(turn) {
-      take(
-        turn,
-        turn.task?.modelSelection ?? modelSelectionFromRuntimeHandle(turn.task?.runtimeHandle)
-      )
-      remove(turn)
+      take(turn, Boolean(turn.result.value || turn.result.blocks?.some(isModelOutput)), turn)
     },
-    onChatError: remove,
+    onChatError(turn) {
+      const key = turnKey(turn)
+      if (key) pending.delete(key)
+    },
   }
 }

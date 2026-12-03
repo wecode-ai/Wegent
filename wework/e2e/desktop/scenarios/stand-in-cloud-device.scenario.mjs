@@ -461,6 +461,7 @@ export function createDesktopScenario({
       cloud = value
     },
     prepareRemoteEnvironment: support.prepareEnvironment,
+    prepareCloud: support.prepareCloud,
     prepareApp: peerClient.prepareApp,
     async cleanup() {
       for (const { response } of heldTurns.values()) response.end()

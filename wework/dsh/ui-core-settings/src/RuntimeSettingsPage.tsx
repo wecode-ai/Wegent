@@ -14,7 +14,9 @@ import { MenuSelect } from '@/components/common/MenuSelect'
 import { CloudTodoModal } from '@/features/todo/CloudTodoModal'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
-import { isSupportedModelFamily } from '@/lib/model-ui'
+import { getDefaultModelOptions, isSupportedModelFamily, modelSelectionKey } from '@/lib/model-ui'
+import { modelSelectionIdentityOptions } from '@/features/workbench/runtimeModelSelection'
+import { useRemoteModelCatalog } from '@/features/workbench/useRemoteModelCatalog'
 import {
   remoteDefaultModel,
   usesRemoteModelDefaults,
@@ -37,6 +39,7 @@ interface RuntimeSettingsPageProps {
   deviceApi?: Pick<NonNullable<WorkbenchServices['deviceApi']>, 'listDevices'>
   modelApi?: Pick<NonNullable<WorkbenchServices['modelApi']>, 'listModels'>
   recentRuntimeModel?: WorkbenchServices['recentRuntimeModel']
+  standInApi?: Pick<NonNullable<WorkbenchServices['standInApi']>, 'catalog'>
 }
 
 function createRuntimeSettingsResources({
@@ -81,7 +84,8 @@ export function RuntimeSettingsPage(props: RuntimeSettingsPageProps) {
     source.deliveryApi !== props.deliveryApi ||
     source.deviceApi !== props.deviceApi ||
     source.modelApi !== props.modelApi ||
-    source.recentRuntimeModel !== props.recentRuntimeModel
+    source.recentRuntimeModel !== props.recentRuntimeModel ||
+    source.standInApi !== props.standInApi
   ) {
     setSource({ ...props, revision: source.revision + 1 })
   }
@@ -162,20 +166,30 @@ function RuntimeSettingsContent(
       ? 'cloud'
       : 'local'
   const recentModel = useRecentRuntimeModel(props.recentRuntimeModel)
+  const remote = usesRemoteModelDefaults(selectedDevice)
+  const remoteCatalog = useRemoteModelCatalog(
+    props.standInApi,
+    deviceId,
+    recentModel,
+    creating && remote
+  )
+  const nativeKeys = new Set((remoteCatalog.data ?? []).map(modelSelectionKey))
   const eligibleModels = models.filter(
-    candidate => environment === 'local' || candidate.type !== 'runtime'
+    candidate =>
+      environment === 'local' ||
+      candidate.type !== 'runtime' ||
+      nativeKeys.has(modelSelectionKey(candidate))
   )
   const modelOptions = eligibleModels.map(candidate => ({
-    value: candidate.name,
+    value: modelSelectionKey(candidate),
     label: candidate.name,
   }))
-  const preferredModel = usesRemoteModelDefaults(selectedDevice)
-    ? remoteDefaultModel(eligibleModels, recentModel)?.name
-    : modelOptions[0]?.value
-  const model =
-    modelDraft !== null && modelOptions.some(option => option.value === modelDraft)
-      ? modelDraft
-      : (preferredModel ?? '')
+  const preferredModel = remote
+    ? remoteDefaultModel(eligibleModels, recentModel, remoteCatalog.data)
+    : eligibleModels[0]
+  const selectedModel =
+    eligibleModels.find(candidate => modelSelectionKey(candidate) === modelDraft) ?? preferredModel
+  const model = selectedModel ? modelSelectionKey(selectedModel) : ''
   const profileOptions = profiles.map(profile => ({ value: profile.id, label: profile.name }))
 
   const openCreate = () => {
@@ -187,13 +201,18 @@ function RuntimeSettingsContent(
   }
 
   const create = async () => {
-    if (!name.trim() || !deviceId || !model) return
+    if (!name.trim() || !deviceId || !selectedModel) return
     await perform('create', async () => {
       await runtimeProfileApi.create({
         name: name.trim(),
         executionEnvironment: environment,
         executionDeviceId: deviceId,
-        model,
+        model: selectedModel.name,
+        modelType: selectedModel.type,
+        modelOptions: {
+          ...getDefaultModelOptions(selectedModel),
+          ...modelSelectionIdentityOptions(selectedModel),
+        },
       })
       if (!resources.profiles.hasSubscribers()) return
       setCreating(false)

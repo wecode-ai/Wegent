@@ -149,10 +149,13 @@ export function deriveWorkbenchModelSelection(
 ) {
   const selectedModel = snapshot.selectedModelByScope[scopeKey] ?? null
   const selectedModelOptions = snapshot.selectedModelOptionsByScope[scopeKey] ?? EMPTY_MODEL_OPTIONS
+  const suggestedDefault = recomputeAutomaticSelection ? defaultSelectionConfig?.(models) : null
   const currentDefaultModel =
     !selectionConfig?.modelName &&
     selectedModel &&
-    (!recomputeAutomaticSelection || snapshot.locallySelectedReplacementByScope[scopeKey])
+    (!recomputeAutomaticSelection ||
+      snapshot.locallySelectedReplacementByScope[scopeKey] ||
+      findModelForSelection([selectedModel], suggestedDefault))
       ? models.find(model => isSameModelSelection(model, selectedModel))
       : null
   const resolvedSelectionConfig =
@@ -161,7 +164,9 @@ export function deriveWorkbenchModelSelection(
       ? selectionConfig
       : currentDefaultModel
         ? toSelectionConfig(currentDefaultModel, selectedModelOptions)
-        : (defaultSelectionConfig?.(models) ?? selectionConfig ?? null)
+        : ((recomputeAutomaticSelection ? suggestedDefault : defaultSelectionConfig?.(models)) ??
+          selectionConfig ??
+          null)
   const commandApproval = selectionConfig?.options?.[RUNTIME_COMMAND_APPROVAL_OPTION]
   const effectiveSelectionConfig =
     commandApproval !== undefined &&

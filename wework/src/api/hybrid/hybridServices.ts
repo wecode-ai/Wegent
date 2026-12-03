@@ -145,7 +145,6 @@ export interface HybridWorkbenchServicesOptions {
   socketPath: string
   token: string
   user: User
-  recentModelAccount?: User | null
 }
 
 function runtimeAddressDebug(address: RuntimeTaskAddress): Record<string, unknown> {
@@ -420,10 +419,7 @@ export function createHybridWorkbenchServices(
     transportKind: 'backend-relay',
     runtimeIpc: cloudRuntimeIpc,
   })
-  const recentRuntimeModel = recentRuntimeModelForAccount(
-    options.recentModelAccount ?? options.user,
-    cloudServices.userApi
-  )
+  const recentRuntimeModel = recentRuntimeModelForAccount(options.user, cloudServices.userApi)
   const cloudModelGateway = {
     baseUrl: `${options.apiBaseUrl.replace(/\/+$/, '')}/runtime-work/llm-responses-proxy`,
     apiKey: options.token,
@@ -1268,6 +1264,9 @@ export function createHybridWorkbenchServices(
       return routeByAddress(data.address).revertRuntimeFileChanges(data)
     },
     sendRuntimeMessage(data: RuntimeSendRequest) {
+      if (!data.requestUserInputResponse && !data.request_user_input_response) {
+        recentRuntimeModel?.trackInteractiveMessage(data.clientUserMessageId)
+      }
       if (
         isLocalDeviceId(data.address.deviceId) &&
         (data.origin?.projectStore === 'local' ||
@@ -1279,6 +1278,7 @@ export function createHybridWorkbenchServices(
       return routeByAddress(data.address).sendRuntimeMessage(data)
     },
     interruptAndSendRuntimeMessage(data) {
+      recentRuntimeModel?.trackInteractiveMessage(data.clientUserMessageId)
       if (
         isLocalDeviceId(data.address.deviceId) &&
         (data.origin?.projectStore === 'local' ||
@@ -1545,6 +1545,7 @@ export function createHybridWorkbenchServices(
       data: RuntimeTaskCreateRequest,
       ...dispatchHooks: [beforeDispatch?: () => Promise<void>]
     ) {
+      recentRuntimeModel?.trackInteractiveMessage(data.clientUserMessageId)
       if (data.origin?.projectStore === 'local') {
         return localProjectServices.runtimeWorkApi!.createRuntimeTask(data, ...dispatchHooks)
       }
@@ -1969,6 +1970,9 @@ export function createHybridWorkbenchServices(
         message,
         options
       ) {
+        if (message && typeof options?.clientUserMessageId === 'string') {
+          recentRuntimeModel?.trackInteractiveMessage(options.clientUserMessageId)
+        }
         return (await standInApiForDevice(deviceId)).projectConversation(
           userId,
           deviceId,
@@ -2106,6 +2110,9 @@ export function createHybridWorkbenchServices(
         )
       },
       async conversation(userId, deviceId, message, roleId, options) {
+        if (message && typeof options?.clientUserMessageId === 'string') {
+          recentRuntimeModel?.trackInteractiveMessage(options.clientUserMessageId)
+        }
         return (await standInApiForDevice(deviceId)).conversation(
           userId,
           deviceId,

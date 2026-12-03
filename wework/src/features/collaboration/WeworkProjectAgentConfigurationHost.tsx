@@ -122,6 +122,7 @@ export function createWeworkProjectAgentConfigurationHost(
             const [environments, models] = await Promise.all([
               cloud ? cloud.listEnvironments(projectId) : localAgentApi.listRunnerEnvironments(),
               cloud ? cloud.listModels() : localAgentApi.listModels(),
+              cloud ? personal?.recentRuntimeModel?.refresh() : undefined,
             ])
             const current = context?.environmentId
               ? environments.find(item => item.id === context.environmentId)

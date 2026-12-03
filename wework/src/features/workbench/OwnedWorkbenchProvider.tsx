@@ -44,6 +44,7 @@ import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
 import { findWorkbenchDevice, getActiveWorkbenchDeviceId } from '@/lib/workbench-device'
 import { worktreeWorkspaceDeviceId } from '@/lib/worktree-availability'
 import { remoteDefaultModelSelection, usesRemoteModelDefaults } from './remoteModelDefaults'
+import { useRemoteModelCatalog } from './useRemoteModelCatalog'
 import { useRecentRuntimeModel } from './useRecentRuntimeModel'
 import { normalizeAiModelId } from '@/telemetry/modelCatalog'
 import type { LocalDeviceApp, PluginPathComponent, RuntimeTaskAddress, User } from '@/types/api'
@@ -432,6 +433,12 @@ export function OwnedWorkbenchProvider({
     !state.currentRuntimeTask &&
     usesRemoteModelDefaults(findWorkbenchDevice(state.devices, draftDeviceId ?? ''))
   const recentRuntimeModel = useRecentRuntimeModel(resolvedServices.recentRuntimeModel)
+  const draftRemoteCatalog = useRemoteModelCatalog(
+    resolvedServices.standInApi,
+    draftDeviceId,
+    recentRuntimeModel,
+    remoteModelPolicy && !projectModelSelection
+  )
   const modelSelectionConfig = useMemo(() => {
     if (state.currentRuntimeTask) {
       return (
@@ -460,9 +467,9 @@ export function OwnedWorkbenchProvider({
   const defaultModelSelectionConfig = useCallback(
     (models: import('@/types/api').UnifiedModel[]) =>
       remoteModelPolicy
-        ? remoteDefaultModelSelection(models, recentRuntimeModel)
+        ? remoteDefaultModelSelection(models, recentRuntimeModel, draftRemoteCatalog.data)
         : defaultNewChatModelSelection(models),
-    [remoteModelPolicy, recentRuntimeModel]
+    [remoteModelPolicy, recentRuntimeModel, draftRemoteCatalog.data]
   )
   const persistNewChatModelSelection = usePersistNewChatModelSelection({
     latestUserPreferencesRef,
@@ -499,7 +506,9 @@ export function OwnedWorkbenchProvider({
     selectionConfig: modelSelectionConfig,
     defaultSelectionConfig: defaultModelSelectionConfig,
     fallbackWhenConfiguredModelUnavailable: !state.currentRuntimeTask,
-    selectionReady: !state.isBootstrapping,
+    selectionReady:
+      !state.isBootstrapping &&
+      (!remoteModelPolicy || !!projectModelSelection || draftRemoteCatalog.status !== 'loading'),
     onSelectionChange: persistNewChatModelSelection,
     onScopedCommandApprovalChange: persistNewChatCommandApproval,
     onSelectionBlocked: handleBlockedModelSelection,

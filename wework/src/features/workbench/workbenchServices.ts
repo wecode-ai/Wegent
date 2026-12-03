@@ -346,7 +346,6 @@ interface CloudConnectionServicesSnapshot {
   socketPath?: string
   token: string | null
   user?: User
-  recentModelAccount?: User | null
 }
 
 export function createExecutorClientForWorkbenchServices(
@@ -391,7 +390,6 @@ export function createDefaultWorkbenchServices(
         socketPath: cloudConnection.socketPath,
         token: cloudConnection.token,
         user: cloudConnection.user,
-        recentModelAccount: cloudConnection.recentModelAccount,
       })
     }
     return createLocalAppServices({ user: cloudConnection?.user })

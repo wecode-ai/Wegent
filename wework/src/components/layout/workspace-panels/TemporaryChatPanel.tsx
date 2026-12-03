@@ -20,10 +20,13 @@ import {
   remoteDefaultModel,
   usesRemoteModelDefaults,
 } from '@/features/workbench/remoteModelDefaults'
+import { useRemoteModelCatalog } from '@/features/workbench/useRemoteModelCatalog'
 import { useRecentRuntimeModel } from '@/features/workbench/useRecentRuntimeModel'
 import { findProjectDeviceWorkspace } from '@/features/workbench/workbenchRuntimeHelpers'
 import { getActiveWorkbenchDeviceId } from '@/lib/workbench-device'
 import { worktreeWorkspaceDeviceId } from '@/lib/worktree-availability'
+import { runtimeProjectUiId } from '@/lib/runtime-project'
+import { isDeviceRuntimeProject } from '@/lib/runtime-project-state'
 import { modelSelectionKey } from '@wegent/collaboration/controls/model-ui'
 import { useStandInActiveModelProvider } from './useStandInActiveModelProvider'
 import { StandInNotificationPrompt } from '@/features/todo/StandInNotificationPrompt'
@@ -322,13 +325,31 @@ export function TemporaryChatPanel({
     })
   const remoteDraft =
     !address && usesRemoteModelDefaults(findWorkbenchDevice(state.devices, draftDeviceId))
+  const remoteCatalog = useRemoteModelCatalog(
+    services.standInApi,
+    draftDeviceId,
+    recentModel,
+    remoteDraft
+  )
+  const draftProject =
+    currentProject &&
+    state.runtimeWork?.projects.find(item => runtimeProjectUiId(item.project) === currentProject.id)
+      ?.project
+  const projectModel =
+    draftProject && isDeviceRuntimeProject(draftProject)
+      ? draftProject.aiSettings?.modelSelection
+      : undefined
   const automaticModel = remoteDraft
-    ? remoteDefaultModel(projectChat.models, recentModel)
+    ? projectModel?.modelName
+      ? findModelForSelection(projectChat.models, projectModel)
+      : remoteDefaultModel(projectChat.models, recentModel, remoteCatalog.data)
     : projectChat.selectedModel
   const draftSelectedModel = draftModel ? draftModel.model : automaticModel
   const draftSelectedOptions =
     draftModel?.options ??
-    (remoteDraft ? getDefaultModelOptions(automaticModel) : projectChat.selectedModelOptions)
+    (remoteDraft
+      ? { ...getDefaultModelOptions(automaticModel), ...projectModel?.options }
+      : projectChat.selectedModelOptions)
   const taskModelIdentityPending = modelControls
     ? modelControls.loading ||
       Boolean(modelControls.unavailable) ||
@@ -732,7 +753,8 @@ export function TemporaryChatPanel({
         captureAttachmentsForScope: attachmentSelection.captureAttachmentsForScope,
         instanceId,
         selectedModelFields,
-        temporaryExecutionModel: draftModel || modelControls ? selectedModelFields : undefined,
+        temporaryExecutionModel:
+          draftModel || modelControls || remoteDraft ? selectedModelFields : undefined,
         runtimeContext,
         sendQueuedMessageAsGuidance,
         sendRuntimePaneMessage,

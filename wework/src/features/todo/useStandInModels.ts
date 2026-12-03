@@ -199,12 +199,8 @@ export function useStandInModels(
     [active, readyCatalog]
   )
   const defaults = entries.filter(entry => entry.isDefault)
-  const preferred = remote
-    ? remoteDefaultModel(
-        entries.map(entry => entry.model),
-        recent
-      )
-    : null
+  const availableModels = entries.map(entry => entry.model)
+  const preferred = remote ? remoteDefaultModel(availableModels, recent, availableModels) : null
   const defaultIdentity = remote
     ? (entries.find(entry => entry.model === preferred)?.identity ?? null)
     : defaults.length === 1

@@ -26,7 +26,8 @@ import type {
   AutomationSource,
 } from '@/types/automation'
 import { SearchableSelect } from '@wegent/collaboration/controls/SearchableSelect'
-import { getModelDisplayLabel } from '@wegent/collaboration/controls/model-ui'
+import { getModelDisplayLabel, modelSelectionKey } from '@wegent/collaboration/controls/model-ui'
+import { findModelForSelection } from '@wegent/chat-core/runtime-model-selection'
 import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Textarea'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { useFocusRequest } from '@wegent/collaboration/dom-events'
@@ -141,11 +142,19 @@ export function AutomationDetailWorkspace({
       : !isCloudDevice(device) && !isRemoteDevice(device)
   )
   const reasoning = draft.modelOptions.reasoningEffort ?? 'medium'
-  const catalogModel = models.find(
-    model =>
-      model.type === draft.modelType &&
-      (model.name === draft.modelId || (model.modelId ?? model.name) === draft.modelId)
-  )
+  const configuredModel = {
+    modelName: draft.modelId,
+    modelType: draft.modelType as UnifiedModel['type'],
+    options: draft.modelOptions,
+  }
+  const catalogModel =
+    findModelForSelection(models, configuredModel) ??
+    models.find(
+      model =>
+        model.type === draft.modelType &&
+        model.modelId === draft.modelId &&
+        Boolean(findModelForSelection([{ ...model, name: draft.modelId }], configuredModel))
+    )
   // A saved automation keeps its model reference after the admin hides that
   // model from new selections. Show the persisted identity instead of
   // pretending the automation is on "automatic".
@@ -159,16 +168,11 @@ export function AutomationDetailWorkspace({
           type: draft.modelType as UnifiedModel['type'],
         } as UnifiedModel)
       : undefined)
-  const selectedModelValue = selectedModel
-    ? `${selectedModel.type}:${selectedModel.modelId ?? selectedModel.name}`
-    : ''
-  const modelSelectOptions = models.map(model => {
-    const modelId = model.modelId ?? model.name
-    return {
-      value: `${model.type}:${modelId}`,
-      label: getModelDisplayLabel(model),
-    }
-  })
+  const selectedModelValue = selectedModel ? modelSelectionKey(selectedModel) : ''
+  const modelSelectOptions = models.map(model => ({
+    value: modelSelectionKey(model),
+    label: getModelDisplayLabel(model),
+  }))
   if (!catalogModel && selectedModel) {
     modelSelectOptions.unshift({
       value: selectedModelValue,
@@ -479,13 +483,9 @@ export function AutomationDetailWorkspace({
                       value={selectedModelValue}
                       onChange={value => {
                         if (!catalogModel && selectedModel && value === selectedModelValue) return
-                        const [modelType, ...modelIdParts] = value.split(':')
-                        const modelId = modelIdParts.join(':')
                         const nextModel =
-                          models.find(
-                            model =>
-                              model.type === modelType && (model.modelId ?? model.name) === modelId
-                          ) ?? (value === selectedModelValue ? selectedModel : undefined)
+                          models.find(model => modelSelectionKey(model) === value) ??
+                          (value === selectedModelValue ? selectedModel : undefined)
                         onModelChange(nextModel ?? null)
                       }}
                       options={[

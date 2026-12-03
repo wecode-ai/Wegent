@@ -43,7 +43,7 @@ async function readModelDialog() {
             focusedInside: dialog.contains(document.activeElement),
             focusedIndex: focusable.indexOf(document.activeElement),
             focusable: focusable.map(selector),
-            radios: radios.map(element => ({ selector: selector(element), checked: element.getAttribute('aria-checked') === 'true', tabIndex: element.tabIndex,
+            radios: radios.map(element => ({ selector: selector(element), testId: element.dataset.testid, checked: element.getAttribute('aria-checked') === 'true', tabIndex: element.tabIndex,
               preset: element.hasAttribute('data-model-preset') })) }
         })()`,
       },
@@ -108,7 +108,11 @@ export async function verifyModelDialogKeyboard(control, configuration) {
   )
   const next = state.radios[(current + 1) % state.radios.length]
   await control.command('nativePress', state.radios[current].selector, { key: 'ArrowDown' })
-  await control.command('waitFor', `${next.selector}[aria-checked="true"]`, {})
+  // Selecting a model with adjustable reasoning opens its simple panel.
+  state = await openAdvancedModels(control)
+  const selected = state.radios.find(radio => radio.checked)
+  assert.ok(selected, 'ArrowDown must select a model')
+  assert.equal(selected.testId ?? selected.selector, next.testId ?? next.selector)
   await verifyFixedModelRowFocus(control)
   await control.command('nativePress', ':focus', { key: 'Escape' })
   await control.command('waitFor', MENU, { visible: false })

@@ -15,6 +15,7 @@ import {
   type AutomationDraft,
 } from './automationDraft'
 import { remoteDefaultModel } from '@/features/workbench/remoteModelDefaults'
+import { useRemoteModelCatalog } from '@/features/workbench/useRemoteModelCatalog'
 import { useRecentRuntimeModel } from '@/features/workbench/useRecentRuntimeModel'
 import { getDefaultModelOptions } from '@/lib/model-ui'
 import { isSameRuntimeTaskAddress } from '@/features/workbench/workbenchRuntimeHelpers'
@@ -118,14 +119,29 @@ export function AutomationsPage({
   const remoteDraft =
     storedDraft?.source === 'cloud' && storedDraft.conversationMode === 'independent'
   const useRemoteDefault = remoteDraft && !editing && !standInOwner && !storedDraft.modelSelected
+  const remoteCatalog = useRemoteModelCatalog(
+    services.standInApi,
+    storedDraft?.deviceId,
+    recentModel,
+    Boolean(useRemoteDefault)
+  )
   const automaticModel = useRemoteDefault
-    ? remoteDefaultModel(projectChat.models, recentModel)
+    ? remoteDefaultModel(
+        projectChat.models.filter(model => model.runtime?.family !== 'claude_code'),
+        recentModel,
+        remoteCatalog.data?.filter(model => model.runtime?.family === 'codex')
+      )
     : null
   const draft =
     storedDraft && useRemoteDefault
       ? {
           ...storedDraft,
-          ...automationModelFields(automaticModel, getDefaultModelOptions(automaticModel)),
+          ...automationModelFields(automaticModel, {
+            ...getDefaultModelOptions(automaticModel),
+            ...(storedDraft.reasoningOverride && {
+              reasoningEffort: storedDraft.reasoningOverride,
+            }),
+          }),
         }
       : storedDraft
   const {
@@ -295,7 +311,14 @@ export function AutomationsPage({
 
   const updateDraft = <K extends keyof AutomationDraft>(key: K, value: AutomationDraft[K]) => {
     if (key === 'name' || key === 'prompt') setDraftError(null)
-    setDraft(current => (current ? { ...current, [key]: value } : current))
+    setDraft(current => {
+      if (!current) return current
+      if (key === 'modelOptions') {
+        const options = value as AutomationDraft['modelOptions']
+        return { ...current, modelOptions: options, reasoningOverride: options.reasoningEffort }
+      }
+      return { ...current, [key]: value }
+    })
     setDirty(true)
   }
 

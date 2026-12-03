@@ -35,6 +35,26 @@ it('uses the recent exact model only while the target catalog can use it', () =>
   expect(remoteDefaultModel([official, personal], null)).toBeNull()
 })
 
+it('requires a device-specific catalogue before preferring a native model', () => {
+  const native: UnifiedModel = {
+    name: 'shared-name',
+    type: 'runtime',
+    config: { weworkModelKind: 'codex-provider', codexProviderId: 'provider-a' },
+  }
+  const recent = {
+    modelName: native.name,
+    modelType: native.type,
+    options: { codexProviderId: 'provider-a' },
+  }
+  const otherDeviceModel: UnifiedModel = {
+    ...native,
+    config: { ...native.config, codexProviderId: 'provider-b' },
+  }
+  expect(remoteDefaultModel([native, company], recent, [native])).toBe(native)
+  expect(remoteDefaultModel([native, company], recent, [otherDeviceModel])).toBe(company)
+  expect(remoteDefaultModel([native, company], recent)).toBe(company)
+})
+
 it('writes only after an interactive turn produces output, and never records official Codex', async () => {
   const user: User = { id: 2, user_name: 'qa', email: '' }
   const write = vi.fn(async () => user)
@@ -51,21 +71,33 @@ it('writes only after an interactive turn produces output, and never records off
   )
   const turn = { deviceId: 'remote', taskId: 'task', subtaskId: 'turn' }
   const task = { workspacePath: '/work', taskId: 'task', title: 'Task', runtime: 'codex' as const }
+  source.trackInteractiveMessage('user-message')
   stream.onChatStart?.({
     ...turn,
     clientUserMessageId: 'user-message',
     task: { ...task, modelSelection: reference },
   })
   expect(source.getSnapshot()).toBeNull()
-  stream.onBlockCreated?.({ ...turn, block: { id: 'tool', type: 'tool' } })
+  stream.onBlockCreated?.({ ...turn, block: { id: 'text', type: 'text' } })
+  expect(source.getSnapshot()).toBeNull()
+  stream.onChatChunk?.({ ...turn, content: 'actual response' })
   await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1))
   expect(source.getSnapshot()).toMatchObject(reference)
   source.record(official, Date.now() + 1)
   stream.onChatStart?.({
     ...turn,
+    clientUserMessageId: 'schedule-generated-id',
     task: { ...task, modelSelection: { modelName: 'company', modelType: 'public' } },
   })
   stream.onChatChunk?.({ ...turn, content: 'scheduled' })
+  stream.onChatDone?.({ ...turn, result: { value: 'scheduled output' } })
+  source.trackInteractiveMessage('empty-turn')
+  stream.onChatStart?.({
+    ...turn,
+    clientUserMessageId: 'empty-turn',
+    task: { ...task, modelSelection: { modelName: 'company', modelType: 'public' } },
+  })
+  stream.onChatDone?.({ ...turn, result: {} })
   await Promise.resolve()
   expect(source.getSnapshot()).toMatchObject(reference)
   expect(write).toHaveBeenCalledTimes(1)

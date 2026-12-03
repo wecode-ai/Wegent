@@ -773,7 +773,7 @@ export function useWorkbenchProjectActions({
           project,
           message,
           workspaceTarget,
-          createCommitMessageGenerator(services)
+          createCommitMessageGenerator(services, state.devices)
         )
         track('feature_action_completed', { domain: 'git', action: 'commit' })
         return result
@@ -782,7 +782,7 @@ export function useWorkbenchProjectActions({
         throw error
       }
     },
-    [executorClient, services]
+    [executorClient, services, state.devices]
   )
 
   const commitAndPushEnvironmentChanges = useCallback(
@@ -797,7 +797,7 @@ export function useWorkbenchProjectActions({
           project,
           message,
           workspaceTarget,
-          createCommitMessageGenerator(services)
+          createCommitMessageGenerator(services, state.devices)
         )
         track('feature_action_completed', { domain: 'git', action: 'commit_push' })
         return result
@@ -806,7 +806,7 @@ export function useWorkbenchProjectActions({
         throw error
       }
     },
-    [executorClient, services]
+    [executorClient, services, state.devices]
   )
 
   const pushEnvironmentChanges = useCallback(

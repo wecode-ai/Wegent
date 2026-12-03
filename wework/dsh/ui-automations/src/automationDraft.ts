@@ -52,6 +52,7 @@ export interface AutomationDraft {
   notificationPolicy: AutomationNotificationPolicy
   modelId: string
   modelSelected?: boolean
+  reasoningOverride?: string
   modelType: string
   modelOptions: ModelOptions
 }

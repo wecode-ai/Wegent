@@ -67,6 +67,7 @@ export default function CoreSettingsPage({
           deviceApi={services?.deviceApi}
           modelApi={services?.modelApi}
           recentRuntimeModel={services?.recentRuntimeModel}
+          standInApi={services?.standInApi}
         />
       )
     default:

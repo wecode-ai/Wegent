@@ -28,17 +28,23 @@ export function companyDefaultModel(models: UnifiedModel[]): UnifiedModel | null
 
 export function remoteDefaultModel(
   models: UnifiedModel[],
-  recent: ModelSelectionConfig | null | undefined
+  recent: ModelSelectionConfig | null | undefined,
+  confirmedNativeModels: UnifiedModel[] = []
 ): UnifiedModel | null {
   const previous = findModelForSelection(models, recent)
-  return previous && isRemoteModelCandidate(previous) ? previous : companyDefaultModel(models)
+  const available =
+    previous &&
+    isRemoteModelCandidate(previous) &&
+    (previous.type !== 'runtime' || Boolean(findModelForSelection(confirmedNativeModels, recent)))
+  return available ? previous : companyDefaultModel(models)
 }
 
 export function remoteDefaultModelSelection(
   models: UnifiedModel[],
-  recent: ModelSelectionConfig | null | undefined
+  recent: ModelSelectionConfig | null | undefined,
+  confirmedNativeModels?: UnifiedModel[]
 ): ModelSelectionConfig | null {
-  const model = remoteDefaultModel(models, recent)
+  const model = remoteDefaultModel(models, recent, confirmedNativeModels)
   return model
     ? {
         modelName: model.name,
@@ -50,9 +56,11 @@ export function remoteDefaultModelSelection(
 
 export function createRecentRuntimeModelSource(
   initial: RecentRuntimeModel | null | undefined,
-  api: Pick<ReturnType<typeof createUserApi>, 'getCurrentUser' | 'updateCurrentUser'>
+  initialApi: Pick<ReturnType<typeof createUserApi>, 'getCurrentUser' | 'updateCurrentUser'>
 ) {
+  let api = initialApi
   let recent = initial ?? null
+  const interactiveMessages = new Set<string>()
   let read: Promise<void> | undefined
   let writes = Promise.resolve()
   const listeners = new Set<() => void>()
@@ -64,6 +72,21 @@ export function createRecentRuntimeModelSource(
   }
   const source = {
     getSnapshot: () => recent,
+    updateAccount(user: User, refreshedApi?: typeof api) {
+      if (refreshedApi) api = refreshedApi
+      publish(user.preferences?.wework_recent_non_codex_model)
+    },
+    trackInteractiveMessage(id?: string) {
+      if (!id || interactiveMessages.has(id)) return
+      if (interactiveMessages.size >= 500) {
+        const oldest = interactiveMessages.values().next().value
+        if (oldest) interactiveMessages.delete(oldest)
+      }
+      interactiveMessages.add(id)
+    },
+    isInteractiveMessage(id?: string) {
+      return Boolean(id && interactiveMessages.has(id))
+    },
     subscribe(listener: () => void) {
       listeners.add(listener)
       if (listeners.size === 1)
@@ -108,6 +131,13 @@ export function createRecentRuntimeModelSource(
   return source
 }
 
+export function linkRecentRuntimeModelAccount(
+  user?: User | null,
+  source?: RecentRuntimeModelSource
+) {
+  if (user && source) accountSources.set(user, source)
+}
+
 export type RecentRuntimeModelSource = ReturnType<typeof createRecentRuntimeModelSource>
 const accountSources = new WeakMap<User, RecentRuntimeModelSource>()
 
@@ -117,7 +147,11 @@ export function recentRuntimeModelForAccount(
 ) {
   if (!user) return undefined
   const existing = accountSources.get(user)
-  if (existing || !api) return existing
+  if (existing) {
+    if (api) existing.updateAccount(user, api)
+    return existing
+  }
+  if (!api) return undefined
   const source = createRecentRuntimeModelSource(
     user.preferences?.wework_recent_non_codex_model,
     api

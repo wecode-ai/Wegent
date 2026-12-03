@@ -1020,9 +1020,10 @@ export function useWorkbenchRuntimeMessaging({
         (remote
           ? remoteDefaultModel(modelSelection.models, services.recentRuntimeModel?.getSnapshot())
           : resolveAutomaticModel(modelSelection.models))
-      const selectedModelOptions = selected
-        ? (modelSelection.getSelectedModelOptions?.() ?? modelSelection.selectedModelOptions)
-        : getDefaultModelOptions(selectedModel)
+      const selectedModelOptions =
+        selected || !selectedModel
+          ? (modelSelection.getSelectedModelOptions?.() ?? modelSelection.selectedModelOptions)
+          : getDefaultModelOptions(selectedModel)
 
       if (activeProject && projectExecutionMode !== 'current_workspace') {
         const branch = projectWorktreeBranch?.trim()
@@ -1178,15 +1179,6 @@ export function useWorkbenchRuntimeMessaging({
               modelType: intent.modelType,
               modelOptions: intent.modelOptions,
             })
-      if (
-        !executionModel.modelId &&
-        usesRemoteModelDefaults(
-          findWorkbenchDevice(state.devices, options.sideSource?.deviceId ?? activeDeviceId ?? '')
-        )
-      ) {
-        reportSendBlocked(i18n.t('workbench.model_disabled_unavailable'), undefined, options)
-        return false
-      }
       const modelOptions = {
         ...executionModel.modelOptions,
         ...(options.collaborationMode && { collaborationMode: options.collaborationMode }),

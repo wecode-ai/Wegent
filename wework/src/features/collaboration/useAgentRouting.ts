@@ -269,10 +269,8 @@ export function useAgentRouting(
               candidates.some(device => runnerSupportsModel(device, entry.identity)))
         )
       : []
-    const preferred = remoteDefaultModel(
-      eligible.map(entry => entry.model),
-      recent
-    )
+    const eligibleModels = eligible.map(entry => entry.model)
+    const preferred = remoteDefaultModel(eligibleModels, recent, eligibleModels)
     const defaultModel = remote
       ? eligible.find(entry => entry.model === preferred)?.identity
       : models[0]
