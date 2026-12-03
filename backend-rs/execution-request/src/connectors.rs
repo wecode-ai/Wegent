@@ -52,6 +52,12 @@ fn assemble(
         .to_owned();
     let chat = shell == "Chat";
     let message = prompt_text(&request.prompt).to_lowercase();
+    let user_message = user_message.to_lowercase();
+    let excluded: HashSet<_> = apps
+        .iter()
+        .filter(|app| chat && explicitly_excludes(app, &user_message))
+        .map(|app| app.config.slug.as_str())
+        .collect();
     let selected: HashSet<String> = request
         .preload_skills
         .iter()
@@ -61,7 +67,7 @@ fn assemble(
         .collect();
     let explicit = update_provider_skills(request, apps, &selected, has_local_device);
     if chat && request.enable_tools && !request.is_group_chat && !request.stateless {
-        let authorizations = requested_authorizations(request, apps, &user_message.to_lowercase());
+        let authorizations = requested_authorizations(request, apps, &user_message, &excluded);
         let mut preloaded = request
             .preload_skills
             .iter()
@@ -137,7 +143,9 @@ fn assemble(
             }
         }
     }
-    if let Some(block) = connector_guidance(apps, &message, &selected, &request.skill_configs) {
+    if let Some(block) =
+        connector_guidance(apps, &message, &selected, &request.skill_configs, &excluded)
+    {
         if chat {
             // Chat Shell reads the system instructions for every turn, including continuations.
             if !request.system_prompt.is_empty() {
@@ -343,6 +351,7 @@ fn requested_authorizations(
     request: &ExecutionRequest,
     apps: &[App],
     message: &str,
+    excluded: &HashSet<&str>,
 ) -> Vec<ConnectorAuthorization> {
     let direct_target = directly_requested_connector(apps, message);
     let mut providers = std::collections::HashMap::<_, Vec<_>>::new();
@@ -356,7 +365,7 @@ fn requested_authorizations(
         }
     }
     apps.iter()
-        .filter(|app| app.needs_authorization())
+        .filter(|app| app.needs_authorization() && !excluded.contains(app.config.slug.as_str()))
         .filter_map(|app| {
             let preflight = direct_target == Some(app.config.slug.as_str());
             let skills = providers
@@ -495,6 +504,57 @@ fn standalone_slug(
         && !suffix.first().is_some_and(is_slug_character)
 }
 
+fn explicitly_excludes(app: &App, message: &str) -> bool {
+    let name = app.config.name.to_lowercase();
+    let display_mentions: Vec<_> = message
+        .match_indices(&name)
+        .filter(|(start, _)| standalone_display_name(message, *start, &name))
+        .map(|(start, _)| start)
+        .collect();
+    if display_mentions
+        .iter()
+        .any(|start| !excludes_connector_at(message, *start))
+    {
+        return false;
+    }
+    let mut excluded = !display_mentions.is_empty();
+    for target in [app.config.slug.as_str()]
+        .into_iter()
+        .chain(app.provider_slug)
+    {
+        let target = target.to_lowercase();
+        for (start, _) in message.match_indices(&target) {
+            let within_name = display_mentions
+                .partition_point(|at| *at <= start)
+                .checked_sub(1)
+                .is_some_and(|index| start + target.len() <= display_mentions[index] + name.len());
+            if !within_name && standalone_slug(message, start, target.len(), true) {
+                if !excludes_connector_at(message, start) {
+                    return false;
+                }
+                excluded = true;
+            }
+        }
+    }
+    excluded
+}
+
+fn excludes_connector_at(message: &str, start: usize) -> bool {
+    let prefix = message[..start].trim_end_matches(|character: char| {
+        character.is_whitespace() || matches!(character, '`' | '"' | '\'' | '(' | '[')
+    });
+    let mut words = prefix
+        .rsplit(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .filter(|word| !word.is_empty());
+    match words.next() {
+        Some("not" | "without") => true,
+        Some("using" | "calling") => words.next() == Some("without"),
+        _ => ["而非", "不要使用", "不要用", "不使用", "不调用", "不用"]
+            .iter()
+            .any(|term| prefix.ends_with(term)),
+    }
+}
+
 fn requests_connector_action(message: &str, target_offset: usize) -> bool {
     // An incidental mention or a compound turn must not block unrelated work.
     // Ambiguous requests can still get a system link after the agent selects the skill.
@@ -506,17 +566,7 @@ fn requests_connector_action(message: &str, target_offset: usize) -> bool {
         return false;
     }
     let mut command = message[..target_offset].trim_start();
-    let connector_prefix = command.trim_end_matches(|character: char| {
-        character.is_whitespace() || matches!(character, '`' | '"' | '\'' | '(' | '[')
-    });
-    if connector_prefix.ends_with("而非")
-        || matches!(
-            connector_prefix
-                .rsplit(|character: char| !(character.is_alphanumeric() || character == '_'))
-                .next(),
-            Some("not" | "without")
-        )
-    {
+    if excludes_connector_at(message, target_offset) {
         return false;
     }
     if [
@@ -590,6 +640,7 @@ fn connector_guidance(
     message: &str,
     selected: &HashSet<String>,
     skill_configs: &[Value],
+    excluded: &HashSet<&str>,
 ) -> Option<String> {
     let selected_slugs: HashSet<_> = skill_configs
         .iter()
@@ -610,6 +661,7 @@ fn connector_guidance(
         .iter()
         .filter(|app| {
             !app.available
+                && !excluded.contains(app.config.slug.as_str())
                 && !personal_slugs.contains(app.config.slug.as_str())
                 && (selected_slugs.contains(app.config.slug.as_str())
                     || selected_endpoints.is_empty()

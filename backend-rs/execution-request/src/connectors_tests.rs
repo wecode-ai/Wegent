@@ -56,14 +56,14 @@ fn chat_document_action_carries_connector_authorization_even_with_personal_confi
         ..app("dingtalk_docs", "lazy", false)
     };
 
-    for (prompt, available, blocked) in [
-        ("构建一个测试用的钉钉文档", false, true),
-        ("构建一个测试用的钉钉文档", true, false),
-        ("介绍一下钉钉文档", false, false),
-        ("怎么创建钉钉文档？", false, false),
-        ("生成一份关于钉钉文档的培训提纲", false, false),
-        ("读取附件，然后创建一个钉钉文档", false, false),
-        ("生成一份测试报告，不要使用钉钉文档", false, false),
+    for (prompt, available, preflight) in [
+        ("构建一个测试用的钉钉文档", false, Some(true)),
+        ("构建一个测试用的钉钉文档", true, None),
+        ("介绍一下钉钉文档", false, Some(false)),
+        ("怎么创建钉钉文档？", false, Some(false)),
+        ("生成一份关于钉钉文档的培训提纲", false, Some(false)),
+        ("读取附件，然后创建一个钉钉文档", false, Some(false)),
+        ("生成一份测试报告，不要使用钉钉文档", false, None),
     ] {
         docs.available = available;
         let mut request = request("Chat");
@@ -74,7 +74,7 @@ fn chat_document_action_carries_connector_authorization_even_with_personal_confi
         })];
         assemble(&mut request, std::slice::from_ref(&docs), false);
 
-        if !available {
+        if let Some(blocked) = preflight {
             let [authorization] = request.connector_authorization.as_slice() else {
                 panic!("expected one authorization for {prompt}");
             };
@@ -223,6 +223,28 @@ fn chat_preflights_the_user_message_when_an_attachment_wraps_the_prompt() {
     };
     assert_eq!(authorization.slug, "review_docs");
     assert!(authorization.preflight);
+}
+
+#[test]
+fn explicit_exclusion_omits_authorization_even_for_a_preloaded_skill() {
+    let connector = App {
+        config: row_to_app(&row(
+            "review_docs",
+            json!({"name": "Review Docs", "authType": "oauth2"}),
+        )),
+        ..app("review_docs", "static", false)
+    };
+    let mut request = request("Chat");
+    request.preload_skills = vec![json!("review-skill")];
+    request.skill_configs = vec![json!({
+        "name": "review-skill",
+        "connector_slug": "review_docs",
+    })];
+    let message = "Write a report using local files without review_docs";
+    request.prompt = json!(message);
+    super::assemble(&mut request, &[connector], message, false);
+    assert!(request.connector_authorization.is_empty());
+    assert!(!request.system_prompt.contains("slug=review_docs"));
 }
 
 #[test]
