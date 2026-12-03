@@ -144,15 +144,7 @@ export function AssistantMessage(props: AssistantMessageProps) {
   // Reasoning is rendered separately. Keep the tool and prose projections
   // stable when the only thing that changed was the current reasoning text.
   if (projected.message !== message && !hasSameAssistantRenderInputs(projected.message, message)) {
-    renderProjection = getAssistantRenderProjection(message)
-    const previousBlocks = projected.result.blocks
-    // Prose updates must not invalidate the unchanged processing history.
-    if (
-      renderProjection.blocks.length === previousBlocks.length &&
-      renderProjection.blocks.every((block, index) => block === previousBlocks[index])
-    ) {
-      renderProjection = { ...renderProjection, blocks: previousBlocks }
-    }
+    renderProjection = getAssistantRenderProjection(message, false, projected.result)
     renderProjection = {
       ...renderProjection,
       segments: retainProcessingSegments(renderProjection.segments, projected.result.segments),

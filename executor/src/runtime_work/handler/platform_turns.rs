@@ -416,6 +416,15 @@ impl RuntimeWorkRpcHandler {
                                 settlement.project_assistant_message(link, &request, blocks);
                             });
                             if let Some(link) = updated {
+                                if link.runtime != "codex"
+                                    && matches!(&outcome, crate::runner::ExecutionOutcome::Completed {content} if !content.trim().is_empty())
+                                {
+                                    handler.record_conversation_output(
+                                        &request,
+                                        &control,
+                                        json!(request.subtask_id),
+                                    );
+                                }
                                 if link.runtime == "codex" {
                                     handler.publish_native_execution(&control, &request, link);
                                 } else {
