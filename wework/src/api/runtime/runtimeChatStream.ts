@@ -38,6 +38,7 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
   >()
   let nativeCleanup: (() => void) | null = null
   let nativeSubscribePromise: Promise<void> | null = null
+  let batchDeadline = 0
   let pendingStreamEvent: LocalExecutorEvent | null = null
   let streamEventFlushTimer: ReturnType<typeof globalThis.setTimeout> | null = null
 
@@ -197,6 +198,7 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
   }
 
   function flushPendingStreamEvent(): void {
+    batchDeadline = 0
     if (streamEventFlushTimer !== null) {
       globalThis.clearTimeout(streamEventFlushTimer)
       streamEventFlushTimer = null
@@ -204,15 +206,6 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
     const event = pendingStreamEvent
     pendingStreamEvent = null
     if (event) processNativeEvent(event)
-  }
-
-  function startStreamEventBatchWindow(): void {
-    streamEventFlushTimer = globalThis.setTimeout(() => {
-      streamEventFlushTimer = null
-      const event = pendingStreamEvent
-      pendingStreamEvent = null
-      if (event) processNativeEvent(event)
-    }, STREAM_EVENT_BATCH_INTERVAL_MS)
   }
 
   function handleNativeEvent(event: LocalExecutorEvent): void {
@@ -226,14 +219,17 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
       return
     }
 
-    if (streamEventFlushTimer === null) {
+    const remaining = batchDeadline - performance.now()
+    if (remaining <= 0) {
+      flushPendingStreamEvent()
       processNativeEvent(event)
-      startStreamEventBatchWindow()
+      batchDeadline = performance.now() + STREAM_EVENT_BATCH_INTERVAL_MS
       return
     }
 
     if (!pendingStreamEvent) {
       pendingStreamEvent = event
+      streamEventFlushTimer = globalThis.setTimeout(flushPendingStreamEvent, remaining)
       return
     }
 
@@ -245,7 +241,7 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
 
     flushPendingStreamEvent()
     processNativeEvent(event)
-    startStreamEventBatchWindow()
+    batchDeadline = performance.now() + STREAM_EVENT_BATCH_INTERVAL_MS
   }
 
   function ensureNativeListener(): void {
