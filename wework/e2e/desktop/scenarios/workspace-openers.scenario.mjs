@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
-import { rm, writeFile } from 'node:fs/promises'
+import { rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { until } from '../modules/plugin-regression-fixture.mjs'
 import { invokeLocalHost } from '../modules/runtime-request.mjs'
 import { DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
 
 const SETTINGS_PATH = '/settings/coding/openers'
+const OPENER_PREFERENCES_STORAGE_KEY = 'wework.workspace-opener-preferences'
 const RECOVERY_FILE_NAME = 'workspace-openers-recovery.txt'
 const RECOVERY_FILE_CONTENT = 'Workspace opener recovery target'
 const MISSING_TARGET_FRAGMENTS = [
@@ -104,6 +106,13 @@ async function countInSection(control, section, id) {
   )
 }
 
+async function preferredWorkspaceOpener(control, workspacePath) {
+  const raw = await control.command('getLocalStorageItem', 'body', {
+    value: OPENER_PREFERENCES_STORAGE_KEY,
+  })
+  return JSON.parse(raw || '{}').perPath?.[workspacePath] ?? null
+}
+
 export function createDesktopScenario(options) {
   let restartDesktopApp
   return {
@@ -184,12 +193,41 @@ export function createDesktopScenario(options) {
         timeoutMs: options.uiTimeoutMs,
       })
       assert.equal(
-        Number(
-          await control.command('getElementCount', '[data-testid="workspace-opener-load-error"]')
+        await until(
+          () => preferredWorkspaceOpener(control, workspacePath),
+          opener => opener === 'file-manager',
+          'Opening the workspace must complete before recording the preferred opener',
+          options.uiTimeoutMs
         ),
-        0,
-        'Opening an existing workspace target must not report an opener error'
+        'file-manager',
+        'Opening the workspace must record the file manager as the preferred opener'
       )
+
+      const missingWorkspacePath = `${workspacePath}.missing`
+      await rename(workspacePath, missingWorkspacePath)
+      try {
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="open-code-server-titlebar-button"]',
+          { timeoutMs: options.uiTimeoutMs }
+        )
+        const launchError = await control.command(
+          'waitFor',
+          '[data-testid="code-server-error-dialog"]',
+          { timeoutMs: options.uiTimeoutMs }
+        )
+        assert.ok(
+          MISSING_TARGET_FRAGMENTS.some(fragment => launchError.includes(fragment)),
+          'Opening a missing workspace must show the localized recovery message'
+        )
+        await control.command('click', '[data-testid="close-code-server-error-dialog-button"]')
+        await control.command('waitFor', '[data-testid="code-server-error-dialog"]', {
+          visible: false,
+          timeoutMs: options.uiTimeoutMs,
+        })
+      } finally {
+        await rename(missingWorkspacePath, workspacePath)
+      }
 
       const recoveryPath = join(workspacePath, RECOVERY_FILE_NAME)
       await writeFile(recoveryPath, RECOVERY_FILE_CONTENT)
@@ -219,7 +257,11 @@ export function createDesktopScenario(options) {
         MISSING_TARGET_FRAGMENTS.some(fragment => missingTargetError.includes(fragment)),
         'Opening a deleted target must show the localized missing-target recovery message'
       )
-      await control.command('click', '[data-testid="workspace-file-action-error-dismiss"]')
+
+      await writeFile(recoveryPath, RECOVERY_FILE_CONTENT)
+      await control.command('clickWhenEnabled', '[data-testid="workspace-file-open-file-button"]', {
+        timeoutMs: options.uiTimeoutMs,
+      })
       await control.command('waitFor', '[data-testid="workspace-file-action-error"]', {
         visible: false,
         timeoutMs: options.uiTimeoutMs,

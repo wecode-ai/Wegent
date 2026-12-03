@@ -218,9 +218,9 @@ export function WorkspaceFileToolbar({
   const open = async (filePath: string, opener?: LocalWorkspaceOpenerId) => {
     if (opening) return
     setOpening(true)
+    setActionError(null)
+    setDismissedReadFailure(readFailure)
     if (opener) {
-      setActionError(null)
-      setDismissedReadFailure(readFailure)
       try {
         await invokeDesktopHost('workspace.openFile', { path: filePath, opener })
         setPreferredWorkspaceOpener(target.path, opener)
