@@ -22,6 +22,14 @@ mod local_execution_tests;
 #[cfg(test)]
 mod tests;
 
+fn conversation_reference_addresses(context: &Value) -> Option<&serde_json::Map<String, Value>> {
+    let entry = &context["referencedConversations"];
+    if entry["kind"] != "application" {
+        return None;
+    }
+    entry["addresses"].as_object()
+}
+
 impl ControlService for RuntimeWorkRpcHandler {
     fn call<'a>(
         &'a self,
@@ -38,12 +46,23 @@ impl RuntimeWorkRpcHandler {
         &'a self,
         context: &'a ControlContext,
         operation: &'a str,
-        args: Value,
+        mut args: Value,
     ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
         if let Err(error) = workbench_control::validate_arguments(operation, &args)
             .and_then(|_| self.validate_control_context(context))
         {
             return boxed_rpc(move || async move { Err(error) });
+        }
+        if operation == "read_conversation" {
+            if let Some(reference) = args["conversation_id"]
+                .as_str()
+                .filter(|id| id.starts_with("reference:"))
+            {
+                match self.resolve_control_reference(context, reference) {
+                    Ok(id) => args["conversation_id"] = json!(id),
+                    Err(error) => return boxed_rpc(move || async move { Err(error) }),
+                }
+            }
         }
         if operation.contains("automation") {
             return boxed_rpc(move || async move {
@@ -161,6 +180,97 @@ impl RuntimeWorkRpcHandler {
                     _ => self.control_mutation(context, operation, link, args).await,
                 }
             }),
+        }
+    }
+
+    fn resolve_control_reference(
+        &self,
+        context: &ControlContext,
+        reference: &str,
+    ) -> Result<String, AppIpcError> {
+        let submitted = context
+            .request
+            .extra
+            .get("additionalContext")
+            .or_else(|| context.request.extra.get("additional_context"))
+            .and_then(conversation_reference_addresses)
+            .and_then(|addresses| addresses.get(reference));
+        let active;
+        let address = if submitted.is_some() {
+            submitted
+        } else {
+            active = self.active_codex_transcript_items.lock().map_err(|_| {
+                AppIpcError::new("unavailable", "Conversation execution state is unavailable")
+            })?;
+            active
+                .get(&context.task_id)
+                .and_then(|turn| turn.guidance_references.get(reference))
+        };
+        if let Some([Value::String(device), Value::String(task)]) =
+            address.and_then(Value::as_array).map(Vec::as_slice)
+        {
+            if !device.is_empty() && !task.is_empty() {
+                return Ok(workbench_control::conversation_id(device, task));
+            }
+        }
+        Err(AppIpcError::new(
+            "bad_request",
+            "Select a conversation reference from this execution",
+        ))
+    }
+
+    pub(super) fn record_guidance_references(
+        &self,
+        task_id: &str,
+        thread_id: &str,
+        turn_id: &str,
+        context: Option<&Value>,
+    ) {
+        let Some(addresses) = context.and_then(conversation_reference_addresses) else {
+            return;
+        };
+        // A steer can see Running from the turn/start response before turn/started
+        // has initialized the native transcript. Serialize initialization with delivery.
+        let Ok(_delivery) = self.codex_notification_delivery.lock() else {
+            return;
+        };
+        let is_current = self.store.read_task(task_id, |link| {
+            link.thread_id.as_deref() == Some(thread_id)
+                && crate::runtime_work::lifecycle::native_execution_state(link).is_some_and(
+                    |state| {
+                        state.turn_id.as_deref() == Some(turn_id)
+                            && state.phase
+                                == crate::runtime_work::lifecycle::NativeExecutionPhase::Running
+                    },
+                )
+        }) == Some(true);
+        if !is_current {
+            return;
+        }
+        let initialized = self
+            .active_codex_transcript_items
+            .lock()
+            .is_ok_and(|items| {
+                items
+                    .get(task_id)
+                    .is_some_and(|turn| turn.thread_id == thread_id && turn.turn_id == turn_id)
+            });
+        if !initialized {
+            self.begin_active_codex_transcript(task_id, thread_id, turn_id);
+        }
+        let Ok(mut active) = self.active_codex_transcript_items.lock() else {
+            return;
+        };
+        let Some(turn) = active
+            .get_mut(task_id)
+            .filter(|turn| turn.thread_id == thread_id && turn.turn_id == turn_id)
+        else {
+            return;
+        };
+        for (reference, address) in addresses {
+            turn.guidance_references
+                .entry(reference.clone())
+                .or_insert_with(|| address.clone());
         }
     }
 

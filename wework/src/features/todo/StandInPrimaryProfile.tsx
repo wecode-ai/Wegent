@@ -590,7 +590,7 @@ function StandInPrimaryProfileEditor({
             !(scopeView ? hasConnectionDraft(draft, original, scopeView) : profileDirty)
           }
           cancelLabel={scopeView ? t('standIn.personal.discard') : undefined}
-          onCancel={scopeView ? back : close}
+          onCancel={scopeView ? () => connectionRef.current?.discardScope() : close}
           onSave={() => {
             void savePrimary()
           }}

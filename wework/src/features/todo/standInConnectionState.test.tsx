@@ -223,7 +223,7 @@ it('adopts a refreshed DingTalk boundary after saving a project while retaining 
   )
 })
 
-it('drops the active wizard on Back and changes the scope list only after Save', async () => {
+it('confirms before dropping an unsaved scope on Back and allows explicit discard', async () => {
   const initial = newStandInPrimaryRole('local')
   function Editor() {
     const navigation = useRef<StandInConnectionNavigationHandle>(null)
@@ -233,6 +233,9 @@ it('drops the active wizard on Back and changes the scope list only after Save',
       <>
         <button type="button" onClick={() => navigation.current?.back()}>
           Back
+        </button>
+        <button type="button" onClick={() => navigation.current?.discardScope()}>
+          Discard
         </button>
         <button
           type="button"
@@ -267,6 +270,17 @@ it('drops the active wizard on Back and changes the scope list only after Save',
   await add()
   await all()
   await user.click(screen.getByRole('button', { name: 'Back' }))
+  expect(screen.getByTestId('stand-in-scope-discard')).toBeVisible()
+  await user.click(screen.getByTestId('stand-in-scope-keep-editing'))
+  expect(screen.queryByTestId('stand-in-scope-discard')).not.toBeInTheDocument()
+  expect(screen.getByTestId('stand-in-processing-settings')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Back' }))
+  await user.click(screen.getByTestId('stand-in-scope-discard'))
+  expect(screen.queryByTestId(row)).not.toBeInTheDocument()
+  await add()
+  await all()
+  await user.click(screen.getByRole('button', { name: 'Discard' }))
+  expect(screen.queryByTestId('stand-in-scope-discard')).not.toBeInTheDocument()
   expect(screen.queryByTestId(row)).not.toBeInTheDocument()
   await add()
   await all()

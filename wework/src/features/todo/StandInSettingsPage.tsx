@@ -95,6 +95,7 @@ interface StandInSettingsPageProps {
   suspended?: boolean
   onCancel?(): void
   onSaved?(settings: WorkspaceStandInSettings): void
+  onScopeSaved?(settings: StandInRole): void
   onDeleted?(): void
   onSavingChange?(saving: boolean): void
   onOpenPersonalSettings?(roleId: string, deviceId: string): void
@@ -124,6 +125,7 @@ function StandInSettingsEditor({
   suspended,
   onCancel,
   onSaved,
+  onScopeSaved,
   onDeleted,
   onSavingChange,
   onOpenPersonalSettings,
@@ -178,7 +180,9 @@ function StandInSettingsEditor({
     setView('main')
     setHistory(history.slice(0, -1))
   }
-  const [notice, setNotice] = useState(false)
+  const [notice, setNotice] = useState<
+    'saved' | 'scope_saved' | 'scope_saved_other_unsaved' | null
+  >(null)
   const [roleNameError, setRoleNameError] = useState(false)
   const [initialCreateDraft, setInitialCreateDraft] = useState<{
     roleId: string
@@ -190,7 +194,7 @@ function StandInSettingsEditor({
     setCreatedRoleId(initialRoleCreation.roleId)
     setView('create')
     setRoleNameError(false)
-    setNotice(false)
+    setNotice(null)
   }
   const roleNameInput = useRef<HTMLInputElement>(null)
   useFocusRequest(roleNameInput, view, { enabled: roleNameError })
@@ -291,7 +295,7 @@ function StandInSettingsEditor({
     setRoleNameError(false)
     setHistory(current => [...current, { view, draft }])
     setView(next)
-    setNotice(false)
+    setNotice(null)
   }
   const changeRole = (value: StandInRole) => {
     const baselineRole = saved?.roles.find(row => row.id === value.id) ?? role
@@ -449,10 +453,10 @@ function StandInSettingsEditor({
     if (!result) return
     setCreatedRoleId(undefined)
     if (!scopeView) setHistory([])
-    setNotice(true)
-    if ((initialProject || initialCreate) && ['project', 'main', 'create'].includes(view))
+    if ((initialProject || initialCreate) && ['project', 'main', 'create'].includes(view)) {
+      setNotice('saved')
       onSaved?.(result.roles.find(row => row.id === role.id) ?? result.roles[0])
-    else if (scopeView) {
+    } else if (scopeView) {
       const accepted = result.roles.find(row => row.id === role.id)
       let remainingDraft = result
       if (scopeSettings && savedRole && accepted) {
@@ -473,10 +477,18 @@ function StandInSettingsEditor({
         }
         setDraft(remainingDraft)
       }
+      const hasRemainingEdits = !dequal(remainingDraft, result) || teamPrompt.edited
+      setNotice(hasRemainingEdits ? 'scope_saved_other_unsaved' : 'scope_saved')
       setHistory(entries => entries.map(entry => ({ ...entry, draft: remainingDraft })))
+      if (accepted) onScopeSaved?.(accepted)
       connectionRef.current?.returnToScopeList()
-    } else if (view !== rootView) setView(rootView)
-    else onSaved?.(result.roles.find(row => row.id === role.id) ?? result.roles[0])
+    } else if (view !== rootView) {
+      setNotice('saved')
+      setView(rootView)
+    } else {
+      setNotice('saved')
+      onSaved?.(result.roles.find(row => row.id === role.id) ?? result.roles[0])
+    }
   }
   const createRole = useCallback(() => {
     if (!draft) return
@@ -487,7 +499,7 @@ function StandInSettingsEditor({
     setSelectedId(created.role.id)
     setCreatedRoleId(created.role.id)
     setView('create')
-    setNotice(false)
+    setNotice(null)
   }, [draft, roleDraftRequest, setDraft, view])
   const availableProjects = projects.filter(
     project =>
@@ -518,7 +530,7 @@ function StandInSettingsEditor({
       disabled={saving || moving || Boolean(previousRole && saved?.lifecycle)}
       onChange={value => {
         if (value === role.executionDeviceId) return
-        setNotice(false)
+        setNotice(null)
         updateRole(role.id, current => ({
           ...current,
           executionDeviceId: value,
@@ -876,7 +888,7 @@ function StandInSettingsEditor({
             />
             {notice && (
               <p role="status" data-testid="stand-in-saved" className="text-sm text-text-secondary">
-                {t('standIn.saved')}
+                {t(`standIn.${notice}`)}
               </p>
             )}
             <StandInTeamCopyDialog
@@ -974,7 +986,7 @@ function StandInSettingsEditor({
                 (view === 'project' && !projectRoleId)
               }
               cancelLabel={scopeView ? t('standIn.personal.discard') : undefined}
-              onCancel={scopeView ? () => connectionRef.current?.back() : cancelView}
+              onCancel={scopeView ? () => connectionRef.current?.discardScope() : cancelView}
               onSave={() => void save(view === 'project' && projectEnabled)}
               saveLabel={t(
                 saving

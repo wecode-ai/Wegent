@@ -291,7 +291,7 @@ After verifying a mailbox, select **Add a receive scope** and choose an inbox. N
 
 ### Connect DingTalk
 
-Onboarding and both types of assistants share the DingTalk connection page. Select **Add a receive scope**, then choose **All messages**, **Groups**, or **Direct messages**. **All messages** includes every new message in accessible groups and new direct messages from all contacts. To receive all direct messages only, add **Direct messages → All direct messages**. Search appears after you choose **Specific groups** or **Specific contacts**. Return to the list to edit or remove a scope. For groups, choose **Every new message** or **Only mentions**. Direct messages trigger on each new message. Select **Discard** or go back to drop the edits in the scope editor. Select **Save scope** in the scope editor to return to the DingTalk scope list.
+Onboarding and both types of assistants share the DingTalk connection page. Select **Add a receive scope**, then choose **All messages**, **Groups**, or **Direct messages**. **All messages** includes every new message in accessible groups and new direct messages from all contacts. To receive all direct messages only, add **Direct messages → All direct messages**. Search appears after you choose **Specific groups** or **Specific contacts**. Return to the list to edit or remove a scope. For groups, choose **Every new message** or **Only mentions**. Direct messages trigger on each new message. Select **Discard** to drop the edits in the scope editor; going back with unsaved edits asks whether to discard them first. Select **Save scope** in the scope editor to return to the DingTalk scope list.
 
 The default assistant requires confirmation before sending from a standard DingTalk connection.
 
