@@ -348,12 +348,12 @@ impl LocalTaskStore {
     ) -> Result<(), TaskRuntimeError> {
         let comparison = tied_samples
             .map(|count| json!({"sampleCount":count,"baselineScore":50.0,"candidateScore":50.0}));
-        let mut data = json!({"comparison":comparison});
+        let mut data = json!({"comparison":comparison,"sampling":sampling});
         if !judgments.is_empty() {
             data["judgments"] = json!(judgments);
             data["evidence"] = evidence.clone();
         }
-        self.record_ghost_evaluation(user, device, role, base_version, evidence, data, sampling)
+        self.record_ghost_evaluation(user, device, role, base_version, evidence, data)
             .map(|_| ())
     }
 
@@ -391,8 +391,8 @@ impl LocalTaskStore {
             return Err(invalid("Invalid evaluated Ghost proposal"));
         }
         let data = json!({"prompt":candidate_prompt,"summary":summary,"evaluation":evaluation,
-            "evidence":evidence,"comparison":comparison(comparisons)});
-        self.record_ghost_evaluation(user, device, role, base_version, evidence, data, sampling)
+            "evidence":evidence,"comparison":comparison(comparisons),"sampling":sampling});
+        self.record_ghost_evaluation(user, device, role, base_version, evidence, data)
     }
 
     fn record_ghost_evaluation(
@@ -403,7 +403,6 @@ impl LocalTaskStore {
         base_version: i64,
         evidence: &Value,
         mut data: Value,
-        sampling: &GhostSampling,
     ) -> Result<bool, TaskRuntimeError> {
         let owner = owner_key(user, device, role);
         let digest = fingerprint(evidence)?;
@@ -438,7 +437,6 @@ impl LocalTaskStore {
             data["comparison"]["candidatePrompt"] = json!(candidate_digest);
         }
         sampling::mark_replayed(&tx, device, &data)?;
-        data["sampling"] = json!(sampling);
         data["roleId"] = json!(role);
         // The optional learning service owns these indexes; first use does not affect desktop startup.
         tx.execute_batch("CREATE INDEX IF NOT EXISTS ix_ghost_evaluation_owner
