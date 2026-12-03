@@ -349,16 +349,21 @@ export function dependencyPlan(definition, inventory, satisfies) {
       return matches
     })
     // Reuse an installed declared source before considering a fresh installation.
-    const installed = candidates.find(item => item.installed) ?? candidates[0]
-    const status = !installed?.installed
-      ? 'missing'
-      : !installed.enabled
-        ? 'disabled'
-        : dependency.version !== '*' &&
-            (!installed.version || !satisfies(installed.version, dependency.version))
-          ? 'incompatible'
-          : 'ready'
-    return { alias, ...dependency, status, resolved: installed ?? null }
+    const selected =
+      candidates.find(item => item.installed) ??
+      candidates.find(item => item.inventoryError) ??
+      candidates[0]
+    const status = selected?.inventoryError
+      ? 'unavailable'
+      : !selected?.installed
+        ? 'missing'
+        : !selected.enabled
+          ? 'disabled'
+          : dependency.version !== '*' &&
+              (!selected.version || !satisfies(selected.version, dependency.version))
+            ? 'incompatible'
+            : 'ready'
+    return { alias, ...dependency, status, resolved: selected ?? null }
   })
 }
 

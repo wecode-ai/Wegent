@@ -676,8 +676,11 @@ test('reuses only declared alternate sources before installing the preferred sou
   const definition = parseConnections(manifest)
   const legacy = installed({ ...alternate })
   const preferred = installed({ installed: false, enabled: false })
+  const unreachable = { ...preferred, inventoryError: true }
   const plan = rows => dependencyPlan(definition, rows, satisfies)[0]
   assert.equal(plan([preferred, legacy]).resolved, legacy)
+  assert.equal(plan([unreachable, legacy]).resolved, legacy)
+  assert.equal(plan([unreachable, { ...legacy, installed: false }]).status, 'unavailable')
   assert.equal(plan([installed(), legacy]).resolved.marketplaceId, 'company')
   assert.equal(plan([installed({ marketplaceId: 'unrelated' })]).status, 'missing')
   assert.equal(plan([{ ...legacy, enabled: false }]).status, 'disabled')
@@ -688,7 +691,10 @@ test('reuses only declared alternate sources before installing the preferred sou
     calls.push(method)
     return {
       marketplaces: [
-        { name: 'company', plugins: [{ id: 'mail@company', name: 'mail', installed: false }] },
+        {
+          name: 'company',
+          plugins: [{ id: 'mail@company', name: 'mail', installed: false, inventoryError: true }],
+        },
         {
           name: 'legacy',
           plugins: [
@@ -704,6 +710,8 @@ test('reuses only declared alternate sources before installing the preferred sou
       ],
     }
   }, satisfies)
+  const scopedInventory = await dependencies.inventory([alternate])
+  assert.equal(plan(scopedInventory.filter(item => !item.installed)).status, 'unavailable')
   const result = await dependencies.installationPlan(definition, ['mail'], { marketplaces: [] })
   assert.equal(result.dependencies[0].status, 'ready')
   assert.deepEqual(result.installations, [])

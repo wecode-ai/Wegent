@@ -26,6 +26,7 @@ export class ConnectionDependencies {
         name: plugin.name,
         installed: plugin.installed === true,
         enabled: plugin.enabled === true,
+        ...(plugin.inventoryError === true ? { inventoryError: true } : {}),
         version: plugin.localVersion ?? plugin.version ?? null,
         marketplacePath: marketplace.path ?? null,
         availability: plugin.availability,

@@ -13,7 +13,7 @@ use std::{
     sync::{Mutex, OnceLock},
     time::SystemTime,
 };
-use toml_edit::{DocumentMut, Item};
+use toml_edit::{DocumentMut, Item, TableLike};
 
 fn failure(code: &str, message: impl Into<String>) -> AppIpcError {
     AppIpcError::new(code, message)
@@ -57,7 +57,9 @@ impl LocalInventory {
             let (marketplace, name, id) = local_source_parts(source)?;
             let plugins = marketplaces.entry(marketplace).or_default();
             if let Entry::Vacant(plugin) = plugins.entry(id) {
-                plugin.insert(self.plugin(marketplace, name, id)?);
+                plugin.insert(self.plugin(marketplace, name, id).unwrap_or_else(|_| {
+                    json!({"id":id,"name":name,"installed":false,"enabled":false,"inventoryError":true})
+                }));
             }
         }
         let marketplaces: Vec<_> = marketplaces
@@ -92,14 +94,13 @@ impl LocalInventory {
     }
 
     fn plugin(&mut self, marketplace: &str, name: &str, id: &str) -> Result<Value, AppIpcError> {
-        let Some(entry) = self
-            .config
-            .get("plugins")
-            .and_then(|plugins| plugins.get(id))
-        else {
+        let Some(plugins) = self.config.get("plugins").and_then(Item::as_table_like) else {
             return Ok(json!({"id":id,"name":name,"installed":false,"enabled":false}));
         };
-        let enabled = entry.get("enabled").and_then(Item::as_bool) == Some(true)
+        let Some(entry) = plugins.get(id) else {
+            return Ok(json!({"id":id,"name":name,"installed":false,"enabled":false}));
+        };
+        let enabled = registered_plugin_enabled(plugins, entry)
             && self
                 .config
                 .get("features")
@@ -148,6 +149,22 @@ impl LocalInventory {
         }
         Ok(package)
     }
+}
+
+fn registered_plugin_enabled(plugins: &dyn TableLike, entry: &Item) -> bool {
+    let Some(entry) = entry.as_table_like() else {
+        return false;
+    };
+    if let Some(enabled) = entry.get("enabled") {
+        return enabled.as_bool() == Some(true);
+    }
+    plugins.get("_default").is_none_or(|default| {
+        default.as_table_like().is_some_and(|default| {
+            default
+                .get("enabled")
+                .is_none_or(|item| item.as_bool() == Some(true))
+        })
+    })
 }
 
 #[derive(Eq, PartialEq)]
@@ -330,11 +347,26 @@ mod tests {
             {"marketplaceId":"wework","pluginId":"dingtalk@wework"}
         ]);
         let selection = json!({"source":sources[1],"expectedVersion":"1.2.0"});
-        fs::write(&config, "[plugins.\"dingtalk@wework\"]\nenabled = true\n").unwrap();
+        fs::write(&config, "[plugins.\"dingtalk@wework\"]\n").unwrap();
         let mut inventory = LocalInventory::default();
         let installed = inventory.read(home.path(), &sources).unwrap();
         assert!(installed_dependency(&installed, &selection).is_ok());
         assert!(installed_plugin(&installed, &sources[0]).is_err());
+
+        let unavailable = home.path().join("plugins/cache/wegent");
+        fs::create_dir_all(&unavailable).unwrap();
+        fs::write(unavailable.join("dingtalk"), "").unwrap();
+        fs::write(
+            &config,
+            "[plugins.\"dingtalk@wework\"]\n[plugins.\"dingtalk@wegent\"]\n",
+        )
+        .unwrap();
+        let partial = inventory.read(home.path(), &sources).unwrap();
+        assert_eq!(
+            partial["marketplaces"][0]["plugins"][0]["inventoryError"],
+            true
+        );
+        assert!(installed_dependency(&partial, &selection).is_ok());
 
         let next = home.path().join("plugins/cache/wework/dingtalk/local");
         fs::create_dir_all(next.join(".codex-plugin")).unwrap();
@@ -365,6 +397,24 @@ mod tests {
         fs::write(&config, "[plugins.\"dingtalk@wework\"]\nenabled = false\n").unwrap();
         let disabled = inventory.read(home.path(), &sources).unwrap();
         assert!(installed_dependency(&disabled, &selection).is_err());
+
+        for configuration in [
+            "[plugins._default]\nenabled = false\n[plugins.\"dingtalk@wework\"]\n",
+            "[plugins.\"dingtalk@wework\"]\nenabled = 'true'\n",
+            "[plugins]\n\"dingtalk@wework\" = 'true'\n",
+            "[features]\nplugins = false\n[plugins.\"dingtalk@wework\"]\nenabled = true\n",
+        ] {
+            fs::write(&config, configuration).unwrap();
+            let disabled = inventory.read(home.path(), &sources).unwrap();
+            assert!(installed_dependency(&disabled, &selection).is_err());
+        }
+        fs::write(
+            &config,
+            "[plugins._default]\nenabled = false\n[plugins.\"dingtalk@wework\"]\nenabled = true\n",
+        )
+        .unwrap();
+        let explicitly_enabled = inventory.read(home.path(), &sources).unwrap();
+        assert!(installed_dependency(&explicitly_enabled, &selection).is_ok());
 
         fs::remove_file(config).unwrap();
         let removed = inventory.read(home.path(), &sources).unwrap();
