@@ -44,8 +44,12 @@ impl Samples {
             .map(|(id, _)| *id)
             .collect();
         let mixed = !historical.is_empty() && historical.len() < count;
-        let mut holdout = vec![reserve_control(&mut pool, |id, _| {
-            mixed && historical.contains(&id)
+        let mut holdout = vec![reserve_control(&mut pool, |id, case| {
+            if mixed {
+                historical.contains(&id)
+            } else {
+                !historical.is_empty() && case["replayed"] != true
+            }
         })?];
         if mixed {
             holdout.push(reserve_control(&mut pool, |_, case| {
@@ -127,10 +131,10 @@ fn reserve_control<K: Ord>(
                 union_size - usize::from(corrections.contains(id) || positives.contains(id)) < 2;
             (
                 priority(*id, case),
-                case["kind"] == "correction",
                 lacks_correction,
                 lacks_positive,
                 shares_training_incident,
+                case["kind"] == "correction",
                 case["kind"] != "positive",
                 index,
             )

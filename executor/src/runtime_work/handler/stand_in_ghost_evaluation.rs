@@ -856,6 +856,50 @@ mod tests {
     }
 
     #[test]
+    fn historical_only_holdout_includes_a_previously_replayed_case() {
+        let cases = (0..14)
+            .map(|i| {
+                let id = i.to_string();
+                let mut row = case(&id, &id, "demonstration");
+                row["historical"] = json!(true);
+                row["replayed"] = json!(i == 13);
+                row
+            })
+            .collect();
+        let samples = Samples::select(cases).unwrap();
+        assert!(samples.holdout.iter().any(|row| row["id"] == "13"));
+    }
+
+    #[test]
+    fn mixed_holdout_leaves_the_only_positive_for_training() {
+        let mut cases = vec![
+            case("success", "a", "positive"),
+            case("new correction", "b", "correction"),
+        ];
+        for (id, kind) in [
+            ("old correction", "correction"),
+            ("replayed", "demonstration"),
+            ("other", "demonstration"),
+        ] {
+            let mut row = case(id, id, kind);
+            row["historical"] = json!(true);
+            row["replayed"] = json!(id == "replayed");
+            cases.push(row);
+        }
+        let samples = Samples::select(cases).unwrap();
+        assert!(samples.holdout.iter().any(|row| row["id"] == "replayed"));
+        assert!(samples
+            .holdout
+            .iter()
+            .any(|row| row["id"] == "new correction"));
+        assert!(samples.training.iter().any(|row| row["id"] == "success"));
+        assert!(samples
+            .training
+            .iter()
+            .any(|row| row["kind"] == "correction"));
+    }
+
+    #[test]
     fn copies_link_incidents_transitively_even_when_the_copies_are_not_selected() {
         let mut left_copy = case("1", "a", "correction");
         left_copy["scene"] = json!("shared question ");
