@@ -16,6 +16,10 @@ import {
 } from '@/components/plugins/pluginDistribution'
 import type { InstalledPluginItem } from '@/components/plugins/PluginManagementRows'
 import {
+  isBundledInstalledPlugin,
+  isBundledMarketplacePlugin,
+} from '@/components/plugins/pluginSourcePresentation'
+import {
   INSTALLED_STRIP_VISIBLE_COUNT,
   MARKETPLACE_SEARCH_RESULT_BATCH_SIZE,
   isUserAddedMarketplace,
@@ -23,7 +27,7 @@ import {
   type MarketplaceOption,
 } from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
 
-export type MarketplaceDistributionTab = 'all' | PluginDistribution
+export type MarketplaceDistributionTab = 'all' | 'builtin' | PluginDistribution
 
 export function useMarketplaceFilters({
   items,
@@ -47,13 +51,16 @@ export function useMarketplaceFilters({
   const [marketplaceSourceFilterKey, setMarketplaceSourceFilterKey] = useState('')
   const [browsingCategoryKey, setBrowsingCategoryKey] = useState<string | null>(null)
 
-  const marketplaceDistributionLabels = useMemo<Record<PluginDistribution, string>>(
+  const marketplaceDistributionLabels = useMemo<
+    Record<Exclude<MarketplaceDistributionTab, 'all'>, string>
+  >(
     () => ({
       official: t('workbench.plugins_distribution_official', 'OpenAI官方'),
       workspace: t('workbench.plugins_distribution_workspace', '企业内部'),
       personal: t('workbench.plugins_distribution_personal', '个人创建'),
       public: t('workbench.plugins_distribution_public', 'Wework官方'),
       external: t('workbench.plugins_distribution_external', '第三方市场'),
+      builtin: t('workbench.plugins_source_builtin', '内置插件'),
     }),
     [t]
   )
@@ -73,6 +80,9 @@ export function useMarketplaceFilters({
         const marketplaceId = marketplaceSourceFilterKey.slice('local:'.length)
         return localMarketplaceIdFromItem(item) === marketplaceId
       }
+      const builtin = isBundledMarketplacePlugin(item)
+      if (marketplaceDistributionFilter === 'builtin') return builtin
+      if (marketplaceDistributionFilter === 'personal' && builtin) return false
       return (
         marketplaceDistributionFilter === 'all' ||
         marketplacePluginDistribution(item) === marketplaceDistributionFilter
@@ -91,6 +101,7 @@ export function useMarketplaceFilters({
         featured: 'Featured',
         other: openAiOfficialLabels ? 'Other' : t('workbench.plugins_category_other', '其他'),
         all: openAiOfficialLabels ? 'All plugins' : t('workbench.plugins_all', '全部插件'),
+        builtin: t('workbench.plugins_source_builtin', '内置插件'),
       },
       { forceFlat: Boolean(normalizedQuery) }
     )
@@ -111,8 +122,12 @@ export function useMarketplaceFilters({
           const marketplaceId = marketplaceSourceFilterKey.slice('local:'.length)
           if (installedPluginMarketplaceId(plugin.raw) !== marketplaceId) return false
         }
+        const builtin = isBundledInstalledPlugin(plugin.raw)
+        if (marketplaceDistributionFilter === 'builtin' && !builtin) return false
+        if (marketplaceDistributionFilter === 'personal' && builtin) return false
         if (
           marketplaceDistributionFilter !== 'all' &&
+          marketplaceDistributionFilter !== 'builtin' &&
           plugin.distribution !== marketplaceDistributionFilter
         ) {
           return false

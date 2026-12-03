@@ -259,7 +259,7 @@ export async function verifyInstalledPersonalPluginDeletion({
   console.log(`[personal-plugin-installed-delete] PASS ${JSON.stringify(report)}`)
 }
 
-async function sourceFiles(root, directory = root) {
+export async function sourceFiles(root, directory = root) {
   const metadata = await lstat(directory)
   assert.ok(
     metadata.isDirectory() && !metadata.isSymbolicLink(),

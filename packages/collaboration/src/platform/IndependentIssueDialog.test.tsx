@@ -378,8 +378,47 @@ it.each([false, true])(
   }
 )
 
+it('follows invitation order until the sharer explicitly chooses an assignee', () => {
+  const model = createIndependentIssueDraft(null, 1, { title: 'Share' })
+  const [owner] = model.getSnapshot().people
+  const group = {
+    kind: 'group' as const,
+    key: 'group:2',
+    id: 2,
+    name: 'Group',
+  }
+  const li = { kind: 'human' as const, key: 'human:2', id: 2, name: 'Li' }
+  const wang = { kind: 'human' as const, key: 'human:3', id: 3, name: 'Wang' }
+  const assignee = () => model.getSnapshot().draft.assignee_id
+  model.setPeople([owner, group])
+  expect(assignee()).toBe(owner.id)
+  model.setPeople([owner, group, li, wang])
+  expect(assignee()).toBe(li.id)
+  model.setPeople([owner, group, wang])
+  model.setPeople([owner, group, wang, li])
+  expect(assignee()).toBe(wang.id)
+  model.setPeople([owner, group])
+  expect(assignee()).toBe(owner.id)
+  model.setAssignee(group)
+  model.setPeople([owner, group, li])
+  expect(model.getSnapshot().draft.assignee_resource).toEqual({
+    kind: 'group',
+    id: 2,
+  })
+  model.setPeople([owner, li])
+  expect(model.getSnapshot().draft).toMatchObject({
+    assignee_resource: null,
+    assignee_id: null,
+  })
+  model.setPeople([owner, li, wang])
+  expect(assignee()).toBeNull()
+})
+
 it('warns before discarding a status edit on a restored project', () => {
-  const draft = createIndependentIssueDraft(null, 1, 'Share', '41')
+  const draft = createIndependentIssueDraft(null, 1, {
+    title: 'Share',
+    projectPreference: { read: () => '41', save: () => {} },
+  })
   const reportDirty = vi.fn()
   const unsubscribe = draft.subscribe(() => {}, reportDirty)
   expect(reportDirty).toHaveBeenLastCalledWith(false)
@@ -443,6 +482,12 @@ it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
       }),
       create,
       createInProject,
+      searchUsers: vi.fn().mockResolvedValue({
+        users: [
+          { id: 2, user_name: 'Li' },
+          { id: 3, user_name: 'Lin' },
+        ],
+      }),
       updateDetail,
       associate,
       createShared,
@@ -543,6 +588,20 @@ it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
       expect(find('independent-issue-project')?.dataset.value).toBe(
         mode === 'remembered' ? '41' : ''
       )
+      if (share) {
+        await act(async () => editField('independent-issue-search-people', 'Li'))
+        await act(async () => {
+          await vi.waitFor(() => expect(api.searchUsers).toHaveBeenCalledWith('Li'))
+        })
+        for (const id of [2, 3]) {
+          const invite = find(`independent-issue-invite-${id}`)
+          expect(invite).not.toBeNull()
+          await act(async () => invite!.click())
+        }
+        const assignee = find('issue-participant-assignee-human:2')!
+        expect(assignee.getAttribute('aria-pressed')).toBe('true')
+        if (mode === 'remembered') await act(async () => assignee.click())
+      }
       if (mode !== 'remembered') {
         await act(async () => find('independent-issue-project')?.click())
         expect(find('independent-issue-project-option-41')).not.toBeNull()
@@ -559,6 +618,8 @@ it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
           expect.objectContaining({
             title,
             description: expect.stringContaining('keep this excerpt'),
+            participants: [2, 3],
+            assignee_id: mode === 'remembered' ? null : 2,
           }),
           [file],
           '41',

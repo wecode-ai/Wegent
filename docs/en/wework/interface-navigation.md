@@ -4,6 +4,8 @@ sidebar_position: 2
 
 # Interface navigation and feature locations
 
+On macOS, hold `⌘` to see task numbers in the left sidebar. Press `⌘1` through `⌘9` to open the corresponding task. Use `⌘⇧1` through `⌘⇧9` to select a top tab by position, or `⌘⇧[` and `⌘⇧]` to move to the previous or next available tab. Positions start at 1 and follow the displayed order.
+
 To continue a task when a connected resource changes, describe the condition in the **task composer**. AI subscribes through tools; the source and wait state appear above the composer. Select **Wait condition** on the same row for details. The left task sidebar also shows event status. Goals can wait too. See [Ask AI to wait for connection events](./tasks.md#connection-event-waits).
 
 Use this page to find an entry point, then follow the linked usage guide. It describes the desktop main window; popup, narrow-window and operating-system layouts may differ. Paths below are click sequences, not commands to enter.
@@ -164,6 +166,10 @@ If the Issue summary above the composer cannot read its task count, use its retr
 Recover personal plugin account sync: **Left sidebar → Plugins → Personal creations → your plugin → More actions → Sync to current account**. Available only for the current account’s owned cloud listing with its local original; see [Sync a personal plugin to the current account](./plugins-and-skills.md#sync-personal-plugin-to-account).
 
 For installation, individual Skills and authorization, see [Plugins and Skills](./plugins-and-skills.md). **Plugins → Manage plugins → Codex plugins → plugin name** opens the same detail page as the marketplace. For device management, see [Devices and cloud work](./devices.md); for roles and sources, [My assistants](./personal-stand-in.md). Detailed workflows stay in their owning topics rather than being duplicated here.
+
+Configure a bundled image service or another plugin's defaults under **Left sidebar → Plugins → plugin details → Plugin configuration → Default configuration**. Available for installed plugins declaring this entry; see [Plugin configuration and image generation](./plugins-and-skills.md#plugin-configuration).
+
+View plugin-generated images through **task reply → image gallery → image** to open the unified viewer, or **top-right task summary → Outputs → image entry** to open the file. See [Image preview](./tasks.md#image-preview) for prompts and preview actions.
 
 While browsing **Plugins** or **Applications** in the desktop app, select [**My assistants**](./personal-stand-in.md) in the left sidebar to open the assistant page.
 

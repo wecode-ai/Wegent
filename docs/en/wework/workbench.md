@@ -4,6 +4,8 @@ sidebar_position: 5
 
 # Coding workbench
 
+On macOS, hold `⌘` to see task numbers in the left sidebar. Press `⌘1` through `⌘9` to open the corresponding task. Use `⌘⇧1` through `⌘⇧9` to select a top tab by position, or `⌘⇧[` and `⌘⇧]` to move to the previous or next available tab. Positions start at 1 and follow the displayed order.
+
 <a id="workspace-controls"></a>
 
 <!-- ui-source: dsh/ui-core-apps/src/app-surface.tsx -->

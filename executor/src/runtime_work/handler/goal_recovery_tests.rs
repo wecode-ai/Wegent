@@ -28,7 +28,7 @@ fn block_goal_admission(handler: &RuntimeWorkRpcHandler) {
     scheduler.settings.max_concurrent_tasks = 1;
     scheduler
         .active_task_ids
-        .insert("another-task".into(), RuntimeTaskKind::Personal);
+        .insert("another-task".into(), RuntimeTaskKind::Personal.into());
 }
 
 #[test]

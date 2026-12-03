@@ -31,6 +31,7 @@ export interface WeworkDshSlotEntry {
   id: string
   label?: string
   order?: number
+  presentation?: 'section'
   requiredHostServices?: readonly string[]
   when?: import('../../../dsh/app-wework/client').WeworkContextExpression
   [key: string]: unknown

@@ -8,6 +8,93 @@ use super::*;
 struct ProviderHold(PathBuf);
 
 #[tokio::test]
+async fn stale_quota_cleanup_preserves_a_newer_committed_reservation() {
+    use super::super::command_journal::{self, CommandState};
+
+    for quota_cleanup in [true, false] {
+        for same_command in [true, false] {
+            let (handler, root) =
+                super::super::tests::isolated_runtime_work_handler("stale-quota-cleanup");
+            seed_wait(&handler, false);
+            let command = |id: &str| {
+                let mut turn = queued_wait("waiting", now_ms() - 1);
+                turn.request.extra.extend([
+                    ("user_id".into(), json!(7)),
+                    ("runtime_command_id".into(), json!(id)),
+                    ("runtime_command_input".into(), json!([id])),
+                ]);
+                turn
+            };
+            let mut old = handler
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .enqueue_forced(command("old-command"));
+            handler
+                .persist_turn_queue(VecDeque::new(), None, std::slice::from_ref(&old))
+                .await
+                .unwrap();
+            handler
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .release_session("waiting");
+            let next_id = if same_command {
+                "old-command"
+            } else {
+                "new-command"
+            };
+            let next = handler
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .enqueue_forced(command(next_id));
+            handler
+                .persist_turn_queue(VecDeque::new(), None, std::slice::from_ref(&next))
+                .await
+                .unwrap();
+            handler.reserve_turn_preparation(&next);
+            assert!(!handler.is_active_local_task("waiting"));
+            if quota_cleanup {
+                handler.finish_quota_command(&old).await;
+            } else {
+                old.request.extra.remove(MARKER);
+                handler
+                    .finish_prepared_command(&old, CommandState::Failed)
+                    .await;
+            }
+            assert_eq!(handler.get_runtime_capacity().await.unwrap()["active"], 1);
+            assert!(handler
+                .preparing_turns
+                .lock()
+                .unwrap()
+                .contains_key("waiting"));
+            {
+                let journal = handler.command_journal.lock().unwrap();
+                let next_entry = &journal[&command_journal::key("waiting", next_id)];
+                assert_eq!(next_entry.state, CommandState::Dispatching);
+                assert!(next_entry.native.is_none());
+                assert_eq!(
+                    next_entry.turn.reservation_owner(),
+                    next.reservation_owner()
+                );
+                if !same_command {
+                    assert_eq!(
+                        journal[&command_journal::key("waiting", "old-command")].state,
+                        if quota_cleanup {
+                            CommandState::Cancelled
+                        } else {
+                            CommandState::Failed
+                        }
+                    );
+                }
+            }
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
 async fn quota_recheck_reservation_remains_publicly_queued() {
     let _lock = crate::test_env::lock();
     let (handler, _root) = super::super::tests::isolated_runtime_work_handler("quota-recheck");
@@ -286,11 +373,11 @@ fn quota_wait_can_be_cancelled_between_dequeue_and_preflight() {
                 .await
                 .unwrap();
             let previous = handler.turn_scheduler.lock().unwrap().clone();
-            {
+            let turn = {
                 let mut scheduler = handler.turn_scheduler.lock().unwrap();
                 scheduler.queued_turns.clear();
-                scheduler.enqueue_forced(turn.clone());
-            }
+                scheduler.enqueue_forced(turn)
+            };
             handler
                 .commit_reserved_turns(previous, VecDeque::new(), std::slice::from_ref(&turn))
                 .await
@@ -948,7 +1035,7 @@ fn interrupting_a_pending_quota_read_admits_the_replacement_without_stop_timeout
         {
             let mut scheduler = handler.turn_scheduler.lock().unwrap();
             scheduler.settings.max_concurrent_tasks = 1;
-            scheduler.active_task_ids.insert("another-task".into(), RuntimeTaskKind::Personal);
+            scheduler.active_task_ids.insert("another-task".into(), RuntimeTaskKind::Personal.into());
         }
         let sent = tokio::time::timeout(Duration::from_secs(2), handler.interrupt_and_send(json!({
             "taskId":"waiting", "message":"replacement", "executionRequest": ExecutionRequest {

@@ -54,7 +54,7 @@ export function DesktopToolServices({
 }) {
   const { t } = useTranslation('common')
   const inheritedServices = useToolInteractionServices()
-  const markdown = useDesktopMarkdownServices()
+  const markdown = useDesktopMarkdownServices(imageTarget)
   const readWorkspaceFileChunk = useWorkspaceFileReader()
   const deviceId = imageTarget?.deviceId
   const workspacePath = imageTarget?.workspacePath
