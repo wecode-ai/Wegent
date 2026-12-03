@@ -1891,31 +1891,41 @@ describe('TemporaryChatPanel', () => {
     expect(screen.getByTestId('mock-composer')).not.toHaveAttribute('data-trial-plugin')
   })
 
-  it('lets an idle transcript settle a stale running execution without an active turn', async () => {
-    mocks.lifecycleSnapshot = {
-      derived: {
-        isRunning: true,
-        isTurnActive: false,
-      },
+  it.each([false, true])(
+    'preserves a turn only if it started during the read (%s)',
+    async startedDuringRead => {
+      mocks.lifecycleSnapshot = {
+        derived: {
+          isRunning: true,
+          isTurnActive: !startedDuringRead,
+        },
+      }
+      mocks.loadRuntimeTranscriptForPane.mockImplementationOnce(async () => {
+        if (startedDuringRead)
+          mocks.lifecycleSnapshot = {
+            derived: { isRunning: true, isTurnActive: true },
+          }
+        return { running: false, messages: [], turns: [] }
+      })
+
+      render(
+        <TemporaryChatPanel
+          currentProject={null}
+          source={address}
+          instanceId="settled-task"
+          initialAddress={address}
+          sendEphemeral={false}
+        />
+      )
+
+      await waitFor(() => expect(mocks.syncTranscript).toHaveBeenCalledTimes(1))
+      expect(mocks.syncTranscript).toHaveBeenCalledWith(
+        address,
+        expect.objectContaining({ running: false }),
+        { preserveActiveTurn: startedDuringRead }
+      )
     }
-
-    render(
-      <TemporaryChatPanel
-        currentProject={null}
-        source={address}
-        instanceId="settled-task"
-        initialAddress={address}
-        sendEphemeral={false}
-      />
-    )
-
-    await waitFor(() => expect(mocks.syncTranscript).toHaveBeenCalledTimes(1))
-    expect(mocks.syncTranscript).toHaveBeenCalledWith(
-      address,
-      expect.objectContaining({ running: false }),
-      { preserveActiveTurn: false }
-    )
-  })
+  )
 
   it('uses the same optimistic user message when creating a formal task', async () => {
     mocks.createTask.mockImplementation(async (_message, options) => {
@@ -1955,9 +1965,6 @@ describe('TemporaryChatPanel', () => {
       create.mockResolvedValueOnce(address)
       const source = { deviceId: 'source-device', taskId: 'source-task' }
       const mention = createConversationMentionReference('Referenced task', source)
-      const conversationId = Buffer.from(JSON.stringify([source.deviceId, source.taskId])).toString(
-        'base64url'
-      )
 
       render(
         <TemporaryChatPanel
@@ -1970,19 +1977,14 @@ describe('TemporaryChatPanel', () => {
         />
       )
 
-      await waitFor(() =>
-        expect(create).toHaveBeenCalledWith(
-          mention,
-          expect.objectContaining({
-            additionalContext: {
-              referencedConversations: {
-                kind: 'application',
-                value: expect.stringContaining(`conv_${conversationId}`),
-              },
-            },
-          })
-        )
-      )
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(1))
+      const [message, options] = create.mock.lastCall!
+      expect(message).toBe(mention)
+      const context = options.additionalContext.referencedConversations
+      expect(context.kind).toBe('application')
+      const reference = context.value.match(/reference:[0-9a-f]{12}:1/)?.[0]
+      expect(reference).toBeDefined()
+      expect(context.addresses).toEqual({ [reference!]: [source.deviceId, source.taskId] })
     }
   )
 
@@ -4021,5 +4023,138 @@ describe('TemporaryChatPanel', () => {
     )
     expect(screen.getByTestId('mock-queue-row')).toHaveTextContent('发送附件')
     expect(mocks.sendRuntimePaneMessage).not.toHaveBeenCalled()
+  })
+
+  it('allows confirming approvals in readOnly activity preview with error recovery while keeping chat composer hidden', async () => {
+    mocks.conversationMessages = [
+      {
+        id: 'assistant-approval',
+        role: 'assistant',
+        content: '',
+        status: 'done',
+        turnId: 'turn-1',
+        blocks: [
+          {
+            id: 'approval-block',
+            type: 'tool',
+            toolName: 'mcp_server_elicitation',
+            status: 'pending',
+            renderPayload: {
+              kind: 'request_user_input',
+              interactionKind: 'mcp_form',
+              requestId: 0,
+              itemId: 'mcp_server_elicitation',
+              questions: [
+                {
+                  id: '__mcp_approval',
+                  question: 'Confirm external reply',
+                  options: [{ label: 'Allow' }, { label: 'Decline' }],
+                },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        id: 'steered-source',
+        role: 'user',
+        content: 'AI协作试点项目 · 崔嘉琪\n@姚四芳 【另一个无关的消息】',
+        status: 'done',
+        turnId: 'turn-1',
+        runtimeGuidance: true,
+        source: { source: 'connection_work' },
+      },
+    ] as typeof mocks.conversationMessages
+    mocks.sendRuntimePaneMessage
+      .mockImplementationOnce(async (_request, options) => {
+        options?.onError?.('Device offline')
+        return false
+      })
+      .mockResolvedValueOnce(true)
+
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={null}
+        initialAddress={address}
+        instanceId="stand-in-activity-approval"
+        readOnly
+        allowRequestUserInput
+        active
+      />
+    )
+
+    expect(screen.queryByTestId('mock-composer')).not.toBeInTheDocument()
+    const allowButton = screen.getByTestId('request-user-input-option-__mcp_approval-0')
+    expect(allowButton).toBeEnabled()
+
+    await userEvent.click(allowButton)
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Device offline'))
+    expect(allowButton).toBeEnabled()
+
+    await userEvent.click(allowButton)
+    await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledTimes(2))
+    expect(mocks.sendRuntimePaneMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        address,
+        requestUserInputResponse: expect.objectContaining({
+          requestId: 0,
+          itemId: 'mcp_server_elicitation',
+          answers: { __mcp_approval: { answers: ['Allow'] } },
+        }),
+      }),
+      expect.objectContaining({ onError: expect.any(Function) })
+    )
+  })
+
+  it('restores the approval card with an error when cancel fails in readOnly activity preview', async () => {
+    mocks.conversationMessages = [
+      {
+        id: 'assistant-approval',
+        role: 'assistant',
+        content: '',
+        status: 'done',
+        turnId: 'turn-1',
+        blocks: [
+          {
+            id: 'approval-block',
+            type: 'tool',
+            toolName: 'request_user_input',
+            status: 'pending',
+            renderPayload: {
+              kind: 'request_user_input',
+              interactionKind: 'approval',
+              requestId: 'approval-cancel',
+              itemId: 'approval-cancel',
+              questions: [
+                {
+                  id: '__codex_approval',
+                  question: 'Run command',
+                  options: [{ label: 'allow_once' }, { label: 'decline' }],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ] as typeof mocks.conversationMessages
+    mocks.cancelRuntimePaneTask.mockRejectedValueOnce(new Error('Cancel failed'))
+
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={null}
+        initialAddress={address}
+        instanceId="stand-in-activity-cancel-failure"
+        readOnly
+        allowRequestUserInput
+        active
+      />
+    )
+
+    expect(screen.queryByTestId('mock-composer')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('request-user-input-ignore-button'))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Cancel failed'))
+    expect(screen.getByTestId('request-user-input-option-__codex_approval-0')).toBeEnabled()
   })
 })

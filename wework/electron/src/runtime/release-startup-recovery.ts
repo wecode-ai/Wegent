@@ -30,12 +30,7 @@ export async function settleReleaseBeforeStartup(
     (activation.rollbackRequested || (await marker('data-opened')))
   ) {
     if (!activation.rollbackRequested && !(await confirmRestore())) return false
-    await restoreReleaseData(
-      dataDirectory,
-      store.root,
-      activation.snapshot,
-      executorHome
-    )
+    await restoreReleaseData(dataDirectory, store.root, activation.snapshot, executorHome)
   }
   await store.rollback({ installerTakeover })
   return true

@@ -911,47 +911,34 @@ export class EmbeddedBrowserBridge {
     fullControlGrant: boolean
   ): Promise<unknown> {
     return this.withBrowserSession(label, async () => {
-      const hasBudget = typeof request.timeoutMs === 'number' && Number.isFinite(request.timeoutMs)
-      const clickDeadline = hasBudget ? performance.now() + request.timeoutMs! : null
+      const clickDeadline = performance.now() + (request.timeoutMs ?? DEFAULT_EVAL_TIMEOUT_MS)
+      const remaining = () => Math.ceil(clickDeadline - performance.now())
       const preview = await this.runAction(baseLabel, label, request, signal, true)
       const point = actionCursorPoint(request, preview)
       if (!point) return preview
-      const remainingBeforeCursor =
-        clickDeadline !== null ? Math.ceil(clickDeadline - performance.now()) : null
-      if (remainingBeforeCursor !== null && remainingBeforeCursor <= 0) {
+      const cursorTimeoutMs = Math.min(request.cursorTimeoutMs ?? Infinity, remaining())
+      if (cursorTimeoutMs <= 0) {
         throw new Error('Timed out waiting for embedded browser agent cursor arrival')
       }
-      const requestedCursorTimeoutMs = request.cursorTimeoutMs ?? request.timeoutMs
-      const cursorTimeoutMs =
-        remainingBeforeCursor !== null
-          ? requestedCursorTimeoutMs !== undefined
-            ? Math.min(requestedCursorTimeoutMs, remainingBeforeCursor)
-            : remainingBeforeCursor
-          : requestedCursorTimeoutMs
       const moveSequence = this.browser.showAgentCursor(label, point.x, point.y)
       const arrived = await withTimeout(
         this.browser.waitForAgentCursorArrival(label, moveSequence, cursorTimeoutMs),
-        cursorTimeoutMs ?? 1_500,
+        cursorTimeoutMs,
         'Timed out waiting for embedded browser agent cursor arrival',
         signal
       )
       if (!arrived) throw new Error('Timed out waiting for embedded browser agent cursor arrival')
       if (this.browser.isAgentControlPaused(label)) return agentControlPausedResult(request.action)
-      if (clickDeadline !== null) {
-        const finalRemaining = Math.ceil(clickDeadline - performance.now())
-        if (finalRemaining <= 0) {
-          throw new Error('Timed out waiting for embedded browser evaluation')
-        }
-        return this.runAction(
-          baseLabel,
-          label,
-          { ...request, timeoutMs: finalRemaining },
-          signal,
-          false,
-          fullControlGrant
-        )
-      }
-      return this.runAction(baseLabel, label, request, signal, false, fullControlGrant)
+      const timeoutMs = remaining()
+      if (timeoutMs <= 0) throw new Error('Timed out waiting for embedded browser evaluation')
+      return this.runAction(
+        baseLabel,
+        label,
+        { ...request, timeoutMs },
+        signal,
+        false,
+        fullControlGrant
+      )
     })
   }
 

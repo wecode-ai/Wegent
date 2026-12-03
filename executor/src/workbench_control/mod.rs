@@ -278,6 +278,11 @@ pub(crate) async fn call(context: &ControlContext, name: &str, mut arguments: Va
 }
 
 pub(crate) fn tools() -> Vec<Value> {
+    static TOOLS: std::sync::LazyLock<Vec<Value>> = std::sync::LazyLock::new(build_tools);
+    TOOLS.clone()
+}
+
+fn build_tools() -> Vec<Value> {
     let capabilities = capabilities();
     let mut tools = capabilities.to_vec();
     tools.extend([

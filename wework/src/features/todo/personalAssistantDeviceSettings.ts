@@ -446,6 +446,9 @@ export function personalAssistantDeviceSettings(
           return (
             configured.has(role.id) ||
             !original ||
+            (definitionChange?.roleId === role.id &&
+              definitionChange.kind !== 'delete' &&
+              role.executionDeviceId === deviceId) ||
             !dequal(role, { ...original, prompt: role.prompt, name: role.name })
           )
         })
