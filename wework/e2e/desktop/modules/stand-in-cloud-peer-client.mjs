@@ -25,7 +25,7 @@ export const PEER_FALLBACK_PROMPT = 'PEER_CLIENT_FOREIGN_DESKTOP_FALLBACK_EXECUT
 export const PEER_FALLBACK_COMPLETE = 'PEER_CLIENT_FOREIGN_DESKTOP_FALLBACK_COMPLETE'
 export const OFFLINE_SWITCH_PROMPT = 'OFFLINE_SELECTED_ASSISTANT_SWITCH_LOCAL'
 export const OFFLINE_SWITCH_COMPLETE = 'OFFLINE_SELECTED_ASSISTANT_LOCAL_TURN_COMPLETE'
-const CLOUD_ASSISTANT_READY_TIMEOUT_MS = 30_000
+const ASSISTANT_READY_AFTER_RELOAD_TIMEOUT_MS = 30_000
 const testId = id => `[data-testid=${JSON.stringify(id)}]`
 
 /** Own a second real desktop installation for the cloud-device checkpoint. */
@@ -135,11 +135,11 @@ export function createStandInCloudPeerClient({
     ) {
       const primaryTaskId = `stand-in-chat-${userId}-primary`
       const primaryConversation = testId('stand-in-conversation')
-      async function reloadCloudPrimary(client) {
+      async function reloadAndOpenPrimary(client) {
         await reloadMainWindow(client)
-        // Shell readiness precedes account and remote assistant discovery.
+        // Shell readiness precedes account routing and assistant discovery.
         await client.command('clickWhenEnabled', testId('stand-in-primary-open'), {
-          timeoutMs: CLOUD_ASSISTANT_READY_TIMEOUT_MS,
+          timeoutMs: ASSISTANT_READY_AFTER_RELOAD_TIMEOUT_MS,
         })
       }
 
@@ -159,8 +159,7 @@ export function createStandInCloudPeerClient({
           `electron-${randomUUID()}`,
         ]) {
           await setPrimaryDevice(foreignDesktopDevice)
-          await reloadMainWindow(control)
-          await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+          await reloadAndOpenPrimary(control)
           // This reply was persisted only on the local Executor while the selected
           // cloud device was offline. Reopening it verifies the effective source.
           await control.command('waitFor', primaryConversation, {
@@ -326,7 +325,7 @@ export function createStandInCloudPeerClient({
         await Promise.all(
           [control, peerControl].map(async client => {
             await client.command('navigate', 'body', { value: '/stand-in' })
-            await reloadCloudPrimary(client)
+            await reloadAndOpenPrimary(client)
             await client.command('waitFor', primaryConversation)
           })
         )
@@ -345,7 +344,7 @@ export function createStandInCloudPeerClient({
           localPrimaryThreadId,
           'The cloud primary conversation must have a different native thread from the local primary'
         )
-        await reloadCloudPrimary(control)
+        await reloadAndOpenPrimary(control)
         await control.command('waitFor', testId('stand-in-conversation'), {
           text: PEER_CLOUD_COMPLETE,
           timeoutMs: uiTimeoutMs,
@@ -402,7 +401,7 @@ export function createStandInCloudPeerClient({
 
         // 3. While @primary points to client 1's private localDevice, client 2 (simultaneously signed in)
         // falls back cleanly to CLOUD_DEVICE_ID without overwriting cloud @primary and executes on CLOUD_DEVICE_ID.
-        await reloadCloudPrimary(peerControl)
+        await reloadAndOpenPrimary(peerControl)
         await peerControl.command('waitFor', testId('stand-in-conversation'), {
           text: PEER_CLOUD_COMPLETE,
           timeoutMs: uiTimeoutMs,
