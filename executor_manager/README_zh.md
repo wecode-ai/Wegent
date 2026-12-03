@@ -84,3 +84,7 @@ EXECUTOR_IMAGE=ghcr.io/wecode-ai/wegent-executor:latest DOCKER_HOST_ADDR={LocalH
 # 确保已按上述方式设置 PYTHONPATH
 uv run pytest
 ```
+
+## 排查任务队列
+
+如果任务消费日志出现 Redis `MISCONF`，请查看 Redis 日志中的 RDB 保存错误，并确认数据目录存在、可写且磁盘空间充足。出队失败后消费线程会等待一秒再重试，Redis 恢复后会继续消费任务。
