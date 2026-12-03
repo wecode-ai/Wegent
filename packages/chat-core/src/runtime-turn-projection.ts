@@ -120,7 +120,15 @@ function projectTurn(
     return [];
   }
   const messages: WorkbenchMessage[] = [];
-  let assistantItems: RuntimeConversationItem[] = [];
+  let displayItems: RuntimeAssistantDisplayItem[] = [];
+  let blocks: ProcessingBlock[] = [];
+  let text: string[] = [];
+  let firstTextAt: string | undefined;
+
+  function appendBlock(block: ProcessingBlock, id: string) {
+    blocks.push(block);
+    displayItems.push({ id, type: "block" });
+  }
   let followsGuidance = false;
   let assistantAnchor = "assistant";
   let hasUser = false;
@@ -130,15 +138,11 @@ function projectTurn(
       isLast &&
       turn.status !== "done" &&
       (turn.id !== null || turn.stoppedNotice === true);
-    if (assistantItems.length === 0 && !shouldProjectEmptyAssistant) {
+    if (displayItems.length === 0 && !shouldProjectEmptyAssistant) {
       return;
     }
-    const textItems = assistantItems.filter(
-      (item) => item.type === "assistant_text",
-    );
-    const blocks = processingBlocks(assistantItems);
     const createdAt =
-      textItems[0]?.createdAt ??
+      firstTextAt ??
       (blocks[0] ? new Date(blocks[0].createdAt).toISOString() : "");
     messages.push({
       id: runtimeAssistantViewId(
@@ -146,7 +150,7 @@ function projectTurn(
         assistantAnchor,
       ),
       role: "assistant",
-      content: textItems.map((item) => item.content).join("\n\n"),
+      content: text.join("\n\n"),
       status: isLast ? turnStatus(turn) : "done",
       runtimeStatus: isLast ? turn.status : "done",
       subtaskId: turn.id ?? undefined,
@@ -154,14 +158,7 @@ function projectTurn(
       runtimeMessageIndex: turn.runtimeMessageIndex,
       runtimeClientUserMessageId: turn.clientUserMessageId ?? undefined,
       blocks: blocks.length > 0 ? blocks : undefined,
-      runtimeDisplayItems: assistantItems.flatMap<RuntimeAssistantDisplayItem>(
-        (item) =>
-          item.type === "assistant_text"
-            ? [{ id: item.id, type: item.type, content: item.content }]
-            : item.type === "block"
-              ? [{ id: item.id, type: item.type }]
-              : [],
-      ),
+      runtimeDisplayItems: displayItems,
       fileChanges: isLast ? turn.fileChanges : undefined,
       error: isLast ? turn.error : undefined,
       errorType: isLast ? turn.errorType : undefined,
@@ -177,17 +174,20 @@ function projectTurn(
       runtimeGuidanceContinuation: followsGuidance || undefined,
       createdAt,
     });
-    assistantItems = [];
+    displayItems = [];
+    text = [];
+    blocks = [];
+    firstTextAt = undefined;
     followsGuidance = false;
   };
 
   for (const item of turn.items) {
     if (item.type === "user_message") {
-      const hadAssistant = assistantItems.length > 0;
+      const hadAssistant = displayItems.length > 0;
       const splitsReply =
         hasUser ||
         item.message.runtimeGuidance === true ||
-        assistantItems.some((item) => item.type === "assistant_text");
+        text.length > 0;
       if (splitsReply) flushAssistant(false, hadAssistant);
       hasUser = true;
       messages.push(projectUserItem(item, turn.id));
@@ -202,24 +202,24 @@ function projectTurn(
       }
       if (followsGuidance && turn.id !== null) {
         const block = projectedGuidanceBlock(item.message, turn.id);
-        assistantItems.push({ id: block.id, type: "block", block });
+        appendBlock(block, block.id);
       }
       continue;
     }
-    if (item.type === "block" && hierarchy) {
+    if (item.type === "block") {
       // An unloaded parent does not turn a child into root output. The flat
       // canonical items retain it until its parent is available.
       if (
+        hierarchy &&
         item.block.parentToolUseId &&
         !hierarchy.nonSubagentParentIds.has(item.block.parentToolUseId)
       )
         continue;
-      assistantItems.push({
-        ...item,
-        block: hierarchy.blocksById.get(item.block.id) ?? item.block,
-      });
+      appendBlock(hierarchy?.blocksById.get(item.block.id) ?? item.block, item.id);
     } else {
-      assistantItems.push(item);
+      if (text.length === 0) firstTextAt = item.createdAt;
+      text.push(item.content);
+      displayItems.push({ id: item.id, type: item.type, content: item.content });
     }
   }
   flushAssistant(true, false);

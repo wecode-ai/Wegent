@@ -37,18 +37,20 @@ test('real traffic summary excludes pre-navigation requests and never retains se
     requestId: string,
     timestamp: number,
     path: string,
-    extra: Record<string, unknown> = {}
+    extra: Record<string, unknown> = {},
+    type?: string
   ) => ({
     method: 'Network.requestWillBeSent',
     timestamp,
     params: {
       requestId,
+      type,
       request: { url: `http://localhost${path}?token=secret`, ...extra },
     },
   })
   const events = [
     request('old', 1, '/wework/executor/v1'),
-    { ...request('nav', 2, '/'), params: { ...request('nav', 2, '/').params, type: 'Document' } },
+    request('nav', 2, '/', {}, 'Document'),
     request('rpc', 3, '/wework/executor/v1/rpc', {
       headers: { Authorization: 'secret' },
       postData: JSON.stringify({
@@ -57,11 +59,13 @@ test('real traffic summary excludes pre-navigation requests and never retains se
       }),
     }),
     { method: 'Network.responseReceived', params: { requestId: 'rpc', response: { status: 200 } } },
+    request('icon', 4, '/wework/executor/v1/plugin-image', { method: 'GET' }, 'Image'),
     request('describe', 4, '/wework/executor/v1'),
     { method: 'Network.loadingFailed', params: { requestId: 'describe' } },
   ]
   assert.deepEqual(summarizeExecutorTraffic(events), [
     row('runtime.tasks.list', 3, { pendingOnly: true, preferCached: true }),
+    row('executor.plugin-image', 4, { status: undefined }),
     row('executor.describe', 4, { status: undefined, failed: true }),
   ])
   assert.doesNotMatch(

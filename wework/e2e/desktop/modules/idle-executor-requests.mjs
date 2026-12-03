@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 
 const EXECUTOR_PATH = '/wework/executor/v1'
 const BOOTSTRAP_REQUESTS = new Set([
+  'executor.plugin-image',
   'runtime.keybindings.get',
   'executor.backend.configure',
   'runtime.connectors.clear',
@@ -54,6 +55,12 @@ export function summarizeExecutorTraffic(events) {
       assert.equal(typeof body?.method, 'string', 'Executor RPC method is missing')
       method = body.method
       params = body.params ?? {}
+    } else if (
+      path === `${EXECUTOR_PATH}/plugin-image` &&
+      request.method === 'GET' &&
+      event.params.type === 'Image'
+    ) {
+      method = 'executor.plugin-image'
     } else {
       assert.ok(
         [EXECUTOR_PATH, `${EXECUTOR_PATH}/events`].includes(path),
