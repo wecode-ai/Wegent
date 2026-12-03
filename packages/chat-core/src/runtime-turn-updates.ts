@@ -18,6 +18,7 @@ import {
 
 import type {
   ProcessingBlock,
+  RuntimeAssistantDisplayItem,
   RuntimeConversationItem,
   RuntimeConversationTurn,
   WorkbenchMessage,
@@ -434,39 +435,41 @@ export function applyCompletedAssistantContent(
   content: string | undefined
 ): RuntimeConversationItem[] {
   if (!content) return items
-  if (itemId) {
-    return upsertAssistantText(items, itemId, content, 'snapshot', undefined)
-  }
-  const lastUserIndex = findLastIndex(items, item => item.type === 'user_message')
-  const hasStreamedAssistantText = items.some(
-    (item, index) => index > lastUserIndex && item.type === 'assistant_text'
-  )
-  if (hasStreamedAssistantText) return items
-  const matchingProcessTextIndex = findLastIndex(
+  const completedItemId = resolveCompletedAssistantItemId(
     items,
-    item => item.type === 'block' && item.block.type === 'text' && item.block.content === content
+    turnId,
+    itemId,
+    content,
+    item => (item.type === 'block' && item.block.type === 'text' ? item.block.content : undefined)
   )
-  if (matchingProcessTextIndex >= 0) {
-    return replaceAt(items, matchingProcessTextIndex, {
-      id: items[matchingProcessTextIndex].id,
-      position: items[matchingProcessTextIndex].position,
-      type: 'assistant_text',
-      content,
-      createdAt: new Date().toISOString(),
-    })
+  return completedItemId
+    ? upsertAssistantText(items, completedItemId, content, 'snapshot', undefined)
+    : items
+}
+
+export function resolveCompletedAssistantItemId<
+  T extends RuntimeAssistantDisplayItem | { id: string; type: 'user_message' }
+>(
+  items: T[],
+  turnId: string | null | undefined,
+  itemId: string | undefined,
+  content: string,
+  processText: (item: T) => string | undefined
+): string | undefined {
+  if (itemId) return itemId
+  const latestMessageIndex = findLastIndex(
+    items,
+    item => item.type === 'user_message' || item.type === 'assistant_text'
+  )
+  const latestMessage = items[latestMessageIndex]
+  if (latestMessage?.type === 'assistant_text') {
+    // Without source identity, only extend text that matches the completion.
+    return latestMessage.content && content.startsWith(latestMessage.content)
+      ? latestMessage.id
+      : undefined
   }
-  const retained = items.filter(
-    (item, index) => index <= lastUserIndex || item.type !== 'assistant_text'
-  )
-  return [
-    ...retained,
-    {
-      id: `runtime-final:${turnId ?? 'pending'}`,
-      type: 'assistant_text',
-      content,
-      createdAt: new Date().toISOString(),
-    },
-  ]
+  const matchingProcessTextIndex = findLastIndex(items, item => processText(item) === content)
+  return items[matchingProcessTextIndex]?.id ?? `runtime-final:${turnId ?? 'pending'}`
 }
 
 export function upsertReasoningChunk(

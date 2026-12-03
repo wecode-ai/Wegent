@@ -786,6 +786,34 @@ describe('chatReducer', () => {
     ).toBe('用时 7分钟 30秒')
   })
 
+  it('completes a streamed reply without an item ID in its original position', () => {
+    const send = (
+      state: ReturnType<typeof chatReducer>,
+      name: string,
+      data: Record<string, unknown>
+    ) => stream(state, { name, payload: { subtaskId: 'turn', data } })
+    const introduction = send([], 'response.output_text.delta', {
+      itemId: 'intro',
+      delta: 'Checking.',
+    })
+    const command = send(introduction, 'response.block.created', {
+      block: { id: 'command', type: 'tool', tool_name: 'bash', status: 'done' },
+    })
+    const partial = send(command, 'response.output_text.delta', {
+      itemId: 'reply',
+      delta: 'Hel',
+    })
+
+    const [message] = send(partial, 'response.completed', { itemId: null, value: 'Hello' })
+
+    expect(message).toMatchObject({ status: 'completed', content: 'Checking.\n\nHello' })
+    expect(projectAssistantTimeline(message).segments).toMatchObject([
+      { kind: 'content', content: 'Checking.' },
+      { kind: 'processing', blocks: [{ id: 'command', status: 'done' }] },
+      { kind: 'content', content: 'Hello' },
+    ])
+  })
+
   it('keeps a running process truthful after turn completion and handles its late exit', () => {
     const command = {
       id: 'command',

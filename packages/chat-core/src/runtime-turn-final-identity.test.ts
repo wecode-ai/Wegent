@@ -237,6 +237,31 @@ test('native history retains distinct output items with identical content', () =
   expect(projectRuntimeConversationTurns([turn])[0].content).toBe(`${content}\n\n${content}`)
 })
 
+test('completion without an item ID extends the streamed reply under its existing identity', () => {
+  const streaming: RuntimeConversationTurn = {
+    id: 'turn-1',
+    status: 'streaming',
+    items: [
+      {
+        id: nativeId,
+        type: 'assistant_text',
+        position: 3,
+        content: 'The complete',
+        createdAt: '2026-11-02T23:38:33.000Z',
+      },
+    ],
+  }
+
+  const completed = reduceRuntimeConversationTurns([streaming], {
+    type: 'assistant_done',
+    subtaskId: 'turn-1',
+    content,
+  })
+
+  expect(completed[0].items).toEqual([{ ...streaming.items[0], content }])
+  expect(projectRuntimeConversationTurns(completed)[0].content).toBe(content)
+})
+
 test.each(['assistant_chunk', 'assistant_done'] as const)(
   'a late %s process block cannot duplicate a native assistant item',
   type => {

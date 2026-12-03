@@ -16,7 +16,8 @@ import {
 } from './requestUserInput'
 
 import { visibleRuntimeUserMessage } from './runtimeUserMessage'
-import { eventBase } from '../../../packages/chat-core/src/response-api-decoder'
+import { completedContent, eventBase } from '../../../packages/chat-core/src/response-api-decoder'
+import { resolveCompletedAssistantItemId } from '../../../packages/chat-core/src/runtime-turn-updates'
 import {
   bindStreamUser,
   mergeLatestMessages,
@@ -252,7 +253,7 @@ function applyRuntimeEvent(state: ChatMessage[], event: RuntimeStreamEvent): Cha
   }
 
   if (event.name === 'response.completed') {
-    const authoritativeContent = completedText(data)
+    const authoritativeContent = completedContent(data)
     const response = record(data.response)
     const rawBlocks = Array.isArray(response.blocks)
       ? response.blocks
@@ -424,12 +425,18 @@ function completeAssistantOutput(
         : [...items, ...newItems]
   }
   const blocks = message.blocks || blocksById.size ? [...blocksById.values()] : undefined
-  if (content && (itemId || !items.some(item => item.type === 'assistant_text'))) {
-    const matchingBlock = blocks?.findLast(
-      block => block.type === 'text' && block.content === content
+  if (content?.trim()) {
+    const id = resolveCompletedAssistantItemId(
+      items,
+      message.subtaskId,
+      itemId,
+      content,
+      item => {
+        const block = item.type === 'block' ? blocksById.get(item.id) : undefined
+        return block?.type === 'text' ? block.content : undefined
+      }
     )
-    const id = itemId ?? matchingBlock?.id ?? `runtime-final:${message.subtaskId ?? 'pending'}`
-    items = upsertDisplayItem(items, { id, type: 'assistant_text', content })
+    if (id) items = upsertDisplayItem(items, { id, type: 'assistant_text', content })
   }
   return {
     ...withDisplayItems(items),
@@ -809,23 +816,6 @@ function reasoningContent(name: string, data: Record<string, unknown>): string {
   if (name === 'response.reasoning_summary_text.delta') return stringValue(data.delta) ?? ''
   const part = record(data.part)
   return part.type === 'reasoning' ? (stringValue(part.text) ?? '') : ''
-}
-
-function completedText(data: Record<string, unknown>): string | undefined {
-  const direct = stringValue(data.value) ?? stringValue(data.output_text)
-  if (direct !== undefined) return direct
-  const response = record(data.response)
-  if (!Array.isArray(response.output)) return undefined
-  return response.output
-    .flatMap(item => {
-      const content = record(item).content
-      if (!Array.isArray(content)) return []
-      return content.flatMap(part => {
-        const value = record(part)
-        return value.type === 'output_text' && typeof value.text === 'string' ? [value.text] : []
-      })
-    })
-    .join('')
 }
 
 function streamError(payload: Record<string, unknown>, data: Record<string, unknown>): string {
