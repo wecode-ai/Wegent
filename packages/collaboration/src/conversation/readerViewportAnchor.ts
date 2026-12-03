@@ -132,11 +132,10 @@ export function createReaderViewportAnchor(
         appliedCorrection: 0,
         layoutChanged,
       })
-      // The sampled text is already back where it was, so the sample describes the settled layout — but
-      // only once that layout has stopped moving. A pane re-laid out beside the conversation re-wraps its
-      // messages over several frames, and replacing the sample between two of them would read the shift
-      // that is still coming as the position the reader chose.
-      if (!layoutChanged) {
+      // Pure reader motion establishes a new reading position even on the
+      // first measured frame. During reflow alone keep the existing anchor
+      // until the layout settles.
+      if (readerScrollTop !== 0 || !layoutChanged) {
         captureUserViewportAnchor()
       }
       return

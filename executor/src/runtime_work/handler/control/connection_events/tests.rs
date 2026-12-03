@@ -33,6 +33,31 @@ fn seed_claude(handler: &RuntimeWorkRpcHandler, task: &str) -> RuntimeTaskLink {
 }
 
 #[test]
+fn expired_wait_is_projected_while_a_question_blocks_delivery() {
+    let _guard = crate::test_env::lock();
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::home(root.path().to_str().unwrap());
+        let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+        let link = seed(&handler, "caller");
+        handler.store.update_task("caller", |link| link.interaction_status = Some("waitingForUserInput".into()));
+        let wait = json!({"task_id":"caller","subscription_key":"wait","status":"armed","session":session::binding(&link).unwrap(),"intent":{"timeout_seconds":1},"source":{"enabledAfter":"2026-01-01T00:00:00Z"},"observation_id":"docs","match":{}});
+        handler.save_event_subscription("wait", &wait).unwrap();
+        let observation = json!({"sequence":1,"events":[{"sequence":1,"key":"late","event":{"at":"2026-01-01T00:00:01Z"}}]});
+        event_store::transact(&handler.event_subscription_path(), |state| {
+            assert!(!observations::capture_consumers(state, "docs", &observation));
+            Ok(())
+        }).unwrap();
+        handler.poll_conversation_subscription("wait", wait).await.unwrap();
+        let task = handler.get_task(&json!({"taskId":"caller"})).unwrap();
+        let projected = &task["task"]["runtimeHandle"]["connectionEventSubscriptions"][0];
+        assert_eq!(projected["status"], "pending");
+        assert_eq!(projected["wake_reason"], "timeout");
+        assert!(projected["operation_id"].is_null());
+    });
+}
+
+#[test]
 fn event_receipts_validate_host_facts_and_do_not_restart_accepted_execution() {
     use crate::runtime_work::handler::command_journal::{CommandState, RuntimeCommand};
     let _guard = crate::test_env::lock();

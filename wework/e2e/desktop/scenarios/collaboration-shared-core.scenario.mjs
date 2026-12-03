@@ -43,6 +43,7 @@ import {
 } from '../modules/issue-composer-layout.mjs'
 import {
   verifyIssueDetailPropertyUi,
+  verifyIssueCreator,
   verifyNewDiscussionComposerUi,
   verifyReplyComposerUi,
 } from '../modules/collaboration-issue-detail-ui.mjs'
@@ -1034,6 +1035,7 @@ export function createDesktopScenario({
         const activityComposerSelector = scoped('[data-testid="cloud-task-activity-composer"]')
         await control.command('waitFor', activitySelector, { timeoutMs: uiTimeoutMs })
         await verifyIssueDetailPropertyUi(control, scoped, uiTimeoutMs)
+        await verifyIssueCreator(control, scoped, owner.user_name, uiTimeoutMs)
         await verifyNewDiscussionComposerUi(control, scoped, uiTimeoutMs)
         assert.equal(
           await control.command('getValue', scoped('[data-testid="cloud-todo-detail-title"]')),

@@ -55,13 +55,17 @@ async function assertOwnedTree(path: string, owner: string): Promise<void> {
 export async function snapshotReleaseData(
   dataDirectory: string,
   releaseRoot: string,
-  executorHome = dataDirectory
+  executorHome = dataDirectory,
+  preserveUnreadablePreferences = false
 ): Promise<string> {
   const id = randomUUID()
   const root = join(releaseRoot, 'snapshots', id)
   await mkdir(root, { recursive: true, mode: 0o700 })
+  const desktopEntries = preserveUnreadablePreferences
+    ? DESKTOP_SNAPSHOT_ENTRIES.filter(entry => entry !== 'app-preferences.json')
+    : DESKTOP_SNAPSHOT_ENTRIES
   const entries = [
-    ...(await captureEntries(root, DESKTOP_SNAPSHOT_ENTRIES, dataDirectory)),
+    ...(await captureEntries(root, desktopEntries, dataDirectory)),
     ...(await captureEntries(root, EXECUTOR_SNAPSHOT_ENTRIES, executorHome)),
   ]
   await writeSnapshot(root, { schemaVersion: 1, entries, executorDataCaptured: true })

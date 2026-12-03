@@ -1159,10 +1159,16 @@ export function createDesktopScenario({
                     '-file',
                     join(resultDir, 'executor-pending.sample.txt'),
                   ],
-                  { timeout: 22000 },
+                  // macOS still has to symbolize the stacks after the sampling interval.
+                  { timeout: 60000 },
                   error => {
                     if (error)
-                      console.warn('[renderer-profile] Executor sample failed:', error.message)
+                      console.warn('[renderer-profile] Executor sample failed:', {
+                        message: error.message,
+                        killed: error.killed,
+                        signal: error.signal,
+                        code: error.code,
+                      })
                     resolve()
                   }
                 )
