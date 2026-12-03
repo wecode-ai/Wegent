@@ -124,7 +124,7 @@ impl RuntimeWorkStore {
         if !change(&mut next)? {
             return Ok(());
         }
-        let payload = serialize_index(&next)?;
+        let payload = serialize_index(&mut next)?;
         atomic_write_file(&self.index_path, &payload)?;
         *current = next;
         drop(current);

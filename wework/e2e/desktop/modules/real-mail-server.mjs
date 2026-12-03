@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { promisify } from 'node:util'
 import { createWriteStream } from 'node:fs'
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 import { createServer, connect } from 'node:net'
 import { until } from './plugin-regression-fixture.mjs'
@@ -121,7 +121,8 @@ export async function startRealMailServer(directory, runtimeRoot) {
     excludedPorts: [imapPort, smtpPort, proxyPort],
   })
   const proxy = await startImapProxy(proxyPort, imapPort)
-  const log = createWriteStream(join(directory, 'greenmail.log'))
+  // Keep the process log next to failure.txt so CI retains it after pruning the fixture.
+  const log = createWriteStream(join(dirname(directory), 'greenmail.log'))
   const child = spawn(
     'java',
     [
@@ -186,6 +187,7 @@ export async function startRealMailServer(directory, runtimeRoot) {
       greetingTimeout: 10000,
       socketTimeout: 10000,
     })
+  let readinessObservation = 'no HTTP response'
   try {
     await once(child, 'spawn')
     // Standalone starts its readiness API after configuring the mail users.
@@ -200,17 +202,25 @@ export async function startRealMailServer(directory, runtimeRoot) {
           const response = await fetch(`http://127.0.0.1:${readinessPort}/api/service/readiness`, {
             signal: AbortSignal.timeout(1000),
           })
+          readinessObservation = `HTTP ${response.status}`
           await response.body?.cancel()
           return response.ok
         } catch (error) {
-          if (error.cause?.code === 'ECONNREFUSED' || error.name === 'TimeoutError') return false
+          if (error.cause?.code === 'ECONNREFUSED' || error.name === 'TimeoutError') {
+            readinessObservation = error.cause?.code ?? error.name
+            return false
+          }
           throw error
         }
       },
       Boolean,
       'GreenMail did not finish configuring the fixture mailboxes',
       15000
-    )
+    ).catch(error => {
+      throw new Error(`${error.message} (last readiness observation: ${readinessObservation})`, {
+        cause: error,
+      })
+    })
     const smtp = senderTransport()
     try {
       assert.ok(await smtp.verify(), 'GreenMail did not accept an authenticated SMTPS connection')
