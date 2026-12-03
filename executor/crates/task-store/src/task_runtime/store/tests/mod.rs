@@ -6,6 +6,40 @@ use tempfile::TempDir;
 use super::*;
 use crate::task_runtime::{BinaryInput, DeliveryCreate, DeliveryFinalize};
 
+#[cfg(unix)]
+#[test]
+fn pool_does_not_reuse_a_busy_or_replaced_database() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("current");
+    let path = directory.join("tasks.sqlite");
+    drop(LocalTaskStore::open(&path).unwrap());
+    let pool = LocalTaskStorePool::default();
+    let first = pool.open(&path).unwrap();
+    first
+        .connection()
+        .unwrap()
+        .execute_batch("CREATE TEMP TABLE marker (id)")
+        .unwrap();
+    let concurrent = pool.open(&path).unwrap();
+    let has_marker = |store: &LocalTaskStore| -> bool {
+        store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_temp_master WHERE name = 'marker')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert!(!has_marker(&concurrent));
+    drop(concurrent);
+    drop(first);
+    assert!(has_marker(&pool.open(&path).unwrap()));
+    std::fs::rename(&directory, root.path().join("previous")).unwrap();
+    assert!(!has_marker(&pool.open(&path).unwrap()));
+}
+
 fn chat_agent_store() -> (TempDir, LocalTaskStore, LoopItem) {
     let directory = tempfile::tempdir().unwrap();
     let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();

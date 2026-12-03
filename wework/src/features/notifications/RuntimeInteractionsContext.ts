@@ -1,3 +1,4 @@
+import type { usePendingProjectIssues } from './usePendingProjectIssues'
 import { createContext, useContext } from 'react'
 import type { InteractionSource, RuntimeInteraction } from './runtimeInteractions'
 import type { ValidatedIssueResolution } from './issueHumanInteractions'
@@ -21,7 +22,7 @@ export interface InteractionHistory {
 export interface RuntimeInteractionsValue {
   projectItemsSupported?: boolean
   pendingProjectCount?: number | null
-  reportProjectPendingCount?: (count: number | null) => void
+  projectIssues?: ReturnType<typeof usePendingProjectIssues>
   pending: RuntimeInteraction[]
   history: InteractionHistory[]
   errors: Record<string, string>

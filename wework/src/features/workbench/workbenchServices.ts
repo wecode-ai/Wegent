@@ -92,6 +92,7 @@ export interface LocalProjectMigrationSnapshot {
   migration_fingerprint: string | null
 }
 export type LocalProjectSpaceApi = DeliveryApi & {
+  subscribeMyWorkChanges?(listener: () => void): () => void
   adoptPersonalTeam?(
     userId: number,
     projectId: string,
