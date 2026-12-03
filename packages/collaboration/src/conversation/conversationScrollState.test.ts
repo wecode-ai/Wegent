@@ -251,17 +251,20 @@ it.each(['done', 'streaming'] as const)('restores the visible %s tail in the sam
 })
 
 it('retargets native follow on layout changes and ignores earlier scrollend events', () => {
-  const requestFrame = vi.fn((_callback: FrameRequestCallback) => 1)
+  let nextFrameId = 0
+  const requestFrame = vi.fn((_callback: FrameRequestCallback) => ++nextFrameId)
+  const cancelFrame = vi.fn()
   vi.stubGlobal('requestAnimationFrame', requestFrame)
-  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  vi.stubGlobal('cancelAnimationFrame', cancelFrame)
   const viewport = document.createElement('div')
   let scrollHeight = 640
+  const readScrollHeight = vi.fn(() => scrollHeight)
   const scrollTo = vi.fn(({ top, behavior }: ScrollToOptions) => {
     if (behavior !== 'smooth') viewport.scrollTop = top ?? 0
   })
   Object.defineProperties(viewport, {
     clientHeight: { value: 640 },
-    scrollHeight: { get: () => scrollHeight },
+    scrollHeight: { get: readScrollHeight },
     scrollTo: { value: scrollTo },
   })
   const message = {
@@ -288,7 +291,16 @@ it('retargets native follow on layout changes and ignores earlier scrollend even
     { ...input, messages: [{ ...message, content: 'Start and continue', status: 'streaming' }] },
     ports
   )
-  state.handleContentLayoutChange()
+  expect(requestFrame).toHaveBeenCalledOnce()
+  readScrollHeight.mockClear()
+  // Native scroll and row measurement can arrive before the queued stream layout.
+  state.scroll()
+  state.handleVirtualLayoutChange()
+  expect(readScrollHeight).not.toHaveBeenCalled()
+  expect(scrollTo).not.toHaveBeenCalled()
+  expect(requestFrame).toHaveBeenCalledOnce()
+  requestFrame.mock.lastCall?.[0](16)
+  expect(readScrollHeight).toHaveBeenCalledOnce()
   expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ top: 1360, behavior: 'smooth' })
   expect(state.getSnapshot().virtualAnchorToEnd).toBe(false)
 
@@ -304,9 +316,13 @@ it('retargets native follow on layout changes and ignores earlier scrollend even
   expect(state.getSnapshot().showScrollButton).toBe(false)
 
   scrollHeight += 200
-  state.handleContentLayoutChange()
+  // Without a queued layout, native scroll keeps following immediately.
+  state.scroll()
   expect(scrollTo).toHaveBeenLastCalledWith({ top: 1660, behavior: 'smooth' })
+  state.handleVirtualLayoutChange()
+  const pendingFrameId = nextFrameId
   state.markInput(new WheelEvent('wheel', { deltaY: -40 }))
+  expect(cancelFrame).toHaveBeenCalledWith(pendingFrameId)
   expect(scrollTo).toHaveBeenLastCalledWith({ top: 1460, behavior: 'instant' })
   expect(state.getSnapshot().mode).toBe('read')
   dispose()
