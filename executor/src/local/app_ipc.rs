@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::{
     io::{split, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
-    sync::{broadcast, mpsc, watch, Mutex},
+    sync::{broadcast, mpsc, watch, Mutex, OnceCell},
     time::{Duration, Instant},
 };
 
@@ -69,8 +69,8 @@ use crate::{
     runtime_work::{RuntimeWorkRpcHandler, CONTEXT_COMPACTION_ACTION_BUDGET_SECONDS},
     task_runtime::{
         BinaryInput, ChatAgentCreate, ChatAgentUpdate, DeliveryCreate, DeliveryFinalize,
-        LocalCommentCreate, ProjectCreate, ProjectDescriptor, ProjectUpdate, RuntimeTaskAddress,
-        TaskCreate, TaskReorder, TaskRuntime, TaskUpdate,
+        LocalCommentCreate, LocalTaskStore, ProjectCreate, ProjectDescriptor, ProjectUpdate,
+        RuntimeTaskAddress, TaskCreate, TaskReorder, TaskRuntime, TaskUpdate,
     },
     version::get_version,
 };
@@ -322,6 +322,7 @@ pub struct AppIpcServer {
     event_hub: ExecutorEventHub,
     bundled_plugin_marketplace: Arc<BlockingSingleFlight<BundledPluginMarketplace>>,
     project_listing: Arc<Mutex<()>>,
+    task_store: Arc<OnceCell<LocalTaskStore>>,
     history_read_admission: Arc<ReadAdmission>,
     connection_read_admission: Arc<ReadAdmission>,
     connection_read_only: bool,
@@ -344,6 +345,7 @@ impl Default for AppIpcServer {
             event_hub,
             bundled_plugin_marketplace: Arc::new(BlockingSingleFlight::default()),
             project_listing: Arc::new(Mutex::new(())),
+            task_store: Arc::default(),
             history_read_admission: new_history_read_admission(),
             connection_read_admission: new_connection_read_admission(),
             connection_read_only: false,
@@ -969,7 +971,13 @@ impl AppIpcServer {
                     handler.reconcile_bound_task_statuses().await;
                 }
             }
-            let result = handle_task_runtime_request(method, params).await?;
+            let store = self
+                .task_store
+                .get_or_try_init(|| async { LocalTaskStore::from_env() })
+                .await
+                .map_err(task_runtime_error)?;
+            let runtime = TaskRuntime::new(store.clone()).map_err(task_runtime_error)?;
+            let result = handle_task_runtime_request(&runtime, method, params).await?;
             if should_reconcile_after {
                 if let Some(handler) = &self.runtime_work_handler {
                     handler.reconcile_bound_task_statuses().await;
@@ -2141,8 +2149,11 @@ fn app_ipc_event_data(message: &Value) -> Option<&Value> {
         .and_then(|payload| payload.get("data"))
 }
 
-async fn handle_task_runtime_request(method: &str, params: Value) -> Result<Value, AppIpcError> {
-    let runtime = TaskRuntime::from_env().map_err(task_runtime_error)?;
+async fn handle_task_runtime_request(
+    runtime: &TaskRuntime,
+    method: &str,
+    params: Value,
+) -> Result<Value, AppIpcError> {
     match method {
         "dws.auth_status" => serialize_task_value(
             runtime
