@@ -319,9 +319,7 @@ async fn forward_channel_event(
     };
     use crate::internal_callback::event::{EventType, ExecutionEvent};
 
-    let Some(payload) = envelope.get("payload").and_then(Value::as_object) else {
-        return None;
-    };
+    let payload = envelope.get("payload")?.as_object()?;
     let source = payload.get("source");
     if source.is_none_or(|source| source.get("source").and_then(Value::as_str) != Some("im")) {
         return None;
