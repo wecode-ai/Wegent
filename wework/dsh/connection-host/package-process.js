@@ -43,7 +43,7 @@ export async function startConnectionPackage(root, { home, request }) {
       cwd: home,
       env: { ...env, HOME: home, USERPROFILE: home, ELECTRON_RUN_AS_NODE: '1' },
       execArgv: [],
-      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     }
   )
   const calls = new Map()
@@ -55,12 +55,35 @@ export async function startConnectionPackage(root, { home, request }) {
     child.once('error', resolve)
   })
   const ready = Promise.withResolvers()
+  let started = false
+  let startupError
+  child.stderr.on('data', chunk => {
+    // Report only known runtime categories. Provider output may contain private data.
+    if (!started && !startupError) {
+      startupError =
+        /ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|error while loading shared libraries|Running as root without --no-sandbox|GLIBC_[0-9.]+/.exec(
+          chunk.toString()
+        )?.[0]
+    }
+  })
   const die = () => {
     ready.reject(unavailable())
     for (const call of calls.values()) call.reject(unavailable())
   }
-  child.on('error', die)
-  child.once('exit', die)
+  child.on('error', error => {
+    if (!started)
+      console.warn('[wework-connections] package worker spawn failed', { code: error.code })
+    die()
+  })
+  child.once('exit', (code, signal) => {
+    if (!started)
+      console.warn('[wework-connections] package worker exited during startup', {
+        code,
+        signal,
+        startupError,
+      })
+    die()
+  })
   child.once('disconnect', die)
   function send(message) {
     if (child.connected)
@@ -69,7 +92,10 @@ export async function startConnectionPackage(root, { home, request }) {
       })
   }
   child.on('message', async message => {
-    if (message?.type === 'ready') ready.resolve()
+    if (message?.type === 'ready') {
+      started = true
+      ready.resolve()
+    }
     if (message?.type === 'startupError')
       ready.reject(
         new ConnectionError('connection_package_failed', 'Connection package failed to start')

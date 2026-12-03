@@ -448,13 +448,23 @@ export function createDesktopScenario(options) {
           'The native model must receive all bytes of the current policy'
         )
         const expected = isFollowUp ? updatedResponsibilities : launchResponsibilities
+        const savedInstructions = instructions.filter(message =>
+          message.startsWith('<wework.stand-in.instructions.')
+        )
+        const latestRevision = savedInstructions
+          .at(-1)
+          ?.match(/revision ([a-f0-9]{64}), part /)?.[1]
+        assert.ok(latestRevision, 'The native model must receive the saved assistant instructions')
+        const currentRolePolicy = savedInstructions
+          .filter(message => message.includes(`revision ${latestRevision}, part `))
+          .join('\n')
         assert.ok(
-          sourcePolicy?.includes(expected),
+          currentRolePolicy.includes(expected),
           'The native model must receive the current role policy'
         )
         if (isFollowUp) {
           assert.ok(
-            !sourcePolicy.includes(launchResponsibilities),
+            !currentRolePolicy.includes(launchResponsibilities),
             'The current policy must supersede the earlier role policy'
           )
         }

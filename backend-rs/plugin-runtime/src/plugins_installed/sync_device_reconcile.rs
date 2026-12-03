@@ -17,8 +17,8 @@ use crate::device_identity::resolve_plugin_runtime_device_id_on;
 use crate::plugins_installed::desired_capabilities::{BuildError, build_desired_plugins_on};
 use crate::plugins_installed::online_route::supports_plugin_delta;
 use crate::plugins_installed::plugin_sync_protocol::{
-    load_versioned_plugins_payload, lock_plugin_sync_state, touch_desired_state,
-    write_sync_state_document,
+    WRITE_BUDGET, load_versioned_plugins_payload, lock_plugin_sync_state, retry_plugin_receipt,
+    touch_desired_state, write_sync_state_document,
 };
 use crate::plugins_installed::record_sync_result::SyncItem;
 use crate::plugins_installed::write_coordination;
@@ -214,14 +214,29 @@ async fn record_reconciliation_result(
     payload: &Value,
     result: &SyncResult,
 ) -> Result<Option<Value>, FastApiError> {
+    let deadline = tokio::time::Instant::now() + WRITE_BUDGET;
+    retry_plugin_receipt(deadline, || {
+        persist_reconciliation_result(state, user_id, device_id, payload, result)
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, user_id, "reconcile result recording failed");
+        if write_coordination::is_plugin_write_error(&error) {
+            return write_coordination::http_error(error);
+        }
+        FastApiError::unhandled()
+    })
+}
+
+async fn persist_reconciliation_result(
+    state: &PluginState,
+    user_id: i64,
+    device_id: &str,
+    payload: &Value,
+    result: &SyncResult,
+) -> MysqlResult<Option<Value>> {
     let ids = sync_result_installation_ids(result);
-    let lease = acquire_sync_installations(state, user_id, ids.as_deref())
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, user_id, "reconcile result lease acquisition failed");
-            FastApiError::unhandled()
-        })?;
-    let mut build_error: Option<BuildError> = None;
+    let lease = acquire_sync_installations(state, user_id, ids.as_deref()).await?;
     let outcome = state
         .mysql
         .with_transaction_options(
@@ -235,7 +250,7 @@ async fn record_reconciliation_result(
                 {
                     Ok(latest) => latest,
                     Err(error) => {
-                        build_error = Some(error);
+                        log_build_error(user_id, &error);
                         return Err(write_coordination::coordination_error(
                             "plugin_sync_desired_state_failed",
                         ));
@@ -273,17 +288,7 @@ async fn record_reconciliation_result(
         )
         .await;
     lease.release().await;
-    match (outcome, build_error) {
-        (_, Some(error)) => {
-            log_build_error(user_id, &error);
-            Err(FastApiError::unhandled())
-        }
-        (Ok(latest), None) => Ok(latest),
-        (Err(error), None) => {
-            tracing::error!(%error, user_id, "reconcile result recording failed");
-            Err(FastApiError::unhandled())
-        }
-    }
+    outcome
 }
 
 /// Source `desired_plugins`: repair catalog refs under the account write lease,
