@@ -10,8 +10,12 @@ impl RuntimeWorkRpcHandler {
             plugin_import::PluginAccountScope, plugin_recovery::default_plugin_store,
         };
 
-        let connection = self.require_runtime_connection()?;
-        let owner = Self::local_connection_user(&connection)?;
+        let Some(connection) = self.backend_connection_snapshot()? else {
+            return Ok(json!({"items":[]}));
+        };
+        let Some(owner) = connection.authenticated_user_id.filter(|id| *id > 0) else {
+            return Ok(json!({"items":[]}));
+        };
         if let Some(bound_owner) = payload.get("ownerId") {
             if bound_owner.as_i64() != Some(owner) {
                 return Err(AppIpcError::new(

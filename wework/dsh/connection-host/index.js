@@ -264,9 +264,13 @@ export async function apply(ctx) {
     const hostProvider = 'executor-host'
     runtime.events.registerProvider(hostProvider, {
       plan: entries => [{ key: 'heartbeat', query: null, entries }],
-      async poll(_, signal) {
-        await account.refresh()
-        await publishHost(true, signal)
+      poll(_, signal) {
+        void account.refresh().catch(error => {
+          console.warn('[wework-connections] account package refresh failed', {
+            code: error.code ?? 'connection_package_unavailable',
+          })
+        })
+        return publishHost(true, signal)
       },
       select: () => undefined,
     })
