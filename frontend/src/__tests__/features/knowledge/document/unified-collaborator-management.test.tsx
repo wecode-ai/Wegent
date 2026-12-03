@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { KnowledgeDocumentPageDesktop } from '@/features/knowledge/document/components/KnowledgeDocumentPageDesktop'
 import { KnowledgeDocumentPageMobile } from '@/features/knowledge/document/components/KnowledgeDocumentPageMobile'
@@ -387,7 +387,9 @@ it('does not open a pending row action over a newly selected library', async () 
   render(<KnowledgeDocumentPageDesktop />)
   const user = userEvent.setup()
   await user.click(await screen.findByTestId('edit-kb-7'))
-  await user.click(screen.getByTestId('kb-row-8'))
+  // Selection is bound to the name link inside the row, not to the row itself.
+  await user.click(within(screen.getByTestId('kb-row-8')).getByText('Other'))
+  await waitFor(() => expect(getKnowledgeBase).toHaveBeenCalledWith(8))
   await act(async () => resolveEdit(baseKb))
   // The request for library 7 completes only after library 8 is selected.
   await act(async () => {
