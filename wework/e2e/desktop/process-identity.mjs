@@ -6,6 +6,7 @@ function linuxIdentity(pid) {
   try {
     stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
   } catch (error) {
+    if (error.code === 'ESRCH') return null
     if (error.code === 'ENOENT') {
       try {
         process.kill(pid, 0)
