@@ -453,6 +453,8 @@ Roles can receive personal events or all subscribable repository events. The plu
 
 Open **My assistants** to enter the conversation. When there are no messages, the particle animation appears above the composer, with the templates expanded inside the composer’s upper section. Selecting a template fills the composer with an editable draft you can send when ready. If the conversation already has messages, select the **Templates** icon in the composer toolbar to open the chooser. Select the **Collapse templates** × in the upper-right corner of the template area to return to the chat history. The Templates icon in the composer toolbar also toggles the list. The gear in an empty conversation or its template chooser opens settings for the current assistant. Follow the setup prompts on first use.
 
+Type `@` in the assistant home or conversation composer to find and select a conversation by title. After you send the message, the assistant can read the referenced history within its existing permissions.
+
 To select specific projects, choose **Add a receive scope → Projects and independent issues**, then search and select the projects. Expand **Task tags** in the scope details to filter each selected project, issues you participate in, or independent issues. If you receive issues from all projects, you can set one filter for that range. New ranges receive issues with any tag by default. Use **Remove** beside a scope to remove it from the draft.
 
 Email uses the email address as the username by default. Select **Use a different username** if your provider requires one.
