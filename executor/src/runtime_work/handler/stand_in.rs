@@ -1,12 +1,12 @@
 //! Device-owned personal automation. Cloud APIs only synchronize existing Issue work.
 use super::stand_in_agent::apply_stand_in_agent;
-use super::stand_in_workspace::apply_stand_in_workspace;
+use super::stand_in_workspace::{apply_stand_in_workspace, restore_existing_task_workspace};
 use super::*;
 use crate::agents::normalize_reasoning_effort_alias;
 use crate::runtime_work::response::local_task_json;
 use crate::task_runtime::personal_stand_in::IssueIntakeTrigger;
 
-fn scheduler_interval(variable: &str, default: Duration) -> Duration {
+pub(super) fn scheduler_interval(variable: &str, default: Duration) -> Duration {
     std::env::var(variable)
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
@@ -1077,6 +1077,15 @@ impl RuntimeWorkRpcHandler {
             && !super::super::util::private_stand_in_chat(&payload["origin"])
         {
             payload["executionRequest"]["runtime_permission_profile"] = json!(":read-only");
+        }
+        if let Some(existing) = runtime_task_id(&payload)
+            .and_then(|task_id| self.local_task_link(&task_id))
+            .filter(|link| !link.workspace_path.trim().is_empty())
+        {
+            // Established conversations and tasks keep their original workspace even after
+            // the assistant's configured project changes or becomes unavailable.
+            restore_existing_task_workspace(&mut payload, &existing);
+            return Ok(payload);
         }
         if config
             .get("workspace")

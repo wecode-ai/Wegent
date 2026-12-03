@@ -7,13 +7,13 @@ import { createWeworkDeliverySharedWorkspaceApi } from '@/features/collaboration
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
 import { saveBlobToDownloads } from '@/lib/blobDownload'
+import { copyTextToClipboard } from '@/lib/clipboard'
 import { trackBusinessEvent } from '@/telemetry/businessEvents'
 import type { ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
 import type { WorkspaceAttachmentPreviewSource } from '@/types/workspace-files'
 import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import type {
   CollaborationAssignment,
-  CollaborationAttachment,
   SharedEditorIssue,
   SharedEditorProject,
   SharedIssueDetailCreateInput,
@@ -27,6 +27,7 @@ import {
   createSharedIssueDetailPort,
   formatIssueAttachmentSize,
   IssueMarkdownProvider,
+  isIssueAttachmentImage,
   TodoEditor as SharedIssueDetailEditor,
 } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -160,19 +161,22 @@ function canCreatePersonalTask(props: TodoEditorProps): boolean {
   return true
 }
 
+interface PreviewFile {
+  filename: string
+  contentType: string | null
+  sizeBytes: number
+  loadFile(): Promise<Blob>
+  download(): Promise<void>
+}
+
 export function TodoEditor(props: TodoEditorProps) {
   const { t, i18n } = useTranslation('common')
   const [taskLinkRevision, setTaskLinkRevision] = useState(0)
   const taskOwnerUserId = props.project?.project_store === 'local' ? 0 : props.currentUserId
   const collaboratorEditingSupported = props.project?.project_store !== 'local'
   const showPersonalTaskAction = canCreatePersonalTask(props)
-  const [previewAttachment, setPreviewAttachment] = useState<{
-    filename: string
-    contentType: string | null
-    sizeBytes: number
-    loadFile: () => Promise<Blob>
-    download: () => Promise<void>
-  } | null>(null)
+  const [preview, setPreview] = useState<{ files: PreviewFile[]; index: number } | null>(null)
+  const previewAttachment = preview?.files[preview.index]
   const collaborationTranslate = useMemo(
     () => createCollaborationTranslator(i18n.language.startsWith('zh') ? 'zh-CN' : 'en'),
     [i18n.language]
@@ -251,39 +255,38 @@ export function TodoEditor(props: TodoEditorProps) {
     attachmentContext,
     collaboratorEditingSupported,
   ])
-  const openIssueAttachment = useCallback(
-    (id: string, filename: string, contentType: string | null, sizeBytes: number) => {
-      setPreviewAttachment({
-        filename,
-        contentType,
-        sizeBytes,
-        loadFile: () =>
-          attachmentContext
-            ? workspaceApi.attachments.read(id, attachmentContext)
-            : workspaceApi.attachments.read(id),
-        download: () => port.attachments.download(id, filename),
+  const openIssueAttachment = useCallback<
+    NonNullable<SharedIssueDetailExtensions['openAttachment']>
+  >(
+    (attachment, attachments = [attachment]) => {
+      const rows = isIssueAttachmentImage(attachment.display_name, attachment.content_type)
+        ? attachments.filter(row => isIssueAttachmentImage(row.display_name, row.content_type))
+        : [attachment]
+      setPreview({
+        index: rows.findIndex(row => row.id === attachment.id),
+        files: rows.map(row => ({
+          filename: row.display_name,
+          contentType: row.content_type,
+          sizeBytes: row.size_bytes,
+          loadFile: () => port.attachments.read(row.id),
+          download: () => port.attachments.download(row.id, row.display_name),
+        })),
       })
     },
-    [workspaceApi.attachments, attachmentContext, port.attachments]
-  )
-  const openResourceAttachment = useCallback(
-    (attachment: CollaborationAttachment) => {
-      openIssueAttachment(
-        attachment.id,
-        attachment.display_name,
-        attachment.content_type,
-        attachment.size_bytes
-      )
-    },
-    [openIssueAttachment]
+    [port.attachments]
   )
   const openStagedAttachment = useCallback((source: WorkspaceAttachmentPreviewSource) => {
-    setPreviewAttachment({
-      ...source,
-      sizeBytes: 0,
-      download: async () => {
-        await saveBlobToDownloads(await source.loadFile(), source.filename)
-      },
+    setPreview({
+      index: 0,
+      files: [
+        {
+          ...source,
+          sizeBytes: 0,
+          download: async () => {
+            await saveBlobToDownloads(await source.loadFile(), source.filename)
+          },
+        },
+      ],
     })
   }, [])
   const loadTeams = useCallback(
@@ -293,11 +296,14 @@ export function TodoEditor(props: TodoEditorProps) {
 
   const extensions: SharedIssueDetailExtensions = {
     onDeliveryDetailViewed: reportDeliveryDetailViewed,
+    onDeliveryContentCopied: (correlationId, kind) =>
+      trackBusinessEvent('delivery_content_copied', {
+        delivery_correlation_id: correlationId,
+        output_kind: kind,
+      }),
     normalizeDescription: normalizeTaskDescription,
     isExecutionActive: item => isLoopItemExecutionActive(item as CloudLoopItem),
-    openAttachment: async (id, filename, contentType, sizeBytes) => {
-      openIssueAttachment(id, filename, contentType, sizeBytes)
-    },
+    openAttachment: openIssueAttachment,
     renderDescriptionEditor: context => (
       <TaskDescriptionEditor
         value={context.value}
@@ -525,7 +531,8 @@ export function TodoEditor(props: TodoEditorProps) {
         attachments={workspaceApi.attachments}
         issueId={attachmentIssueId}
         projectId={attachmentProjectId}
-        onOpenAttachment={openResourceAttachment}
+        onOpenAttachment={openIssueAttachment}
+        copyText={copyTextToClipboard}
       >
         {editor}
         {previewAttachment ? (
@@ -539,7 +546,16 @@ export function TodoEditor(props: TodoEditorProps) {
             }
             loadFile={previewAttachment.loadFile}
             onDownload={previewAttachment.download}
-            onClose={() => setPreviewAttachment(null)}
+            onNavigate={
+              preview && preview.files.length > 1
+                ? offset =>
+                    setPreview({
+                      files: preview.files,
+                      index: (preview.index + offset + preview.files.length) % preview.files.length,
+                    })
+                : undefined
+            }
+            onClose={() => setPreview(null)}
           />
         ) : null}
       </IssueMarkdownProvider>

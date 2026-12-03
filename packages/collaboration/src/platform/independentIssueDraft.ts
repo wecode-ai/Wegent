@@ -16,7 +16,8 @@ interface IssueDraftState {
 export function createIndependentIssueDraft(
   issue: IndependentIssue | null,
   userId: number,
-  initialTitle = ''
+  initialTitle = '',
+  initialProjectId = ''
 ) {
   const owner = issue?.creator_id ?? userId
   const draft: IndependentIssueInput = issue
@@ -35,7 +36,7 @@ export function createIndependentIssueDraft(
   const baseline = JSON.stringify(draft)
   let state: IssueDraftState = {
     draft,
-    projectId: '',
+    projectId: initialProjectId,
     projectStatus: '',
     people: [
       {
@@ -64,7 +65,10 @@ export function createIndependentIssueDraft(
     () => void,
     { onDirtyChange?: (dirty: boolean) => void; last: boolean }
   >()
-  const dirty = () => JSON.stringify(state.draft) !== baseline || Boolean(state.projectId)
+  const dirty = () =>
+    JSON.stringify(state.draft) !== baseline ||
+    state.projectId !== initialProjectId ||
+    Boolean(state.projectStatus)
   const set = <K extends keyof IssueDraftState>(
     key: K,
     value: IssueDraftState[K] | ((current: IssueDraftState[K]) => IssueDraftState[K])

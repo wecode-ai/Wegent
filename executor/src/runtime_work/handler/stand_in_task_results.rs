@@ -51,6 +51,12 @@ pub(super) fn stand_in_result_command(
     )
 }
 
+pub(super) fn is_stand_in_result_command(command: &Value) -> bool {
+    command.as_str().is_some_and(|id| {
+        id.starts_with("stand-in-result:") || id.starts_with("stand-in-role-result:")
+    })
+}
+
 pub(super) fn stand_in_result_completion(child: &RuntimeTaskLink) -> Option<(&str, i64)> {
     let recorded = &child.runtime_handle["standInResult"];
     let (status, completed) = if let Some(status) = recorded["status"].as_str() {
@@ -65,14 +71,18 @@ pub(super) fn stand_in_result_completion(child: &RuntimeTaskLink) -> Option<(&st
     matches!(status, "done" | "failed" | "cancelled").then_some((status, completed))
 }
 
+fn has_result_recipient(link: &RuntimeTaskLink) -> bool {
+    let request = &link.runtime_handle["executionRequest"];
+    link.runtime_handle["origin"]["type"] == "stand_in_task"
+        || request["standInDelegation"].is_object()
+        || request["standInReportTo"].is_object()
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) fn record_stand_in_completion_outbox(&self, id: &str, status: &str) {
         self.store.update_task(id, |link| {
             let request = &link.runtime_handle["executionRequest"];
-            let linked = link.runtime_handle["origin"]["type"] == "stand_in_task"
-                || request["standInDelegation"].is_object()
-                || request["standInReportTo"].is_object();
-            if linked
+            if has_result_recipient(link)
                 && link.interaction_status.is_none()
                 && matches!(status, "done" | "failed" | "cancelled")
             {
@@ -80,10 +90,7 @@ impl RuntimeWorkRpcHandler {
                 let role_root = &link.runtime_handle["origin"]["roleDelegation"]["root"];
                 if role_root.is_string() && request["standInRoleResultRoot"] == *role_root {
                     let command = &request["runtime_command_id"];
-                    if command.as_str().is_some_and(|id| {
-                        id.starts_with("stand-in-result:")
-                            || id.starts_with("stand-in-role-result:")
-                    }) {
+                    if is_stand_in_result_command(command) {
                         let mut consumed = link.runtime_handle["standInRoleConsumedResults"]
                             .as_array()
                             .cloned()
@@ -439,7 +446,10 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn flush_stand_in_task_results(&self) {
-        for child in self.local_task_links(false) {
+        for child in self
+            .store
+            .list_filtered_task_summaries(false, has_result_recipient)
+        {
             let Some(payload) = self.stand_in_result_delivery(&child) else {
                 continue;
             };

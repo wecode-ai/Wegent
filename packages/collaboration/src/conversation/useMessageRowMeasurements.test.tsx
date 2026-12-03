@@ -14,9 +14,11 @@ function Conversation({
   onFirstLayout,
   onBatchLayout,
   onRepeatLayout,
+  onBeforeYield,
 }: {
   cachedSize?: number
   onRepeatLayout?: () => void
+  onBeforeYield?: () => void
   onFirstLayout: (size?: number) => void
   onBatchLayout: (
     rowCount: number,
@@ -70,33 +72,41 @@ function Conversation({
     if (!list || !rows.length || requestedBatch.current) return
     requestedBatch.current = true
     const attached = () => Array.from(list.querySelectorAll<HTMLElement>(rowSelector))
-    measureRows(attached(), () => {
-      const measuredRows = attached()
-      // A queued native observation from a different width may arrive after
-      // the resize batch. It must resolve to the current DOM height.
-      const sizeAfterStaleEntry = virtualizer.options.measureElement(
-        measuredRows[0],
-        { borderBoxSize: [{ inlineSize: 320, blockSize: 4000 }] } as ResizeObserverEntry,
-        virtualizer
-      )
-      // A delayed entry can have the current width but the height of a
-      // placeholder that has already been replaced by rendered content.
-      const sameWidthObservedSize = virtualizer.options.measureElement(
-        measuredRows[0],
-        { borderBoxSize: [{ inlineSize: 640, blockSize: 4000 }] } as ResizeObserverEntry,
-        virtualizer
-      )
-      onBatchLayout(
-        measuredRows.length,
-        measuredRows.every(
-          row => virtualizer.itemSizeCache.get(Number(row.dataset.index)) === rowHeight
-        ),
-        sizeAfterStaleEntry,
-        sameWidthObservedSize,
-        certifiedSize.current
-      )
-    })
-  }, [measureRows, onBatchLayout, rows, virtualizer])
+    measureRows(
+      attached(),
+      () => {
+        const measuredRows = attached()
+        // A queued native observation from a different width may arrive after
+        // the resize batch. It must resolve to the current DOM height.
+        const sizeAfterStaleEntry = virtualizer.options.measureElement(
+          measuredRows[0],
+          {
+            borderBoxSize: [{ inlineSize: 320, blockSize: 4000 }],
+          } as ResizeObserverEntry,
+          virtualizer
+        )
+        // A delayed entry can have the current width but the height of a
+        // placeholder that has already been replaced by rendered content.
+        const sameWidthObservedSize = virtualizer.options.measureElement(
+          measuredRows[0],
+          {
+            borderBoxSize: [{ inlineSize: 640, blockSize: 4000 }],
+          } as ResizeObserverEntry,
+          virtualizer
+        )
+        onBatchLayout(
+          measuredRows.length,
+          measuredRows.every(
+            row => virtualizer.itemSizeCache.get(Number(row.dataset.index)) === rowHeight
+          ),
+          sizeAfterStaleEntry,
+          sameWidthObservedSize,
+          certifiedSize.current
+        )
+      },
+      onBeforeYield
+    )
+  }, [measureRows, onBatchLayout, onBeforeYield, rows, virtualizer])
   return (
     <div ref={scrollElementRef} data-viewport>
       <div ref={listRef}>
@@ -156,9 +166,16 @@ test.each([
     })
     try {
       const clock = repeatAfterMs && vi.spyOn(performance, 'now').mockReturnValue(100)
+      if (cachedSize) {
+        let now = 0
+        vi.spyOn(performance, 'now').mockImplementation(() => (now += 10))
+      }
       const onRepeatLayout = repeatAfterMs ? vi.fn() : undefined
       const onFirstLayout = vi.fn()
       const onBatchLayout = vi.fn()
+      const onBeforeYield = vi.fn(() => {
+        expect(onBatchLayout).not.toHaveBeenCalled()
+      })
       await act(async () =>
         root.render(
           <Conversation
@@ -166,6 +183,7 @@ test.each([
             onFirstLayout={onFirstLayout}
             onBatchLayout={onBatchLayout}
             onRepeatLayout={onRepeatLayout}
+            onBeforeYield={onBeforeYield}
           />
         )
       )
@@ -181,6 +199,8 @@ test.each([
         4000,
         rowHeight
       )
+      if (cachedSize) expect(onBeforeYield).toHaveBeenCalled()
+      else expect(onBeforeYield).not.toHaveBeenCalled()
 
       if (repeatAfterMs && clock && onRepeatLayout) {
         clock.mockReturnValue(100 + repeatAfterMs)

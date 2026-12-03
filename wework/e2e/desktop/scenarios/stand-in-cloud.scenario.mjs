@@ -1,9 +1,15 @@
+import { createCloudActionConfirmation } from '../modules/stand-in-cloud-action-confirmation.mjs'
+import { join } from 'node:path'
+import { verifyArchivedStandInNotification } from '../modules/stand-in-archived-notification.mjs'
 import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
-import { waitForStandInSchedulerCycle } from '../modules/stand-in-flows.mjs'
+import {
+  openProjectStandIn,
+  sendStandInNotificationFollowUp,
+  waitForStandInSchedulerCycle,
+} from '../modules/stand-in-flows.mjs'
 import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import { verifyCloudAssignmentReceipts } from '../modules/issue-assignment-receipts.mjs'
 import { verifyStandInAssignmentDelivery } from '../modules/stand-in-assignment-delivery.mjs'
-import { openProjectStandIn } from '../modules/stand-in-flows.mjs'
 import { verifyRemoteStandInProjectScope } from '../modules/stand-in-project-connections.mjs'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
@@ -12,6 +18,7 @@ import { requestExecutor } from '../modules/executor-rpc.mjs'
 import {
   assertStandInAccountDevice,
   chooseStandInExecutionDevice,
+  verifyStandInDeviceTurn,
 } from '../modules/stand-in-instance-flows.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
@@ -20,11 +27,14 @@ import {
   selectCollaborationDomain,
   configureFirstProjectExecutionEnvironment,
   selectCollaborationProjectView,
+  currentRuntimeTaskFromDebugSnapshot,
+  waitForWorkbenchDebugState,
 } from '../modules/workspace-flows.mjs'
 import {
   assistantMessage,
   codexRequestKind,
   createSse,
+  latestModelInputText,
   readRequestBody,
   responseCompleted,
   responseCreated,
@@ -32,6 +42,9 @@ import {
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const MARKER = `STAND_IN_CLOUD_${process.pid}`
+
+const NOTIFICATION_FOLLOW_UP = MARKER + '_NOTIFICATION_FOLLOW_UP'
+const NOTIFICATION_REPLY = '云端原任务已收到追问。'
 
 async function until(load, accept, timeoutMs, message) {
   const deadline = Date.now() + timeoutMs
@@ -56,18 +69,20 @@ export function createDesktopScenario({
   let backendUrl
   let cloudEnvironment
   let authToken
+  let deviceKey
   let socket
   let requests = 0
   let agentRequests = 0
   let assignmentDelivery
+  let actionConfirmation
   let user
   let project
   let workspace
   let remote
-  const request = async (path, body, method = body ? 'POST' : 'GET') => {
+  const request = async (path, body, token = authToken, method = body ? 'POST' : 'GET') => {
     const response = await fetch(`${backendUrl}/api${path}`, {
       method,
-      headers: { Authorization: `Bearer ${authToken}`, 'content-type': 'application/json' },
+      headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(uiTimeoutMs),
     })
@@ -75,7 +90,7 @@ export function createDesktopScenario({
     assert.equal(response.ok, true, `${path}: ${JSON.stringify(result)}`)
     return result
   }
-  const patchPersonalAssistant = body => request('/v1/personal-assistant', body, 'PATCH')
+  const patchPersonalAssistant = body => request('/v1/personal-assistant', body, authToken, 'PATCH')
   const assistantDefinitionInputs = account =>
     account.definitions.map(definition => ({
       roleId: definition.roleId,
@@ -83,8 +98,8 @@ export function createDesktopScenario({
       prompt: definition.ghost?.spec?.systemPrompt ?? '',
       executionDeviceId: definition.bot?.spec?.execution_policy?.environment_id,
     }))
-  const rpc = async (method, params, deviceId = REMOTE_DOCKER_DEVICE_ID) => {
-    const ack = await socket.timeout(uiTimeoutMs).emitWithAck('runtime:request', {
+  const requestAck = (method, params, deviceId = REMOTE_DOCKER_DEVICE_ID) =>
+    socket.timeout(uiTimeoutMs).emitWithAck('runtime:request', {
       type: 'request',
       id: crypto.randomUUID(),
       method,
@@ -92,6 +107,8 @@ export function createDesktopScenario({
       device_id: deviceId,
       timeout_seconds: uiTimeoutMs / 1000,
     })
+  const rpc = async (method, params, deviceId) => {
+    const ack = await requestAck(method, params, deviceId)
     assert.equal(ack.ok, true, `${method}: ${JSON.stringify(ack.error)}`)
     return ack.result
   }
@@ -108,6 +125,29 @@ export function createDesktopScenario({
     })
   const bindings = issue => request(`/v1/loop-items/${issue.id}/tasks`)
 
+  async function openCompletedAssignmentNotification(control, issue) {
+    const inbox = await request('/v1/wework-notifications?category=collaboration')
+    const notice = inbox.items.find(
+      row => row.kind === 'issue_dispatch_assignment' && row.payload.itemId === issue.id
+    )
+    assert.ok(notice, 'The cloud assignment must retain its notification')
+    await control.command('click', '[data-testid="wework-notifications-button"]')
+    await control.command('click', '[data-testid="wework-notifications-category-collaboration"]')
+    const processing = `[data-testid="notification-processing-${notice.id}"]`
+    await control.command('waitFor', processing)
+    await control.command('waitFor', `[data-testid="notification-stand-in-status-${notice.id}"]`, {
+      text: '处理完毕',
+      timeoutMs: modelResponseTimeoutMs,
+    })
+    assert.equal(await control.command('getElementCount', processing), '1')
+    await control.command('waitFor', processing, { text: '助理处理' })
+    assert.ok(
+      (await control.command('getText', processing)).includes(issue.title),
+      'Completed stand-in notification must preserve its assignment title'
+    )
+    return { notice, processing }
+  }
+
   return {
     requiresCloudEnvironment: true,
     async prepareCloud(cloud) {
@@ -116,12 +156,26 @@ export function createDesktopScenario({
       authToken = cloud.authToken
       await request('/admin/setup-complete', {})
       user = await request('/users/me')
+      const credential = await request('/api-keys', { name: MARKER })
+      assert.ok(
+        credential.key?.startsWith('wg-'),
+        'Cloud Issue fixture requires a personal API key'
+      )
+      deviceKey = credential.key
       workspace = await request('/v1/workspaces', { name: `${MARKER}-空间` })
       project = await request('/v1/cloud-projects', {
         workspace_id: workspace.id,
         name: `${MARKER}-项目`,
         task_provider: 'local',
       })
+    },
+    setCloudEnvironment(cloud) {
+      actionConfirmation = createCloudActionConfirmation(
+        join(cloud.runtimeWorkspaceRoot, 'cloud-stand-in-confirmation')
+      )
+    },
+    prepareRemoteEnvironment({ dockerEnvironment }) {
+      dockerEnvironment.WEGENT_AUTH_TOKEN = deviceKey
     },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
@@ -135,12 +189,19 @@ export function createDesktopScenario({
         !['prewarm', 'compaction'].includes(codexRequestKind(body))
       )
         agentRequests += 1
+      const actionEvents = actionConfirmation?.respond(body)
       const id = `${MARKER}-${Date.now()}`
       response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
       response.end(
         createSse([
           responseCreated(id),
-          assistantMessage('任务已核对，请检查结果。'),
+          ...(actionEvents ?? [
+            assistantMessage(
+              latestModelInputText(body).includes(NOTIFICATION_FOLLOW_UP)
+                ? NOTIFICATION_REPLY
+                : '任务已核对，请检查结果。'
+            ),
+          ]),
           responseCompleted(id),
         ])
       )
@@ -175,6 +236,11 @@ export function createDesktopScenario({
           'Real remote Executor is offline'
         )
         const catalog = await rpc('runtime.runner.catalog', {})
+        const projects = await request('/v1/cloud-projects', undefined, deviceKey)
+        assert.ok(
+          projects.items.some(row => String(row.id) === String(project.id)),
+          'The cloud Executor could not discover an authorized project'
+        )
         const model = catalog.models.find(row => row.runtime === 'codex' && row.is_default)
         assert.ok(model, 'Remote Executor has no native default Codex model')
         const localProject = await requestExecutor(
@@ -356,7 +422,17 @@ export function createDesktopScenario({
           },
           uiTimeoutMs
         )
+        const { cursor } = await request('/v1/stand-in-issue-events', undefined, deviceKey)
         const issue = await createIssue('云端设备自动接手')
+        const feed = await request(
+          `/v1/stand-in-issue-events?after=${cursor}`,
+          undefined,
+          deviceKey
+        )
+        assert.ok(
+          feed.events.some(event => event.payload.itemId === issue.id),
+          'The cloud Executor credential could not read its new Issue assignment'
+        )
         const bound = await until(
           () => bindings(issue),
           rows => rows[0],
@@ -364,6 +440,15 @@ export function createDesktopScenario({
           'Remote task was not bound'
         )
         assert.equal(bound.device_id, REMOTE_DOCKER_DEVICE_ID)
+        const collaborators = await request(
+          `/v1/loop-items/${issue.id}/collaborators`,
+          undefined,
+          deviceKey
+        )
+        assert.ok(
+          collaborators.some(row => row.user_id === user.id),
+          'The cloud Executor could not read Issue participation'
+        )
         await until(
           () => rpc('runtime.tasks.list', { preferCached: true }),
           result =>
@@ -389,30 +474,8 @@ export function createDesktopScenario({
           'The independent remote stand-in must not inherit project agent prompts'
         )
 
-        // Stand-in progress belongs to the original human assignment notification.
-        const inbox = await request('/v1/wework-notifications?category=collaboration')
-        const assignmentNotification = inbox.items.find(
-          row => row.kind === 'issue_dispatch_assignment' && row.payload.itemId === issue.id
-        )
-        assert.ok(assignmentNotification, 'The cloud assignment must retain its notification')
-        await control.command('click', '[data-testid="wework-notifications-button"]')
-        await control.command(
-          'click',
-          '[data-testid="wework-notifications-category-collaboration"]'
-        )
-        const processing = `[data-testid="notification-processing-${assignmentNotification.id}"]`
-        await control.command('waitFor', processing)
-        await control.command(
-          'waitFor',
-          `[data-testid="notification-stand-in-status-${assignmentNotification.id}"]`,
-          { text: '处理完毕' }
-        )
-        assert.equal(await control.command('getElementCount', processing), '1')
-        await control.command('waitFor', processing, { text: '助理处理' })
-        assert.ok(
-          (await control.command('getText', processing)).includes('云端设备自动接手'),
-          'Completed stand-in notification must preserve its assignment title'
-        )
+        const { notice: assignmentNotification, processing } =
+          await openCompletedAssignmentNotification(control, issue)
         await captureScreenshot(
           control,
           'stand-in-notifications-layout.png',
@@ -528,9 +591,138 @@ export function createDesktopScenario({
           { label: 'cloud', rpc: cloudRpc, deviceId: CLOUD_DEVICE_ID },
           context
         )
+        const cloudIssue = await request(`/v1/loop-items/${cloud.issueId}`)
+        const detailTitle = `${CONTENT} [data-testid="cloud-todo-detail-title"]`
+        await selectCollaborationProjectView(control, CONTENT, 'board')
+        await control.command(
+          'clickWhenEnabled',
+          `${CONTENT} [data-testid="cloud-todo-card-${cloud.issueId}"]`,
+          {
+            timeoutMs: uiTimeoutMs,
+          }
+        )
+        await control.command('waitFor', detailTitle, { visible: true, timeoutMs: uiTimeoutMs })
+        assert.equal(await control.command('getValue', detailTitle), cloudIssue.title)
+        await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]')
+        await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+        await chooseStandInExecutionDevice(control, CLOUD_DEVICE_ID, uiTimeoutMs, () =>
+          assertStandInAccountDevice(user.id, CLOUD_DEVICE_ID, uiTimeoutMs, cloudEnvironment)
+        )
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="workspace-tab-select-fixed-board"]'
+        )
+        await control.command('waitFor', detailTitle, { visible: true, timeoutMs: uiTimeoutMs })
+        assert.equal(await control.command('getValue', detailTitle), cloudIssue.title)
+        assert.deepEqual(
+          (await bindings(cloudIssue)).map(row => [row.device_id, row.task_id]),
+          [[CLOUD_DEVICE_ID, cloud.taskId]],
+          'Returning from the assistant must preserve the original cloud Issue execution'
+        )
+        const { notice } = await openCompletedAssignmentNotification(control, cloudIssue)
+        assert.ok(notice.payload.humanAssignmentId, 'The notification must identify its assignment')
+        const { items } = await cloudRpc('runtime.stand_in.assignment_tasks', {
+          userId: user.id,
+          assignments: [
+            {
+              projectId: String(project.id),
+              itemId: String(cloudIssue.id),
+              humanAssignmentId: String(notice.payload.humanAssignmentId),
+            },
+          ],
+        })
+        assert.deepEqual(
+          items.map(item => [item.taskId, item.status]),
+          [[cloud.taskId, 'done']]
+        )
+        assert.equal(
+          await control.command(
+            'getElementCount',
+            `[data-testid="notification-stand-in-start-${notice.id}"]`
+          ),
+          '0',
+          'The completed cloud execution must not offer to start a duplicate personal task'
+        )
+        await control.command('click', '[data-testid="wework-notifications-button"]')
+        const before = (await cloudRpc('runtime.tasks.get', { taskId: cloud.taskId })).task
+        assert.ok(before.threadId, 'The assigned cloud task must already have a native thread')
+        // Dispatch native notification activation with the same task deep link used by the host.
+        const taskLink = [cloud.deviceId, cloud.taskId].map(encodeURIComponent).join('/')
+        await control.command('activateSystemNotification', 'body', {
+          value: 'wework://tasks/' + taskLink,
+        })
+        await waitForWorkbenchDebugState(
+          control,
+          snapshot => {
+            const current = currentRuntimeTaskFromDebugSnapshot(snapshot)
+            return current?.taskId === cloud.taskId && current.deviceId === cloud.deviceId
+          },
+          'The notification did not open the original task on its cloud executor',
+          uiTimeoutMs
+        )
+        await sendStandInNotificationFollowUp(control, CONTENT, NOTIFICATION_FOLLOW_UP)
+        await control.command('waitFor', CONTENT + ' [data-testid="message-assistant"]', {
+          text: NOTIFICATION_REPLY,
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        const { threadId } = await verifyStandInDeviceTurn(
+          cloudRpc,
+          cloud.taskId,
+          NOTIFICATION_FOLLOW_UP,
+          NOTIFICATION_REPLY,
+          CLOUD_DEVICE_ID,
+          modelResponseTimeoutMs
+        )
+        assert.equal(
+          threadId,
+          before.threadId,
+          'The follow-up must reuse the original cloud thread'
+        )
+        assert.deepEqual(
+          (await bindings(cloudIssue)).map(row => [row.device_id, row.task_id]),
+          [[cloud.deviceId, cloud.taskId]],
+          'Following up after a notification must keep the original Issue binding'
+        )
+        const requestsBeforeArchive = agentRequests
+        await verifyArchivedStandInNotification({
+          control,
+          request,
+          projectId: String(project.id),
+          issueId: cloudIssue.id,
+          taskId: cloud.taskId,
+          userId: user.id,
+          uiTimeoutMs,
+          assignmentNotice: notice,
+          rpc: cloudRpc,
+          async readArchiveCode(taskId) {
+            const ack = await requestAck('runtime.tasks.get', { taskId }, cloud.deviceId)
+            assert.equal(
+              ack.ok,
+              false,
+              'The owning cloud executor must reject opening the archived task'
+            )
+            return ack.error?.code
+          },
+        })
+        assert.deepEqual(
+          (await bindings(cloudIssue)).map(row => [row.device_id, row.task_id]),
+          [[cloud.deviceId, cloud.taskId]],
+          'The archived notification must retain the original cloud Issue binding'
+        )
+        assert.equal(agentRequests, requestsBeforeArchive, 'The archived assignment ran again')
         assignmentDelivery = { local, cloud }
+        await actionConfirmation.verify({
+          control,
+          rpc: cloudRpc,
+          userId: user.id,
+          deviceId: cloud.deviceId,
+          projectId: String(project.id),
+          uiTimeoutMs,
+          modelResponseTimeoutMs,
+        })
 
         // Verify stop intent and role retirement clear the sidebar badge and block new intake.
+        await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
         const projectBadge = `${CONTENT} [data-testid="stand-in-project-${project.id}"]`
         const projectRowSelector = `${CONTENT} [data-testid="collaboration-workspace-project-${project.id}"]`
         const reenabledRemote = await rpc('runtime.stand_in.get', settingsParams())

@@ -1,3 +1,4 @@
+import { MarkdownOutputActionContext } from '../markdown/MarkdownServices'
 import { useCallback, useState } from 'react'
 import { Button as ControlButton } from '../markdown/Button'
 import { useDetailViewObservation } from './useDetailViewObservation'
@@ -32,9 +33,8 @@ export function IssueDetailDeliveryView({ model }: { model: IssueDetailModel }) 
   const viewerId = Number(props.currentUserId ?? project?.current_user_id)
   const creatorId = selectedDelivery?.created_by_user_id ?? 0
   const onViewed = extensions?.onDeliveryDetailViewed
-  const observe = Boolean(
+  const recipient = Boolean(
     correlationId &&
-    onViewed &&
     selectedDelivery?.status === 'delivered' &&
     creatorId > 0 &&
     Number.isSafeInteger(viewerId) &&
@@ -44,7 +44,7 @@ export function IssueDetailDeliveryView({ model }: { model: IssueDetailModel }) 
   const reportViewed = useCallback(() => {
     if (correlationId) onViewed?.(correlationId)
   }, [correlationId, onViewed])
-  const panelRef = useDetailViewObservation(observe ? reportViewed : undefined)
+  const panelRef = useDetailViewObservation(recipient && onViewed ? reportViewed : undefined)
 
   if (!selectedDelivery || !item) return null
   return (
@@ -128,7 +128,15 @@ export function IssueDetailDeliveryView({ model }: { model: IssueDetailModel }) 
             }}
           />
         ) : (
-          <IssueDeliveryContent delivery={selectedDelivery} translate={t} />
+          <MarkdownOutputActionContext.Provider
+            value={
+              recipient && correlationId && extensions?.onDeliveryContentCopied
+                ? (_action, kind) => extensions.onDeliveryContentCopied?.(correlationId, kind)
+                : undefined
+            }
+          >
+            <IssueDeliveryContent delivery={selectedDelivery} translate={t} />
+          </MarkdownOutputActionContext.Provider>
         )}
       </div>
     </aside>

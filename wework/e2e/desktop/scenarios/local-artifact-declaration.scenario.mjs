@@ -9,8 +9,6 @@ import {
   assistantMessage,
   codexRequestKind,
   createSse,
-  customToolCall,
-  functionCall,
   readRequestBody,
   requestContainsToolOutput,
   requestAdvertisesProgrammaticExec,
@@ -27,7 +25,14 @@ const NAME = process.platform === 'win32' ? 'local report.md' : String.raw`\\loc
 const PANE = '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
 const CARD = `${PANE} [data-testid="codex-reference-card"]`
 
-export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchReadyTimeoutMs }) {
+export function createDesktopScenario({
+  workspacePath,
+  uiTimeoutMs,
+  workbenchReadyTimeoutMs,
+  openProject = control =>
+    createSingleRootLocalProject(control, workspacePath, 'local-artifact-e2e', uiTimeoutMs),
+  expectedDeviceId,
+}) {
   let active = false
   let requested = false
   let artifact
@@ -111,7 +116,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
     },
 
     async verify(control) {
-      await createSingleRootLocalProject(control, workspacePath, 'local-artifact-e2e', uiTimeoutMs)
+      await openProject(control)
       await selectE2EModel(control)
       active = true
       const composer = `${PANE} [data-testid="chat-message-input"][contenteditable="true"]`
@@ -125,6 +130,11 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       })
       assert.ok(requested && artifact, 'The real CLI must have returned local metadata')
       await waitForRuntimePaneReadyToSend(control, uiTimeoutMs)
+      if (expectedDeviceId) {
+        const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+        assert.equal(snapshot.workbench.currentRuntimeTask.deviceId, expectedDeviceId)
+        assert.equal(snapshot.workbench.currentRuntimeTask.workspacePath, workspacePath)
+      }
       await control.command(
         'click',
         `${PANE} [data-testid="assistant-markdown-link"][aria-label=${JSON.stringify(artifact.relative_path)}]`

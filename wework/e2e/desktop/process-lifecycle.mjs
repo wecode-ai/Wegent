@@ -521,10 +521,15 @@ async function waitForProcessGroupExit(isAlive, timeoutMs) {
   return !isAlive()
 }
 
-export async function stopProcess(child) {
+export async function stopProcess(child, { gracefulOnly = false } = {}) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return
   logDesktopE2eSignal({ action: 'stop-process', pid: child.pid, signal: 'SIGTERM' })
   child.kill('SIGTERM')
+  if (gracefulOnly) {
+    // A dead or zombie PID does not carry the exit code used by the caller.
+    await waitForProcessExit(child, PROCESS_STOP_TIMEOUT_MS, { requireExitEvent: true })
+    return
+  }
   try {
     await waitForProcessExit(child, PROCESS_STOP_TIMEOUT_MS)
   } catch {

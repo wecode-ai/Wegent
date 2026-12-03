@@ -61,6 +61,8 @@ Wework 明确拥有的临时数据，不会按时间删除用户项目或仍需�
   `~/.wework/codex` 和 `~/.wework/apps/<namespace>/codex`，不会删除已安装的
   marketplace。
 
+Executor 在启动后、永久删除会话后及每小时维护本地历史。两个 `transcript-transfers/` 目录中的分页快照在 24 小时后过期。归档保留普通会话与关联的 Guardian 审批历史；永久删除父会话会触发关联 Guardian 的回收。独立 Guardian 在最后一次审批结束且超过 30 天后回收。旧目录迁移留下的索引只有在当前 Home 中找到线程 ID 匹配的会话文件时才会更新。 归档索引仅在会话文件、本地历史和任务引用均不存在时自动清除。首条消息和预览属于索引内容，随记录一起清除。
+
 `workspace/worktrees/` 是任务数据，不属于临时缓存。其清理由归档任务和 Worktree 保留
 设置驱动，并在删除前保存 Git 快照；存储维护线程不会直接删除这些目录。
 

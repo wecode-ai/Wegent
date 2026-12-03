@@ -22,6 +22,8 @@ mod code_projects;
 mod empty_write_tests;
 pub mod execution_workspace;
 mod human_requests;
+#[cfg(test)]
+mod sqlite_budget;
 mod stand_in_dispatches;
 mod stand_in_role_requests;
 pub use human_requests::IssueHumanRequestScope;

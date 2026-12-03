@@ -579,7 +579,7 @@ impl RuntimeWorkRpcHandler {
             .filter(|id| *id > 0)
             .ok_or_else(|| AppIpcError::new("bad_request", "Share owner is required"))?;
         let (kind, source) = assistant_share_ref(&payload)?;
-        let share = Self::assistant_share_request_on(
+        let share = Self::runtime_http_on(
             &connection,
             reqwest::Method::GET,
             &format!("/v1/assistant-shares/{owner}/{kind}/{source}/snapshot/copy"),
@@ -689,7 +689,7 @@ impl RuntimeWorkRpcHandler {
                     .as_i64()
                     .filter(|id| *id > 0)
                     .ok_or_else(|| AppIpcError::new("bad_request", "Share owner is required"))?;
-                Self::assistant_share_request_on(
+                Self::runtime_http_on(
                     &connection,
                     Method::PATCH,
                     &format!("/v1/assistant-shares/{owner}/{kind}/{source}"),

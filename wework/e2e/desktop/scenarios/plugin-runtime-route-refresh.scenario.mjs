@@ -1,3 +1,4 @@
+import { openCloudPluginProject, verifyCloudPluginTask } from '../modules/cloud-plugin-command.mjs'
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -525,6 +526,16 @@ export async function createDesktopScenario({
           routeId: current.execution_target_id,
           stableDeviceId,
         })
+        const pluginPath = await openCloudPluginProject(
+          control,
+          cloud,
+          fixture,
+          '1.0.0',
+          workspacePath,
+          workbenchReadyTimeoutMs
+        )
+        await composerMessaging.verifyCloudSelection(control, fixture, pluginPath)
+        await verifyCloudPluginTask(control, cloud, workspacePath)
         await pendingProfileMustNotReuseRoute(control, current, stableDeviceId, fixture)
         await captureScreenshot(control, 'plugin-runtime-route-refresh.png', 'body')
       } finally {

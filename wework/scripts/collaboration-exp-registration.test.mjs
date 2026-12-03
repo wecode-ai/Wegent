@@ -80,7 +80,7 @@ test('collaboration experiment acceptance uses the existing cloud runner and own
       'cloud:collaboration-exp',
     ])
   assert.equal(createDesktopScenario({}).requiresCloudEnvironment, true)
-  assert.equal(createDesktopScenario({}).requiresRemoteExecutor, false)
+  assert.equal(createDesktopScenario({}).requiresRemoteExecutor, true)
   assert.deepEqual(COLLABORATION_EXP_USER_STORIES, [
     'default-off-preserves-baseline-and-makes-no-targeted-business-requests',
     'deliberate-beta-toggle-and-fixed-tab-survive-reload',
@@ -95,6 +95,7 @@ test('collaboration experiment acceptance uses the existing cloud runner and own
     'source-discussion-shows-only-the-proven-owned-native-turn',
     'ordinary-private-message-preserves-canonical-issue-status-and-shared-comments',
     'edited-conclusion-publishes-exactly-once-and-rechecks-current-permission',
+    'remote-task-conclusion-publishes-once-and-preserves-private-draft',
     'private-unsent-draft-and-query-survive-reload-and-native-restart',
     'disable-and-reenable-retain-experiment-data-and-old-collaboration',
   ])

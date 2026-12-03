@@ -210,6 +210,8 @@
     "light_mode": "Light Mode",
     "dark_mode": "Dark Mode",
     "collapse": "Collapse sidebar",
+    "resize": "Resize sidebar",
+    "width_pixels": "{{width}} pixels",
     "expand": "Expand sidebar"
   },
   "theme": {

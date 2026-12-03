@@ -38,7 +38,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::DevicesState;
-use crate::auth::SessionUser;
+use crate::auth::RuntimeAccount;
 use crate::cloud_upgrade_threshold::CloudUpgradeReminder;
 pub use crate::device_online_state::{cache_manager_get, cache_manager_mget, online_key};
 use crate::device_running_tasks::{RunningTask, list_running_tasks};
@@ -855,7 +855,7 @@ impl DeviceItem {
 async fn get_all_devices(
     #[inject(state)] state: &DevicesState,
     #[header("x-request-id")] request_id: Option<String>,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
 ) -> Result<DeviceListResponse, FastApiError> {
     let items = list_all_devices(state, user.id, request_id.as_deref()).await?;
     let references: Vec<DeviceWorkspaceReference> = if items.is_empty() {

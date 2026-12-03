@@ -8,8 +8,14 @@ import {
   serializeComposerDocument,
 } from '@wegent/collaboration/composer/composerProseMirrorModel'
 import { createDesktopScenario } from '../../e2e/desktop/scenarios/workbench-control.scenario.mjs'
-import { CLOUD_DEVICE_ID } from '../../e2e/desktop/modules/shared.mjs'
+import { CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID } from '../../e2e/desktop/modules/shared.mjs'
 import { waitForScenarioProgress } from '../../e2e/desktop/modules/scenario-progress.mjs'
+
+const REMOTE_PROJECT = {
+  project_id: 'control-eredis',
+  name: 'eredis',
+  workspace_path: '/fixture/exact-remote-workspace/control-eredis-fixture',
+}
 
 const SOURCE_DEVICE = {
   device_type: 'local',
@@ -29,6 +35,31 @@ const SOURCE_SNAPSHOT = JSON.stringify({
     devices: [SOURCE_DEVICE],
   },
 })
+
+vi.mock('node:fs/promises', async importOriginal => ({
+  ...(await importOriginal<typeof import('node:fs/promises')>()),
+  mkdtemp: vi.fn(async () => REMOTE_PROJECT.workspace_path),
+}))
+
+vi.mock('../../e2e/desktop/modules/cloud-runtime-request.mjs', () => ({
+  withCloudRuntimeRequest: vi.fn(async (_environment, verify) =>
+    verify(async (method, params, deviceId) => {
+      expect(method).toBe('runtime.projects.upsert_local')
+      expect(deviceId).toBe(REMOTE_DOCKER_DEVICE_ID)
+      expect(params).toEqual({
+        projectKey: REMOTE_PROJECT.project_id,
+        name: REMOTE_PROJECT.name,
+        roots: [REMOTE_PROJECT.workspace_path],
+        runtime: 'codex',
+      })
+      return {
+        accepted: true,
+        projectKey: REMOTE_PROJECT.project_id,
+        roots: [REMOTE_PROJECT.workspace_path],
+      }
+    })
+  ),
+}))
 
 vi.mock('node:path', async importOriginal => {
   const actual = await importOriginal<typeof import('node:path')>()
@@ -388,7 +419,8 @@ test.each([
       { id: 'rule', name: 'Control CI every five minutes', enabled: false },
       { id: 'rule' },
       {},
-      { items: [] },
+      { items: [{ device_id: REMOTE_DOCKER_DEVICE_ID, status: 'online' }], total: 1 },
+      { items: [REMOTE_PROJECT], next_cursor: null },
       { items: [] },
       { accepted: true, conversation_id: 'created', taskId: 'created-task' },
       {
@@ -433,7 +465,7 @@ test.each([
       waitForRuntimeTask.mockImplementationOnce(async () => {
         throw new Error('Cloud runtime lists do not contain local APP tasks')
       })
-      const call = respond(15, {
+      const call = respond(answers.length, {
         accepted: true,
         conversation_id: 'cloud-created',
         deviceId: SOURCE_DEVICE.device_id,

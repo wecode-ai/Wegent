@@ -47,6 +47,7 @@ export type TaskIssueConversationFile = {
 }
 
 export type TaskIssueShareDraft = {
+  projectPreference?: { read(): string; save(projectId: string): void }
   title: string
   requestId: string
   source: SharedIssueSource

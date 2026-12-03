@@ -537,6 +537,10 @@ export function AssistantHome({
                   busy={resolving}
                   projects={projects.map(row => row.project)}
                   onResolve={resolveProposal}
+                  deviceId={source.deviceId ?? undefined}
+                  devices={state.devices}
+                  runtimeWork={state.runtimeWork}
+                  runtimeWorkApi={services.runtimeWorkApi}
                 />
               </div>
             )}

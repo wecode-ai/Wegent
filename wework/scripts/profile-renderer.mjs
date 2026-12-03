@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
-import { execFile, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { availableParallelism, freemem, loadavg } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { promisify } from 'node:util'
 import {
   handleModelMaintenanceRequest,
   readRawRequestBody,
@@ -24,6 +23,7 @@ import {
   waitForBottom,
 } from '../e2e/desktop/modules/streaming-text-fixture.mjs'
 import { waitForWorkbenchDebugState } from '../e2e/desktop/modules/workspace-flows.mjs'
+import { currentExecutorPid } from '../e2e/desktop/modules/executor-restart-readiness.mjs'
 import { requestExecutor } from '../e2e/desktop/modules/executor-rpc.mjs'
 import { waitForValue } from '../e2e/desktop/modules/workspace-agent-setup.mjs'
 import { waitForClosedStartupSplash } from '../e2e/desktop/modules/native-window-state.mjs'
@@ -39,7 +39,9 @@ import {
   sanitizeRendererCpuProfile,
 } from './renderer-profile-diagnostics.mjs'
 
-const run = promisify(execFile)
+import { measureBoundRefresh, seedIssueHistory } from './profile-renderer-bound-refresh.mjs'
+import { concurrentPercent, cpuPercent, cpuSnapshot } from './profile-renderer-cpu.mjs'
+
 const prompt = 'WEWORK_CPU_BENCHMARK_SINGLE_TASK'
 const prefix = 'RENDERER_CPU_BENCHMARK_STREAM_STARTED'
 const suffix = 'RENDERER_CPU_BENCHMARK_STREAM_FINISHED'
@@ -73,6 +75,10 @@ const limits = {
   idleCpuPercent: 3,
   singleTaskCpuPercent: 15,
   tenTaskCpuPercent: 20,
+  executorIdleCpuPercent: 3,
+  executorSingleTaskCpuPercent: 10,
+  executorTenTaskCpuPercent: 20,
+  boundRefreshSqliteVmSteps: 1024,
   maxTurnUpdateLongTaskMs: 100,
   peakObservedJsHeapBytes: 200_000_000,
 }
@@ -318,43 +324,6 @@ export function installTurnUpdateProbe() {
   }
 }
 
-async function cpuSnapshot(pids) {
-  const { stdout } = await run('ps', ['-p', pids.join(','), '-o', 'time=,utime=,stime='])
-  const rows = stdout
-    .trim()
-    .split('\n')
-    .map(row => row.trim().split(/\s+/))
-  assert.equal(rows.length, pids.length, 'A measured renderer exited')
-  assert.ok(
-    rows.every(row => row.length === 3 && row.every(value => /^\d+(?::\d+)+\.\d+$/.test(value))),
-    'Invalid macOS CPU counters'
-  )
-  const totals = [0, 0, 0]
-  for (const row of rows) {
-    row.forEach((value, index) => {
-      totals[index] += value.split(':').reduce((sum, part) => sum * 60 + Number(part), 0)
-    })
-  }
-  const [seconds, userSeconds, systemSeconds] = totals
-  return { seconds, userSeconds, systemSeconds, time: performance.now(), atUnixMs: Date.now() }
-}
-
-function cpuPercent(before, after) {
-  return ((after.seconds - before.seconds) * 100_000) / (after.time - before.time)
-}
-
-export function peakTenSecondCpu(samples) {
-  let peak
-  let end = 1
-  for (const start of samples) {
-    while (end < samples.length && samples[end].time - start.time < 10_000) end++
-    if (end === samples.length) break
-    peak = Math.max(peak ?? 0, cpuPercent(start, samples[end]))
-  }
-  assert.notEqual(peak, undefined, 'Concurrent phase did not yield a ten-second CPU window')
-  return peak
-}
-
 async function observeText(client, target, text, timeoutMs) {
   const result = await client({
     action: 'command',
@@ -442,12 +411,14 @@ function profileCommand(index) {
 async function measureConcurrentTasks({
   control,
   workspacePath,
+  executorHome,
+  executorLog,
   uiTimeoutMs,
   modelResponseTimeoutMs,
   observeForegroundText,
   mark,
   windowState,
-  pids,
+  sampleCpu,
   concurrentResponses,
   getForegroundToolsSent,
   startConcurrent,
@@ -464,6 +435,7 @@ async function measureConcurrentTasks({
     rpc,
     uiTimeoutMs
   )
+  const databaseIssueCount = await seedIssueHistory(rpc, executorHome)
   await rpc('runtime.settings.update', { maxConcurrentTasks: concurrentTaskCount })
   const taskIds = []
   let deviceId
@@ -501,6 +473,12 @@ async function measureConcurrentTasks({
     })
     assert.equal(result.accepted, true, `The executor did not admit ${taskId}`)
     deviceId ??= result.deviceId
+    const binding = await rpc('todos.bind', {
+      project_id: projectId,
+      item_id: issues[i - 1],
+      task: { deviceId, taskId },
+    })
+    assert.equal(binding.task_id, taskId)
   }
   for (let offset = 0; offset < foregroundToolCalls; offset += foregroundToolBatch) {
     const sent = Math.min(offset + foregroundToolBatch, foregroundToolCalls)
@@ -534,7 +512,7 @@ async function measureConcurrentTasks({
   assert.ok([...concurrentResponses.values()].every(response => !response.destroyed))
   const foregroundBefore = await windowState()
   await mark('concurrent-conversation-start')
-  const foregroundSamples = [await cpuSnapshot(pids)]
+  const foregroundSamples = [await sampleCpu()]
   startConcurrent.resolve()
   try {
     const goal = await rpc('runtime.tasks.goal.set', {
@@ -555,11 +533,10 @@ async function measureConcurrentTasks({
   }
   for (const piece of foregroundCpuSamplePieces) {
     assert.ok(await streamMilestones.get(piece).promise, `Foreground stream missed piece ${piece}`)
-    foregroundSamples.push(await cpuSnapshot(pids))
+    foregroundSamples.push(await sampleCpu())
   }
   await observeForegroundText('Streaming item 45')
-  const foregroundEnd = await cpuSnapshot(pids)
-  foregroundSamples.push(foregroundEnd)
+  foregroundSamples.push(await sampleCpu())
   const foregroundAfter = await windowState()
   await mark('concurrent-conversation-end')
   await control.command(
@@ -572,7 +549,9 @@ async function measureConcurrentTasks({
     'All ten streams must still be running when the pending Issues measurement starts'
   )
   await mark('concurrent-pending-start')
-  const pendingSamples = [await cpuSnapshot(pids)]
+  const pendingSamples = [await sampleCpu()]
+  const refreshes = []
+  const boundIssues = issues.slice(0, taskIds.length)
   const pendingActions = [...pendingGoalUpdatePieces, ...pendingScrollPieces].sort((a, b) => a - b)
   for (const piece of pendingActions) {
     assert.ok(await streamMilestones.get(piece).promise, `Concurrent stream missed piece ${piece}`)
@@ -583,9 +562,10 @@ async function measureConcurrentTasks({
         '[data-testid="runtime-interactions-page"] .interaction-queue .overflow-y-auto',
         { value: scrollIndex % 2 === 0 ? '0.8' : '0.2', timeoutMs: uiTimeoutMs }
       )
-      pendingSamples.push(await cpuSnapshot(pids))
+      pendingSamples.push(await sampleCpu())
       continue
     }
+    refreshes.push(await measureBoundRefresh(rpc, projectId, taskIds, boundIssues, executorLog))
     const index = pendingGoalUpdatePieces.indexOf(piece)
     const taskId = taskIds[index + 1]
     const goal = await rpc('runtime.tasks.goal.set', {
@@ -604,16 +584,10 @@ async function measureConcurrentTasks({
     'All ten measured tasks must release their executor slots',
     uiTimeoutMs
   )
-  const pendingEnd = await cpuSnapshot(pids)
-  pendingSamples.push(pendingEnd)
+  pendingSamples.push(await sampleCpu())
   await mark('concurrent-pending-end')
   return {
-    concurrentCpuPercent: {
-      foregroundConversation: cpuPercent(foregroundSamples[0], foregroundEnd),
-      foregroundPeakTenSecondCpu: peakTenSecondCpu(foregroundSamples),
-      pendingIssues: cpuPercent(pendingSamples[0], pendingEnd),
-      pendingPeakTenSecondCpu: peakTenSecondCpu(pendingSamples),
-    },
+    boundRefresh: { databaseIssueCount, refreshes },
     concurrentCpuSamples: { foreground: foregroundSamples, pending: pendingSamples },
     foregroundWindow: { before: foregroundBefore, after: foregroundAfter },
   }
@@ -680,10 +654,11 @@ export function createDesktopScenario({
   let started = false
   let finished = false
   let start
-  let pids
+  let sampleCpu
   let readSingleTaskRendererMetrics
   let singleTaskStartMetrics
   let markSingleTask
+  const warmupModelRequest = Promise.withResolvers()
   const singleModelRequest = Promise.withResolvers()
   const singleStreamCompletion = Promise.withResolvers()
   const concurrentResponses = new Map()
@@ -739,6 +714,7 @@ export function createDesktopScenario({
       const modelRequest = JSON.parse(body)
       if (handleModelMaintenanceRequest(modelRequest, response)) return true
       if (body.includes(warmupPrompt)) {
+        warmupModelRequest.resolve()
         const id = 'wework-profile-warmup'
         response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
         response.end(
@@ -853,7 +829,7 @@ export function createDesktopScenario({
       singleModelRequest.resolve()
       if (markSingleTask) await markSingleTask('single-task-start')
       singleTaskStartMetrics = await readSingleTaskRendererMetrics?.()
-      start = await cpuSnapshot(pids)
+      start = await sampleCpu()
       await emitStream(response, 'wework-benchmark-response', {
         beforeCompletion: singleStreamCompletion.promise,
       })
@@ -892,7 +868,7 @@ export function createDesktopScenario({
       const textTimeoutMs = uiTimeoutMs + concurrentStreamPieces * streamIntervalMs
       const client = await createDevtoolsClient(resultDir, textTimeoutMs + 5000)
       const targets = await client({ action: 'targets' })
-      pids = [...new Set(targets.map(target => target.pid).filter(pid => pid > 0))]
+      const pids = [...new Set(targets.map(target => target.pid).filter(pid => pid > 0))]
       assert.ok(pids.length > 0, 'No isolated renderer process was found')
       const rendererTarget = targets.find(
         entry =>
@@ -1011,7 +987,12 @@ export function createDesktopScenario({
         const warmupOffset = (await readFile(executorLog, 'utf8')).length
         await control.command('fill', composer, { value: warmupPrompt })
         await control.command('press', composer, { key: 'Enter' })
-        await observeText(client, target, warmupText, textTimeoutMs)
+        await withTimeout(
+          warmupModelRequest.promise,
+          modelResponseTimeoutMs,
+          'The renderer warmup task did not reach the isolated model service'
+        )
+        await observeText(client, target, warmupText, uiTimeoutMs)
         await waitForWorkbenchDebugState(
           control,
           ({ isBusy }) => isBusy === false,
@@ -1046,13 +1027,16 @@ export function createDesktopScenario({
           recording = true
           if (threadTiming) markSingleTask = mark
         }
+        const executorPid = await currentExecutorPid(control)
+        assert.ok(executorPid, 'The isolated executor did not report its PID')
+        sampleCpu = () => cpuSnapshot(pids, executorPid)
         await mark('idle-start')
-        const idleStart = await cpuSnapshot(pids)
+        const idleStart = await sampleCpu()
         for (let i = 0; i < idleSamples; i++) {
           await sampleHeap('idle')
           await delay(sampleIntervalMs)
         }
-        const idleEnd = await cpuSnapshot(pids)
+        const idleEnd = await sampleCpu()
         await mark('idle-end')
         const idleMaintenanceEnd = await readStartupMaintenance(control, readCatalogActivity)
         if (measureProcesses) await sampleProcesses('idle')
@@ -1123,7 +1107,7 @@ export function createDesktopScenario({
             await observeText(client, target, suffix, textTimeoutMs)
             // Keep terminal processing outside the streaming CPU window. The
             // turn-update probe stays active through the subsequent settlement.
-            const end = await cpuSnapshot(pids)
+            const end = await sampleCpu()
             controller.abort()
             if (markSingleTask) await markSingleTask('single-task-end')
             const endMetrics = await readSingleTaskRendererMetrics?.()
@@ -1163,16 +1147,18 @@ export function createDesktopScenario({
         )
         await sampleHeap('settled')
         if (measureProcesses) await sampleProcesses('settled')
-        const { concurrentCpuPercent, concurrentCpuSamples, foregroundWindow } =
+        const { boundRefresh, concurrentCpuSamples, foregroundWindow } =
           await measureConcurrentTasks({
             control,
             workspacePath,
+            executorHome,
+            executorLog,
             uiTimeoutMs,
             modelResponseTimeoutMs,
             observeForegroundText: text => observeText(client, target, text, textTimeoutMs),
             mark,
             windowState,
-            pids,
+            sampleCpu,
             concurrentResponses,
             getForegroundToolsSent: () => foregroundToolsSent,
             startConcurrent,
@@ -1194,10 +1180,21 @@ export function createDesktopScenario({
           concurrentStreamPieces +
             measuredReasoningTasks.size * measuredToolPieces.length * measuredReasoningPieces
         )
+        const concurrentCpuPercent = concurrentPercent(concurrentCpuSamples)
+        const executorConcurrentCpuPercent = concurrentPercent(
+          concurrentCpuSamples,
+          'executorSeconds'
+        )
         const measurements = {
           idleCpuPercent: cpuPercent(idleStart, idleEnd),
           singleTaskCpuPercent: cpuPercent(start, end),
           tenTaskCpuPercent: Math.max(...Object.values(concurrentCpuPercent)),
+          boundRefreshSqliteVmSteps: Math.max(
+            ...boundRefresh.refreshes.map(refresh => refresh.maxSqliteVmSteps)
+          ),
+          executorIdleCpuPercent: cpuPercent(idleStart, idleEnd, 'executorSeconds'),
+          executorSingleTaskCpuPercent: cpuPercent(start, end, 'executorSeconds'),
+          executorTenTaskCpuPercent: Math.max(...Object.values(executorConcurrentCpuPercent)),
           maxTurnUpdateLongTaskMs: Math.max(...turnUpdates.map(update => update.longTaskMs)),
           peakObservedJsHeapBytes: Math.max(...samples.map(sample => sample.usedSize)),
         }
@@ -1208,16 +1205,21 @@ export function createDesktopScenario({
           foregroundWindow.before,
           foregroundWindow.after,
         ].every(state => state.activity === 'foreground')
+        const exceededLimits = Object.entries(limits)
+          .filter(([metric, limit]) => !(measurements[metric] < limit))
+          .map(([metric, limit]) => ({ metric, measured: measurements[metric], limit }))
         const report = {
           measurements,
           startupMaintenance,
           idleMaintenanceEnd,
+          boundRefresh,
           idleWindow: { start: idleStart, end: idleEnd },
           singleTaskWindow: {
             start: { ...start, ...singleTaskStartMetrics },
             end: { ...end, ...endMetrics },
           },
           concurrentCpuPercent,
+          executorConcurrentCpuPercent,
           concurrentCpuSamples,
           turnUpdates,
           heapSamples: samples,
@@ -1229,14 +1231,12 @@ export function createDesktopScenario({
           measuredToolsSent,
           reasoningDeltasSent,
           rendererPids: pids,
+          executorPid,
           window: { before, after, foregroundConversation: foregroundWindow },
           validPresentation,
           capture,
           limits,
-          withinLimits: capture
-            ? null
-            : validPresentation &&
-              Object.entries(limits).every(([metric, limit]) => measurements[metric] < limit),
+          withinLimits: capture ? null : validPresentation && exceededLimits.length === 0,
         }
         await writeDiagnosticFile(join(resultDir, 'renderer-threshold-measurements.json'), report)
         console.log('[renderer-profile]', JSON.stringify(measurements))
@@ -1248,7 +1248,7 @@ export function createDesktopScenario({
         if (enforceBudgets) {
           assert.ok(
             report.withinLimits,
-            'Renderer exceeds a limit; see renderer-threshold-measurements.json'
+            `Performance budget exceeded: ${JSON.stringify(exceededLimits)}; see renderer-threshold-measurements.json`
           )
         }
       } finally {
@@ -1312,6 +1312,7 @@ async function main() {
       WEWORK_E2E_DESKTOP_SCENARIO_MODULE: import.meta.url,
       WEWORK_RENDERER_PROFILE_CAPTURE: String(args.includes('--capture')),
       WEWORK_RENDERER_PROFILE_THREAD_TIMING: String(args.includes('--thread-timing')),
+      WEWORK_PROFILE_BOUND_TASK_REFRESH: '1',
       WEWORK_RENDERER_PROFILE_CHECK: String(args.includes('--check')),
       WEWORK_RENDERER_PROFILE_HISTORY: String(args.includes('--history')),
       WEWORK_RENDERER_PROFILE_PROCESSES: String(args.includes('--processes')),
