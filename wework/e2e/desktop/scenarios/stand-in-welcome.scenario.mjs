@@ -22,6 +22,7 @@ import {
 } from '../modules/response-protocol.mjs'
 import { shellCommandPollResponse } from '../modules/shell-command-response.mjs'
 import { createStandInDingTalkFixture } from '../modules/stand-in-dingtalk-fixture.mjs'
+import { assertSavedStandInResponsibilities } from '../modules/stand-in-saved-prompt.mjs'
 import { createWelcomeMaterialStories } from '../modules/stand-in-welcome-materials.mjs'
 import { createMeetingUserStory } from '../modules/stand-in-meeting-user-story.mjs'
 import { STORY_CHAT, STORY_USER, storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
@@ -447,17 +448,16 @@ export function createDesktopScenario(options) {
           revision,
           'The native model must receive all bytes of the current policy'
         )
-        const expected = isFollowUp ? updatedResponsibilities : launchResponsibilities
-        assert.ok(
-          sourcePolicy?.includes(expected),
-          'The native model must receive the current role policy'
+        assertSavedStandInResponsibilities(
+          body,
+          isFollowUp
+            ? updatedResponsibilities
+            : `${launchResponsibilities} 本地路径：${handbookPath}`
         )
-        if (isFollowUp) {
-          assert.ok(
-            !sourcePolicy.includes(launchResponsibilities),
-            'The current policy must supersede the earlier role policy'
-          )
-        }
+        assert.ok(
+          !sourcePolicy.includes(launchResponsibilities),
+          'Saved role instructions must not persist in host policy'
+        )
         assert.doesNotMatch(
           sourcePolicy,
           /runtime-policies\/[a-f0-9]{64}\/SKILL\.md/,
