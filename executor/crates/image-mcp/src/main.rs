@@ -12,7 +12,16 @@ use std::{
 
 const LIMIT: usize = 1024 * 1024;
 
-pub fn run(node: OsString, electron: bool, bootstrap: Option<OsString>) -> io::Result<()> {
+fn main() -> io::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    let node = args
+        .next()
+        .ok_or_else(|| io::Error::other("Missing image worker executable"))?;
+    let electron = args.next().as_deref() == Some(std::ffi::OsStr::new("--electron"));
+    run(node, electron, args.next())
+}
+
+fn run(node: OsString, electron: bool, bootstrap: Option<OsString>) -> io::Result<()> {
     let discovery: Value = serde_json::from_slice(&fs::read("mcp/discovery.json")?)?;
     let mut input = BufReader::new(io::stdin());
     let mut line = Vec::new();

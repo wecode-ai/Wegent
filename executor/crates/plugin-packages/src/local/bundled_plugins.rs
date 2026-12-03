@@ -186,7 +186,7 @@ fn initialize_bundled_plugin_marketplace_from_paths_with_recovery(
         // Always rebuild bundled entries from the package, then merge non-bundled
         // personal entries back into the staged marketplace.
         copy_directory_recursive(source, &staging)?;
-        configure_image_mcp(&staging)?;
+        configure_image_mcp(source, &staging)?;
         let content_hash = directory_content_hash(&staging)?;
         if destination.is_dir() {
             preserve_personal_plugins(destination, &staging, &codex_plugins)?;
@@ -240,9 +240,12 @@ fn initialize_bundled_plugin_marketplace_from_paths_with_recovery(
 }
 
 // Only the bundled source is present in staging here. Personal plugins are merged later.
-fn configure_image_mcp(staging: &Path) -> Result<(), String> {
+fn configure_image_mcp(source: &Path, staging: &Path) -> Result<(), String> {
     let plugin = staging.join("plugins/wework-image-generation-builtin");
-    if !plugin.join("mcp/discovery.json").is_file() {
+    let relay = source
+        .with_file_name("bin")
+        .join(format!("wegent-image-mcp{}", env::consts::EXE_SUFFIX));
+    if !relay.is_file() || !plugin.join("mcp/discovery.json").is_file() {
         return Ok(());
     }
     let path = plugin.join(".mcp.json");
@@ -252,19 +255,16 @@ fn configure_image_mcp(staging: &Path) -> Result<(), String> {
     let node = env::var_os("WEWORK_NODE_PATH").filter(|path| Path::new(path).is_absolute());
     let electron =
         node.is_some() && env::var("WEWORK_NODE_RUNTIME_KIND").as_deref() == Ok("electron");
-    let mut args = vec![
-        json!("--image-mcp"),
-        json!(node
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("node"))),
-    ];
+    let mut args = vec![json!(node
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("node")))];
     if electron {
         args.push(json!("--electron"));
         if let Some(bin) = env::var_os("WEWORK_RUNTIME_BIN") {
             args.push(json!(PathBuf::from(bin).join("electron-node-bootstrap.cjs")));
         }
     }
-    server["command"] = json!(env::current_exe().map_err(|e| e.to_string())?);
+    server["command"] = json!(relay.canonicalize().map_err(|e| e.to_string())?);
     server["args"] = json!(args);
     fs::write(
         path,

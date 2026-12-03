@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join, sep } from 'node:path'
+import { basename, join, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { buffer } from 'node:stream/consumers'
 import { selectedToolCall } from './model-tool-calls.mjs'
@@ -222,7 +222,10 @@ export function createBuiltinPluginImageChecks({
       assert.equal(installedManifest.name, PLUGIN)
       assert.equal(installedManifest.version, manifest.version)
       const { mcpServers } = JSON.parse(await readFile(join(installed, '.mcp.json'), 'utf8'))
-      assert.equal(mcpServers[PLUGIN].args[0], '--image-mcp')
+      assert.equal(
+        basename(mcpServers[PLUGIN].command),
+        process.platform === 'win32' ? 'wegent-image-mcp.exe' : 'wegent-image-mcp'
+      )
       await execute(
         process.execPath,
         [
