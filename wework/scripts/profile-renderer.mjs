@@ -419,6 +419,7 @@ async function measureConcurrentTasks({
   observeForegroundText,
   mark,
   windowState,
+  enableRendererMetrics,
   readRendererMetrics,
   sampleCpu,
   concurrentResponses,
@@ -546,6 +547,7 @@ async function measureConcurrentTasks({
     '[data-testid="workspace-tab-select-pending-interactions"]'
   )
   await control.command('waitFor', pendingIssueSelector, { timeoutMs: uiTimeoutMs })
+  await enableRendererMetrics?.()
   const pendingStartMetrics = await readRendererMetrics?.()
   assert.ok(
     [...concurrentResponses.values()].every(response => !response.writableEnded),
@@ -961,6 +963,9 @@ export function createDesktopScenario({
       }
       let recording = false
       const command = (method, params) => client({ action: 'command', target, method, params })
+      const enableRendererMetrics = enforceBudgets
+        ? () => command('Performance.enable', { timeDomain: 'timeTicks' })
+        : undefined
       const readRendererMetrics = enforceBudgets
         ? () => readRendererCpuDiagnostics(command)
         : undefined
@@ -1042,7 +1047,7 @@ export function createDesktopScenario({
           if (threadTiming) markSingleTask = mark
         }
         // Read same-run CDP counters outside the process CPU measurement windows.
-        if (enforceBudgets) await command('Performance.enable', { timeDomain: 'timeTicks' })
+        await enableRendererMetrics?.()
         const idleStartMetrics = await readRendererMetrics?.()
         const executorPid = await currentExecutorPid(control)
         assert.ok(executorPid, 'The isolated executor did not report its PID')
@@ -1140,6 +1145,8 @@ export function createDesktopScenario({
           `window.__weworkProfileTurnUpdates.stop(${JSON.stringify(taskId)})`
         )
         probingTurnUpdates = false
+        // Keep CDP performance collection out of the foreground CPU window.
+        if (enforceBudgets) await command('Performance.disable')
         assert.ok(
           turnUpdates.some(update => update.status === 'started'),
           'The profiled task did not receive a started runtime.turn.updated snapshot'
@@ -1162,6 +1169,7 @@ export function createDesktopScenario({
           observeForegroundText: text => observeText(client, target, text, textTimeoutMs),
           mark,
           windowState,
+          enableRendererMetrics,
           readRendererMetrics,
           sampleCpu,
           concurrentResponses,
