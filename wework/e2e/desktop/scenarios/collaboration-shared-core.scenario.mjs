@@ -1,5 +1,12 @@
 import { showAllCollaborationIssues } from '../modules/collaboration-board-flows.mjs'
-import { revealCollaborationSidebarElement } from '../modules/collaboration-sidebar-navigation.mjs'
+import {
+  clickControlWithMouse,
+  verifyCollaborationBoardIssueModal,
+} from '../modules/collaboration-board-issue.mjs'
+import {
+  inCollaborationSidebar,
+  revealCollaborationSidebarElement,
+} from '../modules/collaboration-sidebar-navigation.mjs'
 import { verifyCommentAssignmentTargets } from '../modules/comment-assignment-targets.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -15,6 +22,7 @@ import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automa
 import { createBoardReplyModelRegression } from '../modules/board-reply-model.mjs'
 import { createProjectOnlyNavigationRegression } from '../modules/project-only-navigation.mjs'
 import { createProjectSpacePickerRegression } from '../modules/project-space-picker.mjs'
+import { getSingleElementMetrics } from '../modules/conversation-layout.mjs'
 import { verifyIssueConversationDrawers } from '../modules/issue-conversation-drawers.mjs'
 import { verifyCollaborationIssueHome } from '../modules/collaboration-issue-home.mjs'
 import { verifyCollaborationMemberSettings } from '../modules/collaboration-member-settings.mjs'
@@ -24,6 +32,7 @@ import {
   verifyPrivateProjectCreation,
   verifyProjectCreateDialogUi,
 } from '../modules/project-create-dialog-regression.mjs'
+import { withProjectRenderer } from '../modules/project-create-test-utils.mjs'
 import {
   selectProjectBoardGrouping,
   verifyPersonalBoardGrouping,
@@ -232,12 +241,28 @@ async function verifyIssueDraftTabSwitch(control, panel, timeoutMs) {
   const filter = selector => control.command('getComputedStyleValue', selector, { value: 'filter' })
   assert.equal(await filter(BOARD_SIDEBAR_ICON), 'blur(2px)')
 
-  await control.command('click', FIXED_TASK_TAB_SELECT)
-  await control.command('waitFor', `${FIXED_TASK_TAB_SELECT}[aria-selected="true"]`, { timeoutMs })
-  await control.command('waitFor', taskSidebar, { visible: true, timeoutMs })
-  assert.equal(await filter(`${taskSidebar} svg`), 'none', 'Issue dialog blurred the Tasks sidebar')
+  await withProjectRenderer(async (client, target) => {
+    const send = (method, params) => client({ action: 'command', target, method, params })
+    await send('Page.bringToFront')
+    await clickControlWithMouse(control, send, FIXED_TASK_TAB_SELECT)
+    await control.command('waitFor', `${FIXED_TASK_TAB_SELECT}[aria-selected="true"]`, {
+      timeoutMs,
+    })
+    await control.command('waitFor', taskSidebar, { visible: true, timeoutMs })
+    assert.equal(
+      await filter(`${taskSidebar} svg`),
+      'none',
+      'Issue dialog blurred the Tasks sidebar'
+    )
+    const newTask = await getSingleElementMetrics(
+      control,
+      `${taskSidebar} [data-testid="new-chat-button"]`,
+      'Tasks sidebar new task button'
+    )
+    assert.equal(newTask.hitTestVisible, true, 'Inactive Issue dialog blocked the Tasks sidebar')
 
-  await control.command('click', boardTab)
+    await clickControlWithMouse(control, send, boardTab)
+  })
   await control.command('waitFor', panel, { visible: true, timeoutMs })
   assert.equal(await filter(BOARD_SIDEBAR_ICON), 'blur(2px)')
   assert.equal(
@@ -250,6 +275,19 @@ async function verifyIssueDraftTabSwitch(control, panel, timeoutMs) {
     ISSUE_DESCRIPTION,
     'Issue description was lost after switching tabs'
   )
+  const createGroup = await getSingleElementMetrics(
+    control,
+    inCollaborationSidebar(
+      '[data-testid="collaboration-workspace-create"]',
+      ACTIVE_WORKBENCH_SELECTOR
+    ),
+    'Board sidebar create group button'
+  )
+  assert.ok(
+    createGroup.visibleIntersection,
+    'Board sidebar create group button is outside the viewport'
+  )
+  assert.equal(createGroup.hitTestVisible, false, 'Issue dialog stopped blocking the Board sidebar')
 }
 
 async function verifyCurrentTableAssignment(control, scoped, issueId, assigneeName, timeoutMs) {
@@ -909,6 +947,7 @@ export function createDesktopScenario({
         await showAllCollaborationIssues(control, scoped('').trim())
         await capture(control, 'collaboration-shared-core-personal-board-views.png')
         await verifyMultiTagBoardDrag(control, { scoped, request, project, uiTimeoutMs })
+        await verifyCollaborationBoardIssueModal(control, workspace.id)
         await control.command('waitFor', scoped('[data-testid="collaboration-issue-create"]'), {
           visible: true,
           timeoutMs: uiTimeoutMs,
