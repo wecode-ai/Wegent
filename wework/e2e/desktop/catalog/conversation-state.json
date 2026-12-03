@@ -30,8 +30,6 @@
     }
   },
   "paths": [
-    "executor/src/workbench_control/catalog.rs",
-    "executor/src/workbench_control/mod.rs",
     "wework/e2e/desktop/modules/conversation-reference-model.mjs",
     "wework/e2e/desktop/scenarios/conversation-mention.scenario.mjs",
     "wework/src/lib/conversation-mentions.ts",

@@ -3,7 +3,7 @@ import { expect, test, vi } from 'vitest'
 import { conversationReferenceReadEvents } from '../e2e/desktop/modules/conversation-reference-model.mjs'
 
 const toolName = 'mcp__wework_control__read_conversation'
-const conversationId = 'reference:1'
+const conversationId = 'reference:abc123def456:1'
 const reference = {
   role: 'developer',
   content:

@@ -35,7 +35,7 @@ export function conversationReferenceReadEvents(request, callId, { mistypeDevice
 
 function submittedConversationReference(request) {
   const reference = modelApplicationContextText(request, 'referencedConversations')
-  const id = reference.match(/"reference"\s*:\s*"(reference:[1-9]\d*)"/)?.[1]
+  const id = reference.match(/"reference"\s*:\s*"(reference:[0-9a-f]{12}:[1-9]\d*)"/)?.[1]
   assert.ok(id, 'The model must receive a turn-scoped conversation reference')
   assert.doesNotMatch(
     reference,

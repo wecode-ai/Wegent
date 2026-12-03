@@ -712,6 +712,7 @@ struct ActiveCodexTranscriptItems {
     items: Vec<Value>,
     // Keep settled request IDs until the turn ends so replay cannot reopen them.
     user_input_requests: HashMap<String, bool>,
+    guidance_references: HashMap<String, Value>,
 }
 
 #[derive(Clone)]

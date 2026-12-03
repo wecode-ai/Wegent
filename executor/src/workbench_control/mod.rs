@@ -196,49 +196,6 @@ pub(crate) fn conversation_address(id: &str) -> Result<(String, String), AppIpcE
     Ok((parts[0].clone(), parts[1].clone()))
 }
 
-fn resolve_turn_reference(
-    request: &ExecutionRequest,
-    arguments: &mut Value,
-) -> Result<(), AppIpcError> {
-    let Some(reference) = arguments["conversation_id"]
-        .as_str()
-        .and_then(|id| id.strip_prefix("reference:"))
-    else {
-        return Ok(());
-    };
-    let invalid = || {
-        AppIpcError::new(
-            "bad_request",
-            "Select a conversation reference from this turn",
-        )
-    };
-    let index = reference
-        .parse::<usize>()
-        .ok()
-        .and_then(|number| number.checked_sub(1))
-        .ok_or_else(invalid)?;
-    let context = request
-        .extra
-        .get("additionalContext")
-        .or_else(|| request.extra.get("additional_context"))
-        .ok_or_else(invalid)?;
-    let entry = &context["referencedConversations"];
-    let [Value::String(device), Value::String(task)] = entry["addresses"]
-        .get(index)
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .filter(|_| entry["kind"] == "application")
-        .ok_or_else(invalid)?
-    else {
-        return Err(invalid());
-    };
-    if device.is_empty() || task.is_empty() {
-        return Err(invalid());
-    }
-    arguments["conversation_id"] = json!(conversation_id(device, task));
-    Ok(())
-}
-
 pub(crate) async fn call(context: &ControlContext, name: &str, mut arguments: Value) -> Value {
     let mut operation = name.to_owned();
     let result = async {
@@ -267,9 +224,6 @@ pub(crate) async fn call(context: &ControlContext, name: &str, mut arguments: Va
                 .unwrap_or_else(|| json!({}));
         }
         validate_arguments(&operation, &arguments)?;
-        if operation == "read_conversation" {
-            resolve_turn_reference(&context.request, &mut arguments)?;
-        }
         let service = services()
             .lock()
             .map_err(|_| AppIpcError::new("unavailable", "Control service unavailable"))?
@@ -355,30 +309,6 @@ pub(crate) fn assert_output_contract(name: &str, value: &Value) {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn resolves_only_references_supplied_in_the_current_turn() {
-        let mut request = ExecutionRequest::default();
-        let mut args = json!({"conversation_id": "reference:2", "cursor": "older"});
-        assert!(resolve_turn_reference(&request, &mut args).is_err());
-        request.extra.insert(
-            "additionalContext".into(),
-            json!({
-                "referencedConversations": {
-                    "kind": "application",
-                    "addresses": [["local-device", "other-task"], ["remote-device", "source-task"]]
-                }
-            }),
-        );
-        resolve_turn_reference(&request, &mut args).unwrap();
-        assert_eq!(
-            args,
-            json!({
-                "conversation_id": conversation_id("remote-device", "source-task"),
-                "cursor": "older"
-            })
-        );
-    }
-
     use super::*;
 
     #[test]

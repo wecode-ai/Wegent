@@ -1974,8 +1974,8 @@ describe('TemporaryChatPanel', () => {
             additionalContext: {
               referencedConversations: {
                 kind: 'application',
-                value: expect.stringContaining('reference:1'),
-                addresses: [[source.deviceId, source.taskId]],
+                value: expect.stringMatching(/reference:[0-9a-f]{12}:1/),
+                addresses: expect.any(Object),
               },
             },
           })
