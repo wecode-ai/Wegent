@@ -28,6 +28,7 @@ interface ProcessLifecycle {
     stats: string[],
     processGroupId: number
   ) => boolean | null
+  stopProcess: (child: ChildProcess, options: { gracefulOnly: boolean }) => Promise<void>
   stopProcessGroup: (child: ChildProcess) => Promise<void>
   crashOwnedProcessTree: (child: ChildProcess, snapshot: unknown) => Promise<void>
   stopOwnedProcessTree: (
@@ -1204,6 +1205,30 @@ describe('desktop process lifecycle', () => {
     } finally {
       kill.mockRestore()
     }
+  })
+
+  test('waits for the exit code after a graceful stop even when the native PID is gone', async () => {
+    const { stopProcess } = await loadProcessLifecycle()
+    const child = Object.assign(new EventEmitter(), {
+      pid: 2_147_483_647,
+      exitCode: null as number | null,
+      signalCode: null,
+      kill: vi.fn(),
+    })
+    let resolved = false
+    const stopped = stopProcess(child as unknown as ChildProcess, { gracefulOnly: true }).then(
+      () => {
+        resolved = true
+      }
+    )
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const stoppedBeforeExit = resolved
+    child.exitCode = 0
+    child.emit('exit', 0, null)
+    await stopped
+    expect(stoppedBeforeExit).toBe(false)
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM')
+    expect(child.exitCode).toBe(0)
   })
 
   test('observes a process that exits while the exit listener is being installed', async () => {

@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict'
+import { createReadStream } from 'node:fs'
+import { stat } from 'node:fs/promises'
+import { text } from 'node:stream/consumers'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+// The incident database contained 2,633 Issue rows across projects. The measured
+// board stays the same size so listing it does not measure a larger RPC response.
+const incidentIssueCount = 2633
+
+export async function seedIssueHistory(rpc, executorHome) {
+  const project = await rpc('projects.create', { name: 'Bound refresh history' })
+  const db = new DatabaseSync(join(executorHome, 'data', 'tasks.sqlite'))
+  try {
+    db.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE')
+    const countIssues = db.prepare(
+      "SELECT count(*) AS n FROM loop_items WHERE resource_type = 'task'"
+    )
+    const historyCount = incidentIssueCount - countIssues.get().n
+    assert.ok(historyCount > 0, 'Expected an isolated profile database')
+    db.prepare(
+      `
+      WITH RECURSIVE seq(n) AS (
+        VALUES (1) UNION ALL SELECT n + 1 FROM seq WHERE n < ?
+      )
+      INSERT INTO loop_items
+        (id, resource_type, cloud_project_id, title, sequence_number, status,
+         metadata, created_at, updated_at, completed_at)
+      SELECT project_key || '-' || n, 'task', id, 'Completed issue ' || n, n,
+             'completed', '{}', created_at, updated_at, updated_at
+      FROM loop_items CROSS JOIN seq WHERE id = ?
+    `
+    ).run(historyCount, project.id)
+    db.prepare('UPDATE loop_items SET next_item_number = ? WHERE id = ?').run(
+      historyCount + 1,
+      project.id
+    )
+    const count = countIssues.get().n
+    assert.equal(count, incidentIssueCount)
+    db.exec('COMMIT')
+    return count
+  } finally {
+    db.close()
+  }
+}
+
+export async function measureBoundRefresh(rpc, projectId, taskIds, issueIds, executorLog) {
+  const { size: start } = await stat(executorLog)
+  const rows = await rpc('todos.list', { project_id: projectId })
+  const runningIssues = new Set(rows.filter(row => row.status === 'in_progress').map(row => row.id))
+  assert.ok(
+    issueIds.every(id => runningIssues.has(id)),
+    'Refresh did not return the running bound Issues'
+  )
+  const events = await text(createReadStream(executorLog, { start }))
+  const pattern =
+    /bound task status lookup task_id=(\S+) execution_status=running sqlite_vm_steps=(\d+)/g
+  const byTask = new Map()
+  for (const [, taskId, steps] of events.matchAll(pattern)) {
+    if (taskIds.includes(taskId))
+      byTask.set(taskId, Math.max(byTask.get(taskId) ?? 0, Number(steps)))
+  }
+  assert.equal(byTask.size, taskIds.length, 'Refresh must reconcile every running task binding')
+  return { runningBindings: byTask.size, maxSqliteVmSteps: Math.max(...byTask.values()) }
+}

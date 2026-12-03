@@ -31,8 +31,8 @@ async function openPermanentWorktreeDialog(control, projectUiId, title) {
   await control.command('fill', nameInput, { value: title })
 }
 
-async function withBlockedProjectRegistration(operation) {
-  const oplog = join(runtimeWorkDir, '.codex-global-state.oplog.jsonl')
+async function withBlockedProjectRegistration(directory, operation) {
+  const oplog = join(directory, '.codex-global-state.oplog.jsonl')
   const backup = `${oplog}.e2e-backup`
   const hadOplog = await rename(oplog, backup).then(
     () => true,
@@ -54,6 +54,23 @@ async function withBlockedProjectRegistration(operation) {
   }
 }
 
+export async function submitBlockedPermanentWorktree(control, projectUiId, directory, label) {
+  const field = `permanent-worktree-name-${projectUiId}`
+  const confirm = `[data-testid="confirm-create-permanent-worktree-${projectUiId}"]`
+
+  await openPermanentWorktreeDialog(control, projectUiId, label)
+  await withBlockedProjectRegistration(directory, async () => {
+    await control.command('clickWhenEnabled', confirm, { visible: true })
+    await control.command('waitFor', `[data-testid="${field}-overlay"]`, {
+      text: registrationError,
+    })
+  })
+
+  assert.equal(await control.command('getValue', `[data-testid="${field}"]`), label)
+  await control.command('waitFor', confirm, { enabled: true, visible: true })
+  await control.command('clickWhenEnabled', `[data-testid="${field}-cancel-button"]`)
+}
+
 export async function verifyCloudPermanentWorktreeFailure({
   control,
   cloudEnvironment,
@@ -68,17 +85,8 @@ export async function verifyCloudPermanentWorktreeFailure({
     commandOutput('git', ['worktree', 'list', '--porcelain'], { cwd: sourcePath })
   const initialGitWorktrees = gitWorktrees()
   const label = 'Cloud Worktree Registration Failure'
-  const field = `permanent-worktree-name-${projectUiId}`
-  const confirm = `[data-testid="confirm-create-permanent-worktree-${projectUiId}"]`
-
-  await openPermanentWorktreeDialog(control, projectUiId, label)
   const logOffset = (await readFile(logPath, 'utf8')).length
-  await withBlockedProjectRegistration(async () => {
-    await control.command('clickWhenEnabled', confirm, { visible: true })
-    await control.command('waitFor', `[data-testid="${field}-overlay"]`, {
-      text: registrationError,
-    })
-  })
+  await submitBlockedPermanentWorktree(control, projectUiId, runtimeWorkDir, label)
 
   const stages = await waitForValue(
     async () =>
@@ -116,10 +124,7 @@ export async function verifyCloudPermanentWorktreeFailure({
     !work.projects.some(project => project.project.name === label),
     'Failed registration appeared in the cloud project inventory'
   )
-  assert.equal(await control.command('getValue', `[data-testid="${field}"]`), label)
-  await control.command('waitFor', confirm, { enabled: true, visible: true })
   await control.command('waitFor', '[data-testid="cloud-work-page"]')
-  await control.command('clickWhenEnabled', `[data-testid="${field}-cancel-button"]`)
 }
 
 export async function verifyCloudPermanentWorktree({

@@ -43,6 +43,10 @@ Issue 生命周期状态同样只由 executor 投影。后台关联完成后，e
 
 executor 按设备 ID 和运行任务 ID 查找绑定。记录新的状态观测时间时，SQLite 同时返回需要核对状态的 Issue ID。绑定更新和 Issue 状态变更在同一事务中提交。
 
+executor 在首次使用新版时从空队列开始，将排队请求、活跃 Goal 和命令回执按记录加密写入 `turn-queue-v2.sqlite`。一次调度变更在同一事务中提交；单条回执和 Goal 更新只写各自的记录。旧版的 `turn-queue.json` 和 `turn-queue.key` 保留供回滚。升级前的请求和 Goal 不会从旧队列续跑，旧命令再次投递时可能重复执行。回滚后旧版继续使用自己的队列，再次升级时新版恢复自己的队列。
+
+若新版报告队列记录损坏，能够确认归属时仅隔离受影响任务，并保留原始记录。若密钥或整个库不可读，退出 Wework，从同一备份恢复 `runtime-work/turn-queue-v2.sqlite` 及 `turn-queue-v2.key` 后重新打开。若明确选择从空队列重新开始，先在 Wework 退出时将这两个文件和 SQLite 附属文件移到备份目录。
+
 ## 列表刷新
 
 任务列表由 Wework 在启动、显式刷新或设备状态变化时请求，不再由固定 interval 轮询触发。
@@ -154,6 +158,8 @@ Wework 对同一个 `deviceId + taskId` 只维护一份共享的 runtime task li
 
 Wework 不得为了检测终止事件是否丢失而周期读取运行中任务的 transcript。正常生命周期只消费 stream；常驻协调器按终态事件携带的 `deviceId + taskId` 直接收敛共享 lifecycle store，因此不依赖任务 pane 是否挂载，也不会被事件到达后立即读取、但仍处于同一轮收尾竞态中的 task list 重新标记为 running。`executor.event_lagged`、runtime transport replacement 等明确表示本地投影可能过期的信号才触发一次 `runtime.tasks.list` 对账。并发异常信号共享同一个在途请求，在途期间的新信号最多合并成一次串行尾随对账。对账直接使用 executor 已持久化的 `running`、`status`、`completedAt`、`threadStatus` 和 `turnStatus`，不能通过 transcript、turn items 或 rollout JSONL 推导任务是否结束。
 
+活动轮次收到相同设备、任务和轮次的文本输出或新内容块时，延后五秒再读取单任务状态。若输出停止，定时核对仍会发现丢失的终态事件。
+
 每一次继续 LocalTask 的请求都必须携带当前模型选择。Wework 的模型选择器是本轮发送的事实来源：用户本轮选择哪个模型，`runtime.tasks.send` 就传哪个 `modelId`、`modelType` 和模型选项。executor 不从上一次请求恢复模型，也不缓存模型选择；如果请求没有完整 `executionRequest` 且没有 `modelId`，executor 必须返回 `bad_request`，而不是回退到默认模型。本地 IPC 和远程 WebSocket 都只负责传输同一份 canonical 模型选择；本地设备调用远程模型、远程设备调用远程模型，都进入 executor backend 的同一套执行逻辑。新建任务和继续任务都必须复用同一套模型选择路径。
 
 如果当前 LocalTask 仍在回复，Wework 会把新的用户输入放入本地队列，而不是并发调用 `runtime.tasks.send`。用户可以取消队列中的消息；也可以在队列面板中选择“暂停当前回复并发送”，这会先调用：
@@ -227,6 +233,8 @@ executor 对原生 Codex 会话通过 app-server `thread/archive`、`thread/unar
 Worktree 设置是设备级状态，持久化在 `$WEGENT_EXECUTOR_HOME/runtime-work/worktrees.json`，不能写入浏览器偏好或 Backend 用户设置。默认根目录为空值，解析到当前 Executor workspace 下的 `worktrees`；自动清理默认开启，默认保留 15 个。修改根目录只影响后续创建，旧根目录会保留在 `knownRoots` 中，以便继续列出、恢复和安全清理已有 worktree。
 
 Wework 通过设备级 RPC `runtime.worktrees.settings.get/update`、`runtime.worktrees.prepare/list/delete/restore/prune` 管理工作树。创建目标固定为 `<resolvedRoot>/<worktreeId>/<repositoryName>`；列表按仓库分组并附带关联 LocalTask。Worktree 的创建 ID 只用于路径、快照和生命周期归属；执行 lease 记录实际运行的 LocalTask ID，因此 fork 任务能在源 worktree 空闲时继续，而两个任务不能同时写同一个 worktree。Executor 重启时依据 lease 中的实际任务 ID 标记中断任务失败。删除前先归档关联任务并保存快照。归档残留清理使用 Worktree Manager 的当前根目录和 `knownRoots` 做路径安全校验，不依赖固定的历史目录名；扫描已知根目录时会顺带删除旧版本遗留的空 `<worktreeId>` 目录。自动清理在创建和设置更新后触发，只会清理明确关联到已归档任务且超过保留数量的最久未使用工作树；没有当前 Executor 任务记录的工作树不会被自动清理。后续继续任务时会按需恢复。隔离运行的 Executor 会从自己的 `WEGENT_EXECUTOR_HOME` 派生默认工作树目录，避免测试或开发实例管理正式实例的工作树。
+
+永久清理归档文件时，Executor 会核对受管目录里的 `.git` 与原仓库的工作树登记。如果登记已被 Git 回收，或其反向路径已指向另一个工作树，Executor 只移除旧目录。需要保留快照的操作会保留该目录并返回错误。
 
 项目操作菜单可以从项目当前 Git 工作区的 `HEAD` 创建永久工作树，并把新目录立即注册为独立项目。此类请求通过 `runtime.worktrees.prepare` 传递 `permanent: true`；Executor 把该标记持久化到 `worktrees.json`，自动清理候选计算必须排除永久工作树。永久只表示不会因关联任务归档或保留数量限制而被自动删除，用户仍可通过项目移除或工作树管理操作显式删除它。
 

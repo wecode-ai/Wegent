@@ -410,6 +410,41 @@ test.each([
   }
 })
 
+test.each(['author_source', 'package'])(
+  'checks %s provenance when repairing a legacy author link',
+  async materialization => {
+    const { local, schedule } = fixture()
+    const source = {
+      ...first,
+      spec: { ...first.spec, sourcePayload: { marketplacePath: '/personal' } },
+    }
+    const store = {
+      ...first,
+      spec: {
+        ...first.spec,
+        sourcePayload: { managedByWegent: true, cloudPluginId: 17, materialization },
+      },
+    }
+    local.listInstalledPlugins.mockResolvedValue({
+      items: [store],
+      sourceReads: {
+        personal: { status: 'fulfilled', items: [source] },
+        store: { status: 'fulfilled', items: [store] },
+      },
+    })
+    mocks.list.mockResolvedValue({ items: [cloudRelease('first', 17)] })
+    expect(
+      await schedule(
+        { marketplacePath: '/personal', pluginName: 'first' },
+        { id: 17, name: 'first' }
+      )
+    ).toBe(materialization === 'author_source')
+    expect(local.linkPersonalPluginRelease).toHaveBeenCalledTimes(
+      materialization === 'author_source' ? 1 : 0
+    )
+  }
+)
+
 test('removal waits for its own in-flight account record and cancels later work', async () => {
   const { schedule, local, onInstalled } = fixture()
   const write = Promise.withResolvers<void>()

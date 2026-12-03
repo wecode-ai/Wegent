@@ -53,6 +53,8 @@ In a separate window, right-click a tab and choose **Move to main window** to re
 
 The Task page and auxiliary product pages such as Plugins and Cloud Work share the same full-bleed desktop content container below the title bar. Switching pages within a tab therefore keeps the left sidebar's position and chrome stable instead of shifting with the page type. Pages may still render their own internal chrome inside this container.
 
+Desktop Tasks, Collaboration and Needs your input share the left-sidebar width preference. Drag the right edge of the sidebar or tab to the divider and use the Left and Right Arrow keys to resize; Home and End reach the current minimum and maximum. Narrow windows reserve space for content and restore the preferred width when wider. Use the configured shortcut (Command+B by default on macOS) to collapse or expand the sidebar on the current page; each page provides its own sidebar controls. At desktop widths (1024px and above), the cloud Agent tab uses the same split-pane appearance and width range. Resize its sidebar by dragging or using the keyboard. The embedded webpage stores its own width preference.
+
 <a id="board-automations"></a>
 
 ## Configure board automations
@@ -147,6 +149,8 @@ New tasks appear immediately at the top of their project's task list. Tasks with
 
 Open **top tab bar → + → Needs your input**, or choose **Needs your input** from the title-bar notification bell. The tab collects structured questions from task conversations, projects and your stand-in, plus ordinary Issues currently awaiting you in native local and cloud projects. Its left list groups entries under **Tasks, Projects, and Stand-in**, newest recorded time first within each group. Empty groups are hidden. Each question appears once; project questions initiated by your stand-in belong to Stand-in, and an Issue with a question entry is not repeated as ordinary work.
 
+In a wide window, drag the right edge of the pending list or use the arrow keys after focusing the divider to resize it. Drag the divider to the left to hide the list and select **Expand sidebar** in the content area to restore it. In narrow windows, **Back to list** switches between the list and details.
+
 List entries and detail headers show a timestamp: the request time for pending questions and the recorded handling time for handled entries. Today's entries show hours and minutes; other dates show month and day, including the year for a different year. Hover over the timestamp for the complete date and time in your local timezone. Missing or invalid timestamps are omitted.
 
 To respond to a local task’s command approval, open it in **Needs your input**, review the command, choose a decision and select **Submit**. The card shows progress while sending. If submission fails, the card displays the reason and keeps your selection. You can retry while the request is still valid.
@@ -158,6 +162,8 @@ To access another computer's personal tasks, enable **Allow remote access to tas
 To dismiss an item, click the cross, **Dismiss item**, beside its left-list entry. Task questions, project handoff questions, ordinary project work and stand-in questions all offer this visible, keyboard-accessible action. Select **Dismiss all** above the left list to dismiss all currently loaded pending items. Controls are disabled while archiving; items that cannot be saved remain pending with an error so you can try again. Dismissed items move to **Handled** in the current account’s local storage. Dismissal does not send answers, approve operations, complete or transfer Issues. New questions and later project handoffs still appear normally.
 
 Select **Collapse** or press Esc on a business question card to keep your answers and return to the ordinary message composer. Select **Expand reply** to resume answering. Collapsing never cancels the task or submits an answer. The old card closes after a new message is successfully delivered in the original conversation; failed or queued messages leave the question available to reopen.
+
+If a turn stops after asking an asynchronous question, you can still select an option or type an answer on the pending card. Submitting the answer starts the next turn in the same conversation.
 
 The answer field supports `Shift + Enter` for new lines, `Enter` to submit, and pasting or dropping files and images. Collapsing also preserves attachments. For asynchronous questions, **Skip** only hides the pending card: it sends no message, starts no new reply, and leaves the AI's running state unchanged. Blocking questions receive empty answers to end their wait. Neither action sends the current text or files. A failed skip keeps the question available for retry. Permission approvals and connector authorization do not offer this action.
 

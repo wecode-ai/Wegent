@@ -113,7 +113,7 @@ beforeEach(async () => {
 })
 
 describe('DesktopSidebar running projects', () => {
-  test('shows the aggregate running count while the project stays collapsed', async () => {
+  test('shows one spinner only when a project with running tasks is collapsed', async () => {
     localStorage.setItem('wework.desktop.sidebar.expandedProjectIds.1', '[7]')
     const initialRuntimeWork = projectRuntimeWork(new Set())
     const props = createSidebarProps({ projects: [], runtimeWork: initialRuntimeWork })
@@ -134,31 +134,46 @@ describe('DesktopSidebar running projects', () => {
     const oneRunning = projectRuntimeWork(new Set(['first']))
     act(() => lifecycleStore.syncRuntimeWork(oneRunning))
     view.rerender(renderTree(oneRunning))
-    await waitFor(() =>
-      expect(screen.getByTestId('project-running-status-7')).toHaveAccessibleName('1 个运行中')
-    )
+    expect(await screen.findByTestId('runtime-local-task-running-first')).toBeVisible()
+    expect(screen.queryByTestId('project-running-status-7')).not.toBeInTheDocument()
     expect(projectButton).toHaveAttribute('aria-expanded', 'true')
     expect(taskPanel).toHaveAttribute('aria-hidden', 'false')
 
     await userEvent.click(projectButton)
     await waitFor(() => expect(projectButton).toHaveAttribute('aria-expanded', 'false'))
     expect(taskPanel).toHaveAttribute('aria-hidden', 'true')
-    expect(screen.getByTestId('project-running-status-7')).toBeVisible()
-    expect(screen.getByTestId('project-running-status-7')).toHaveAccessibleName('1 个运行中')
+    const status = screen.getByTestId('project-running-status-7')
+    expect(status).toBeVisible()
+    expect(status).toHaveAccessibleName('有任务运行中')
+    expect(status).toHaveAttribute('title', '有任务运行中')
+    expect(status).toHaveTextContent(/^$/)
+    expect(status.querySelectorAll('svg')).toHaveLength(1)
 
     const twoRunning = projectRuntimeWork(new Set(['first', 'second']))
     act(() => lifecycleStore.syncRuntimeWork(twoRunning))
     view.rerender(renderTree(twoRunning))
-    await waitFor(() =>
-      expect(screen.getByTestId('project-running-status-7')).toHaveAccessibleName('2 个运行中')
-    )
+    const concurrentStatus = screen.getByTestId('project-running-status-7')
+    expect(concurrentStatus).toBeVisible()
+    expect(concurrentStatus).toHaveTextContent(/^$/)
+    expect(concurrentStatus.querySelectorAll('svg')).toHaveLength(1)
     expect(projectButton).toHaveAttribute('aria-expanded', 'false')
     expect(taskPanel).toHaveAttribute('aria-hidden', 'true')
 
     await userEvent.click(projectButton)
     await waitFor(() => expect(projectButton).toHaveAttribute('aria-expanded', 'true'))
     expect(taskPanel).toHaveAttribute('aria-hidden', 'false')
-    expect(screen.getByTestId('project-running-status-7')).toHaveAccessibleName('2 个运行中')
+    expect(screen.queryByTestId('project-running-status-7')).not.toBeInTheDocument()
+    expect(screen.getByTestId('runtime-local-task-running-first')).toBeVisible()
+    expect(screen.getByTestId('runtime-local-task-running-second')).toBeVisible()
+
+    await userEvent.click(projectButton)
+    expect(projectButton).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByTestId('project-running-status-7')).toBeVisible()
+
+    const remainingRunning = projectRuntimeWork(new Set(['second']))
+    act(() => lifecycleStore.syncRuntimeWork(remainingRunning))
+    view.rerender(renderTree(remainingRunning))
+    expect(screen.getByTestId('project-running-status-7')).toBeVisible()
 
     const idle = projectRuntimeWork(new Set())
     act(() => lifecycleStore.syncRuntimeWork(idle))
@@ -166,11 +181,10 @@ describe('DesktopSidebar running projects', () => {
     await waitFor(() =>
       expect(screen.queryByTestId('project-running-status-7')).not.toBeInTheDocument()
     )
-    expect(projectButton).toHaveAttribute('aria-expanded', 'true')
+    expect(projectButton).toHaveAttribute('aria-expanded', 'false')
   })
 
-  test('ignores hidden stand-in memory review tasks when counting running work', async () => {
-    localStorage.setItem('wework.desktop.sidebar.expandedProjectIds.1', '[7]')
+  test('ignores hidden stand-in memory review tasks in the collapsed project', () => {
     const memoryReview = runtimeTask('memory-review', true, {
       runtimeHandle: { origin: { type: 'stand_in_schedule', memoryReview: true } },
     })
@@ -184,7 +198,7 @@ describe('DesktopSidebar running projects', () => {
       </RuntimeTaskLifecycleProvider>
     )
 
-    expect(screen.getByTestId('project-item-button')).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('project-item-button')).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByTestId('project-running-status-7')).not.toBeInTheDocument()
   })
 })

@@ -11,7 +11,10 @@ import {
   responseCreated,
 } from '../modules/response-protocol.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
-import { verifyExecutionActivityOrder } from '../modules/issue-execution-activity-order.mjs'
+import {
+  sendIssueReply,
+  verifyExecutionActivityOrder,
+} from '../modules/issue-execution-activity-order.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { verifyLocalIssueAssigneeRecovery } from '../modules/local-issue-assignee-recovery.mjs'
 import {
@@ -278,36 +281,6 @@ async function waitForTestIdPrefix(control, prefix, timeoutMs) {
     await new Promise(resolve => setTimeout(resolve, 200))
   }
   assert.fail(`Unable to find activity element with test id prefix ${prefix}`)
-}
-
-async function ensureReplyComposer(control, activityId, timeoutMs) {
-  const composer = scoped(
-    '[data-testid="issue-reply-composer"] [data-testid="cloud-task-activity-composer"]'
-  )
-  const replyToggle = scoped(`[data-testid="cloud-task-activity-reply-toggle-${activityId}"]`)
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (Number(await control.command('getElementCount', composer)) > 0) {
-      await control.command('waitFor', composer, { visible: true, timeoutMs })
-      return composer
-    }
-    if ((await control.command('clickIfPresent', replyToggle)) === 'clicked') {
-      await control.command('waitFor', composer, { visible: true, timeoutMs })
-      return composer
-    }
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  assert.fail(`Unable to find the Issue reply composer or reply action for activity ${activityId}`)
-}
-
-async function sendIssueReply(control, activityId, content, timeoutMs) {
-  const composer = await ensureReplyComposer(control, activityId, timeoutMs)
-  await control.command('fill', composer, { value: content })
-  await control.command('press', composer, { key: 'Enter' })
-  await control.command('waitFor', scoped('[data-testid="cloud-task-activity-list"]'), {
-    text: content,
-    timeoutMs,
-  })
 }
 
 export async function createDesktopScenario({
@@ -578,7 +551,7 @@ export async function createDesktopScenario({
         'Returning to the Issue did not retain its saved title'
       )
 
-      await sendIssueReply(control, activityId, FOLLOW_UP_ONE, uiTimeoutMs)
+      await sendIssueReply(control, scoped, activityId, FOLLOW_UP_ONE, uiTimeoutMs)
       await waitForModelRequestCount(modelRequests, 2, modelResponseTimeoutMs)
       assert.deepEqual(
         modelRequests,
@@ -587,7 +560,7 @@ export async function createDesktopScenario({
       )
       await waitForIssueStatus(control, 'in_progress', modelResponseTimeoutMs)
 
-      await sendIssueReply(control, activityId, FOLLOW_UP_TWO, uiTimeoutMs)
+      await sendIssueReply(control, scoped, activityId, FOLLOW_UP_TWO, uiTimeoutMs)
       await new Promise(resolve => setTimeout(resolve, 500))
       assert.deepEqual(
         modelRequests,

@@ -23,6 +23,7 @@
   },
   "paths": [
     "wework/src/features/todo/TaskIssueShare*",
+    "wework/src/features/todo/taskShareProjectPreference*",
     "wework/src/components/layout/DesktopWorkbenchConversationView.tsx"
   ]
 }

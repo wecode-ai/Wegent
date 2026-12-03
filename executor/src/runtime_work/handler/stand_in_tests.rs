@@ -1079,6 +1079,11 @@ async fn default_personal_task_needs_no_project_environment() {
         .await
         .unwrap();
     assert_eq!(
+        payload["message"].as_str().unwrap().lines().next(),
+        Some("[$任务:issue](cloud://projects/not-configured/todos/issue)")
+    );
+    assert_eq!(payload["origin"]["projectStore"], "local");
+    assert_eq!(
         payload["taskId"],
         handler.stand_in_task_id(
             &json!({"id":"default","projectStore":"local","projectId":"not-configured","userId":7}),

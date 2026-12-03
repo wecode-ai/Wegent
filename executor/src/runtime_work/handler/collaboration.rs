@@ -567,11 +567,13 @@ impl RuntimeWorkRpcHandler {
             })
             .ok_or_else(|| "Backend connection is unavailable".to_owned())?;
         let response = crate::agents::backend_url::backend_http_client()?
-            .post(format!(
-                "{}/api/v1/cloud-projects/{}/executions/assignment-status",
-                connection.backend_url.trim_end_matches('/'),
-                command.project_id
-            ))
+            .post(crate::agents::runtime_capabilities::api_url(
+                &connection.backend_url,
+                &format!(
+                    "/api/v1/cloud-projects/{}/executions/assignment-status",
+                    command.project_id
+                ),
+            )?)
             .bearer_auth(&connection.auth_token)
             .json(payload)
             .send()
@@ -686,11 +688,10 @@ impl RuntimeWorkRpcHandler {
             })
             .ok_or_else(|| "Backend connection is unavailable".to_owned())?;
         let response = crate::agents::backend_url::backend_http_client()?
-            .post(format!(
-                "{}/api/v1/cloud-projects/{}/executions/statuses",
-                connection.backend_url.trim_end_matches('/'),
-                project_id
-            ))
+            .post(crate::agents::runtime_capabilities::api_url(
+                &connection.backend_url,
+                &format!("/api/v1/cloud-projects/{project_id}/executions/statuses"),
+            )?)
             .bearer_auth(&connection.auth_token)
             .json(query)
             .send()

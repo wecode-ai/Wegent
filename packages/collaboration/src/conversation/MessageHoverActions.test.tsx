@@ -14,7 +14,7 @@ vi.mock('./ConversationTranslation', () => ({
   useConversationTranslation: () => ({ t: (key: string) => key }),
 }))
 
-it('retains repeated-copy feedback until an actual hide transition completes', async () => {
+it('retains feedback until hiding and ignores late copies from an earlier hover', async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   const node = document.createElement('div')
   const root = createRoot(node)
@@ -41,10 +41,37 @@ it('retains repeated-copy feedback until an actual hide transition completes', a
     expect(copied()).toBe(true)
     act(() => transition('opacity'))
     expect(copied()).toBe(false)
+
+    await act(async () => show(true))
+    let resolveCopy!: () => void
+    copyText.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          resolveCopy = resolve
+        })
+    )
+    await act(async () => copy())
+    await act(async () => show(false))
+    act(() => transition('opacity'))
+    await act(async () => resolveCopy())
+    expect(copied()).toBe(false)
+    await act(async () => show(true))
+    expect(copied()).toBe(false)
+
+    let rejectCopy!: (error: Error) => void
+    copyText.mockImplementationOnce(
+      () =>
+        new Promise<void>((_, reject) => {
+          rejectCopy = reject
+        })
+    )
+    await act(async () => copy())
+    await act(async () => show(false))
+    await act(async () => show(true))
+    await act(async () => rejectCopy(new Error('Clipboard unavailable')))
+    expect(node.querySelector('[data-testid="copy-message-failure-icon"]')).toBeNull()
     await act(async () => copy())
     expect(copied()).toBe(true)
-    act(() => transition('opacity'))
-    expect(copied()).toBe(false)
   } finally {
     await act(async () => root.unmount())
   }
@@ -84,8 +111,14 @@ it('reports copying a completed assistant reply only after the clipboard write s
     expect(onOutputAction).not.toHaveBeenCalled()
     await act(async () => resolveCopy())
     expect(onOutputAction).toHaveBeenCalledExactlyOnceWith('copy', 'assistant_message')
+    copyText.mockRejectedValueOnce(new Error('Clipboard unavailable'))
+    await act(async () => copy())
+    expect(node.querySelector('[data-testid="copy-message-failure-icon"]')).not.toBeNull()
+    expect(node.querySelector('[data-testid="copy-message-success-icon"]')).toBeNull()
+    expect(onOutputAction).toHaveBeenCalledTimes(1)
     await act(async () => render('user'))
     await act(async () => copy())
+    expect(node.querySelector('[data-testid="copy-message-success-icon"]')).not.toBeNull()
     expect(onOutputAction).toHaveBeenCalledTimes(1)
   } finally {
     await act(async () => root.unmount())

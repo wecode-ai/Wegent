@@ -247,7 +247,7 @@ describe('MarketplaceManagement', () => {
         is_listed: false,
       })
     )
-    expect(screen.getByText('marketplace_management.unlisted')).toBeInTheDocument()
+    expect(await screen.findByText('marketplace_management.unlisted')).toBeInTheDocument()
   })
 
   it('reloads a filtered Smart App list after its listing status changes', async () => {
