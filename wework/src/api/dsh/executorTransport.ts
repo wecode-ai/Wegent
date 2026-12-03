@@ -187,7 +187,7 @@ async function performDshExecutorRequest<T>(
   const traceLifecycle = method !== 'executor.backend.status'
   const bodyBytes = () => new TextEncoder().encode(requestBody).byteLength
   const timeoutFailure = (phase: string) => {
-    transportDiagnostic('deadline_exceeded', { phase, bodyBytes: bodyBytes() })
+    if (traceLifecycle) transportDiagnostic('deadline_exceeded', { phase, bodyBytes: bodyBytes() })
     return new DshExecutorTransportError(
       'transport_timeout',
       `Executor request ${method} timed out`

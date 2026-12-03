@@ -166,13 +166,15 @@ export function createDesktopScenario(options) {
       const { models } = await rpc('runtime.runner.catalog', {})
       const selected = models.find(item => item.runtime === 'codex' && item.is_default)
       assert.ok(selected, 'Expected the configured local test model')
-      const learningModel =
-        models.find(
-          item =>
-            item.runtime === 'codex' &&
-            item.provider === selected.provider &&
-            item.model_id !== selected.model_id
-        ) ?? selected
+      const selectedExecutionModel = selected.local_model_id || selected.model_id
+      const learningModel = models.find(
+        item =>
+          item.runtime === 'codex' &&
+          item.provider === selected.provider &&
+          item.model_id !== selected.model_id &&
+          (item.local_model_id || item.model_id) !== selectedExecutionModel
+      )
+      assert.ok(learningModel, 'Expected a learning fixture with a distinct execution model')
       const previous = await profile()
       let arrangement
       try {

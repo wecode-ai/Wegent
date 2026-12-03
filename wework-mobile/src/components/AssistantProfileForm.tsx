@@ -493,29 +493,40 @@ function AssistantModelField({
   onError(error: unknown): void
   learning?: boolean
 }) {
-  const [entries, setEntries] = useState<{ identity: RunnerModelIdentity; label: string }[] | null>(
-    null
-  )
-  const [loading, setLoading] = useState(false)
+  type ModelEntry = { identity: RunnerModelIdentity; label: string }
+  const [nativeEntries, setNativeEntries] = useState<ModelEntry[]>()
+  const [cloudEntries, setCloudEntries] = useState<ModelEntry[]>()
+  const [open, setOpen] = useState(false)
+  const [status, setStatus] = useState<'idle' | 'loading' | 'ready' | 'failed'>('idle')
+  const loading = status === 'loading'
+  const entries = [...(nativeEntries ?? []), ...(cloudEntries ?? [])]
   const load = async () => {
-    setLoading(true)
+    setOpen(true)
+    setStatus('loading')
     onError(null)
-    const [native, cloud] = await Promise.allSettled([
-      api.assistantModels(deviceId),
-      learning ? api.listModels() : Promise.resolve({ data: [] }),
-    ])
-    setEntries([
-      ...(native.status === 'fulfilled' ? native.value.models : [])
-        .filter(entry => !learning || entry.runtime === 'codex')
-        .map(entry => ({ identity: runnerModelIdentity(entry), label: entry.label })),
-      ...(cloud.status === 'fulfilled' ? cloud.value.data : []).flatMap(model => {
-        const identity = cloudRunnerModelIdentity(model, 'codex')
-        return identity ? [{ identity, label: model.displayName ?? model.name }] : []
-      }),
-    ])
-    if (native.status === 'rejected') onError(native.reason)
-    else if (cloud.status === 'rejected') onError(cloud.reason)
-    setLoading(false)
+    const native = api.assistantModels(deviceId).then(({ models }) => {
+      setNativeEntries(
+        models
+          .filter(entry => !learning || entry.runtime === 'codex')
+          .map(entry => ({ identity: runnerModelIdentity(entry), label: entry.label }))
+      )
+    })
+    const cloud = learning
+      ? api.listModels().then(({ data }) => {
+          setCloudEntries(
+            data.flatMap(model => {
+              const identity = cloudRunnerModelIdentity(model, 'codex')
+              return identity ? [{ identity, label: model.displayName ?? model.name }] : []
+            })
+          )
+        })
+      : undefined
+    const reportFailure = (error: unknown) => {
+      onError(error)
+      return false
+    }
+    const results = await Promise.all([native.catch(reportFailure), cloud?.catch(reportFailure)])
+    setStatus(results.includes(false) ? 'failed' : 'ready')
   }
   return (
     <View>
@@ -538,34 +549,35 @@ function AssistantModelField({
               testID="assistant-learning-model-reset"
               onPress={() => {
                 onChange(undefined)
-                setEntries(null)
+                setOpen(false)
               }}
             >
               恢复默认
             </GlassAction>
           )}
-          {entries?.length === 0 && <Text>暂无可用模型</Text>}
-          {entries?.map(entry => {
-            const key = runnerModelKey(entry.identity)
-            const selected = Boolean(value && runnerModelKey(value) === key)
-            return (
-              <GlassAction
-                key={key}
-                selected={selected}
-                testID={
-                  learning
-                    ? `assistant-learning-model-${key}`
-                    : `assistant-profile-model-${entry.identity.model_id}`
-                }
-                onPress={() => {
-                  if (!selected) onChange(entry.identity)
-                  setEntries(null)
-                }}
-              >
-                {entry.label}
-              </GlassAction>
-            )
-          })}
+          {open && status === 'ready' && entries.length === 0 && <Text>暂无可用模型</Text>}
+          {open &&
+            entries.map(entry => {
+              const key = runnerModelKey(entry.identity)
+              const selected = Boolean(value && runnerModelKey(value) === key)
+              return (
+                <GlassAction
+                  key={key}
+                  selected={selected}
+                  testID={
+                    learning
+                      ? `assistant-learning-model-${key}`
+                      : `assistant-profile-model-${entry.identity.model_id}`
+                  }
+                  onPress={() => {
+                    if (!selected) onChange(entry.identity)
+                    setOpen(false)
+                  }}
+                >
+                  {entry.label}
+                </GlassAction>
+              )
+            })}
         </>
       )}
     </View>
