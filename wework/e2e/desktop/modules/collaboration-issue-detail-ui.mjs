@@ -1,5 +1,17 @@
 import assert from 'node:assert/strict'
 
+export async function verifyIssueCreator(control, scope, expectedName, timeoutMs) {
+  const creator = scope(
+    '[data-testid="issue-primary-metadata"] [data-testid="cloud-todo-detail-creator"]'
+  )
+  await control.command('waitFor', creator, { visible: true, text: expectedName, timeoutMs })
+  assert.equal(await control.command('getText', `${creator} .task-detail-rail-key`), '创建人')
+  assert.equal(
+    await control.command('getText', `${creator} .task-detail-rail-value-content`),
+    expectedName
+  )
+}
+
 export async function verifyIssueDetailPropertyUi(control, scope, timeoutMs) {
   const summary = scope('[data-testid="cloud-todo-state-summary"]')
   await control.command('waitFor', summary, { visible: true, timeoutMs })

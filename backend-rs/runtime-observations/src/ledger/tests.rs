@@ -893,3 +893,46 @@ fn attaching_during_collection_delivers_retained_completion_once_without_old_his
     later["subscription"]["source"]["enabledAfter"] = json!("2026-11-15T00:00:02Z");
     assert_eq!(run(&mut state, later, 5)["subscription"]["status"], "armed");
 }
+
+#[test]
+fn deadline_sync_captures_one_timeout_and_allows_a_fresh_wait() {
+    let mut state = state::empty();
+    let mut input = attach("task", "first");
+    let source = input["subscription"]["source"].clone();
+    let start = state::event_time(&source["enabledAfter"]).unwrap();
+    input["subscription"]["request_intent"] = json!({
+        "source":source,"continuation":input["subscription"]["continuation"],
+        "match":input["subscription"]["match"],"wait_for_event":false,"timeout_seconds":3
+    });
+    let id = run(&mut state, input.clone(), start)["subscriptionId"].clone();
+    let projection =
+        json!({"action":"get_subscription","subscriptionId":id,"checkWaitDeadline":true});
+    assert!(run(&mut state, projection.clone(), start + 2999)["delivery"].is_null());
+    let lease = run(&mut state, json!({"action":"claim"}), start + 2999);
+    let late = json!({"id":"late","eventType":"document.updated","at":"2026-11-15T00:00:03Z"});
+    run(&mut state, commit_input(&lease, late), start + 3000);
+    let mut retained_wait = input.clone();
+    retained_wait["checkWaitDeadline"] = json!(true);
+    retained_wait["subscription"]["subscription_key"] = json!("retained");
+    let retained_id = run(&mut state, retained_wait, start + 3000)["subscriptionId"].clone();
+    let retained = run(
+        &mut state,
+        json!({"action":"get_subscription","subscriptionId":retained_id,"checkWaitDeadline":true}),
+        start + 3000,
+    );
+    assert_eq!(retained["delivery"]["wakeReason"], "timeout");
+    let expired = run(&mut state, projection.clone(), start + 3000);
+    assert_eq!(expired["delivery"]["wakeReason"], "timeout");
+    assert_eq!(expired["delivery"]["events"][0]["deadlineMs"], start + 3000);
+    assert_eq!(expired, run(&mut state, projection, start + 3001));
+    assert_eq!(
+        run(&mut state, input.clone(), start + 3002)["subscription"]["status"],
+        "pending"
+    );
+    input["subscription"]["subscription_key"] = json!("second");
+    input["subscription"]["source"]["enabledAfter"] = json!("2026-11-15T00:00:04Z");
+    input["subscription"]["request_intent"]["source"] = input["subscription"]["source"].clone();
+    let renewed = run(&mut state, input, start + 4000);
+    assert_ne!(renewed["subscriptionId"], id);
+    assert_eq!(renewed["subscription"]["status"], "armed");
+}

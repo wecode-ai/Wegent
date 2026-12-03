@@ -155,7 +155,7 @@ export function createMessageListViewportPort() {
     if (scrollHeight === undefined) return
     if (scrollHeight === previousScrollHeight) {
       // A placeholder can reveal the saved paragraph without changing the native range.
-      if (materialized && !chunk.firstElementChild?.matches('[data-markdown-window-placeholder]'))
+      if (materialized && !chunk.matches('[data-markdown-window-placeholder]'))
         input.onLayoutChange({ materializedChunk: chunk })
       return
     }
