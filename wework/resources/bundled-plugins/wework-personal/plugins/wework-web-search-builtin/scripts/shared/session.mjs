@@ -65,10 +65,15 @@ export async function launchBrowser(url, signal) {
           ]
         : ['xdg-open', [url]]
   await new Promise((resolve, reject) => {
-    execFile(program, args, { timeout: 10_000, windowsHide: true, signal }, error => {
-      if (error) reject(new Error('The local settings page could not be opened.'))
-      else resolve()
-    })
+    execFile(
+      program,
+      args,
+      { timeout: 10_000, windowsHide: true, detached: process.platform !== 'win32', signal },
+      error => {
+        if (error) reject(new Error('The local settings page could not be opened.'))
+        else resolve()
+      }
+    )
   })
 }
 

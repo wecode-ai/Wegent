@@ -32,6 +32,8 @@ use commands::run_plugin_command;
 mod interactive_configuration;
 #[cfg(test)]
 pub(crate) use interactive_configuration::open as open_interactive_configuration;
+#[cfg(unix)]
+pub(crate) use interactive_configuration::terminate_process_groups as terminate_configuration_process_groups;
 pub(crate) use interactive_configuration::{
     cancel as cancel_plugin_configuration_sessions,
     open_selected as open_selected_interactive_configuration,

@@ -1,20 +1,44 @@
 use crate::{local::app_ipc::AppIpcError, runtime_work::local_connector_auth};
 use std::path::Path;
 
-pub(super) struct PreparedBundledPluginSync {
+pub(super) struct PreparedPluginInstall {
     target: super::LocalPluginInstallTarget,
-    configured: bool,
+    enable: bool,
+    prepared: Option<LockedCacheReplacement>,
+}
+
+struct LockedCacheReplacement {
+    replacement: crate::local::plugin_cache::PreparedCacheReplacement,
     _publication: std::fs::File,
 }
 
-impl PreparedBundledPluginSync {
-    pub(super) fn commit(self) -> Result<(bool, bool), String> {
+impl Drop for PreparedPluginInstall {
+    fn drop(&mut self) {
+        let Some(prepared) = self.prepared.take() else {
+            return;
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            // Cancellation must not remove a whole staged directory on an async worker.
+            runtime.spawn_blocking(move || drop(prepared));
+        } else {
+            drop(prepared);
+        }
+    }
+}
+
+impl PreparedPluginInstall {
+    pub(super) fn commit(mut self) -> Result<(bool, bool), String> {
         let target = &self.target;
-        crate::local::plugin_cache::replace_cache(&target.source_root, &target.cache_root, || {
-            if self.configured {
-                Ok(())
-            } else {
+        let prepared = self
+            .prepared
+            .take()
+            .expect("Plugin installation is prepared");
+        let _publication = prepared._publication;
+        prepared.replacement.commit(|| {
+            if self.enable {
                 super::set_plugin_config_enabled(&target.codex_home, &target.plugin_key, true)
+            } else {
+                Ok(())
             }
         })?;
         Ok((true, true))
@@ -23,7 +47,7 @@ impl PreparedBundledPluginSync {
 
 pub(super) fn prepare_bundled_plugin_sync(
     target: super::LocalPluginInstallTarget,
-) -> Result<Option<PreparedBundledPluginSync>, String> {
+) -> Result<Option<PreparedPluginInstall>, String> {
     let publication = crate::local::personal_marketplace_lock::acquire_personal_marketplace_lock(
         &target.codex_home.join("plugins/cache/wework-personal"),
     )?;
@@ -36,17 +60,24 @@ pub(super) fn prepare_bundled_plugin_sync(
     {
         return Ok(None);
     }
-    // Carry the checked filesystem state through draining and the eventual replacement.
-    Ok(Some(PreparedBundledPluginSync {
+    let replacement = crate::local::plugin_cache::prepare_cache_replacement(
+        &target.source_root,
+        &target.cache_root,
+    )?;
+    // Keep the checked and staged files locked through draining and the final swap.
+    Ok(Some(PreparedPluginInstall {
         target,
-        configured,
-        _publication: publication,
+        enable: !configured,
+        prepared: Some(LockedCacheReplacement {
+            replacement,
+            _publication: publication,
+        }),
     }))
 }
 
 pub(super) async fn prepare_bundled_plugin_sync_async(
     target: &super::LocalPluginInstallTarget,
-) -> Result<Option<PreparedBundledPluginSync>, String> {
+) -> Result<Option<PreparedPluginInstall>, String> {
     let target = target.clone();
     tokio::task::spawn_blocking(move || prepare_bundled_plugin_sync(target))
         .await
@@ -56,7 +87,49 @@ pub(super) async fn prepare_bundled_plugin_sync_async(
 pub(super) async fn bundled_plugin_cache_is_current_async(
     target: &super::LocalPluginInstallTarget,
 ) -> Result<bool, String> {
-    Ok(prepare_bundled_plugin_sync_async(target).await?.is_none())
+    let target = target.clone();
+    tokio::task::spawn_blocking(move || {
+        let _publication =
+            crate::local::personal_marketplace_lock::acquire_personal_marketplace_lock(
+                &target.codex_home.join("plugins/cache/wework-personal"),
+            )?;
+        Ok(bundled_plugin_is_configured(&target)?
+            && crate::local::plugin_cache::cache_matches_source(
+                &target.source_root,
+                &target.cache_root,
+            )?)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+pub(super) fn prepare_local_plugin_install(
+    target: super::LocalPluginInstallTarget,
+) -> Result<PreparedPluginInstall, String> {
+    let publication = crate::local::personal_marketplace_lock::acquire_personal_marketplace_lock(
+        &target.codex_home.join("plugins/cache/wework-personal"),
+    )?;
+    let replacement = crate::local::plugin_cache::prepare_cache_replacement(
+        &target.source_root,
+        &target.cache_root,
+    )?;
+    Ok(PreparedPluginInstall {
+        target,
+        enable: true,
+        prepared: Some(LockedCacheReplacement {
+            replacement,
+            _publication: publication,
+        }),
+    })
+}
+
+pub(super) async fn prepare_local_plugin_install_async(
+    target: &super::LocalPluginInstallTarget,
+) -> Result<PreparedPluginInstall, String> {
+    let target = target.clone();
+    tokio::task::spawn_blocking(move || prepare_local_plugin_install(target))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 fn bundled_plugin_is_configured(target: &super::LocalPluginInstallTarget) -> Result<bool, String> {

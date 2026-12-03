@@ -86,17 +86,25 @@ test('bundled search plugin is independently runnable with private configuration
   }
 }, 30_000)
 
-function observeSettings(window, predicate, description) {
+function observeSettings(window, predicate, description, { signal } = {}) {
   return new Promise((resolve, reject) => {
     const observer = new window.MutationObserver(check)
     const timer = setTimeout(() => {
-      observer.disconnect()
+      cleanup()
       reject(new Error(`Search settings did not ${description}.`))
     }, 5000)
-    function check() {
-      if (!predicate()) return
+    function cleanup() {
       clearTimeout(timer)
       observer.disconnect()
+      signal?.removeEventListener('abort', abort)
+    }
+    function abort() {
+      cleanup()
+      reject(new Error(`Search settings observation cancelled: ${description}.`))
+    }
+    function check() {
+      if (!predicate()) return
+      cleanup()
       resolve()
     }
     observer.observe(window.document, {
@@ -105,21 +113,42 @@ function observeSettings(window, predicate, description) {
       characterData: true,
       subtree: true,
     })
-    check()
+    signal?.addEventListener('abort', abort, { once: true })
+    if (signal?.aborted) abort()
+    else check()
   })
 }
 
-async function waitForSearchEvent(promise, description) {
+async function waitForSearchEvent(promise, description, { signal } = {}) {
   let timer
+  let abort
   try {
     return await Promise.race([
       promise,
       new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error(`Search settings did not ${description}.`)), 3000)
       }),
+      new Promise((_, reject) => {
+        abort = () => reject(new Error(`Search settings observation cancelled: ${description}.`))
+        signal?.addEventListener('abort', abort, { once: true })
+        if (signal?.aborted) abort()
+      }),
     ])
   } finally {
     clearTimeout(timer)
+    signal?.removeEventListener('abort', abort)
+  }
+}
+
+async function withSearchObservations(observe, act) {
+  const controller = new AbortController()
+  const pending = Promise.all(observe(controller.signal))
+  try {
+    act()
+    await pending
+  } finally {
+    controller.abort()
+    await pending.catch(() => {})
   }
 }
 
@@ -429,50 +458,97 @@ test('search settings clear stale results after a real HTTP timeout and cancel a
   })
   try {
     await withSettingsPage(
-      async ({ window, field }) => {
+      async ({ window, field, reopen, filename }) => {
         // This protocol integration check uses a real local HTTP transport.
         editField(window, field, 'test_query', 'success')
-        const succeeded = observeSettings(
-          window,
-          () => field('results').querySelector('a') && !field('test').disabled,
-          'render the successful query result before the next test'
+        await withSearchObservations(
+          signal => [
+            observeSettings(
+              window,
+              () => field('results').querySelector('a') && !field('test').disabled,
+              'render the successful query result before the next test',
+              { signal }
+            ),
+          ],
+          () => field('test').click()
         )
-        field('test').click()
-        await succeeded
         expect(field('results').querySelector('a').href).toBe('https://example.org/earlier')
 
         editField(window, field, 'test_query', 'timeout')
-        const timedOut = observeSettings(
-          window,
-          () => field('status').dataset.error === 'true' && !field('test').disabled,
-          'report the second query timeout without retaining the earlier links'
+        await withSearchObservations(
+          signal => [
+            observeSettings(
+              window,
+              () => field('status').dataset.error === 'true' && !field('test').disabled,
+              'report the second query timeout without retaining the earlier links',
+              { signal }
+            ),
+            waitForSearchEvent(timeoutRequestStarted, 'start the timeout query upstream', {
+              signal,
+            }),
+            waitForSearchEvent(timeoutRequestAborted, 'abort the timed-out upstream response', {
+              signal,
+            }),
+          ],
+          () => {
+            field('test').click()
+            expect(field('results').children.length).toBe(0)
+          }
         )
-        field('test').click()
-        expect(field('results').children.length).toBe(0)
-        await waitForSearchEvent(timeoutRequestStarted, 'start the timeout query upstream')
-        await timedOut
-        await waitForSearchEvent(timeoutRequestAborted, 'abort the timed-out upstream response')
         expect(field('status').textContent).toMatch(/timed out|超时/)
         expect(field('results').children.length).toBe(0)
 
-        editField(window, field, 'test_query', 'cancel')
-        const searching = observeSettings(
-          window,
-          () => field('editor').disabled && !field('cancel').disabled,
-          'keep cancellation available while a search is running'
+        // A separate persisted deadline prevents timeout from satisfying cancellation.
+        editField(window, field, 'timeout_seconds', '30')
+        await withSearchObservations(
+          signal => [
+            observeSettings(
+              window,
+              () => !field('save').disabled && /saved|已保存/.test(field('status').textContent),
+              'save the longer cancellation deadline through the settings API',
+              { signal }
+            ),
+          ],
+          () => field('save').click()
         )
-        field('test').click()
-        await searching
-        await waitForSearchEvent(requestStarted, 'start the upstream request')
-        const cancelled = observeSettings(
-          window,
-          () => field('cancel').disabled && /closed|已关闭/.test(field('status').textContent),
-          'close setup when cancellation is requested during search'
+        expect(JSON.parse(await readFile(filename, 'utf8')).providers.primary.timeout_seconds).toBe(
+          30
         )
-        field('cancel').click()
-        await cancelled
-        await waitForSearchEvent(requestAborted, 'abort the upstream response')
-        expect(field('status').dataset.error).toBe('false')
+        const cancellation = await reopen({ reload: true })
+        const cancelField = cancellation.field
+        expect(cancelField('timeout_seconds').value).toBe('30')
+        editField(cancellation.window, cancelField, 'test_query', 'cancel')
+        await withSearchObservations(
+          signal => [
+            observeSettings(
+              cancellation.window,
+              () => cancelField('editor').disabled && !cancelField('cancel').disabled,
+              'keep cancellation available while a search is running',
+              { signal }
+            ),
+            waitForSearchEvent(requestStarted, 'start the upstream request', { signal }),
+          ],
+          () => cancelField('test').click()
+        )
+        await withSearchObservations(
+          signal => [
+            observeSettings(
+              cancellation.window,
+              () =>
+                cancelField('cancel').disabled &&
+                /closed|已关闭/.test(cancelField('status').textContent),
+              'close setup when cancellation is requested during search',
+              { signal }
+            ),
+            waitForSearchEvent(
+              requestAborted,
+              'abort the upstream response before the 30-second deadline',
+              { signal }
+            ),
+          ],
+          () => cancelField('cancel').click()
+        )
+        expect(cancelField('status').dataset.error).toBe('false')
       },
       {
         version: 1,

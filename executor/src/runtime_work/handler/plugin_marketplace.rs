@@ -980,9 +980,15 @@ mod tests {
             release_tx.send(()).unwrap();
             occupied.await.unwrap();
             tokio::time::resume();
-            check_marketplace_write_at(home_path, "plugin/install", &params)
-                .await
-                .unwrap();
+            let healthy = home_path.join("healthy-marketplace.json");
+            fs::write(&healthy, r#"{"name":"other","plugins":[]}"#).unwrap();
+            check_marketplace_write_at(
+                home_path,
+                "plugin/install",
+                &json!({"marketplacePath":healthy}),
+            )
+            .await
+            .unwrap();
         });
     }
 

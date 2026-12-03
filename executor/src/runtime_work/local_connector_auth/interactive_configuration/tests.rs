@@ -75,15 +75,63 @@ async fn stop(root: &Path, pid: i32) {
 }
 
 fn pipe(root: &Path, name: &str) -> File {
-    let path = root.join(name);
-    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let path = fifo(root, name);
     OpenOptions::new()
         .read(true)
         .write(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(path)
         .unwrap()
+}
+
+fn fifo(root: &Path, name: &str) -> PathBuf {
+    let path = root.join(name);
+    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    path
+}
+
+fn service(root: &Path) -> AsyncFd<File> {
+    let path = fifo(root, "service");
+    AsyncFd::new(
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+fn wrapper_fixture() -> tempfile::TempDir {
+    let root = fixture("sh helper.sh\nexit $?");
+    fs::write(
+        root.path().join("helper.sh"),
+        r#"set -eu
+exec 3>service
+printf '%s\n' "$$" >&3
+printf '{"status":"opened"}\n'
+while IFS= read -r request; do
+  [ "$request" = open ]
+  printf '{"status":"opened"}\n'
+done"#,
+    )
+    .unwrap();
+    root
+}
+
+fn assert_exited_descendant(pid: i32) {
+    let output = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let state = String::from_utf8(output.stdout).unwrap();
+    // The wrapper owns this helper, so this executor cannot reap it. Linux
+    // container PID 1 may retain the dead orphan until its next reap.
+    assert!(
+        state.trim().is_empty() || state.trim().starts_with('Z'),
+        "Configuration helper {pid} must have exited, observed state {state:?}"
+    );
 }
 
 async fn event(pipe: &AsyncFd<File>) -> String {
@@ -371,14 +419,30 @@ done"#,
     .unwrap();
     let selected =
         PluginConfiguration::parse(read_configuration(root.path()).unwrap().unwrap()).unwrap();
-    let mutation =
-        super::super::MarketplaceRemoval::begin(root.path().canonicalize().unwrap()).unwrap();
+    let canonical_root = root.path().canonicalize().unwrap();
+    let mutation = super::super::MarketplaceRemoval::begin(canonical_root.clone()).unwrap();
     let during = super::super::configuration_generation();
     fs::write(
         root.path().join(CONFIGURATION_FILENAME),
         r#"{"command":["settings.sh","new"],"mode":"interactive"}"#,
     )
     .unwrap();
+    let backup = root.path().with_extension(Uuid::new_v4().to_string());
+    fs::rename(root.path(), &backup).unwrap();
+    assert!(
+        open_selected(root.path(), &selected.command, TIMEOUT, before)
+            .await
+            .unwrap()
+            .is_none(),
+        "A stale selection must retry even during the package rename gap"
+    );
+    assert_eq!(
+        open(&canonical_root, &selected.command, TIMEOUT)
+            .await
+            .unwrap_err()
+            .code,
+        "marketplace_removal_in_progress"
+    );
     drop(mutation);
     for generation in [before, during] {
         assert!(
@@ -387,12 +451,21 @@ done"#,
                 .unwrap()
                 .is_none()
         );
-        assert!(!registered(root.path()));
+        assert!(!sessions().lock().unwrap().contains_key(&canonical_root));
         assert!(
             !root.path().join("child.pids").exists(),
             "A stale declaration must not launch a child"
         );
     }
+    assert_eq!(
+        open(root.path(), &selected.command, TIMEOUT)
+            .await
+            .unwrap_err()
+            .code,
+        "plugin_configuration_failed",
+        "A missing path from the current generation must remain an error"
+    );
+    fs::rename(backup, root.path()).unwrap();
     let selected =
         PluginConfiguration::parse(read_configuration(root.path()).unwrap().unwrap()).unwrap();
     assert_eq!(
@@ -408,18 +481,27 @@ done"#,
 
 #[tokio::test]
 async fn cancelling_one_package_reaps_only_its_configuration_process() {
-    let body = r#"printf '{"status":"opened"}\n'
-while IFS= read -r request; do
-  [ "$request" = open ]
-  printf '{"status":"opened"}\n'
-done"#;
-    let removed_package = fixture(body);
-    let kept_package = fixture(body);
+    let removed_package = wrapper_fixture();
+    let kept_package = wrapper_fixture();
+    let removed_service = service(removed_package.path());
+    let kept_service = service(kept_package.path());
     for package in [&removed_package, &kept_package] {
         assert_eq!(
             open(package.path(), &command(), TIMEOUT).await.unwrap(),
             json!({"status":"opened"})
         );
+    }
+    let removed_helper: i32 = event(&removed_service).await.trim().parse().unwrap();
+    let kept_helper: i32 = event(&kept_service).await.trim().parse().unwrap();
+    for (package, helper) in [
+        (&removed_package, removed_helper),
+        (&kept_package, kept_helper),
+    ] {
+        let wrapper = pids(package.path())[0];
+        assert_ne!(wrapper, helper, "The shell must retain a foreground helper");
+        assert_eq!(unsafe { libc::getpgid(wrapper) }, wrapper);
+        assert_eq!(unsafe { libc::getpgid(helper) }, wrapper);
+        assert_ne!(unsafe { libc::getpgrp() }, wrapper);
     }
     let guard =
         super::super::MarketplaceRemoval::begin(removed_package.path().canonicalize().unwrap())
@@ -427,6 +509,13 @@ done"#;
     super::super::cancel_plugin_configuration_sessions(removed_package.path()).await;
     assert!(!registered(removed_package.path()));
     assert_reaped(pids(removed_package.path())[0]);
+    assert_eq!(
+        event(&removed_service).await,
+        "",
+        "Cancellation must close the helper service before package replacement"
+    );
+    assert_exited_descendant(removed_helper);
+    assert_eq!(unsafe { libc::kill(kept_helper, 0) }, 0);
     assert!(registered(kept_package.path()));
     assert_eq!(
         open(removed_package.path(), &command(), TIMEOUT)
@@ -452,6 +541,21 @@ done"#;
     );
     let replaced = pids(removed_package.path());
     assert_eq!(replaced.len(), 2);
-    stop(removed_package.path(), replaced[1]).await;
-    stop(kept_package.path(), children[0]).await;
+    let replacement_helper: i32 = event(&removed_service).await.trim().parse().unwrap();
+    cancel(removed_package.path()).await;
+    cancel(kept_package.path()).await;
+    for (package, wrapper, helper, service) in [
+        (
+            &removed_package,
+            replaced[1],
+            replacement_helper,
+            &removed_service,
+        ),
+        (&kept_package, children[0], kept_helper, &kept_service),
+    ] {
+        assert!(!registered(package.path()));
+        assert_reaped(wrapper);
+        assert_eq!(event(service).await, "");
+        assert_exited_descendant(helper);
+    }
 }

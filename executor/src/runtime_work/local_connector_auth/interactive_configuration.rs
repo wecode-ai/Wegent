@@ -17,6 +17,13 @@ use tokio::{
 use uuid::Uuid;
 use wegent_subprocess::line_reader::LineReader;
 
+#[cfg(unix)]
+mod unix_process;
+#[cfg(unix)]
+pub(crate) use unix_process::terminate_all as terminate_process_groups;
+#[cfg(unix)]
+pub(super) use unix_process::{spawn as spawn_unix_process, ProcessGroup};
+
 type Reply = oneshot::Sender<OpenReply>;
 type Output = LineReader<BufReader<ChildStdout>>;
 
@@ -110,7 +117,9 @@ pub(crate) async fn open_selected(
     timeout_seconds: u64,
     generation: u64,
 ) -> Result<Option<Value>, AppIpcError> {
-    let root = root.canonicalize().map_err(|_| failed())?;
+    // A package replacement briefly removes this path between its two renames.
+    // Check the selected declaration's generation before interpreting that error.
+    let canonical_root = root.canonicalize();
     let (reply, response) = oneshot::channel();
     let mut first = Some(reply);
     let existing = {
@@ -119,10 +128,11 @@ pub(crate) async fn open_selected(
             .expect("configuration session registry should not be poisoned");
         // Registration and marketplace draining use the same lock ordering as browser auth.
         let auth = super::marketplace_auth().lock().unwrap();
-        auth.check_removal(&root)?;
         if auth.mutation_generation != generation {
             return Ok(None);
         }
+        auth.check_removal(canonical_root.as_deref().unwrap_or(root))?;
+        let root = canonical_root.map_err(|_| failed())?;
         if let Some(session) = sessions.get(&root) {
             Some(session.clone())
         } else {
@@ -249,6 +259,8 @@ async fn read_status(output: &mut Output) -> Result<Status, AppIpcError> {
 
 struct Process {
     package: commands::PackageProcess,
+    #[cfg(unix)]
+    group: ProcessGroup,
     input: Option<ChildStdin>,
     output: Output,
     stderr: JoinHandle<()>,
@@ -262,7 +274,11 @@ impl Drop for Process {
 
 impl Process {
     async fn launch(command: Command) -> Result<Self, AppIpcError> {
-        let mut package = commands::spawn_configuration_command(command).await?;
+        let commands::InteractiveProcess {
+            mut package,
+            #[cfg(unix)]
+            group,
+        } = commands::spawn_configuration_command(command).await?;
         let input = package.child.stdin.take().ok_or_else(failed)?;
         let output = package.child.stdout.take().ok_or_else(failed)?;
         let stderr = package.child.stderr.take().ok_or_else(failed)?;
@@ -271,6 +287,8 @@ impl Process {
         });
         Ok(Self {
             package,
+            #[cfg(unix)]
+            group,
             input: Some(input),
             output: LineReader::with_limit(BufReader::new(output), 64 * 1024),
             stderr,
@@ -279,6 +297,8 @@ impl Process {
 
     async fn stop(&mut self) {
         self.input.take();
+        #[cfg(unix)]
+        self.group.terminate();
         if let Some(tree) = &mut self.package.tree {
             tree.terminate();
         }

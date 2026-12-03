@@ -73,6 +73,12 @@ pub(super) struct PackageProcess {
     pub(super) tree: Option<wegent_subprocess::ProcessTreeGuard>,
 }
 
+pub(super) struct InteractiveProcess {
+    pub(super) package: PackageProcess,
+    #[cfg(unix)]
+    pub(super) group: super::interactive_configuration::ProcessGroup,
+}
+
 fn prepare_package_command(
     plugin_root: &Path,
     args: &[String],
@@ -206,8 +212,23 @@ pub(super) async fn prepare_interactive_configuration(
 
 pub(super) async fn spawn_configuration_command(
     command: Command,
-) -> Result<PackageProcess, AppIpcError> {
-    spawn_package_command(command, true).await
+) -> Result<InteractiveProcess, AppIpcError> {
+    // Only interactive sessions own a Unix group; one-shot command lifetimes
+    // and Windows job containment keep their existing behavior.
+    #[cfg(unix)]
+    {
+        let mut command = command;
+        let (child, group) = super::interactive_configuration::spawn_unix_process(&mut command)
+            .map_err(|error| AppIpcError::new("plugin_configuration_failed", error.to_string()))?;
+        Ok(InteractiveProcess {
+            package: PackageProcess { child, tree: None },
+            group,
+        })
+    }
+    #[cfg(not(unix))]
+    Ok(InteractiveProcess {
+        package: spawn_package_command(command, true).await?,
+    })
 }
 
 async fn run_plugin_command_inner(
