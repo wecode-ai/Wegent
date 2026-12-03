@@ -5,6 +5,8 @@ use sha2::{Digest, Sha256};
 const PREFIX: &str = "wework.host-policy.";
 const MANIFEST_KEY: &str = "wework.host-policy.z-manifest";
 const EXECUTION_KEY: &str = "wework.execution";
+// Leave room for native application context framing and token estimation.
+const SOURCE_POLICY_PART_BYTES: usize = 3_000;
 pub(super) const OMITTED_MCP_CONTEXT: &str =
     "Runtime context: Some MCP capabilities were omitted from this execution.";
 
@@ -101,10 +103,7 @@ pub(super) fn additional_context(
         let policy = text(request, launch_config);
         let revision = revision(&policy);
         let value = if external_work::applies(request) {
-            // Native resume can retain previous developer messages in the model input.
-            format!(
-                "Current Wework runtime policy revision: {revision}. The complete policy below supersedes earlier Wework host-policy parts and policy-file references. Preserve independent application context, higher-priority instructions, and native permissions.\n\n{policy}"
-            )
+            insert_source_policy(&mut context, &policy, &revision)
         } else {
             let path = snapshot_path(launch_config, &revision);
             format!(
@@ -118,6 +117,26 @@ pub(super) fn additional_context(
         );
     }
     Value::Object(context)
+}
+
+fn insert_source_policy(context: &mut Map<String, Value>, policy: &str, revision: &str) -> String {
+    // Native resume can retain old developer messages and truncate oversized context entries.
+    let part_prefix = format!("{PREFIX}{revision}.part.");
+    let mut remaining = policy;
+    let mut parts = 0;
+    while !remaining.is_empty() {
+        let end = remaining.floor_char_boundary(SOURCE_POLICY_PART_BYTES.min(remaining.len()));
+        let (part, rest) = remaining.split_at(end);
+        context.insert(
+            format!("{part_prefix}{parts:06}"),
+            json!({"kind":"application","value":part}),
+        );
+        parts += 1;
+        remaining = rest;
+    }
+    format!(
+        "Current Wework runtime policy revision: {revision}. The {parts} entries starting with {part_prefix} contain the complete current policy in numeric order. They supersede earlier Wework host-policy parts and policy-file references. Preserve independent application context, higher-priority instructions, and native permissions."
+    )
 }
 
 fn execution_context(request: &ExecutionRequest) -> Option<String> {

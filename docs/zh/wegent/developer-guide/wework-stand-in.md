@@ -280,7 +280,7 @@ Executor 在每轮实际执行前重新读取最新职责、偏好和适用记�
 
 宿主操作规范由默认安装的 `wework-runtime@wework-personal` 插件提供。初始上下文仅包含简短能力入口与 Skill 名称、描述和路径；浏览器、电脑操控、GitHub、连接器授权、会话管理、可视化、文件交付的正文只在对应任务开始时读取。项目空间继续复用 `wework-space`。安装、启用和更新沿用现有 marketplace、插件同步与原生 Skill 刷新机制，不新增插件服务或改变工具权限。
 
-用户偏好、任务系统规则、显式 application `runtimePolicy` 贡献及必要权限边界通过原生 `developerInstructions` 提供完整基线。每个外部来源轮次在 `turn/start.additionalContext` 中携带完整的当前规则和版本。即使原生线程恢复保留了旧开发者消息，当前 application 上下文也会替换旧宿主规则和 Skill 引用。助理可以直接读取规则。其他启用工具的会话仍可通过当前版本的规则 Skill 恢复历史中的旧基线。快照按内容 SHA 保存在当前隔离 Codex Home 的 `runtime-policies/<sha>/SKILL.md`，不加入全局技能目录。需要快照的会话在发布失败时停止启动。禁工具请求不发布动作规则或文件引用。
+用户偏好、任务系统规则、显式 application `runtimePolicy` 贡献及必要权限边界通过原生 `developerInstructions` 提供完整基线。每个外部来源轮次将完整的当前规则按编号放入 `turn/start.additionalContext` 的 application 条目。各条目保持在 Codex 的长度限制内，清单标明当前版本。即使原生线程恢复保留了旧开发者消息，当前 application 上下文也会替换旧宿主规则和 Skill 引用。助理可以直接读取规则。其他启用工具的会话仍可通过当前版本的规则 Skill 恢复历史中的旧基线。快照按内容 SHA 保存在当前隔离 Codex Home 的 `runtime-policies/<sha>/SKILL.md`，不加入全局技能目录。需要快照的会话在发布失败时停止启动。禁工具请求不发布动作规则或文件引用。
 
 恢复配置身份仍包含规则 SHA，变更复用关闭/重新加载门禁刷新原生配置。Codex 压缩重建当前原生开发者基线，保留最新规则版本及技能入口；缺失的具体 Skill 正文按需重读。已知规则变化的直接临时会话仍要求新建会话，不重建或覆盖历史。旧历史分片不被物理删除，当前版本引用明确取代旧宿主规则。`runtimePolicy` 只适用于显式 application 条目，不授予权限；untrusted 来源不能提升为策略。普通 application 数据与 CLI 上下文保持独立。
 

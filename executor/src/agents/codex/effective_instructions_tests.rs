@@ -254,6 +254,7 @@ fn source_follow_up_uses_the_current_native_policy_without_publishing_a_skill() 
         }
     }))
     .unwrap();
+    request.system_prompt = "日本語の指示🧪".repeat(700);
     let original = policy_turn_params(&request, &launch);
     request.extra.get_mut("additionalContext").unwrap()["role"]["value"] =
         json!("Current source policy");
@@ -263,7 +264,12 @@ fn source_follow_up_uses_the_current_native_policy_without_publishing_a_skill() 
 
     let resume = thread_resume_params("thread", &request, &launch);
     let native = resume["developerInstructions"].as_str().unwrap();
-    let revision = native.lines().last().unwrap();
+    let revision = native
+        .lines()
+        .last()
+        .unwrap()
+        .strip_prefix("Wework runtime policy revision: ")
+        .unwrap();
     assert!(native.contains("Current source policy"));
     assert!(!native.contains("Previous source policy"));
     assert_eq!(resume["permissions"], external_work::SOURCE_READ_PROFILE);
@@ -277,8 +283,25 @@ fn source_follow_up_uses_the_current_native_policy_without_publishing_a_skill() 
         original["additionalContext"][MANIFEST_KEY]
     );
     assert!(manifest.contains(revision));
-    assert!(manifest.ends_with(&effective_instructions::text(&request, &launch)));
-    assert!(!manifest.contains("Previous source policy"));
+    let part_prefix = format!("wework.host-policy.{revision}.part.");
+    assert!(manifest.contains(&part_prefix));
+    let parts: Vec<_> = context
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(key, _)| key.starts_with(&part_prefix))
+        .map(|(_, entry)| {
+            assert_eq!(entry["kind"], "application");
+            let part = entry["value"].as_str().unwrap();
+            assert!(part.len() <= 3000);
+            part
+        })
+        .collect();
+    assert!(parts.len() > 1);
+    assert_eq!(
+        parts.concat(),
+        effective_instructions::text(&request, &launch)
+    );
     assert!(!manifest.contains("SKILL.md"));
     assert!(context.get("role").is_none());
     assert_eq!(context["source"]["value"], "New source event");

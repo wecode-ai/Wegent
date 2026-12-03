@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -419,10 +420,33 @@ export function createDesktopScenario(options) {
         .find(text => text.startsWith('Handle only these newly received source events'))
       const isFollowUp = event?.includes(uncertainMessageId)
       if (isFollowUp || event?.includes(handbookMessageId)) {
-        const sourcePolicy = body.input
+        const instructions = body.input
           .filter(item => item.role === 'developer')
           .map(modelMessageText)
-          .findLast(message => message.includes('<wework.host-policy.z-manifest>'))
+        const manifest = instructions.findLast(message =>
+          message.startsWith('<wework.host-policy.z-manifest>')
+        )
+        const revision = manifest?.match(
+          /Current Wework runtime policy revision: ([a-f0-9]{64})/
+        )?.[1]
+        assert.ok(revision, 'The native model must receive the current policy revision')
+        const prefix = `wework.host-policy.${revision}.part.`
+        const parts = new Map()
+        for (const message of instructions) {
+          if (!message.startsWith(`<${prefix}`)) continue
+          const tagEnd = message.indexOf('>')
+          const key = message.slice(1, tagEnd)
+          parts.set(key, message.slice(tagEnd + 1, -`</${key}>`.length))
+        }
+        const sourcePolicy = [...parts.keys()]
+          .sort()
+          .map(key => parts.get(key))
+          .join('')
+        assert.equal(
+          createHash('sha256').update(sourcePolicy).digest('hex'),
+          revision,
+          'The native model must receive all bytes of the current policy'
+        )
         const expected = isFollowUp ? updatedResponsibilities : launchResponsibilities
         assert.ok(
           sourcePolicy?.includes(expected),
