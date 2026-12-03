@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { withProjectRenderer } from '../modules/project-create-test-utils.mjs'
 import { DEFAULT_STEP_TIMEOUT_MS, fetchJson } from '../modules/shared.mjs'
-import { inProjectCreateDialog, openDirectProjectCreation } from '../modules/workspace-flows.mjs'
+import {
+  inProjectCreateDialog,
+  revealCollaborationSidebarElement,
+} from '../modules/workspace-flows.mjs'
 import { createDesktopScenario as createSingleCollaboratorScenario } from './project-create-people.scenario.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
@@ -55,10 +58,16 @@ async function selectCollaborators(control, query, [first, second]) {
 }
 
 async function verifyConsecutiveCollaborators(control, request, { workspace, query, people }) {
-  const group = `${CONTENT} ${testId(`collaboration-workspace-tree-${workspace.id}`)} .collaboration-workspace-identity`
-  await control.command('waitFor', group, { visible: true })
-  await control.command('click', group)
-  await openDirectProjectCreation(control, CONTENT)
+  const group = `${CONTENT} ${testId(`collaboration-workspace-tree-${workspace.id}`)}`
+  const actions = `${group} .collaboration-workspace-action-trigger`
+  await revealCollaborationSidebarElement(control, actions)
+  await control.command('clickWhenEnabled', actions)
+  await control.command('clickWhenEnabled', testId('collaboration-workspace-nav-create-project'))
+  await control.command(
+    'clickWhenEnabled',
+    testId('collaboration-workspace-nav-create-blank-project')
+  )
+  await control.command('waitFor', inProjectCreateDialog(), { visible: true })
   const projectName = `project-consecutive-collaborators-${process.pid}`
   await control.command('fill', testId('collaboration-project-name-input'), { value: projectName })
   await selectCollaborators(control, query, people)
@@ -68,11 +77,14 @@ async function verifyConsecutiveCollaborators(control, request, { workspace, que
     visible: true,
   })
 
-  const projects = await request(`/api/v1/workspaces/${workspace.id}/projects`)
-  const project = projects.items.find(item => item.name === projectName)
-  assert.ok(project, 'Project creation must persist the project')
+  const rowPrefix = 'collaboration-workspace-project-'
+  const projectRow = `${group} [data-testid^="${rowPrefix}"][title="${projectName}"][aria-current="page"]`
+  await control.command('waitFor', projectRow, { text: projectName, visible: true })
+  const rowId = await control.command('getAttribute', projectRow, { value: 'data-testid' })
+  const projectId = rowId.slice(rowPrefix.length)
+  assert.match(projectId, /^\d+$/, 'Project creation must return a persisted project ID')
   const [members, groupMembers] = await Promise.all([
-    request(`/api/v1/cloud-projects/${project.id}/members`),
+    request(`/api/v1/cloud-projects/${projectId}/members`),
     request(`/api/v1/workspaces/${workspace.id}/members`),
   ])
   for (const person of people) {
