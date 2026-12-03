@@ -16,9 +16,9 @@ const userProjections = new WeakMap<
   UserItem,
   { turnId: string | null; message: WorkbenchMessage }
 >();
-const textTurnProjections = new WeakMap<
+const flatTurnProjections = new WeakMap<
   RuntimeConversationTurn,
-  WorkbenchMessage[]
+  { messages: WorkbenchMessage[]; textOnly: boolean }
 >();
 
 export function runtimeAssistantViewId(
@@ -40,29 +40,29 @@ export function projectRuntimeConversationTurns(
 ): WorkbenchMessage[] {
   // A child can keep streaming after guidance splits its parent's display
   // message, or after the root starts another turn. Resolve ownership first.
-  const hierarchy = turns.some((turn) =>
-    turn.items.some(
-      (item) =>
-        item.type === "block" &&
-        (item.block.type === "subagent" || item.block.parentToolUseId),
-    ),
+  const hierarchy = turns.some(
+    (turn) =>
+      !flatTurnProjections.has(turn) &&
+      turn.items.some(
+        (item) =>
+          item.type === "block" &&
+          (item.block.type === "subagent" || item.block.parentToolUseId),
+      ),
   )
     ? resolveBlockHierarchy(turns)
     : undefined;
   return turns.flatMap((turn) => {
-    const cached = textTurnProjections.get(turn);
-    if (cached) return cached;
+    const cached = flatTurnProjections.get(turn);
+    if (cached && (!hierarchy || cached.textOnly)) return cached.messages;
     const messages = projectTurn(turn, hierarchy);
-    // Tool blocks can share ownership across turns; only text turns are local.
-    if (
-      turn.items.every(
-        (item) =>
-          item.type === "assistant_text" ||
-          (item.type === "user_message" && !item.message.runtimeGuidance),
-      )
-    ) {
-      textTurnProjections.set(turn, messages);
-    }
+    // Text projections are independent of child ownership across turns.
+    const textOnly = turn.items.every(
+      (item) =>
+        item.type === "assistant_text" ||
+        (item.type === "user_message" && !item.message.runtimeGuidance),
+    );
+    if (!hierarchy || textOnly)
+      flatTurnProjections.set(turn, { messages, textOnly });
     return messages;
   });
 }

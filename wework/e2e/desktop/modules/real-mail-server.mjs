@@ -117,9 +117,6 @@ export async function startRealMailServer(directory, runtimeRoot) {
   const imapPort = await reservePort()
   const smtpPort = await reservePort(undefined, { excludedPorts: [imapPort] })
   const proxyPort = await reservePort(undefined, { excludedPorts: [imapPort, smtpPort] })
-  const readinessPort = await reservePort(undefined, {
-    excludedPorts: [imapPort, smtpPort, proxyPort],
-  })
   const proxy = await startImapProxy(proxyPort, imapPort)
   const log = createWriteStream(join(directory, 'greenmail.log'))
   const child = spawn(
@@ -131,8 +128,6 @@ export async function startRealMailServer(directory, runtimeRoot) {
       `-Dgreenmail.imaps.port=${imapPort}`,
       '-Dgreenmail.smtps.hostname=127.0.0.1',
       `-Dgreenmail.smtps.port=${smtpPort}`,
-      '-Dgreenmail.api.hostname=127.0.0.1',
-      `-Dgreenmail.api.port=${readinessPort}`,
       '-Dgreenmail.users=owner:isolated-mail-test@example.com,sender:isolated-mail-test@example.com',
       `-Dgreenmail.tls.keystore.file=${keystore}`,
       `-Dgreenmail.tls.keystore.password=${fixturePassword}`,
@@ -188,32 +183,33 @@ export async function startRealMailServer(directory, runtimeRoot) {
     })
   try {
     await once(child, 'spawn')
-    // Standalone starts its readiness API after configuring the mail users.
-    await until(
-      async () => {
-        if (child.exitCode !== null || child.signalCode !== null) {
-          throw new Error(
-            `GreenMail exited before fixture readiness: ${child.exitCode ?? child.signalCode}`
-          )
-        }
-        try {
-          const response = await fetch(`http://127.0.0.1:${readinessPort}/api/service/readiness`, {
-            signal: AbortSignal.timeout(1000),
-          })
-          await response.body?.cancel()
-          return response.ok
-        } catch (error) {
-          if (error.cause?.code === 'ECONNREFUSED' || error.name === 'TimeoutError') return false
-          throw error
-        }
-      },
-      Boolean,
-      'GreenMail did not finish configuring the fixture mailboxes',
-      15000
-    )
+    // Authentication becomes available after GreenMail provisions the users.
     const smtp = senderTransport()
+    let lastFailure
     try {
-      assert.ok(await smtp.verify(), 'GreenMail did not accept an authenticated SMTPS connection')
+      await until(
+        async () => {
+          if (child.exitCode !== null || child.signalCode !== null) {
+            throw new Error(
+              `GreenMail exited before fixture readiness: ${child.exitCode ?? child.signalCode}`
+            )
+          }
+          try {
+            return await smtp.verify()
+          } catch (error) {
+            if ((error.originalCode ?? error.code) !== 'ECONNREFUSED' && error.responseCode !== 535)
+              throw error
+            lastFailure = error
+            return false
+          }
+        },
+        Boolean,
+        'GreenMail did not accept an authenticated SMTPS connection',
+        15000
+      )
+    } catch (error) {
+      if (lastFailure && !error.cause) error.cause = lastFailure
+      throw error
     } finally {
       smtp.close()
     }
