@@ -328,6 +328,50 @@ describe('local workspace openers', () => {
     }
   })
 
+  test('publishes a newer ordinary scan when an older refresh completes first', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    const pendingScans: Array<(error: unknown, stdout?: string) => void> = []
+    execFileMock.mockImplementation((...args: unknown[]) => {
+      const file = String(args[0])
+      const callback = args.at(-1)
+      if (typeof callback !== 'function') return undefined
+      if (file === 'powershell.exe') {
+        pendingScans.push((error, stdout) => callback(error, stdout, ''))
+      } else {
+        callback(new Error('Not found'), '', '')
+      }
+      return undefined
+    })
+    accessMock.mockImplementation(async candidate => {
+      if (candidate === 'C:\\New\\zed.exe') return
+      throw new Error('Path is not installed')
+    })
+    try {
+      const fresh = await importFreshOpeners()
+      const refreshedList = fresh.listLocalWorkspaceOpeners(undefined, undefined, {
+        refreshWindowsShortcuts: true,
+      })
+      await vi.waitFor(() => expect(pendingScans).toHaveLength(1))
+      const newerList = fresh.listLocalWorkspaceOpeners()
+      await vi.waitFor(() => expect(pendingScans).toHaveLength(2))
+
+      pendingScans[0](null, 'zed.exe\tC:\\Old\\zed.exe\n')
+      await refreshedList
+      pendingScans[1](null, 'zed.exe\tC:\\New\\zed.exe\n')
+      await newerList
+
+      spawnMock.mockClear()
+      await fresh.openLocalWorkspace('zed', 'C:\\Workspace')
+      expect(spawnMock).toHaveBeenCalledWith('C:\\New\\zed.exe', ['C:\\Workspace'], {
+        detached: true,
+        stdio: 'ignore',
+      })
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform)
+    }
+  })
+
   test('detects the cross-platform Windows editor presets', async () => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })

@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
+import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { invokeLocalHost } from '../modules/runtime-request.mjs'
 import { DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
 
 const SETTINGS_PATH = '/settings/coding/openers'
+const RECOVERY_FILE_NAME = 'workspace-openers-recovery.md'
+const RECOVERY_FILE_CONTENT = 'Workspace opener recovery target'
 
 async function openOpenersSettings(control) {
   await control.command('navigate', 'body', { value: SETTINGS_PATH })
@@ -183,19 +186,33 @@ export function createDesktopScenario(options) {
         0,
         'Opening an existing workspace target must not report an opener error'
       )
-      await invokeLocalHost(control, 'workspace.openFile', {
-        opener: 'file-manager',
-        path: join(workspacePath, 'README.md'),
+
+      const recoveryPath = join(workspacePath, RECOVERY_FILE_NAME)
+      await writeFile(recoveryPath, RECOVERY_FILE_CONTENT)
+      await control.command('click', '[data-testid="toggle-right-workspace-panel-button"]')
+      await control.command('click', '[data-testid="right-workspace-file-option"]')
+      await control.command('waitFor', '[data-testid="workspace-file-path"]', {
+        text: workspacePath.replaceAll('\\', '/'),
+        timeoutMs: options.uiTimeoutMs,
       })
-      await assert.rejects(
-        () =>
-          invokeLocalHost(control, 'workspace.openFile', {
-            opener: 'file-manager',
-            path: join(workspacePath, 'workspace-openers-missing.txt'),
-          }),
-        /Workspace target not found/,
-        'Opening a deleted target must report the missing target'
-      )
+      await control.command('click', `[data-item-path="${RECOVERY_FILE_NAME}"]`)
+      await control.command('waitFor', '[data-testid="workspace-file-editor-content"]', {
+        text: RECOVERY_FILE_CONTENT,
+        timeoutMs: options.uiTimeoutMs,
+      })
+      await rm(recoveryPath, { force: true })
+      await control.command('clickWhenEnabled', '[data-testid="workspace-file-open-file-button"]', {
+        timeoutMs: options.uiTimeoutMs,
+      })
+      await control.command('waitFor', '[data-testid="workspace-file-action-error"]', {
+        text: 'The file or folder no longer exists. Refresh the workspace and try again.',
+        timeoutMs: options.uiTimeoutMs,
+      })
+      await control.command('click', '[data-testid="workspace-file-action-error-dismiss"]')
+      await control.command('waitFor', '[data-testid="workspace-file-action-error"]', {
+        visible: false,
+        timeoutMs: options.uiTimeoutMs,
+      })
 
       const canReorderOpeners = catalog.filter(opener => opener.available).length > 1
 

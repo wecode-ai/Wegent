@@ -55,13 +55,7 @@ function loadWindowsShortcutTargets(): Promise<Map<string, string>> {
   const request = scanWindowsShortcutTargets().then(
     targets => {
       recordWindowsShortcutScanSuccess(scanSequence)
-      if (
-        windowsShortcutTargets === request &&
-        scanSequence > windowsShortcutPublishedScanSequence
-      ) {
-        windowsShortcutPublishedScanSequence = scanSequence
-        windowsShortcutTargets = Promise.resolve(targets)
-      }
+      publishWindowsShortcutScanSuccess(scanSequence, targets)
       return targets
     },
     error => {
@@ -71,6 +65,15 @@ function loadWindowsShortcutTargets(): Promise<Map<string, string>> {
   )
   windowsShortcutTargets = request
   return request
+}
+
+function publishWindowsShortcutScanSuccess(
+  scanSequence: number,
+  targets: Map<string, string>
+): void {
+  if (scanSequence <= windowsShortcutPublishedScanSequence) return
+  windowsShortcutPublishedScanSequence = scanSequence
+  windowsShortcutTargets = Promise.resolve(targets)
 }
 
 function recordWindowsShortcutScanSuccess(scanSequence: number): void {
@@ -92,11 +95,8 @@ function refreshWindowsShortcutTargets(): Promise<Map<string, string>> {
   const request = scanWindowsShortcutTargets()
     .then(
       targets => {
-        if (scanSequence > windowsShortcutPublishedScanSequence) {
-          windowsShortcutPublishedScanSequence = scanSequence
-          windowsShortcutTargets = Promise.resolve(targets)
-        }
         recordWindowsShortcutScanSuccess(scanSequence)
+        publishWindowsShortcutScanSuccess(scanSequence, targets)
         return targets
       },
       error => {
