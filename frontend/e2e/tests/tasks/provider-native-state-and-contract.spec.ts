@@ -8,6 +8,10 @@ import {
 } from '../../fixtures/provider-native-knowledge'
 import { ProviderNativeKnowledgePage } from '../../pages/tasks/provider-native-knowledge.page'
 import {
+  CONNECTOR_OAUTH_ALLOWED_TOOL,
+  CONNECTOR_OAUTH_TOOL_RESULT,
+} from '../../utils/mock-connector-oauth-provider'
+import {
   authHeaders,
   clearToolScenario,
   collectTaskToolCalls,
@@ -199,6 +203,145 @@ test.describe('Provider-native binding state and contracts', () => {
     const action = page.getByRole('link', { name: '打开钉钉文档授权' })
     await expect(action).toHaveAttribute('href', href, { timeout: 5_000 })
     await expect(page.getByTestId('continue-connector-request')).toBeVisible({ timeout: 5_000 })
+  })
+
+  test('protocol integration authorizes and continues the original request while preserving a new draft', async ({
+    page,
+    request,
+  }) => {
+    const slug = `${TEST_PREFIX}-resume`
+    const prompt = `Read from ${slug}`
+    const draft = 'Separate unsent draft'
+    const completion = `Connector request completed: ${slug}`
+    const headers = authHeaders(resources.token)
+    const connector = await request.post(`${PROVIDER_NATIVE_API_URL}/api/admin/connector-apps`, {
+      headers,
+      data: {
+        slug,
+        name: 'Continuation protocol fixture',
+        transport: 'streamable-http',
+        mcp_url: `${PROVIDER_NATIVE_MOCK_URL}/connector-oauth/mcp`,
+        auth_type: 'oauth2',
+        oauth_scope: 'mcp.read',
+        tool_loading_mode: 'static',
+        tool_allowlist: [CONNECTOR_OAUTH_ALLOWED_TOOL],
+      },
+      timeout: 10_000,
+    })
+    expect(connector.status(), await connector.text()).toBe(201)
+    const { id: connectorId } = (await connector.json()) as { id: number }
+    const knowledge = new ProviderNativeKnowledgePage(page)
+    const attachmentIds: number[] = []
+    let taskId: number | undefined
+    const userTurns = (task: unknown) =>
+      (
+        task as { subtasks: Array<{ role: string; prompt?: string; contexts?: unknown[] }> }
+      ).subtasks.filter(turn => turn.role === 'USER')
+
+    const uploadAttachment = async (filename: string) => {
+      const uploaded = page.waitForResponse(
+        response =>
+          response.request().method() === 'POST' &&
+          new URL(response.url()).pathname === '/api/attachments/upload',
+        { timeout: 10_000 }
+      )
+      await page.locator('input[type="file"][accept*=".csv"]').setInputFiles({
+        name: filename,
+        mimeType: 'text/csv',
+        buffer: Buffer.from('label,value\nfixture,1\n'),
+      })
+      const response = await uploaded
+      expect(response.status(), await response.text()).toBe(200)
+      const body = (await response.json()) as { id: number; status: string }
+      attachmentIds.push(body.id)
+      expect(body.status).toBe('ready')
+      await expect(page.getByTestId(`remove-attachment-${body.id}`)).toBeVisible({
+        timeout: 5_000,
+      })
+      return body.id
+    }
+
+    try {
+      const { knowledgeBase, otherKnowledgeBase, documents } = resources.fixture
+      const originalAttachmentId = await uploadAttachment('connector-original.csv')
+      await knowledge.selectDocuments(knowledgeBase.id, knowledgeBase.name, [documents.a1.id])
+      const originalContexts = [
+        expect.objectContaining({ context_type: 'attachment', id: originalAttachmentId }),
+        expect.objectContaining({
+          context_type: 'knowledge_base',
+          knowledge_id: knowledgeBase.id,
+          document_ids: [documents.a1.id],
+        }),
+      ]
+      const toolName = `${slug}__${CONNECTOR_OAUTH_ALLOWED_TOOL}`
+      await scenario(request, prompt, [
+        toolStep(toolName, { value: prompt }),
+        { responseContent: completion },
+      ])
+      await knowledge.sendMessage(prompt)
+      taskId = await knowledge.waitForTaskId()
+      const continueRequest = page.getByTestId('continue-connector-request')
+      await expect(continueRequest).toBeVisible({ timeout: 15_000 })
+      expect(await getScenarioModelBodies(request, prompt)).toHaveLength(0)
+      const blockedTask = await getTask(request, resources.token, taskId)
+      expect(userTurns(blockedTask)).toEqual([
+        expect.objectContaining({ prompt, contexts: expect.arrayContaining(originalContexts) }),
+      ])
+
+      const input = page.getByTestId('message-input')
+      await input.fill(draft)
+      const draftAttachmentId = await uploadAttachment('connector-unsent.csv')
+      await knowledge.selectWholeKnowledgeBase(otherKnowledgeBase.id, otherKnowledgeBase.name)
+      const draftContext = page.getByTitle(otherKnowledgeBase.name, { exact: true })
+      await expect(draftContext).toBeVisible()
+
+      const authorization = page.locator(`a[href="wegent://modal/connector-oauth?slug=${slug}"]`)
+      await authorization.click()
+      const dialog = page.getByTestId('connector-oauth-dialog')
+      const popupPromise = page.waitForEvent('popup', { timeout: 10_000 })
+      await dialog.getByTestId('connector-oauth-authorize').click()
+      const popup = await popupPromise
+      await expect(popup.getByTestId('connector-oauth-result-success')).toBeVisible({
+        timeout: 15_000,
+      })
+      await expect(dialog).toBeHidden({ timeout: 10_000 })
+      await popup.close()
+      expect(await getScenarioModelBodies(request, prompt)).toHaveLength(0)
+
+      await continueRequest.click()
+      await expect(page.getByText(completion, { exact: true })).toBeVisible({ timeout: 25_000 })
+      expect(await knowledge.waitForTaskId()).toBe(taskId)
+      await waitForTaskTerminal(resources.token, taskId, /^COMPLETED$/)
+      const task = await getTask(request, resources.token, taskId)
+      const turns = userTurns(task)
+      expect(turns.map(turn => turn.prompt)).toEqual([prompt, prompt])
+      const continuedContexts = turns.at(-1)?.contexts
+      expect(continuedContexts).toEqual(expect.arrayContaining(originalContexts))
+      expect(continuedContexts).not.toContainEqual(
+        expect.objectContaining({ id: draftAttachmentId })
+      )
+      expect(continuedContexts).not.toContainEqual(
+        expect.objectContaining({ knowledge_id: otherKnowledgeBase.id })
+      )
+      const calls = collectTaskToolCalls(task).filter(call => call.name === toolName)
+      expect(calls).toHaveLength(1)
+      expect(calls[0].input).toEqual({ value: prompt })
+      expect(JSON.stringify(calls[0].output)).toContain(CONNECTOR_OAUTH_TOOL_RESULT)
+      expect(extractTaskAnswer(task)).toBe(completion)
+      await expect(input).toHaveText(draft)
+      await expect(page.getByTestId(`remove-attachment-${draftAttachmentId}`)).toBeVisible()
+      await expect(draftContext).toBeVisible()
+    } finally {
+      await request.delete(`${PROVIDER_NATIVE_API_URL}/api/admin/connector-apps/${connectorId}`, {
+        headers,
+      })
+      if (taskId) {
+        await request.delete(`${PROVIDER_NATIVE_API_URL}/api/tasks/${taskId}`, { headers })
+      }
+      for (const id of attachmentIds) {
+        await request.delete(`${PROVIDER_NATIVE_API_URL}/api/attachments/${id}`, { headers })
+      }
+    }
   })
 
   test('E2E-A2-029 opens ConnectorApp authorization from historical DingTalk links', async ({
