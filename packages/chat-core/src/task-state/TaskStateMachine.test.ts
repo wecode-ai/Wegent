@@ -31,7 +31,7 @@ describe('TaskStateMachine', () => {
     })
     const initial = Array.from({ length: 100 }, (_, index) => subtask(index + 3))
     const latest = Array.from({ length: 100 }, (_, index) => subtask(index + 205, 'Full snapshot'))
-    const catchUp = Array.from({ length: 202 }, (_, index) => subtask(index + 103))
+    const catchUp = Array.from({ length: 203 }, (_, index) => subtask(index + 103))
     const joinTask = vi
       .fn()
       .mockResolvedValueOnce({ subtasks: initial })
@@ -46,7 +46,7 @@ describe('TaskStateMachine', () => {
     expect(joinTask).toHaveBeenLastCalledWith(42, { forceRefresh: true, afterMessageId: 102 })
     const snapshot = machine.getState()
     expect(Array.from(snapshot.messages.values(), message => message.subtaskId)).toEqual(
-      Array.from({ length: 302 }, (_, index) => index + 3)
+      Array.from({ length: 303 }, (_, index) => index + 3)
     )
     expect(snapshot.messages.get('ai-205')?.content).toBe('Full snapshot')
     expect(snapshot.historyBefore).toBe(before)

@@ -977,6 +977,7 @@ export class TaskStateMachine {
       let subtasks = response.subtasks as TaskDetailSubtask[] | undefined
       let streaming = response.streaming
       const firstMessageId = subtasks?.[0]?.message_id
+      const lastMessageId = subtasks?.at(-1)?.message_id
       if (
         joinOptions.afterMessageId === undefined &&
         subtasks &&
@@ -1001,7 +1002,13 @@ export class TaskStateMachine {
             subtask.message_id > maxMessageId &&
             subtask.message_id < firstMessageId
         )
-        subtasks = [...missed, ...subtasks]
+        const appended = catchUpSubtasks.filter(
+          subtask =>
+            lastMessageId !== undefined &&
+            subtask.message_id !== undefined &&
+            subtask.message_id > lastMessageId
+        )
+        subtasks = [...missed, ...subtasks, ...appended]
         streaming = catchUp.streaming
       }
       logRecoverJoinAck({
