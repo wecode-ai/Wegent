@@ -314,7 +314,7 @@ impl RuntimeWorkRpcHandler {
                 "Missing connection checkpoint",
             )
         })?;
-        validate_collection_version(store, user, &self.device_id, settings_version)?;
+        validate_collection_version(store, user, settings_version)?;
         let next = json!({"checkpoint":checkpoint});
         let event_count = messages.len();
         let page = (messages, next);
@@ -740,13 +740,12 @@ fn save_collection_result(
 fn validate_collection_version(
     store: &LocalTaskStore,
     user: i64,
-    device: &str,
     version: &Value,
 ) -> Result<(), AppIpcError> {
-    let current = store
-        .personal_stand_in(user, device)
-        .map_err(settings_error)?;
-    if current["version"] != *version {
+    if !store
+        .current_stand_in_ordered_version(user, version)
+        .map_err(settings_error)?
+    {
         return Err(AppIpcError::new(
             "connection_configuration_changed",
             "Connection settings changed during collection",

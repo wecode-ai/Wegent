@@ -8,25 +8,40 @@ impl RuntimeWorkRpcHandler {
         profiles: &[Value],
     ) -> Result<(), AppIpcError> {
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let mut pending = Vec::new();
         for settings in profiles {
+            if !settings["lifecycle"]["status"].is_null() {
+                continue;
+            }
             let user = settings["userId"].as_i64().unwrap_or_default();
             for role in stand_in_identities(settings) {
                 if !self.stand_in_role_runs_here(&role) {
                     continue;
                 }
                 for source in pending_ordered_sources(&role) {
-                    if let Err(error) = self
-                        .reconcile_ordered_connection(&store, user, &role["id"], source)
-                        .await
-                    {
-                        log_executor_event(
-                            "Stand-in source reconciliation deferred",
-                            &[("code", error.code)],
-                        );
-                    }
+                    pending.push((
+                        user,
+                        role["id"].clone(),
+                        source.clone(),
+                        &settings["version"],
+                    ));
                 }
             }
         }
+        let store = &store;
+        stream::iter(pending)
+            .for_each_concurrent(4, |(user, role, source, version)| async move {
+                if let Err(error) = self
+                    .reconcile_ordered_connection(store, user, &role, &source, version)
+                    .await
+                {
+                    log_executor_event(
+                        "Stand-in source reconciliation deferred",
+                        &[("code", error.code)],
+                    );
+                }
+            })
+            .await;
         Ok(())
     }
 
@@ -36,26 +51,18 @@ impl RuntimeWorkRpcHandler {
         user: i64,
         role_id: &Value,
         pending: &Value,
+        version: &Value,
     ) -> Result<(), AppIpcError> {
         let needs_binding = source_provider(pending).starts_with(git_connections::PACKAGE)
             && git_connections::uses_webhook(pending)
             && (pending["pendingTakeover"] == true || !pending["subscriptionId"].is_string());
-        let mut settings = store
-            .read_personal_stand_in(user, &self.device_id)
-            .map_err(settings_error)?;
-        let mut version = settings["version"].clone();
-        if self
-            .ordered_connection_mut(&mut settings, role_id, pending)
-            .is_none()
-        {
-            return Ok(());
-        }
         self.verify_local_stand_in_owner(user)?;
         let state = read_collection_state(store, user, pending)?;
-        if collection_retry_pending(&state, &version) {
+        if collection_retry_pending(&state, version) {
             return Ok(());
         }
         let mut pending = pending.clone();
+        let mut version = version.clone();
         if needs_binding {
             let Some((source, saved_version)) = self
                 .reconcile_git_binding(store, user, role_id, &pending, &version)
@@ -134,42 +141,47 @@ impl RuntimeWorkRpcHandler {
         pending: &Value,
         prepared: &Value,
     ) -> Result<Option<(Value, Value)>, AppIpcError> {
-        let mut settings = store
+        let settings = store
             .read_personal_stand_in(user, &self.device_id)
             .map_err(settings_error)?;
         let owner = self.verify_local_stand_in_owner(user);
-        let grant = self
-            .ordered_role_mut(&mut settings, role_id)
-            .and_then(|role| role["connections"].as_array_mut())
+        let role_index = settings["roles"]
+            .as_array()
+            .and_then(|roles| roles.iter().position(|role| role["id"] == *role_id));
+        let role = if role_id == "@primary" {
+            settings.get("primary")
+        } else {
+            role_index.map(|index| &settings["roles"][index])
+        };
+        let grant = role
+            .filter(|role| self.stand_in_role_runs_here(role))
+            .and_then(|role| role["connections"].as_array())
             .and_then(|connections| {
-                connections.iter_mut().find(|source| {
+                connections.iter().enumerate().find(|(_, source)| {
                     // A subsequent resume can restamp time-based grants.
                     let mut expected = pending.clone();
                     expected["enabledAfter"] = source["enabledAfter"].clone();
                     **source == expected
                 })
             });
-        if let Some(source) = grant.filter(|_| owner.is_ok()) {
-            *source = prepared.clone();
-            let mut saved = match store.save_personal_stand_in(user, &self.device_id, settings) {
-                Ok(saved) => saved,
+        if let Some((index, source)) = grant.filter(|_| owner.is_ok()) {
+            let mut bound = prepared.clone();
+            bound["enabledAfter"] = source["enabledAfter"].clone();
+            let version = &settings["version"];
+            match store.save_stand_in_receiver_binding(user, role_index, index, version, &bound) {
+                Ok(true) => {
+                    let active = settings["lifecycle"]["status"].is_null()
+                        && role.is_some_and(|role| role["enabled"] == true);
+                    return Ok(active.then(|| (bound, version.clone())));
+                }
+                Ok(false) => {}
                 Err(error) => {
                     store
                         .queue_unbound_git_connection(user, prepared)
                         .map_err(settings_error)?;
                     return Err(settings_error(error));
                 }
-            };
-            if saved["lifecycle"]["status"].is_null() {
-                let version = saved["version"].clone();
-                let source = self
-                    .ordered_role_mut(&mut saved, role_id)
-                    .filter(|role| role["enabled"] == true)
-                    .and_then(|role| stand_in_collection_connection(role, prepared))
-                    .cloned();
-                return Ok(source.map(|source| (source, version)));
             }
-            return Ok(None);
         }
 
         store
@@ -190,27 +202,41 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         let processing = self.task_send_gate(&format!("stand-in-processing:{user}"));
         let _processing = processing.lock().await;
-        let mut settings = store
-            .read_personal_stand_in(user, &self.device_id)
-            .map_err(settings_error)?;
-        if settings["version"] != *version {
-            return Ok(());
-        }
-        let Some(source) = self.ordered_connection_mut(&mut settings, role_id, pending) else {
-            return Ok(());
-        };
         self.verify_local_stand_in_owner(user)?;
+        let version = if store
+            .current_stand_in_ordered_version(user, version)
+            .map_err(settings_error)?
+        {
+            version.clone()
+        } else {
+            // An adjacent settings edit can advance the revision with the same intake grant.
+            // A changed source or a new activation stamp cannot reuse this result.
+            let mut settings = store
+                .read_personal_stand_in(user, &self.device_id)
+                .map_err(settings_error)?;
+            if self
+                .ordered_connection_mut(&mut settings, role_id, pending)
+                .is_none()
+            {
+                return Ok(());
+            }
+            settings["version"].clone()
+        };
         match result {
             Ok(boundary) => {
-                source["boundary"] = boundary;
-                source.as_object_mut().unwrap().remove("resumePending");
                 store
-                    .save_personal_stand_in(user, &self.device_id, settings)
+                    .save_stand_in_ordered_boundary(
+                        user,
+                        role_id.as_str().unwrap_or_default(),
+                        pending,
+                        &version,
+                        boundary,
+                    )
                     .map_err(settings_error)?;
             }
             Err(error) => {
-                let state = read_collection_state(store, user, source)?;
-                save_collection_result(store, user, source, version, &state, Err(error))?;
+                let state = read_collection_state(store, user, pending)?;
+                save_collection_result(store, user, pending, &version, &state, Err(error))?;
             }
         }
         Ok(())

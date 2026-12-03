@@ -73,6 +73,7 @@ async fn resumed_git_transfer_uses_confirmed_cursor_until_its_boundary_commits()
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("mac", "/bin/false");
+    handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
     handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
         backend_url: format!("http://{}", listener.local_addr().unwrap()),
         auth_token: "test".into(),
@@ -108,17 +109,27 @@ async fn resumed_git_transfer_uses_confirmed_cursor_until_its_boundary_commits()
         .record_ordered_git_binding(&store, 7, &primary, pending, &prepared)
         .unwrap()
         .unwrap();
+    assert_eq!(version, resumed["version"]);
     let boundary = async |mut source: Value| {
         source["operation"] = json!("boundary");
         handler.git_connection_webhook(source).await.unwrap()
     };
     let transferred = boundary(bound.clone()).await;
     assert_eq!(transferred["sequence"], 10);
+    let mut edited = resumed;
+    edited["primary"]["prompt"] = json!("A settings change during initialization");
+    let edited = handler
+        .personal_stand_in_settings(json!({"userId": 7, "settings": edited}), true)
+        .await
+        .unwrap();
+    assert_ne!(edited["version"], version);
+    assert_eq!(edited["primary"]["connections"][0]["generation"], "new");
     handler
         .apply_ordered_boundary_result(&store, 7, &primary, &bound, &version, Ok(transferred))
         .await
         .unwrap();
     let active = store.read_personal_stand_in(7, "mac").unwrap();
+    assert_eq!(active["version"], edited["version"]);
     let source = &active["primary"]["connections"][0];
     assert!(source.get("resumePending").is_none());
     assert!(source_accepts_message(

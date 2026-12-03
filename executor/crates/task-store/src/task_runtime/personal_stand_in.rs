@@ -16,6 +16,8 @@ mod share_copy;
 mod share_sync;
 pub use share_copy::assistant_share_copy_revision;
 pub use share_sync::AssistantShareCopyReceipt;
+#[path = "personal_stand_in_boundaries.rs"]
+mod boundaries;
 #[path = "personal_stand_in_teams.rs"]
 mod teams;
 pub use connections::{
@@ -230,6 +232,7 @@ pub(super) fn read_personal(
     device: &str,
 ) -> Result<Value, TaskRuntimeError> {
     let (mut settings, _) = read_personal_state(connection, user, device)?;
+    boundaries::project(connection, user, &mut settings)?;
     execution_team::bind(&mut settings, user)?;
     Ok(settings)
 }
@@ -249,6 +252,7 @@ pub(super) fn personal_snapshot(
                 .any(|role| role["version"].as_i64().unwrap_or(0) > 0)
         }),
     };
+    boundaries::project(connection, user, &mut settings)?;
     execution_team::bind(&mut settings, user)?;
     Ok((settings, needs_persistence))
 }
@@ -324,6 +328,7 @@ pub(super) fn write_personal(
         "INSERT INTO loop_items (id,resource_type,metadata,created_at,updated_at) VALUES (?1,'personal_stand_in',?2,?3,?3) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,updated_at=excluded.updated_at",
         params![personal_key(user),value.to_string(),now()],
     )?;
+    boundaries::remove_previous_versions(connection, user, &value["version"])?;
     execution_team::persist(connection, &value)?;
     connection.execute("DELETE FROM loop_items WHERE resource_type='stand_in_settings' AND json_extract(metadata,'$.userId')=?1", params![user])?;
     Ok(value)

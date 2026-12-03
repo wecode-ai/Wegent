@@ -827,6 +827,11 @@ impl RuntimeWorkRpcHandler {
                     transfer_role_id,
                 )
                 .map_err(settings_error)?;
+            super::git_connections::retain_established_receiver_bindings(
+                &mut settings,
+                &previous,
+                transfer_role_id,
+            );
             self.preflight_git_connections(&settings, &previous).await?;
             self.prepare_connection_boundaries(&mut settings, &previous)
                 .await?;
@@ -966,24 +971,30 @@ impl RuntimeWorkRpcHandler {
                 .flatten()
                 .filter(|source| source_uses_ordered_boundary(source))
             {
-                self.prepare_ordered_connection_transport(source).await?;
                 let existing = before.and_then(|row| {
                     crate::task_runtime::personal_stand_in::stand_in_collection_connection(
                         row, source,
                     )
                 });
-                let boundary = existing
-                    .filter(|row| {
-                        preserve
-                            && row["generation"] == source["generation"]
-                            && row["subscriptionId"] == source["subscriptionId"]
-                    })
-                    .map(|row| row["boundary"].clone())
-                    .filter(|boundary| ordered_boundary_position(boundary).is_some());
-                source.as_object_mut().unwrap().remove("boundary");
-                if let Some(boundary) = boundary {
-                    source["boundary"] = boundary;
-                } else if enabled {
+                let fields = source.as_object_mut().unwrap();
+                fields.remove("boundary");
+                if let Some(existing) = existing.filter(|row| {
+                    preserve
+                        && row["id"] == source["id"]
+                        && row["generation"] == source["generation"]
+                        && row["subscriptionId"] == source["subscriptionId"]
+                        && row["pendingTakeover"] == source["pendingTakeover"]
+                }) {
+                    // Pending connections remain the responsibility of the background worker.
+                    if ordered_boundary_position(&existing["boundary"]).is_some() {
+                        copy_ordered_source_field(source, existing, "boundary");
+                    }
+                    copy_ordered_source_field(source, existing, "resumePending");
+                } else {
+                    self.prepare_ordered_connection_transport(source).await?;
+                    if !enabled {
+                        continue;
+                    }
                     source["boundary"] = self.initialize_ordered_connection(source).await?;
                     source.as_object_mut().unwrap().remove("resumePending");
                 }
@@ -1020,6 +1031,14 @@ impl RuntimeWorkRpcHandler {
             )
         })?;
         Ok(boundary)
+    }
+}
+
+pub(super) fn copy_ordered_source_field(source: &mut Value, saved: &Value, key: &str) {
+    if let Some(value) = saved.get(key) {
+        source[key] = value.clone();
+    } else {
+        source.as_object_mut().unwrap().remove(key);
     }
 }
 

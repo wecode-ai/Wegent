@@ -8,6 +8,7 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
         let recorded = calls.clone();
         let initialization_started = Arc::new(tokio::sync::Notify::new());
         let allow_initialization = Arc::new(tokio::sync::Notify::new());
+        let fail_initial_mailbox = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let started = initialization_started.clone();
         let proceed = allow_initialization.clone();
         let app = axum::Router::new().route(
@@ -20,7 +21,8 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
                     let started = started.clone();
                     let proceed = proceed.clone();
                     let response = match method.as_str() {
-                        "initialize" if recorded.len() == 1 && !wait_for_stop => json!({"ok":false,
+                        "initialize" if body["input"]["id"] == "INBOX"
+                            && fail_initial_mailbox.swap(false, Ordering::AcqRel) => json!({"ok":false,
                             "error":{"code":"email_connection_failed","message":"Mailbox unavailable"}}),
                         "initialize" => json!({"ok":true,"result":{"partition":"mailbox","sequence":50}}),
                         "collectObservation" => json!({"ok":true,"result":{"events":[],
@@ -101,7 +103,15 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
             .await
             .unwrap();
         assert_eq!(pending["initializingSources"], json!(["Mailbox"]));
+        let mut edit = pending;
+        edit["primary"]["prompt"] = json!("A new instruction while the mailbox is unavailable");
+        let edit = handler
+            .personal_stand_in_settings(json!({"userId": 7, "settings": edit}), true)
+            .await
+            .unwrap();
+        assert_eq!(*calls.lock().unwrap(), ["initialize"]);
 
+        let profiles = handler.maintenance_stand_in_profiles().unwrap();
         handler
             .poll_ordered_connection_activations(&profiles)
             .await
@@ -113,6 +123,7 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
             ["initialize", "initialize", "collectObservation"]
         );
         let saved = store.read_personal_stand_in(7, "mac").unwrap();
+        assert_eq!(saved["version"], edit["version"]);
         let grant = &saved["primary"]["connections"][0];
         assert!(source_accepts_message(
             grant,
@@ -129,7 +140,16 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
             .unwrap();
         assert!(ready.get("initializingSources").is_none());
 
-        let mut settings = saved;
+        let mut edit = edit;
+        edit["primary"]["prompt"] = json!("The draft opened before readiness still saves");
+        let mut settings = handler
+            .personal_stand_in_settings(json!({"userId": 7, "settings": edit}), true)
+            .await
+            .unwrap();
+        assert_eq!(
+            settings["primary"]["connections"][0]["boundary"]["sequence"],
+            50
+        );
         let mut held_source = source.clone();
         held_source["id"] = json!("HOLD");
         let mut second_source = source;
@@ -147,6 +167,17 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
         tokio::time::timeout(Duration::from_secs(5), initialization_started.notified())
             .await
             .expect("The first source must begin initializing");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let current = store.read_personal_stand_in(7, "mac").unwrap();
+                if current["primary"]["connections"][1]["boundary"]["sequence"] == 50 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("The second source must become ready while the first is blocked");
         let stop = handler.personal_stand_in_lifecycle(json!({"userId":7,"operation":"stop"}));
         let stopped = tokio::time::timeout(Duration::from_secs(2), stop)
             .await
@@ -155,7 +186,7 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
         assert_eq!(stopped["lifecycle"]["status"], "stopped");
         allow_initialization.notify_one();
         activation.await.unwrap().unwrap();
-        assert_eq!(*calls.lock().unwrap(), ["initialize"]);
+        assert_eq!(*calls.lock().unwrap(), ["initialize", "initialize"]);
         let persisted = store.read_personal_stand_in(7, "mac").unwrap();
         assert_eq!(persisted["version"], stopped["version"]);
         assert!(persisted["primary"]["connections"][0]
@@ -789,17 +820,17 @@ fn stand_in_collection_uses_the_stored_settings_version_without_role_selection_m
     let mut settings = store.personal_stand_in(7, "mac").unwrap();
     settings["roles"] = json!([crate::test_env::stand_in_role("mac")]);
     let version = settings["version"].clone();
-    assert!(validate_collection_version(&store, 7, "mac", &version).is_ok());
+    assert!(validate_collection_version(&store, 7, &version).is_ok());
     settings["roles"][0]["prompt"] = json!("New instructions");
     let updated = store.save_personal_stand_in(7, "mac", settings).unwrap();
     assert_ne!(updated["version"], version);
     assert_eq!(
-        validate_collection_version(&store, 7, "mac", &version)
+        validate_collection_version(&store, 7, &version)
             .unwrap_err()
             .code,
         "connection_configuration_changed"
     );
-    assert!(validate_collection_version(&store, 7, "mac", &updated["version"]).is_ok());
+    assert!(validate_collection_version(&store, 7, &updated["version"]).is_ok());
 }
 
 #[test]

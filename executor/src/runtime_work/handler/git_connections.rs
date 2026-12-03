@@ -1,5 +1,6 @@
 //! Authenticated cloud inbox operations use the selected Executor's account and device.
 use super::*;
+use crate::task_runtime::personal_stand_in::{source_provider, stand_in_collection_connection};
 
 const GIT_SUBSCRIPTIONS: &str = "/v1/git-connections/subscriptions";
 
@@ -7,6 +8,65 @@ pub(super) enum GitBindingChange {
     Existing(Value),
     Takeover(Value),
     Create(Value),
+}
+
+pub(super) fn retain_established_receiver_bindings(
+    settings: &mut Value,
+    previous: &Value,
+    transferred_role: Option<&str>,
+) {
+    let retain = |draft: &mut Value, saved: &Value| {
+        for source in draft
+            .get_mut("connections")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if !source_provider(source).starts_with(super::super::git_connections::PACKAGE)
+                || !super::super::git_connections::uses_webhook(source)
+            {
+                continue;
+            }
+            let Some(existing) = stand_in_collection_connection(saved, source).filter(|existing| {
+                existing["id"] == source["id"]
+                    && existing["subscriptionId"].is_string()
+                    && (existing["subscriptionId"] == source["subscriptionId"]
+                        || (source["subscriptionId"].is_null()
+                            && source["pendingTakeover"] != true))
+            }) else {
+                continue;
+            };
+            for key in [
+                "subscriptionId",
+                "generation",
+                "pendingTakeover",
+                "resumePending",
+            ] {
+                super::personal_stand_in::copy_ordered_source_field(source, existing, key);
+            }
+        }
+    };
+    if let Some(primary) = settings
+        .get_mut("primary")
+        .filter(|_| transferred_role != Some("@primary"))
+    {
+        retain(primary, &previous["primary"]);
+    }
+    let previous_roles: std::collections::HashMap<_, _> = previous["roles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|role| Some((role["id"].as_str()?, role)))
+        .collect();
+    for role in settings["roles"].as_array_mut().into_iter().flatten() {
+        if let Some(saved) = role["id"]
+            .as_str()
+            .filter(|id| Some(*id) != transferred_role)
+            .and_then(|id| previous_roles.get(id))
+        {
+            retain(role, saved);
+        }
+    }
 }
 
 impl RuntimeWorkRpcHandler {
@@ -135,10 +195,11 @@ impl RuntimeWorkRpcHandler {
                     .is_some_and(|old| {
                         old["subscriptionId"] == source["subscriptionId"]
                             && old["generation"] == source["generation"]
+                            && old["pendingTakeover"] == source["pendingTakeover"]
                             && old["name"] == source["name"]
                             && old["transport"] == source["transport"]
                     });
-                if unchanged && source["pendingTakeover"] != true {
+                if unchanged {
                     continue;
                 }
                 let profile: Value =
