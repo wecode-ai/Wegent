@@ -236,11 +236,94 @@ async fn assert_marketplace_mutation_serialized(
     );
 }
 
+#[test]
+fn slow_plugin_catalog_does_not_block_detail_but_fences_writes() {
+    let _lock = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut handler = RuntimeWorkRpcHandler::new("parallel-plugin-detail", "unused");
+            let native = root.path().join("native");
+            super::native_history_test_support::install_native_model_discovery(
+                &mut handler,
+                &native,
+            );
+            let expected = json!({"plugin":{"name":"fixture"}});
+            fs::write(native.join("plugin_read.json"), expected.to_string()).unwrap();
+            fs::write(native.join("plugin_list.defer"), "").unwrap();
+            fs::write(native.join("config_value_write.json"), "{}").unwrap();
+            handler.codex_app_server.ensure_started().await.unwrap();
+            let mut catalog = Box::pin(handler.handle_codex_app_server_rpc(
+                json!({"method":"plugin/list","params":{"forceRefetch":true}}),
+            ));
+            assert!(futures_util::poll!(catalog.as_mut()).is_pending());
+            let reads = {
+                let mut models =
+                    Box::pin(handler.list_codex_models(json!({"includeHidden": false})));
+                // Poll the background discovery first, as it can queue before a detail click.
+                let initial = futures_util::poll!(models.as_mut());
+                tokio::select! {
+                    _ = catalog.as_mut() => None,
+                    reads = tokio::time::timeout(Duration::from_secs(2), async {
+                        let models = async {
+                            match initial {
+                                std::task::Poll::Ready(result) => result,
+                                std::task::Poll::Pending => models.await,
+                            }
+                        };
+                        tokio::join!(models, handler.handle_codex_app_server_rpc(
+                            json!({"method":"plugin/read","params":{}})
+                        ))
+                    }) => Some(reads),
+                }
+            };
+            let mut write = Box::pin(handler.handle_codex_app_server_rpc(json!({
+                "method":"config/value/write",
+                "params":{"keyPath":"model","value":"gpt-test","mergeStrategy":"replace"},
+            })));
+            let write_waited = tokio::time::timeout(Duration::from_millis(100), write.as_mut())
+                .await
+                .is_err();
+            drop(catalog);
+            let written = tokio::time::timeout(Duration::from_secs(2), write.as_mut()).await;
+            handler
+                .codex_app_server
+                .request("test/stop", json!({}))
+                .await
+                .unwrap();
+
+            assert!(
+                write_waited,
+                "Configuration writes bypassed an active catalog read"
+            );
+            assert_eq!(written.unwrap().unwrap(), json!({}));
+            let (models, detail) = reads
+                .expect("The deferred catalog unexpectedly completed")
+                .expect(
+                "Model discovery or local detail queued behind an unrelated remote catalog read",
+            );
+            assert_eq!(models.unwrap()["data"][0]["id"], "gpt-test");
+            assert_eq!(detail.unwrap(), expected);
+        });
+}
+
 #[tokio::test]
 async fn codex_plugin_discovery_waits_for_app_server_restart() {
     let (handler, root) = isolated_runtime_work_handler("plugin-restart-serialization");
-    let restart_guard = codex_app_server_restart_gate().lock().await;
-    for method in ["plugin/installed", "plugin/list", "app/list"] {
+    let restart_guard = codex_app_server_restart_gate().write().await;
+    for method in [
+        "plugin/installed",
+        "plugin/list",
+        "plugin/read",
+        "plugin/skill/read",
+        "config/read",
+        "skills/list",
+        "app/list",
+    ] {
         let discovery = handler.handle_codex_app_server_rpc(json!({
             "method": method,
             "params": {},

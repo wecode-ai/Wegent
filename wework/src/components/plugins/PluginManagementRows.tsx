@@ -9,6 +9,7 @@ import { resolvePreferredPluginLogo } from './plugin-assets'
 import type { PluginDistribution } from './pluginDistribution'
 import { buildInstalledPluginSubtitle } from './pluginManagementSubtitle'
 import { PluginSourceAvatar } from './PluginSourceAvatar'
+import { isBundledInstalledPlugin } from './pluginSourcePresentation'
 
 export interface InstalledPluginItem {
   id: string | number
@@ -78,8 +79,9 @@ export function InstalledPluginRow({
     appearanceMode,
     interfaces: [plugin.raw.spec.interface, marketplaceItem?.interface],
   })
-  const distributionLabel =
-    plugin.distribution === 'official'
+  const distributionLabel = isBundledInstalledPlugin(plugin.raw)
+    ? t('workbench.plugins_source_builtin', '内置插件')
+    : plugin.distribution === 'official'
       ? t('workbench.plugins_distribution_official', 'OpenAI官方')
       : plugin.distribution === 'workspace'
         ? t('workbench.plugins_distribution_workspace', '企业内部')
