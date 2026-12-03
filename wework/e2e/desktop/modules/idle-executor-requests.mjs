@@ -22,6 +22,7 @@ const BOOTSTRAP_REQUESTS = new Set([
   'projects.list',
   'files.list',
   'todos.list',
+  'todos.my_work',
 ])
 
 /** Retain protocol identity and flags, never RPC bodies, headers or query strings. */
@@ -96,6 +97,7 @@ export function assertIdleExecutorTraffic(rows, windows) {
     'Consent was written more than once'
   )
   assert.equal(count('executor.events'), 1, 'Renderer subscribers opened duplicate SSE streams')
+  assert.equal(count('todos.my_work'), 1, 'Pending Issues must load once at startup')
   const consent = rows.find(row => row.method === 'runtime.stand_in.telemetry.configure')
   assert.equal(consent.consentEnabled, false, 'The isolated fixture must decline telemetry')
   assert.equal(consent.status, 200, 'Consent synchronization did not succeed')
@@ -133,6 +135,7 @@ export function assertIdleExecutorTraffic(rows, windows) {
           'runtime.worktrees.capabilities',
           'runtime.stand_in.telemetry.configure',
           'executor.events',
+          'todos.my_work',
         ].includes(row.method)
       ),
       `${window.name} repeated startup configuration or discovery`
