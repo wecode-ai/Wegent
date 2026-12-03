@@ -15,7 +15,7 @@ const REQUEST = 'STAND_IN_SAVED_PROMPT'
 const ORIGINAL = 'For status updates, answer with STATUS_ORIGINAL.'
 const UPDATED = `For status updates, answer with STATUS_NEW. ${'保留工单编号和后续安排。'.repeat(120)} End with STATUS_NEW_END.`
 
-export function currentStandInInstructions(body) {
+export function currentSavedAssistantInstructions(body) {
   const developer = modelRequestTexts(body, 'developer')
   const parts = [
     ...developer.matchAll(
@@ -49,7 +49,7 @@ export function createSavedPromptStory({ modelResponseTimeoutMs }) {
       const user = modelRequestTexts(body, 'user')
       if (!user.includes(`${REQUEST}:${phase}`)) return false
 
-      const current = currentStandInInstructions(body)
+      const current = currentSavedAssistantInstructions(body)
       const expected = phase === 'before' ? ORIGINAL : UPDATED
       assert.equal(
         current.split('\nUser preferences:')[0],

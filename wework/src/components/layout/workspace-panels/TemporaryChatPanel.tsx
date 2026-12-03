@@ -648,6 +648,7 @@ export function TemporaryChatPanel({
           ? { conversationContext: request.conversationContext }
           : {}),
         clientGuidanceId: message.id,
+        ...(request.additionalContext ? { additionalContext: request.additionalContext } : {}),
         ...(request.attachmentIds ? { attachmentIds: request.attachmentIds } : {}),
         ...(request.attachments ? { attachments: request.attachments } : {}),
       })
@@ -1158,6 +1159,11 @@ export function TemporaryChatPanel({
                   collapseWhenIdle={collapseComposerWhenIdle}
                   projectChat={sideChatProjectChat}
                   projectWork={projectWork}
+                  conversationMentionSource={
+                    isAssistantView
+                      ? { runtimeWork: state.runtimeWork, currentTask: address }
+                      : undefined
+                  }
                   showProjectWorkBar={showProjectWorkBar}
                   projectWorkBarMiddleContext={projectWorkBarMiddleContext}
                   projectWorkBarTrailingContext={projectWorkBarTrailingContext}
