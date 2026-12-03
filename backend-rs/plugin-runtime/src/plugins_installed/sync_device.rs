@@ -58,7 +58,8 @@ const SYNC_EVENT: &str = "device:sync_capabilities";
 /// `SYNC_NAMESPACE`.
 const SYNC_NAMESPACE: &str = "/local-executor";
 /// `SYNC_TIMEOUT_SECONDS`: the API-driven capability sync deadline.
-pub(super) const SYNC_TIMEOUT_SECONDS: std::time::Duration = std::time::Duration::from_secs(180);
+pub(super) const SYNC_TIMEOUT_SECONDS: std::time::Duration =
+    crate::socketio_emit::CAPABILITY_SYNC_ACK_TIMEOUT;
 /// `DESIRED_STATE_SYNC_ATTEMPTS`.
 pub(super) const DESIRED_STATE_SYNC_ATTEMPTS: usize = 3;
 /// Reason text used to roll back the reconcile request-session transaction
