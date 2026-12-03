@@ -158,7 +158,6 @@ fn initialize_bundled_plugin_marketplace_from_paths_with_recovery(
         return Err("Bundled Codex and Claude plugin names must match".to_owned());
     }
     let default_plugin_names = marketplace_default_plugin_names(&codex_manifest)?;
-    let content_hash = directory_content_hash(source)?;
 
     let parent = destination.parent().ok_or_else(|| {
         format!(
@@ -181,12 +180,14 @@ fn initialize_bundled_plugin_marketplace_from_paths_with_recovery(
         })
         .collect::<Vec<_>>();
 
-    let staging_result = (|| {
+    let staging_result: Result<String, String> = (|| {
         // The content hash describes only the packaged source. It cannot prove that
         // the mutable destination still contains every required bundled entry.
         // Always rebuild bundled entries from the package, then merge non-bundled
         // personal entries back into the staged marketplace.
         copy_directory_recursive(source, &staging)?;
+        configure_image_mcp(&staging)?;
+        let content_hash = directory_content_hash(&staging)?;
         if destination.is_dir() {
             preserve_personal_plugins(destination, &staging, &codex_plugins)?;
             preserve_personal_marketplace_state(destination, &staging)?;
@@ -197,17 +198,19 @@ fn initialize_bundled_plugin_marketplace_from_paths_with_recovery(
         if let Some(codex_home) = codex_home {
             recover_configured_personal_plugins(&staging, codex_home, &codex_plugins)?;
         }
-        fs::write(staging.join(CONTENT_HASH_FILE), format!("{content_hash}\n")).map_err(|error| {
-            format!(
-                "Failed to write bundled marketplace content hash in {}: {error}",
-                staging.display()
-            )
-        })
+        fs::write(staging.join(CONTENT_HASH_FILE), format!("{content_hash}\n")).map_err(
+            |error| {
+                format!(
+                    "Failed to write bundled marketplace content hash in {}: {error}",
+                    staging.display()
+                )
+            },
+        )?;
+        Ok(content_hash)
     })();
-    if let Err(error) = staging_result {
+    let content_hash = staging_result.inspect_err(|_| {
         let _ = remove_existing_path(&staging);
-        return Err(error);
-    }
+    })?;
     activate_staged_marketplace(&staging, destination)?;
     if !pending_legacy_marketplaces.is_empty() {
         let mut recovered = recovered_legacy_marketplaces;
@@ -234,6 +237,40 @@ fn initialize_bundled_plugin_marketplace_from_paths_with_recovery(
         default_plugin_names,
         content_hash,
     })
+}
+
+// Only the bundled source is present in staging here. Personal plugins are merged later.
+fn configure_image_mcp(staging: &Path) -> Result<(), String> {
+    let plugin = staging.join("plugins/wework-image-generation-builtin");
+    if !plugin.join("mcp/discovery.json").is_file() {
+        return Ok(());
+    }
+    let path = plugin.join(".mcp.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let server = &mut manifest["mcpServers"]["wework-image-generation-builtin"];
+    let node = env::var_os("WEWORK_NODE_PATH").filter(|path| Path::new(path).is_absolute());
+    let electron =
+        node.is_some() && env::var("WEWORK_NODE_RUNTIME_KIND").as_deref() == Ok("electron");
+    let mut args = vec![
+        json!("--image-mcp"),
+        json!(node
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("node"))),
+    ];
+    if electron {
+        args.push(json!("--electron"));
+        if let Some(bin) = env::var_os("WEWORK_RUNTIME_BIN") {
+            args.push(json!(PathBuf::from(bin).join("electron-node-bootstrap.cjs")));
+        }
+    }
+    server["command"] = json!(env::current_exe().map_err(|e| e.to_string())?);
+    server["args"] = json!(args);
+    fs::write(
+        path,
+        serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())
 }
 
 fn read_legacy_recovery_registry(path: &Path) -> HashSet<String> {

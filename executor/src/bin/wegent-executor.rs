@@ -91,7 +91,25 @@ fn macos_max_files_per_process() -> Option<libc::rlim_t> {
 #[cfg(not(target_os = "macos"))]
 fn raise_open_files_soft_limit() {}
 
+#[path = "wegent-executor/image_mcp.rs"]
+mod image_mcp;
+
 fn main() {
+    let mut args = env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--image-mcp")) {
+        let Some(node) = args.next() else {
+            std::process::exit(2)
+        };
+        if let Err(error) = image_mcp::run(
+            node,
+            args.next().as_deref() == Some(std::ffi::OsStr::new("--electron")),
+            args.next(),
+        ) {
+            eprintln!("Image MCP failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if env::args().nth(1).as_deref() == Some("--workbench-codex-providers-migrate") {
         wegent_executor::logging::reserve_executor_stdout_for_protocol();
         let args: Vec<_> = env::args().skip(2).collect();

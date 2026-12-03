@@ -1,0 +1,107 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+use serde_json::{json, Value};
+use std::{
+    ffi::OsString,
+    fs,
+    io::{self, BufRead, BufReader, Read, Write},
+    process::{Command, Stdio},
+    thread,
+};
+
+const LIMIT: usize = 1024 * 1024;
+
+pub fn run(node: OsString, electron: bool, bootstrap: Option<OsString>) -> io::Result<()> {
+    let discovery: Value = serde_json::from_slice(&fs::read("mcp/discovery.json")?)?;
+    let mut input = BufReader::new(io::stdin());
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if input
+            .by_ref()
+            .take((LIMIT + 2) as u64)
+            .read_until(b'\n', &mut line)?
+            == 0
+        {
+            return Ok(());
+        }
+        let body = line.strip_suffix(b"\n").unwrap_or(&line);
+        let body = body.strip_suffix(b"\r").unwrap_or(body);
+        let reply = if body.len() > LIMIT {
+            if !line.ends_with(b"\n") {
+                input.skip_until(b'\n')?;
+            }
+            error(Value::Null, -32600, "Request exceeds 1 MiB")
+        } else if let Ok(request) = serde_json::from_slice::<Value>(body) {
+            let id = &request["id"];
+            match request["method"].as_str() {
+                _ if request["jsonrpc"] != "2.0" || !request["method"].is_string() => {
+                    error(id.clone(), -32600, "Invalid request")
+                }
+                Some("notifications/cancelled") => continue,
+                _ if request.get("id").is_none() => continue,
+                _ if !(id.is_string() || id.is_number() || id.is_null()) => {
+                    error(Value::Null, -32600, "Invalid request ID")
+                }
+                Some("tools/call") => return execute(node, electron, bootstrap, line, input),
+                Some("initialize") => {
+                    let version = request["params"]["protocolVersion"]
+                        .as_str()
+                        .filter(|value| !value.is_empty())
+                        .unwrap_or("2024-11-05");
+                    json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":discovery["serverInfo"]}})
+                }
+                Some("ping") => json!({"jsonrpc":"2.0","id":id,"result":{}}),
+                Some("tools/list") => {
+                    json!({"jsonrpc":"2.0","id":id,"result":{"tools":discovery["tools"]}})
+                }
+                _ => error(id.clone(), -32601, "Method not found"),
+            }
+        } else {
+            error(Value::Null, -32700, "Parse error")
+        };
+        let mut output = io::stdout().lock();
+        writeln!(output, "{reply}")?;
+        output.flush()?;
+    }
+}
+
+fn error(id: Value, code: i32, message: &str) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+}
+
+fn execute(
+    node: OsString,
+    electron: bool,
+    bootstrap: Option<OsString>,
+    first: Vec<u8>,
+    mut input: BufReader<io::Stdin>,
+) -> io::Result<()> {
+    let mut command = Command::new(node);
+    if electron {
+        command
+            .env("ELECTRON_RUN_AS_NODE", "1")
+            .arg("--expose-internals");
+        if let Some(path) = bootstrap {
+            command.arg("--require").arg(path);
+        }
+    }
+    let mut child = command
+        .arg("./mcp/wework-image-generation.mjs")
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let mut pipe = child.stdin.take().expect("piped worker stdin");
+    // Forward the triggering call exactly once and retain any already-buffered cancellation.
+    // EOF (including relay termination) closes the pipe and aborts active worker requests.
+    thread::spawn(move || -> io::Result<()> {
+        pipe.write_all(&first)?;
+        io::copy(&mut input, &mut pipe)?;
+        Ok(())
+    });
+    if child.wait()?.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other("Image MCP worker exited unsuccessfully"))
+    }
+}

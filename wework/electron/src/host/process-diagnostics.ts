@@ -88,6 +88,11 @@ export function classifyElectronProcess(processInfo: RawProcessInfo, mainPid: nu
   if (processInfo.pid === mainPid) return 'main'
   if (/(?:^|[/\\])mcp[/\\]wework-image-generation\.mjs(?:$|\s)/.test(processInfo.command))
     return 'image-generation-mcp'
+  if (
+    processInfo.command.includes('wegent-executor') &&
+    /\s--image-mcp(?:\s|$)/.test(processInfo.command)
+  )
+    return 'image-generation-mcp-relay'
   if (processInfo.command.includes('wegent-executor')) return 'executor'
   if (processInfo.command.includes('codex') && processInfo.command.includes('app-server')) {
     return 'codex-app-server'

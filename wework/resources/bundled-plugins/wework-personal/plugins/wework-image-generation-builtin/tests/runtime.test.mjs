@@ -12,6 +12,8 @@ import { deflateSync } from 'node:zlib'
 import { inspectTransparency } from '../mcp/transparency.mjs'
 
 const PLUGIN = fileURLToPath(new URL('../', import.meta.url))
+const { mcpServers } = JSON.parse(await readFile(new URL('../.mcp.json', import.meta.url), 'utf8'))
+const imageServer = mcpServers['wework-image-generation-builtin']
 const FIXTURE_KEY = 'image-fixture-secret-never-return'
 const PROMPT = 'A small orange cat'
 const STEP_TIMEOUT_MS = 5000
@@ -190,11 +192,15 @@ class StdioClient {
     this.pending = new Map()
     this.stderr = ''
     this.exited = deferred()
-    this.process = spawn(process.execPath, [path.join(PLUGIN, 'mcp/wework-image-generation.mjs')], {
-      cwd: PLUGIN,
-      env: { ...testEnvironment(directory), WEWORK_IMAGE_CONFIG: configFile },
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
+    this.process = spawn(
+      imageServer.command === 'node' ? process.execPath : imageServer.command,
+      imageServer.args,
+      {
+        cwd: PLUGIN,
+        env: { ...testEnvironment(directory), WEWORK_IMAGE_CONFIG: configFile },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      }
+    )
     const failPending = error => {
       for (const pending of this.pending.values()) pending.reject(error)
     }

@@ -221,6 +221,17 @@ export function createBuiltinPluginImageChecks({
       )
       assert.equal(installedManifest.name, PLUGIN)
       assert.equal(installedManifest.version, manifest.version)
+      const { mcpServers } = JSON.parse(await readFile(join(installed, '.mcp.json'), 'utf8'))
+      assert.equal(mcpServers[PLUGIN].args[0], '--image-mcp')
+      await execute(
+        process.execPath,
+        [
+          '--test',
+          '--test-name-pattern=Configuration readiness',
+          join(installed, 'tests/runtime.test.mjs'),
+        ],
+        { timeout: 15000, windowsHide: true }
+      )
       const config = join(temporary, 'config.json')
       await writeFile(
         config,
