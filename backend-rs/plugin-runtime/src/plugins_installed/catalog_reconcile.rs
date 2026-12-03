@@ -32,12 +32,13 @@ use crate::plugins_marketplace::db::{
 use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 use super::auto_update::{
-    can_access_plugin, load_access_context_on, marketplace_name_for_visibility,
+    apply_manifest_account_auth, can_access_plugin, load_access_context_on,
+    marketplace_name_for_visibility,
 };
 use super::catalog_write::{
     apply_catalog_ref_to_installed_kind, clear_device_installations,
     deactivate_duplicate_installed_kind, deactivate_orphaned_catalog_install,
-    reset_failed_device_installations,
+    reset_failed_device_installations, write_kind,
 };
 
 /// One active `InstalledPlugin` kinds row (`_desired_installs` projection).
@@ -457,6 +458,14 @@ where
         {
             target = Some(release.clone());
         }
+        let confirmation = json.pointer("/spec/sourcePayload/confirmedRelease");
+        target = target.filter(|target| match confirmation {
+            Some(confirmation) if !confirmation.is_null() => {
+                confirmation["version"].as_str() == Some(target.version.as_str())
+                    && confirmation["sha256"].as_str() == Some(target.sha256.as_str())
+            }
+            _ => target.scan_report_json.0.to_value()["connectionBundle"] != Value::Bool(true),
+        });
         let Some(target) = target else {
             deactivate_orphaned_catalog_install(mysql, row).await?;
             clear_device_installations(mysql, row.id).await?;
@@ -470,7 +479,7 @@ where
             && catalog_item_id == matched.id.to_string()
             && marketplace == expected_marketplace
         {
-            return Ok(false);
+            return repair_current_account_auth(mysql, row, json, &target).await;
         }
         apply_catalog_ref_to_installed_kind(mysql, row, &matched, &target).await?;
         reset_failed_device_installations(mysql, row.id, target.id).await?;
@@ -485,6 +494,34 @@ where
     }
     deactivate_orphaned_catalog_install(mysql, row).await?;
     clear_device_installations(mysql, row.id).await?;
+    Ok(true)
+}
+
+/// Refresh the auth snapshot without changing the selected package or its device state.
+async fn repair_current_account_auth<Q: MysqlQuery>(
+    mysql: &mut Q,
+    row: &InstalledKindRow,
+    mut document: Value,
+    release: &PluginReleaseRow,
+) -> MysqlResult<bool> {
+    let checksum = format!("sha256:{}", release.sha256);
+    let spec = &mut document["spec"];
+    if spec["version"].as_str() != Some(release.version.as_str())
+        || spec["packageRef"]["checksum"].as_str() != Some(checksum.as_str())
+    {
+        return Ok(false);
+    }
+    if !spec["components"]["connectors"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty())
+        || !apply_manifest_account_auth(
+            &mut spec["components"],
+            &release.manifest_json.0.to_value(),
+        )
+    {
+        return Ok(false);
+    }
+    write_kind(mysql, row, &document, None, None).await?;
     Ok(true)
 }
 

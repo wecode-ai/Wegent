@@ -13,6 +13,7 @@ import {
 } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, toNamespacedPath } from 'node:path'
 import { parse } from 'yaml'
+import { sha256 } from './component-content-hash.js'
 import { runtimeNodeArgs } from './electron-node-runtime.js'
 import { recordReleaseDiagnostic } from './release-diagnostics.js'
 import { terminateProcessTree } from './runtime-supervisor.js'
@@ -128,8 +129,14 @@ export interface CoreDshPluginManagerOptions {
   onPluginMutated?: (name: string) => void
 }
 
+export interface CoreDshPackageIdentity {
+  name: string
+  version: string
+  sha256: string
+}
+
 export interface CoreDshPluginInstallRequest {
-  action: 'install' | 'update'
+  action: 'install' | 'update' | 'temporary'
   spec: string
 }
 
@@ -181,7 +188,8 @@ export class CoreDshPluginManager {
     })
   }
 
-  install(spec: string): Promise<CoreDshPlugin[]> {
+  install(spec: string, expected?: CoreDshPackageIdentity): Promise<CoreDshPlugin[]> {
+    const expectedName = expected?.name
     logPluginCommand(this.options.environment, { stage: 'install-requested' })
     return this.mutate(
       async () => {
@@ -190,6 +198,19 @@ export class CoreDshPluginManager {
         await this.runPnpm(['add', spec.trim()])
         const after = await this.readManifest()
         const added = Object.keys(after.dependencies ?? {}).filter(name => !beforeNames.has(name))
+        if (
+          expectedName &&
+          [...beforeNames].some(
+            name =>
+              name !== expectedName && before.dependencies?.[name] !== after.dependencies?.[name]
+          )
+        )
+          throw new Error('Installing the approved DSH package changed a different dependency')
+        if (expectedName && beforeNames.has(expectedName) && !added.length) {
+          await this.requireBundle(expectedName, expected?.version)
+          await this.preflight()
+          return expectedName
+        }
         if (added.length !== 1) {
           throw new Error(
             added.length === 0
@@ -198,7 +219,9 @@ export class CoreDshPluginManager {
           )
         }
         const [name] = added
-        await this.requireBundle(name)
+        if (expectedName && name !== expectedName)
+          throw new Error('Installed DSH package identity does not match the approved package')
+        await this.requireBundle(name, expected?.version)
         const state = await this.readState(after)
         state.order = [...state.order.filter(item => item !== name), name]
         state.disabled = state.disabled.filter(item => item !== name)
@@ -209,10 +232,19 @@ export class CoreDshPluginManager {
       },
       async () => {
         validateSpec(spec)
+        if (expectedName) validateMutableName(expectedName)
+        const previous = expectedName && (await this.readManifest()).dependencies?.[expectedName]
         await authorizeCoreDshPluginInstall(
-          { action: 'install', spec: spec.trim() },
+          {
+            action: previous ? 'update' : 'install',
+            spec: expected
+              ? `${expected.name}@${expected.version} SHA-256 ${expected.sha256}`
+              : spec.trim(),
+          },
           this.options.confirmInstall
         )
+        if (expected && (await sha256(spec.trim())) !== expected.sha256)
+          throw new Error('The DSH package no longer matches the approved SHA-256')
       }
     )
   }
@@ -445,12 +477,14 @@ export class CoreDshPluginManager {
     return writeJson(join(this.profileRoot, STATE_FILE), state)
   }
 
-  private async requireBundle(name: string): Promise<void> {
+  private async requireBundle(name: string, expectedVersion?: string): Promise<void> {
     const manifest = await this.readPackage(name)
     const patch = manifest?.dsh?.bundle?.patch
     if (!manifest || typeof patch !== 'string' || !patch.trim()) {
       throw new Error(`${name} does not declare dsh.bundle.patch`)
     }
+    if (expectedVersion && manifest.version !== expectedVersion)
+      throw new Error('Installed DSH package version does not match the approved package')
     await access(join(this.packageRoot(name), patch))
   }
 

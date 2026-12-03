@@ -320,6 +320,13 @@ def plugin_requests(tmp_path, monkeypatch):
 
     app = FastAPI()
     app.include_router(endpoints.router, prefix="/plugins")
+    # Keep the Python reference endpoint available to the source-contract tests.
+    app.add_api_route(
+        "/plugins/installed/sync-device",
+        endpoints.sync_installed_plugins_to_device,
+        methods=["POST"],
+        response_model=endpoints.PluginDeviceSyncResponse,
+    )
     app.dependency_overrides[get_db] = request_db
     app.dependency_overrides[get_current_user] = lambda: user
     app.dependency_overrides[endpoints._get_plugin_sync_user] = lambda: user

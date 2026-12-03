@@ -62,6 +62,12 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         payload: Value,
         grant: Value,
     ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
+        if method == "runtime.connections.packages" {
+            return Box::pin(self.account_connection_packages(payload));
+        }
+        if method == "runtime.connections.temporary.approved" {
+            return Box::pin(self.approved_temporary_connections(payload));
+        }
         Box::pin(super::super::connection_reader::read(
             &self.codex_app_server,
             method,
@@ -99,6 +105,19 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
                 .cloned()
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
+            if matches!(
+                method.as_str(),
+                "runtime.connections.temporary.approval.list"
+                    | "runtime.connections.temporary.approval.resolve"
+            ) {
+                return self
+                    .resolve_temporary_connection_approval(
+                        data["connectionApprovalOwnerId"].as_i64(),
+                        payload,
+                        method.ends_with(".resolve"),
+                    )
+                    .await;
+            }
             if matches!(
                 method.as_str(),
                 "runtime.stand_in.role_task.start"

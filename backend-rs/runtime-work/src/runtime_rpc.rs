@@ -352,6 +352,21 @@ pub(super) async fn call_with_device_read(
     let accepts_null_result = accepts_null_result(method, &payload);
     let mut request = runtime_request_envelope(method, payload, user_id, &route.runtime_device_id)
         .map_err(|message| CallFailure::Rpc(rpc_error("bad_request", message)))?;
+    if matches!(
+        method,
+        "runtime.connections.temporary.approval.list"
+            | "runtime.connections.temporary.approval.resolve"
+    ) {
+        if !authenticated_login.is_some_and(|(_, expiry)| expiry > chrono::Utc::now().timestamp())
+            || !REMOTE_RUNTIME_DEVICE_TYPES.contains(&route.device_type)
+        {
+            return Err(CallFailure::Rpc(rpc_error(
+                "permission_denied",
+                "A signed-in owner must confirm the remote package",
+            )));
+        }
+        request["connectionApprovalOwnerId"] = json!(user_id);
+    }
     if let Some(token) = personal_runtime_token {
         request["personalRuntimeToken"] = Value::String(token);
     }

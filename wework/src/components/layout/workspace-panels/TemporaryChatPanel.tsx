@@ -59,6 +59,7 @@ import { BufferedChatInput } from '@/components/layout/BufferedChatInput'
 import { retryRuntimeConversation } from '@wegent/collaboration/execution/retryRuntimeConversation'
 import { DESKTOP_MESSAGE_LIST_CLASS } from '@/components/layout/desktopChatLayout'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
+import { TemporaryConnectionApprovals } from '@/components/plugins/TemporaryConnectionApprovals'
 import { useWorkbenchAttachments } from '@/features/workbench/useWorkbenchAttachments'
 import { getDefaultModelOptions, inferModelFamily, normalizeModelOptions } from '@/lib/model-ui'
 import {
@@ -1235,7 +1236,17 @@ export function TemporaryChatPanel({
         messageListClassName={`${DESKTOP_MESSAGE_LIST_CLASS} pb-4 pt-5`}
         renderGapAfterMessage={messageGaps && (message => messageGaps.get(message.id))}
         timelineItem={timelineItem}
-        contentFooter={contentFooter}
+        contentFooter={
+          <>
+            <TemporaryConnectionApprovals
+              api={services.temporaryConnectionApprovalApi}
+              address={active && !readOnly ? address : null}
+              waiting={isWaitingForAssistant}
+              latestMessage={presentation.messages.at(-1)}
+            />
+            {contentFooter}
+          </>
+        }
         contentFooterClassName={DESKTOP_MESSAGE_LIST_CLASS}
         scrollTestId="right-workspace-chat-scroll-area"
         onRetryFailedMessage={
