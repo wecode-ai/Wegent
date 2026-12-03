@@ -18,6 +18,10 @@ from app.services.web_scraper.quality import MarkdownQualityEvaluator
 from app.services.web_scraper.security import (
     WebScraperSecurityError,
     WebScraperUrlGuard,
+    admit_fetch_domain,
+    browser_domain_admission,
+    fetch_domain_admission,
+    install_page_domain_admission,
     redact_url_for_logging,
 )
 
@@ -156,16 +160,17 @@ class PlaywrightFrameExtractionStrategy:
     ) -> InternalScrapeResult:
         resources = PlaywrightResources()
         try:
-            return await self._perform_playwright_scrape(
-                playwright=playwright,
-                resources=resources,
-                url=url,
-                policy=policy,
-                profile=profile,
-                proxy_plan=proxy_plan,
-                guard=guard,
-                use_proxy=use_proxy,
-            )
+            async with browser_domain_admission():
+                return await self._perform_playwright_scrape(
+                    playwright=playwright,
+                    resources=resources,
+                    url=url,
+                    policy=policy,
+                    profile=profile,
+                    proxy_plan=proxy_plan,
+                    guard=guard,
+                    use_proxy=use_proxy,
+                )
         finally:
             await self._close_quietly(resources.page)
             await self._close_quietly(resources.context)
@@ -188,35 +193,107 @@ class PlaywrightFrameExtractionStrategy:
 
         resources.browser = await playwright.chromium.launch(**launch_kwargs)
         resources.context = await resources.browser.new_context(
-            **self._context_kwargs(profile)
+            **self._context_kwargs(profile),
+            **({"service_workers": "block"} if fetch_domain_admission.get() else {}),
         )
         await self._install_guard_route(resources.context, guard)
 
-        resources.page = await resources.context.new_page()
-        response = await resources.page.goto(
+        page = resources.page = await resources.context.new_page()
+        document_responses: dict[Any, Any] = {}
+        if policy.allow_short_content:
+            from playwright.async_api import Error as PlaywrightError
+
+            def record_document_response(response: Any) -> None:
+                request = response.request
+                if (
+                    request.resource_type != "document"
+                    or not request.is_navigation_request()
+                ):
+                    return
+                try:
+                    document_responses[request.frame] = response
+                except PlaywrightError:
+                    # A request may not have an associated frame yet.
+                    return
+
+            page.on("response", record_document_response)
+        await install_page_domain_admission(page)
+        response = await page.goto(
             url,
             wait_until=self._normalize_wait_until(policy.wait_until),
             timeout=policy.page_timeout_ms,
         )
-        guard.validate_final_url(url, resources.page.url)
+        guard.validate_final_url(url, page.url)
+        status_code = response.status if response else None
+        if (
+            policy.allow_short_content
+            and status_code is not None
+            and not 200 <= status_code < 300
+        ):
+            return InternalScrapeResult(
+                url=url,
+                final_url=page.url,
+                status_code=status_code,
+                success=False,
+                error_message=f"HTTP {status_code} while fetching the web document",
+            )
 
         if policy.wait_for:
-            await resources.page.wait_for_selector(
+            await page.wait_for_selector(
                 policy.wait_for, timeout=policy.page_timeout_ms
             )
         elif policy.delay_before_return_html:
-            await resources.page.wait_for_timeout(
-                int(policy.delay_before_return_html * 1000)
-            )
+            await page.wait_for_timeout(int(policy.delay_before_return_html * 1000))
 
         if policy.scroll_main_page:
-            await self._scroll_frame(resources.page)
+            await self._scroll_frame(page)
 
-        source_parts = await self._extract_source_parts(resources.page, policy, guard)
-        page_title = await resources.page.title()
+        document_url = page.url
+        if policy.allow_short_content:
+            guard.validate_final_url(url, document_url)
+            response = document_responses.get(page.main_frame, response)
+            status_code = response.status if response else None
+            if status_code is None or not 200 <= status_code < 300:
+                return InternalScrapeResult(
+                    url=url,
+                    final_url=document_url,
+                    status_code=status_code,
+                    success=False,
+                    error_message=(
+                        f"HTTP {status_code} while fetching the web document"
+                        if status_code is not None
+                        else "No HTTP response for the main web document"
+                    ),
+                )
+            document = await page.evaluate_handle("document")
+
+        source_parts = await self._extract_source_parts(
+            page, policy, guard, document_responses=document_responses
+        )
+        page_title = await page.title()
+        if policy.allow_short_content:
+            try:
+                same_document = await page.evaluate(
+                    "(original) => original === document", document
+                )
+            except PlaywrightError:
+                # A new document invalidates the original execution context.
+                same_document = False
+            if (
+                not same_document
+                or document_responses.get(page.main_frame, response) is not response
+            ):
+                return InternalScrapeResult(
+                    url=url,
+                    success=False,
+                    error_message="The main web document changed during extraction",
+                )
+        final_url = page.url
+        if policy.allow_short_content and final_url != document_url:
+            guard.validate_final_url(url, final_url)
         markdown = self._combine_source_parts(
             page_title=page_title,
-            page_url=resources.page.url,
+            page_url=final_url,
             source_parts=source_parts,
             max_total_chars=policy.max_total_chars,
         )
@@ -226,11 +303,11 @@ class PlaywrightFrameExtractionStrategy:
         )
         return InternalScrapeResult(
             url=url,
-            final_url=resources.page.url,
+            final_url=final_url,
             title=page_title,
             markdown=markdown,
             content_type=self._content_type_from_response(response),
-            status_code=response.status if response else None,
+            status_code=status_code,
             success=bool(markdown),
             error_message=None if markdown else "No extractable frame content",
             extraction_method=extraction_method,
@@ -243,6 +320,12 @@ class PlaywrightFrameExtractionStrategy:
     ) -> None:
         async def guard_route(route: Any, request: Any) -> None:
             if guard.is_allowed_fetch_url(request.url):
+                if getattr(request, "resource_type", None) == "document":
+                    try:
+                        await admit_fetch_domain(request.url)
+                    except Exception:
+                        await route.abort()
+                        return
                 await route.continue_()
             else:
                 await route.abort()
@@ -254,6 +337,8 @@ class PlaywrightFrameExtractionStrategy:
         page: Any,
         policy: ScrapePolicy,
         guard: WebScraperUrlGuard,
+        *,
+        document_responses: dict[Any, Any] | None = None,
     ) -> list[SourcePart]:
         parts: list[SourcePart] = []
         seen: set[str] = set()
@@ -268,8 +353,20 @@ class PlaywrightFrameExtractionStrategy:
             if not part:
                 continue
 
+            if (
+                document_responses
+                and part.url
+                and part.url.startswith(("http://", "https://"))
+            ):
+                response = document_responses.get(frame)
+                if response is not None and not 200 <= response.status < 300:
+                    continue
+
             normalized = " ".join(part.markdown.split())
-            if len(normalized) < MIN_FRAME_TEXT_LENGTH or normalized in seen:
+            if (
+                len(normalized) < MIN_FRAME_TEXT_LENGTH
+                and not policy.allow_short_content
+            ) or normalized in seen:
                 continue
             seen.add(normalized)
             parts.append(part)

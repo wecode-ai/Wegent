@@ -8,6 +8,7 @@ from app.services.web_scraper.quality import MarkdownQualityEvaluator
 from app.services.web_scraper.security import WebScraperUrlGuard
 from app.services.web_scraper.strategies.crawl4ai_strategy import (
     Crawl4AIScrapeStrategy,
+    _CrawlDocumentResponses,
 )
 
 
@@ -195,3 +196,14 @@ async def test_proxy_fallback_keeps_reachable_empty_over_proxy_rate_limited() ->
     )
 
     assert result is direct
+
+
+def test_document_response_status_matches_frame_before_url_commit() -> None:
+    class Frame:
+        url = ""
+
+    frame = Frame()
+    responses = _CrawlDocumentResponses(merge_iframes=None)
+    responses.statuses[frame] = 500
+
+    assert responses.status_for(frame) == 500
