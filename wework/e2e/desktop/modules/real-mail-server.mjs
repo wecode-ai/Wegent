@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { promisify } from 'node:util'
 import { createWriteStream } from 'node:fs'
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 import { createServer, connect } from 'node:net'
 import { until } from './plugin-regression-fixture.mjs'
@@ -118,7 +118,8 @@ export async function startRealMailServer(directory, runtimeRoot) {
   const smtpPort = await reservePort(undefined, { excludedPorts: [imapPort] })
   const proxyPort = await reservePort(undefined, { excludedPorts: [imapPort, smtpPort] })
   const proxy = await startImapProxy(proxyPort, imapPort)
-  const log = createWriteStream(join(directory, 'greenmail.log'))
+  // Keep the process log next to failure.txt so CI retains it after pruning the fixture.
+  const log = createWriteStream(join(dirname(directory), 'greenmail.log'))
   const child = spawn(
     'java',
     [

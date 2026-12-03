@@ -165,6 +165,11 @@ impl RuntimeWorkRpcHandler {
         let Ok(mut active_items) = self.active_codex_transcript_items.lock() else {
             return;
         };
+        let guidance_references = active_items
+            .get_mut(local_task_id)
+            .filter(|active| active.thread_id == thread_id && active.turn_id == turn_id)
+            .map(|active| std::mem::take(&mut active.guidance_references))
+            .unwrap_or_default();
         active_items.insert(
             local_task_id.to_owned(),
             ActiveCodexTranscriptItems {
@@ -173,6 +178,7 @@ impl RuntimeWorkRpcHandler {
                 private_discussion,
                 items: Vec::new(),
                 user_input_requests: HashMap::new(),
+                guidance_references,
             },
         );
         if let Some(active) = active_items.get(local_task_id) {
@@ -271,13 +277,13 @@ impl RuntimeWorkRpcHandler {
         let turn_id = string_field(&turn, "id")?;
         // Completion notifications can omit items already delivered through the stream.
         let mut active_items = self.active_codex_transcript_items.lock().ok();
-        let active = active_items.as_ref().and_then(|items| {
+        let streamed_items = active_items.as_ref().and_then(|items| {
             items
                 .get(local_task_id)
-                .filter(|active| active.turn_id == turn_id)
-                .cloned()
+                .filter(|active| active.turn_id == turn_id && !active.items.is_empty())
+                .map(|active| active.items.clone())
         });
-        if let Some(active) = active.filter(|active| !active.items.is_empty()) {
+        if let Some(streamed_items) = streamed_items {
             let completed_items = turn
                 .get("items")
                 .and_then(Value::as_array)
@@ -287,7 +293,7 @@ impl RuntimeWorkRpcHandler {
                 .iter()
                 .filter_map(|item| string_field(item, "id"))
                 .collect::<Vec<_>>();
-            turn["items"] = Value::Array(active.items);
+            turn["items"] = Value::Array(streamed_items);
             merge_codex_turn_items(&mut turn, completed_items, &observed_order);
         }
         let thread_id = string_field(notification.params, "threadId")
