@@ -264,7 +264,7 @@ async fn local_comment_history_pages_the_same_activity_without_crossing_issues()
     let source = json!({"kind":"project","id":project.id,"after":null});
     let baseline = runtime
         .stand_in_store()
-        .stand_in_issue_comment_events(52, &[source.clone()], 10)
+        .stand_in_issue_comment_events(52, std::slice::from_ref(&source), 10)
         .unwrap();
     let mut request = ExecutionRequest {
         task_id: "origin".into(),

@@ -610,14 +610,13 @@ impl RuntimeWorkRpcHandler {
 
     fn passive_scope_config(
         &self,
-        user: i64,
-        role: &Value,
+        context: IssueFeedbackContext<'_>,
         source: &Value,
-        issue: &Value,
         scope: &str,
         event: Option<&Value>,
         participant: bool,
     ) -> Option<Value> {
+        let IssueFeedbackContext { user, role, issue } = context;
         if !self.stand_in_role_runs_here(role) {
             return None;
         }
@@ -664,13 +663,12 @@ impl RuntimeWorkRpcHandler {
     async fn passive_comment_config(
         &self,
         store: &LocalTaskStore,
-        user: i64,
-        role: &Value,
+        context: IssueFeedbackContext<'_>,
         source: &Value,
-        issue: &Value,
         scope: &str,
         event: Option<&Value>,
     ) -> Result<Option<Value>, AppIpcError> {
+        let IssueFeedbackContext { user, role, issue } = context;
         if !comment_permission(issue, source) {
             return Ok(None);
         }
@@ -683,7 +681,7 @@ impl RuntimeWorkRpcHandler {
         } else {
             false
         };
-        Ok(self.passive_scope_config(user, role, source, issue, scope, event, participant))
+        Ok(self.passive_scope_config(context, source, scope, event, participant))
     }
 
     pub(in crate::runtime_work::handler) fn directed_reply_task(
@@ -732,8 +730,13 @@ impl RuntimeWorkRpcHandler {
         let participant = event["isParticipant"]
             .as_bool()
             .unwrap_or(scope.starts_with("participating_"));
+        let context = IssueFeedbackContext {
+            user,
+            role,
+            issue: &issue,
+        };
         let Some(config) =
-            self.passive_scope_config(user, role, &source, &issue, scope, Some(event), participant)
+            self.passive_scope_config(context, &source, scope, Some(event), participant)
         else {
             return Ok(None);
         };
@@ -804,8 +807,9 @@ impl RuntimeWorkRpcHandler {
         let event = &feedback["event"];
         let source = event_source(event);
         let scope = subscription["scope"].as_str().unwrap_or_default();
+        let context = IssueFeedbackContext { user, role, issue };
         let Some(config) = self
-            .passive_comment_config(store, user, role, &source, issue, scope, Some(event))
+            .passive_comment_config(store, context, &source, scope, Some(event))
             .await?
         else {
             return Ok(false);
@@ -828,10 +832,8 @@ impl RuntimeWorkRpcHandler {
             return false;
         }
         self.passive_scope_config(
-            user,
-            role,
+            IssueFeedbackContext { user, role, issue },
             &source,
-            issue,
             subscription["scope"].as_str().unwrap_or_default(),
             Some(event),
             participant,
@@ -895,6 +897,7 @@ impl RuntimeWorkRpcHandler {
             };
         let mut selected = None;
         let mut priority = 0;
+        let context = IssueFeedbackContext { user, role, issue };
         for witness in witnesses {
             let Some(id) = witness["id"].as_str() else {
                 continue;
@@ -912,15 +915,9 @@ impl RuntimeWorkRpcHandler {
                 continue;
             };
             let scope = subscription["scope"].as_str().unwrap_or_default();
-            let Some(config) = self.passive_scope_config(
-                user,
-                role,
-                &source,
-                issue,
-                scope,
-                Some(event),
-                participant,
-            ) else {
+            let Some(config) =
+                self.passive_scope_config(context, &source, scope, Some(event), participant)
+            else {
                 continue;
             };
             if let Some(delivery) = self
@@ -1028,8 +1025,9 @@ impl RuntimeWorkRpcHandler {
             origin["projectStore"].as_str().unwrap_or_default(),
         );
         let scope = origin["feedbackScope"].as_str().unwrap_or_default();
+        let context = IssueFeedbackContext { user, role, issue };
         if self
-            .passive_comment_config(store, user, role, &source, issue, scope, None)
+            .passive_comment_config(store, context, &source, scope, None)
             .await?
             .is_none()
         {
@@ -1051,10 +1049,11 @@ impl RuntimeWorkRpcHandler {
             return Ok(None);
         };
         let source = event_source(event);
+        let context = IssueFeedbackContext { user, role, issue };
         let mut selected = None;
         for scope in ["project_mention", "participating_mention"] {
             let Some(config) = self
-                .passive_comment_config(store, user, role, &source, issue, scope, Some(event))
+                .passive_comment_config(store, context, &source, scope, Some(event))
                 .await?
             else {
                 continue;

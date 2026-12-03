@@ -899,7 +899,7 @@ mod stand_in_reply_tests {
         let explicit = store.create_comment(&reply).unwrap();
         let source = json!({"kind":"issue","id":issue.id,"after":baseline["sources"][0]["cursor"]});
         let page = store
-            .stand_in_issue_comment_events(7, &[source.clone()], 10)
+            .stand_in_issue_comment_events(7, std::slice::from_ref(&source), 10)
             .unwrap();
         let events = &page["sources"][0]["events"];
         assert_eq!(events[0]["commentId"], implicit.message_id);

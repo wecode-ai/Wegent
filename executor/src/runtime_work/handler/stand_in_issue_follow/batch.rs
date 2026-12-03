@@ -382,19 +382,15 @@ impl RuntimeWorkRpcHandler {
         } else {
             false
         };
+        let context = IssueFeedbackContext {
+            user,
+            role,
+            issue: &issue,
+        };
         for (record, witnesses) in grants {
             let member = record["id"].as_str().unwrap_or_default();
             match self
-                .feedback_grant(
-                    store,
-                    user,
-                    role,
-                    origin,
-                    &issue,
-                    record,
-                    &witnesses,
-                    participant,
-                )
+                .feedback_grant(store, context, origin, record, &witnesses, participant)
                 .await
             {
                 Ok(Some(witness)) => {

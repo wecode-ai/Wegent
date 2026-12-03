@@ -20,9 +20,17 @@ fn event(id: &str, quote: Option<&str>) -> Value {
     json!({"id":id,"eventType":"message.received","isOwn":false,"senderId":"alice","conversationId":"chat","quotedMessageId":quote,"at":"2026-12-02T12:00:00+08:00","text":"Result"})
 }
 
-#[tokio::test]
-async fn dingtalk_inquiry_terminal_issue_cancels_idle_and_queued_feedback() {
+#[test]
+fn dingtalk_inquiry_terminal_issue_cancels_idle_and_queued_feedback() {
     let _test_lock = crate::test_env::lock();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(verify_terminal_issue_inquiry_lifecycle());
+}
+
+async fn verify_terminal_issue_inquiry_lifecycle() {
     let root = tempfile::tempdir().unwrap();
     let _env =
         super::super::super::super::control::tests::EnvGuard::home(root.path().to_str().unwrap());

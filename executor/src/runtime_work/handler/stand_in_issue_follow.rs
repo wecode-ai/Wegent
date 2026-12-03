@@ -12,6 +12,19 @@ const FEED_PAGE: usize = 100;
 const FEED_BATCH: usize = 32;
 const AGGREGATION_MS: i64 = 5 * 60 * 1000;
 
+#[derive(Clone, Copy)]
+struct IssueFeedbackContext<'a> {
+    user: i64,
+    role: &'a Value,
+    issue: &'a Value,
+}
+
+struct IssueCommentPage<'a> {
+    cursor: i64,
+    events: &'a [Value],
+    retention_gap: &'a Value,
+}
+
 fn aggregation_ms() -> i64 {
     super::stand_in::scheduler_interval(
         "WEWORK_E2E_ISSUE_FEEDBACK_AGGREGATION_MS",
@@ -575,6 +588,11 @@ impl RuntimeWorkRpcHandler {
                         let Some(events) = page["events"].as_array() else {
                             continue;
                         };
+                        let comment_page = IssueCommentPage {
+                            cursor,
+                            events,
+                            retention_gap: &page["retentionGap"],
+                        };
                         for subscription in consumers {
                             if self.observe_terminal_passive_follow(
                                 store,
@@ -596,9 +614,7 @@ impl RuntimeWorkRpcHandler {
                                     user,
                                     roles,
                                     subscription,
-                                    cursor,
-                                    events,
-                                    &page["retentionGap"],
+                                    &comment_page,
                                 )
                                 .await
                             {
@@ -621,9 +637,7 @@ impl RuntimeWorkRpcHandler {
         user: i64,
         roles: &[Value],
         subscription: &Value,
-        cursor: i64,
-        events: &[Value],
-        retention_gap: &Value,
+        page: &IssueCommentPage<'_>,
     ) -> Result<(), AppIpcError> {
         let Some(role) = roles
             .iter()
@@ -632,11 +646,11 @@ impl RuntimeWorkRpcHandler {
             return Ok(());
         };
         let after = subscription["cursor"].as_i64().unwrap_or_default();
-        if cursor < after {
+        if page.cursor < after {
             return Ok(());
         }
         let mut deliveries = Vec::new();
-        for event in events.iter().filter(|event| {
+        for event in page.events.iter().filter(|event| {
             event["sequence"]
                 .as_i64()
                 .is_some_and(|sequence| sequence > after)
@@ -656,9 +670,9 @@ impl RuntimeWorkRpcHandler {
         store
             .commit_issue_comment_page(
                 subscription,
-                cursor,
+                page.cursor,
                 &deliveries,
-                retention_gap_for_subscription(subscription, retention_gap),
+                retention_gap_for_subscription(subscription, page.retention_gap),
             )
             .map_err(settings_error)?;
         Ok(())
@@ -723,7 +737,7 @@ impl RuntimeWorkRpcHandler {
             let mut result = Err(denied("Issue comment source is no longer enabled"));
             for witness in witnesses {
                 result = self
-                    .deliver_issue_feedback(store, user, role, witness, &feedback)
+                    .deliver_issue_feedback(store, user, role, witness, feedback)
                     .await;
                 if !matches!(&result, Err(error) if error.code == "permission_denied") {
                     break;

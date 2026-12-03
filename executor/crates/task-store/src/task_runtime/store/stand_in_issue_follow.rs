@@ -719,7 +719,7 @@ mod tests {
         assert!(store.issue_feedback_records(id).unwrap().is_empty());
         let unavailable = pending[0]["id"].as_str().unwrap().to_owned();
         store
-            .finish_issue_feedback_batch(id, "failed", &[unavailable.clone()])
+            .finish_issue_feedback_batch(id, "failed", std::slice::from_ref(&unavailable))
             .unwrap();
         let remaining = store.pending_issue_feedback(7, "mac").unwrap();
         assert_eq!(remaining.len(), 2);
@@ -752,16 +752,16 @@ mod tests {
         let delivery = json!({"taskId":"origin","event":{"commentId":"c"},"reason":"following","priority":2,"notBefore":0});
         let gap = json!({"throughCursor":2,"throughCreatedAt":"2026-01-01T00:00:00Z"});
         assert!(store
-            .commit_issue_comment_page(&first, 2, &[delivery.clone()], Some(&gap))
+            .commit_issue_comment_page(&first, 2, std::slice::from_ref(&delivery), Some(&gap))
             .unwrap());
         assert!(store
-            .commit_issue_comment_page(&second, 2, &[delivery.clone()], None)
+            .commit_issue_comment_page(&second, 2, std::slice::from_ref(&delivery), None)
             .unwrap());
         let pending = store.pending_issue_feedback(7, "mac").unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0]["subscriptions"].as_array().unwrap().len(), 2);
         assert!(!store
-            .commit_issue_comment_page(&first, 3, &[delivery.clone()], None)
+            .commit_issue_comment_page(&first, 3, std::slice::from_ref(&delivery), None)
             .unwrap());
         store
             .settle_issue_feedback(pending[0]["id"].as_str().unwrap(), "delivered")

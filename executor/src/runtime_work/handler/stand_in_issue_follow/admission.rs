@@ -184,14 +184,17 @@ impl RuntimeWorkRpcHandler {
         } else {
             false
         };
+        let context = IssueFeedbackContext {
+            user,
+            role: &role,
+            issue: &issue,
+        };
         for (feedback, subscriptions) in grants {
             if self
                 .feedback_grant(
                     &store,
-                    user,
-                    &role,
+                    context,
                     origin,
-                    &issue,
                     &feedback,
                     &subscriptions,
                     participant,
@@ -208,14 +211,13 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn feedback_grant(
         &self,
         store: &LocalTaskStore,
-        user: i64,
-        role: &Value,
+        context: IssueFeedbackContext<'_>,
         origin: &Value,
-        issue: &Value,
         feedback: &Value,
         subscriptions: &[Value],
         participant: bool,
     ) -> Result<Option<Value>, AppIpcError> {
+        let IssueFeedbackContext { user, role, issue } = context;
         let source = event_source(&feedback["event"]);
         let canonical = canonical_source(origin, &source);
         if canonical && source["store"] == "cloud" && issue["permissions"]["execute"] != true {
