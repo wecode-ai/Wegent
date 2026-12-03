@@ -300,6 +300,7 @@ export function createBuiltinPluginImageChecks({
       await assertSingleGallery()
       assert.ifError(providerFailure)
       assert.equal(modelRequests, 1)
+      await control.command('scrollIntoViewAsUser', thumbnail)
       await control.command('hover', thumbnail)
       await control.command('waitFor', '[role="tooltip"]', {
         text: REVISED,
@@ -514,7 +515,7 @@ export function createBuiltinPluginImageChecks({
       )
       await waitForImage(`${editedMessage} ${testId('generated-image')}`)
       assert.equal(Number(await control.command('getElementCount', `${editedMessage} img`)), 1)
-      await control.command('scrollIntoView', editedThumbnail)
+      await control.command('scrollIntoViewAsUser', editedThumbnail)
       await control.command('hover', editedThumbnail)
       await control.command('waitFor', '[role="tooltip"]', {
         text: EDIT_REVISED,

@@ -359,6 +359,14 @@ pub(super) async fn call(
             }
         }
         match name {
+            _ if board_tool_category(name) == Some(BoardToolCategory::ProjectMembership) => {
+                let space = &arguments["space"];
+                authorize(runtime, context, space, name).await?;
+                if space["project_store"] != "backend" {
+                    return Err("Local projects do not support shared project members".into());
+                }
+                cloud(context, name, arguments).await
+            }
             "list_spaces" => queries::discover(runtime, context, &arguments).await,
             "describe_space_board" => {
                 queries::describe(runtime, context, &arguments["space"]).await

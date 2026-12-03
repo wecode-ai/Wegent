@@ -12,7 +12,7 @@ from app.mcp_server.auth import MCPAuthInfo
 from app.mcp_server.context import get_mcp_context
 from app.mcp_server.tools.decorator import mcp_tool
 from app.schemas.issue_activity_comment import AutomationPublicationSource
-from app.services.board_tools import access, candidates, queries, reads, writes
+from app.services.board_tools import access, candidates, members, queries, reads, writes
 from app.services.board_tools.protocol import (
     TOOLS,
     counts,
@@ -47,6 +47,8 @@ def dispatch(
                 "invalid_request", "Invalid automation publication source"
             ) from error
     with single.SessionLocal() as db:
+        if name in members.TOOLS:
+            return members.call(db, token, name, arguments)
         if name == "search_board_items":
             return queries.search(db, token, arguments)
         if name == "aggregate_board_items":

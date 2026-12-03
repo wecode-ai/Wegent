@@ -480,7 +480,7 @@ fn ack_success(response: &Value) -> bool {
         .unwrap_or(false)
 }
 
-fn ack_payload(response: &Value) -> Option<&Value> {
+pub(super) fn ack_payload(response: &Value) -> Option<&Value> {
     if response.is_object() {
         return Some(response);
     }

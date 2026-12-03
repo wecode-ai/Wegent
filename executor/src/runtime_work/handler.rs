@@ -1516,7 +1516,20 @@ impl RuntimeWorkRpcHandler {
             self.reconcile_and_resume_persisted_turns().await;
         }
         let stand_in_operation = self.stand_in_operation(method, &payload);
+        let receipt = self.conversation_receipt(method, &payload);
         let result = self.dispatch_method(method, payload).await;
+        if let Some((user, channel, identity)) = receipt {
+            if result.as_ref().is_ok_and(|v| {
+                v["accepted"] != false && v["success"] != false && v["pending"] != true
+            }) {
+                self.record_message(
+                    user,
+                    crate::task_runtime::stand_in_telemetry::MessageDirection::Received,
+                    channel,
+                    identity,
+                );
+            }
+        }
         if let Some((user, operation, properties)) = stand_in_operation {
             // Successful configuration diffs are recorded in the settings transaction.
             if operation != "configuration" || result.is_err() {

@@ -336,7 +336,7 @@ def test_query_temporal_sort_rejects_invalid_source_values(
 
 
 def test_shared_schema_rejects_invalid_batch_before_writing():
-    assert len(TOOLS) == 12
+    assert len(TOOLS) == 17
     with pytest.raises(HTTPException):
         validate("batch_update_board_items", {"items": [], "operation_key": "empty"})
     with pytest.raises(HTTPException):

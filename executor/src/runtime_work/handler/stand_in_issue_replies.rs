@@ -411,6 +411,12 @@ impl RuntimeWorkRpcHandler {
                 };
                 match handler.publish_public_issue_reply(&task, &report).await {
                     Ok(()) => {
+                        let origin = &report["origin"];
+                        if origin["initiatedBy"] == "stand_in" {
+                            if let Some(user) = origin["userId"].as_i64() {
+                                handler.record_message(user, crate::task_runtime::stand_in_telemetry::MessageDirection::Sent, "project_comment", json!([task, key]));
+                            }
+                        }
                         if let Err(error) = handler.store.try_update_task(&task, |link| {
                             link.runtime_handle["standInIssueReplies"][&key] = json!({"sent":true,"messageId":report["messageId"],"origin":report["origin"],"publicTurn":report["publicTurn"]});
                         }) {
