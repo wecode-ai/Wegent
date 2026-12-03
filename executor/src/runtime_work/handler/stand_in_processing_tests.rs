@@ -924,7 +924,7 @@ async fn router_migrates_legacy_connection_events_without_crossing_role_timing()
 }
 
 #[tokio::test]
-async fn verified_reply_waits_in_original_work_and_cannot_be_redirected() {
+async fn verified_reply_is_recorded_in_original_work_and_cannot_be_redirected() {
     let root = tempfile::tempdir().unwrap();
     let (handler, store, _) = fixture(root.path());
     let mut event = connection_event();
@@ -932,7 +932,7 @@ async fn verified_reply_waits_in_original_work_and_cannot_be_redirected() {
         .ingest_stand_in_message(7, "default", &event["source"], &event["message"], None)
         .unwrap();
     let work_id = work["id"].as_str().unwrap();
-    handler.upsert_local_task(RuntimeTaskLink {local_task_id:work_id.into(),status:"active".into(),interaction_status:Some("waitingForUserInput".into()),runtime_handle:json!({"origin":{"type":"connection_work","initiatedBy":"stand_in","userId":7,"standInId":"default"}}),..Default::default()});
+    handler.upsert_local_task(RuntimeTaskLink {local_task_id:work_id.into(),status:"active".into(),interaction_status:Some(INTERACTION_AWAITING_USER_REPLY.into()),runtime_handle:json!({"origin":{"type":"connection_work","initiatedBy":"stand_in","userId":7,"standInId":"default"}}),..Default::default()});
     event["message"]["quotedMessageId"] = event["message"]["id"].clone();
     event["message"]["id"] = json!("reply");
     let event = store
@@ -966,8 +966,7 @@ async fn verified_reply_waits_in_original_work_and_cannot_be_redirected() {
         receipt
     );
     assert_eq!(store.stand_in_actions(7).unwrap().len(), 1);
-    assert_eq!(store.stand_in_actions(7).unwrap()[0]["status"], "sending");
-    assert_eq!(store.stand_in_events(7).unwrap()[0]["status"], "pending");
+    assert_eq!(store.stand_in_messages(7, work_id).unwrap().len(), 2);
     assert!(handler.local_task_link(&task_id(7)).is_none());
     assert!(handler
         .stand_in_processing_status(json!({"userId":7}))

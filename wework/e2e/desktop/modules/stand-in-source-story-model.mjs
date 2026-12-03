@@ -35,7 +35,7 @@ function latestUserText(body) {
 }
 
 /** Script model decisions only; all tools, source reads, receipts and result wakes are native. */
-export function createSourceStoryModel({ marker, roleId, providerId, mode, expected }) {
+export function createSourceStoryModel({ marker, roleId, providerId, mode, expected, followup }) {
   const state = {
     marker,
     active: false,
@@ -261,6 +261,8 @@ export function createSourceStoryModel({ marker, roleId, providerId, mode, expec
         else if (latest.includes(`${marker}-CONTINUOUS`)) events = proposal(body)
         else if (latest.includes(`${marker}-OWNER`))
           events = [assistantMessage('我会关注已选来源的新变化，并把具体结果告诉你。')]
+        else if (followup && latest.includes(followup.text))
+          events = [assistantMessage(followup.outcome)]
         else if (JSON.stringify(body.input ?? []).includes(marker)) events = worker(body)
         else return false
       }
