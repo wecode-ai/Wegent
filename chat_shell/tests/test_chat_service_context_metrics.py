@@ -27,6 +27,7 @@ def test_connector_action_survives_failed_personal_tool_discovery(skill_source: 
                 "slug": "dingtalk_docs",
                 "name": "钉钉文档",
                 "preflight": True,
+                "requested": True,
                 "provider_skills": ["dingtalk-docs"],
                 "personal_skills": ["dingtalk-docs"],
             }
@@ -53,9 +54,13 @@ def test_connector_action_survives_failed_personal_tool_discovery(skill_source: 
         loader.restore_from_history(
             [{"role": "assistant", "content": "Loaded.", "loaded_skills": [skill_name]}]
         )
+    assert _connector_authorization_message(request, context, loaded_skills=[])
+    request.connector_authorization[0]["requested"] = False
+    assert _connector_authorization_message(request, context, loaded_skills=[]) == ""
     assert _connector_authorization_message(
-        request, context, loaded_skills=context.loaded_skill_names()
+        request, context, loaded_skills=[skill_name]
     )
+    request.connector_authorization[0]["requested"] = True
     assert (
         _connector_authorization_message(
             request,
@@ -85,7 +90,7 @@ def test_connector_action_survives_failed_personal_tool_discovery(skill_source: 
     guidance = _connector_authorization_message(
         request,
         context,
-        loaded_skills=context.loaded_skill_names(),
+        loaded_skills=[],
         existing_answer=answer,
     )
     tokens = MarkdownIt("commonmark").parse(f"{answer}\n\n{guidance}")

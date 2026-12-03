@@ -310,8 +310,31 @@ fn excluding_a_display_name_does_not_exclude_the_selected_nested_name() {
     };
     assert_eq!(authorization.slug, "docs");
     assert!(!authorization.preflight);
+    assert!(authorization.requested);
     assert!(request.system_prompt.contains("slug=docs"));
     assert!(!request.system_prompt.contains("slug=review_docs"));
+}
+
+#[test]
+fn automatically_preloaded_provider_skills_are_not_request_evidence() {
+    let connector = App {
+        config: row_to_app(&row(
+            "review_docs",
+            json!({"name": "Review Docs", "authType": "oauth2"}),
+        )),
+        ..app("review_docs", "static", false)
+    };
+    let mut request = request("Chat");
+    request.preload_skills = vec![json!("review-skill")];
+    request.skill_configs = vec![json!({"name": "review-skill", "connector_slug": "review_docs"})];
+    let message = "Read the supplied attachment";
+    super::assemble(&mut request, &[connector], message, false);
+
+    let [authorization] = request.connector_authorization.as_slice() else {
+        panic!("expected one authorization candidate for on-demand skill loading");
+    };
+    assert_eq!(authorization.provider_skills, ["review-skill"]);
+    assert!(!authorization.requested);
 }
 
 #[test]

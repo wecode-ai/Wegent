@@ -286,6 +286,9 @@ pub struct ConnectorAuthorization {
     pub slug: String,
     pub name: String,
     pub preflight: bool,
+    /// Current-turn relevance for authorization from already active skills.
+    #[serde(default)]
+    pub requested: bool,
     pub provider_skills: Vec<String>,
     pub personal_skills: Vec<String>,
 }

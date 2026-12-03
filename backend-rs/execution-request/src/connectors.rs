@@ -356,6 +356,11 @@ fn requested_authorizations(
     excluded_offsets: &HashSet<usize>,
 ) -> Vec<ConnectorAuthorization> {
     let direct_target = directly_requested_connector(apps, message, excluded_offsets);
+    let selected_skills: HashSet<_> = request
+        .user_selected_skills
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
     let mut providers = std::collections::HashMap::<_, Vec<_>>::new();
     for skill in &request.skill_configs {
         if let (Some(slug), Some(name)) = (skill["connector_slug"].as_str(), skill["name"].as_str())
@@ -376,22 +381,27 @@ fn requested_authorizations(
             let mentioned = [&app.config.slug, &app.config.name]
                 .iter()
                 .any(|target| message.contains(&target.to_lowercase()));
-            (preflight || mentioned || keywords_match(message, app) || !skills.is_empty())
-                .then_some((app, preflight, skills))
-        })
-        .map(|(app, preflight, skills)| ConnectorAuthorization {
-            slug: app.config.slug.clone(),
-            name: app.config.name.clone(),
-            preflight,
-            personal_skills: skills
-                .iter()
-                .filter(|(_, personal)| *personal)
-                .map(|(name, _)| (*name).to_owned())
-                .collect(),
-            provider_skills: skills
-                .into_iter()
-                .map(|(name, _)| name.to_owned())
-                .collect(),
+            let requested = preflight
+                || mentioned
+                || keywords_match(message, app)
+                || skills
+                    .iter()
+                    .any(|(name, _)| selected_skills.contains(name));
+            (requested || !skills.is_empty()).then(|| ConnectorAuthorization {
+                slug: app.config.slug.clone(),
+                name: app.config.name.clone(),
+                preflight,
+                requested,
+                personal_skills: skills
+                    .iter()
+                    .filter(|(_, personal)| *personal)
+                    .map(|(name, _)| (*name).to_owned())
+                    .collect(),
+                provider_skills: skills
+                    .into_iter()
+                    .map(|(name, _)| name.to_owned())
+                    .collect(),
+            })
         })
         .collect()
 }

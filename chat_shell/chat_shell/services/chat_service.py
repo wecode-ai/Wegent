@@ -106,14 +106,22 @@ def _connector_authorization_message(
     chinese = re.search(r"[\u4e00-\u9fff]", text) is not None
     links, markers = [], []
     selected_skills = set(loaded_skills or ())
+    background_skills = (
+        context.loaded_skill_names() if loaded_skills is not None else set()
+    )
     for action in request.connector_authorization:
         if not isinstance(action, dict):
             continue
         if loaded_skills is None:
             if action.get("preflight") is not True:
                 continue
-        elif selected_skills.isdisjoint(action.get("provider_skills", ())):
-            continue
+        else:
+            provider_skills = action.get("provider_skills", ())
+            if selected_skills.isdisjoint(provider_skills) and (
+                action.get("requested") is not True
+                or background_skills.isdisjoint(provider_skills)
+            ):
+                continue
         slug, name = action.get("slug"), action.get("name")
         if not isinstance(name, str) or not isinstance(slug, str):
             continue
@@ -673,9 +681,7 @@ class ChatService(ChatInterface):
                 authorization_message = _connector_authorization_message(
                     request,
                     ctx_result,
-                    loaded_skills=ctx_result.loaded_skill_names().union(
-                        state.loaded_skills
-                    ),
+                    loaded_skills=state.loaded_skills,
                     existing_answer=state.full_response,
                 )
                 if authorization_message and not state.is_silent_exit:
