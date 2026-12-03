@@ -92,7 +92,9 @@ export function usePendingProjectIssues(
     })
   }, [snapshot.items, tasks, interactions])
   const loading = snapshot.loading.local || snapshot.loading.backend
-  const ready = snapshot.ready.local && snapshot.ready.backend
+  const ready =
+    (Boolean(local) && snapshot.ready.local) ||
+    (Boolean(cloud && userId != null) && snapshot.ready.backend)
   return useMemo(
     () => ({ items, errors: snapshot.errors, loading, ready, supported, refresh: store.refresh }),
     [items, snapshot.errors, loading, ready, supported, store]
