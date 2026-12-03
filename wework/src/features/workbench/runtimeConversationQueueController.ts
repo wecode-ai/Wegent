@@ -271,6 +271,16 @@ class RuntimeConversationQueueController {
 
   private schedule = (): void => {
     if (this.scheduled) return
+    // Detached controllers still need a pump to release their subscriptions.
+    if (
+      this.bindings.size > 0 &&
+      this.inFlight.size === 0 &&
+      !this.pendingResume &&
+      this.messages().length === 0
+    ) {
+      this.lastDispatchDiagnostic = null
+      return
+    }
     this.scheduled = true
     queueMicrotask(() => {
       this.scheduled = false
