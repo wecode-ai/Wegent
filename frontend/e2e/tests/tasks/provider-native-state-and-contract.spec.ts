@@ -212,6 +212,7 @@ test.describe('Provider-native binding state and contracts', () => {
     const slug = `${TEST_PREFIX}-resume`
     const prompt = `Read from ${slug}`
     const draft = 'Separate unsent draft'
+    const draftFilename = 'connector-unsent.csv'
     const completion = `Connector request completed: ${slug}`
     const headers = authHeaders(resources.token)
     const connector = await request.post(`${PROVIDER_NATIVE_API_URL}/api/admin/connector-apps`, {
@@ -255,7 +256,7 @@ test.describe('Provider-native binding state and contracts', () => {
       const body = (await response.json()) as { id: number; status: string }
       attachmentIds.push(body.id)
       expect(body.status).toBe('ready')
-      await expect(page.getByTestId(`remove-attachment-${body.id}`)).toBeVisible({
+      await expect(page.getByTitle(filename, { exact: true })).toBeVisible({
         timeout: 5_000,
       })
       return body.id
@@ -290,7 +291,7 @@ test.describe('Provider-native binding state and contracts', () => {
 
       const input = page.getByTestId('message-input')
       await input.fill(draft)
-      const draftAttachmentId = await uploadAttachment('connector-unsent.csv')
+      const draftAttachmentId = await uploadAttachment(draftFilename)
       await knowledge.selectWholeKnowledgeBase(otherKnowledgeBase.id, otherKnowledgeBase.name)
       const draftContext = page.getByTitle(otherKnowledgeBase.name, { exact: true })
       await expect(draftContext).toBeVisible()
@@ -329,7 +330,7 @@ test.describe('Provider-native binding state and contracts', () => {
       expect(JSON.stringify(calls[0].output)).toContain(CONNECTOR_OAUTH_TOOL_RESULT)
       expect(extractTaskAnswer(task)).toBe(completion)
       await expect(input).toHaveText(draft)
-      await expect(page.getByTestId(`remove-attachment-${draftAttachmentId}`)).toBeVisible()
+      await expect(page.getByTitle(draftFilename, { exact: true })).toBeVisible()
       await expect(draftContext).toBeVisible()
     } finally {
       await request.delete(`${PROVIDER_NATIVE_API_URL}/api/admin/connector-apps/${connectorId}`, {
