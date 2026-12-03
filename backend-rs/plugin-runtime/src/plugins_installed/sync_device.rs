@@ -27,6 +27,7 @@ use brz_mysql::{MysqlError, MysqlIsolationLevel, MysqlTransactionOptions};
 use brz_redis::Redis;
 use chrono::Local;
 use serde_json::Value;
+use tokio::time::{Instant, timeout_at};
 
 use crate::PluginState;
 use crate::device_identity::plugin_device_id_on;
@@ -43,8 +44,8 @@ use super::online_route::{
     OnlineRoute, OnlineRouteResolution, resolve_online_route, supports_plugin_delta,
 };
 use super::plugin_sync_protocol::{
-    load_versioned_registration_payload, register_plugin_snapshot_intent, supports_plugin_sync_v2,
-    validate_plugin_ack,
+    WRITE_BUDGET, load_versioned_registration_payload, register_plugin_snapshot_intent,
+    retry_plugin_receipt, supports_plugin_sync_v2, validate_plugin_ack,
 };
 use super::record_sync_result::{SyncResult, record_device_sync_result_for_installs};
 use super::report::{DESIRED_INSTALLS_QUERY, DEVICE_ROW_QUERY, INSERT_INSTALLATION_QUERY};
@@ -288,12 +289,43 @@ async fn record_sync_result(
     result: &SyncResult,
 ) -> Result<(), FastApiError> {
     let ids = sync_result_installation_ids(result);
-    let lease = acquire_sync_installations(state, user_id, ids.as_deref())
-        .await
-        .map_err(super::write_coordination::http_error)?;
-    let outcome = state
-        .mysql
-        .with_transaction_options(
+    let deadline = Instant::now() + WRITE_BUDGET;
+    retry_plugin_receipt(deadline, || {
+        persist_sync_result(state, user_id, result, ids.as_deref(), deadline)
+    })
+    .await
+    .map_err(|error| {
+        if super::write_coordination::is_plugin_write_error(&error) {
+            tracing::warn!(%error, user_id, "sync-device result persistence deferred");
+            return super::write_coordination::http_error(error);
+        }
+        tracing::error!(%error, user_id, "sync-device result persistence failed");
+        FastApiError::unhandled()
+    })?;
+    let _ = state.mysql.execute("ROLLBACK", ()).await;
+    Ok(())
+}
+
+async fn persist_sync_result(
+    state: &PluginState,
+    user_id: i64,
+    result: &SyncResult,
+    installed_ids: Option<&[i64]>,
+    deadline: Instant,
+) -> MysqlResult<()> {
+    // The pending phase initialized sync state before dispatching the request.
+    let mut lease = PluginWriteLease::acquire_installed_until(
+        &state.mysql,
+        state.redis.as_ref(),
+        user_id,
+        installed_ids,
+        deadline,
+    )
+    .await?;
+    lease.deadline = lease.deadline.min(deadline);
+    let outcome = timeout_at(
+        deadline,
+        state.mysql.with_transaction_options(
             MysqlTransactionOptions::default()
                 .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
             async |transaction| {
@@ -311,19 +343,16 @@ async fn record_sync_result(
                     .commit_plugin_revisions(&mut *session, revisions)
                     .await
             },
-        )
-        .await;
+        ),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        Err(super::write_coordination::coordination_error(
+            "plugin_write_busy",
+        ))
+    });
     lease.release().await;
-    outcome.map_err(|error| {
-        if super::write_coordination::is_plugin_write_error(&error) {
-            tracing::warn!(%error, user_id, "sync-device result persistence deferred");
-            return super::write_coordination::http_error(error);
-        }
-        tracing::error!(%error, user_id, "sync-device result persistence failed");
-        FastApiError::unhandled()
-    })?;
-    let _ = state.mysql.execute("ROLLBACK", ()).await;
-    Ok(())
+    outcome
 }
 
 fn sync_result_installation_ids(result: &SyncResult) -> Option<Vec<i64>> {
