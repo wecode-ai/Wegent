@@ -330,6 +330,10 @@ impl PersistedRuntimeTask {
 
     fn into_runtime(self) -> RuntimeTaskLink {
         let execution = self.local_execution.clone();
+        // A native Codex input request belongs to the previous process.
+        let interaction_status = self
+            .interaction_status
+            .filter(|status| self.runtime != "codex" || status != "waitingForUserInput");
         let recency_at = if self.recency_at > 0 {
             self.recency_at
         } else {
@@ -353,7 +357,7 @@ impl PersistedRuntimeTask {
             turn_status: None,
             goal_status: self.goal_status,
             goal_execution_status: self.goal_execution_status,
-            interaction_status: self.interaction_status,
+            interaction_status,
             supervisor: self.supervisor,
             git_info: None,
             created_at: self.created_at,
@@ -565,6 +569,34 @@ impl RuntimeWorkStore {
         store
     }
 
+    /// Reconcile the shared index with the Goals this executor actually recovered.
+    pub(super) fn restore_goal_execution_statuses(
+        &self,
+        recovered_status: impl Fn(&str) -> Option<&'static str>,
+    ) {
+        let mut index = self.index.lock().expect("runtime work index poisoned");
+        let mut changed = false;
+        for task in index.tasks.values_mut() {
+            let previous = task.goal_execution_status.as_deref();
+            let next = recovered_status(&task.local_task_id).or_else(|| {
+                (task.goal_status.as_deref() == Some("active")
+                    && super::util::is_codex_runtime(&task.runtime)
+                    && matches!(previous, Some("running" | "recovering")))
+                .then_some("needsAttention")
+            });
+            if let Some(status) = next.filter(|status| Some(*status) != previous) {
+                task.goal_execution_status = Some(status.to_owned());
+                task.snapshot_revision =
+                    Some(next_snapshot_revision(task.snapshot_revision.as_deref()));
+                changed = true;
+            }
+        }
+        drop(index);
+        if changed {
+            self.persist_current_index();
+        }
+    }
+
     pub fn list_task_summaries(&self, include_archived: bool) -> Vec<RuntimeTaskLink> {
         self.list_filtered_task_summaries(include_archived, |_| true)
     }
@@ -686,13 +718,24 @@ impl RuntimeWorkStore {
     }
 
     pub fn is_deleted_archived_task_id(&self, task_id: &str) -> bool {
+        self.read_deleted_archived_ids(|ids| ids.contains_key(task_id))
+    }
+
+    pub(super) fn deleted_archived_ids(&self) -> std::collections::HashSet<String> {
+        self.read_deleted_archived_ids(|ids| ids.keys().cloned().collect())
+    }
+
+    fn read_deleted_archived_ids<T: Default>(
+        &self,
+        read: impl FnOnce(&HashMap<String, i64>) -> T,
+    ) -> T {
         self.refresh_index_from_disk_if_changed();
         let Some(mut index) = self.index.lock().ok() else {
-            return false;
+            return T::default();
         };
         let before_deleted_count = index.deleted_archived_task_ids.len();
         prune_deleted_archived_task_ids(&mut index.deleted_archived_task_ids, current_time_ms());
-        let deleted = index.deleted_archived_task_ids.contains_key(task_id);
+        let deleted = read(&index.deleted_archived_task_ids);
         let should_persist = index.deleted_archived_task_ids.len() != before_deleted_count;
         drop(index);
         if should_persist {

@@ -1615,8 +1615,9 @@ class DeviceNamespace(socketio.AsyncNamespace):
                         sid, session, last_observation["last_heartbeat"], force=True
                     )
 
-                # Remove from Redis online status
-                await device_service.set_device_offline(user_id, device_id)
+                # Registration can change while the last heartbeat is persisted.
+                if not await device_service.set_device_offline(user_id, device_id, sid):
+                    return
 
                 # Database operation: run in executor to avoid blocking event loop
                 # Returns list of failed subtasks for WebSocket emission

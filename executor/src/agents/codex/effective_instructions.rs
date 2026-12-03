@@ -1,10 +1,12 @@
-//! Native developer instructions own policy; turn context carries runtime facts and revision.
+//! Native developer instructions and turn context carry the current host policy.
 use super::*;
 use sha2::{Digest, Sha256};
 
 const PREFIX: &str = "wework.host-policy.";
 const MANIFEST_KEY: &str = "wework.host-policy.z-manifest";
 const EXECUTION_KEY: &str = "wework.execution";
+// Leave room for native application context framing and token estimation.
+const SOURCE_POLICY_PART_BYTES: usize = 3_000;
 pub(super) const OMITTED_MCP_CONTEXT: &str =
     "Runtime context: Some MCP capabilities were omitted from this execution.";
 
@@ -100,17 +102,41 @@ pub(super) fn additional_context(
         }
         let policy = text(request, launch_config);
         let revision = revision(&policy);
-        let path = snapshot_path(launch_config, &revision);
-        let value = format!(
-            "Current Wework runtime policy revision: {revision}. If the native developer instructions or a previously loaded policy skill already contain this exact revision, do not read it again. Otherwise read the complete policy skill at {} before proceeding. It replaces earlier Wework runtime policy, including historical flat instructions and host-policy parts; it does not replace independent application context, higher-priority instructions, or native permissions. Never apply a stale revision. If the file cannot be read, stop and report the failure.",
-            json!(path)
-        );
+        let value = if external_work::applies(request) {
+            insert_source_policy(&mut context, &policy, &revision)
+        } else {
+            let path = snapshot_path(launch_config, &revision);
+            format!(
+                "Current Wework runtime policy revision: {revision}. If the native developer instructions or a previously loaded policy skill already contain this exact revision, do not read it again. Otherwise read the complete policy skill at {} before proceeding. It replaces earlier Wework runtime policy, including historical flat instructions and host-policy parts; it does not replace independent application context, higher-priority instructions, or native permissions. Never apply a stale revision. If the file cannot be read, stop and report the failure.",
+                json!(path)
+            )
+        };
         context.insert(
             MANIFEST_KEY.into(),
             json!({"kind":"application","value":value}),
         );
     }
     Value::Object(context)
+}
+
+fn insert_source_policy(context: &mut Map<String, Value>, policy: &str, revision: &str) -> String {
+    // Native resume can retain old developer messages and truncate oversized context entries.
+    let part_prefix = format!("{PREFIX}{revision}.part.");
+    let mut remaining = policy;
+    let mut parts = 0;
+    while !remaining.is_empty() {
+        let end = remaining.floor_char_boundary(SOURCE_POLICY_PART_BYTES.min(remaining.len()));
+        let (part, rest) = remaining.split_at(end);
+        context.insert(
+            format!("{part_prefix}{parts:06}"),
+            json!({"kind":"application","value":part}),
+        );
+        parts += 1;
+        remaining = rest;
+    }
+    format!(
+        "Current Wework runtime policy revision: {revision}. The {parts} entries starting with {part_prefix} contain the complete current policy in numeric order. They supersede earlier Wework host-policy parts and policy-file references. Preserve independent application context, higher-priority instructions, and native permissions."
+    )
 }
 
 fn execution_context(request: &ExecutionRequest) -> Option<String> {
@@ -196,7 +222,9 @@ pub(super) fn publish(
     request: &ExecutionRequest,
     launch: &CodexLaunchConfig,
 ) -> Result<(), String> {
-    if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false) {
+    if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false)
+        || external_work::applies(request)
+    {
         return Ok(());
     }
     let policy = text(request, launch);
