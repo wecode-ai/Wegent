@@ -3342,7 +3342,7 @@ class DeviceNamespace(socketio.AsyncNamespace):
 
         if personal_task_access_allowed:
             await publish_runtime_event(user_id, device_id, relay_payload)
-        await self._local_task_responses.forward_runtime_event_to_channels(
+        receipts = await self._local_task_responses.forward_runtime_event_to_channels(
             device_id=logical_device_id,
             payload=payload["payload"],
         )
@@ -3351,6 +3351,8 @@ class DeviceNamespace(socketio.AsyncNamespace):
             device_id=logical_device_id,
             payload=payload["payload"],
         )
+        if receipts:
+            return {"success": True, "userId": user_id, "standInMessagesSent": receipts}
         return {"success": True}
 
     async def _notify_runtime_event(

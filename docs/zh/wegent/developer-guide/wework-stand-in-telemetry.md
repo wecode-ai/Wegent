@@ -24,7 +24,13 @@ sidebar_position: 28
 
 派发成功不代表执行成功。配置一次保存可能产生多个不同动作的事件，例如创建连接并修改处理要求；配置动作次数不能直接解释为保存请求次数。执行完成也不代表业务目标通过人工验收。失败阶段来自明确的错误代码映射，不发送原始错误文本，不分析模型回复判断成功。
 
-公共维度仅包括 `domain`、`identity`、`surface`、`source`、`trigger`、`action`、`failure_stage`、`executor_location`、`result` 和有界非负耗时。`identity` 区分主助理和角色助理，无法确定时为 `unknown`；`executor_location` 复用设备目录中的本机、云端、远端分类；来源区分本地项目、云端项目、钉钉、其他连接及身份对话。不会发送账号、设备、任务或助理 ID、名称、消息、提示词、代码、路径和凭据。传输层使用独立随机事件 UUID，不由业务标识派生。
+执行开始事件另带稳定的 `assistant_key`，由所有者和助理身份计算 SHA-256 摘要，设备迁移沿用同一个键。消息事件仅带 `domain` 和 `channel`。其他公共维度包括 `domain`、`identity`、`surface`、`source`、`trigger`、`action`、`failure_stage`、`executor_location`、`result` 和有界非负耗时。`identity` 区分主助理和角色助理，无法确定时为 `unknown`；`executor_location` 复用设备目录中的本机、云端、远端分类；来源区分本地项目、云端项目、钉钉、其他连接及身份对话。不会发送账号、设备、任务或助理 ID、名称、消息、提示词、代码、路径和凭据。传输层使用独立随机事件 UUID，不由业务标识派生。
+
+## PostHog 日报
+
+项目时区使用 `Asia/Shanghai`，按事件 `timestamp` 分日。日活统计 `stand_in_execution_started` 中有 `assistant_key` 的不同助理。旧版事件缺少该属性。耗时按结束日汇总 `stand_in_execution_completed.duration_ms`，包括成功、失败和取消。
+
+对 `stand_in_message_received` 和 `stand_in_message_sent` 分别按 `channel` 分组并计算 `uniqExact(uuid)`。站内对话、项目评论、钉钉、邮件、GitHub、GitLab、Telegram 和微博使用独立渠道值。接收按目标助理和逻辑消息计数，发送按目标会话中的发布或渠道接受回执计数。同一张 IM 卡片的流式更新共用一个回执。Git 评论属于消息，CI 状态、Issue 指派和定时触发仅影响执行指标。旧的对话操作事件继续供操作成功率分析使用。
 
 ## 离线保存与补报
 
