@@ -32,6 +32,8 @@ From **Collaboration → My work**, the right-hand **Stand-in** tab lists work b
 
 Keep sending requests when the previous reply ends or a background result starts another reply. Messages are delivered into the original conversation according to the current turn state.
 
+When you save an assistant prompt, its existing Codex conversation uses the updated instructions starting with the next turn and keeps the conversation history.
+
 After sending a message, three dots appear while you wait for the assistant's first reply. As soon as reply text arrives, it appears and the composer returns to its send button. You can send a follow-up while a subagent continues working in the background.
 
 This presentation applies to primary and role conversations on the **My assistants** page and the embedded primary conversation on the collaboration home. Each native AI message is displayed separately; acknowledgements before background execution and results afterward are not merged. Internal guidance blocks and execution timers are hidden here. Ordinary task and coding conversations retain their execution presentation.
