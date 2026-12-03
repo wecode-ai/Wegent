@@ -66,6 +66,10 @@ test('DingTalk declares its bounded read operations against its exact dependency
   assert.equal(declaration.operations.listDirectConversation.parameters.peer, '--open-dingtalk-id')
   assert.equal(declaration.toolId, 'dws')
   assert.equal(declaration.connectorSlug, undefined)
+  manifest.wework.connections.providers[0].mcpReadTools = {
+    dingtalk: [{ server: 'dingtalk', tool: 'read' }],
+  }
+  assert.throws(() => parseConnections(manifest), /Local-only dependencies use CLI tools/)
 })
 
 test('DingTalk discovery and CLI reads use the local declared installation', async () => {

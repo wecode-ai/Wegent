@@ -32,6 +32,10 @@ pub(super) fn declarations(manifests: &[Value]) -> Result<Vec<Value>, AppIpcErro
                 if dependency["kind"] != "codexPlugin" {
                     return Err(invalid());
                 }
+                if dependency["localOnly"] == true && provider["mcpReadTools"].get(alias).is_some()
+                {
+                    return Err(invalid());
+                }
                 for source in std::iter::once(&dependency["source"]).chain(
                     dependency["alternateSources"]
                         .as_array()

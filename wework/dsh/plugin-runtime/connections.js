@@ -242,6 +242,7 @@ export function parseConnections(manifest) {
     if (provider.mcpReadTools !== undefined) {
       requireValue(record(provider.mcpReadTools), 'Invalid MCP read tool declarations')
       for (const [alias, tools] of Object.entries(provider.mcpReadTools)) {
+        requireValue(!dependencies[alias]?.localOnly, 'Local-only dependencies use CLI tools')
         requireValue(provider.uses.includes(alias), 'MCP tools must use a declared dependency')
         requireValue(
           Array.isArray(tools) &&

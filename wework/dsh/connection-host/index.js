@@ -68,13 +68,12 @@ export async function apply(ctx) {
           if (body.method === 'catalog') {
             await publishHost()
             return {
-              items: (
-                await installedProviders(
-                  ctx.profileContext.dir,
-                  await registry.catalog(body.input),
-                  parseConnections
-                )
-              ).filter(item => !body.input?.providerId || item.id === body.input.providerId),
+              items: await installedProviders(
+                ctx.profileContext.dir,
+                await registry.catalog(body.input),
+                parseConnections,
+                body.input?.providerId
+              ),
             }
           }
           if (['planDependencyInstallation', 'dependencyPlan'].includes(body.method)) {

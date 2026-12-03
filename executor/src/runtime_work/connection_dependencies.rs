@@ -1,10 +1,19 @@
 use crate::local::{
     app_ipc::AppIpcError,
-    plugin_cache::{native_cache_segment, read_codex_plugin_cache},
+    plugin_cache::{
+        native_cache_segment, read_codex_plugin_cache, read_codex_plugin_cache_version,
+    },
 };
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{
+    collections::{btree_map::Entry, BTreeMap},
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::SystemTime,
+};
 use toml_edit::{DocumentMut, Item};
+
 fn failure(code: &str, message: impl Into<String>) -> AppIpcError {
     AppIpcError::new(code, message)
 }
@@ -15,37 +24,164 @@ pub(super) async fn local_inventory(sources: Value) -> Result<Value, AppIpcError
         .ok_or_else(local_inventory_unavailable)?;
     tokio::task::spawn_blocking(move || {
         let _activation = activation;
-        read_local_inventory(&home, &sources)
+        static INVENTORY: OnceLock<Mutex<LocalInventory>> = OnceLock::new();
+        INVENTORY
+            .get_or_init(Mutex::default)
+            .lock()
+            .map_err(|_| local_inventory_unavailable())?
+            .read(&home, &sources)
     })
     .await
     .map_err(|_| local_inventory_unavailable())?
 }
 
-fn read_local_inventory(home: &Path, sources: &Value) -> Result<Value, AppIpcError> {
-    let sources = sources
-        .as_array()
-        .filter(|sources| sources.len() <= 128)
-        .ok_or_else(|| failure("bad_request", "Invalid local plugin dependency sources"))?;
-    let config = match fs::read_to_string(home.join("config.toml")) {
-        Ok(content) => content
-            .parse::<DocumentMut>()
-            .map_err(|_| local_inventory_unavailable())?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => DocumentMut::new(),
-        Err(_) => return Err(local_inventory_unavailable()),
-    };
-    let mut marketplaces = BTreeMap::<&str, BTreeMap<&str, Value>>::new();
-    for source in sources {
-        let (marketplace, name, id) = local_source_parts(source)?;
-        let plugins = marketplaces.entry(marketplace).or_default();
-        if let std::collections::btree_map::Entry::Vacant(plugin) = plugins.entry(id) {
-            plugin.insert(local_plugin(home, &config, marketplace, name, id)?);
+#[derive(Default)]
+struct LocalInventory {
+    home: PathBuf,
+    config_stamp: Option<FileStamp>,
+    revision: u64,
+    config: DocumentMut,
+    versions: BTreeMap<(String, String), (FileStamp, String)>,
+}
+
+impl LocalInventory {
+    fn read(&mut self, home: &Path, sources: &Value) -> Result<Value, AppIpcError> {
+        let sources = sources
+            .as_array()
+            .filter(|sources| sources.len() <= 128)
+            .ok_or_else(|| failure("bad_request", "Invalid local plugin dependency sources"))?;
+        self.refresh_config(home)?;
+        let mut marketplaces = BTreeMap::<&str, BTreeMap<&str, Value>>::new();
+        for source in sources {
+            let (marketplace, name, id) = local_source_parts(source)?;
+            let plugins = marketplaces.entry(marketplace).or_default();
+            if let Entry::Vacant(plugin) = plugins.entry(id) {
+                plugin.insert(self.plugin(marketplace, name, id)?);
+            }
         }
+        let marketplaces: Vec<_> = marketplaces
+            .into_iter()
+            .map(|(name, plugins)| json!({"name":name,"plugins":plugins.into_values().collect::<Vec<_>>()}))
+            .collect();
+        Ok(json!({"marketplaces":marketplaces,"marketplaceLoadErrors":[]}))
     }
-    let marketplaces: Vec<_> = marketplaces
-        .into_iter()
-        .map(|(name, plugins)| json!({"name":name,"plugins":plugins.into_values().collect::<Vec<_>>()}))
-        .collect();
-    Ok(json!({"marketplaces":marketplaces,"marketplaceLoadErrors":[]}))
+
+    fn refresh_config(&mut self, home: &Path) -> Result<(), AppIpcError> {
+        let path = home.join("config.toml");
+        let stamp = file_stamp(&path, false)?;
+        let revision = crate::services::capability_activation::revision();
+        if self.home != home || self.config_stamp != stamp || self.revision != revision {
+            let config = if stamp.is_some() {
+                fs::read_to_string(path)
+                    .map_err(|_| local_inventory_unavailable())?
+                    .parse::<DocumentMut>()
+                    .map_err(|_| local_inventory_unavailable())?
+            } else {
+                DocumentMut::new()
+            };
+            *self = Self {
+                home: home.to_path_buf(),
+                config_stamp: stamp,
+                revision,
+                config,
+                versions: BTreeMap::new(),
+            };
+        }
+        Ok(())
+    }
+
+    fn plugin(&mut self, marketplace: &str, name: &str, id: &str) -> Result<Value, AppIpcError> {
+        let Some(entry) = self
+            .config
+            .get("plugins")
+            .and_then(|plugins| plugins.get(id))
+        else {
+            return Ok(json!({"id":id,"name":name,"installed":false,"enabled":false}));
+        };
+        let enabled = entry.get("enabled").and_then(Item::as_bool) == Some(true)
+            && self
+                .config
+                .get("features")
+                .and_then(|features| features.get("plugins"))
+                .and_then(Item::as_bool)
+                != Some(false);
+        let version = self.validated_version(marketplace, name)?;
+        let installed = version.is_some();
+        Ok(
+            json!({"id":id,"name":name,"installed":installed,"enabled":installed && enabled,"localVersion":version}),
+        )
+    }
+
+    fn validated_version(
+        &mut self,
+        marketplace: &str,
+        name: &str,
+    ) -> Result<Option<String>, AppIpcError> {
+        let key = (marketplace.to_owned(), name.to_owned());
+        let directory = self.home.join("plugins/cache").join(marketplace).join(name);
+        let Some(stamp) = file_stamp(&directory, true)? else {
+            self.versions.remove(&key);
+            return Ok(None);
+        };
+        if let Some((previous, version)) = self.versions.get(&key) {
+            if previous == &stamp {
+                return read_codex_plugin_cache_version(&self.home, marketplace, name, version)
+                    .map(|plugin| plugin.map(|_| version.clone()))
+                    .map_err(|_| local_inventory_unavailable());
+            }
+        }
+        let package = read_codex_plugin_cache(&self.home, marketplace, name)
+            .map_err(|_| local_inventory_unavailable())?;
+        let version =
+            package.and_then(|plugin| plugin.root.file_name()?.to_str().map(str::to_owned));
+        if let Some(active) = version.as_ref() {
+            self.versions.insert(key, (stamp, active.clone()));
+        } else {
+            self.versions.remove(&key);
+        }
+        Ok(version)
+    }
+}
+
+#[derive(Eq, PartialEq)]
+struct FileStamp {
+    modified: SystemTime,
+    #[cfg(not(unix))]
+    created: Option<SystemTime>,
+    length: u64,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+fn file_stamp(path: &Path, directory: bool) -> Result<Option<FileStamp>, AppIpcError> {
+    let metadata = if directory {
+        fs::symlink_metadata(path)
+    } else {
+        fs::metadata(path)
+    };
+    match metadata {
+        Ok(metadata) if (directory && metadata.is_dir()) || (!directory && metadata.is_file()) => {
+            #[cfg(unix)]
+            use std::os::unix::fs::MetadataExt;
+            Ok(Some(FileStamp {
+                modified: metadata
+                    .modified()
+                    .map_err(|_| local_inventory_unavailable())?,
+                #[cfg(not(unix))]
+                created: metadata.created().ok(),
+                length: metadata.len(),
+                #[cfg(unix)]
+                identity: (
+                    metadata.dev(),
+                    metadata.ino(),
+                    metadata.ctime(),
+                    metadata.ctime_nsec(),
+                ),
+            }))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        _ => Err(local_inventory_unavailable()),
+    }
 }
 
 fn local_source_parts(source: &Value) -> Result<(&str, &str, &str), AppIpcError> {
@@ -59,34 +195,6 @@ fn local_source_parts(source: &Value) -> Result<(&str, &str, &str), AppIpcError>
         return Err(invalid());
     }
     Ok((marketplace, name, id))
-}
-
-fn local_plugin(
-    home: &Path,
-    config: &DocumentMut,
-    marketplace: &str,
-    name: &str,
-    id: &str,
-) -> Result<Value, AppIpcError> {
-    let Some(entry) = config.get("plugins").and_then(|plugins| plugins.get(id)) else {
-        return Ok(json!({"id":id,"name":name,"installed":false,"enabled":false}));
-    };
-    let cached = read_codex_plugin_cache(home, marketplace, name)
-        .map_err(|_| local_inventory_unavailable())?;
-    let installed = cached.is_some();
-    let enabled = entry.get("enabled").and_then(Item::as_bool) == Some(true)
-        && config
-            .get("features")
-            .and_then(|features| features.get("plugins"))
-            .and_then(Item::as_bool)
-            != Some(false);
-    let version = cached
-        .as_ref()
-        .and_then(|plugin| plugin.root.file_name())
-        .and_then(|version| version.to_str());
-    Ok(
-        json!({"id":id,"name":name,"installed":installed,"enabled":installed && enabled,"localVersion":version}),
-    )
 }
 
 fn local_inventory_unavailable() -> AppIpcError {
@@ -216,16 +324,41 @@ mod tests {
         ]);
         let selection = json!({"source":sources[1],"expectedVersion":"1.2.0"});
         fs::write(&config, "[plugins.\"dingtalk@wework\"]\nenabled = true\n").unwrap();
-        let installed = read_local_inventory(home.path(), &sources).unwrap();
+        let mut inventory = LocalInventory::default();
+        let installed = inventory.read(home.path(), &sources).unwrap();
         assert!(installed_dependency(&installed, &selection).is_ok());
         assert!(installed_plugin(&installed, &sources[0]).is_err());
 
+        let next = home.path().join("plugins/cache/wework/dingtalk/1.3.0");
+        fs::create_dir_all(next.join(".codex-plugin")).unwrap();
+        fs::write(
+            next.join(".codex-plugin/plugin.json"),
+            r#"{"name":"dingtalk","version":"1.3.0"}"#,
+        )
+        .unwrap();
+        let updated = inventory.read(home.path(), &sources).unwrap();
+        assert!(installed_dependency(&updated, &selection).is_err());
+        let latest = json!({"source":sources[1],"expectedVersion":"1.3.0"});
+        assert!(installed_dependency(&updated, &latest).is_ok());
+        fs::remove_dir_all(next).unwrap();
+        let rolled_back = inventory.read(home.path(), &sources).unwrap();
+        assert!(installed_dependency(&rolled_back, &selection).is_ok());
+
+        fs::write(root.join("plugin.json"), r#"{"name":"different"}"#).unwrap();
+        let replaced = inventory.read(home.path(), &sources).unwrap();
+        assert!(installed_dependency(&replaced, &selection).is_err());
+        fs::write(
+            root.join("plugin.json"),
+            r#"{"name":"dingtalk","version":"1.2.0"}"#,
+        )
+        .unwrap();
+
         fs::write(&config, "[plugins.\"dingtalk@wework\"]\nenabled = false\n").unwrap();
-        let disabled = read_local_inventory(home.path(), &sources).unwrap();
+        let disabled = inventory.read(home.path(), &sources).unwrap();
         assert!(installed_dependency(&disabled, &selection).is_err());
 
         fs::remove_file(config).unwrap();
-        let removed = read_local_inventory(home.path(), &sources).unwrap();
+        let removed = inventory.read(home.path(), &sources).unwrap();
         assert!(installed_dependency(&removed, &selection).is_err());
     }
 
