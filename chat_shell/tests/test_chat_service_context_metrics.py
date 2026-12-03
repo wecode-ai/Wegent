@@ -6,6 +6,7 @@
 
 from types import SimpleNamespace
 
+import pytest
 from markdown_it import MarkdownIt
 
 from chat_shell.services.chat_service import (
@@ -13,10 +14,12 @@ from chat_shell.services.chat_service import (
     _resolve_final_context_metric_messages,
 )
 from chat_shell.services.context import ChatContextResult
+from chat_shell.tools.builtin.load_skill import LoadSkillTool
 from shared.models.execution import ExecutionRequest
 
 
-def test_connector_action_survives_failed_personal_tool_discovery():
+@pytest.mark.parametrize("skill_source", ["preload", "history"])
+def test_connector_action_survives_failed_personal_tool_discovery(skill_source: str):
     request = ExecutionRequest(
         prompt="构建一个测试用的钉钉文档",
         connector_authorization=[
@@ -29,22 +32,27 @@ def test_connector_action_survives_failed_personal_tool_discovery():
             }
         ],
     )
-    registered_tools = []
-    context = ChatContextResult(
-        extra_tools=[
-            SimpleNamespace(
-                name="load_skill",
-                get_skill_tools=lambda _name: registered_tools,
-                get_loaded_skills=lambda: {"dingtalk-docs"},
-            )
-        ],
+    skill_name = "dingtalk-docs"
+    skill_config = {"description": "DingTalk Docs", "prompt": "Work with documents."}
+    loader = LoadSkillTool(
+        user_id=1,
+        skill_names=[skill_name],
+        skill_metadata={skill_name: skill_config},
     )
+    context = ChatContextResult(extra_tools=[loader])
 
     assert "[授权钉钉文档](wegent://modal/connector-oauth?slug=dingtalk_docs)" in (
         _connector_authorization_message(request, context)
     )
     request.connector_authorization[0]["preflight"] = False
     assert _connector_authorization_message(request, context) == ""
+    assert not context.loaded_skill_names()
+    if skill_source == "preload":
+        loader.preload_skill_prompt(skill_name, skill_config)
+    else:
+        loader.restore_from_history(
+            [{"role": "assistant", "content": "Loaded.", "loaded_skills": [skill_name]}]
+        )
     assert _connector_authorization_message(
         request, context, loaded_skills=context.loaded_skill_names()
     )
@@ -90,8 +98,14 @@ def test_connector_action_survives_failed_personal_tool_discovery():
         if child.type == "link_open"
     ] == [href]
 
-    registered_tools.append(
-        SimpleNamespace(_wegent_mcp_server_label="dingtalk-docs_dingtalk_docs")
+    loader.register_skill_tools(
+        skill_name,
+        [
+            SimpleNamespace(
+                name="get_document",
+                _wegent_mcp_server_label="dingtalk-docs_dingtalk_docs",
+            )
+        ],
     )
     assert (
         _connector_authorization_message(
