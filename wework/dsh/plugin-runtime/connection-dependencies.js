@@ -6,8 +6,11 @@ export class ConnectionDependencies {
     this.satisfies = satisfies
   }
 
-  async inventory() {
-    const response = await this.request('plugin/installed', { cwds: [] })
+  async inventory(localSources) {
+    const response = await this.request(
+      'plugin/installed',
+      localSources ? { localSources } : { cwds: [] }
+    )
     if (!Array.isArray(response.marketplaces) || response.marketplaceLoadErrors?.length) {
       throw new ConnectionError(
         'dependency_catalog_failed',

@@ -132,14 +132,18 @@ export function createConnectionSettingsModel(
   let installing = false
   let mutationError: string | null = null
   const listeners = new Set<() => void>()
-  function createCatalog(owner: ConnectionSettingsInput) {
+  function createCatalog(owner: ConnectionSettingsInput, selectedView: string | null) {
+    const query =
+      selectedView && selectedView !== 'projects' && selectedView !== 'time'
+        ? { providerId: selectedView }
+        : { metadataOnly: true }
     return createAsyncResource(
-      JSON.stringify(['connection-providers', owner.deviceId, owner.locale]),
+      JSON.stringify(['connection-providers', owner.deviceId, owner.locale, query]),
       async () => {
         if (!owner.api) return []
         try {
           const result = await raceWithTimeout(
-            owner.api.connectionProviders(owner.deviceId),
+            owner.api.connectionProviders(owner.deviceId, query),
             15_000,
             () => Object.assign(new Error('App catalog timed out'), { code: 'app_catalog_timeout' })
           )
@@ -152,7 +156,7 @@ export function createConnectionSettingsModel(
       { refreshOnSubscribe: true }
     )
   }
-  let catalog = createCatalog(input)
+  let catalog = createCatalog(input, view)
   let stopCatalog: (() => void) | undefined
   function readSnapshot() {
     const query = catalog.getSnapshot()
@@ -222,6 +226,13 @@ export function createConnectionSettingsModel(
       stopCatalog = undefined
     } else if (!stopCatalog) stopCatalog = catalog.subscribe(publish)
   }
+  function resetCatalog(owner: ConnectionSettingsInput) {
+    stopCatalog?.()
+    stopCatalog = undefined
+    catalog = createCatalog(owner, view)
+    installing = false
+    mutationError = null
+  }
   const reload = () => {
     mutationError = null
     if (view !== 'time' && input.api) void catalog.reload()
@@ -232,13 +243,7 @@ export function createConnectionSettingsModel(
     subscribe(listener: () => void, next: ConnectionSettingsInput) {
       const changed =
         input.api !== next.api || input.deviceId !== next.deviceId || input.locale !== next.locale
-      if (changed) {
-        stopCatalog?.()
-        stopCatalog = undefined
-        catalog = createCatalog(next)
-        mutationError = null
-        installing = false
-      }
+      if (changed) resetCatalog(next)
       input = next
       listeners.add(listener)
       snapshot = readSnapshot()
@@ -260,6 +265,7 @@ export function createConnectionSettingsModel(
       if (next === view) return
       view = next
       scopeTitle = null
+      resetCatalog(input)
       observeCatalog()
       publish()
     },

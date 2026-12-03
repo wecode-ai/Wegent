@@ -2,18 +2,23 @@ import { ConnectionError, dependencyPlan } from './connections.js'
 
 // Dependency identity comes from the registered provider, never from call arguments.
 export function connectionTools(identity, dependencies, request, satisfies) {
-  const declaredDependencies = structuredClone(identity.dependencies)
+  const declaredDependencies = new Map(
+    structuredClone(identity.dependencies).map(dependency => [dependency.alias, dependency])
+  )
   const invoke = async (transport, alias, operation, input = {}) => {
     identity.signal.throwIfAborted()
-    const declared = declaredDependencies.find(item => item.alias === alias)
+    const declared = declaredDependencies.get(alias)
     if (!declared)
       throw new ConnectionError('connection_dependency_denied', 'Undeclared connection dependency')
-    const plan = dependencyPlan(
-      { dependencies: { [alias]: declared } },
-      await dependencies.inventory(),
-      satisfies
-    )
-    const dependency = plan[0]
+    // The executor verifies the current local installation before each tool invocation.
+    const dependency =
+      declared.localOnly === true
+        ? declared
+        : dependencyPlan(
+            { dependencies: { [alias]: declared } },
+            await dependencies.inventory(),
+            satisfies
+          )[0]
     if (dependency.status !== 'ready')
       throw new ConnectionError(
         `dependency_${dependency.status}`,

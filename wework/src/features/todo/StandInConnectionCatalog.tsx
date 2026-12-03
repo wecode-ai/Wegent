@@ -167,7 +167,7 @@ export function StandInConnectionCatalog({
         ? t('standIn.loading')
         : availability === 'auth_required'
           ? t('standIn.workspace.connection_needs_auth')
-          : ready
+          : ready || availability === 'unchecked'
             ? t(
                 !configured
                   ? 'standIn.workspace.connection_not_configured'

@@ -1,5 +1,5 @@
 //! Host-declared CLI reads reuse exact installed plugin tools, never arbitrary executables.
-use super::connection_dependencies::installed_dependency;
+use super::connection_dependencies::{installed_dependency, local_inventory};
 use crate::{agents::CodexAppServerClient, local::app_ipc::AppIpcError};
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
@@ -8,19 +8,24 @@ pub(super) async fn request(
     client: &CodexAppServerClient,
     payload: Value,
     declaration: Value,
+    local_only: bool,
 ) -> Result<Value, AppIpcError> {
     if payload["operation"] != "callTool" && payload["operation"] != "describe" {
         return Err(denied());
     }
-    let installed = client
-        .request("plugin/installed", serde_json::json!({"cwds":[]}))
-        .await
-        .map_err(|_| {
-            AppIpcError::new(
-                "dependency_unavailable",
-                "Cannot read Codex dependency inventory",
-            )
-        })?;
+    let installed = if local_only {
+        local_inventory(serde_json::json!([payload["source"]])).await?
+    } else {
+        client
+            .request("plugin/installed", serde_json::json!({"cwds":[]}))
+            .await
+            .map_err(|_| {
+                AppIpcError::new(
+                    "dependency_unavailable",
+                    "Cannot read Codex dependency inventory",
+                )
+            })?
+    };
     let plugin = installed_dependency(&installed, &payload)?;
     let root = dependency_root(
         &plugin,

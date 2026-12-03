@@ -19,7 +19,7 @@ function queryKey({ observationId: _observationId, ...value }) {
 /** Provider execution depends on read capabilities, never on a model session. */
 export function createConnectionRuntime({ dependencies, request, satisfies, beforeRequest }) {
   const registry = new ConnectionRegistry({
-    inventory: () => dependencies.inventory(),
+    inventory: sources => dependencies.inventory(sources),
     satisfies,
     context: identity =>
       Object.freeze({
@@ -101,6 +101,7 @@ export function createConnectionRuntime({ dependencies, request, satisfies, befo
             alias,
             ...source,
             version: entry.definition.dependencies[alias].version,
+            ...(entry.definition.dependencies[alias].localOnly ? { localOnly: true } : {}),
             readTools: entry.provider.mcpReadTools?.[alias] ?? [],
             cliReadTools: entry.provider.cliReadTools?.[alias] ?? null,
           }))

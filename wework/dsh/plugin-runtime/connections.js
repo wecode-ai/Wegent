@@ -78,6 +78,10 @@ export function parseConnections(manifest) {
     requireValue(ID.test(alias), 'Invalid dependency alias')
     requireValue(dependency?.kind === 'codexPlugin', 'Unsupported connection dependency')
     requireValue(
+      dependency.localOnly === undefined || typeof dependency.localOnly === 'boolean',
+      'Invalid local dependency declaration'
+    )
+    requireValue(
       dependency.alternateSources === undefined || Array.isArray(dependency.alternateSources),
       'Invalid alternate dependency sources'
     )
@@ -403,64 +407,78 @@ export class ConnectionRegistry {
     return dispose
   }
 
-  async catalog() {
-    let inventory = []
-    let inventoryError = false
-    if ([...this.entries.values()].some(entry => entry.provider.uses.length)) {
-      try {
-        inventory = await this.inventory()
-      } catch {
-        inventoryError = true
-      }
+  readDependencies(inventory, entry) {
+    return Promise.all(
+      entry.provider.uses.map(async alias => {
+        const dependency = entry.definition.dependencies[alias]
+        return dependencyPlan(
+          { dependencies: { [alias]: dependency } },
+          await inventory(dependency.localOnly ? dependencySources(dependency) : undefined),
+          this.satisfies
+        )[0]
+      })
+    )
+  }
+
+  async catalog({ providerId, metadataOnly = false } = {}) {
+    const inventories = new Map()
+    const inventory = sources => {
+      const key = JSON.stringify(sources ?? null)
+      if (!inventories.has(key)) inventories.set(key, this.inventory(sources))
+      return inventories.get(key)
     }
     return Promise.all(
-      [...this.entries.values()].map(async entry => {
-        if (inventoryError && entry.provider.uses.length) {
-          return {
+      [...this.entries.values()]
+        .filter(entry => !providerId || entry.id === providerId)
+        .map(async entry => {
+          const descriptor = {
             ...entry.provider,
             id: entry.id,
             packageName: entry.definition.packageName,
-            dependencies: Object.entries(entry.definition.dependencies)
-              .filter(([alias]) => entry.provider.uses.includes(alias))
-              .map(([alias, dependency]) => ({
+          }
+          if (metadataOnly) {
+            return { ...descriptor, dependencies: [], availability: { status: 'unchecked' } }
+          }
+          let dependencies
+          try {
+            dependencies = await this.readDependencies(inventory, entry)
+          } catch {
+            return {
+              ...descriptor,
+              dependencies: entry.provider.uses.map(alias => ({
                 alias,
-                ...dependency,
+                ...entry.definition.dependencies[alias],
                 status: 'unavailable',
                 resolved: null,
               })),
-            availability: { status: 'dependency_unavailable' },
+              availability: { status: 'dependency_unavailable' },
+            }
           }
-        }
-        const dependencies = dependencyPlan(entry.definition, inventory, this.satisfies).filter(
-          item => entry.provider.uses.includes(item.alias)
-        )
-        const blocked = dependencies.find(item => item.status !== 'ready')
-        let availability = { status: `dependency_${blocked?.status}` }
-        if (!blocked) {
-          try {
-            availability = await entry.implementation.check(this.contextFor(entry, dependencies))
-          } catch (error) {
-            availability = { status: 'error', code: error.code ?? 'connection_failed' }
+          const blocked = dependencies.find(item => item.status !== 'ready')
+          let availability = { status: `dependency_${blocked?.status}` }
+          if (!blocked) {
+            try {
+              availability = await entry.implementation.check(this.contextFor(entry, dependencies))
+            } catch (error) {
+              availability = { status: 'error', code: error.code ?? 'connection_failed' }
+            }
           }
-        }
-        return {
-          ...entry.provider,
-          id: entry.id,
-          packageName: entry.definition.packageName,
-          dependencies,
-          authTarget: availability.authTarget ?? entry.provider.authTarget,
-          availability: {
-            status: availability.status,
-            ...(availability.code ? { code: availability.code } : {}),
-            ...(availability.status === 'ready' &&
-              Object.fromEntries(
-                ['profile', 'accountId', 'accountName', 'organizationName']
-                  .map(key => [key, availability[key]])
-                  .filter(([, value]) => typeof value === 'string' && value.length <= 512)
-              )),
-          },
-        }
-      })
+          return {
+            ...descriptor,
+            dependencies,
+            authTarget: availability.authTarget ?? entry.provider.authTarget,
+            availability: {
+              status: availability.status,
+              ...(availability.code ? { code: availability.code } : {}),
+              ...(availability.status === 'ready' &&
+                Object.fromEntries(
+                  ['profile', 'accountId', 'accountName', 'organizationName']
+                    .map(key => [key, availability[key]])
+                    .filter(([, value]) => typeof value === 'string' && value.length <= 512)
+                )),
+            },
+          }
+        })
     )
   }
 
@@ -480,11 +498,11 @@ export class ConnectionRegistry {
           ? 'This provider does not support connection actions'
           : 'This provider does not support source reads'
       )
-    const dependencies = dependencyPlan(
-      entry.definition,
-      entry.provider.uses.length ? await this.inventory() : [],
-      this.satisfies
-    ).filter(item => entry.provider.uses.includes(item.alias))
+    let sharedInventory
+    const dependencies = await this.readDependencies(
+      sources => (sources ? this.inventory(sources) : (sharedInventory ??= this.inventory())),
+      entry
+    )
     const blocked = dependencies.find(item => item.status !== 'ready')
     if (blocked)
       throw new ConnectionError(
