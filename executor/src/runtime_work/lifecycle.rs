@@ -80,6 +80,9 @@ pub(crate) fn settle_native_execution_at(
     state.execution_outcome = Some(outcome.into());
     state.updated_at = completed_at;
     state.completed_at = Some(state.updated_at);
+    if outcome == "cancelled" && link.interaction_status.as_deref() == Some("waitingForUserInput") {
+        link.interaction_status = None;
+    }
     project_native_execution(link, &state);
 }
 
