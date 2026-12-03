@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use brz_mysql::Mysql;
 
-use super::components::{StringItems, components, interface_object, plugin_interface};
+use super::components::{StringItems, catalog_scan, interface_object, plugin_interface};
 use super::db::{
     DeviceInstallationRow, InstalledKindRow, NamespaceRow, PluginReleaseRow, PluginRow,
     ResourceMemberRow, UserRepository, UserRow,
@@ -302,6 +302,7 @@ fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceItem {
             .is_none_or(|release_id| release_id != release.id)
             || device_row.is_some_and(|row| row.actual_release_id != release.id));
     let interface = interface_object(plugin, release).map(plugin_interface);
+    let (components, connection_bundle) = catalog_scan(&release.scan_report_json.0);
     MarketplaceItem {
         id: plugin.id,
         catalog_namespace: plugin.catalog_namespace.clone(),
@@ -331,7 +332,7 @@ fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceItem {
         },
         source_type: "marketplace".to_owned(),
         interface,
-        components: components(&release.scan_report_json.0),
+        components,
         manifest: release.manifest_json.0.to_raw_value(),
         owner_user_id: plugin.owner_user_id,
         owner_display_name: owner
@@ -351,6 +352,7 @@ fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceItem {
             })
             .count() as i64,
         latest_release_id: Some(release.id),
+        connection_release_sha256: connection_bundle.then(|| release.sha256.clone()),
         listing_type: plugin.listing_type.clone(),
         origin: "market".to_owned(),
         source_provider: source_provider(plugin).to_owned(),
@@ -800,6 +802,35 @@ mod tests {
             source_commit_sha: String::new(),
             created_at: epoch(),
             published_at: epoch(),
+        }
+    }
+
+    #[test]
+    fn the_catalog_returns_the_confirmable_digest_only_for_connection_bundles() {
+        let plugin = plugin("personal", 5);
+        let mut release = release();
+        release.sha256 = "1".repeat(64);
+        for connection_bundle in [false, true] {
+            release.scan_report_json = brz_mysql::Json(OpaqueJson::from(
+                serde_json::json!({"connectionBundle": connection_bundle}),
+            ));
+            let item = marketplace_item(MarketplaceItemInput {
+                plugin: &plugin,
+                release: &release,
+                user_id: Some(5),
+                device_id: None,
+                device_row: None,
+                installed: None,
+                owner: None,
+                grants: &[],
+                external_entity_types: &HashSet::new(),
+            });
+            let encoded = serde_json::to_value(item).unwrap();
+            assert_eq!(encoded["latestReleaseId"], 7);
+            assert_eq!(
+                encoded["connectionReleaseSha256"].as_str(),
+                connection_bundle.then_some(release.sha256.as_str())
+            );
         }
     }
 

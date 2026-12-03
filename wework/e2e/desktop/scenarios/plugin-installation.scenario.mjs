@@ -18,6 +18,7 @@ import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 import { signInDesktopCloud } from '../modules/desktop-cloud-login.mjs'
 import { createZipFixture } from '../modules/zip-fixtures.mjs'
 import { verifyAccountConnectionRelease } from '../modules/account-connection-release.mjs'
+import { prepareCloudConnectionExecutor } from '../modules/stand-in-cloud-dingtalk.mjs'
 import {
   accountPlugin,
   openPlugin,
@@ -126,6 +127,7 @@ export function createDesktopScenario(options) {
   const installedDeletion = {}
   return {
     ...toggle,
+    prepareRemoteExecutor: binary => prepareCloudConnectionExecutor(binary, resultDir),
     appEnvironment: {
       ...toggle.appEnvironment,
       WEWORK_E2E_OPEN_DIALOG_PATH: authorPluginImportPath,
