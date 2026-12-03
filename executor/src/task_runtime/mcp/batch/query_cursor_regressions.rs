@@ -40,7 +40,15 @@ async fn catalog_preserves_local_projects_when_the_account_is_unavailable() {
 
     let result = discover(&runtime, &context, &json!({})).await.unwrap();
 
-    assert_eq!(result["items"][0]["space"]["space_id"], project.id);
+    let items = result["items"].as_array().unwrap();
+    assert!(items.iter().any(|item| {
+        item["space"]
+            == json!({
+                "project_store": "local",
+                "space_id": project.id,
+                "device_id": "catalog-without-runtime",
+            })
+    }));
     assert_eq!(
         result["coverage"],
         json!({
