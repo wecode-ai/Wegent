@@ -261,21 +261,26 @@ fn main() {
                 Some("scoped-group")
             );
             assert_eq!(
-                option(&arguments, "--ref-msg-id"),
-                Some("welcome-launch-handbook")
-            );
-            assert_eq!(
                 option(&arguments, "--ref-sender"),
                 Some("fixture-colleague")
             );
-            assert_eq!(
+            match (
+                option(&arguments, "--ref-msg-id"),
                 option(&arguments, "--text"),
-                Some("根据《产品客服手册》v3 第 2 节，本次验收窗口是 18:00。")
-            );
-            (
-                r#"{"success":true,"result":{"openMessageId":"welcome-handbook-reply"}}"#,
-                0,
-            )
+            ) {
+                (
+                    Some("welcome-launch-handbook"),
+                    Some("根据《产品客服手册》v3 第 2 节，本次验收窗口是 18:00。"),
+                ) => (
+                    r#"{"success":true,"result":{"openMessageId":"welcome-handbook-reply"}}"#,
+                    0,
+                ),
+                (Some("welcome-launch-rule-v2"), Some("版本 v2.0 已就绪。")) => (
+                    r#"{"success":true,"result":{"openMessageId":"welcome-rule-v2-reply"}}"#,
+                    0,
+                ),
+                other => panic!("Unexpected handbook fixture reply arguments: {other:?}"),
+            }
         }
         ["chat", "message", "reply" | "send" | "send-by-bot", ..] => {
             record("send");
