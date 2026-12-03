@@ -171,7 +171,9 @@ test.describe('Provider-native binding state and contracts', () => {
 
     await page.getByTestId('continue-connector-request').click()
     await expect(
-      page.getByText(/请先完成所需连接器的授权|Authorize the requested connectors/)
+      page.getByText(
+        /^(?:请先完成所需连接器的授权，再继续本次请求。|Authorize the requested connectors before continuing\.)$/
+      )
     ).toBeVisible({ timeout: 5_000 })
     await page.reload({ waitUntil: 'domcontentloaded' })
     await expect(action).toHaveAttribute('href', href, { timeout: 5_000 })
