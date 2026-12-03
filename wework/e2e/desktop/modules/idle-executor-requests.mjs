@@ -15,6 +15,7 @@ const BOOTSTRAP_REQUESTS = new Set([
   'executor.plugins.personal.list',
   'executor.plugins.store.list',
   'executor.plugins.links.list',
+  'executor.plugins.image.read',
   'executor.codex_home.config.read',
   'codex.app_server_request',
   'device.execute_command',
@@ -54,6 +55,11 @@ export function summarizeExecutorTraffic(events) {
       assert.equal(typeof body?.method, 'string', 'Executor RPC method is missing')
       method = body.method
       params = body.params ?? {}
+    } else if (
+      path === `${EXECUTOR_PATH}/plugin-image` &&
+      (request.method === 'GET' || request.method === 'HEAD')
+    ) {
+      method = 'executor.plugins.image.read'
     } else {
       assert.ok(
         [EXECUTOR_PATH, `${EXECUTOR_PATH}/events`].includes(path),

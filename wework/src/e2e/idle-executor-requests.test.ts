@@ -59,10 +59,16 @@ test('real traffic summary excludes pre-navigation requests and never retains se
     { method: 'Network.responseReceived', params: { requestId: 'rpc', response: { status: 200 } } },
     request('describe', 4, '/wework/executor/v1'),
     { method: 'Network.loadingFailed', params: { requestId: 'describe' } },
+    request('icon', 5, '/wework/executor/v1/plugin-image', { method: 'GET' }),
+    {
+      method: 'Network.responseReceived',
+      params: { requestId: 'icon', response: { status: 200 } },
+    },
   ]
   assert.deepEqual(summarizeExecutorTraffic(events), [
     row('runtime.tasks.list', 3, { pendingOnly: true, preferCached: true }),
     row('executor.describe', 4, { status: undefined, failed: true }),
+    row('executor.plugins.image.read', 5),
   ])
   assert.doesNotMatch(
     JSON.stringify(summarizeExecutorTraffic(events)),
@@ -74,6 +80,7 @@ test('real traffic summary excludes pre-navigation requests and never retains se
 test('idle contract retains pending discovery and identity fences in both native window states', () => {
   assertIdleExecutorTraffic(fixture(), windows)
   assertIdleExecutorTraffic([...fixture(), row('runtime.codex.models.list', 1200)], windows)
+  assertIdleExecutorTraffic([...fixture(), row('executor.plugins.image.read')], windows)
 })
 
 test('malformed RPCs and unclassified routes fail without printing request contents', () => {
@@ -120,6 +127,7 @@ test('idle contract rejects full catalogs, unknown task work, failures and missi
   for (const extra of [
     row('runtime.tasks.list', 1200),
     row('runtime.tasks.create', 1200),
+    row('executor.plugins.image.read', 500, { status: 500 }),
     row('executor.describe', 1200, { status: 500 }),
     row('executor.describe', 1200, { failed: true }),
   ])

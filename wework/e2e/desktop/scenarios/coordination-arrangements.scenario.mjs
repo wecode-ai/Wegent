@@ -197,6 +197,29 @@ export function createDesktopScenario({
         control,
         'arrangements-03-recurring-recovered-in-original-history.png'
       )
+      // Execution receipts can settle before the primary turn finishes reporting their results.
+      await until(
+        async () => {
+          const { running, messages } = await rpc(control, 'runtime.tasks.transcript', {
+            taskId: `stand-in-chat-${USER}-primary`,
+          })
+          const reportedTaskIds = runs
+            .filter(run =>
+              messages.some(
+                message =>
+                  message.role === 'assistant' &&
+                  typeof message.content === 'string' &&
+                  message.content.includes(
+                    `任务 ${run.coordination.taskId}（done）：已完成安排的工作。`
+                  )
+              )
+            )
+            .map(run => run.coordination.taskId)
+          return { running, reportedTaskIds }
+        },
+        result => result.running === false && result.reportedTaskIds.length === runs.length,
+        'The primary conversation must finish reporting both arrangement results before restart'
+      )
       await restartDesktopApp({
         afterStop: async () => {
           const state = JSON.parse(await readFile(path, 'utf8'))
