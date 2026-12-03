@@ -425,6 +425,7 @@ export function StandInConnectionSettings({
                 <ConnectionProviderStatus
                   provider={provider}
                   disabled={disabled || loading}
+                  installing={matches && state.installing}
                   onInstall={() => void install(provider)}
                 />
                 {provider.id === EMAIL_PROVIDER ? (
@@ -565,10 +566,12 @@ export function StandInConnectionSettings({
 function ConnectionProviderStatus({
   provider,
   disabled,
+  installing,
   onInstall,
 }: {
   provider: ConnectionProviderDescriptor
   disabled: boolean
+  installing: boolean
   onInstall(): void
 }) {
   const { t } = useTranslation('common')
@@ -588,11 +591,15 @@ function ConnectionProviderStatus({
           variant="unstyled"
           type="button"
           data-testid={`stand-in-install-dependencies-${provider.id}`}
-          disabled={disabled}
+          disabled={disabled || installing}
           onClick={onInstall}
           className="min-h-11 min-w-11 px-2 text-sm underline md:min-h-9"
         >
-          {t('standIn.workspace.install_dependencies')}
+          {t(
+            installing
+              ? 'standIn.workspace.installing_dependencies'
+              : 'standIn.workspace.install_dependencies'
+          )}
         </ControlButton>
       )}
     </>

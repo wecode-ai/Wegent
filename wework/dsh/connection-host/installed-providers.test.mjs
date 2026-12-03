@@ -53,6 +53,18 @@ test('lists disabled installed connection manifests without running their entryp
       ),
       [{ packageName: '@test/mail', id: 'active' }]
     )
+    const unrelated = join(root, 'node_modules', '@test', 'broken')
+    await mkdir(unrelated, { recursive: true })
+    await writeFile(join(unrelated, 'package.json'), '{')
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ dependencies: { '@test/broken': '1.0.0', '@test/mail': '1.0.0' } })
+    )
+    const selected = await installedProviders(root, [], parseConnections, '@test/mail/inbox')
+    assert.deepEqual(
+      selected.map(item => item.id),
+      ['@test/mail/inbox']
+    )
   } finally {
     await rm(home, { recursive: true, force: true })
   }

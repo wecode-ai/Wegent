@@ -182,6 +182,24 @@ pub fn read_active_codex_plugin_root(
         .map_err(|error| format!("Failed to read active Codex plugin root: {error}"))
 }
 
+/// Validate an already-selected version without scanning retained versions.
+pub fn read_codex_plugin_cache_version(
+    codex_home: &Path,
+    marketplace: &str,
+    name: &str,
+    version: &str,
+) -> Result<Option<CachedCodexPlugin>, String> {
+    let Some(root) = native_cache_directory(
+        codex_home,
+        &["plugins", "cache", marketplace, name, version],
+    )?
+    else {
+        return Ok(None);
+    };
+    let root = root.canonicalize().map_err(|error| error.to_string())?;
+    Ok(validate_codex_package(root, marketplace, name))
+}
+
 fn native_cache_directory(codex_home: &Path, segments: &[&str]) -> Result<Option<PathBuf>, String> {
     if segments
         .iter()
@@ -224,24 +242,31 @@ fn selected_codex_package(
     marketplace: &str,
     name: &str,
 ) -> io::Result<Option<CachedCodexPlugin>> {
-    Ok(selected_codex_plugin_root(path)?.and_then(|root| {
-        let path = [".codex-plugin/plugin.json", ".claude-plugin/plugin.json"]
-            .into_iter()
-            .map(|relative| root.join(relative))
-            .find(|path| path.is_file())?;
-        if !path.canonicalize().ok()?.starts_with(&root) {
-            return None;
+    Ok(selected_codex_plugin_root(path)?
+        .and_then(|root| validate_codex_package(root, marketplace, name)))
+}
+
+fn validate_codex_package(
+    root: PathBuf,
+    marketplace: &str,
+    name: &str,
+) -> Option<CachedCodexPlugin> {
+    let path = [".codex-plugin/plugin.json", ".claude-plugin/plugin.json"]
+        .into_iter()
+        .map(|relative| root.join(relative))
+        .find(|path| path.is_file())?;
+    if !path.canonicalize().ok()?.starts_with(&root) {
+        return None;
+    }
+    let manifest = read_json_file(&path, 1024 * 1024).ok()?;
+    let matches = manifest["name"].as_str().is_some_and(|manifest_name| {
+        if marketplace == "wework-personal" {
+            super::capabilities::personal_manifest_name_matches_slug(manifest_name, name)
+        } else {
+            manifest_name == name
         }
-        let manifest = read_json_file(&path, 1024 * 1024).ok()?;
-        let matches = manifest["name"].as_str().is_some_and(|manifest_name| {
-            if marketplace == "wework-personal" {
-                super::capabilities::personal_manifest_name_matches_slug(manifest_name, name)
-            } else {
-                manifest_name == name
-            }
-        });
-        matches.then_some(CachedCodexPlugin { root, manifest })
-    }))
+    });
+    matches.then_some(CachedCodexPlugin { root, manifest })
 }
 
 pub fn cache_matches_source(source: &Path, cache: &Path) -> Result<bool, String> {

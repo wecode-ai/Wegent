@@ -24,7 +24,13 @@ pub(super) async fn read(
             super::connection_mcp::request(client.clone(), payload).await
         }
         "runtime.connections.cli" => {
-            super::connection_cli::request(client, payload, grant["cliReadTools"].clone()).await
+            super::connection_cli::request(
+                client,
+                payload,
+                grant["cliReadTools"].clone(),
+                grant["localOnly"] == true,
+            )
+            .await
         }
         _ => Err(AppIpcError::new(
             "permission_denied",

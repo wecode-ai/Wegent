@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { satisfies } from 'semver'
-import { parseConnections } from '../plugin-runtime/connections.js'
+import { ConnectionRegistry, parseConnections } from '../plugin-runtime/connections.js'
 import { connectionTools } from '../plugin-runtime/connection-tools.js'
 
 test('DingTalk owns clarification channels and exposes verified self-conversation identity', async () => {
@@ -66,38 +66,61 @@ test('DingTalk declares its bounded read operations against its exact dependency
   assert.equal(declaration.operations.listDirectConversation.parameters.peer, '--open-dingtalk-id')
   assert.equal(declaration.toolId, 'dws')
   assert.equal(declaration.connectorSlug, undefined)
+  manifest.wework.connections.providers[0].mcpReadTools = {
+    dingtalk: [{ server: 'dingtalk', tool: 'read' }],
+  }
+  assert.throws(() => parseConnections(manifest), /Local-only dependencies use CLI tools/)
 })
 
-test('DingTalk CLI reads bind to the actual declared installed marketplace', async () => {
-  const { readFile } = await import('node:fs/promises')
-  const definition = parseConnections(
-    JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'))
-  )
+test('DingTalk discovery and CLI reads use the local declared installation', async () => {
   for (const marketplaceId of ['wegent', 'wework']) {
     const source = { marketplaceId, pluginId: `dingtalk@${marketplaceId}` }
     const calls = []
-    const tools = connectionTools(
+    const inventory = async sources => {
+      assert.ok(sources?.some(candidate => candidate.pluginId === source.pluginId))
+      return [{ ...source, name: 'dingtalk', installed: true, enabled: true, version: '0.2.2' }]
+    }
+    const registry = new ConnectionRegistry({
+      inventory,
+      satisfies,
+      context: identity =>
+        connectionTools(
+          identity,
+          { inventory },
+          async (method, params) => {
+            calls.push({ method, params })
+            return { success: true, currentProfile: 'existing-account' }
+          },
+          satisfies
+        ),
+    })
+    const dispose = await registry.register(
+      { effect() {} },
+      new URL('./package.json', import.meta.url),
       {
-        providerId: '@wegent/dsh-connection-dingtalk/dingtalk',
-        signal: new AbortController().signal,
-        dependencies: [{ alias: 'dingtalk', ...definition.dependencies.dingtalk }],
-      },
-      {
-        inventory: async () => [
-          { ...source, name: 'dingtalk', installed: true, enabled: true, version: '0.2.2' },
-        ],
-      },
-      async (method, params) => {
-        calls.push({ method, params })
-        return { success: true, currentProfile: 'existing-account' }
-      },
-      satisfies
+        dingtalk: {
+          check: async ctx => {
+            const result = await ctx.cli.callTool('dingtalk', { tool: 'listProfiles' })
+            return { status: 'ready', profile: result.currentProfile }
+          },
+          listResources() {},
+          validate() {},
+          initialize() {},
+          collect() {},
+          readSource() {},
+        },
+      }
     )
-    assert.equal(
-      (await tools.cli.callTool('dingtalk', { tool: 'listProfiles' })).currentProfile,
-      'existing-account'
-    )
-    assert.deepEqual(calls[0].params.source, source)
-    assert.equal(calls[0].params.expectedVersion, '0.2.2')
+    try {
+      const [metadata] = await registry.catalog({ metadataOnly: true })
+      assert.equal(metadata.availability.status, 'unchecked')
+      assert.equal(calls.length, 0)
+      const [provider] = await registry.catalog({ providerId: metadata.id })
+      assert.equal(provider.availability.profile, 'existing-account')
+      assert.deepEqual(calls[0].params.source, source)
+      assert.equal(calls[0].params.expectedVersion, '0.2.2')
+    } finally {
+      dispose()
+    }
   }
 })

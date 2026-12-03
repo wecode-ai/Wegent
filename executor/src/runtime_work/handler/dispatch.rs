@@ -197,12 +197,14 @@ impl RuntimeWorkRpcHandler {
                 super::super::local_connector_auth::gitlab_cli::target(&payload)
             }),
             "runtime.connections.dependencies.inventory" => boxed_rpc(move || async move {
-                {
-                    self.handle_codex_app_server_rpc(
-                        json!({"method":"plugin/installed","params":{"cwds":[]}}),
-                    )
-                    .await
+                if let Some(sources) = payload.get("localSources") {
+                    return super::super::connection_dependencies::local_inventory(sources.clone())
+                        .await;
                 }
+                self.handle_codex_app_server_rpc(
+                    json!({"method":"plugin/installed","params":{"cwds":[]}}),
+                )
+                .await
             }),
             "runtime.connections.resources" => boxed_rpc(move || async move {
                 {
@@ -247,6 +249,7 @@ impl RuntimeWorkRpcHandler {
                         &self.codex_app_server,
                         payload,
                         declaration["cliReadTools"].clone(),
+                        declaration["localOnly"] == true,
                     )
                     .await
                 }

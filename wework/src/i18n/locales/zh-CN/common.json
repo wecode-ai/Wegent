@@ -6500,6 +6500,7 @@
       "connection_status_dependency_disabled": "依赖插件已停用",
       "connection_status_dependency_incompatible": "依赖插件版本不兼容",
       "install_dependencies": "安装所需插件",
+      "installing_dependencies": "正在安装插件…",
       "connection_retry": "刷新连接",
       "source_connections": "已连接 {{count}} 个工作来源",
       "connect_source": "连接{{name}}",

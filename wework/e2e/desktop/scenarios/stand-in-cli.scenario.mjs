@@ -55,6 +55,15 @@ export function createDesktopScenario(options) {
     diagnostics: () => ({ directRecovery: recovery.diagnostics() }),
     async verify(control) {
       await dingtalk.install(control)
+      const providerId = '@wegent/dsh-connection-dingtalk/dingtalk'
+      const directory = await requestExecutor(
+        control,
+        'runtime.connections.catalog',
+        { metadataOnly: true },
+        uiTimeoutMs
+      )
+      const listed = directory.items.find(item => item.id === providerId)
+      assert.equal(listed?.availability.status, 'unchecked', 'List DingTalk before checking auth')
       // The first catalog request initializes the connection dependency inventory.
       // Keep ordinary permission checks and the warm recovery request on the UI budget.
       const catalog = await requestExecutor(
@@ -63,9 +72,7 @@ export function createDesktopScenario(options) {
         {},
         workbenchReadyTimeoutMs
       )
-      const provider = catalog.items.find(
-        item => item.id === '@wegent/dsh-connection-dingtalk/dingtalk'
-      )
+      const provider = catalog.items.find(item => item.id === providerId)
       assert.ok(provider)
       const declaration = provider.cliReadTools.dingtalk
       assert.deepEqual(Object.keys(declaration.operations).sort(), [
@@ -95,7 +102,6 @@ export function createDesktopScenario(options) {
         })
         return response.json()
       }
-      const providerId = provider.id
       const authTarget = provider.authTarget
       // Exercise the real CLI, provider and catalog boundaries with the profile
       // still present while its token is no longer refreshable.

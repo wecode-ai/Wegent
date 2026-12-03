@@ -129,17 +129,21 @@ export function createConnectionSettingsModel(
   let scopeTitle: string | null = null
   let scheduleDirty = false
   let emailDirty = false
-  let installing = false
+  let installation: { providerId: string } | undefined
   let mutationError: string | null = null
   const listeners = new Set<() => void>()
-  function createCatalog(owner: ConnectionSettingsInput) {
+  function createCatalog(owner: ConnectionSettingsInput, selectedView: string | null) {
+    const query =
+      selectedView && selectedView !== 'projects' && selectedView !== 'time'
+        ? { providerId: selectedView }
+        : { metadataOnly: true }
     return createAsyncResource(
-      JSON.stringify(['connection-providers', owner.deviceId, owner.locale]),
+      JSON.stringify(['connection-providers', owner.deviceId, owner.locale, query]),
       async () => {
         if (!owner.api) return []
         try {
           const result = await raceWithTimeout(
-            owner.api.connectionProviders(owner.deviceId),
+            owner.api.connectionProviders(owner.deviceId, query),
             15_000,
             () => Object.assign(new Error('App catalog timed out'), { code: 'app_catalog_timeout' })
           )
@@ -152,7 +156,7 @@ export function createConnectionSettingsModel(
       { refreshOnSubscribe: true }
     )
   }
-  let catalog = createCatalog(input)
+  let catalog = createCatalog(input, view)
   let stopCatalog: (() => void) | undefined
   function readSnapshot() {
     const query = catalog.getSnapshot()
@@ -173,9 +177,10 @@ export function createConnectionSettingsModel(
       api: input.api,
       deviceId: input.deviceId,
       locale: input.locale,
+      installing: Boolean(installation),
       loading:
         view !== 'time' &&
-        (installing ||
+        (installation?.providerId === view ||
           Boolean(input.api && (query.status === 'idle' || query.status === 'loading'))),
       error:
         view === 'time'
@@ -222,6 +227,12 @@ export function createConnectionSettingsModel(
       stopCatalog = undefined
     } else if (!stopCatalog) stopCatalog = catalog.subscribe(publish)
   }
+  function resetCatalog(owner: ConnectionSettingsInput) {
+    stopCatalog?.()
+    stopCatalog = undefined
+    catalog = createCatalog(owner, view)
+    mutationError = null
+  }
   const reload = () => {
     mutationError = null
     if (view !== 'time' && input.api) void catalog.reload()
@@ -233,11 +244,8 @@ export function createConnectionSettingsModel(
       const changed =
         input.api !== next.api || input.deviceId !== next.deviceId || input.locale !== next.locale
       if (changed) {
-        stopCatalog?.()
-        stopCatalog = undefined
-        catalog = createCatalog(next)
-        mutationError = null
-        installing = false
+        if (input.api !== next.api || input.deviceId !== next.deviceId) installation = undefined
+        resetCatalog(next)
       }
       input = next
       listeners.add(listener)
@@ -260,6 +268,7 @@ export function createConnectionSettingsModel(
       if (next === view) return
       view = next
       scopeTitle = null
+      resetCatalog(input)
       observeCatalog()
       publish()
     },
@@ -281,9 +290,9 @@ export function createConnectionSettingsModel(
     reload,
     async install(item: ConnectionProviderDescriptor) {
       const owner = input
-      const source = catalog
-      if (!owner.api || installing) return
-      installing = true
+      if (!owner.api || installation) return
+      const job = { providerId: item.id }
+      installation = job
       mutationError = null
       publish()
       try {
@@ -294,12 +303,13 @@ export function createConnectionSettingsModel(
             .filter(dependency => dependency.status === 'missing')
             .map(dependency => dependency.alias)
         )
-        if (catalog === source && listeners.size) void catalog.reload()
+        if (installation === job && listeners.size && view !== 'time') void catalog.reload()
       } catch (cause) {
-        if (catalog === source && listeners.size) mutationError = getStandInErrorMessage(cause)
+        if (installation === job && view === job.providerId)
+          mutationError = getStandInErrorMessage(cause)
       } finally {
-        if (catalog === source) {
-          installing = false
+        if (installation === job) {
+          installation = undefined
           publish()
         }
       }

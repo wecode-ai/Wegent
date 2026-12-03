@@ -32,6 +32,10 @@ pub(super) fn declarations(manifests: &[Value]) -> Result<Vec<Value>, AppIpcErro
                 if dependency["kind"] != "codexPlugin" {
                     return Err(invalid());
                 }
+                if dependency["localOnly"] == true && provider["mcpReadTools"].get(alias).is_some()
+                {
+                    return Err(invalid());
+                }
                 for source in std::iter::once(&dependency["source"]).chain(
                     dependency["alternateSources"]
                         .as_array()
@@ -55,7 +59,7 @@ pub(super) fn declarations(manifests: &[Value]) -> Result<Vec<Value>, AppIpcErro
                     )) {
                         return Err(invalid());
                     }
-                    references.push(json!({"providerId":provider_id,"alias":alias,"marketplaceId":marketplace,"pluginId":plugin,"version":dependency["version"].as_str().unwrap_or("*"),"readTools":provider["mcpReadTools"].get(alias).cloned().unwrap_or(json!([])),"cliReadTools":provider["cliReadTools"].get(alias).cloned().unwrap_or(Value::Null)}));
+                    references.push(json!({"providerId":provider_id,"alias":alias,"marketplaceId":marketplace,"pluginId":plugin,"version":dependency["version"].as_str().unwrap_or("*"),"localOnly":dependency["localOnly"] == true,"readTools":provider["mcpReadTools"].get(alias).cloned().unwrap_or(json!([])),"cliReadTools":provider["cliReadTools"].get(alias).cloned().unwrap_or(Value::Null)}));
                 }
             }
         }

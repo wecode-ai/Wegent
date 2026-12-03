@@ -27,7 +27,7 @@ export async function apply(ctx) {
   const dependencies = new ConnectionDependencies(
     (method, params) =>
       method === 'plugin/installed'
-        ? client.request('runtime.connections.dependencies.inventory', {})
+        ? client.request('runtime.connections.dependencies.inventory', params)
         : client.request('runtime.codex.app_server.request', { method, params }),
     satisfies
   )
@@ -70,8 +70,9 @@ export async function apply(ctx) {
             return {
               items: await installedProviders(
                 ctx.profileContext.dir,
-                await registry.catalog(),
-                parseConnections
+                await registry.catalog(body.input),
+                parseConnections,
+                body.input?.providerId
               ),
             }
           }

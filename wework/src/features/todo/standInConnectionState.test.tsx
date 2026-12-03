@@ -18,7 +18,11 @@ import {
   type StandInConnectionNavigationHandle,
 } from './StandInConnectionSettings'
 import { createGitConnectionsModel } from './standInGitConnectionsModel'
-import { hasConnectionDraft, rebaseConnectionDraft } from './standInConnectionSettingsModel'
+import {
+  createConnectionSettingsModel,
+  hasConnectionDraft,
+  rebaseConnectionDraft,
+} from './standInConnectionSettingsModel'
 import { useStandInInbox } from './useStandInInbox'
 import { useStandInInstance } from './useStandInInstance'
 import { createStandInInstanceSource } from './standInInstanceSource'
@@ -28,6 +32,54 @@ import { newStandInRole } from '@/api/personalStandIn'
 
 const devices: DeviceInfo[] = []
 const account = { userId: 1, backendUrl: 'https://current.example/api' }
+
+it('refreshes a reopened connection when its dependency installation finishes', async () => {
+  const provider = {
+    id: 'connection/dingtalk',
+    displayName: 'DingTalk',
+    resourceKinds: [],
+    dependencies: [{ alias: 'dingtalk', status: 'missing' }],
+    availability: { status: 'dependency_missing' },
+  }
+  let installed = false
+  let finishInstallation!: () => void
+  const install = new Promise<void>(resolve => {
+    finishInstallation = () => {
+      installed = true
+      resolve()
+    }
+  })
+  const input = {
+    deviceId: 'local',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+    api: {
+      connectionProviders: async () => ({
+        items: [installed ? { ...provider, availability: { status: 'ready' } } : provider],
+      }),
+      installConnectionDependencies: () => install,
+    } as StandInExecutorApi,
+  }
+  const model = createConnectionSettingsModel(input, false)
+  const unsubscribe = model.subscribe(() => {}, input)
+  try {
+    model.setView(provider.id)
+    const pending = model.install(provider)
+    model.setView('connection/other')
+    expect(model.getSnapshot().installing).toBe(true)
+    model.setView(null)
+    model.setView(provider.id)
+    await waitFor(() => expect(model.getSnapshot().providers[0]).toEqual(provider))
+    finishInstallation()
+    await pending
+    expect(model.getSnapshot().installing).toBe(false)
+    await waitFor(() => expect(model.getSnapshot().providers[0]?.availability.status).toBe('ready'))
+  } finally {
+    unsubscribe()
+  }
+})
 
 const cloudDevice = (id: string, status: DeviceInfo['status'] = 'online'): DeviceInfo =>
   ({

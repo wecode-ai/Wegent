@@ -19,6 +19,7 @@
       "dependencies": {
         "dingtalk": {
           "kind": "codexPlugin",
+          "localOnly": true,
           "source": {
             "marketplaceId": "wework",
             "pluginId": "dingtalk@wework"

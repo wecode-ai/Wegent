@@ -76,6 +76,11 @@ export interface ConnectionProviderDescriptor {
   }>
 }
 
+export interface ConnectionCatalogQuery {
+  providerId?: string
+  metadataOnly?: boolean
+}
+
 export interface ConnectionReadinessIdentity {
   profile: string
   accountId: string
@@ -453,7 +458,10 @@ export interface StandInExecutorApi {
   ): Promise<void>
   telemetryFacts(userId: number, deviceId: string): Promise<{ items: StandInTelemetryFact[] }>
   acknowledgeTelemetry(userId: number, deviceId: string, ids: string[]): Promise<void>
-  connectionProviders(deviceId: string): Promise<{ items: ConnectionProviderDescriptor[] }>
+  connectionProviders(
+    deviceId: string,
+    query?: ConnectionCatalogQuery
+  ): Promise<{ items: ConnectionProviderDescriptor[] }>
   connectionReadiness(
     deviceId: string,
     providerId: string,
@@ -773,7 +781,8 @@ export function createStandInExecutorApi(
     acknowledgeTelemetry: async (userId, deviceId, ids) => {
       await request('runtime.stand_in.telemetry.ack', { userId, ids }, deviceId)
     },
-    connectionProviders: deviceId => request('runtime.connections.catalog', {}, deviceId),
+    connectionProviders: (deviceId, query = {}) =>
+      request('runtime.connections.catalog', { ...query }, deviceId),
     connectionReadiness: (deviceId, providerId, profile, sources) =>
       request(
         'runtime.connections.readiness',
@@ -786,7 +795,7 @@ export function createStandInExecutorApi(
         providerId,
         aliases,
         plugins: dependencyPlugins,
-        catalog: () => request('runtime.connections.catalog', {}, deviceId),
+        catalog: () => request('runtime.connections.catalog', { providerId }, deviceId),
         installNative: selected =>
           request(
             'runtime.connections.dependencies.install',
