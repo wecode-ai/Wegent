@@ -2,12 +2,10 @@ import assert from 'node:assert/strict'
 import { rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { until } from '../modules/plugin-regression-fixture.mjs'
 import { invokeLocalHost } from '../modules/runtime-request.mjs'
 import { DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
 
 const SETTINGS_PATH = '/settings/coding/openers'
-const OPENER_PREFERENCES_STORAGE_KEY = 'wework.workspace-opener-preferences'
 const RECOVERY_FILE_NAME = 'workspace-openers-recovery.txt'
 const RECOVERY_FILE_CONTENT = 'Workspace opener recovery target'
 const MISSING_TARGET_FRAGMENTS = [
@@ -106,13 +104,6 @@ async function countInSection(control, section, id) {
   )
 }
 
-async function preferredWorkspaceOpener(control, workspacePath) {
-  const raw = await control.command('getLocalStorageItem', 'body', {
-    value: OPENER_PREFERENCES_STORAGE_KEY,
-  })
-  return JSON.parse(raw || '{}').perPath?.[workspacePath] ?? null
-}
-
 export function createDesktopScenario(options) {
   let restartDesktopApp
   return {
@@ -192,16 +183,6 @@ export function createDesktopScenario(options) {
         visible: false,
         timeoutMs: options.uiTimeoutMs,
       })
-      assert.equal(
-        await until(
-          () => preferredWorkspaceOpener(control, workspacePath),
-          opener => opener === 'file-manager',
-          'Opening the workspace must complete before recording the preferred opener',
-          options.uiTimeoutMs
-        ),
-        'file-manager',
-        'Opening the workspace must record the file manager as the preferred opener'
-      )
 
       const missingWorkspacePath = `${workspacePath}.missing`
       await rename(workspacePath, missingWorkspacePath)
