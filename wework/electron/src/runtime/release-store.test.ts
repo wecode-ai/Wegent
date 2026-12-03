@@ -354,3 +354,18 @@ test('cleanup preserves newer plugin data after an incompatible rollback', async
     release.id
   )
 })
+
+test('rollback finalizes activation even when rollback notice I/O fails', async () => {
+  const { store, after, root } = await fixture()
+  await store.activate(after, 'snapshot')
+  const token = (await store.activation())!.token
+  await atomicReleaseWrite(join(root, 'attempted'), token)
+  // Obstruct both reading failure-reason and replacing startup-rollback-notice.json.
+  await mkdir(join(root, 'failure-reason'))
+  await mkdir(join(root, 'startup-rollback-notice.json'))
+
+  expect((await store.rollback({ platform: 'win32' })).id).toBe('before')
+  expect((await store.active())?.id).toBe('before')
+  expect(await store.activation()).toBeNull()
+  await expect(store.startupRollbackNotice('before')).resolves.toBeNull()
+})

@@ -163,18 +163,15 @@ class DeviceService:
         )
 
     @staticmethod
-    async def set_device_offline(user_id: int, device_id: str) -> bool:
-        """Remove device online status from Redis.
+    async def set_device_offline(user_id: int, device_id: str, socket_id: str) -> bool:
+        """Clear only the disconnecting socket's registration."""
+        from app.core.cache import cache_manager
 
-        Args:
-            user_id: Device owner user ID
-            device_id: Device unique identifier
-
-        Returns:
-            True if deleted successfully
-        """
-        provider = DeviceService._get_provider(DeviceType.LOCAL)
-        return await provider.unregister(db=None, user_id=user_id, device_id=device_id)
+        return await cache_manager.delete_unless_json_field_changed(
+            DeviceService.generate_online_key(user_id, device_id),
+            "socket_id",
+            socket_id,
+        )
 
     @staticmethod
     async def update_device_status_in_redis(

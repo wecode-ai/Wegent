@@ -2239,3 +2239,14 @@ button.plugin-market-card-menu:active {
   width: 17px;
   height: 17px;
 }
+
+.sidebar-worklists-viewport[data-show-task-numbers] {
+  counter-reset: sidebar-task;
+}
+
+.sidebar-worklists-viewport[data-show-task-numbers]
+  [data-sidebar-shortcut-task]:not([inert] *, [aria-hidden='true'] *)::before {
+  counter-increment: sidebar-task;
+  content: counter(sidebar-task) / '';
+  @apply mr-1.5 shrink-0 rounded bg-muted px-1 text-xs font-medium tabular-nums text-text-secondary;
+}
