@@ -1059,6 +1059,28 @@ export function createDesktopScenario({
         )
       }
       await verifyUnreachableSourceInitialization(control, readInitialAssistant)
+      await control.command('waitFor', testId('stand-in-instance-stopped'))
+      const deleteStoppedRole = testId(`stand-in-stopped-delete-${role.id}`)
+      await control.command('clickWhenEnabled', deleteStoppedRole)
+      await control.command('clickWhenEnabled', testId('stand-in-role-delete-confirm'))
+      await control.command('waitFor', deleteStoppedRole, { visible: false })
+      await control.command('waitFor', testId('stand-in-instance-stopped'))
+      const afterDeletion = await remoteRpc('runtime.stand_in.personal.get', { userId: USER })
+      assert.equal(afterDeletion.lifecycle.status, 'stopped')
+      assert.equal(
+        afterDeletion.roles.some(row => row.id === role.id),
+        false
+      )
+      const { assistant: afterCloudDeletion } = await readInitialAssistant()
+      assert.equal(
+        afterCloudDeletion.definitions.some(entry => entry.roleId === role.id),
+        false
+      )
+      assert.equal(
+        afterCloudDeletion.definitions.some(entry => entry.roleId === '@primary'),
+        true
+      )
+      assert.equal((await remoteRpc('runtime.tasks.get', { taskId })).success, true)
       await verifyRegularBinding(control, localDevice, localTeam.id)
       const coldStartEvidence = await verifyCloudDeviceKeySyncAndColdStart({
         cloud,
