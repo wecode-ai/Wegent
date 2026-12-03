@@ -1,80 +1,99 @@
 //! Persist ordered receiver bindings independently of intake readiness.
 use super::*;
 use crate::runtime_work::git_connections;
+use crate::runtime_work::handler::git_connections::{CheckedGitRepository, GitReceiverIndex};
+use std::collections::hash_map::Entry;
 
-impl RuntimeWorkRpcHandler {
-    pub(super) async fn poll_ordered_connection_activations(
-        &self,
-        profiles: &[Value],
-    ) -> Result<(), AppIpcError> {
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
-        let mut pending = Vec::new();
-        for settings in profiles {
-            if !settings["lifecycle"]["status"].is_null() {
-                continue;
-            }
-            let user = settings["userId"].as_i64().unwrap_or_default();
-            for role in stand_in_identities(settings) {
-                if !self.stand_in_role_runs_here(&role) {
-                    continue;
-                }
-                for source in pending_ordered_sources(&role) {
-                    pending.push((
-                        user,
-                        role["id"].clone(),
-                        source.clone(),
-                        &settings["version"],
-                    ));
-                }
-            }
+type ReceiverBoundaryKey = (Option<String>, Option<String>, bool);
+
+pub(super) struct OrderedConnectionPass<'a> {
+    receivers: &'a GitReceiverIndex,
+    boundaries: HashMap<ReceiverBoundaryKey, Result<Value, AppIpcError>>,
+    repositories: HashMap<String, Result<CheckedGitRepository, AppIpcError>>,
+}
+
+impl<'a> OrderedConnectionPass<'a> {
+    pub(super) fn new(receivers: &'a GitReceiverIndex) -> Self {
+        Self {
+            receivers,
+            boundaries: HashMap::new(),
+            repositories: HashMap::new(),
         }
-        let store = &store;
-        stream::iter(pending)
-            .for_each_concurrent(4, |(user, role, source, version)| async move {
-                if let Err(error) = self
-                    .reconcile_ordered_connection(store, user, &role, &source, version)
-                    .await
-                {
-                    log_executor_event(
-                        "Stand-in source reconciliation deferred",
-                        &[("code", error.code)],
-                    );
-                }
-            })
-            .await;
-        Ok(())
     }
 
-    async fn reconcile_ordered_connection(
+    async fn git_repository(
+        &mut self,
+        handler: &RuntimeWorkRpcHandler,
+        source: &Value,
+    ) -> Result<&CheckedGitRepository, AppIpcError> {
+        let name = source["name"].as_str().unwrap_or_default();
+        let result = match self.repositories.entry(name.to_owned()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(handler.read_git_binding_repository(source).await),
+        };
+        let repository = result.as_ref().map_err(Clone::clone)?;
+        if source["pendingTakeover"] == true {
+            self.receivers.load(handler).await?;
+        }
+        Ok(repository)
+    }
+
+    async fn boundary(
+        &mut self,
+        handler: &RuntimeWorkRpcHandler,
+        source: &Value,
+    ) -> Result<Value, AppIpcError> {
+        // The caller groups by provider, account and resource. A webhook handoff
+        // and fresh intake can ask the same receiver for different cursors.
+        let key = (
+            source["subscriptionId"].as_str().map(str::to_owned),
+            source["generation"].as_str().map(str::to_owned),
+            source["resumePending"] == true,
+        );
+        if let Some(result) = self.boundaries.get(&key) {
+            return result.clone();
+        }
+        let result = handler.initialize_ordered_connection(source).await;
+        self.boundaries.insert(key, result.clone());
+        result
+    }
+}
+
+impl RuntimeWorkRpcHandler {
+    pub(super) async fn reconcile_ordered_connection(
         &self,
         store: &LocalTaskStore,
         user: i64,
         role_id: &Value,
         pending: &Value,
         version: &Value,
-    ) -> Result<(), AppIpcError> {
+        activation: &mut OrderedConnectionPass<'_>,
+    ) -> Result<Option<Value>, AppIpcError> {
         let needs_binding = source_provider(pending).starts_with(git_connections::PACKAGE)
             && git_connections::uses_webhook(pending)
             && (pending["pendingTakeover"] == true || !pending["subscriptionId"].is_string());
         self.verify_local_stand_in_owner(user)?;
-        let state = read_collection_state(store, user, pending)?;
+        let role = role_id.as_str().unwrap_or_default();
+        let state = store
+            .stand_in_ordered_retry(user, role, pending, version)
+            .map_err(settings_error)?;
         if collection_retry_pending(&state, version) {
-            return Ok(());
+            return Ok(None);
         }
         let mut pending = pending.clone();
         let mut version = version.clone();
         if needs_binding {
             let Some((source, saved_version)) = self
-                .reconcile_git_binding(store, user, role_id, &pending, &version)
+                .reconcile_git_binding(store, user, role_id, &pending, &version, activation)
                 .await?
             else {
-                return Ok(());
+                return Ok(None);
             };
             pending = source;
             version = saved_version;
         }
 
-        let result = self.initialize_ordered_connection(&pending).await;
+        let result = activation.boundary(self, &pending).await;
         self.apply_ordered_boundary_result(store, user, role_id, &pending, &version, result)
             .await
     }
@@ -86,9 +105,11 @@ impl RuntimeWorkRpcHandler {
         role_id: &Value,
         pending: &Value,
         version: &Value,
+        activation: &mut OrderedConnectionPass<'_>,
     ) -> Result<Option<(Value, Value)>, AppIpcError> {
-        let change = match self.read_git_binding_change(pending).await {
-            Ok(change) => change,
+        let receivers = activation.receivers;
+        let repository = match activation.git_repository(self, pending).await {
+            Ok(repository) => repository,
             Err(error) => {
                 self.apply_ordered_boundary_result(
                     store,
@@ -122,11 +143,16 @@ impl RuntimeWorkRpcHandler {
             self.verify_local_stand_in_owner(user)?;
         }
         let mut prepared = pending.clone();
-        if let Err(error) = self.apply_git_binding_change(&mut prepared, change).await {
+        let binding = async {
+            let change = self.git_binding_change(pending, repository, receivers)?;
+            self.apply_git_binding_change(&mut prepared, change).await
+        };
+        if let Err(error) = binding.await {
             self.apply_ordered_boundary_result(store, user, role_id, pending, version, Err(error))
                 .await?;
             return Ok(None);
         }
+        receivers.record_binding(&prepared, &self.device_id);
         let _processing = processing.lock().await;
         self.record_ordered_git_binding(store, user, role_id, pending, &prepared)
     }
@@ -199,7 +225,7 @@ impl RuntimeWorkRpcHandler {
         pending: &Value,
         version: &Value,
         result: Result<Value, AppIpcError>,
-    ) -> Result<(), AppIpcError> {
+    ) -> Result<Option<Value>, AppIpcError> {
         let processing = self.task_send_gate(&format!("stand-in-processing:{user}"));
         let _processing = processing.lock().await;
         self.verify_local_stand_in_owner(user)?;
@@ -218,28 +244,41 @@ impl RuntimeWorkRpcHandler {
                 .ordered_connection_mut(&mut settings, role_id, pending)
                 .is_none()
             {
-                return Ok(());
+                return Ok(None);
             }
             settings["version"].clone()
         };
         match result {
             Ok(boundary) => {
-                store
+                let inserted = store
                     .save_stand_in_ordered_boundary(
                         user,
                         role_id.as_str().unwrap_or_default(),
                         pending,
                         &version,
-                        boundary,
+                        &boundary,
                     )
                     .map_err(settings_error)?;
+                if inserted {
+                    let mut source = pending.clone();
+                    source["boundary"] = boundary;
+                    source.as_object_mut().unwrap().remove("resumePending");
+                    return Ok(Some(source));
+                }
             }
             Err(error) => {
-                let state = read_collection_state(store, user, pending)?;
-                save_collection_result(store, user, pending, &version, &state, Err(error))?;
+                let role = role_id.as_str().unwrap_or_default();
+                let state = store
+                    .stand_in_ordered_retry(user, role, pending, &version)
+                    .map_err(settings_error)?;
+                if let Some(retry) = collection_result(pending, &version, &state, Err(error)) {
+                    store
+                        .save_stand_in_ordered_retry(user, role, pending, &version, retry)
+                        .map_err(settings_error)?;
+                }
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     fn ordered_connection_mut<'a>(

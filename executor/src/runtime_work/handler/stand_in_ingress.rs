@@ -1,6 +1,8 @@
 //! Every connected identity receives source messages under its saved session policy.
 use super::stand_in::settings_error;
 use super::*;
+use std::borrow::{Borrow, Cow};
+use std::collections::BTreeMap;
 
 mod ordered_activation;
 use crate::task_runtime::personal_stand_in::{
@@ -13,7 +15,6 @@ use crate::task_runtime::stand_in_projection::project_visible_work;
 #[derive(Clone, Copy)]
 enum ConnectionSubscriber {
     Assistant,
-    OrderedConnectionActivation,
     Conversation,
     Observations,
     SidebarLease,
@@ -23,7 +24,7 @@ enum ConnectionSubscriber {
 #[derive(Default)]
 pub(super) struct ConnectionSubscribers {
     maintenance_at: i64,
-    jobs: [Option<tokio::task::JoinHandle<()>>; 6],
+    jobs: [Option<tokio::task::JoinHandle<()>>; 5],
 }
 
 impl RuntimeWorkRpcHandler {
@@ -76,10 +77,6 @@ impl RuntimeWorkRpcHandler {
         let profiles = maintenance.then(|| Arc::new(tokio::sync::OnceCell::new()));
         for (kind, enabled) in [
             (ConnectionSubscriber::Assistant, maintenance),
-            (
-                ConnectionSubscriber::OrderedConnectionActivation,
-                maintenance,
-            ),
             (ConnectionSubscriber::Conversation, true),
             (ConnectionSubscriber::Observations, true),
             (ConnectionSubscriber::SidebarLease, maintenance),
@@ -97,9 +94,7 @@ impl RuntimeWorkRpcHandler {
             let profiles = profiles.clone();
             subscribers.jobs[index] = Some(runtime.spawn(async move {
                 let result = match kind {
-                    ConnectionSubscriber::Assistant
-                    | ConnectionSubscriber::OrderedConnectionActivation
-                    | ConnectionSubscriber::GitDisconnects => {
+                    ConnectionSubscriber::Assistant | ConnectionSubscriber::GitDisconnects => {
                         // Provider jobs run independently but share the same settings read.
                         match profiles
                             .expect("maintenance subscriber")
@@ -109,9 +104,6 @@ impl RuntimeWorkRpcHandler {
                             Ok(settings) => match kind {
                                 ConnectionSubscriber::Assistant => {
                                     handler.poll_connection_stand_ins(settings).await
-                                }
-                                ConnectionSubscriber::OrderedConnectionActivation => {
-                                    handler.poll_ordered_connection_activations(settings).await
                                 }
                                 _ => handler.poll_git_disconnections(settings).await,
                             },
@@ -168,12 +160,11 @@ impl RuntimeWorkRpcHandler {
         for settings in profiles {
             let user = settings["userId"].as_i64().unwrap_or_default();
             let identities = stand_in_identities(settings);
-            let receiving: Vec<Value> = identities
-                .iter()
-                .filter(|role| self.stand_in_role_runs_here(role))
-                .cloned()
-                .collect();
-            let sources = collection_sources(&receiving);
+            let sources = collection_sources(
+                identities
+                    .iter()
+                    .filter(|role| self.stand_in_role_runs_here(role)),
+            );
             if !sources.is_empty() {
                 if let Err(error) = self.verify_local_stand_in_owner(user) {
                     log_executor_event(
@@ -183,72 +174,138 @@ impl RuntimeWorkRpcHandler {
                     continue;
                 }
             }
+            let pending = self.enqueue_pending_connection_work(&store, user, settings, &identities);
             let store_ref = &store;
             let version = &settings["version"];
-            let mut collection = stream::iter(sources.into_values())
-                .map(|(source, roles)| async move {
-                    self.poll_stand_in_connection_source(store_ref, user, &source, &roles, version)
-                        .await
+            let receivers = &super::git_connections::GitReceiverIndex::default();
+            stream::iter(sources.into_values())
+                .for_each_concurrent(4, |source| async move {
+                    self.poll_connection_group(store_ref, user, source, version, receivers)
+                        .await;
                 })
-                .buffer_unordered(4);
-            while let Some(result) = collection.next().await {
-                if let Err(error) = result {
-                    log_executor_event(
-                        "Stand-in source collection deferred",
-                        &[("code", error.code)],
-                    );
-                }
+                .await;
+            pending?;
+        }
+        Ok(())
+    }
+
+    fn enqueue_pending_connection_work(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+        settings: &Value,
+        identities: &[Value],
+    ) -> Result<(), AppIpcError> {
+        for mut work in store
+            .list_stand_in_work(user, None)
+            .map_err(settings_error)?
+        {
+            self.reconcile_connection_dispatch(store, user, &mut work)?;
+            let messages = store
+                .stand_in_messages(user, work["id"].as_str().unwrap_or_default())
+                .map_err(settings_error)?;
+            let Some(visible) = project_visible_work(settings, work, messages) else {
+                continue;
+            };
+            let work = visible.work;
+            if work["status"] != "pending" {
+                continue;
             }
-            for mut work in store
-                .list_stand_in_work(user, None)
-                .map_err(settings_error)?
-            {
-                self.reconcile_connection_dispatch(&store, user, &mut work)?;
-                let messages = store
-                    .stand_in_messages(user, work["id"].as_str().unwrap_or_default())
+            let Some(role) = identities
+                .iter()
+                .find(|role| role["id"] == work["roleId"] && role["enabled"] == true)
+            else {
+                continue;
+            };
+            for message in visible.messages {
+                let source = &message["source"];
+                if message["dispatchStatus"] != "pending"
+                    || !stand_in_collection_connection(role, source).is_some_and(|connection| {
+                        connection["policy"]["automatic"] == true
+                            && !requires_dingtalk_delegation(role, connection)
+                    })
+                {
+                    continue;
+                }
+                let event = json!({"kind":"connection","source":source,"message":message,"roleIds":[role["id"]],"roleScoped":true});
+                let identity = LocalTaskStore::canonical_connection_event_identity(&event)
+                    .unwrap_or_else(|| {
+                        json!([
+                            source_provider(source),
+                            source["profile"],
+                            source["kind"],
+                            source["id"],
+                            message["id"],
+                            role["id"]
+                        ])
+                    });
+                store
+                    .enqueue_stand_in_event(user, identity, event)
                     .map_err(settings_error)?;
-                let Some(visible) = project_visible_work(settings, work, messages) else {
-                    continue;
-                };
-                let work = visible.work;
-                if work["status"] != "pending" {
-                    continue;
-                }
-                let Some(role) = identities
-                    .iter()
-                    .find(|role| role["id"] == work["roleId"] && role["enabled"] == true)
-                else {
-                    continue;
-                };
-                for message in visible.messages {
-                    let source = &message["source"];
-                    if message["dispatchStatus"] != "pending"
-                        || !stand_in_collection_connection(role, source).is_some_and(|connection| {
-                            connection["policy"]["automatic"] == true
-                                && !requires_dingtalk_delegation(role, connection)
-                        })
-                    {
-                        continue;
-                    }
-                    let event = json!({"kind":"connection","source":source,"message":message,"roleIds":[role["id"]],"roleScoped":true});
-                    let identity = LocalTaskStore::canonical_connection_event_identity(&event)
-                        .unwrap_or_else(|| {
-                            json!([
-                                source_provider(source),
-                                source["profile"],
-                                source["kind"],
-                                source["id"],
-                                message["id"],
-                                role["id"]
-                            ])
-                        });
-                    store
-                        .enqueue_stand_in_event(user, identity, event)
-                        .map_err(settings_error)?;
-                }
             }
         }
         Ok(())
+    }
+
+    async fn poll_connection_group(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+        mut group: ConnectionGroup<'_>,
+        version: &Value,
+        receivers: &super::git_connections::GitReceiverIndex,
+    ) {
+        // These identities share one cursor. Bind new readers before fetching its page.
+        let mut deferred_transfers = HashSet::new();
+        let mut activation = ordered_activation::OrderedConnectionPass::new(receivers);
+        for (role, source) in std::mem::take(&mut group.pending) {
+            match self
+                .reconcile_ordered_connection(
+                    store,
+                    user,
+                    &role["id"],
+                    source,
+                    version,
+                    &mut activation,
+                )
+                .await
+            {
+                Ok(Some(ready)) => {
+                    // Intake needs the recipient ID and the one newly prepared grant.
+                    let recipient = json!({"id":role["id"],"connections":[ready]});
+                    group.add_ready(&ready, Cow::Owned(recipient));
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => log_executor_event(
+                    "Stand-in source reconciliation deferred",
+                    &[("code", error.code)],
+                ),
+            }
+            if source["resumePending"] == true {
+                if let Some(receiver) = source["subscriptionId"].as_str() {
+                    deferred_transfers.insert(receiver);
+                }
+            }
+        }
+        if let Some((source, roles)) = group.ready {
+            if source["subscriptionId"]
+                .as_str()
+                .is_some_and(|id| deferred_transfers.contains(id))
+            {
+                // A shared receiver must retain unacknowledged events for the handoff.
+                return;
+            }
+            if let Err(error) = self
+                .poll_stand_in_connection_source(store, user, &source, &roles, version)
+                .await
+            {
+                log_executor_event(
+                    "Stand-in source collection deferred",
+                    &[("code", error.code)],
+                );
+            }
+        }
     }
 
     async fn poll_stand_in_connection_source(
@@ -256,7 +313,7 @@ impl RuntimeWorkRpcHandler {
         store: &LocalTaskStore,
         user: i64,
         source: &Value,
-        roles: &[Value],
+        roles: &[Cow<'_, Value>],
         version: &Value,
     ) -> Result<(), AppIpcError> {
         let state = read_collection_state(store, user, source)?;
@@ -277,7 +334,7 @@ impl RuntimeWorkRpcHandler {
         store: &LocalTaskStore,
         user: i64,
         source: &Value,
-        roles: &[Value],
+        roles: &[Cow<'_, Value>],
         state: &Value,
         settings_version: &Value,
     ) -> Result<Value, AppIpcError> {
@@ -342,7 +399,7 @@ impl RuntimeWorkRpcHandler {
         store: &LocalTaskStore,
         user: i64,
         source: &Value,
-        roles: &[Value],
+        roles: &[impl Borrow<Value>],
         page: (Vec<Value>, Value),
     ) -> Result<Value, AppIpcError> {
         let (messages, next) = page;
@@ -368,6 +425,7 @@ impl RuntimeWorkRpcHandler {
             let mut manual_roles = Vec::new();
             let mut matched = false;
             for role in roles {
+                let role = role.borrow();
                 let role_id = role["id"].as_str().unwrap_or_default();
                 let Some(grant) = stand_in_collection_connection(role, source) else {
                     if is_dingtalk_group(source) {
@@ -499,16 +557,34 @@ fn concrete_role_grant(grant: &Value, source: &Value) -> Value {
     scoped
 }
 
-fn collection_sources(
-    identities: &[Value],
-) -> std::collections::BTreeMap<String, (Value, Vec<Value>)> {
-    let mut sources = std::collections::BTreeMap::<String, (Value, Vec<Value>)>::new();
+#[derive(Default)]
+struct ConnectionGroup<'a> {
+    ready: Option<(Value, Vec<Cow<'a, Value>>)>,
+    pending: Vec<(&'a Value, &'a Value)>,
+}
+
+impl<'a> ConnectionGroup<'a> {
+    fn add_ready(&mut self, source: &Value, role: Cow<'a, Value>) {
+        let (earliest, roles) = self
+            .ready
+            .get_or_insert_with(|| (source.clone(), Vec::new()));
+        if source["enabledAfter"].as_str() < earliest["enabledAfter"].as_str() {
+            *earliest = source.clone();
+        }
+        roles.push(role);
+    }
+}
+
+fn collection_sources<'a>(
+    identities: impl IntoIterator<Item = &'a Value>,
+) -> BTreeMap<String, ConnectionGroup<'a>> {
+    let mut sources = BTreeMap::<String, ConnectionGroup<'a>>::new();
     for identity in identities
-        .iter()
+        .into_iter()
         .filter(|identity| identity["enabled"] == true)
     {
         for source in identity["connections"].as_array().into_iter().flatten() {
-            if requires_dingtalk_delegation(identity, source) || needs_ordered_connection(source) {
+            if requires_dingtalk_delegation(identity, source) {
                 continue;
             }
             let key = json!([
@@ -517,13 +593,12 @@ fn collection_sources(
                 source["id"]
             ])
             .to_string();
-            let entry = sources
-                .entry(key)
-                .or_insert_with(|| (source.clone(), Vec::new()));
-            if source["enabledAfter"].as_str() < entry.0["enabledAfter"].as_str() {
-                entry.0 = source.clone();
+            let group = sources.entry(key).or_default();
+            if needs_ordered_connection(source) {
+                group.pending.push((identity, source));
+            } else {
+                group.add_ready(source, Cow::Borrowed(identity));
             }
-            entry.1.push(identity.clone());
         }
     }
     sources
@@ -661,10 +736,24 @@ fn save_collection_result(
     state: &Value,
     outcome: Result<Value, AppIpcError>,
 ) -> Result<(), AppIpcError> {
+    if let Some(next) = collection_result(source, version, state, outcome) {
+        store
+            .save_stand_in_source(user, source, &next)
+            .map_err(settings_error)?;
+    }
+    Ok(())
+}
+
+fn collection_result(
+    source: &Value,
+    version: &Value,
+    state: &Value,
+    outcome: Result<Value, AppIpcError>,
+) -> Option<Value> {
     let mut next = match outcome {
         Ok(next) => next,
         // Startup and host restarts must not latch a source error until settings change.
-        Err(error) if error.code == "connection_host_unavailable" => return Ok(()),
+        Err(error) if error.code == "connection_host_unavailable" => return None,
         Err(error) => {
             let mut next = if state.is_object() {
                 state.clone()
@@ -731,10 +820,7 @@ fn save_collection_result(
         }
     };
     next["version"] = version.clone();
-    store
-        .save_stand_in_source(user, source, &next)
-        .map_err(settings_error)?;
-    Ok(())
+    Some(next)
 }
 
 fn validate_collection_version(

@@ -1,7 +1,7 @@
 //! Ordered intake readiness belongs to the current configuration revision, not to a new edit.
 use super::*;
 
-const BOUNDARY_TYPE: &str = "stand_in_ordered_boundary";
+pub(in crate::task_runtime) const BOUNDARY_TYPE: &str = "stand_in_ordered_boundary";
 
 fn source_key(role: &str, source: &Value) -> String {
     json!([
@@ -11,6 +11,28 @@ fn source_key(role: &str, source: &Value) -> String {
         source["id"]
     ])
     .to_string()
+}
+
+fn record_key(user: i64, key: &str) -> String {
+    super::super::stand_in_inbox::stand_in_record_key("stand-in-boundary", &json!([user, key]))
+}
+
+pub(in crate::task_runtime) fn clear_retry_records(
+    connection: &Connection,
+    user: i64,
+    roles: &[&str],
+    source: &Value,
+) -> Result<(), TaskRuntimeError> {
+    let keys = roles
+        .iter()
+        .map(|role| record_key(user, &source_key(role, source)))
+        .collect::<Vec<_>>();
+    connection.execute(
+        "DELETE FROM loop_items WHERE id IN (SELECT value FROM json_each(?1))
+         AND resource_type=?2 AND json_type(metadata,'$.error')='object'",
+        params![json!(keys).to_string(), BOUNDARY_TYPE],
+    )?;
+    Ok(())
 }
 
 fn pending_sources(identity: &Value) -> impl Iterator<Item = &Value> {
@@ -43,7 +65,8 @@ pub(super) fn project(
         return Ok(());
     }
     let mut statement = connection.prepare_cached(
-        "SELECT name, metadata FROM loop_items WHERE parent_id=?1 AND resource_type=?2 AND version=?3",
+        "SELECT name, metadata FROM loop_items WHERE parent_id=?1 AND resource_type=?2 AND version=?3
+         AND json_type(metadata,'$.boundary')='object'",
     )?;
     let rows = statement.query_map(params![personal_key(user), BOUNDARY_TYPE, version], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -125,23 +148,67 @@ impl LocalTaskStore {
         role: &str,
         source: &Value,
         version: &Value,
-        boundary: Value,
-    ) -> Result<(), TaskRuntimeError> {
-        let key = source_key(role, source);
-        let id = super::super::stand_in_inbox::stand_in_record_key(
-            "stand-in-boundary",
-            &json!([user, key]),
-        );
-        self.connection()?.execute(
-            "INSERT INTO loop_items(id, resource_type, parent_id, name, version, metadata, created_at, updated_at)
-             SELECT ?1, ?2, id, ?4, ?5, ?6, ?7, ?7 FROM loop_items
-              WHERE id=?3 AND resource_type='personal_stand_in'
-                AND json_extract(metadata,'$.version')=?5
-                AND json_extract(metadata,'$.lifecycle.status') IS NULL
-             ON CONFLICT(id) DO NOTHING",
-            params![id, BOUNDARY_TYPE, personal_key(user), key, version.as_i64(),
-                    json!({"source":source,"boundary":boundary}).to_string(), now()],
+        boundary: &Value,
+    ) -> Result<bool, TaskRuntimeError> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let stored = write_ordered_record(
+            &transaction,
+            user,
+            role,
+            source,
+            version,
+            json!({"source":source,"boundary":boundary}),
         )?;
+        if stored && source["resumePending"] == true {
+            // A resumed reader must start before an unacknowledged local checkpoint.
+            super::super::stand_in_inbox::rewind_stand_in_webhook_checkpoint(
+                &transaction,
+                user,
+                source,
+                boundary,
+            )?;
+        }
+        transaction.commit()?;
+        Ok(stored)
+    }
+
+    pub fn stand_in_ordered_retry(
+        &self,
+        user: i64,
+        role: &str,
+        source: &Value,
+        version: &Value,
+    ) -> Result<Value, TaskRuntimeError> {
+        let key = source_key(role, source);
+        let record: Option<String> = self
+            .connection()?
+            .query_row(
+                "SELECT metadata FROM loop_items WHERE id=?1 AND resource_type=?2 AND version=?3
+             AND json_type(metadata,'$.error')='object'",
+                params![record_key(user, &key), BOUNDARY_TYPE, version.as_i64()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(record
+            .and_then(|record| serde_json::from_str::<Value>(&record).ok())
+            .filter(|record| record["source"] == *source)
+            .unwrap_or(Value::Null))
+    }
+
+    pub fn save_stand_in_ordered_retry(
+        &self,
+        user: i64,
+        role: &str,
+        source: &Value,
+        version: &Value,
+        mut retry: Value,
+    ) -> Result<(), TaskRuntimeError> {
+        retry["source"] = source.clone();
+        retry["userId"] = json!(user);
+        retry["roleId"] = json!(role);
+        let connection = self.connection()?;
+        write_ordered_record(&connection, user, role, source, version, retry)?;
         Ok(())
     }
 
@@ -164,4 +231,26 @@ impl LocalTaskStore {
             params![personal_key(user), version.as_i64(), path, source.to_string(), now()],
         )? != 0)
     }
+}
+
+fn write_ordered_record(
+    connection: &Connection,
+    user: i64,
+    role: &str,
+    source: &Value,
+    version: &Value,
+    metadata: Value,
+) -> Result<bool, TaskRuntimeError> {
+    let key = source_key(role, source);
+    Ok(connection.execute(
+        "INSERT INTO loop_items(id, resource_type, parent_id, name, version, metadata, created_at, updated_at)
+         SELECT ?1, ?2, id, ?4, ?5, ?6, ?7, ?7 FROM loop_items
+          WHERE id=?3 AND resource_type='personal_stand_in'
+            AND json_extract(metadata,'$.version')=?5
+            AND json_extract(metadata,'$.lifecycle.status') IS NULL
+         ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,version=excluded.version,
+          updated_at=excluded.updated_at WHERE json_type(loop_items.metadata,'$.boundary') IS NULL",
+        params![record_key(user, &key), BOUNDARY_TYPE, personal_key(user), key, version.as_i64(),
+                metadata.to_string(), now()],
+    )? != 0)
 }

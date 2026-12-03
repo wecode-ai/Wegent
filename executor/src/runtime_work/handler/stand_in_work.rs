@@ -648,17 +648,20 @@ impl RuntimeWorkRpcHandler {
             .personal_stand_in(user, &self.device_id)
             .map_err(settings_error)?;
         let source = &payload["source"];
-        if !stand_in_identities(&settings)
+        let identities = stand_in_identities(&settings);
+        let roles = identities
             .iter()
-            .any(|role| stand_in_collection_connection(role, source).is_some())
-        {
+            .filter(|role| stand_in_collection_connection(role, source).is_some())
+            .filter_map(|role| role["id"].as_str())
+            .collect::<Vec<_>>();
+        if roles.is_empty() {
             return Err(AppIpcError::new(
                 "source_removed",
                 "Source is not connected",
             ));
         }
         store
-            .acknowledge_stand_in_source_error(user, source)
+            .acknowledge_stand_in_source_error(user, &roles, source)
             .map_err(settings_error)?;
         Ok(json!({"success":true}))
     }

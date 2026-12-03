@@ -1,6 +1,128 @@
 use super::*;
 
 #[test]
+fn shared_mailbox_collects_for_a_recipient_that_became_ready_in_this_pass() {
+    crate::test_env::run_with_executor_home(async {
+        let root = tempfile::tempdir().unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let server = axum::Router::new().route(
+            "/wework/connections/v1/rpc",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let method = body["method"].as_str().unwrap();
+                let mut calls = recorded.lock().unwrap();
+                calls.push(method.to_owned());
+                let response = match method {
+                    "initialize" if calls.len() == 1 => json!({"ok":false,
+                        "error":{"code":"email_connection_failed","message":"Could not read the boundary"}}),
+                    "initialize" => json!({"ok":true,"result":{"partition":"mailbox","sequence":10}}),
+                    "collectObservation" => {
+                        let cursor = if calls.len() == 2 { 7 } else { 9 };
+                        assert_eq!(body["input"]["checkpoint"]["cursor"], cursor);
+                        let sequence = cursor + 2;
+                        json!({"ok":true,"result":{
+                            "events":[{"id":format!("mail-{sequence}"),"text":"New mail",
+                                "at":"2099-01-01T00:00:00Z",
+                                "position":{"partition":"mailbox","sequence":sequence}}],
+                            "nextCheckpoint":{"cursor":sequence}
+                        }})
+                    }
+                    _ => panic!("Unexpected connection operation {method}"),
+                };
+                async move { axum::Json(response) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        let mut handler = RuntimeWorkRpcHandler::new("mac", "/bin/false");
+        handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+        handler
+            .configure_connection_host(json!({
+                "url":format!("http://{address}/wework/connections/v1/rpc"),"token":"a".repeat(64)
+            }))
+            .unwrap();
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        let mut settings = store.personal_stand_in(7, "mac").unwrap();
+        let source = json!({"providerId":crate::task_runtime::personal_stand_in::EMAIL_PROVIDER,
+            "profile":"account","kind":"inbox","id":"INBOX","name":"Mailbox",
+            "policy":{"automatic":false,"askBeforeAct":true}});
+        let mut ready = source.clone();
+        ready["boundary"] = json!({"partition":"mailbox","sequence":7});
+        settings["primary"] = json!({"enabled":true,"prompt":"","preferences":"",
+            "connections":[ready]});
+        let mut pending = crate::test_env::stand_in_role("mac");
+        pending["id"] = json!("new-reader");
+        pending["enabled"] = json!(true);
+        pending["connections"] = json!([source]);
+        let mut another = pending.clone();
+        another["id"] = json!("another-reader");
+        settings["roles"] = json!([pending, another]);
+        let saved = store.save_personal_stand_in(7, "mac", settings).unwrap();
+        let ready = &saved["primary"]["connections"][0];
+        store
+            .save_stand_in_source(7, ready, &json!({"checkpoint":{"cursor":7}}))
+            .unwrap();
+
+        let profiles = handler.maintenance_stand_in_profiles().unwrap();
+        handler.poll_connection_stand_ins(&profiles).await.unwrap();
+        assert_eq!(
+            store.stand_in_source(7, &source).unwrap()["checkpoint"]["cursor"],
+            9
+        );
+        assert!(store
+            .known_stand_in_message(7, "@primary", &source, "mail-9")
+            .unwrap()
+            .is_some());
+        assert!(store
+            .known_stand_in_message(7, "new-reader", &source, "mail-9")
+            .unwrap()
+            .is_none());
+        assert_eq!(store.stand_in_source_errors(7).unwrap().len(), 1);
+        for role in saved["roles"].as_array().unwrap() {
+            let retry = store
+                .stand_in_ordered_retry(
+                    7,
+                    role["id"].as_str().unwrap(),
+                    &role["connections"][0],
+                    &saved["version"],
+                )
+                .unwrap();
+            assert_eq!(retry["error"]["code"], "email_connection_failed");
+        }
+        handler
+            .retry_connection_source(json!({"userId":7,"source":source}))
+            .unwrap();
+
+        let profiles = handler.maintenance_stand_in_profiles().unwrap();
+        handler.poll_connection_stand_ins(&profiles).await.unwrap();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [
+                "initialize",
+                "collectObservation",
+                "initialize",
+                "collectObservation"
+            ]
+        );
+        for role in ["@primary", "new-reader", "another-reader"] {
+            assert!(
+                store
+                    .known_stand_in_message(7, role, &source, "mail-11")
+                    .unwrap()
+                    .is_some(),
+                "{role} must receive the message before the shared cursor advances"
+            );
+        }
+        assert_eq!(
+            store.stand_in_source(7, &source).unwrap()["checkpoint"]["cursor"],
+            11
+        );
+        server.abort();
+    });
+}
+
+#[test]
 fn webhook_binding_is_recorded_when_stop_wins_the_version_race() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("tasks.sqlite");
@@ -62,14 +184,20 @@ fn webhook_binding_is_recorded_when_stop_wins_the_version_race() {
 async fn resumed_git_transfer_uses_confirmed_cursor_until_its_boundary_commits() {
     let root = tempfile::tempdir().unwrap();
     let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
+    let receiver = "a".repeat(64);
     let server = axum::Router::new().route(
-        "/api/v1/git-connections/subscriptions",
-        axum::routing::get(|| async {
-            axum::Json(
-                json!({"items":[{"id":"receiver","deviceId":"mac","active":true,
-                "generation":"new","confirmedSequence":10,"latestSequence":30}]}),
-            )
-        }),
+        "/api/v1/git-connections/subscriptions/{id}/configuration",
+        axum::routing::post(
+            |axum::extract::Path(id): axum::extract::Path<String>,
+             axum::Json(body): axum::Json<Value>| async move {
+                assert_eq!(
+                    body,
+                    json!({"deviceId":"mac","generation":"new","reveal":false})
+                );
+                axum::Json(json!({"id":id,"deviceId":"mac","active":true,
+                "generation":"new","confirmedSequence":10,"latestSequence":30}))
+            },
+        ),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("mac", "/bin/false");
@@ -85,7 +213,7 @@ async fn resumed_git_transfer_uses_confirmed_cursor_until_its_boundary_commits()
     settings["primary"] = json!({"enabled":true,"prompt":"","preferences":"",
         "connections":[{"providerId":"@wegent/dsh-connection-git/github",
             "profile":"account","kind":"repository","id":"42","name":"owner/repo",
-            "subscriptionId":"receiver","generation":"old","pendingTakeover":true,"resumePending":true,
+            "subscriptionId":receiver,"generation":"old","pendingTakeover":true,"resumePending":true,
             "policy":{"automatic":false,"askBeforeAct":true}}]});
     store.save_personal_stand_in(7, "mac", settings).unwrap();
     let resume = || {
@@ -124,17 +252,28 @@ async fn resumed_git_transfer_uses_confirmed_cursor_until_its_boundary_commits()
         .unwrap();
     assert_ne!(edited["version"], version);
     assert_eq!(edited["primary"]["connections"][0]["generation"], "new");
+    store
+        .save_stand_in_source(
+            7,
+            &bound,
+            &json!({"checkpoint":{"partition":receiver,"sequence":25,"nextCheckAt":99999}}),
+        )
+        .unwrap();
     handler
         .apply_ordered_boundary_result(&store, 7, &primary, &bound, &version, Ok(transferred))
         .await
         .unwrap();
+    assert_eq!(
+        store.stand_in_source(7, &bound).unwrap()["checkpoint"],
+        json!({"partition":receiver,"sequence":10})
+    );
     let active = store.read_personal_stand_in(7, "mac").unwrap();
     assert_eq!(active["version"], edited["version"]);
     let source = &active["primary"]["connections"][0];
     assert!(source.get("resumePending").is_none());
     assert!(source_accepts_message(
         source,
-        &json!({"position":{"partition":"receiver","sequence":11}})
+        &json!({"position":{"partition":receiver,"sequence":11}})
     ));
     let resumed = resume();
     let fresh = boundary(resumed["primary"]["connections"][0].clone()).await;

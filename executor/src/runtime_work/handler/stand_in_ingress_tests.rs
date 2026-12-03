@@ -88,13 +88,9 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
         assert!(calls.lock().unwrap().is_empty());
 
         let profiles = handler.maintenance_stand_in_profiles().unwrap();
-        handler
-            .poll_ordered_connection_activations(&profiles)
-            .await
-            .unwrap();
         handler.poll_connection_stand_ins(&profiles).await.unwrap();
         assert_eq!(*calls.lock().unwrap(), ["initialize"]);
-        let failure = store.stand_in_source(7, &source).unwrap();
+        let failure = store.stand_in_source_errors(7).unwrap().remove(0);
         assert_eq!(failure["error"]["code"], "email_connection_failed");
         assert_eq!(failure["error"]["retryable"], true);
         assert!(failure.get("checkpoint").is_none());
@@ -111,11 +107,6 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
             .unwrap();
         assert_eq!(*calls.lock().unwrap(), ["initialize"]);
 
-        let profiles = handler.maintenance_stand_in_profiles().unwrap();
-        handler
-            .poll_ordered_connection_activations(&profiles)
-            .await
-            .unwrap();
         let profiles = handler.maintenance_stand_in_profiles().unwrap();
         handler.poll_connection_stand_ins(&profiles).await.unwrap();
         assert_eq!(
@@ -160,9 +151,7 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
         let activation = {
             let handler = handler.clone();
             let profiles = handler.maintenance_stand_in_profiles().unwrap();
-            tokio::spawn(
-                async move { handler.poll_ordered_connection_activations(&profiles).await },
-            )
+            tokio::spawn(async move { handler.poll_connection_stand_ins(&profiles).await })
         };
         tokio::time::timeout(Duration::from_secs(5), initialization_started.notified())
             .await
@@ -186,7 +175,12 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
         assert_eq!(stopped["lifecycle"]["status"], "stopped");
         allow_initialization.notify_one();
         activation.await.unwrap().unwrap();
-        assert_eq!(*calls.lock().unwrap(), ["initialize", "initialize"]);
+        let mut operations = calls.lock().unwrap().clone();
+        operations.sort();
+        assert_eq!(
+            operations,
+            ["collectObservation", "initialize", "initialize"]
+        );
         let persisted = store.read_personal_stand_in(7, "mac").unwrap();
         assert_eq!(persisted["version"], stopped["version"]);
         assert!(persisted["primary"]["connections"][0]
@@ -1007,11 +1001,15 @@ async fn collection_partitions_isolate_role_intake_and_durable_cursors_without_c
     let groups = collection_sources(&roles);
     assert_eq!(groups.len(), 2);
     assert_eq!(
-        groups.values().map(|(_, roles)| roles.len()).sum::<usize>(),
+        groups
+            .values()
+            .map(|group| group.ready.as_ref().unwrap().1.len())
+            .sum::<usize>(),
         3
     );
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
-    for (collected, grouped_roles) in groups.values() {
+    for group in groups.values() {
+        let (collected, grouped_roles) = group.ready.as_ref().unwrap();
         let partition = collected["collectionKey"].as_str().unwrap_or("all");
         assert_eq!(grouped_roles.len(), if partition == "all" { 1 } else { 2 });
         let message = json!({"id":partition,"text":"A new change","at":"2026-11-05T00:00:00Z"});
@@ -1133,7 +1131,7 @@ async fn dingtalk_blacklist_filters_shared_pages_per_role_for_manual_and_automat
                 1,
                 "Blacklist edits must not duplicate polling"
             );
-            let (source, receiving) = sources.values().next().unwrap();
+            let (source, receiving) = sources.values().next().unwrap().ready.as_ref().unwrap();
             let messages = ["blocked", "allowed"].map(|id| json!({"id":id,"text":"New matter","at":"2099-01-01T00:00:00Z","resource":{"kind":kind,"id":id,"name":id}}));
             let checkpoint = json!({"checkpoint":{"after":"2099-01-01T00:00:00Z","cursor":"0"}});
             assert_eq!(

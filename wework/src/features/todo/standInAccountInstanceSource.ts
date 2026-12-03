@@ -592,7 +592,10 @@ export function createAccountStandInInstanceSource({
       ) {
         publishBinding({ version: ++version, status, target })
       }
-      publish({ error: accountError ?? mutationError })
+      publish({
+        error: accountError ?? mutationError,
+        initializingSources: status === 'active' ? profile.initializingSources : undefined,
+      })
     } catch (cause) {
       if (current()) publish({ error: { cause, fallback: 'load_settings_failed' } })
     } finally {

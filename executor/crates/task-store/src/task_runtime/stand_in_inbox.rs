@@ -1,5 +1,8 @@
 //! Durable source cursors, message deduplication and role-owned work associations.
-use super::personal_stand_in::{source_collection_namespace, source_namespace};
+use super::personal_stand_in::{
+    boundaries::{clear_retry_records, BOUNDARY_TYPE},
+    personal_key, source_collection_namespace, source_namespace,
+};
 use super::*;
 use sha2::{Digest, Sha256};
 
@@ -13,6 +16,27 @@ fn stand_in_source_key(user: i64, source: &Value) -> String {
             source["id"]
         ]),
     )
+}
+
+pub(super) fn rewind_stand_in_webhook_checkpoint(
+    connection: &Connection,
+    user: i64,
+    source: &Value,
+    boundary: &Value,
+) -> Result<(), TaskRuntimeError> {
+    connection.execute(
+        "UPDATE loop_items
+         SET metadata=json_set(json_remove(metadata,'$.checkpoint.nextCheckAt'),'$.checkpoint.sequence',?2)
+         WHERE id=?1 AND resource_type='stand_in_source'
+           AND json_extract(metadata,'$.checkpoint.partition')=?3
+           AND json_extract(metadata,'$.checkpoint.sequence')>?2",
+        params![
+            stand_in_source_key(user, source),
+            boundary["sequence"].as_i64(),
+            boundary["partition"].as_str(),
+        ],
+    )?;
+    Ok(())
 }
 
 enum MessageGrouping<'a> {
@@ -580,17 +604,28 @@ impl LocalTaskStore {
     pub fn stand_in_source_errors(&self, user: i64) -> Result<Vec<Value>, TaskRuntimeError> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT metadata FROM loop_items WHERE resource_type='stand_in_source'
+            "SELECT metadata, updated_at FROM loop_items WHERE resource_type='stand_in_source'
              AND json_extract(metadata,'$.userId')=?1
              AND json_extract(metadata,'$.error') IS NOT NULL
+             UNION ALL
+             SELECT metadata, updated_at FROM loop_items WHERE parent_id=?2 AND resource_type=?3
+              AND json_type(metadata,'$.error')='object'
              ORDER BY updated_at DESC",
         )?;
-        let rows = statement.query_map(params![user], |row| row.get::<_, String>(0))?;
-        rows.map(|row| {
-            serde_json::from_str(&row?)
-                .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))
-        })
-        .collect()
+        let rows = statement
+            .query_map(params![user, personal_key(user), BOUNDARY_TYPE], |row| {
+                row.get::<_, String>(0)
+            })?;
+        let mut seen = std::collections::HashSet::new();
+        let mut errors = Vec::new();
+        for row in rows {
+            let state: Value = serde_json::from_str(&row?)
+                .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
+            if seen.insert(stand_in_source_key(user, &state["source"])) {
+                errors.push(state);
+            }
+        }
+        Ok(errors)
     }
     pub fn stand_in_source(&self, user: i64, source: &Value) -> Result<Value, TaskRuntimeError> {
         let key = stand_in_source_key(user, source);
@@ -615,6 +650,7 @@ impl LocalTaskStore {
     pub fn acknowledge_stand_in_source_error(
         &self,
         user: i64,
+        roles: &[&str],
         source: &Value,
     ) -> Result<(), TaskRuntimeError> {
         let key = stand_in_source_key(user, source);
@@ -626,6 +662,7 @@ impl LocalTaskStore {
             }
             write_record(&transaction, &key, "stand_in_source", &current)?;
         }
+        clear_retry_records(&transaction, user, roles, source)?;
         transaction.commit()?;
         Ok(())
     }

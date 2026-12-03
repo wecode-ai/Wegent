@@ -133,6 +133,7 @@ it('refreshes source readiness until pending intake becomes active', async () =>
     await vi.advanceTimersByTimeAsync(0)
     expect(source.getSnapshot().binding?.status).toBe('active')
     expect(source.getSnapshot().initializingSources).toEqual(['Inbox'])
+    const binding = source.getSnapshot().binding
 
     const ready = Promise.withResolvers<PersonalStandInSettings>()
     personalGet.mockReturnValueOnce(ready.promise)
@@ -141,9 +142,10 @@ it('refreshes source readiness until pending intake becomes active', async () =>
     expect(personalGet).toHaveBeenCalledTimes(reads + 1)
     await vi.advanceTimersByTimeAsync(10_000)
     expect(personalGet).toHaveBeenCalledTimes(reads + 1)
-    ready.resolve({ ...profile, version: 2, initializingSources: undefined })
+    ready.resolve({ ...profile, initializingSources: undefined })
     await vi.advanceTimersByTimeAsync(0)
     expect(source.getSnapshot().initializingSources).toBeUndefined()
+    expect(source.getSnapshot().binding).toBe(binding)
     await vi.advanceTimersByTimeAsync(10_000)
     expect(personalGet).toHaveBeenCalledTimes(reads + 1)
   } finally {

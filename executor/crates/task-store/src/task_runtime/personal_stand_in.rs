@@ -17,7 +17,7 @@ mod share_sync;
 pub use share_copy::assistant_share_copy_revision;
 pub use share_sync::AssistantShareCopyReceipt;
 #[path = "personal_stand_in_boundaries.rs"]
-mod boundaries;
+pub(super) mod boundaries;
 #[path = "personal_stand_in_teams.rs"]
 mod teams;
 pub use connections::{
