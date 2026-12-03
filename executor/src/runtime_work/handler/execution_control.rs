@@ -145,6 +145,7 @@ impl RuntimeWorkRpcHandler {
             session,
             journal_session,
             command: command_id,
+            reservation_owner,
             platform: platform_task,
             run: prepare,
         } = shell;
@@ -158,6 +159,7 @@ impl RuntimeWorkRpcHandler {
             journal_session,
             generation,
             command_id,
+            reservation_owner,
         ));
         let run = prepare(generation, cancel_rx, guard.clone());
         tokio::spawn(async move {
@@ -465,7 +467,12 @@ impl RuntimeWorkRpcHandler {
             link.updated_at = now_ms();
             link.completed_at = Some(link.updated_at);
             link.status = "cancelled".to_owned();
-            link.interaction_status = None;
+            // Async Codex questions are answered by a subsequent message, even after stop.
+            if link.runtime != "codex"
+                || link.interaction_status.as_deref() != Some(INTERACTION_AWAITING_USER_REPLY)
+            {
+                link.interaction_status = None;
+            }
             crate::runtime_work::lifecycle::settle_native_execution(link, "cancelled");
             apply_local_execution_state(link, false, None);
             // A missing claim acknowledges the stop to replacement admission.
@@ -484,11 +491,20 @@ impl RuntimeWorkRpcHandler {
         true
     }
 
-    pub(super) fn fail_local_task_execution_start(&self, local_task_id: &str, error: &AppIpcError) {
-        self.store.update_task(local_task_id, |link| {
-            apply_local_task_failure(link, error);
-        });
-        self.record_stand_in_completion_outbox(local_task_id, "failed");
+    pub(super) fn fail_local_task_execution_start(
+        &self,
+        local_task_id: &str,
+        error: &AppIpcError,
+        owner: Option<ReservationOwner>,
+    ) {
+        if self
+            .with_reservation_owner(local_task_id, owner, || {
+                self.retain_failed_runtime_task(local_task_id, error);
+            })
+            .is_none()
+        {
+            return;
+        }
         log_executor_event(
             "runtime work turn start failed",
             &[
@@ -499,7 +515,9 @@ impl RuntimeWorkRpcHandler {
         let handler = self.clone();
         let local_task_id = local_task_id.to_owned();
         tokio::spawn(async move {
-            handler.finish_scheduled_turn(&local_task_id).await;
+            handler
+                .finish_owned_scheduled_turn(&local_task_id, owner)
+                .await;
         });
     }
 
@@ -716,6 +734,30 @@ impl RuntimeWorkRpcHandler {
         thread_id: Option<String>,
         status: &str,
     ) -> bool {
+        self.finish_local_task_with_update(local_task_id, execution_id, status, |link| {
+            complete_local_execution_link(link, thread_id, status);
+        })
+    }
+
+    pub(super) fn finish_recovered_local_task(
+        &self,
+        local_task_id: &str,
+        execution_id: u64,
+        thread_id: Option<String>,
+        status: &str,
+    ) -> bool {
+        self.finish_local_task_with_update(local_task_id, execution_id, status, |link| {
+            settle_local_execution_link(link, thread_id, status);
+        })
+    }
+
+    fn finish_local_task_with_update(
+        &self,
+        local_task_id: &str,
+        execution_id: u64,
+        status: &str,
+        update: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> bool {
         let mut active = self
             .active_local_executions
             .lock()
@@ -727,7 +769,7 @@ impl RuntimeWorkRpcHandler {
             return false;
         }
         let updated = self.store.update_task(local_task_id, |link| {
-            complete_local_execution_link(link, thread_id, status);
+            update(link);
             active.remove(local_task_id);
             // Publish completion before releasing its claim, but release before any telemetry I/O.
             drop(active);

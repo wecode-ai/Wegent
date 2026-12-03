@@ -1,6 +1,7 @@
 import {
   classifyMarkdownLink,
   extractMarkdownLinks,
+  localMarkdownImagePath,
 } from '@/components/chat/assistantMarkdownLinks'
 import { basename, getAssistantReferences } from '@/components/chat/codexReferences'
 import type {
@@ -10,7 +11,16 @@ import type {
   ConversationSummaryResource,
 } from './conversationHostServices'
 import type { WorkbenchMessage } from '@/types/workbench'
-import { extractAssistantFileCitations } from '@wegent/collaboration/markdown'
+import {
+  extractAssistantFileCitations,
+  extractMarkdownImages,
+} from '@wegent/collaboration/markdown'
+import { mimeTypeForFileName } from '@wegent/chat-core/workspace-file-types'
+import {
+  getGeneratedImagePathAliases,
+  getGeneratedImages,
+} from '@wegent/chat-core/generated-images'
+import { normalizeAbsoluteWorkspacePath } from '@wegent/chat-core/workspace-file-contract'
 
 const EMPTY_OUTPUTS: ConversationOutputsSnapshot = { outputs: [], sources: [] }
 
@@ -19,6 +29,7 @@ export function buildConversationOutputs(
 ): ConversationOutputsSnapshot {
   const outputs = new Map<string, ConversationOutput>()
   const sources = new Map<string, ConversationOutputSource>()
+  const imageAliases = new Map<string, string>()
 
   for (const message of messages) {
     if (message.role === 'user') {
@@ -95,8 +106,7 @@ export function buildConversationOutputs(
     for (const block of message.blocks ?? []) {
       if (block.type !== 'tool') continue
       if (block.toolName === 'image_generation') {
-        const image = generatedImage(block)
-        if (image) addLatest(outputs, resourceKey(image.resource), image)
+        addGeneratedImage(outputs, imageAliases, block)
       }
       if (block.toolName === 'web_search') {
         const url = webSearchUrl(block.toolInput)
@@ -109,6 +119,40 @@ export function buildConversationOutputs(
           title: hostname(url),
         })
       }
+    }
+
+    for (const image of extractMarkdownImages(message.content)) {
+      const localPath = localMarkdownImagePath(image.url)
+      if (!localPath || !mimeTypeForFileName(localPath).startsWith('image/')) continue
+      let path: string
+      try {
+        path = normalizeAbsoluteWorkspacePath(localPath, 'Image output path must be absolute')
+      } catch {
+        continue
+      }
+      if (
+        (sourcePaths.has(localPath) || sourcePaths.has(path)) &&
+        !outputPaths.has(localPath) &&
+        !outputPaths.has(path)
+      )
+        continue
+      const primary = imageAliases.get(imagePathKey(path))
+      if (primary) path = primary
+      const resource = { kind: 'file', path } as const
+      const key = resourceKey(resource)
+      const existing = outputs.get(key)
+      if (primary && existing?.kind === 'image') {
+        if (existing.title === 'Generated image' && image.title?.trim()) {
+          outputs.set(key, { ...existing, title: image.title })
+        }
+        continue
+      }
+      addLatest(outputs, key, {
+        id: `image:${path}`,
+        kind: 'image',
+        resource,
+        title: image.title?.trim() || image.alt.trim() || basename(path),
+      })
     }
 
     for (const citation of message.memoryCitations ?? []) {
@@ -132,33 +176,30 @@ export function buildConversationOutputs(
   }
 }
 
-function generatedImage(
+function addGeneratedImage(
+  outputs: Map<string, ConversationOutput>,
+  aliases: Map<string, string>,
   block: NonNullable<WorkbenchMessage['blocks']>[number]
-): ConversationOutput | null {
-  const payload = block.type === 'tool' ? block.renderPayload : undefined
-  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return null
-  const source = Reflect.get(payload, 'source')
-  const revisedPrompt = Reflect.get(payload, 'revisedPrompt')
-  const title =
-    typeof revisedPrompt === 'string' && revisedPrompt.trim() ? revisedPrompt : 'Generated image'
-
-  if (typeof source === 'object' && source !== null && !Array.isArray(source)) {
-    const path = Reflect.get(source, 'path')
-    if (
-      Reflect.get(source, 'type') === 'workspace_file' &&
-      typeof path === 'string' &&
-      path.trim()
-    ) {
-      return {
-        id: `image:${block.id}`,
-        kind: 'image',
-        resource: { kind: 'file', path },
-        title,
-      }
-    }
+): void {
+  const image = getGeneratedImages([block], 'Generated image')[0]
+  const paths = image ? getGeneratedImagePathAliases(image) : []
+  const path = paths[0]
+  if (!image || !path) return
+  for (const alias of paths) {
+    aliases.set(imagePathKey(alias), path)
+    if (alias !== path) outputs.delete(resourceKey({ kind: 'file', path: alias }))
   }
+  const resource = { kind: 'file', path } as const
+  addLatest(outputs, resourceKey(resource), {
+    id: `image:${block.id}`,
+    kind: 'image',
+    resource,
+    title: image.alt,
+  })
+}
 
-  return null
+function imagePathKey(path: string): string {
+  return /^(?:[a-z]:\/|\/\/)/i.test(path) ? path.toLowerCase() : path
 }
 
 function webSearchUrl(input: Record<string, unknown> | undefined): string | null {

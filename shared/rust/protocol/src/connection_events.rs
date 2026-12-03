@@ -66,9 +66,33 @@ pub fn initialized_source(source: &Value, initialized: &Value) -> Result<Value, 
     Ok(expected)
 }
 
+pub const DEFAULT_WAIT_SECONDS: u32 = 1800;
+
+pub fn wait_seconds(request: &Value) -> Option<u32> {
+    match request.get("timeout_seconds") {
+        None => Some(DEFAULT_WAIT_SECONDS),
+        Some(value) => u32::try_from(value.as_u64()?)
+            .ok()
+            .filter(|seconds| *seconds > 0),
+    }
+}
+
+pub fn wait_deadline(request: &Value, activated_ms: i64) -> Option<i64> {
+    activated_ms.checked_add(i64::from(wait_seconds(request)?) * 1000)
+}
+
+/// Host timer facts have a separate identity from provider events.
+pub fn timeout_event(subscription_id: &str, deadline: i64) -> Value {
+    json!({"eventType":"connection.wait_timeout","subscriptionId":subscription_id,"deadlineMs":deadline,"text":"The wait expired. Check the current source state before acting. If work is still pending, subscribe again with a new subscription_key."})
+}
+
 /// Keep the exact tool request while checking it describes the durable consumer.
 pub fn matches_subscription_request(request: &Value, intent: &Value, wait: &Value) -> bool {
-    request.as_object().is_some_and(|fields| fields.len() == 4)
+    request.as_object().is_some_and(|fields| {
+        fields.len() == 4 + usize::from(request.get("timeout_seconds").is_some())
+    }) && request.get("match").is_some()
+        && wait_seconds(request).is_some()
+        && request["timeout_seconds"] == intent["timeout_seconds"]
         && request["source"].is_object()
         && observation_identity(&request["source"]) == intent["source"]
         && request["match"] == intent["match"]
@@ -423,6 +447,25 @@ mod tests {
             canonical_json(&observation_identity(&a)),
             canonical_json(&observation_identity(&b))
         );
+    }
+
+    #[test]
+    fn wait_deadlines_are_relative_to_activation_and_require_positive_seconds() {
+        assert_eq!(wait_deadline(&json!({}), 1200), Some(1_801_200));
+        assert_eq!(
+            wait_deadline(&json!({"timeout_seconds":2}), 1200),
+            Some(3200)
+        );
+        for invalid in [
+            json!(0),
+            json!(-1),
+            json!(1.5),
+            Value::Null,
+            json!("3"),
+            json!(u64::MAX),
+        ] {
+            assert!(wait_deadline(&json!({"timeout_seconds":invalid}), 0).is_none());
+        }
     }
 
     #[test]

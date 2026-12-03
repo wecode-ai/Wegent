@@ -22,6 +22,7 @@ import {
 } from '@/features/notifications/RuntimeInteractionsContext'
 import { openRuntimeInteractionsTab } from '@/features/notifications/runtimeInteractionsNavigation'
 import { useTranslation } from '@/hooks/useTranslation'
+import { navigationShortcutKey } from '@/lib/keybindings'
 import { navigateTo } from '@/lib/navigation'
 import { getDesktopWindowLabel } from '@/lib/runtime-environment'
 import { cn } from '@/lib/utils'
@@ -48,7 +49,7 @@ import {
   fixedWorkspaceWindowLabel,
   saveFixedWorkspaceTabs,
 } from './fixedWorkspaceTabs'
-import type { WorkspaceTab, WorkspaceTabKind } from './workspaceTabs'
+import { WORKSPACE_TAB_LIST_ID, type WorkspaceTab, type WorkspaceTabKind } from './workspaceTabs'
 import { useWorkspaceTabs, useWorkspaceTabsSession } from './workspaceTabsContextValue'
 import {
   closeEmptyWorkspaceWindow,
@@ -389,13 +390,26 @@ export function WorkspaceTabStrip({
       restoreClosedTab()
       return
     }
-    if (!event.shiftKey && /^[1-9]$/.test(event.key)) {
-      const index = event.key === '9' ? visibleTabs.length - 1 : Number(event.key) - 1
-      const tab = visibleTabs[index]
-      if (!tab) return
-      event.preventDefault()
-      selectTab(tab.id)
+    if (!event.shiftKey) return
+    const key = navigationShortcutKey(event)
+    let tab: WorkspaceTab | undefined
+    if (key === '[' || key === ']') {
+      const current = visibleTabs.findIndex(tab => tab.id === visibleActiveTabId)
+      const direction = key === '[' ? -1 : 1
+      for (let step = 1; step < visibleTabs.length; step++) {
+        const candidate = visibleTabs.at((current + step * direction) % visibleTabs.length)!
+        if (candidate.kind !== 'agent' || agentAvailable) {
+          tab = candidate
+          break
+        }
+      }
+    } else if (/^[1-9]$/.test(key)) {
+      tab = visibleTabs[Number(key) - 1]
     }
+    if (!tab) return
+    event.preventDefault()
+    if (tab.kind === 'agent' && !agentAvailable) setCloudConnectionOpen(true)
+    else selectTab(tab.id)
   })
 
   const openNewTab = (kind: WorkspaceTabKind) => {
@@ -545,6 +559,7 @@ export function WorkspaceTabStrip({
             appearance="surface"
             render={<div />}
             ref={bindTabStrip}
+            id={WORKSPACE_TAB_LIST_ID}
             data-testid="workspace-tab-strip"
             aria-label={t('workbench.workspace_tabs', '工作区标签页')}
             className="workspace-tab-strip-scrollbar flex h-full min-w-0 max-w-[calc(100%-3rem)] flex-none items-center gap-0.5 overflow-x-auto overflow-y-hidden md:max-w-[calc(100%-2rem)]"

@@ -47,12 +47,7 @@ impl RuntimeWorkRpcHandler {
         config: &mut Value,
     ) -> Result<Value, AppIpcError> {
         let review = config["reviewModel"].clone();
-        if review["model"].is_object() {
-            config["model"] = review["model"].clone();
-        }
-        if review["model"].is_object() || review["modelOptions"].is_object() {
-            config["modelOptions"] = review["modelOptions"].clone();
-        }
+        apply_background_model(config, &review);
         self.prepare_background_stand_in_execution(payload, config)
             .await
     }
@@ -109,6 +104,15 @@ impl RuntimeWorkRpcHandler {
             agent["execution_policy"]["environment_id"] = json!(self.device_id);
         }
         Ok(agent)
+    }
+}
+
+pub(super) fn apply_background_model(config: &mut Value, review: &Value) {
+    if review["model"].is_object() {
+        config["model"] = review["model"].clone();
+    }
+    if review["model"].is_object() || review["modelOptions"].is_object() {
+        config["modelOptions"] = review["modelOptions"].clone();
     }
 }
 

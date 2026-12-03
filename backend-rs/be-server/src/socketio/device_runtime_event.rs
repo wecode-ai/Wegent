@@ -153,12 +153,16 @@ pub(super) async fn forward(
     if personal_allowed {
         publish_live(state, user_id, device_id, &relay_envelope).await;
     }
+    let mut reply = accepted();
     if !mirror {
-        forward_channel_event(state, logical_device_id, &envelope).await;
+        if let Some(receipt) = forward_channel_event(state, logical_device_id, &envelope).await {
+            reply["standInMessagesSent"] = json!([receipt]);
+            reply["userId"] = json!(user_id);
+        }
         notify_runtime_event(state, user_id, logical_device_id, &envelope).await;
     }
     log_terminal_relay(&envelope, user_id, device_id, "forwarded");
-    Ok(accepted())
+    Ok(reply)
 }
 
 async fn project_event(
@@ -305,23 +309,25 @@ fn truthy_task_id(value: Option<&Value>) -> Option<String> {
 
 /// `LocalTaskResponsesHandler.forward_runtime_event_to_channels`: IM channel
 /// callbacks only, and only for an `im` source envelope.
-async fn forward_channel_event(state: &AppState, device_id: &str, envelope: &Value) {
+async fn forward_channel_event(
+    state: &AppState,
+    device_id: &str,
+    envelope: &Value,
+) -> Option<Value> {
     use super::device_responses::{
         forward_local_task_callbacks, local_execution_event, runtime_subtask_id,
     };
     use crate::internal_callback::event::{EventType, ExecutionEvent};
 
-    let Some(payload) = envelope.get("payload").and_then(Value::as_object) else {
-        return;
-    };
+    let payload = envelope.get("payload")?.as_object()?;
     let source = payload.get("source");
     if source.is_none_or(|source| source.get("source").and_then(Value::as_str) != Some("im")) {
-        return;
+        return None;
     }
     let task_id = stripped_field(payload, "taskId");
     let event_type = stripped_field(payload, "event_type");
     if task_id.is_empty() || event_type.is_empty() {
-        return;
+        return None;
     }
     let subtask_id = runtime_subtask_id(payload, device_id, &task_id);
     let event_data = payload
@@ -345,14 +351,19 @@ async fn forward_channel_event(state: &AppState, device_id: &str, envelope: &Val
     } else {
         match local_execution_event(&event_type, &Value::Object(event_data), subtask_id, None) {
             Ok(Some(event)) => event,
-            Ok(None) => return,
+            Ok(None) => return None,
             Err(_) => {
                 tracing::warn!(event_type, "Invalid IM Runtime execution event");
-                return;
+                return None;
             }
         }
     };
-    forward_local_task_callbacks(state, device_id, &task_id, source, &event).await;
+    let sent = forward_local_task_callbacks(state, device_id, &task_id, source, &event).await;
+    let source = source?;
+    if !sent || source["stand_in"] != true {
+        return None;
+    }
+    Some(json!({"channel":source["channel_type"],"id":source["callback_id"].as_str()?}))
 }
 
 /// Notify task updates and schedule business questions outside the ordered event turn.

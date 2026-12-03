@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::{
     io::{split, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
-    sync::{broadcast, mpsc, watch, Mutex},
+    sync::{broadcast, mpsc, watch, Mutex, OnceCell},
     time::{Duration, Instant},
 };
 
@@ -69,8 +69,8 @@ use crate::{
     runtime_work::{RuntimeWorkRpcHandler, CONTEXT_COMPACTION_ACTION_BUDGET_SECONDS},
     task_runtime::{
         BinaryInput, ChatAgentCreate, ChatAgentUpdate, DeliveryCreate, DeliveryFinalize,
-        LocalCommentCreate, ProjectCreate, ProjectDescriptor, ProjectUpdate, RuntimeTaskAddress,
-        TaskCreate, TaskReorder, TaskRuntime, TaskUpdate,
+        LocalCommentCreate, LocalTaskStore, ProjectCreate, ProjectDescriptor, ProjectUpdate,
+        RuntimeTaskAddress, TaskCreate, TaskReorder, TaskRuntime, TaskUpdate,
     },
     version::get_version,
 };
@@ -91,6 +91,9 @@ const PYTHON_AUTH_REQUEST_TIMEOUT_SECONDS: u64 =
 
 fn app_ipc_request_timeout_seconds(method: Option<&str>) -> u64 {
     match method {
+        Some("executor.plugins.configuration.open") => {
+            crate::plugin_configuration::REQUEST_TIMEOUT_SECONDS
+        }
         Some(
             "executor.plugin_auth.migrate" | "executor.plugin_auth.run" | "runtime.connections.cli",
         ) => PYTHON_AUTH_REQUEST_TIMEOUT_SECONDS,
@@ -178,6 +181,7 @@ const APP_IPC_RENDERER_METHODS: &[&str] = &[
     "executor.plugins.personal.rollback_copy",
     "executor.plugins.store.list",
     "executor.plugins.manifest.read",
+    "executor.plugins.configuration.open",
     "executor.plugins.image.read",
     "executor.plugins.example.save",
     "external_attachments.*",
@@ -322,6 +326,7 @@ pub struct AppIpcServer {
     event_hub: ExecutorEventHub,
     bundled_plugin_marketplace: Arc<BlockingSingleFlight<BundledPluginMarketplace>>,
     project_listing: Arc<Mutex<()>>,
+    task_store: Arc<OnceCell<LocalTaskStore>>,
     history_read_admission: Arc<ReadAdmission>,
     connection_read_admission: Arc<ReadAdmission>,
     connection_read_only: bool,
@@ -344,6 +349,7 @@ impl Default for AppIpcServer {
             event_hub,
             bundled_plugin_marketplace: Arc::new(BlockingSingleFlight::default()),
             project_listing: Arc::new(Mutex::new(())),
+            task_store: Arc::default(),
             history_read_admission: new_history_read_admission(),
             connection_read_admission: new_connection_read_admission(),
             connection_read_only: false,
@@ -814,6 +820,10 @@ impl AppIpcServer {
                 .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
         }
 
+        if method == "executor.plugins.configuration.open" {
+            return crate::plugin_configuration::open(params).await;
+        }
+
         if method == "executor.plugins.manifest.read" {
             let request = serde_json::from_value::<ReadPluginManifestRequest>(params)
                 .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
@@ -969,7 +979,13 @@ impl AppIpcServer {
                     handler.reconcile_bound_task_statuses().await;
                 }
             }
-            let result = handle_task_runtime_request(method, params).await?;
+            let store = self
+                .task_store
+                .get_or_try_init(|| async { LocalTaskStore::from_env() })
+                .await
+                .map_err(task_runtime_error)?;
+            let runtime = TaskRuntime::new(store.clone()).map_err(task_runtime_error)?;
+            let result = handle_task_runtime_request(&runtime, method, params).await?;
             if should_reconcile_after {
                 if let Some(handler) = &self.runtime_work_handler {
                     handler.reconcile_bound_task_statuses().await;
@@ -1323,7 +1339,7 @@ impl AppIpcServer {
         let receive_events = receive_events && self.private_endpoint_scope().is_none();
         self.event_hub.ensure_started();
         let (priority_write_tx, mut priority_write_rx) =
-            mpsc::channel::<Value>(APP_IPC_WRITE_BUFFER_CAPACITY);
+            mpsc::channel::<Result<Vec<u8>, serde_json::Error>>(APP_IPC_WRITE_BUFFER_CAPACITY);
         let (event_write_tx, mut event_write_rx) =
             mpsc::channel::<Value>(bulk_write_buffer_capacity);
         let mut writer_task = tokio::spawn(async move {
@@ -1332,10 +1348,10 @@ impl AppIpcServer {
                 let message = tokio::select! {
                     biased;
                     Some(message) = priority_write_rx.recv() => message,
-                    Some(message) = event_write_rx.recv() => message,
+                    Some(message) = event_write_rx.recv() => serde_json::to_vec(&message),
                     else => break,
                 };
-                write_message(&mut writer, &message)
+                write_encoded_message(&mut writer, message)
                     .await
                     .map_err(|error| format!("failed to write app IPC message: {error}"))?;
             }
@@ -1343,7 +1359,7 @@ impl AppIpcServer {
         });
 
         priority_write_tx
-            .send(self.ready_event())
+            .send(serde_json::to_vec(&self.ready_event()))
             .await
             .map_err(|error| format!("failed to queue app IPC ready event: {error}"))?;
 
@@ -1408,7 +1424,11 @@ impl AppIpcServer {
                     let (mut read_guard, mut cancellation) = match admission {
                         Some(Ok((guard, receiver))) => (Some(guard), Some(receiver)),
                         Some(Err(error)) => {
-                            response_tx.send(error_message(request_id.as_deref(), &error))
+                            response_tx
+                                .send(serde_json::to_vec(&error_message(
+                                    request_id.as_deref(),
+                                    &error,
+                                )))
                                 .await
                                 .map_err(|error| format!("failed to reject history read: {error}"))?;
                             continue;
@@ -1489,8 +1509,8 @@ impl AppIpcServer {
                         if let Some(response) = outcome {
                             let ok = response.get("ok").and_then(Value::as_bool);
                             let elapsed_ms = started_at.elapsed().as_millis();
-                            let response_bytes =
-                                serde_json::to_vec(&response).map_or(0, |bytes| bytes.len());
+                            let encoded_response = serde_json::to_vec(&response);
+                            let response_bytes = encoded_response.as_ref().map_or(0, Vec::len);
                             log_app_ipc_request(
                                 "app IPC request finished",
                                 request_id.as_deref(),
@@ -1507,8 +1527,9 @@ impl AppIpcServer {
                                     &response,
                                 );
                             }
+                            drop(response);
                             let queue_started_at = Instant::now();
-                            if response_tx.send(response).await.is_err() {
+                            if response_tx.send(encoded_response).await.is_err() {
                                 log_app_ipc_request(
                                     "app IPC response dropped",
                                     request_id.as_deref(),
@@ -2141,8 +2162,11 @@ fn app_ipc_event_data(message: &Value) -> Option<&Value> {
         .and_then(|payload| payload.get("data"))
 }
 
-async fn handle_task_runtime_request(method: &str, params: Value) -> Result<Value, AppIpcError> {
-    let runtime = TaskRuntime::from_env().map_err(task_runtime_error)?;
+async fn handle_task_runtime_request(
+    runtime: &TaskRuntime,
+    method: &str,
+    params: Value,
+) -> Result<Value, AppIpcError> {
     match method {
         "dws.auth_status" => serialize_task_value(
             runtime
@@ -3989,12 +4013,13 @@ fn request_id_from(message: &serde_json::Map<String, Value>) -> Result<String, A
 }
 
 fn response_message(request_id: &str, result: Value) -> Value {
-    json!({
+    let mut response = json!({
         "type": "response",
         "id": request_id,
         "ok": true,
-        "result": encode_app_ipc_response("app_ipc_request", result),
-    })
+    });
+    response["result"] = encode_app_ipc_response("app_ipc_request", result);
+    response
 }
 
 fn error_message(request_id: Option<&str>, error: &AppIpcError) -> Value {
@@ -4154,7 +4179,17 @@ async fn write_message<W>(writer: &mut W, message: &Value) -> std::io::Result<()
 where
     W: AsyncWrite + Unpin,
 {
-    let mut bytes = serde_json::to_vec(message)?;
+    write_encoded_message(writer, serde_json::to_vec(message)).await
+}
+
+async fn write_encoded_message<W>(
+    writer: &mut W,
+    message: Result<Vec<u8>, serde_json::Error>,
+) -> std::io::Result<()>
+where
+    W: AsyncWrite + Unpin,
+{
+    let mut bytes = message?;
     bytes.push(b'\n');
     writer.write_all(&bytes).await?;
     writer.flush().await

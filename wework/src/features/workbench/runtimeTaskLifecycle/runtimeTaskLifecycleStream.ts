@@ -13,6 +13,7 @@ import {
 } from '../workbenchServices'
 import {
   beginRuntimeGoalSnapshot,
+  getRuntimeConversationMetadata,
   getRuntimeConversationQueuedMessages,
   isRuntimeGoalSnapshotCurrent,
   reconcileRuntimeConversationQueueAfterTransportReplacement,
@@ -24,7 +25,7 @@ import {
   type RuntimeTaskLifecycleStore,
 } from './RuntimeTaskLifecycleStore'
 import { isRuntimePaneTranscriptConfirmedIdle } from './projection'
-import type { RuntimeTaskAddress } from '@/types/api'
+import type { RuntimeGoal, RuntimeTaskAddress } from '@/types/api'
 import type { RequestUserInputPayload } from '@/components/chat/RequestUserInputCard'
 import {
   hasRequestUserInputResponse,
@@ -79,6 +80,12 @@ interface InterruptedRecovery {
   refreshWorkList: boolean
 }
 
+interface SettlementGoalRead {
+  address: RuntimeTaskAddress
+  goal: RuntimeGoal
+  retryTimer: ReturnType<typeof setTimeout> | null
+}
+
 /** Retain interrupted recovery when a committed route replaces its transport. */
 export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStore) {
   const interruptedRecovery: InterruptedRecovery = {
@@ -86,6 +93,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
     addresses: [],
     refreshWorkList: false,
   }
+  const settlementGoalReads = new Map<string, SettlementGoalRead>()
   let currentServices: WorkbenchServices | undefined
   let release: (() => void) | undefined
   function start(services: WorkbenchServices) {
@@ -112,7 +120,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
 
     const reconcileRuntimeGoal = async (
       address: RuntimeTaskAddress,
-      reason: ReconciliationReason
+      reason: ReconciliationReason | 'active_turn_lookup'
     ) => {
       const getRuntimeGoal = executorClient.runtime.getRuntimeGoal
       if (typeof getRuntimeGoal !== 'function') return true
@@ -130,6 +138,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
         syncRuntimeGoal(store, address, goal)
         return true
       } catch (error) {
+        if (disposed || !isRuntimeGoalSnapshotCurrent(address, snapshotVersion)) return true
         console.warn('[Wework] Runtime Goal reconciliation failed', {
           reason,
           deviceId: address.deviceId,
@@ -138,6 +147,25 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
         })
         return !isRetryableRecoveryError(error)
       }
+    }
+
+    const readSettlementGoal = async (key: string, read: SettlementGoalRead, attempt = 0) => {
+      const { address, goal } = read
+      const stillNeedsRead =
+        store.getTask(address)?.goalStatus === null &&
+        getRuntimeConversationMetadata(address).goal === goal
+      const settled =
+        !stillNeedsRead ||
+        (await reconcileRuntimeGoal(address, attempt === 0 ? 'active_turn_lookup' : 'retry'))
+      if (disposed || settlementGoalReads.get(key) !== read) return
+      if (settled) {
+        settlementGoalReads.delete(key)
+        return
+      }
+      read.retryTimer = setTimeout(() => {
+        read.retryTimer = null
+        void readSettlementGoal(key, read, attempt + 1)
+      }, recoveryRetryDelay(attempt))
     }
 
     const reconcileRuntimeTask = async (
@@ -212,6 +240,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
             })
           }
         }
+        // Apply message acceptance evidence before reconciling the Goal after a reconnect.
         return reconcileRuntimeGoal(address, reason)
       } catch (error) {
         if (disposed) return true
@@ -288,14 +317,10 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
         if (!disposed && (failed.length || retryWorkList)) {
           replacedAddresses.push(...failed)
           if (!pendingReason) {
-            const delay = Math.min(
-              RECOVERY_RETRY_DELAY_MS * 2 ** Math.min(retryAttempt++, 5),
-              RECOVERY_MAX_RETRY_DELAY_MS
-            )
             retryTimer = setTimeout(() => {
               retryTimer = null
               reconcile('retry')
-            }, delay)
+            }, recoveryRetryDelay(retryAttempt++))
           }
         } else {
           retryAttempt = 0
@@ -491,6 +516,22 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
           const task = await getTask(address, { signal: reads.signal })
           if (disposed) return
           if (task) store.syncRuntimeTask(address, task, expected)
+          const current = store.getTask(address)
+          if (
+            task?.goalStatus === null &&
+            expected.goalStatus !== null &&
+            current?.goalStatus === null
+          ) {
+            // A task lookup can see a clear before the Goal notification reaches the pane.
+            const paneGoal = getRuntimeConversationMetadata(address).goal
+            const previousRead = settlementGoalReads.get(key)
+            if (paneGoal && paneGoal.threadId !== 'pending' && previousRead?.goal !== paneGoal) {
+              if (previousRead?.retryTimer != null) clearTimeout(previousRead.retryTimer)
+              const read = { address, goal: paneGoal, retryTimer: null }
+              settlementGoalReads.set(key, read)
+              void readSettlementGoal(key, read)
+            }
+          }
         } catch (error) {
           if (disposed) return
           console.warn('[Wework] Runtime turn settlement check failed', {
@@ -645,6 +686,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       interruptedRecovery.reason = null
       reconcile(reason)
     }
+    for (const [key, read] of settlementGoalReads) void readSettlementGoal(key, read)
 
     return () => {
       diagnose('disposed', { reconciliationPending: Boolean(reconciliation), pendingReason })
@@ -655,6 +697,10 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       }
       disposed = true
       if (retryTimer !== null) clearTimeout(retryTimer)
+      for (const read of settlementGoalReads.values()) {
+        if (read.retryTimer !== null) clearTimeout(read.retryTimer)
+        read.retryTimer = null
+      }
       for (const { timer } of settlementChecks.values()) clearTimeout(timer)
       settlementChecks.clear()
       checkingSettlements.clear()
@@ -677,6 +723,10 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       currentServices = undefined
     },
   }
+}
+
+function recoveryRetryDelay(attempt: number): number {
+  return Math.min(RECOVERY_RETRY_DELAY_MS * 2 ** Math.min(attempt, 5), RECOVERY_MAX_RETRY_DELAY_MS)
 }
 
 function didStartNewerTurn(

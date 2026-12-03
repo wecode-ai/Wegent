@@ -109,6 +109,25 @@ Conventions:
 - `interface.logo` / `logoDark` / `composerIcon` point at package `assets/`; provide `logoDark` when the light mark fails on dark UI. Details: [Plugin Icon Guide](./wework-plugin-icons.md).
 - A single-skill plugin may be listed as `listing_type=skill`.
 
+### Independent plugin configuration
+
+Add `wework.configuration.json` at the plugin root to declare settings implemented by the plugin. This file is separate from the native `plugin.json` and `connectors.localAuth`; Codex and Claude do not need to recognize it.
+
+```json
+{
+  "title": "Default image service settings",
+  "description": "Configure the image service and defaults on this device.",
+  "command": ["node", "scripts/settings.mjs", "start"],
+  "timeoutSeconds": 300
+}
+```
+
+`command` is a required, non-empty argument array; `title`, `description`, and `timeoutSeconds` are optional. The timeout defaults to 300 seconds and accepts integers from 1 through 600. The working directory is the authoritative installed plugin root, and script paths resolve relative to it. The command implements a local settings page or another configuration flow and saves settings safely. Store persistent settings outside the installation cache so upgrades do not replace them. On completion, emit a short JSON status such as `{"status":"configured"}` without credentials or private configuration content.
+
+Detail components receive only the title and description in `components.configuration`. Clicking Default configuration sends only `pluginKey` and `marketplaceId` to `executor.plugins.configuration.open`. The command is resolved again from the installed package; the renderer cannot supply an arbitrary command. Each click executes the configuration flow without app-authorization health checks, logout, or login-cache reuse. Missing declarations hide the section, unavailable installations or running commands disable it, and failure affects only the current operation.
+
+Bundled plugins must be registered in both the Codex `.agents/plugins/marketplace.json` and Claude `.claude-plugin/marketplace.json`, with matching names, source directories, and versions. The Codex marketplace's `INSTALLED_BY_DEFAULT` policy supplies default installation; bundling does not prevent users from disabling or uninstalling a plugin. The public image plugin ships public-service defaults; company gateways and authentication stay in private configuration or a private distribution.
+
 ### Example `SKILL.md`
 
 ```markdown

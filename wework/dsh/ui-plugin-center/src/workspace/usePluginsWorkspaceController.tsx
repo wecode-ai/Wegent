@@ -14,6 +14,8 @@ import { createPluginMarketplaceViewport } from './pluginMarketplaceViewport'
 import { usePluginConnectorHealth, pluginConnectorActionError } from './pluginConnectorHealthState'
 import { usePluginWorkspacePublishing } from './usePluginWorkspacePublishing'
 import { usePluginWorkspaceConnectors } from './usePluginWorkspaceConnectors'
+import { usePluginWorkspaceConfiguration } from './usePluginWorkspaceConfiguration'
+import type { PluginDetailActionError } from './pluginDetailActionError'
 import { usePluginWorkspaceInstallation } from './usePluginWorkspaceInstallation'
 import { usePluginWorkspaceDeletion } from './usePluginWorkspaceDeletion'
 import { usePluginInstalledOperations } from './usePluginInstalledOperations'
@@ -103,11 +105,8 @@ export function usePluginsWorkspaceController({
     name: string
     scope: PluginUninstallScope
   } | null>(null)
-  const [localPluginDetailActionError, setPluginDetailActionError] = useState<{
-    pluginId: string | number
-    message: string
-    source?: 'detail-read' | 'auth-health'
-  } | null>(null)
+  const [localPluginDetailActionError, setPluginDetailActionError] =
+    useState<PluginDetailActionError | null>(null)
   const [marketplaceDetailRevision, setMarketplaceDetailRevision] = useState(0)
 
   const [showAddMarketDialog, setShowAddMarketDialog] = useState(false)
@@ -528,7 +527,7 @@ export function usePluginsWorkspaceController({
         message: getErrorMessage(error, 'Unable to load plugin details'),
         source: 'detail-read',
       }),
-    reconciliationRevision,
+    JSON.stringify([reconciliationRevision, marketplaceDetailRevision]),
     pluginId =>
       setPluginDetailActionError(current =>
         current?.source === 'detail-read' && String(current.pluginId) === String(pluginId)
@@ -575,6 +574,15 @@ export function usePluginsWorkspaceController({
     actionError: localPluginDetailActionError,
     setActionError: setPluginDetailActionError,
     captureScope: catalog.captureScope,
+  })
+  const { openConfiguration } = usePluginWorkspaceConfiguration({
+    operations,
+    catalog,
+    t,
+    setPluginDetailActionError,
+    detailPlugin,
+    detailId: healthDetailId,
+    isDetailCurrent: connectorHealth.isCurrent,
   })
   const { states: localConnectorAuthBySlug, error: connectorHealthError } = connectorHealthSnapshot
   const { togglePluginComponent, changePluginAutoUpdatePolicy, uninstallInstalledPlugin } =
@@ -888,6 +896,8 @@ export function usePluginsWorkspaceController({
     managePluginConnector,
     localConnectorAuthBySlug,
     connectorActionSlug,
+    openConfiguration,
+    isConfigurationBusy: operations.isConfigurationBusy,
     selectedMarketplacePlugin,
     detailPlugin,
     selectedMarketplacePluginDetail,

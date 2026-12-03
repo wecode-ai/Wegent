@@ -203,8 +203,8 @@ async fn runtime_capacity_rpc_reports_scheduler_truth() {
             .expect("runtime turn scheduler lock should not be poisoned");
         scheduler.settings = RuntimeSettings::uniform(4);
         scheduler.active_task_ids = HashMap::from([
-            ("active-1".to_owned(), RuntimeTaskKind::Personal),
-            ("active-2".to_owned(), RuntimeTaskKind::Personal),
+            ("active-1".to_owned(), RuntimeTaskKind::Personal.into()),
+            ("active-2".to_owned(), RuntimeTaskKind::Personal.into()),
         ]);
         scheduler.queued_turns = VecDeque::from([SpawnTurnRequest::new(
             "queued-1".to_owned(),
@@ -241,7 +241,7 @@ async fn create_task_persists_collaboration_member_runtime_profiles() {
         scheduler.settings = RuntimeSettings::uniform(1);
         scheduler
             .active_task_ids
-            .insert("busy".into(), RuntimeTaskKind::Personal);
+            .insert("busy".into(), RuntimeTaskKind::Personal.into());
     }
     let profiles = json!([{
         "memberIds": ["agent-2"],
@@ -3625,7 +3625,7 @@ async fn codex_app_server_restart_rpc_returns_success() {
 #[tokio::test]
 async fn codex_app_server_restart_waits_for_process_wide_gate() {
     let handler = RuntimeWorkRpcHandler::new("device-2", "unused-codex-binary");
-    let restart_guard = codex_app_server_restart_gate().lock().await;
+    let restart_guard = codex_app_server_restart_gate().write().await;
     let pending_restart = tokio::spawn(async move {
         handler
             .restart_codex_app_server_with_expected_models(json!({"ifIdle": true}), Vec::new())
@@ -3670,7 +3670,7 @@ async fn codex_app_server_restart_requires_confirmation_for_active_turns() {
 #[tokio::test]
 async fn codex_model_discovery_waits_for_app_server_restart() {
     let (handler, root) = isolated_runtime_work_handler("catalog-restart-serialization");
-    let restart_guard = codex_app_server_restart_gate().lock().await;
+    let restart_guard = codex_app_server_restart_gate().write().await;
     {
         let discovery = handler.list_codex_models(json!({"includeHidden": true}));
         tokio::pin!(discovery);
@@ -3711,7 +3711,7 @@ async fn codex_account_switch_waits_for_model_discovery() {
     let home = tempfile::tempdir().unwrap();
     let _home = ScalarEnv::set("WEGENT_CODEX_HOME", home.path().to_str().unwrap());
     let (handler, root) = isolated_runtime_work_handler("catalog-account-serialization");
-    let discovery_guard = codex_app_server_restart_gate().lock().await;
+    let discovery_guard = codex_app_server_restart_gate().read().await;
     let switching = handler.switch_codex_account(json!({"accountId": "next-account"}));
     tokio::pin!(switching);
     let waiting = tokio::time::timeout(Duration::from_millis(100), &mut switching).await;
@@ -4577,10 +4577,10 @@ fn cached_codex_link_stays_visible_until_provider_thread_is_discovered() {
     link.running = false;
     link.status = "active".to_owned();
 
-    assert!(!is_cached_codex_link_hidden(&link, &HashSet::new()));
+    assert!(!thread_already_listed(&link, &HashSet::new()));
 
     let discovered_thread_ids = HashSet::from(["thread-1".to_owned()]);
-    assert!(is_cached_codex_link_hidden(&link, &discovered_thread_ids));
+    assert!(thread_already_listed(&link, &discovered_thread_ids));
 }
 
 #[cfg(unix)]
@@ -5264,6 +5264,35 @@ async fn async_question_state_survives_completion_and_clears_on_next_send() {
         .interaction_status
         .is_none());
     let _ = fs::remove_file(index_path);
+}
+
+#[test]
+fn stopping_codex_keeps_async_questions_but_releases_blocking_requests() {
+    let index = temp_runtime_work_index_path("stopped-question");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(index.clone());
+    for (status, expected) in [
+        (
+            INTERACTION_AWAITING_USER_REPLY,
+            Some(INTERACTION_AWAITING_USER_REPLY),
+        ),
+        (INTERACTION_WAITING_FOR_USER_INPUT, None),
+    ] {
+        let mut link = RuntimeTaskLink::new_pending(
+            status.to_owned(),
+            "/tmp/project".to_owned(),
+            "Question".to_owned(),
+        );
+        link.interaction_status = Some(status.to_owned());
+        handler.upsert_local_task(link);
+        let execution = start_test_execution(&handler, status);
+        handler.request_active_turn_stop(status);
+        assert!(handler.settle_cancelled_local_task_execution(status, execution));
+        let stopped = handler.local_task_link(status).unwrap();
+        assert_eq!(stopped.status, "cancelled");
+        assert_eq!(stopped.interaction_status.as_deref(), expected);
+    }
+    let _ = fs::remove_file(index);
 }
 
 #[test]

@@ -5,6 +5,7 @@
 """Authenticated project TODO and delivery endpoints."""
 
 import logging
+from time import perf_counter
 from typing import Literal
 
 from fastapi import (
@@ -513,19 +514,32 @@ def get_loop_item(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_jwt_apikey_tasktoken),
 ) -> LoopItemDetailResponse:
-    if external_loop_item_provider.is_external_item(db, item_id):
-        return LoopItemDetailResponse.model_validate(
-            external_loop_item_provider.get(db, item_id, current_user.id)
-        )
-    return LoopItemDetailResponse.model_validate(
-        loop_item_service.get_detail_values(
+    started_at = perf_counter()
+    external = external_loop_item_provider.is_external_item(db, item_id)
+    routed_at = perf_counter()
+    if external:
+        values = external_loop_item_provider.get(db, item_id, current_user.id)
+    else:
+        values = loop_item_service.get_detail_values(
             db,
             item_id,
             current_user.id,
             allow_no_project=getattr(request.state, "user_session_id", None)
             == current_user.id,
         )
-    )
+    read_at = perf_counter()
+    response = LoopItemDetailResponse.model_validate(values)
+    validated_at = perf_counter()
+    if validated_at - started_at >= 1:
+        logger.warning(
+            "Slow Issue detail handler: external=%s routing_ms=%.1f read_ms=%.1f "
+            "validation_ms=%.1f",
+            external,
+            (routed_at - started_at) * 1000,
+            (read_at - routed_at) * 1000,
+            (validated_at - read_at) * 1000,
+        )
+    return response
 
 
 @router.post("/loop-items/{item_id}/read", response_model=LoopItemResponse)

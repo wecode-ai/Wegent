@@ -22,6 +22,8 @@
     "core": { "order": 23026, "shard": 8, "position": 14026 }
   },
   "paths": [
+    "packages/collaboration/src/platform/independentIssueDraft.ts",
+    "packages/collaboration/src/platform/IndependentIssueEditor.tsx",
     "wework/src/features/todo/TaskIssueShare*",
     "wework/src/features/todo/taskShareProjectPreference*",
     "wework/src/components/layout/DesktopWorkbenchConversationView.tsx"

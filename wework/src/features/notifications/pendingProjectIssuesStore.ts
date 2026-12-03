@@ -8,7 +8,7 @@ export interface PendingProjectIssue {
 }
 type Store = PendingProjectIssue['store']
 interface WorkReader {
-  listMyWork(options: { cursor?: string }): Promise<{
+  listMyWork(options: { cursor?: string; includeCompleted: false }): Promise<{
     items: CloudMyWorkItem[]
     errors?: string[]
     next_cursor?: string | null
@@ -74,7 +74,7 @@ export function createPendingProjectIssuesStore({
           const errors: string[] = []
           let cursor: string | undefined
           do {
-            const response = await api.listMyWork({ cursor })
+            const response = await api.listMyWork({ cursor, includeCompleted: false })
             if (!current()) return
             for (const item of response.items)
               collected.set(`${item.cloud_project_id}:${item.id}`, item)
