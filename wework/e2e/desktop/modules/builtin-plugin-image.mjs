@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { buffer } from 'node:stream/consumers'
+import { hoverControlWithMouse } from './collaboration-board-issue.mjs'
+import { withProjectRenderer } from './project-create-test-utils.mjs'
 import { selectedToolCall } from './model-tool-calls.mjs'
 import {
   assistantMessage,
@@ -135,6 +137,18 @@ export function createBuiltinPluginImageChecks({
   }
 
   async function verify(control) {
+    const verifyImageTooltip = async (selector, text) => {
+      await control.command('scrollIntoViewAsUser', selector)
+      await withProjectRenderer(async (client, target) => {
+        const send = (method, params) => client({ action: 'command', target, method, params })
+        await hoverControlWithMouse(control, send, selector)
+        await control.command('waitFor', '[role="tooltip"]', {
+          text,
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+      })
+    }
     const waitForImage = (selector, sourceProtocol = 'blob:') =>
       waitForValue(
         async () => JSON.parse(await control.command('getImageLoadState', selector)),
@@ -300,12 +314,7 @@ export function createBuiltinPluginImageChecks({
       await assertSingleGallery()
       assert.ifError(providerFailure)
       assert.equal(modelRequests, 1)
-      await control.command('hover', thumbnail)
-      await control.command('waitFor', '[role="tooltip"]', {
-        text: REVISED,
-        visible: true,
-        timeoutMs: uiTimeoutMs,
-      })
+      await verifyImageTooltip(thumbnail, REVISED)
       await control.command('click', thumbnail)
       const lightbox = testId('attachment-image-lightbox')
       const preview = `${lightbox} ${testId('attachment-image-lightbox-image')}`
@@ -514,13 +523,7 @@ export function createBuiltinPluginImageChecks({
       )
       assert.equal(Number(await control.command('getElementCount', `${editedMessage} img`)), 1)
       await waitForImage(`${editedMessage} ${testId('generated-image')}`)
-      await control.command('scrollIntoView', editedThumbnail)
-      await control.command('hover', editedThumbnail)
-      await control.command('waitFor', '[role="tooltip"]', {
-        text: EDIT_REVISED,
-        visible: true,
-        timeoutMs: uiTimeoutMs,
-      })
+      await verifyImageTooltip(editedThumbnail, EDIT_REVISED)
       await control.command('click', editedThumbnail)
       await control.command('waitFor', preview, { visible: true, timeoutMs: uiTimeoutMs })
       await waitForImage(preview)

@@ -334,6 +334,7 @@ impl RuntimeWorkRpcHandler {
         let mut filtered_projectless = 0_usize;
         let mut filtered_no_project = 0_usize;
 
+        let mut group_paths = HashMap::new();
         for mut link in links {
             // Sidebar assignments override creation bindings without changing execution state.
             let assigned_project = link
@@ -378,10 +379,14 @@ impl RuntimeWorkRpcHandler {
                 continue;
             }
 
-            let group_path = self
-                .worktrees
-                .source_path_for(&link.workspace_path)
-                .unwrap_or_else(|| workspace_group_path(&link.workspace_path));
+            let group_path = group_paths
+                .entry(link.workspace_path.clone())
+                .or_insert_with_key(|path| {
+                    self.worktrees
+                        .source_path_for(path)
+                        .unwrap_or_else(|| workspace_group_path(path))
+                })
+                .as_str();
             let thread_id = link.thread_id.as_deref();
             let thread_hint = thread_id.and_then(|id| project_index.thread_workspace_hint(id));
             if thread_id.is_some_and(|id| project_index.is_projectless_thread(id)) {
@@ -392,7 +397,7 @@ impl RuntimeWorkRpcHandler {
                         action: "filter",
                         reason: "projectless_thread",
                         workspace_kind,
-                        group_path: Some(&group_path),
+                        group_path: Some(group_path),
                         matched_by: None,
                         project_workspace_path: None,
                         project_name: None,
@@ -410,7 +415,7 @@ impl RuntimeWorkRpcHandler {
             let direct_project = explicit_project
                 .or_else(|| project_index.project_for_thread(thread_id, &link.workspace_path));
             let group_project = if direct_project.is_none() {
-                project_index.project_for_thread(thread_id, &group_path)
+                project_index.project_for_thread(thread_id, group_path)
             } else {
                 None
             };
@@ -424,7 +429,7 @@ impl RuntimeWorkRpcHandler {
                         action: "filter",
                         reason: "no_matching_project",
                         workspace_kind,
-                        group_path: Some(&group_path),
+                        group_path: Some(group_path),
                         matched_by: None,
                         project_workspace_path: None,
                         project_name: None,
@@ -465,7 +470,7 @@ impl RuntimeWorkRpcHandler {
                     action: "keep",
                     reason: "matched_project",
                     workspace_kind,
-                    group_path: Some(&group_path),
+                    group_path: Some(group_path),
                     matched_by: Some(matched_by),
                     project_workspace_path: Some(&project_workspace_path),
                     project_name: Some(&project_name),

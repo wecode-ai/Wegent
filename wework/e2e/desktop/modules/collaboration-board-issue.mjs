@@ -13,7 +13,7 @@ import { withProjectRenderer } from './project-create-test-utils.mjs'
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const scoped = selector => `${CONTENT} ${selector}`
 
-export async function clickControlWithMouse(control, send, selector, blocked = false) {
+export async function hoverControlWithMouse(control, send, selector, blocked = false) {
   const { visibleIntersection, hitTestVisible } = await getSingleElementMetrics(
     control,
     selector,
@@ -30,6 +30,11 @@ export async function clickControlWithMouse(control, send, selector, blocked = f
     blocked ? 0 : 1,
     `Unexpected hover state on ${selector}`
   )
+  return { x, y }
+}
+
+export async function clickControlWithMouse(control, send, selector, blocked = false) {
+  const { x, y } = await hoverControlWithMouse(control, send, selector, blocked)
   for (const type of ['mousePressed', 'mouseReleased']) {
     await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })
   }

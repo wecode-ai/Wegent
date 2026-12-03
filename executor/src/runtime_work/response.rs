@@ -530,8 +530,15 @@ fn git_workspace_info(workspace_path: &str) -> (Option<String>, Option<String>) 
 }
 
 pub(crate) fn git_info_for_workspace(
-    mut git_info: Option<Value>,
+    git_info: Option<Value>,
     workspace_path: &str,
+) -> Option<Value> {
+    apply_workspace_git_info(git_info, &git_workspace_info(workspace_path))
+}
+
+fn apply_workspace_git_info(
+    mut git_info: Option<Value>,
+    (current_branch, origin_url): &(Option<String>, Option<String>),
 ) -> Option<Value> {
     if let Some(fields) = git_info.as_mut().and_then(Value::as_object_mut) {
         // Thread metadata can supply a Git URL when no local origin is found.
@@ -546,7 +553,6 @@ pub(crate) fn git_info_for_workspace(
             };
         }
     }
-    let (current_branch, origin_url) = git_workspace_info(workspace_path);
     if current_branch.is_none() && origin_url.is_none() {
         return git_info;
     }
@@ -555,10 +561,13 @@ pub(crate) fn git_info_for_workspace(
     }
     let fields = git_info.as_mut().and_then(Value::as_object_mut)?;
     if let Some(current_branch) = current_branch {
-        fields.insert("currentBranch".to_owned(), Value::String(current_branch));
+        fields.insert(
+            "currentBranch".to_owned(),
+            Value::String(current_branch.clone()),
+        );
     }
     if let Some(origin_url) = origin_url {
-        fields.insert("originUrl".to_owned(), Value::String(origin_url));
+        fields.insert("originUrl".to_owned(), Value::String(origin_url.clone()));
     }
     git_info
 }
@@ -889,8 +898,7 @@ pub(crate) fn search_result_item(
 }
 
 pub(crate) fn local_task_json(mut link: RuntimeTaskLink) -> Value {
-    let workspace_kind = link.workspace_kind();
-    let worktree_id = link.worktree_id();
+    let (workspace_kind, worktree_id) = link.workspace_location();
     if let Some(state) = crate::runtime_work::lifecycle::native_execution_state(&link) {
         crate::runtime_work::lifecycle::project_native_execution(&mut link, &state);
     }
