@@ -335,6 +335,7 @@ export function TemporaryChatPanel({
   const draftModel = storedDraftModel?.scope === draftModelScope ? storedDraftModel : null
   const remoteDraft =
     !address && usesRemoteModelDefaults(findWorkbenchDevice(state.devices, draftDeviceId))
+  const ownsRemoteDraftModel = remoteDraft && !modelControls
   const draftProject =
     currentProject &&
     state.runtimeWork?.projects.find(item => runtimeProjectUiId(item.project) === currentProject.id)
@@ -344,12 +345,18 @@ export function TemporaryChatPanel({
       ? draftProject.aiSettings?.modelSelection
       : undefined
   const needsTargetModel = (projectModel ?? recentModel)?.modelType === 'runtime'
-  const remoteCatalog = useRemoteModelCatalog(services.standInApi, draftDeviceId, remoteDraft)
+  const remoteCatalog = useRemoteModelCatalog(
+    services.standInApi,
+    draftDeviceId,
+    ownsRemoteDraftModel
+  )
   const { reload: reloadTargetModels, status: targetCatalogStatus } = remoteCatalog
   const resolveRemoteDraftModel = (nativeModels?: UnifiedModel[]) =>
     projectModel?.modelName
-      ? (findModelForSelection(nativeModels ?? [], projectModel) ??
-        findModelForSelection(projectChat.models, projectModel))
+      ? findModelForSelection(
+          projectModel.modelType === 'runtime' ? (nativeModels ?? []) : projectChat.models,
+          projectModel
+        )
       : remoteDefaultModel(projectChat.models, recentModel, nativeModels)
   const automaticModel = remoteDraft
     ? resolveRemoteDraftModel(remoteCatalog.data)
@@ -761,7 +768,7 @@ export function TemporaryChatPanel({
   }
 
   const waitForDraftModels =
-    remoteDraft && needsTargetModel && !draftModel && !modelControls && remoteCatalog.pending
+    ownsRemoteDraftModel && needsTargetModel && !draftModel && remoteCatalog.pending
       ? remoteCatalog.waitForModels
       : undefined
   const send = (
@@ -804,12 +811,13 @@ export function TemporaryChatPanel({
         prepareDraftExecution: waitForDraftModels
           ? async () => {
               const model = resolveRemoteDraftModel(await waitForDraftModels())
+              if (!model) return null
               return {
                 executionModel: selectedModelExecutionFields(model, {
                   ...getDefaultModelOptions(model),
                   ...projectModel?.options,
                 }),
-                runtime: model ? inferRuntimeName(model) : undefined,
+                runtime: inferRuntimeName(model),
               }
             }
           : undefined,

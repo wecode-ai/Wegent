@@ -79,7 +79,7 @@ interface TemporaryChatSendContext extends Pick<
   prepareDraftExecution?(): Promise<{
     executionModel: ReturnType<typeof selectedModelExecutionFields>
     runtime?: 'codex' | 'claude_code'
-  }>
+  } | null>
   runtimeContext: TemporaryChatPanelProps['runtimeContext']
   sendQueuedMessageAsGuidance(
     message: RuntimePaneQueuedMessage,
@@ -299,11 +299,14 @@ export async function sendTemporaryChatMessage(
       id: queuedMessage.id,
     })
     setMessages(current => [...current, optimisticUserMessage])
-    const prepared = context.prepareDraftExecution ? await context.prepareDraftExecution() : null
-    if (prepared && !sessionCommands.isDraftTargetCurrent()) {
+    const prepare = context.prepareDraftExecution
+    const prepared = prepare ? await prepare() : null
+    const currentTarget = !prepare || sessionCommands.isDraftTargetCurrent()
+    if (prepare && (!prepared || !currentTarget)) {
       if (sessionCommands.isCurrent()) {
         setMessages(current => current.filter(message => message.id !== queuedMessage.id))
         setSending(false)
+        if (currentTarget) setError(t('standIn.errors.model_unavailable'))
         restoreInput()
         restoreAttachments()
       }

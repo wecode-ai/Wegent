@@ -1959,58 +1959,78 @@ describe('TemporaryChatPanel', () => {
     expect(mocks.loadRuntimeTranscriptForPane).not.toHaveBeenCalled()
   })
 
-  it.each([false, true])('admits before catalog settlement with target change=%s', async change => {
-    const deviceId = change ? 'cloud-runner-before-switch' : 'cloud-runner'
-    const nextDeviceId = 'cloud-runner-after-switch'
-    mocks.devices = [deviceId, nextDeviceId].map(
-      device_id => ({ device_id, device_type: 'cloud' }) as DeviceInfo
-    )
-    mocks.recentModel = { modelName: 'target-model', modelType: 'runtime', options: {}, usedAt: 1 }
-    const catalog = Promise.withResolvers<unknown>()
-    mocks.readRunnerModels.mockReturnValueOnce(catalog.promise)
-    mocks.createTemporaryRuntimeTask.mockResolvedValue({ ...address, deviceId })
-
-    const panel = (executionDeviceId: string) => (
-      <TemporaryChatPanel
-        currentProject={null}
-        source={null}
-        executionDeviceId={executionDeviceId}
-        instanceId="pending-target-model"
-      />
-    )
-    const { rerender } = render(panel(deviceId))
-
-    expect(screen.getByTestId('mock-send')).toBeEnabled()
-    fireEvent.click(screen.getByTestId('mock-send'))
-    expect(screen.getByTestId('mock-message-list')).toHaveTextContent('发送附件')
-    expect(mocks.createTemporaryRuntimeTask).not.toHaveBeenCalled()
-
-    if (change) rerender(panel(nextDeviceId))
-    catalog.resolve({
-      models: [
-        { runtime: 'codex', provider: 'company', model_id: 'target-model', label: 'Target' },
-      ],
-    })
-    if (change) {
-      await waitFor(() =>
-        expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-draft-value', '发送附件')
+  it.each(['ready', 'changed', 'missing'] as const)(
+    'admits before catalog settlement when the target is %s',
+    async outcome => {
+      const deviceId = 'cloud-runner-' + outcome
+      const nextDeviceId = 'cloud-runner-after-switch'
+      mocks.devices = [deviceId, nextDeviceId].map(
+        device_id => ({ device_id, device_type: 'cloud' }) as DeviceInfo
       )
-      expect(screen.queryByText('发送附件')).not.toBeInTheDocument()
+      mocks.recentModel = {
+        modelName: 'target-model',
+        modelType: 'runtime',
+        options: {},
+        usedAt: 1,
+      }
+      const catalog = Promise.withResolvers<unknown>()
+      mocks.readRunnerModels.mockReturnValueOnce(catalog.promise)
+      mocks.createTemporaryRuntimeTask.mockResolvedValue({ ...address, deviceId })
+
+      const panel = (executionDeviceId: string) => (
+        <TemporaryChatPanel
+          currentProject={null}
+          source={null}
+          executionDeviceId={executionDeviceId}
+          instanceId="pending-target-model"
+        />
+      )
+      const { rerender } = render(panel(deviceId))
+
+      expect(screen.getByTestId('mock-send')).toBeEnabled()
+      fireEvent.click(screen.getByTestId('mock-send'))
+      expect(screen.getByTestId('mock-message-list')).toHaveTextContent('发送附件')
       expect(mocks.createTemporaryRuntimeTask).not.toHaveBeenCalled()
-      return
-    }
-    await waitFor(() =>
-      expect(mocks.createTemporaryRuntimeTask).toHaveBeenCalledWith(
-        '发送附件',
-        expect.objectContaining({
-          executionModel: expect.objectContaining({
-            modelId: 'target-model',
-            modelType: 'runtime',
-          }),
-        })
+
+      if (outcome === 'changed') rerender(panel(nextDeviceId))
+      catalog.resolve({
+        models:
+          outcome === 'missing'
+            ? []
+            : [
+                {
+                  runtime: 'codex',
+                  provider: 'company',
+                  model_id: 'target-model',
+                  label: 'Target',
+                },
+              ],
+      })
+      if (outcome !== 'ready') {
+        await waitFor(() =>
+          expect(screen.getByTestId('mock-composer')).toHaveAttribute(
+            'data-draft-value',
+            '发送附件'
+          )
+        )
+        expect(screen.queryByText('发送附件')).not.toBeInTheDocument()
+        if (outcome === 'missing') expect(screen.getByTestId('mock-error')).toBeInTheDocument()
+        expect(mocks.createTemporaryRuntimeTask).not.toHaveBeenCalled()
+        return
+      }
+      await waitFor(() =>
+        expect(mocks.createTemporaryRuntimeTask).toHaveBeenCalledWith(
+          '发送附件',
+          expect.objectContaining({
+            executionModel: expect.objectContaining({
+              modelId: 'target-model',
+              modelType: 'runtime',
+            }),
+          })
+        )
       )
-    )
-  })
+    }
+  )
 
   it('retries a runner catalog failure returned in a successful response', async () => {
     const deviceId = 'cloud-recovering'
