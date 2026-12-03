@@ -1,3 +1,4 @@
+import { findModelForSelection } from '@wegent/chat-core/runtime-model-selection'
 import {
   cloudRunnerModels,
   runnerModelCatalog,
@@ -9,7 +10,10 @@ import {
 
 import type { createAgentResourceApi } from '@/api/agentResources'
 import type { createLocalProjectChatAgentApi } from '@/api/local/localDelivery'
-import { remoteDefaultModel } from '@/features/workbench/remoteModelDefaults'
+import {
+  isRemoteModelCandidate,
+  remoteDefaultModel,
+} from '@/features/workbench/remoteModelDefaults'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { ProjectChatAgentEditor } from '@/features/todo/ProjectChatAgentEditor'
 import { PersonalTeamAdoption } from './PersonalTeamAdoption'
@@ -80,6 +84,26 @@ export function createWeworkProjectAgentConfigurationHost(
       : {}),
     ...(localAgentApi
       ? {
+          selectCloudTemplateDefault(runtime, catalog) {
+            const recent = personal?.recentRuntimeModel?.getSnapshot()
+            if (recent?.modelType === 'runtime') {
+              const entries = runnerModelCatalog(
+                catalog.filter(model => model.source !== 'cloud'),
+                [],
+                runtime
+              )
+              const preferred = findModelForSelection(
+                entries.map(entry => entry.model),
+                recent
+              )
+              if (preferred && isRemoteModelCandidate(preferred)) {
+                const identity = entries.find(entry => entry.model === preferred)?.identity
+                if (identity)
+                  return catalog.find(model => runnerModelKey(model) === runnerModelKey(identity))
+              }
+            }
+            return catalog.find(model => model.source === 'cloud' && model.is_default)
+          },
           async listTemplateAgentEnvironments(projectId, location) {
             const environments =
               location === 'cloud'

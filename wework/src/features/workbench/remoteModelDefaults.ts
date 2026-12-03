@@ -8,7 +8,12 @@ import type {
 } from '@/types/api'
 import type { createUserApi } from '@/api/users'
 import { isCloudDevice, isRemoteDevice } from '@/lib/device-capabilities'
-import { getDefaultModelOptions, isCodexOfficialModel, isModelPickerDefault } from '@/lib/model-ui'
+import {
+  getDefaultModelOptions,
+  isCodexOfficialModel,
+  isModelPickerDefault,
+  modelSelectionKey,
+} from '@/lib/model-ui'
 import { modelSelectionIdentityOptions } from './runtimeModelSelection'
 
 export function usesRemoteModelDefaults(device?: DeviceInfo | null): boolean {
@@ -31,12 +36,23 @@ export function remoteDefaultModel(
   recent: ModelSelectionConfig | null | undefined,
   confirmedNativeModels: UnifiedModel[] = []
 ): UnifiedModel | null {
-  const previous = findModelForSelection(models, recent)
-  const available =
-    previous &&
-    isRemoteModelCandidate(previous) &&
-    (previous.type !== 'runtime' || Boolean(findModelForSelection(confirmedNativeModels, recent)))
-  return available ? previous : companyDefaultModel(models)
+  const native =
+    recent?.modelType === 'runtime' ? findModelForSelection(confirmedNativeModels, recent) : null
+  const previous =
+    recent?.modelType === 'runtime'
+      ? native && (findModelForSelection(models, recent) ?? native)
+      : findModelForSelection(models, recent)
+  return previous && isRemoteModelCandidate(previous) ? previous : companyDefaultModel(models)
+}
+
+export function mergeTargetNativeModels(models: UnifiedModel[], native?: UnifiedModel[]) {
+  if (!native?.length) return models
+  const merged = new Map(models.map(model => [modelSelectionKey(model), model]))
+  for (const model of native) {
+    const key = modelSelectionKey(model)
+    if (!merged.has(key)) merged.set(key, model)
+  }
+  return [...merged.values()]
 }
 
 export function remoteDefaultModelSelection(

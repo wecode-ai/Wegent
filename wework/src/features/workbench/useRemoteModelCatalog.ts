@@ -6,23 +6,22 @@ import {
 } from '@wegent/chat-core/async-resource'
 import { runnerModelCatalog } from '@wegent/collaboration'
 import type { WorkbenchServices } from './workbenchServices'
-import type { ModelSelectionConfig } from '@/types/api'
 
 type RunnerCatalogApi = Pick<NonNullable<WorkbenchServices['standInApi']>, 'catalog'>
 type CatalogResource = ReturnType<typeof createRemoteModelCatalog>
 const catalogs = new WeakMap<RunnerCatalogApi, Map<string, CatalogResource>>()
 
-function createRemoteModelCatalog(api: RunnerCatalogApi, deviceId: string) {
-  return createAsyncResource(
-    deviceId,
-    async () => {
-      const { models } = await api.catalog(deviceId)
-      return (['codex', 'claude_code'] as const).flatMap(runtime =>
-        runnerModelCatalog(models, [], runtime).map(entry => entry.model)
-      )
-    },
-    { refreshOnSubscribe: true }
+export async function readTargetNativeModels(api: RunnerCatalogApi, deviceId: string) {
+  const { models } = await api.catalog(deviceId)
+  return (['codex', 'claude_code'] as const).flatMap(runtime =>
+    runnerModelCatalog(models, [], runtime).map(entry => entry.model)
   )
+}
+
+function createRemoteModelCatalog(api: RunnerCatalogApi, deviceId: string) {
+  return createAsyncResource(deviceId, () => readTargetNativeModels(api, deviceId), {
+    refreshOnSubscribe: true,
+  })
 }
 
 function remoteModelCatalog(api: RunnerCatalogApi, deviceId: string) {
@@ -37,15 +36,11 @@ function remoteModelCatalog(api: RunnerCatalogApi, deviceId: string) {
 export function useRemoteModelCatalog(
   api: RunnerCatalogApi | undefined,
   deviceId: string | null | undefined,
-  recent: ModelSelectionConfig | null,
   enabled: boolean
 ) {
   const catalog = useMemo(
-    () =>
-      enabled && recent?.modelType === 'runtime' && api && deviceId
-        ? remoteModelCatalog(api, deviceId)
-        : null,
-    [api, deviceId, enabled, recent?.modelType]
+    () => (enabled && api && deviceId ? remoteModelCatalog(api, deviceId) : null),
+    [api, deviceId, enabled]
   )
   return useSyncExternalStore(
     catalog?.subscribe ?? subscribeIdleResource,

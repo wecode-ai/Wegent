@@ -132,6 +132,7 @@ export interface SendCurrentInputOptions {
 }
 
 export interface CreateTemporaryRuntimeTaskOptions {
+  runtime?: RuntimeName
   project?: ProjectWithTasks | null
   source?: RuntimeTaskAddress | null
   executionModel?: Pick<RuntimeSendRequest, 'modelId' | 'modelType' | 'modelOptions'>

@@ -415,37 +415,40 @@ export function OwnedWorkbenchProvider({
       ? (runtimeProject?.aiSettings?.modelSelection ?? null)
       : null
   }, [state.currentProject, state.currentRuntimeTask, state.runtimeWork])
-  const savedTaskModelSelection = resolveRuntimeTaskSummary(
-    state.currentRuntimeTask
-  )?.modelSelection
+  const savedTaskModelSelection =
+    resolveRuntimeTaskSummary(state.currentRuntimeTask)?.modelSelection ??
+    modelSelectionFromRuntimeHandle(state.currentRuntimeTask?.runtimeHandle)
   const draftWorkspace = findProjectDeviceWorkspace(
     state.runtimeWork,
     state.currentProject?.id,
     state.selectedDeviceWorkspaceId
   )
-  const draftDeviceId = draftWorkspace
-    ? (worktreeWorkspaceDeviceId(draftWorkspace) ?? draftWorkspace.deviceId)
-    : getActiveWorkbenchDeviceId({
-        currentProject: state.currentProject,
-        standaloneDeviceId: getPreferredStandaloneDeviceId(state.devices, state.standaloneDeviceId),
-      })
-  const remoteModelPolicy =
-    !state.currentRuntimeTask &&
-    usesRemoteModelDefaults(findWorkbenchDevice(state.devices, draftDeviceId ?? ''))
+  const activeModelDeviceId =
+    state.currentRuntimeTask?.deviceId ??
+    (draftWorkspace
+      ? (worktreeWorkspaceDeviceId(draftWorkspace) ?? draftWorkspace.deviceId)
+      : getActiveWorkbenchDeviceId({
+          currentProject: state.currentProject,
+          standaloneDeviceId: getPreferredStandaloneDeviceId(
+            state.devices,
+            state.standaloneDeviceId
+          ),
+        }))
+  const activeModelDeviceIsRemote = usesRemoteModelDefaults(
+    findWorkbenchDevice(state.devices, activeModelDeviceId ?? '')
+  )
+  const remoteModelPolicy = activeModelDeviceIsRemote && !state.currentRuntimeTask
   const recentRuntimeModel = useRecentRuntimeModel(resolvedServices.recentRuntimeModel)
   const draftRemoteCatalog = useRemoteModelCatalog(
     resolvedServices.standInApi,
-    draftDeviceId,
-    recentRuntimeModel,
-    remoteModelPolicy && !projectModelSelection
+    activeModelDeviceId,
+    activeModelDeviceIsRemote &&
+      (savedTaskModelSelection ?? projectModelSelection ?? recentRuntimeModel)?.modelType ===
+        'runtime'
   )
   const modelSelectionConfig = useMemo(() => {
     if (state.currentRuntimeTask) {
-      return (
-        savedTaskModelSelection ??
-        modelSelectionFromRuntimeHandle(state.currentRuntimeTask.runtimeHandle) ??
-        null
-      )
+      return savedTaskModelSelection
     }
     const preference = getNewChatModelSelection(currentUser)
     if (projectModelSelection || !remoteModelPolicy) return projectModelSelection ?? preference
@@ -503,6 +506,7 @@ export function OwnedWorkbenchProvider({
     scopeKey: modelSelectionScopeKey,
     persistSelection: !state.currentRuntimeTask && !projectModelSelection && !remoteModelPolicy,
     recomputeAutomaticSelection: remoteModelPolicy,
+    targetNativeModels: draftRemoteCatalog.data,
     selectionConfig: modelSelectionConfig,
     defaultSelectionConfig: defaultModelSelectionConfig,
     fallbackWhenConfiguredModelUnavailable: !state.currentRuntimeTask,

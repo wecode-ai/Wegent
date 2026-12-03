@@ -33,6 +33,10 @@ export interface ProjectAgentConfigurationHost {
     projectId?: string,
     context?: { environmentId?: string; location?: "local" | "cloud" },
   ): Promise<import("../agent-form/runnerRouting").RunnerModel[]>;
+  selectCloudTemplateDefault?(
+    runtime: "codex" | "claude_code",
+    catalog: import("../agent-form/runnerRouting").RunnerModel[],
+  ): import("../agent-form/runnerRouting").RunnerModel | undefined;
   listTemplateAgentEnvironments?(
     projectId: string,
     location?: "local" | "cloud",

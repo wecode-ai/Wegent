@@ -28,6 +28,7 @@ export interface UseWorkbenchModelsOptions {
   locked: boolean
   enabled?: boolean
   filterModel?: (model: UnifiedModel) => boolean
+  targetNativeModels?: UnifiedModel[]
   scopeKey?: string
   persistSelection?: boolean
   selectionConfig?: ModelSelectionConfig | null

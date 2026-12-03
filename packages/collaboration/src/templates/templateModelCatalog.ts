@@ -54,16 +54,15 @@ export function createTemplateModelCatalog(
     ]
     if (!loading && !error) {
       const defaults = catalog.filter(model => model.is_default)
-      const managedDefault =
-        location === 'cloud' && !cloudLoading && !cloudUnavailable
-          ? defaults.find(model => model.source === 'cloud')
-          : undefined
       const initial = chosen
         ? catalog.find(model => runnerModelKey(model) === selected)
-        : (managedDefault ??
-          (defaults.length === 1 && !(location === 'cloud' && cloudLoading)
+        : location === 'cloud' && host.selectCloudTemplateDefault
+          ? cloudLoading
+            ? undefined
+            : host.selectCloudTemplateDefault(runtime, catalog)
+          : defaults.length === 1 && !(location === 'cloud' && cloudLoading)
             ? defaults[0]
-            : undefined))
+            : undefined
       selected = initial ? runnerModelKey(initial) : ''
     }
     const model =

@@ -122,14 +122,21 @@ export function AutomationsPage({
   const remoteCatalog = useRemoteModelCatalog(
     services.standInApi,
     storedDraft?.deviceId,
-    recentModel,
-    Boolean(useRemoteDefault)
+    Boolean(remoteDraft && !standInOwner)
   )
+  const targetNativeModels = remoteCatalog.data?.filter(model => model.runtime?.family === 'codex')
+  const models =
+    remoteDraft && remoteCatalog.data
+      ? [
+          ...projectChat.models.filter(model => model.type !== 'runtime'),
+          ...(targetNativeModels ?? []),
+        ]
+      : projectChat.models
   const automaticModel = useRemoteDefault
     ? remoteDefaultModel(
-        projectChat.models.filter(model => model.runtime?.family !== 'claude_code'),
+        models.filter(model => model.runtime?.family !== 'claude_code'),
         recentModel,
-        remoteCatalog.data?.filter(model => model.runtime?.family === 'codex')
+        targetNativeModels
       )
     : null
   const draft =
@@ -139,7 +146,7 @@ export function AutomationsPage({
           ...automationModelFields(automaticModel, {
             ...getDefaultModelOptions(automaticModel),
             ...(storedDraft.reasoningOverride && {
-              reasoningEffort: storedDraft.reasoningOverride,
+              reasoning: storedDraft.reasoningOverride,
             }),
           }),
         }
@@ -315,7 +322,11 @@ export function AutomationsPage({
       if (!current) return current
       if (key === 'modelOptions') {
         const options = value as AutomationDraft['modelOptions']
-        return { ...current, modelOptions: options, reasoningOverride: options.reasoningEffort }
+        return {
+          ...current,
+          modelOptions: options,
+          reasoningOverride: options.reasoning ?? options.reasoningEffort,
+        }
       }
       return { ...current, [key]: value }
     })
@@ -342,8 +353,9 @@ export function AutomationsPage({
 
   const changeModel = (model: (typeof projectChat.models)[number] | null) => {
     if (!draft) return
-    const reasoningEffort = draft.modelOptions.reasoningEffort ?? 'medium'
-    const modelFields = automationModelFields(model, model ? { reasoningEffort } : {})
+    const reasoningEffort =
+      draft.modelOptions.reasoning ?? draft.modelOptions.reasoningEffort ?? 'medium'
+    const modelFields = automationModelFields(model, model ? { reasoning: reasoningEffort } : {})
     setDraft(current =>
       current ? { ...current, ...modelFields, modelSelected: Boolean(model) } : current
     )
@@ -672,7 +684,7 @@ export function AutomationsPage({
             locale={locale}
             devices={state.devices}
             projects={state.runtimeWork?.projects ?? []}
-            models={projectChat.models}
+            models={models}
             currentRuntimeTask={state.currentRuntimeTask}
             runtimeWork={state.runtimeWork}
             localDeviceIds={localDevices.flatMap(getWorkbenchDeviceIds)}

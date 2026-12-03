@@ -141,7 +141,7 @@ export function AutomationDetailWorkspace({
       ? isCloudDevice(device) || isRemoteDevice(device)
       : !isCloudDevice(device) && !isRemoteDevice(device)
   )
-  const reasoning = draft.modelOptions.reasoningEffort ?? 'medium'
+  const reasoning = draft.modelOptions.reasoning ?? draft.modelOptions.reasoningEffort ?? 'medium'
   const configuredModel = {
     modelName: draft.modelId,
     modelType: draft.modelType as UnifiedModel['type'],
@@ -500,7 +500,7 @@ export function AutomationDetailWorkspace({
                       accessibleLabel={t('todo.reasoning', '推理')}
                       value={reasoning}
                       onChange={value =>
-                        onChange('modelOptions', { ...draft.modelOptions, reasoningEffort: value })
+                        onChange('modelOptions', { ...draft.modelOptions, reasoning: value })
                       }
                       options={[
                         { value: 'low', label: t('todo.reasoning_low', '低') },

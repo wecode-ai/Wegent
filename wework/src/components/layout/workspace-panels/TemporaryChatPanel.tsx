@@ -17,6 +17,7 @@ import { selectPrivateHistory } from '@/lib/privateConversationHistory'
 import { useRuntimeInteractionInputHost } from '@/features/notifications/useRuntimeInteractionInputHost'
 
 import {
+  mergeTargetNativeModels,
   remoteDefaultModel,
   usesRemoteModelDefaults,
 } from '@/features/workbench/remoteModelDefaults'
@@ -74,6 +75,7 @@ import { useWorkbenchAttachments } from '@/features/workbench/useWorkbenchAttach
 import { getDefaultModelOptions, inferModelFamily, normalizeModelOptions } from '@/lib/model-ui'
 import {
   requiresNewConversationForModelSwitch,
+  inferRuntimeName,
   selectedModelExecutionFields,
 } from '@/features/workbench/runtimeModelSelection'
 import { runtimeTaskModelControlOverrides } from '@/features/workbench/runtimeTaskModelControls'
@@ -325,12 +327,6 @@ export function TemporaryChatPanel({
     })
   const remoteDraft =
     !address && usesRemoteModelDefaults(findWorkbenchDevice(state.devices, draftDeviceId))
-  const remoteCatalog = useRemoteModelCatalog(
-    services.standInApi,
-    draftDeviceId,
-    recentModel,
-    remoteDraft
-  )
   const draftProject =
     currentProject &&
     state.runtimeWork?.projects.find(item => runtimeProjectUiId(item.project) === currentProject.id)
@@ -339,17 +335,32 @@ export function TemporaryChatPanel({
     draftProject && isDeviceRuntimeProject(draftProject)
       ? draftProject.aiSettings?.modelSelection
       : undefined
+  const remoteCatalog = useRemoteModelCatalog(
+    services.standInApi,
+    draftDeviceId,
+    remoteDraft && (projectModel ?? recentModel)?.modelType === 'runtime'
+  )
   const automaticModel = remoteDraft
     ? projectModel?.modelName
-      ? findModelForSelection(projectChat.models, projectModel)
+      ? (findModelForSelection(remoteCatalog.data ?? [], projectModel) ??
+        findModelForSelection(projectChat.models, projectModel))
       : remoteDefaultModel(projectChat.models, recentModel, remoteCatalog.data)
     : projectChat.selectedModel
   const draftSelectedModel = draftModel ? draftModel.model : automaticModel
-  const draftSelectedOptions =
-    draftModel?.options ??
-    (remoteDraft
-      ? { ...getDefaultModelOptions(automaticModel), ...projectModel?.options }
-      : projectChat.selectedModelOptions)
+  const draftSelectedOptions = useMemo(
+    () =>
+      draftModel?.options ??
+      (remoteDraft
+        ? { ...getDefaultModelOptions(automaticModel), ...projectModel?.options }
+        : projectChat.selectedModelOptions),
+    [
+      draftModel?.options,
+      remoteDraft,
+      automaticModel,
+      projectModel?.options,
+      projectChat.selectedModelOptions,
+    ]
+  )
   const taskModelIdentityPending = modelControls
     ? modelControls.loading ||
       Boolean(modelControls.unavailable) ||
@@ -391,6 +402,7 @@ export function TemporaryChatPanel({
         : {
             activeModel: null,
             selectedModel: draftSelectedModel,
+            models: mergeTargetNativeModels(projectChat.models, remoteCatalog.data),
             selectedModelOptions: draftSelectedOptions,
             isModelSelectionReady: remoteDraft
               ? Boolean(draftSelectedModel)
@@ -464,6 +476,7 @@ export function TemporaryChatPanel({
       projectChat,
       draftSelectedModel,
       draftSelectedOptions,
+      remoteCatalog.data,
       remoteDraft,
       taskPermissions,
       taskModelSelection,
@@ -755,6 +768,10 @@ export function TemporaryChatPanel({
         selectedModelFields,
         temporaryExecutionModel:
           draftModel || modelControls || remoteDraft ? selectedModelFields : undefined,
+        temporaryRuntime:
+          remoteDraft && sideChatProjectChat.selectedModel
+            ? inferRuntimeName(sideChatProjectChat.selectedModel)
+            : undefined,
         runtimeContext,
         sendQueuedMessageAsGuidance,
         sendRuntimePaneMessage,

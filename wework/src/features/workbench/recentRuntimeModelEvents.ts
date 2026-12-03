@@ -6,6 +6,7 @@ import {
 } from '@wegent/chat-core/runtime-model-selection'
 import type { ModelSelectionConfig } from '@/types/api'
 import type { RecentRuntimeModelSource } from './remoteModelDefaults'
+import { readTargetNativeModels } from './useRemoteModelCatalog'
 import type { WorkbenchServices } from './workbenchServices'
 
 type Turn = Pick<ChatStartPayload, 'deviceId' | 'taskId' | 'subtaskId'>
@@ -31,7 +32,7 @@ function isModelOutput(block: ChatBlock): boolean {
 
 /** Observe only interactive turns that produce model output. */
 export function observeRecentRuntimeModels(
-  services: Pick<WorkbenchServices, 'modelApi' | 'recentRuntimeModel'>,
+  services: Pick<WorkbenchServices, 'modelApi' | 'recentRuntimeModel' | 'standInApi'>,
   active: () => boolean
 ): ChatStreamHandlers {
   const history = services.recentRuntimeModel
@@ -39,16 +40,23 @@ export function observeRecentRuntimeModels(
   const pending = pendingByAccount.get(history) ?? new Map<string, PendingResponse>()
   pendingByAccount.set(history, pending)
 
-  const resolve = async (response: PendingResponse, usedAt: number) => {
+  const resolve = async (turn: Turn, response: PendingResponse, usedAt: number) => {
     const { data } = await services.modelApi.listModels()
-    const model = findModelForSelection(data, response.selection)
+    const model =
+      findModelForSelection(data, response.selection) ??
+      (response.selection?.modelType === 'runtime' && turn.deviceId && services.standInApi
+        ? findModelForSelection(
+            await readTargetNativeModels(services.standInApi, turn.deviceId),
+            response.selection
+          )
+        : null)
     if (!model || !active()) return false
     history.record(model, usedAt)
     return true
   }
 
   const take = (turn: Turn, hasOutput: boolean, terminal?: Pick<ChatStartPayload, 'task'>) => {
-    if (!active()) return
+    if (!pending.size || !active()) return
     const key = turnKey(turn)
     const response = key ? pending.get(key) : undefined
     if (!key || !response) return
@@ -62,13 +70,13 @@ export function observeRecentRuntimeModels(
       pending.delete(key)
       if (usedAt && response.selection) {
         void (response.lookup ?? Promise.resolve(false))
-          .then(recorded => recorded || resolve(response, usedAt))
+          .then(recorded => recorded || resolve(turn, response, usedAt))
           .catch(error => {
             console.warn('[Wework] Could not resolve the model used by this turn', error)
           })
       }
     } else if (usedAt && response.selection && !response.lookup) {
-      response.lookup = resolve(response, usedAt).catch(() => false)
+      response.lookup = resolve(turn, response, usedAt).catch(() => false)
     }
   }
 

@@ -248,7 +248,8 @@ export function useAgentRouting(
     cloudActivated &&
     environmentSelected &&
     !loading &&
-    !cloudLoading
+    !cloudLoading &&
+    !(recent?.modelType === 'runtime' && nativeLoading)
   ) {
     const remote = selectedEnvironment
       ? usesRemoteModelDefaults(

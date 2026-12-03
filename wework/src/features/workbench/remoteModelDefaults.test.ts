@@ -51,6 +51,7 @@ it('requires a device-specific catalogue before preferring a native model', () =
     config: { ...native.config, codexProviderId: 'provider-b' },
   }
   expect(remoteDefaultModel([native, company], recent, [native])).toBe(native)
+  expect(remoteDefaultModel([company], recent, [native])).toBe(native)
   expect(remoteDefaultModel([native, company], recent, [otherDeviceModel])).toBe(company)
   expect(remoteDefaultModel([native, company], recent)).toBe(company)
 })

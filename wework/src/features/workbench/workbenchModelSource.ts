@@ -1,3 +1,4 @@
+import { mergeTargetNativeModels } from './remoteModelDefaults'
 import type { ModelApi } from '@/api/models'
 import type { ModelOptions, ModelSelectionConfig, UnifiedModel } from '@/types/api'
 import { isSameModelSelection, isSupportedModelFamily, normalizeModelOptions } from '@/lib/model-ui'
@@ -80,18 +81,28 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
   }
   let resolveInput: (() => WorkbenchModelInput) | undefined
   let filteredCatalog:
-    | { raw: UnifiedModel[]; filter: WorkbenchModelInput['filterModel']; models: UnifiedModel[] }
+    | {
+        raw: UnifiedModel[]
+        filter: WorkbenchModelInput['filterModel']
+        target?: UnifiedModel[]
+        models: UnifiedModel[]
+      }
     | undefined
-  const getModels = (filter?: WorkbenchModelInput['filterModel']) => {
+  const getModels = (filter?: WorkbenchModelInput['filterModel'], target?: UnifiedModel[]) => {
     if (
       !filteredCatalog ||
       filteredCatalog.raw !== snapshot.availableModels ||
-      filteredCatalog.filter !== filter
+      filteredCatalog.filter !== filter ||
+      filteredCatalog.target !== target
     )
       filteredCatalog = {
         raw: snapshot.availableModels,
         filter,
-        models: filter ? snapshot.availableModels.filter(filter) : snapshot.availableModels,
+        target,
+        models: mergeTargetNativeModels(
+          filter ? snapshot.availableModels.filter(filter) : snapshot.availableModels,
+          filter ? target?.filter(filter) : target
+        ),
       }
     return filteredCatalog.models
   }

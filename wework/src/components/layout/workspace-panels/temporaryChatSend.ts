@@ -74,6 +74,7 @@ interface TemporaryChatSendContext extends Pick<
   >
   selectedModelFields: ReturnType<typeof selectedModelExecutionFields>
   temporaryExecutionModel?: ReturnType<typeof selectedModelExecutionFields>
+  temporaryRuntime?: 'codex' | 'claude_code'
   runtimeContext: TemporaryChatPanelProps['runtimeContext']
   sendQueuedMessageAsGuidance(
     message: RuntimePaneQueuedMessage,
@@ -126,6 +127,7 @@ export async function sendTemporaryChatMessage(
     sideChatProjectChat,
     selectedModelFields,
     temporaryExecutionModel,
+    temporaryRuntime,
     runtimeContext,
     sendQueuedMessageAsGuidance,
     sendRuntimePaneMessage,
@@ -304,6 +306,7 @@ export async function sendTemporaryChatMessage(
           project: currentProject,
           source,
           executionModel: temporaryExecutionModel,
+          ...(temporaryRuntime && { runtime: temporaryRuntime }),
           attachments: messageAttachments,
           optimisticUserMessage,
           onError: handleError,

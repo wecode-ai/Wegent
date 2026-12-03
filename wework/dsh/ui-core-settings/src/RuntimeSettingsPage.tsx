@@ -167,19 +167,10 @@ function RuntimeSettingsContent(
       : 'local'
   const recentModel = useRecentRuntimeModel(props.recentRuntimeModel)
   const remote = usesRemoteModelDefaults(selectedDevice)
-  const remoteCatalog = useRemoteModelCatalog(
-    props.standInApi,
-    deviceId,
-    recentModel,
-    creating && remote
-  )
-  const nativeKeys = new Set((remoteCatalog.data ?? []).map(modelSelectionKey))
-  const eligibleModels = models.filter(
-    candidate =>
-      environment === 'local' ||
-      candidate.type !== 'runtime' ||
-      nativeKeys.has(modelSelectionKey(candidate))
-  )
+  const remoteCatalog = useRemoteModelCatalog(props.standInApi, deviceId, creating && remote)
+  const eligibleModels = remote
+    ? [...models.filter(candidate => candidate.type !== 'runtime'), ...(remoteCatalog.data ?? [])]
+    : models
   const modelOptions = eligibleModels.map(candidate => ({
     value: modelSelectionKey(candidate),
     label: candidate.name,
