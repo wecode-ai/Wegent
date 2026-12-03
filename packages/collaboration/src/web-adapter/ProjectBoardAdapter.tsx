@@ -23,7 +23,7 @@ import { useBrowserBoardRuntimeWork } from './useBrowserBoardRuntimeWork'
 
 import { findRuntimeTask } from '@wegent/chat-core/runtime-task-lookup'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
-import { issueNeedsUser } from '../issueParticipation'
+import { issueAwaitsUser } from '../issueParticipation'
 
 import { IssueBoardCard, createIssueBoardCardLabels } from '../issue-card'
 import { canEditCollaborationIssue } from '../permissions'
@@ -271,7 +271,7 @@ export function ProjectBoardAdapter({
                   taskId: binding.taskId,
                 })?.running
             )
-        return issueNeedsUser(
+        return issueAwaitsUser(
           running ? { ...issue, execution_state: 'running' } : issue,
           handlingUserId
         )

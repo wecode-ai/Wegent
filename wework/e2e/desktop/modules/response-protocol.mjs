@@ -73,7 +73,10 @@ function createSse(events) {
 }
 
 // Script only the model: task-result delivery and its history read stay native.
-function delegatedTaskResultEvents(body, { includeExecutionMetadata = true } = {}) {
+function delegatedTaskResultEvents(
+  body,
+  { includeExecutionMetadata = true, matchCompletedTurn = false } = {}
+) {
   const latestUser = (Array.isArray(body.input) ? body.input : [])
     .filter(item => item.role === 'user')
     .at(-1)
@@ -96,8 +99,15 @@ function delegatedTaskResultEvents(body, { includeExecutionMetadata = true } = {
   const history = JSON.parse(readMcpToolOutput(body, callId))
   assert.equal(history.taskId, taskId, 'Completion reporting must read the exact child task')
   assert.ok(Array.isArray(history.messages), 'Completion reporting requires a real transcript')
+  const nativeTurnId = message.match(/, lastKnownNativeTurnId="([^"]+)"\./)?.[1]
+  if (matchCompletedTurn && status === 'done')
+    assert.ok(nativeTurnId, 'A completed task result must identify its native turn')
   const answer = history.messages
-    .filter(item => item.role === 'assistant')
+    .filter(
+      item =>
+        item.role === 'assistant' &&
+        (!matchCompletedTurn || (nativeTurnId && item.turnId === nativeTurnId))
+    )
     .map(item => (typeof item.content === 'string' ? item.content : JSON.stringify(item.content)))
     .filter(Boolean)
     .at(-1)

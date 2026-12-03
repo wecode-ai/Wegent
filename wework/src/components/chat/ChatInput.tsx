@@ -199,6 +199,10 @@ export interface ChatInputProps {
   projectPhrases?: QuickPhrase[]
   projectChat?: ProjectChatControls
   projectWork?: ProjectWorkControls
+  conversationMentionSource?: {
+    runtimeWork: RuntimeWorkListResponse | null
+    currentTask?: RuntimeTaskAddress | null
+  }
   showProjectWorkBar?: boolean
   projectWorkBar?: ReactNode
   showModelSelector?: boolean
@@ -368,6 +372,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     cloudMentionCandidates,
     externalMentionCandidates,
     mentionScope,
+    conversationMentionSource,
     cloudProjectCandidates,
     cloudSpaceEnabled,
     onSelectExternalMention,
@@ -494,13 +499,18 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     onChange(next)
     editor.focus()
   }
+  const mentionWork = conversationMentionSource
+    ? conversationMentionSource.runtimeWork
+    : projectWork?.runtimeWork
+  const mentionCurrentTask = conversationMentionSource
+    ? conversationMentionSource.currentTask
+    : projectWork?.currentRuntimeTask
   const getConversationMentionCandidates = useCallback(
     () =>
-      buildConversationMentionCandidates(
-        projectWork?.runtimeWork,
-        projectWork?.currentRuntimeTask
-      ).map(candidate => conversationMentionCandidate(candidate, t)),
-    [projectWork?.currentRuntimeTask, projectWork?.runtimeWork, t]
+      buildConversationMentionCandidates(mentionWork, mentionCurrentTask).map(candidate =>
+        conversationMentionCandidate(candidate, t)
+      ),
+    [mentionWork, mentionCurrentTask, t]
   )
 
   const planModeActive = controls.selectedModelOptions.collaborationMode === 'plan'
