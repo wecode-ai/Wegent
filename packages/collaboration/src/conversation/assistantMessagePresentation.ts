@@ -232,6 +232,10 @@ export function getAssistantRenderProjection(
   };
 }
 
+export type RuntimeDisplaySegment = ReturnType<
+  typeof getAssistantRenderProjection
+>["segments"][number];
+
 export function getAssistantSearchRegions(message: WorkbenchMessage) {
   return getAssistantRenderProjection(
     message,
