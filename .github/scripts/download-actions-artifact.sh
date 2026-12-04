@@ -48,7 +48,7 @@ request() {
 }
 
 request_json() {
-  local response="$temp_dir/response.json" response_info http_status curl_status remaining retry_after delay
+  local response="$temp_dir/response.json" response_info http_status curl_status remaining retry_after quota reset delay
   # curl can truncate a regular output file before retrying an interrupted transfer.
   # A retried response written to stdout can concatenate partial and complete JSON.
   if ((wait_seconds == 0)); then
@@ -64,24 +64,26 @@ request_json() {
     fi
     curl_status=0
     response_info="$(request "$response" "$1" --retry 0 --max-time "$remaining" \
-      --write-out '%{http_code} %header{retry-after}')" || curl_status=$?
+      --write-out '%{http_code}|%header{retry-after}|%header{x-ratelimit-remaining}|%header{x-ratelimit-reset}')" || curl_status=$?
     if ((curl_status == 0)); then
       cat "$response"
       return
     fi
-    read -r http_status retry_after <<<"$response_info"
+    IFS='|' read -r http_status retry_after quota reset <<<"$response_info"
+    if [[ "$quota" != 0 || ! "$reset" =~ ^[0-9]+$ ]]; then reset=''; fi
     case "$http_status:$curl_status" in
-      403:22) [[ -n "$retry_after" ]] || return "$curl_status" ;;
+      403:22) [[ -n "$retry_after" || -n "$reset" ]] || return "$curl_status" ;;
       429:22|5??:22|*:5|*:6|*:7|*:18|*:28|*:52|*:55|*:56) ;;
       *) return "$curl_status" ;;
     esac
     delay=2
-    if [[ -n "$retry_after" ]]; then
+    if [[ -n "$retry_after" || -n "$reset" ]]; then
       delay="$(node -e '
-const [value, remaining] = process.argv.slice(1)
+const [value, reset, remaining] = process.argv.slice(1)
 const seconds = /^\d+$/.test(value) ? Number(value) : Math.ceil((Date.parse(value) - Date.now()) / 1000)
-console.log(Math.min(Number(remaining), Math.max(2, seconds || 0)))
-' -- "$retry_after" "$remaining")"
+const resetDelay = Number(reset) - Math.floor(Date.now() / 1000)
+console.log(Math.min(Number(remaining), Math.max(2, seconds || 0, resetDelay)))
+' -- "$retry_after" "$reset" "$remaining")"
     fi
     if ((SECONDS + delay >= deadline)); then return "$curl_status"; fi
     printf '[actions-artifact] name=%s phase=discovery-request-retry http=%s curl=%s delay=%s\n' \

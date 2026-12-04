@@ -148,12 +148,14 @@ it.each(['ready', 'stopped', 'moved', 'moved while offline'] as const)(
       version: 1,
       roles: [],
       initializingSources: ['Inbox'],
+      readinessRevision: 'revision-1',
     }
     const personalGet = vi.fn<StandInExecutorApi['personalGet']>().mockResolvedValue(profile)
+    const personalReadiness = vi.fn().mockResolvedValue({ readinessRevision: 'revision-1' })
     const getAccount = vi.fn().mockResolvedValue(cloudAccount)
     const bindingApi = makeBindingStore()
     const services = {
-      standInApi: { personalGet, binding: bindingApi },
+      standInApi: { personalGet, personalReadiness, binding: bindingApi },
       personalAssistantAccountApi: { get: getAccount },
       getLocalRuntimeSidebarIdentity: async () => ({ deviceId: 'local' }),
     } as unknown as WorkbenchServices
@@ -181,9 +183,10 @@ it.each(['ready', 'stopped', 'moved', 'moved while offline'] as const)(
       const binding = source.getSnapshot().binding
       const accountReads = getAccount.mock.calls.length
       const bindingReads = bindingApi.mock.calls.length
+      const initialProfileReads = personalGet.mock.calls.length
 
       const offline = new Error('Executor temporarily unreachable')
-      personalGet.mockRejectedValueOnce(offline)
+      personalReadiness.mockRejectedValueOnce(offline)
       await vi.advanceTimersByTimeAsync(5_000)
       expect(source.getSnapshot().error?.cause).toBe(offline)
       expect(getAccount).toHaveBeenCalledTimes(accountReads)
@@ -191,6 +194,7 @@ it.each(['ready', 'stopped', 'moved', 'moved while offline'] as const)(
 
       if (outcome === 'moved while offline') {
         getAccount.mockResolvedValue(makeAccount('cloud-2', 'rev-2'))
+        personalReadiness.mockRejectedValue(offline)
         personalGet.mockImplementation(async (_user, deviceId) => {
           if (deviceId === 'cloud-1') throw offline
           return { ...profile, executionDeviceId: 'cloud-2', initializingSources: undefined }
@@ -203,13 +207,19 @@ it.each(['ready', 'stopped', 'moved', 'moved while offline'] as const)(
         return
       }
 
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(personalGet).toHaveBeenCalledTimes(initialProfileReads)
+      expect(source.getSnapshot().initializingSources).toEqual(['Inbox'])
+      const revisionReads = personalReadiness.mock.calls.length
       const ready = Promise.withResolvers<PersonalStandInSettings>()
+      personalReadiness.mockResolvedValueOnce({ readinessRevision: 'revision-2' })
       personalGet.mockReturnValueOnce(ready.promise)
       const reads = personalGet.mock.calls.length
       await vi.advanceTimersByTimeAsync(5_000)
       expect(personalGet).toHaveBeenCalledTimes(reads + 1)
       await vi.advanceTimersByTimeAsync(10_000)
       expect(personalGet).toHaveBeenCalledTimes(reads + 1)
+      expect(personalReadiness).toHaveBeenCalledTimes(revisionReads + 1)
       expect(getAccount).toHaveBeenCalledTimes(accountReads)
       expect(bindingApi).toHaveBeenCalledTimes(bindingReads)
       const next: PersonalStandInSettings = { ...profile, initializingSources: undefined }
@@ -239,19 +249,20 @@ it.each(['ready', 'stopped', 'moved', 'moved while offline'] as const)(
   }
 )
 
-it.each([false, true])(
-  'reads verified local source readiness during an account outage unless access is denied (%s)',
-  async denied => {
-    const localAccount = makeAccount('local')
+it.each(['local', 'denied', 'remote'] as const)(
+  'uses the verified local target during an outage and backs off remote account checks (%s)',
+  async outcome => {
+    const deviceId = outcome === 'remote' ? 'cloud-1' : 'local'
+    const targetAccount = makeAccount(deviceId)
     const profile: PersonalStandInSettings = {
       userId: 1,
-      executionDeviceId: 'local',
+      executionDeviceId: deviceId,
       version: 1,
       roles: [],
       initializingSources: ['Inbox'],
     }
     const personalGet = vi.fn<StandInExecutorApi['personalGet']>().mockResolvedValue(profile)
-    const getAccount = vi.fn().mockResolvedValue(localAccount)
+    const getAccount = vi.fn().mockResolvedValue(targetAccount)
     const services = {
       standInApi: { personalGet, binding: makeBindingStore() },
       personalAssistantAccountApi: { get: getAccount },
@@ -266,7 +277,7 @@ it.each([false, true])(
     })
     vi.useFakeTimers()
     const unsubscribe = source.subscribe(
-      { account: localAccount, active: true, connected: true, devices: [] },
+      { account: targetAccount, active: true, connected: true, devices: [cloudDevice('cloud-1')] },
       () => {}
     )
     try {
@@ -275,21 +286,31 @@ it.each([false, true])(
       const reads = personalGet.mock.calls.length
       const accountReads = getAccount.mock.calls.length
       const unavailable = new Error('Unavailable')
-      const cause = denied ? new ApiError('Account access revoked', 403) : unavailable
+      const cause = outcome === 'denied' ? new ApiError('Account access revoked', 403) : unavailable
       getAccount.mockRejectedValue(unavailable).mockRejectedValueOnce(cause)
       personalGet.mockResolvedValue({ ...profile, initializingSources: undefined })
       await vi.advanceTimersByTimeAsync(5_000)
       expect(source.getSnapshot().error?.cause).toBe(cause)
-      if (denied) {
+      if (outcome === 'denied') {
         expect(source.getSnapshot().binding).toBeUndefined()
         expect(personalGet).toHaveBeenCalledTimes(reads)
         expect(getAccount).toHaveBeenCalledTimes(accountReads + 1)
         return
       }
-      expect(source.getSnapshot().binding?.target?.deviceId).toBe('local')
+      expect(source.getSnapshot().binding?.target?.deviceId).toBe(deviceId)
+      if (outcome === 'remote') {
+        await vi.advanceTimersByTimeAsync(25_000)
+        expect(personalGet).toHaveBeenCalledTimes(reads)
+        expect(getAccount).toHaveBeenCalledTimes(accountReads + 1)
+        getAccount.mockResolvedValue(targetAccount)
+        await vi.advanceTimersByTimeAsync(5_000)
+        expect(source.getSnapshot().error).toBeNull()
+        expect(source.getSnapshot().initializingSources).toBeUndefined()
+        return
+      }
       expect(source.getSnapshot().initializingSources).toBeUndefined()
       expect(personalGet).toHaveBeenCalledTimes(reads + 1)
-      getAccount.mockResolvedValue(localAccount)
+      getAccount.mockResolvedValue(targetAccount)
       await vi.advanceTimersByTimeAsync(30_000)
       expect(source.getSnapshot().error).toBeNull()
     } finally {

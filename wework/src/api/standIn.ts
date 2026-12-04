@@ -609,6 +609,7 @@ export interface StandInExecutorApi {
       exportTeamRoleId?: string
     }
   ): Promise<PersonalStandInSettings>
+  personalReadiness(userId: number, deviceId: string): Promise<{ readinessRevision?: string }>
   personalSave(
     userId: number,
     settings: PersonalStandInSettings,
@@ -1016,6 +1017,8 @@ export function createStandInExecutorApi(
       void result.then(clear, clear)
       return result
     },
+    personalReadiness: (userId, deviceId) =>
+      request('runtime.stand_in.personal.get', { userId, readinessOnly: true }, deviceId),
     binding: (deviceId, operation = 'get', version, target) =>
       request('runtime.stand_in.binding', { operation, version, target }, deviceId),
     lifecycle: async (userId, deviceId, operation, expectedVersion) => {

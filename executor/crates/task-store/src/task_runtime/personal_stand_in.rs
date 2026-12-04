@@ -360,7 +360,8 @@ pub(super) fn write_personal(
         "INSERT INTO loop_items (id,resource_type,metadata,status,version,created_at,updated_at)
          VALUES (?1,'personal_stand_in',?2,?3,?4,?5,?5)
          ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,status=excluded.status,
-          version=excluded.version,updated_at=excluded.updated_at",
+          version=excluded.version,updated_at=excluded.updated_at,
+          sequence_number=COALESCE(loop_items.sequence_number,0)+1",
         params![
             personal_key(user),
             value.to_string(),
@@ -825,7 +826,11 @@ impl LocalTaskStore {
         user: i64,
         device: &str,
     ) -> Result<Value, TaskRuntimeError> {
-        self.read_personal_stand_in_snapshot(user, device, None)
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
+        let (settings, _) = personal_snapshot(&transaction, user, device)?;
+        transaction.commit()?;
+        Ok(settings)
     }
 
     pub fn read_personal_stand_in_with_readiness(
@@ -835,24 +840,29 @@ impl LocalTaskStore {
         route: Option<&str>,
     ) -> Result<Value, TaskRuntimeError> {
         let mut readiness = boundaries::OrderedReadiness::new(device, route);
-        let mut settings =
-            self.read_personal_stand_in_snapshot(user, device, Some(&mut readiness))?;
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
+        let (mut settings, _) =
+            personal_snapshot_with_readiness(&transaction, user, device, Some(&mut readiness))?;
+        settings["readinessRevision"] = json!(boundaries::readiness_revision(
+            &transaction,
+            user,
+            device,
+            route
+        )?);
+        transaction.commit()?;
         readiness.apply(&mut settings);
         Ok(settings)
     }
 
-    fn read_personal_stand_in_snapshot(
+    pub fn stand_in_readiness_revision(
         &self,
         user: i64,
         device: &str,
-        readiness: Option<&mut boundaries::OrderedReadiness<'_>>,
-    ) -> Result<Value, TaskRuntimeError> {
-        let mut connection = self.connection()?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
-        let (settings, _) =
-            personal_snapshot_with_readiness(&transaction, user, device, readiness)?;
-        transaction.commit()?;
-        Ok(settings)
+        route: Option<&str>,
+    ) -> Result<String, TaskRuntimeError> {
+        let connection = self.connection()?;
+        boundaries::readiness_revision(&connection, user, device, route)
     }
 
     /// Preserve configured role routes while authenticating learning and delivery evidence.
@@ -1113,6 +1123,7 @@ impl LocalTaskStore {
             object.remove("portableTeam");
             object.remove("autoSelect");
             object.remove("initializingSources");
+            object.remove("readinessRevision");
         }
         let roles = value["roles"]
             .as_array()

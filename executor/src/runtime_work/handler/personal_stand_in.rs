@@ -920,12 +920,15 @@ impl RuntimeWorkRpcHandler {
                 .map_err(settings_error)?;
             Ok(saved)
         } else {
+            let route = self.cloud_device_id().ok();
+            if payload["readinessOnly"] == true {
+                let readiness_revision = store
+                    .stand_in_readiness_revision(user, &self.device_id, route.as_deref())
+                    .map_err(settings_error)?;
+                return Ok(json!({"readinessRevision":readiness_revision}));
+            }
             let mut settings = store
-                .read_personal_stand_in_with_readiness(
-                    user,
-                    &self.device_id,
-                    self.cloud_device_id().ok().as_deref(),
-                )
+                .read_personal_stand_in_with_readiness(user, &self.device_id, route.as_deref())
                 .map_err(settings_error)?;
             if payload["checkTeamCopy"] == true {
                 settings["teamCopyVersion"] = json!(1);

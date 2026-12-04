@@ -162,7 +162,7 @@ export function createAccountStandInInstanceSource({
   let readinessRefresh: ReturnType<typeof setTimeout> | undefined
   let readinessError: NonNullable<InstanceSnapshot['error']> | undefined
   let readinessAccountError: NonNullable<InstanceSnapshot['error']> | undefined
-  let lastReadinessAccountCheck = 0
+  let nextReadinessAccountCheck = 0
   let activeRead: number | undefined
   const scheduleReadinessRefresh = () => {
     clearTimeout(readinessRefresh)
@@ -175,10 +175,13 @@ export function createAccountStandInInstanceSource({
       snapshot.binding?.status === 'active' &&
       (snapshot.initializingSources?.length || readinessAccountError)
     ) {
-      readinessRefresh = setTimeout(
-        () => void refreshReadiness(),
-        snapshot.initializingSources?.length ? 5_000 : readinessAccountCheckIntervalMs
-      )
+      const remoteAccountUnavailable =
+        readinessAccountError && snapshot.binding.target?.deviceId !== snapshot.localDeviceId
+      const delay =
+        snapshot.initializingSources?.length && !remoteAccountUnavailable
+          ? 5_000
+          : Math.max(0, nextReadinessAccountCheck - Date.now())
+      readinessRefresh = setTimeout(() => void refreshReadiness(), delay)
     }
   }
   const publish = (patch: Partial<InstanceSnapshot>) => {
@@ -426,7 +429,7 @@ export function createAccountStandInInstanceSource({
         invalidateAccountBinding(accountError.cause, accountError.fallback)
         return
       }
-      if (stopAccount) lastReadinessAccountCheck = Date.now()
+      if (stopAccount) nextReadinessAccountCheck = Date.now() + readinessAccountCheckIntervalMs
       const activeAccount = accountForObservation(owner, stopAccount)
       const configured = configuredPrimaryStandInDevice(activeAccount)
       if (accountNavigationOnly && !configured) {
@@ -647,7 +650,6 @@ export function createAccountStandInInstanceSource({
           owner.devices,
           owner.connected
         )
-    let accountUnavailable = false
     const accountReadDenied = (cause: unknown) =>
       accountAccessDeniedOrMissing(cause) ||
       (cause instanceof Error && accountAccessDeniedOrMissing(cause.cause))
@@ -663,14 +665,13 @@ export function createAccountStandInInstanceSource({
           invalidateAccountBinding(cause, 'load_settings_failed')
           return false
         }
-        if (target.deviceId !== snapshot.localDeviceId) throw cause
-        lastReadinessAccountCheck = Date.now()
+        nextReadinessAccountCheck = Date.now() + readinessAccountCheckIntervalMs
         readinessAccountError = { cause, fallback: 'load_settings_failed' }
-        accountUnavailable = true
+        if (target.deviceId !== snapshot.localDeviceId) throw cause
         return true
       }
       if (!current()) return false
-      lastReadinessAccountCheck = Date.now()
+      nextReadinessAccountCheck = Date.now() + readinessAccountCheckIntervalMs
       readinessAccountError = undefined
       if (latest && accountChangesTarget(latest)) {
         await read(true, latest)
@@ -680,28 +681,36 @@ export function createAccountStandInInstanceSource({
       return current()
     }
     try {
-      if (Date.now() - lastReadinessAccountCheck >= readinessAccountCheckIntervalMs) {
+      if (Date.now() >= nextReadinessAccountCheck) {
         if (!(await verifyAccount())) return
       }
-      const profile = await api.personalGet(target.userId, target.deviceId, {
-        deviceSettingsOnly: true,
-      })
+      const revision = previous.readinessRevision
+        ? (await api.personalReadiness(target.userId, target.deviceId)).readinessRevision
+        : undefined
+      if (!current()) return
+      const profile =
+        revision !== undefined && revision === previous.readinessRevision
+          ? previous
+          : await api.personalGet(target.userId, target.deviceId, { deviceSettingsOnly: true })
       if (!current()) return
       if (profile.lifecycle?.status || profile.executionDeviceId !== previous.executionDeviceId) {
         await read()
         return
       }
-      if (!profile.initializingSources?.length && !accountUnavailable && !(await verifyAccount()))
+      if (
+        !profile.initializingSources?.length &&
+        !readinessAccountError &&
+        !(await verifyAccount())
+      )
         return
+      const error =
+        readinessAccountError ?? (snapshot.error === readinessError ? null : snapshot.error)
+      if (profile === previous && error === snapshot.error) return
       verifiedProfile = { target, profile }
       if (profile.version !== previous.version) publishBinding({ ...binding, version: ++version })
       publish({
         initializingSources: profile.initializingSources,
-        ...(readinessAccountError
-          ? { error: readinessAccountError }
-          : snapshot.error === readinessError
-            ? { error: null }
-            : {}),
+        error,
       })
       readinessError = readinessAccountError
     } catch (cause) {

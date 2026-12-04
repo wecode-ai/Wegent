@@ -33,12 +33,48 @@ pub(in crate::task_runtime) fn clear_retry_records(
         .iter()
         .map(|role| record_key(user, &source_key(role, source)))
         .collect::<Vec<_>>();
-    connection.execute(
+    let cleared = connection.execute(
         "DELETE FROM loop_items WHERE id IN (SELECT value FROM json_each(?1))
          AND resource_type=?2 AND json_type(metadata,'$.error')='object'",
         params![json!(keys).to_string(), BOUNDARY_TYPE],
     )?;
+    if cleared != 0 {
+        bump_readiness_revision(connection, user)?;
+    }
     Ok(())
+}
+
+fn bump_readiness_revision(connection: &Connection, user: i64) -> Result<(), TaskRuntimeError> {
+    // Background source changes must not invalidate user edits to the profile.
+    connection.execute(
+        "UPDATE loop_items SET sequence_number=COALESCE(sequence_number,0)+1
+         WHERE id=?1 AND resource_type='personal_stand_in'",
+        params![personal_key(user)],
+    )?;
+    Ok(())
+}
+
+pub(super) fn readiness_revision(
+    connection: &Connection,
+    user: i64,
+    device: &str,
+    route: Option<&str>,
+) -> Result<String, TaskRuntimeError> {
+    let state = connection
+        .query_row(
+            "SELECT version,status,COALESCE(sequence_number,0) FROM loop_items
+             WHERE id=?1 AND resource_type='personal_stand_in'",
+            params![personal_key(user)],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    Ok(json!([device, route, state]).to_string())
 }
 
 fn needs_receiver_binding(source: &Value) -> bool {
@@ -317,6 +353,9 @@ impl LocalTaskStore {
             version,
             json!({"source":source,"boundary":boundary}),
         )?;
+        if stored {
+            bump_readiness_revision(&transaction, user)?;
+        }
         if stored && source["resumePending"] == true {
             // A resumed reader must start before an unacknowledged local checkpoint.
             super::super::stand_in_inbox::rewind_stand_in_webhook_checkpoint(
@@ -364,8 +403,27 @@ impl LocalTaskStore {
         retry["source"] = source.clone();
         retry["userId"] = json!(user);
         retry["roleId"] = json!(role);
-        let connection = self.connection()?;
-        write_ordered_record(&connection, user, role, source, version, retry)?;
+        let terminal = retry["error"]["retryable"] == false;
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let visibility_changed = terminal
+            || transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM loop_items
+                 WHERE id=?1 AND resource_type=?2 AND version=?3
+                   AND json_extract(metadata,'$.error.retryable')=0)",
+                params![
+                    record_key(user, &source_key(role, source)),
+                    BOUNDARY_TYPE,
+                    version.as_i64()
+                ],
+                |row| row.get::<_, bool>(0),
+            )?;
+        if write_ordered_record(&transaction, user, role, source, version, retry)?
+            && visibility_changed
+        {
+            bump_readiness_revision(&transaction, user)?;
+        }
+        transaction.commit()?;
         Ok(())
     }
 
@@ -379,7 +437,9 @@ impl LocalTaskStore {
         bound: &Value,
     ) -> Result<bool, TaskRuntimeError> {
         let key = source_key(role, source);
-        Ok(self.connection()?.execute(
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let stored = transaction.execute(
             "INSERT INTO loop_items(id,resource_type,parent_id,name,version,metadata,created_at,updated_at)
              SELECT ?1,?2,id,?4,?5,?6,?7,?7 FROM loop_items
               WHERE id=?3 AND resource_type='personal_stand_in' AND version=?5
@@ -388,7 +448,12 @@ impl LocalTaskStore {
               updated_at=excluded.updated_at WHERE loop_items.version<>excluded.version",
             params![receiver_key(user, &key), RECEIVER_TYPE, personal_key(user), key, version.as_i64(),
                     json!({"source":source,"bound":bound}).to_string(), now()],
-        )? != 0)
+        )? != 0;
+        if stored {
+            bump_readiness_revision(&transaction, user)?;
+        }
+        transaction.commit()?;
+        Ok(stored)
     }
 }
 

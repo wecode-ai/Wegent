@@ -86,6 +86,10 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
         let started = handler.personal_stand_in_lifecycle(start).await.unwrap();
         assert_eq!(started["initializingSources"], json!(["Mailbox"]));
         assert!(calls.lock().unwrap().is_empty());
+        let before_retry = handler
+            .personal_stand_in_settings(json!({"userId":7,"readinessOnly":true}), false)
+            .await
+            .unwrap();
 
         let profiles = handler.maintenance_stand_in_profiles().unwrap();
         handler.poll_connection_stand_ins(&profiles).await.unwrap();
@@ -102,6 +106,11 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
             .await
             .unwrap();
         assert_eq!(pending["initializingSources"], json!(["Mailbox"]));
+        assert!(pending["readinessRevision"].is_string());
+        assert_eq!(
+            before_retry,
+            json!({"readinessRevision":pending["readinessRevision"]})
+        );
         let mut edit = pending;
         edit["primary"]["prompt"] = json!("A new instruction while the mailbox is unavailable");
         let edit = handler
@@ -109,6 +118,11 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
             .await
             .unwrap();
         assert_eq!(*calls.lock().unwrap(), ["initialize"]);
+        let before_ready = handler
+            .personal_stand_in_settings(json!({"userId":7,"readinessOnly":true}), false)
+            .await
+            .unwrap();
+        assert_ne!(before_retry, before_ready);
 
         let profiles = handler.maintenance_stand_in_profiles().unwrap();
         handler.poll_connection_stand_ins(&profiles).await.unwrap();
@@ -133,6 +147,18 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
             .await
             .unwrap();
         assert!(ready.get("initializingSources").is_none());
+        assert!(ready["readinessRevision"].is_string());
+        assert_ne!(
+            ready["readinessRevision"],
+            before_ready["readinessRevision"]
+        );
+        assert_eq!(
+            handler
+                .personal_stand_in_settings(json!({"userId":7,"readinessOnly":true}), false)
+                .await
+                .unwrap(),
+            json!({"readinessRevision":ready["readinessRevision"]})
+        );
 
         let mut edit = edit;
         edit["primary"]["prompt"] = json!("The draft opened before readiness still saves");

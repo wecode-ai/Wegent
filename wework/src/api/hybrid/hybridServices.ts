@@ -2185,6 +2185,9 @@ export function createHybridWorkbenchServices(
       async personalGet(userId, deviceId, options) {
         return (await standInApiForDevice(deviceId)).personalGet(userId, deviceId, options)
       },
+      async personalReadiness(userId, deviceId) {
+        return (await standInApiForDevice(deviceId)).personalReadiness(userId, deviceId)
+      },
       async personalSave(
         userId,
         settings,
