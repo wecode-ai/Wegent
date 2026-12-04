@@ -34,7 +34,12 @@ const devices: DeviceInfo[] = []
 const account = { userId: 1, backendUrl: 'https://current.example/api' }
 
 it('shows the selected connection when the connection directory fails', async () => {
-  const provider = { id: 'test-provider', displayName: 'Test provider' }
+  const provider = {
+    id: 'test-provider',
+    displayName: 'Test provider',
+    availability: { status: 'ready' },
+    dependencies: [],
+  }
   const connectionProviders = vi.fn(async (_deviceId: string, options: { providerId?: string }) => {
     if (options.providerId !== provider.id) throw new Error('Directory unavailable')
     return { items: [provider] }
@@ -55,6 +60,57 @@ it('shows the selected connection when the connection directory fails', async ()
     await waitFor(() => expect(model.getSnapshot().provider).toEqual(provider))
     expect(model.getSnapshot()).toMatchObject({ title: provider.displayName, error: null })
   } finally {
+    unsubscribe()
+  }
+})
+
+it('keeps device discovery and installed state available while independent requests are pending', async () => {
+  const provider = {
+    id: 'device-provider',
+    displayName: 'Device provider',
+    availability: { status: 'unchecked' },
+    dependencies: [{ status: 'ready' }],
+  }
+  const accountDirectory = Promise.withResolvers<{ items: unknown[] }>()
+  const accountCheck = Promise.withResolvers<{ items: unknown[] }>()
+  const input = {
+    api: {
+      connectionProviders: async (
+        _deviceId: string,
+        options: { catalogSource: string; checkAccounts: boolean }
+      ) => {
+        if (options.catalogSource === 'account') return accountDirectory.promise
+        if (options.checkAccounts) return accountCheck.promise
+        return { items: [provider] }
+      },
+    } as unknown as StandInExecutorApi,
+    deviceId: 'mac',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const model = createConnectionSettingsModel(input, false)
+  const unsubscribe = model.subscribe(() => {}, input)
+  try {
+    await waitFor(() => expect(model.getSnapshot().providers).toEqual([provider]))
+    expect(model.getSnapshot().loading).toBe(true)
+    model.setView(provider.id)
+    await waitFor(() =>
+      expect(model.getSnapshot()).toMatchObject({
+        installed: true,
+        accountLoading: true,
+        loading: false,
+      })
+    )
+    const authorized = { ...provider, availability: { status: 'ready' } }
+    accountCheck.resolve({ items: [authorized] })
+    await waitFor(() =>
+      expect(model.getSnapshot()).toMatchObject({ accountLoading: false, provider: authorized })
+    )
+  } finally {
+    accountDirectory.resolve({ items: [] })
+    accountCheck.resolve({ items: [] })
     unsubscribe()
   }
 })

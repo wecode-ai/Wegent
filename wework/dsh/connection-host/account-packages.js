@@ -131,9 +131,32 @@ export function createAccountPackages(inventory) {
         return owner === accountKey && find(options.providerId) === item ? page : []
       }
       if ((await currentOwner()) !== owner) return []
-      return [...active.values()].flatMap(item =>
-        item.alive() && desired.get(item.key) === item.checksum ? item.catalog : []
+      const current = [...active.values()].filter(
+        item => item.alive() && desired.get(item.key) === item.checksum
       )
+      if (options.checkAccounts === false) return current.flatMap(item => item.catalog)
+      const accountKey = owner
+      const pages = await Promise.all(
+        current.map(async item => {
+          // Preserve the legacy full catalog's activation snapshot without
+          // checking every provider when the account directory is opened.
+          item.checkedCatalog ??= (async () => {
+            if (!(await isAuthorized(item, accountKey))) {
+              await retire(item)
+              return []
+            }
+            return item.packages.catalog(scope)
+          })().catch(error => {
+            item.checkedCatalog = undefined
+            throw error
+          })
+          const page = await item.checkedCatalog
+          return active.get(item.key) === item && desired.get(item.key) === item.checksum
+            ? page
+            : []
+        })
+      )
+      return owner === accountKey ? pages.flat() : []
     },
     has: id => Boolean(find(id)),
     async call(id, method, input, signal) {

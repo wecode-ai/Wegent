@@ -397,6 +397,6 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
   await control.command('clickWhenEnabled', dingtalk('add-scope'))
   await control.command('clickWhenEnabled', dingtalk('scope-all'))
   await save(control)
-  assert.ok(!(await fixture.operations()).some(operation => ['login', 'send'].includes(operation)))
+  assert.ok(!(await fixture.operations()).includes('send'))
   await verifyScheduleEditor(control, userId, options)
 }

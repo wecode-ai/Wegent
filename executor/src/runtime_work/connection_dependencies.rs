@@ -51,8 +51,8 @@ fn package_version(package: &CachedCodexPlugin) -> Option<&str> {
     package.manifest["version"].as_str()
 }
 
-pub(super) async fn local_inventory() -> Result<Value, AppIpcError> {
-    let sources = super::connection_host::declared_dependency_sources()?;
+pub(super) async fn local_inventory(requested: &Value) -> Result<Value, AppIpcError> {
+    let sources = super::connection_host::declared_dependency_sources(requested)?;
     tokio::task::spawn_blocking(move || {
         let home = crate::agents::wework_codex_home();
         let config = local_config()?;
@@ -72,6 +72,31 @@ pub(super) async fn local_inventory() -> Result<Value, AppIpcError> {
             json!({"name":name,"plugins":plugins})
         }).collect::<Vec<_>>()}))
     }).await.map_err(|_| failure("dependency_unavailable", "Cannot read local plugin inventory"))?
+}
+
+pub(super) async fn local_installed_dependency(
+    payload: &Value,
+) -> Result<CachedCodexPlugin, AppIpcError> {
+    let source = payload["source"].clone();
+    let expected = payload["expectedVersion"].clone();
+    let unavailable = || {
+        failure(
+            "dependency_unavailable",
+            "The exact installed plugin dependency is not ready",
+        )
+    };
+    tokio::task::spawn_blocking(move || {
+        let market = source["marketplaceId"].as_str().ok_or_else(unavailable)?;
+        let id = source["pluginId"].as_str().ok_or_else(unavailable)?;
+        let home = crate::agents::wework_codex_home();
+        let config = local_config()?;
+        let (package, _) = local_package(&home, &config, market, id)?
+            .filter(|(package, enabled)| *enabled && json!(package_version(package)) == expected)
+            .ok_or_else(unavailable)?;
+        Ok(package)
+    })
+    .await
+    .map_err(|_| unavailable())?
 }
 
 pub(super) fn installed_plugin_by_key(
