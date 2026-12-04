@@ -49,7 +49,7 @@ const ISSUE_OWNER_PROBES = ['direct', 'interrupt', 'fresh-session'].map(kind => 
   file: `issue-owner-permission-${kind}.tmp`,
 }))
 
-function assertNativeThreadPermission(log, threadId, profile) {
+function assertNativeThreadPermission(log, threadId, profile, networkAccess) {
   const applied = log
     .split('\n')
     .filter(
@@ -60,9 +60,11 @@ function assertNativeThreadPermission(log, threadId, profile) {
     applied.some(
       line =>
         line.includes(String.raw`\"id\":\"${profile}\"`) &&
+        (networkAccess === undefined ||
+          line.includes(String.raw`\"networkAccess\":${networkAccess}`)) &&
         line.includes(String.raw`reviewer="\"user\""`)
     ),
-    `Native Codex thread ${threadId} must apply ${profile} with the human reviewer. Observed: ${applied.join('\n') || 'no application'}`
+    `Native Codex thread ${threadId} must apply ${profile} with the human reviewer and expected network access (${networkAccess ?? 'any'}). Observed: ${applied.join('\n') || 'no application'}`
   )
 }
 
@@ -515,7 +517,7 @@ export function createDesktopScenario({
         assert.deepEqual(first.task.runtimeHandle.taskPermissions, AUTOMATIC_FULL_ACCESS)
         const issueLog = join(resultDir, 'executor.log')
         const assignmentLog = await readFile(issueLog, 'utf8')
-        assertNativeThreadPermission(assignmentLog, threadId, 'wework-source-read-offline')
+        assertNativeThreadPermission(assignmentLog, threadId, 'wework-source-read', true)
         const [direct, interrupt, freshSession] = ISSUE_OWNER_PROBES
         const sendOwnerTurn = (method, message, turn, options = {}) =>
           rpc(control, method, {
@@ -645,7 +647,8 @@ export function createDesktopScenario({
         assertNativeThreadPermission(
           (await readFile(issueLog, 'utf8')).slice(beforeBackground),
           threadId,
-          'wework-source-read-offline'
+          'wework-source-read',
+          true
         )
         await captureScreenshot(control, 'silent-04-original-session-continued.png')
         const continued = await waitFor(
