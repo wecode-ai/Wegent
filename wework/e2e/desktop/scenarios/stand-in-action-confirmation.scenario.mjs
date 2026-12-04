@@ -26,6 +26,7 @@ import {
   responseCreated,
   selectedToolCall,
   selectTool,
+  toolOutputText,
 } from '../modules/response-protocol.mjs'
 import {
   shellCommandResponse,
