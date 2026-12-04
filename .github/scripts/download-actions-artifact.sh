@@ -74,15 +74,20 @@ else {
 ' "$source_job" <<<"$jobs_json"
 }
 
-if [[ -z "$source_workflow" && -n "$source_job" ]]; then
+source_branch=""
+if [[ -n "$source_workflow" || -n "$source_job" ]]; then
   run_json="$(request_json "$api_url/repos/$repository/actions/runs/$run_id")"
-  node -e '
+  source_branch="$(node -e '
 const fs = require("node:fs")
 const run = JSON.parse(fs.readFileSync(0, "utf8"))
 const [sha, event] = process.argv.slice(1)
 if (run.head_sha !== sha || run.event !== event)
   throw new Error("Current artifact run does not match the expected commit and event")
-' "$source_head_sha" "$source_event" <<<"$run_json"
+if (typeof run.head_branch !== "string" || run.head_branch === "")
+  throw new Error("Current artifact run does not report a branch")
+console.log(run.head_branch)
+' "$source_head_sha" "$source_event" <<<"$run_json")"
+  source_branch="$(python3 -c 'import sys; import urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$source_branch")"
 fi
 
 deadline=$((SECONDS + wait_seconds))
@@ -96,7 +101,7 @@ while [[ -z "$artifact_id" ]]; do
   producer_ready=true
   if [[ -n "$source_workflow" ]]; then
     runs_json="$(request_json \
-      "$api_url/repos/$repository/actions/workflows/$source_workflow/runs?head_sha=$source_head_sha&event=$source_event&per_page=100")"
+      "$api_url/repos/$repository/actions/workflows/$source_workflow/runs?branch=$source_branch&event=$source_event&per_page=100")"
     source_run="$(node -e '
 const fs = require("node:fs")
 const [sha, event] = process.argv.slice(1)

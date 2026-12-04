@@ -243,6 +243,8 @@ When no task is running, the Wework Popout Window uses a compact composer with a
 
 ## Files and terminals
 
+<a id="file-tree-path-menu-and-ide"></a>
+
 ### File tree, path menu and IDE
 
 1. Open **Files** in the right workspace. Search names/paths in the tree toolbar, refresh the directory or retry a failed load.
@@ -258,6 +260,20 @@ When no task is running, the Wework Popout Window uses a compact composer with a
 | Reveal location                | Locate the local file or directory in the system file manager                                         |
 
 The titlebar's **Open workspace location** and neighboring IDE dropdown open the working directory and select an available IDE, with a remembered preference. This differs from the device-oriented IDE entry under bottom-panel +; verify device and directory first.
+
+### Choose apps and order
+
+<!-- ui-source: src/components/settings/WorkspaceOpenersSettingsPage.tsx -->
+
+Use **Open location → Manage open-with apps** or **Settings → Coding → Open with** to manage apps detected on the current computer. The list includes only applications found locally. Use the arrows to order apps shown in the menu. Hidden apps appear in a separate **Hidden from menu** section and do not take part in reordering. Hiding does not uninstall the application, and showing it again reuses its previous relative position. **Reset** clears visibility and order preferences.
+
+Wework refreshes local tool detection when the opening menu is shown or the settings page opens. When the application regains focus, it checks again only after the 30-second cooldown. Applications installed or removed during the cooldown may not appear immediately, so use **Refresh** in the settings page for an immediate update. If a listed application was moved or uninstalled, a failed launch refreshes the list and shows a recovery message. The host log records the opener ID, operation, target path and underlying error for investigation in Wework logs and developer tools.
+
+macOS presets include VS Code, VSCodium, Cursor, Zed, Neovide, Emacs, MacVim, Sublime Text, Windsurf, IntelliJ IDEA, PyCharm, WebStorm, GoLand, CLion, Rider, PhpStorm, Android Studio, BBEdit, Nova, Rex, Xcode, Terminal, iTerm2, Ghostty, Warp and Finder.
+
+Windows presets include VS Code, VSCodium, Cursor, Zed, Neovide, Emacs, Sublime Text, Windsurf, IntelliJ IDEA, PyCharm, WebStorm, GoLand, CLion, Rider, PhpStorm, Android Studio, Visual Studio 2022, EditPlus, Windows Terminal, CMD, PowerShell and File Explorer. MacVim is macOS-only. The Linux desktop app only offers a file manager entry, with no other preset editors or terminals.
+
+Presets use each application's stable path-opening behavior. Terminal-only TUI tools such as `nvim`, `hx` and `vim` require a terminal host and are not offered as open-with apps here.
 
 The right workspace displays project files, previews, and change reviews. Multi-root projects show a folder selector in the Files tab. Switching folders changes only the file-tree and preview root; it does not change the execution directory used by the task, terminal, or conversation.
 

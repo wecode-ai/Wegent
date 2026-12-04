@@ -228,6 +228,7 @@ Open **bottom-left account menu → Settings**, then select the group and page b
 | Integrations → Plugins          | Codex plugin runtime configuration. See [Plugins and Skills](./plugins-and-skills.md)                        | `/settings/plugins`                     |
 | Integrations → Browser          | Download directory, browser data and cache                                                                   | `/settings/browser`                     |
 | Coding → Execution environments | Node.js and execution-environment configuration. See [Settings and data](./settings.md)                      | `/settings/execution-environments`      |
+| Coding → Open with              | Manage detected local app visibility, order and refresh; desktop only. See [Workbench](./workbench.md#file-tree-path-menu-and-ide) | `/settings/coding/openers`              |
 | Coding → Coding tools           | OpenCode, Claude Code, Kimi Code; experimental                                                               | `/settings/harnesses`                   |
 | Coding → Hooks                  | Configure tool and asynchronous lifecycle Hooks; see [settings](./settings.md#hooks-controls)                | `/settings/hooks`                       |
 | Coding → Git hosting            | GitHub / GitLab connections; Git plugin entry in developer mode. See [Git connections](./git-connections.md) | `/settings/git-hosting`                 |
