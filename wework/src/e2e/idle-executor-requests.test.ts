@@ -39,19 +39,29 @@ test('real traffic summary excludes pre-navigation requests and never retains se
     timestamp: number,
     path: string,
     extra: Record<string, unknown> = {},
-    type?: string
+    type?: string,
+    loaderId = 'reloaded'
   ) => ({
     method: 'Network.requestWillBeSent',
     timestamp,
     params: {
       requestId,
+      loaderId,
       type,
       request: { url: `http://localhost${path}`, ...extra },
     },
   })
   const events = [
-    request('old', 1, '/wework/executor/v1'),
+    request('old', 1, '/wework/executor/v1', {}, undefined, 'outgoing'),
     request('nav', 2, '/', {}, 'Document'),
+    request(
+      'outgoing-icon',
+      3,
+      '/wework/executor/v1/plugin-image?path=private.svg',
+      { method: 'GET' },
+      'Image',
+      'outgoing'
+    ),
     request('rpc', 3, '/wework/executor/v1/rpc?token=secret', {
       headers: { Authorization: 'secret' },
       postData: JSON.stringify({
@@ -133,7 +143,11 @@ test('malformed RPCs and unclassified routes fail without printing request conte
   const navigation = {
     method: 'Network.requestWillBeSent',
     timestamp: 1,
-    params: { type: 'Document', request: { url: 'http://localhost/wework/app/' } },
+    params: {
+      type: 'Document',
+      loaderId: 'reloaded',
+      request: { url: 'http://localhost/wework/app/' },
+    },
   }
   for (const [path, postData, expected] of [
     ['/rpc', 'private-invalid-json', /not valid JSON/],
@@ -150,6 +164,7 @@ test('malformed RPCs and unclassified routes fail without printing request conte
             timestamp: 2,
             params: {
               requestId: 'rpc',
+              loaderId: 'reloaded',
               request: { url: `http://localhost/wework/executor/v1${path}`, postData },
             },
           },
