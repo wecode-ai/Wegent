@@ -25,7 +25,10 @@ use crate::http_compat::FastApiError;
 use crate::request_sql::RequestSql;
 use crate::task_skills::kinds::KindCacheStore;
 
-use super::resolution::{KindRow, kinds_row, model_by_name_namespace, model_by_name_namespace_on};
+use super::model_config::model_env;
+use super::resolution::{
+    KindRow, kinds_row, model_by_name_namespace, model_by_name_namespace_on, resolve_model_name,
+};
 use crate::dependency;
 
 /// `resolve_model_category`: the normalized category of a Model `spec`.
@@ -80,6 +83,7 @@ where
         team_owner_user_id,
         team_json,
         model_id,
+        true,
     )
     .await
 }
@@ -96,6 +100,7 @@ pub async fn resolve_model_selection_on<M, R>(
     team_owner_user_id: i64,
     team_json: &Value,
     model_id: Option<&str>,
+    validate_default_config: bool,
 ) -> Result<Option<String>, FastApiError>
 where
     M: Mysql,
@@ -110,6 +115,7 @@ where
         team_owner_user_id,
         team_json,
         model_id,
+        validate_default_config,
     )
     .await
 }
@@ -124,6 +130,7 @@ async fn resolve_model_selection_with<M, R>(
     team_owner_user_id: i64,
     team_json: &Value,
     model_id: Option<&str>,
+    validate_default_config: bool,
 ) -> Result<Option<String>, FastApiError>
 where
     M: Mysql,
@@ -138,6 +145,7 @@ where
             team_name,
             team_owner_user_id,
             team_json,
+            validate_default_config,
         )
         .await;
     };
@@ -193,6 +201,7 @@ pub async fn resolve_requested_model_on(
 
 /// The `model_id`-absent branch: validate every member's Bot `modelRef`, and
 /// take member 0's referenced Model as the resolved category.
+#[allow(clippy::too_many_arguments)]
 async fn validate_member_models<M, R>(
     cache: &KindCacheStore<'_, M, R>,
     mut sql: Option<&mut dyn RequestSql>,
@@ -201,6 +210,7 @@ async fn validate_member_models<M, R>(
     team_name: &str,
     team_owner_user_id: i64,
     team_json: &Value,
+    validate_default_config: bool,
 ) -> Result<Option<String>, FastApiError>
 where
     M: Mysql,
@@ -328,11 +338,33 @@ where
                 }
             };
             if let Some(model) = default_model {
+                if validate_default_config
+                    && bot.json.0.get("spec").is_some_and(|spec| {
+                        resolve_model_name(spec, false, None).as_deref() == Some(reference_name)
+                    })
+                {
+                    validate_default_model_config(&model.json.0, invalid_model)?;
+                }
                 model_type = Some(category_of(&model));
             }
         }
     }
     Ok(model_type)
+}
+
+fn validate_default_model_config(
+    model: &Value,
+    invalid_model: impl FnOnce() -> FastApiError,
+) -> Result<(), FastApiError> {
+    let config = &model["spec"]["modelConfig"];
+    if model_env(config).is_none()
+        && !config["bind_model"]
+            .as_str()
+            .is_some_and(|name| !name.trim().is_empty())
+    {
+        return Err(invalid_model());
+    }
+    Ok(())
 }
 
 /// `_model_category_from_kind`: the resolved Model row's `spec` category.
@@ -350,6 +382,26 @@ pub fn model_task_type(category: Option<&str>) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn historical_empty_default_model_returns_a_bad_request() {
+        let invalid = || FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid default model");
+        let historical = serde_json::json!({
+            "spec": {"isCustomConfig": true, "modelConfig": {}},
+        });
+        let error = validate_default_model_config(&historical, invalid)
+            .expect_err("an empty custom Model cannot execute");
+        assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+
+        for config in [
+            serde_json::json!({"env": {"model_id": "test-model"}}),
+            serde_json::json!({"bind_model": "test-model"}),
+        ] {
+            let model = serde_json::json!({"spec": {"modelConfig": config}});
+            validate_default_model_config(&model, invalid)
+                .expect("configured Models and references pass the direct configuration check");
+        }
+    }
 
     #[test]
     fn category_prefers_the_top_level_model_type() {
