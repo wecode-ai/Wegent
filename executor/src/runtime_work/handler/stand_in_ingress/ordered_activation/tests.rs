@@ -54,19 +54,20 @@ fn stopped_settings_validate_a_new_scoped_provider_without_revalidating_saved_gr
 }
 
 #[tokio::test]
-async fn stopped_settings_save_while_a_receiver_operation_holds_the_git_gate() {
+async fn inactive_responsibility_saves_can_overlap_receiver_operations_but_deletions_wait() {
     let root = tempfile::tempdir().unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("mac", "/bin/false");
     handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
     let mut settings = store.personal_stand_in(0, "mac").unwrap();
+    settings["roles"] = json!([crate::test_env::stand_in_role("mac")]);
     settings["primary"] = json!({"enabled":true,"prompt":"Original","preferences":"",
         "connections":[{"providerId":"@wegent/dsh-connection-git/github",
             "profile":"account","kind":"repository","id":"42","name":"owner/repo",
             "policy":{"automatic":false,"askBeforeAct":true}}]});
     store.save_personal_stand_in(0, "mac", settings).unwrap();
     let git_gate = handler.task_send_gate("stand-in-git-settings:0");
-    let _git = git_gate.lock().await;
+    let git = git_gate.lock().await;
     store
         .transition_personal_stand_in(0, "mac", "stop")
         .unwrap();
@@ -85,6 +86,18 @@ async fn stopped_settings_save_while_a_receiver_operation_holds_the_git_gate() {
         saved["primary"]["connections"],
         draft["primary"]["connections"]
     );
+    let stopped = store
+        .transition_personal_stand_in(0, "mac", "stopped")
+        .unwrap();
+    let mut deletion = std::pin::pin!(handler.personal_stand_in_settings(
+        json!({"userId":0,"settings":stopped,"deleteRoleId":"default"}),
+        true
+    ));
+    assert!(futures_util::poll!(&mut deletion).is_pending());
+    drop(git);
+    let deleted = deletion.await.unwrap();
+    assert_eq!(deleted["lifecycle"]["status"], "stopped");
+    assert_eq!(deleted["roles"], json!([]));
 }
 
 #[test]

@@ -8,6 +8,7 @@ import {
 } from '@/api/personalStandIn'
 import { StandInTeamCopyDialog } from './StandInTeamCopyDialog'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
+import { StandInRoleDeleteDialog } from './StandInRoleDeleteDialog'
 import { useExperimentalFeaturesEnabled } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
@@ -1023,41 +1024,18 @@ function StandInSettingsEditor({
             </StandInSettingsActions>
           )}
           {confirmDelete && saved && savedRole && (
-            <ConfirmDialog
+            <StandInRoleDeleteDialog
               open={!suspended}
-              destructive
-              pending={saving}
-              title={t('standIn.personal.delete_role')}
-              description={
-                <>
-                  {t(
-                    saved.cloudDefinitionRevision
-                      ? 'standIn.account.delete_role_help'
-                      : 'standIn.personal.delete_role_help',
-                    { name: savedRole.name || t('standIn.personal.unnamed_assistant') }
-                  )}
-                  {state.error && (
-                    <span role="alert" className="mt-2 block text-error">
-                      {state.error}
-                    </span>
-                  )}
-                </>
-              }
-              cancelLabel={t('standIn.cancel')}
-              confirmLabel={t('standIn.personal.confirm_delete_role')}
-              cancelTestId="stand-in-role-delete-cancel"
-              confirmTestId="stand-in-role-delete-confirm"
+              role={savedRole}
+              saved={saved}
+              saving={saving}
+              error={state.error}
+              save={state.save}
               onClose={() => setConfirmDelete(false)}
-              onConfirm={async () => {
-                const result = await state.save(
-                  { ...saved, roles: saved.roles.filter(row => row.id !== savedRole.id) },
-                  { kind: 'delete', roleId: savedRole.id }
-                )
-                if (result) {
-                  setConfirmDelete(false)
-                  onDeleted?.()
-                  onCancel?.()
-                }
+              onDeleted={() => {
+                setConfirmDelete(false)
+                onDeleted?.()
+                onCancel?.()
               }}
             />
           )}

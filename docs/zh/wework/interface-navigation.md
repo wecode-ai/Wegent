@@ -101,6 +101,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 配置助理运行环境                | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 运行环境                        | 默认助理在运行环境页选择执行设备，选择后立即生效，点击运行环境行可配置模型、思考档位和工作目录。见[助理档案逐项操作](./personal-stand-in.md#role-execution-device)                                                                                                                                                          |
 | 编辑停止中的助理 | 左侧栏 → 我的助理 → 管理助理 → 选择助理 | 执行设备在线时可以保存设置。见[执行设备与旧档案恢复](./personal-stand-in.md#instance-binding-and-stopping)。 |
 | 停止助理 / 切换设备 | 左侧栏 → 我的助理 → 助理中心顶部“停止助理”（开启预览），或 默认助理 → 助理详情 → 管理助理 → 设置面板左下角“停止助理”（关闭预览） | 停止默认助理当前执行设备上的助理接收与任务。设备离线且绑定仍处于运行状态时，可在离线提示中停止。停止后可恢复启用或切换设备，停止中也可切换到其他在线执行设备。见[执行设备与旧档案恢复](./personal-stand-in.md#instance-binding-and-stopping)。 |
+| 删除已停止的助理 | 左侧栏 → 我的助理 → 在停止页面找到自己添加的助理 → 删除助理 | 删除后设备保持停止。见[设置助理](./personal-stand-in.md#assistant-first-use)。 |
 | 迁移助理 | 左侧栏 → 我的助理 → 停止助理或待处理的旧档案、旧设备 | 有可用目标设备时显示迁移流程。复制成功后打开导入助理的设置；未复制档案的恢复返回「我的助理」。见[执行设备与旧档案恢复](./personal-stand-in.md#instance-binding-and-stopping)。 |
 | 下载助理定义备份 | 左侧栏 → 我的助理 → 默认助理 → 助理详情 → 管理助理 → 下载助理定义备份 | 登录云端后导出此实例发现的冲突定义。见[执行设备与旧档案恢复](./personal-stand-in.md#instance-binding-and-stopping)。 |
 | 从 IM 联系助理 | 已登记的机器人私聊 → 发送 `/standin` | 使用账号的默认助理。见[连接 IM 对话](./personal-stand-in.md#im-conversations)。 |

@@ -995,6 +995,54 @@ mod tests {
     }
 
     #[test]
+    fn stopped_profile_deletion_preserves_lifecycle_and_restores_only_remaining_roles() {
+        use crate::task_runtime::personal_stand_in::empty_role;
+
+        let root = tempfile::tempdir().unwrap();
+        let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
+        let mut settings = store.personal_stand_in(7, "mac").unwrap();
+        let mut removed = empty_role("removed", "mac");
+        removed["enabled"] = json!(true);
+        let mut retained = empty_role("retained", "mac");
+        retained["enabled"] = json!(true);
+        settings["roles"] = json!([removed, retained]);
+        store.save_personal_stand_in(7, "mac", settings).unwrap();
+        store
+            .transition_personal_stand_in(7, "mac", "stop")
+            .unwrap();
+        let stopped = store
+            .transition_personal_stand_in(7, "mac", "stopped")
+            .unwrap();
+        let version = stopped["version"].as_i64().unwrap();
+        assert!(matches!(
+            store.delete_personal_stand_in_role(7, "mac", None, "removed", version - 1),
+            Err(TaskRuntimeError::VersionConflict)
+        ));
+        let saved = store
+            .delete_personal_stand_in_role(7, "mac", None, "removed", version)
+            .unwrap();
+        assert_eq!(saved["lifecycle"]["status"], "stopped");
+        assert_eq!(saved["lifecycle"]["enabledRoles"], json!(["retained"]));
+        assert_eq!(saved["primary"], stopped["primary"]);
+        assert_eq!(saved["roles"].as_array().unwrap().len(), 1);
+        assert_eq!(saved["roles"][0], stopped["roles"][1]);
+        assert_eq!(saved["roles"][0]["enabled"], false);
+        assert_eq!(store.read_personal_stand_in(7, "mac").unwrap(), saved);
+        assert_eq!(
+            store
+                .delete_personal_stand_in_role(7, "mac", None, "removed", version + 1)
+                .unwrap(),
+            saved
+        );
+        let resumed = store
+            .transition_personal_stand_in(7, "mac", "start")
+            .unwrap();
+        assert_eq!(resumed["roles"].as_array().unwrap().len(), 1);
+        assert_eq!(resumed["roles"][0]["id"], "retained");
+        assert_eq!(resumed["roles"][0]["enabled"], true);
+    }
+
+    #[test]
     fn portable_imports_on_stopped_targets_cannot_modify_existing_roles_or_grants() {
         let root = tempfile::tempdir().unwrap();
         let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();

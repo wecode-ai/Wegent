@@ -46,13 +46,13 @@ test('real traffic summary excludes pre-navigation requests and never retains se
     params: {
       requestId,
       type,
-      request: { url: `http://localhost${path}?token=secret`, ...extra },
+      request: { url: `http://localhost${path}`, ...extra },
     },
   })
   const events = [
     request('old', 1, '/wework/executor/v1'),
     request('nav', 2, '/', {}, 'Document'),
-    request('rpc', 3, '/wework/executor/v1/rpc', {
+    request('rpc', 3, '/wework/executor/v1/rpc?token=secret', {
       headers: { Authorization: 'secret' },
       postData: JSON.stringify({
         method: 'runtime.tasks.list',
@@ -60,14 +60,42 @@ test('real traffic summary excludes pre-navigation requests and never retains se
       }),
     }),
     { method: 'Network.responseReceived', params: { requestId: 'rpc', response: { status: 200 } } },
-    request('icon', 4, '/wework/executor/v1/plugin-image', { method: 'GET' }, 'Image'),
     request('describe', 4, '/wework/executor/v1'),
     { method: 'Network.loadingFailed', params: { requestId: 'describe' } },
+    request(
+      'icon',
+      5,
+      '/wework/executor/v1/plugin-image?path=private.svg',
+      { method: 'GET' },
+      'Image'
+    ),
+    {
+      method: 'Network.responseReceived',
+      params: { requestId: 'icon', response: { status: 200 } },
+    },
+    request(
+      'reload',
+      6,
+      '/wework/executor/v1/plugin-image?path=private.svg',
+      { method: 'GET' },
+      'Image'
+    ),
+    ...[7, 8].map(at =>
+      request(`manifest-${at}`, at, '/wework/executor/v1/rpc', {
+        postData: JSON.stringify({
+          method: 'executor.plugins.manifest.read',
+          params: { marketplacePath: '/private', pluginName: 'secret-plugin' },
+        }),
+      })
+    ),
   ]
   assert.deepEqual(summarizeExecutorTraffic(events), [
     row('runtime.tasks.list', 3, { pendingOnly: true, preferCached: true }),
-    row('executor.plugin-image', 4, { status: undefined }),
     row('executor.describe', 4, { status: undefined, failed: true }),
+    { resource: 'plugin-image', at: 5, status: 200, failed: false, repeated: false },
+    { resource: 'plugin-image', at: 6, status: undefined, failed: false, repeated: true },
+    row('executor.plugins.manifest.read', 7, { status: undefined, repeated: false }),
+    row('executor.plugins.manifest.read', 8, { status: undefined, repeated: true }),
   ])
   assert.doesNotMatch(
     JSON.stringify(summarizeExecutorTraffic(events)),
@@ -79,6 +107,26 @@ test('real traffic summary excludes pre-navigation requests and never retains se
 test('idle contract retains pending discovery and identity fences in both native window states', () => {
   assertIdleExecutorTraffic(fixture(), windows)
   assertIdleExecutorTraffic([...fixture(), row('runtime.codex.models.list', 1200)], windows)
+  const icon = { resource: 'plugin-image', at: 500, status: 200, failed: false, repeated: false }
+  assertIdleExecutorTraffic([...fixture(), icon], windows)
+  const manifest = row('executor.plugins.manifest.read', windows[0].start, { repeated: false })
+  assertIdleExecutorTraffic([...fixture(), manifest], windows)
+  assert.throws(
+    () => assertIdleExecutorTraffic([...fixture(), { ...manifest, repeated: true }], windows),
+    /foreground reread plugin manifests/
+  )
+  assert.throws(
+    () => assertIdleExecutorTraffic([...fixture(), { ...manifest, at: windows[1].start }], windows),
+    /background reread plugin manifests/
+  )
+  assert.throws(() => assertIdleExecutorTraffic([...fixture(), { ...icon, status: 404 }], windows))
+  for (const { start } of windows) {
+    const reload = { ...icon, at: start, repeated: true }
+    assert.throws(
+      () => assertIdleExecutorTraffic([...fixture(), icon, reload], windows),
+      /reloaded plugin images/
+    )
+  }
 })
 
 test('malformed RPCs and unclassified routes fail without printing request contents', () => {
@@ -91,6 +139,7 @@ test('malformed RPCs and unclassified routes fail without printing request conte
     ['/rpc', 'private-invalid-json', /not valid JSON/],
     ['/rpc', '{}', /method is missing/],
     ['/unknown?token=private', undefined, /Unexpected Executor route/],
+    ['/plugin-image?path=private.svg', undefined, /Unexpected plugin image request/],
   ] as const) {
     assert.throws(
       () =>

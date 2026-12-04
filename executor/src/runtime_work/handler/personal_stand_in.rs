@@ -12,6 +12,7 @@ fn inactive_settings_keep_grants(payload: &Value, previous: &Value) -> bool {
     if previous["lifecycle"]["status"].is_null()
         || settings["version"] != previous["version"]
         || settings["executionDeviceId"] != previous["executionDeviceId"]
+        || payload.get("deleteRoleId").is_some()
         || payload.get("transferRoleId").is_some()
         || payload.get("ownedTeam").is_some()
         || payload.get("copyTeamRoleId").is_some()
@@ -800,6 +801,25 @@ impl RuntimeWorkRpcHandler {
                     .map_err(settings_error)?;
             }
             let (_git_guard, _processing) = (git_guard, processing);
+            if let Some(role_id) = payload.get("deleteRoleId") {
+                let role_id = role_id
+                    .as_str()
+                    .filter(|id| !id.is_empty() && *id != "@primary")
+                    .ok_or_else(|| AppIpcError::new("bad_request", "Invalid role to delete"))?;
+                let version = payload["settings"]["version"].as_i64().ok_or_else(|| {
+                    AppIpcError::new("bad_request", "Settings version is required")
+                })?;
+                let connection = self.backend_connection_snapshot()?;
+                return store
+                    .delete_personal_stand_in_role(
+                        user,
+                        &self.device_id,
+                        connection.as_ref().map(|entry| entry.backend_url.as_str()),
+                        role_id,
+                        version,
+                    )
+                    .map_err(settings_error);
+            }
             let mut settings = payload["settings"].clone();
             if let Some(fields) = settings.as_object_mut() {
                 fields.remove("transferredTeamDefinition");

@@ -1644,6 +1644,15 @@ export function registerRendererStorageCapabilities(
   router: HostCapabilityRouter,
   rendererStorage: RendererStorageStore
 ): void {
+  router.register('rendererStorage.readRetirements', params =>
+    rendererStorage.readRetirements(stringParam(params, 'scope'))
+  )
+  router.register('rendererStorage.acknowledgeRetirement', params =>
+    rendererStorage.acknowledgeRetirement(
+      stringParam(params, 'key'),
+      stringParam(params, 'expected')
+    )
+  )
   router.register('rendererStorage.initialize', params =>
     rendererStorage.initialize(stringRecordParam(params, 'entries'))
   )

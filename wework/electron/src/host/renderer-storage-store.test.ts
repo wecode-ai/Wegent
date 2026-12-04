@@ -17,6 +17,24 @@ async function createStore(): Promise<{ root: string; store: RendererStorageStor
 }
 
 describe('RendererStorageStore', () => {
+  it('indexes existing retirement records and preserves a newer window’s intent on late acknowledgement', async () => {
+    const { root, store } = await createStore()
+    const scope =
+      'wework.assistant-retirement.' + JSON.stringify(['https://host', 7, 'device].one']) + '.'
+    const key = scope + 'role.a'
+    await store.initialize({ [key]: 'legacy', unrelated: 'preserve' })
+    await store.close()
+    const reopened = new RendererStorageStore(root)
+    expect(await reopened.readRetirements(scope)).toEqual({ [key]: 'legacy' })
+    await reopened.update({ clear: false, changes: { [key]: 'new' } })
+    expect(await reopened.acknowledgeRetirement(key, 'legacy')).toBe(false)
+    expect(await reopened.readRetirements(scope)).toEqual({ [key]: 'new' })
+    expect(await reopened.acknowledgeRetirement(key, 'new')).toBe(true)
+    expect(await reopened.readRetirements(scope)).toEqual({})
+    expect(await reopened.read()).toEqual({ unrelated: 'preserve' })
+    await reopened.close()
+  })
+
   it('notifies login observers when a pending seed becomes durable through an unrelated update', async () => {
     const { root } = await createStore()
     const notify = vi.fn()
