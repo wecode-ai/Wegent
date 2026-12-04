@@ -2,19 +2,21 @@ import type { ComponentPropsWithoutRef } from 'react'
 
 import { cn } from '@/lib/utils'
 
-// 24 precomputed frames across a 1.4s clockwise cycle (~17 FPS): reproduces the
-// fast attack + slow trailing decay comet wave smoothly on a 16px icon while
-// keeping Chromium's compositor idle between frames and avoiding SVG layout.
+// Preserve the original rounded 58ms frame interval and all 24 opacity samples.
 const FRAME_COUNT = 24
-const CYCLE_DURATION_MS = 1400
-const FRAME_INTERVAL_MS = Math.round(CYCLE_DURATION_MS / FRAME_COUNT)
+const FRAME_INTERVAL_MS = Math.round(1400 / FRAME_COUNT)
+const CYCLE_DURATION_MS = FRAME_INTERVAL_MS * FRAME_COUNT
 const DOT_COUNT = 4
 const MIN_OPACITY = 0.21
 const MAX_OPACITY = 1
+const ANIMATION_NAME = 'wework-stepped-dot-opacity'
 
 type OpacityTuple = readonly [string, string, string, string]
-
-type CircleTuple = readonly [SVGCircleElement, SVGCircleElement, SVGCircleElement, SVGCircleElement]
+type DotTuple = readonly [HTMLElement, HTMLElement, HTMLElement, HTMLElement]
+interface Spinner {
+  element: HTMLElement
+  dots: DotTuple
+}
 
 function smoothstep(edge: number): number {
   return edge * edge * (3 - 2 * edge)
@@ -44,10 +46,27 @@ const FRAME_TABLE: readonly OpacityTuple[] = Array.from({ length: FRAME_COUNT },
   return [opacities[0], opacities[1], opacities[2], opacities[3]] as const
 })
 
-const mountedSpinners = new Map<HTMLElement, CircleTuple>()
-const visibleSpinners = new Map<HTMLElement, CircleTuple>()
-let frameIndex = 0
-let intervalId: number | null = null
+// Repeated positions in linear() hold each exact table value for one frame.
+const DOT_TIMING_FUNCTIONS = Array.from({ length: DOT_COUNT }, (_, dot) => {
+  const stops = FRAME_TABLE.map(
+    (opacities, frame) =>
+      `${opacities[dot]} ${(frame / FRAME_COUNT) * 100}% ${((frame + 1) / FRAME_COUNT) * 100}%`
+  )
+  return `linear(${stops.join(', ')})`
+})
+const DOT_CENTERS = [
+  [4.8, 4.8],
+  [11.2, 4.8],
+  [11.2, 11.2],
+  [4.8, 11.2],
+] as const
+const DOT_RADIUS = 1.95
+
+const mountedSpinners = new Map<HTMLElement, Spinner>()
+const visibleSpinners = new Map<HTMLElement, Spinner>()
+let pausedPhase = 0
+let startedAt: number | null = null
+let lastTimelineTime = 0
 let intersectionObserver: IntersectionObserver | null = null
 let reducedMotionQuery: MediaQueryList | null = null
 let globalListenersAttached = false
@@ -60,28 +79,61 @@ function isDocumentHidden(): boolean {
   return typeof document !== 'undefined' && document.hidden
 }
 
-function applyFrameToCircles(circles: CircleTuple, frame: number) {
-  const opacities = FRAME_TABLE[frame]
-  for (let i = 0; i < DOT_COUNT; i++) {
-    circles[i].style.opacity = opacities[i]
+function readTimelineTime(): number {
+  const time = document.timeline?.currentTime
+  if (typeof time === 'number') lastTimelineTime = time
+  return lastTimelineTime
+}
+
+function readPhase(time: number): number {
+  return (pausedPhase + (startedAt === null ? 0 : time - startedAt)) % CYCLE_DURATION_MS
+}
+
+function readOwnedAnimations(spinner: Spinner): Animation[] {
+  // CSS still supplies the initial frame in non-animating DOM environments.
+  if (typeof spinner.element.getAnimations !== 'function') return []
+  return spinner.element.getAnimations({ subtree: true }).filter(animation => {
+    const target = (animation.effect as KeyframeEffect | null)?.target
+    return (
+      (animation as CSSAnimation).animationName === ANIMATION_NAME &&
+      spinner.dots.some(dot => dot === target)
+    )
+  })
+}
+
+function syncSpinner(spinner: Spinner, time: number, running: boolean) {
+  spinner.element.dataset.animationRunning = String(running)
+  const currentPhase = readPhase(time)
+  const phase = running
+    ? currentPhase
+    : Math.floor(currentPhase / FRAME_INTERVAL_MS) * FRAME_INTERVAL_MS
+  for (const animation of readOwnedAnimations(spinner)) {
+    if (running) {
+      animation.currentTime = phase
+      animation.play()
+      // All instances use the same document timeline, including later mounts.
+      animation.startTime = time - phase
+    } else {
+      animation.pause()
+      animation.currentTime = phase
+    }
   }
 }
 
-function advanceAllVisibleSpinners() {
-  frameIndex = (frameIndex + 1) % FRAME_COUNT
-  for (const circles of visibleSpinners.values()) {
-    applyFrameToCircles(circles, frameIndex)
-  }
-}
-
-function syncClock() {
+function syncClock(time = readTimelineTime()) {
   const shouldTick = visibleSpinners.size > 0 && !isDocumentHidden() && !isReducedMotionPreferred()
-  if (shouldTick && intervalId === null) {
-    intervalId = window.setInterval(advanceAllVisibleSpinners, FRAME_INTERVAL_MS)
-  } else if (!shouldTick && intervalId !== null) {
-    window.clearInterval(intervalId)
-    intervalId = null
+  if (shouldTick === (startedAt !== null)) return
+  if (shouldTick) {
+    startedAt = time
+  } else {
+    pausedPhase = Math.floor(readPhase(time) / FRAME_INTERVAL_MS) * FRAME_INTERVAL_MS
+    startedAt = null
   }
+  for (const spinner of visibleSpinners.values()) syncSpinner(spinner, time, shouldTick)
+}
+
+function syncClockFromEvent() {
+  syncClock()
 }
 
 function ensureObserver(): IntersectionObserver | null {
@@ -89,18 +141,20 @@ function ensureObserver(): IntersectionObserver | null {
     return intersectionObserver
   }
   intersectionObserver = new IntersectionObserver(entries => {
+    const time = readTimelineTime()
     for (const entry of entries) {
       const target = entry.target as HTMLElement
-      const circles = mountedSpinners.get(target)
-      if (!circles) continue
+      const spinner = mountedSpinners.get(target)
+      if (!spinner) continue
       if (entry.isIntersecting) {
-        visibleSpinners.set(target, circles)
-        applyFrameToCircles(circles, frameIndex)
+        visibleSpinners.set(target, spinner)
+        syncSpinner(spinner, time, startedAt !== null)
       } else {
+        syncSpinner(spinner, time, false)
         visibleSpinners.delete(target)
       }
     }
-    syncClock()
+    syncClock(time)
   })
   return intersectionObserver
 }
@@ -108,48 +162,52 @@ function ensureObserver(): IntersectionObserver | null {
 function attachGlobalListeners() {
   if (globalListenersAttached || typeof window === 'undefined') return
   globalListenersAttached = true
-  document.addEventListener('visibilitychange', syncClock)
+  document.addEventListener('visibilitychange', syncClockFromEvent)
   if (typeof window.matchMedia === 'function') {
     reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
-    reducedMotionQuery.addEventListener('change', syncClock)
+    reducedMotionQuery.addEventListener('change', syncClockFromEvent)
   }
 }
 
 function detachGlobalListenersIfUnused() {
   if (mountedSpinners.size > 0 || !globalListenersAttached) return
   globalListenersAttached = false
-  document.removeEventListener('visibilitychange', syncClock)
-  reducedMotionQuery?.removeEventListener('change', syncClock)
+  document.removeEventListener('visibilitychange', syncClockFromEvent)
+  reducedMotionQuery?.removeEventListener('change', syncClockFromEvent)
   reducedMotionQuery = null
   intersectionObserver?.disconnect()
   intersectionObserver = null
 }
 
-function readSpinnerCircles(element: HTMLElement): CircleTuple | null {
-  const circles = element.querySelectorAll('circle')
-  if (circles.length !== DOT_COUNT) return null
-  return [circles[0], circles[1], circles[2], circles[3]]
+function readSpinner(element: HTMLElement): Spinner | null {
+  const owner = element.querySelector<HTMLElement>('[data-stepped-dot-spinner]')
+  const dots = owner?.querySelectorAll<HTMLElement>('[data-stepped-dot]')
+  if (!owner || dots?.length !== DOT_COUNT) return null
+  return { element: owner, dots: [dots[0], dots[1], dots[2], dots[3]] }
 }
 
 function attachSteppedDotSpinner(element: HTMLSpanElement | null) {
   if (!element) return
-  const circles = readSpinnerCircles(element)
-  if (!circles) return
+  const spinner = readSpinner(element)
+  if (!spinner) return
 
-  mountedSpinners.set(element, circles)
+  mountedSpinners.set(element, spinner)
   attachGlobalListeners()
-  applyFrameToCircles(circles, frameIndex)
+  syncSpinner(spinner, readTimelineTime(), false)
 
   const observer = ensureObserver()
   if (observer) {
     observer.observe(element)
   } else {
-    visibleSpinners.set(element, circles)
-    syncClock()
+    visibleSpinners.set(element, spinner)
+    const time = readTimelineTime()
+    syncSpinner(spinner, time, startedAt !== null)
+    syncClock(time)
   }
 
   return () => {
     observer?.unobserve(element)
+    for (const animation of readOwnedAnimations(spinner)) animation.cancel()
     mountedSpinners.delete(element)
     visibleSpinners.delete(element)
     syncClock()
@@ -160,9 +218,8 @@ function attachSteppedDotSpinner(element: HTMLSpanElement | null) {
 type SteppedDotSpinnerProps = Omit<ComponentPropsWithoutRef<'span'>, 'children'>
 
 /**
- * Low-CPU 2x2 dot chasing indicator driven by a single shared ~17 FPS comet wave.
- * Updates only circle opacity (no geometry/transform changes) so SVG layout is skipped
- * and Chromium's compositor can stay idle between frames.
+ * Native opacity animations preserve the shared 24-frame comet wave without
+ * renderer JavaScript callbacks or style writes for individual frames.
  */
 export function SteppedDotSpinner({
   className,
@@ -174,19 +231,31 @@ export function SteppedDotSpinner({
     <span
       ref={attachSteppedDotSpinner}
       className={cn(
-        'inline-flex shrink-0 items-center justify-center align-middle [contain:strict]',
+        'wework-stepped-dot-spinner-container inline-flex shrink-0 items-center justify-center align-middle [contain:strict]',
         className
       )}
       aria-hidden={ariaHidden}
       {...props}
     >
-      <svg viewBox="0 0 16 16" className="h-full w-full" fill="currentColor" aria-hidden="true">
+      <span className="wework-stepped-dot-spinner" data-stepped-dot-spinner aria-hidden="true">
         {/* Clockwise order: top-left, top-right, bottom-right, bottom-left */}
-        <circle cx="4.8" cy="4.8" r="1.95" style={{ opacity: initialOpacities[0] }} />
-        <circle cx="11.2" cy="4.8" r="1.95" style={{ opacity: initialOpacities[1] }} />
-        <circle cx="11.2" cy="11.2" r="1.95" style={{ opacity: initialOpacities[2] }} />
-        <circle cx="4.8" cy="11.2" r="1.95" style={{ opacity: initialOpacities[3] }} />
-      </svg>
+        {DOT_CENTERS.map(([x, y], index) => (
+          <span
+            key={index}
+            className="wework-stepped-dot-spinner-dot"
+            data-stepped-dot={index}
+            style={{
+              left: `${((x - DOT_RADIUS) / 16) * 100}%`,
+              top: `${((y - DOT_RADIUS) / 16) * 100}%`,
+              width: `${((DOT_RADIUS * 2) / 16) * 100}%`,
+              height: `${((DOT_RADIUS * 2) / 16) * 100}%`,
+              opacity: initialOpacities[index],
+              animationDuration: `${CYCLE_DURATION_MS}ms`,
+              animationTimingFunction: DOT_TIMING_FUNCTIONS[index],
+            }}
+          />
+        ))}
+      </span>
     </span>
   )
 }

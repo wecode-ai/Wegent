@@ -147,7 +147,8 @@ describe('DesktopSidebar running projects', () => {
     expect(status).toHaveAccessibleName('有任务运行中')
     expect(status).toHaveAttribute('title', '有任务运行中')
     expect(status).toHaveTextContent(/^$/)
-    expect(status.querySelectorAll('svg')).toHaveLength(1)
+    expect(status.querySelectorAll('[data-stepped-dot-spinner]')).toHaveLength(1)
+    expect(status.querySelectorAll('[data-stepped-dot]')).toHaveLength(4)
 
     const twoRunning = projectRuntimeWork(new Set(['first', 'second']))
     act(() => lifecycleStore.syncRuntimeWork(twoRunning))
@@ -155,7 +156,8 @@ describe('DesktopSidebar running projects', () => {
     const concurrentStatus = screen.getByTestId('project-running-status-7')
     expect(concurrentStatus).toBeVisible()
     expect(concurrentStatus).toHaveTextContent(/^$/)
-    expect(concurrentStatus.querySelectorAll('svg')).toHaveLength(1)
+    expect(concurrentStatus.querySelectorAll('[data-stepped-dot-spinner]')).toHaveLength(1)
+    expect(concurrentStatus.querySelectorAll('[data-stepped-dot]')).toHaveLength(4)
     expect(projectButton).toHaveAttribute('aria-expanded', 'false')
     expect(taskPanel).toHaveAttribute('aria-hidden', 'true')
 
