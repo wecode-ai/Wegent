@@ -555,11 +555,11 @@ export function createDesktopScenario({
             line =>
               line.includes('codex source sandbox applied ') &&
               line.includes(` thread_id=${first.task.threadId} `) &&
-              line.includes(String.raw`\"id\":\"wework-issue-project\"`) &&
-              line.includes(String.raw`\"networkAccess\":false`) &&
-              line.includes(String.raw`reviewer="\"user\""`)
+              line.includes(String.raw`\"id\":\"wework-source-project\"`) &&
+              line.includes(String.raw`\"networkAccess\":true`) &&
+              line.includes(String.raw`reviewer="\"auto_review\""`)
           ),
-        'The actual Issue thread must use the network-restricted workspace profile with native human review'
+        'The actual Issue thread must use the network-enabled workspace profile with native AI review'
       )
       await control.command(
         'click',
