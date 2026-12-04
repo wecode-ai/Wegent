@@ -522,6 +522,7 @@ async function measureConcurrentTasks({
   assert.ok([...concurrentResponses.values()].every(response => !response.destroyed))
   const foregroundBefore = await windowState()
   await mark('concurrent-conversation-start')
+  const foregroundStartMetrics = await readRendererMetrics?.()
   const foregroundSamples = [await sampleCpu()]
   startConcurrent.resolve()
   try {
@@ -547,6 +548,7 @@ async function measureConcurrentTasks({
   }
   await observeForegroundText('Streaming item 45')
   foregroundSamples.push(await sampleCpu())
+  const foregroundEndMetrics = await readRendererMetrics?.()
   const foregroundAfter = await windowState()
   await mark('concurrent-conversation-end')
   await control.command(
@@ -603,6 +605,7 @@ async function measureConcurrentTasks({
   return {
     boundRefresh: { databaseIssueCount, refreshes },
     concurrentCpuSamples: { foreground: foregroundSamples, pending: pendingSamples },
+    foregroundRendererMetrics: { start: foregroundStartMetrics, end: foregroundEndMetrics },
     pendingRendererMetrics: { start: pendingStartMetrics, end: pendingEndMetrics },
     foregroundWindow: { before: foregroundBefore, after: foregroundAfter },
   }
@@ -1188,7 +1191,6 @@ export function createDesktopScenario({
           `window.__weworkProfileTurnUpdates.stop(${JSON.stringify(taskId)})`
         )
         probingTurnUpdates = false
-        if (enforceBudgets) await command('Performance.disable')
         assert.ok(
           turnUpdates.some(update => update.status === 'started'),
           'The profiled task did not receive a started runtime.turn.updated snapshot'
@@ -1223,26 +1225,31 @@ export function createDesktopScenario({
                 )
               })
           : undefined
-        const { boundRefresh, concurrentCpuSamples, foregroundWindow, pendingRendererMetrics } =
-          await measureConcurrentTasks({
-            control,
-            workspacePath,
-            executorHome,
-            executorLog,
-            uiTimeoutMs,
-            modelResponseTimeoutMs,
-            observeForegroundText: text => observeText(client, target, text, textTimeoutMs),
-            mark,
-            windowState,
-            readRendererMetrics,
-            sampleCpu,
-            concurrentResponses,
-            getForegroundToolsSent: () => foregroundToolsSent,
-            startConcurrent,
-            finishConcurrent,
-            streamMilestones,
-            capturePendingExecutor,
-          })
+        const {
+          boundRefresh,
+          concurrentCpuSamples,
+          foregroundWindow,
+          foregroundRendererMetrics,
+          pendingRendererMetrics,
+        } = await measureConcurrentTasks({
+          control,
+          workspacePath,
+          executorHome,
+          executorLog,
+          uiTimeoutMs,
+          modelResponseTimeoutMs,
+          observeForegroundText: text => observeText(client, target, text, textTimeoutMs),
+          mark,
+          windowState,
+          readRendererMetrics,
+          sampleCpu,
+          concurrentResponses,
+          getForegroundToolsSent: () => foregroundToolsSent,
+          startConcurrent,
+          finishConcurrent,
+          streamMilestones,
+          capturePendingExecutor,
+        })
         concurrentCpuEvidence = concurrentCpuSamples
         await sampleHeap('ten-tasks')
         const measuredToolsSent = [...measuredBatches.values()].reduce(
@@ -1302,6 +1309,7 @@ export function createDesktopScenario({
           concurrentCpuPercent,
           executorConcurrentCpuPercent,
           concurrentCpuSamples,
+          foregroundRendererMetrics,
           pendingRendererMetrics,
           turnUpdates,
           heapSamples: samples,

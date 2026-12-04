@@ -9,6 +9,7 @@ const nativeCpuFrameCategories = new Map([
 ])
 
 export async function readRendererCpuDiagnostics(command) {
+  const startedAtUnixMs = Date.now()
   const system = { availableParallelism: availableParallelism(), loadAverage: loadavg() }
   try {
     const { metrics } = await withTimeout(
@@ -16,13 +17,18 @@ export async function readRendererCpuDiagnostics(command) {
       2000,
       'The renderer did not report CPU diagnostics'
     )
-    return {
-      system,
-      renderer: Object.fromEntries(metrics.map(({ name, value }) => [name, value])),
+    if (metrics.length > 0) {
+      return {
+        system,
+        startedAtUnixMs,
+        finishedAtUnixMs: Date.now(),
+        renderer: Object.fromEntries(metrics.map(({ name, value }) => [name, value])),
+      }
     }
   } catch {
-    return { system, rendererMetricsUnavailable: true }
+    // Missing diagnostics must not replace the process CPU result.
   }
+  return { system, startedAtUnixMs, finishedAtUnixMs: Date.now(), rendererMetricsUnavailable: true }
 }
 
 function rendererCpuFrame(frame = {}, rendererOrigin) {

@@ -3,7 +3,25 @@ import { runInNewContext } from 'node:vm'
 import { expect, test } from 'vitest'
 import { formatRendererThreadTiming, installTurnUpdateProbe } from './profile-renderer.mjs'
 import { concurrentPercent, parseCpuCounters, peakTenSecondCpu } from './profile-renderer-cpu.mjs'
-import { readRendererCatalogActivity } from './renderer-profile-diagnostics.mjs'
+import {
+  readRendererCatalogActivity,
+  readRendererCpuDiagnostics,
+} from './renderer-profile-diagnostics.mjs'
+
+test('distinguishes disabled CDP counters from reported renderer CPU diagnostics', async () => {
+  expect(await readRendererCpuDiagnostics(async () => ({ metrics: [] }))).toMatchObject({
+    rendererMetricsUnavailable: true,
+  })
+  const snapshot = await readRendererCpuDiagnostics(async () => ({
+    metrics: [
+      { name: 'Timestamp', value: 123 },
+      { name: 'TaskDuration', value: 2 },
+      { name: 'LayoutDuration', value: 0.1 },
+    ],
+  }))
+  expect(snapshot.renderer).toEqual({ Timestamp: 123, TaskDuration: 2, LayoutDuration: 0.1 })
+  expect(snapshot.finishedAtUnixMs).toBeGreaterThanOrEqual(snapshot.startedAtUnixMs)
+})
 
 test('exports only allowlisted renderer trace timing and preserves missing thread duration', () => {
   const primary = { pid: 10, tid: 2 }
