@@ -18,7 +18,7 @@ use std::{
 use chrono::Local;
 use futures_util::{stream, StreamExt};
 use serde_json::{json, Map, Value};
-use tokio::sync::{broadcast, mpsc, oneshot, Mutex as AsyncMutex, Semaphore};
+use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex as AsyncMutex, Semaphore};
 use tokio::time::sleep;
 
 use crate::{
@@ -634,7 +634,7 @@ pub struct RuntimeWorkRpcHandler {
     store: RuntimeWorkStore,
     worktrees: WorktreeManager,
     worktree_reconciliation_state: Arc<AsyncMutex<WorktreeReconciliationState>>,
-    worktree_cleanup_generation: Arc<AtomicU64>,
+    worktree_cleanup_schedule: watch::Sender<system::WorktreeCleanupSchedule>,
     opened_workspace_roots: Arc<Mutex<HashSet<PathBuf>>>,
     hook_service: HookService,
     connectors: ConnectorRuntime,
@@ -1227,7 +1227,7 @@ impl RuntimeWorkRpcHandler {
             worktree_reconciliation_state: Arc::new(AsyncMutex::new(
                 WorktreeReconciliationState::default(),
             )),
-            worktree_cleanup_generation: Arc::new(AtomicU64::new(0)),
+            worktree_cleanup_schedule: watch::channel(system::WorktreeCleanupSchedule::default()).0,
             opened_workspace_roots: Arc::new(Mutex::new(HashSet::new())),
             hook_service: HookService::new(
                 crate::hooks::registry::HookRegistryStore::from_env(),

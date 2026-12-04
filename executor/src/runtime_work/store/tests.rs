@@ -136,10 +136,11 @@ fn failed_store_write_does_not_update_index_signature() {
     fs::create_dir(&index_path).expect("conflicting index directory should be created");
     fs::write(index_path.join("sentinel"), b"existing index").expect("sentinel should be written");
     let store = RuntimeWorkStore::new(index_path);
-    let signature_before = *store
-        .index_signature
+    let signature_before = store
+        .index_file
         .lock()
-        .expect("index signature lock should be available");
+        .expect("index signature lock should be available")
+        .signature;
 
     assert!(store
         .try_upsert_task(RuntimeTaskLink::new_pending(
@@ -157,10 +158,11 @@ fn failed_store_write_does_not_update_index_signature() {
     ));
 
     assert_eq!(
-        *store
-            .index_signature
+        store
+            .index_file
             .lock()
-            .expect("index signature lock should be available"),
+            .expect("index signature lock should be available")
+            .signature,
         signature_before
     );
     assert!(temporary_files(directory.path()).is_empty());

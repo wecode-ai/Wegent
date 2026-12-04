@@ -76,7 +76,7 @@ pub(crate) struct RuntimeWorkStore {
     index_path: PathBuf,
     telemetry: Arc<telemetry::Telemetry>,
     index: Arc<Mutex<RuntimeWorkIndex>>,
-    index_signature: Arc<Mutex<Option<IndexFileSignature>>>,
+    index_file: Arc<Mutex<IndexFileState>>,
     write_lock: Arc<Mutex<()>>,
     last_written_payload: Arc<Mutex<Option<Vec<u8>>>>,
     #[cfg(test)]
@@ -552,6 +552,11 @@ struct IndexFileSignature {
     modified_ms: u128,
 }
 
+struct IndexFileState {
+    signature: Option<IndexFileSignature>,
+    readable: bool,
+}
+
 fn provider_thread_ids(link: &RuntimeTaskLink) -> impl Iterator<Item = &str> {
     let session = (link.runtime == "claude_code")
         .then(|| link.runtime_handle["executorSession"]["sessionId"].as_str())
@@ -566,6 +571,10 @@ impl RuntimeWorkStore {
 
     pub fn new(index_path: PathBuf) -> Self {
         let persisted_index = read_persisted_index_from_path(&index_path);
+        let readable = persisted_index
+            .as_ref()
+            .is_some_and(|index| index.version == INDEX_VERSION);
+        let persisted_index = persisted_index.unwrap_or_default();
         let migration_required = persisted_index_requires_migration(&persisted_index);
         let mut index = persisted_index_into_runtime(persisted_index);
         let index_signature = index_file_signature(&index_path);
@@ -576,7 +585,10 @@ impl RuntimeWorkStore {
             telemetry: Arc::default(),
             index_path,
             index: Arc::new(Mutex::new(index)),
-            index_signature: Arc::new(Mutex::new(index_signature)),
+            index_file: Arc::new(Mutex::new(IndexFileState {
+                signature: index_signature,
+                readable,
+            })),
             write_lock: Arc::new(Mutex::new(())),
             last_written_payload: Arc::new(Mutex::new(last_written_payload)),
             #[cfg(test)]
@@ -635,6 +647,22 @@ impl RuntimeWorkStore {
 
     pub fn list_task_summaries(&self, include_archived: bool) -> Vec<RuntimeTaskLink> {
         self.list_filtered_task_summaries(include_archived, |_| true)
+    }
+
+    pub(super) fn task_index_is_readable(&self) -> bool {
+        self.refresh_index_from_disk_if_changed();
+        self.index_file.lock().is_ok_and(|file| file.readable)
+    }
+
+    pub(super) fn confirms_no_worktree_task(&self, task_id: &str, path: &str) -> bool {
+        self.refresh_index_from_disk_if_changed();
+        self.index.lock().is_ok_and(|index| {
+            self.index_file.lock().is_ok_and(|file| file.readable)
+                && index.tasks.get(task_id).is_none()
+                && !index
+                    .workspace_tasks
+                    .contains_key(&workspace_task_key(path))
+        })
     }
 
     pub(super) fn background_terminal_count(&self) -> usize {
@@ -1124,10 +1152,10 @@ impl RuntimeWorkStore {
         // An unchanged index needs no persistence lock on a startup read.
         let signature = index_file_signature(&self.index_path);
         if self
-            .index_signature
+            .index_file
             .lock()
             .ok()
-            .is_some_and(|saved| *saved == signature)
+            .is_some_and(|file| file.signature == signature)
         {
             return;
         }
@@ -1136,29 +1164,39 @@ impl RuntimeWorkStore {
         };
         let current_signature = index_file_signature(&self.index_path);
         let changed = self
-            .index_signature
+            .index_file
             .lock()
             .ok()
-            .is_some_and(|signature| *signature != current_signature);
+            .is_some_and(|file| file.signature != current_signature);
         if !changed {
             return;
         }
 
         let persisted_index = read_persisted_index_from_path(&self.index_path);
+        let readable = persisted_index
+            .as_ref()
+            .is_some_and(|index| index.version == INDEX_VERSION);
         if let Ok(mut index) = self.index.lock() {
-            merge_persisted_index(&mut index, persisted_index);
+            merge_persisted_index(&mut index, persisted_index.unwrap_or_default());
+            if let Ok(mut file) = self.index_file.lock() {
+                *file = IndexFileState {
+                    signature: current_signature,
+                    readable,
+                };
+            }
         }
         if let Ok(mut last_payload) = self.last_written_payload.lock() {
             *last_payload = None;
         }
-        if let Ok(mut signature) = self.index_signature.lock() {
-            *signature = current_signature;
-        }
     }
 
     fn update_index_signature(&self) {
-        if let Ok(mut signature) = self.index_signature.lock() {
-            *signature = index_file_signature(&self.index_path);
+        if let Ok(mut file) = self.index_file.lock() {
+            let signature = index_file_signature(&self.index_path);
+            *file = IndexFileState {
+                signature,
+                readable: signature.is_some(),
+            };
         }
     }
 }
@@ -1170,11 +1208,9 @@ fn current_time_ms() -> i64 {
         .unwrap_or_default()
 }
 
-fn read_persisted_index_from_path(index_path: &Path) -> PersistedRuntimeWorkIndex {
-    let Ok(content) = fs::read_to_string(index_path) else {
-        return PersistedRuntimeWorkIndex::default();
-    };
-    serde_json::from_str(&content).unwrap_or_default()
+fn read_persisted_index_from_path(index_path: &Path) -> Option<PersistedRuntimeWorkIndex> {
+    let content = fs::read_to_string(index_path).ok()?;
+    serde_json::from_str(&content).ok()
 }
 
 fn persisted_index_into_runtime(persisted: PersistedRuntimeWorkIndex) -> RuntimeWorkIndex {
