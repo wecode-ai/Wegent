@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn archived_cleanup_counts_blockers_across_task_updates_and_reload() {
+    let directory = tempfile::tempdir().unwrap();
+    let index_path = directory.path().join("index.json");
+    let store = RuntimeWorkStore::new(index_path.clone());
+    let workspace = "/workspace/shared";
+    for id in ["one", "two"] {
+        store.upsert_task(RuntimeTaskLink::new_pending(
+            id.into(),
+            workspace.into(),
+            id.into(),
+        ));
+    }
+    let can_reclaim = |store: &RuntimeWorkStore| {
+        store
+            .with_reclaimable_worktree("worktree-owner", workspace, true, |_| Ok(()))
+            .unwrap()
+            .is_some()
+    };
+    store.update_task("one", |task| task.status = "archived".into());
+    assert!(!can_reclaim(&store));
+    store
+        .try_update_task("two", |task| {
+            task.status = "archived".into();
+            task.running = true;
+        })
+        .unwrap();
+    assert!(!can_reclaim(&store));
+    store.update_task("two", |task| task.running = false);
+    assert!(can_reclaim(&store));
+    let reopened = RuntimeWorkStore::new(index_path);
+    assert!(can_reclaim(&reopened));
+    reopened.update_task("one", |task| task.status = "active".into());
+    assert!(!can_reclaim(&reopened));
+    reopened.delete_task("one");
+    assert!(can_reclaim(&reopened));
+}
+
+#[test]
 fn workspace_task_lookup_tracks_moves_rekeys_and_persisted_changes() {
     let root = tempfile::tempdir().unwrap();
     let index = root.path().join("index.json");

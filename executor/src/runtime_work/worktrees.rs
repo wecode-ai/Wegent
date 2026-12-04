@@ -143,13 +143,13 @@ enum WorktreePruneTarget {
     ArchivedWorktree,
     OrphanedWorktree,
     ExpiredSnapshot,
+    RetiredCheckout,
 }
 
 #[derive(Default)]
 struct WorktreePrunePlan {
     candidates: Vec<WorktreePruneCandidate>,
     next_snapshot_expiration: Option<std::time::Duration>,
-    errors: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1142,20 +1142,23 @@ impl WorktreeManager {
 
     pub fn prune(&self, store: &RuntimeWorkStore) -> Result<Vec<ManagedWorktree>, String> {
         let mut removed = Vec::new();
+        let mut retirement_error = None;
         let plan = self.prune_candidates(
             &store.list_task_summaries(true),
             store.task_index_is_readable(),
             &store.worktree_unlink_times(),
         )?;
         for candidate in plan.candidates {
-            if let Some(record) = self.delete_prune_candidate(&candidate, store)? {
-                removed.push(record);
+            match self.delete_prune_candidate(&candidate, store) {
+                Ok(Some(record)) => removed.push(record),
+                Ok(None) => {}
+                Err(error) if candidate.target == WorktreePruneTarget::RetiredCheckout => {
+                    retirement_error = Some(error);
+                }
+                Err(error) => return Err(error),
             }
         }
-        if !plan.errors.is_empty() {
-            return Err(plan.errors.join("\n"));
-        }
-        Ok(removed)
+        retirement_error.map_or(Ok(removed), Err)
     }
 
     pub fn prune_auto_batch(
@@ -1173,7 +1176,6 @@ impl WorktreeManager {
                 self.delete_prune_candidate(candidate, store)
             });
         batch.next_snapshot_expiration = plan.next_snapshot_expiration;
-        batch.errors.extend(plan.errors);
         Ok(batch)
     }
 
@@ -1187,16 +1189,6 @@ impl WorktreeManager {
         if !state.settings.auto_cleanup_enabled {
             return Ok(WorktreePrunePlan::default());
         }
-        let mut errors = Vec::new();
-        for record in state
-            .records
-            .values()
-            .filter(|record| record.retired_checkout.is_some())
-        {
-            if let Err(error) = self.finish_retired_checkout(Path::new(&record.path)) {
-                errors.push(format!("{}: {error}", record.path));
-            }
-        }
         if !track_snapshots {
             return if state.records.is_empty() {
                 Ok(WorktreePrunePlan::default())
@@ -1207,7 +1199,16 @@ impl WorktreeManager {
         let now = now_ms();
         let listed = self.list_with_orphan_tracking(tasks, Some((now, unlink_times)))?;
         let mut plan = snapshot_retention::plan_expirations(&listed, now);
-        plan.errors = errors;
+        if let Some((record, _)) = listed
+            .iter()
+            .rev()
+            .find(|(record, _)| record.retired_checkout.is_some())
+        {
+            plan.candidates.push(WorktreePruneCandidate {
+                record: record.clone(),
+                target: WorktreePruneTarget::RetiredCheckout,
+            });
+        }
         plan.candidates.extend(select_auto_prune_candidates(
             listed,
             tasks,
@@ -1216,18 +1217,24 @@ impl WorktreeManager {
         Ok(plan)
     }
 
-    fn finish_retired_checkout(&self, path: &Path) -> Result<(), String> {
+    fn finish_retired_checkout(&self, path: &Path) -> Result<Option<ManagedWorktree>, String> {
         let lock = self.worktree_lock(path)?;
         let _guard = lock
             .lock()
             .map_err(|_| "Worktree operation lock is unavailable".to_owned())?;
-        let current = self.load();
-        if let Some(mut record) = current.records.get(&normalized_path_key(path)).cloned() {
-            self.remove_retired_checkout(&mut record)?;
-            self.save_worktree_cleanup_record(&record, true)?;
-            remove_empty_worktree_container(path)?;
+        let Some(mut record) = self.load().records.remove(&normalized_path_key(path)) else {
+            return Ok(None);
+        };
+        if record.retired_checkout.is_none() {
+            return Ok(None);
         }
-        Ok(())
+        let result = self.remove_retired_checkout(&mut record);
+        record.updated_at = now_ms();
+        record.last_error = result.as_ref().err().cloned();
+        self.save_worktree_cleanup_record(&record, true)?;
+        result?;
+        remove_empty_worktree_container(path)?;
+        Ok(Some(record))
     }
 
     fn delete_prune_candidate(
@@ -1238,6 +1245,9 @@ impl WorktreeManager {
         match candidate.target {
             WorktreePruneTarget::ExpiredSnapshot => {
                 self.expire_orphaned_snapshot(&candidate.record, store)
+            }
+            WorktreePruneTarget::RetiredCheckout => {
+                self.finish_retired_checkout(Path::new(&candidate.record.path))
             }
             _ => self.delete_with_candidate(
                 Path::new(&candidate.record.path),
@@ -2390,10 +2400,14 @@ where
     let mut batch = WorktreePruneBatch::default();
     let mut worktrees_removed = 0;
     let mut snapshots_removed = 0;
+    let mut retirements_finished = 0;
     for candidate in candidates {
         let (removed_count, limit) = match candidate.target {
             WorktreePruneTarget::ExpiredSnapshot => {
                 (&mut snapshots_removed, AUTO_PRUNE_SNAPSHOT_BATCH_SIZE)
+            }
+            WorktreePruneTarget::RetiredCheckout => {
+                (&mut retirements_finished, AUTO_PRUNE_BATCH_SIZE)
             }
             _ => (&mut worktrees_removed, max_removals),
         };
@@ -3228,8 +3242,15 @@ mod tests {
         store.delete_task("late-owner");
         let batch = manager.prune_auto_batch(tasks, &store).unwrap();
         assert!(batch.errors.is_empty(), "{:?}", batch.errors);
-        assert_eq!(batch.removed.len(), 1);
-        assert_eq!(batch.removed[0].path, orphan.path);
+        assert_eq!(batch.removed.len(), 2);
+        assert!(batch
+            .removed
+            .iter()
+            .any(|record| record.path == orphan.path));
+        assert!(batch
+            .removed
+            .iter()
+            .any(|record| record.path == interrupted.path));
         assert!(!path.parent().unwrap().exists());
         assert!(!retired.exists());
         for retained in [

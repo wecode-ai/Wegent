@@ -92,6 +92,8 @@ struct RuntimeWorkIndex {
     tasks: IndexedTasks,
     #[serde(skip)]
     workspace_tasks: BTreeMap<String, BTreeSet<String>>,
+    #[serde(skip)]
+    workspace_blockers: BTreeMap<String, usize>,
     workspace_last_unlinked: HashMap<String, i64>,
     #[serde(skip)]
     role_children: BTreeMap<RoleChildKey, BTreeSet<String>>,
@@ -130,6 +132,17 @@ pub(super) fn last_worktree_unlink(
         .copied()
 }
 
+fn blocks_archived_cleanup(task: &RuntimeTaskLink) -> bool {
+    task.running || task.status != "archived"
+}
+
+fn task_workspace(task: &RuntimeTaskLink) -> (String, bool) {
+    (
+        workspace_task_key(&task.workspace_path),
+        blocks_archived_cleanup(task),
+    )
+}
+
 impl RuntimeWorkIndex {
     fn advance_task_revision(&self, link: &mut RuntimeTaskLink) {
         if let Some(previous) = self.tasks.get(&link.local_task_id) {
@@ -148,16 +161,10 @@ impl RuntimeWorkIndex {
         if task.status != "archived" {
             self.remove_deleted_role_attempt(&task);
         }
-        let workspace = workspace_task_key(&task.workspace_path);
+        let workspace = task_workspace(&task);
         let role_child = RoleChildKey::from_task(&task);
         let previous = self.tasks.insert(id.clone(), task);
-        self.update_workspace_task(
-            &id,
-            previous
-                .as_ref()
-                .map(|task| workspace_task_key(&task.workspace_path)),
-            workspace,
-        );
+        self.update_workspace_task(&id, previous.as_ref().map(task_workspace), workspace);
         self.update_role_child_task(
             &id,
             previous.as_ref().and_then(RoleChildKey::from_task),
@@ -167,12 +174,17 @@ impl RuntimeWorkIndex {
 
     fn rebuild_task_indexes(&mut self) {
         self.workspace_tasks.clear();
+        self.workspace_blockers.clear();
         self.role_children.clear();
         for (id, task) in self.tasks.iter() {
+            let (workspace, blocker) = task_workspace(task);
             self.workspace_tasks
-                .entry(workspace_task_key(&task.workspace_path))
+                .entry(workspace.clone())
                 .or_default()
                 .insert(id.clone());
+            if blocker {
+                *self.workspace_blockers.entry(workspace).or_default() += 1;
+            }
             if let Some(key) = RoleChildKey::from_task(task) {
                 self.role_children
                     .entry(key)
@@ -183,7 +195,21 @@ impl RuntimeWorkIndex {
         self.reconstruct_missing_identity_conversations();
     }
 
-    fn remove_workspace_task(&mut self, workspace: &str, id: &str) {
+    fn remove_workspace_blocker(&mut self, workspace: &str) {
+        if let std::collections::btree_map::Entry::Occupied(mut entry) =
+            self.workspace_blockers.entry(workspace.to_owned())
+        {
+            *entry.get_mut() -= 1;
+            if *entry.get() == 0 {
+                entry.remove();
+            }
+        }
+    }
+
+    fn remove_workspace_task(&mut self, (workspace, blocker): (String, bool), id: &str) {
+        if blocker {
+            self.remove_workspace_blocker(&workspace);
+        }
         if let Entry::Occupied(mut entry) = self.workspace_tasks.entry(workspace.to_owned()) {
             entry.get_mut().remove(id);
             if entry.get().is_empty() {
@@ -194,12 +220,28 @@ impl RuntimeWorkIndex {
         }
     }
 
-    fn update_workspace_task(&mut self, id: &str, previous: Option<String>, workspace: String) {
-        if let Some(previous) = previous {
+    fn update_workspace_task(
+        &mut self,
+        id: &str,
+        previous: Option<(String, bool)>,
+        (workspace, blocker): (String, bool),
+    ) {
+        if let Some((previous, was_blocker)) = previous {
             if previous == workspace {
+                match (was_blocker, blocker) {
+                    (true, false) => self.remove_workspace_blocker(&workspace),
+                    (false, true) => *self.workspace_blockers.entry(workspace).or_default() += 1,
+                    _ => {}
+                }
                 return;
             }
-            self.remove_workspace_task(&previous, id);
+            self.remove_workspace_task((previous, was_blocker), id);
+        }
+        if blocker {
+            *self
+                .workspace_blockers
+                .entry(workspace.clone())
+                .or_default() += 1;
         }
         self.workspace_tasks
             .entry(workspace)
@@ -699,15 +741,16 @@ impl RuntimeWorkStore {
             return Err("Runtime task index is unreadable".to_owned());
         }
         let key = workspace_task_key(path);
-        let prevents_cleanup =
-            |task: &RuntimeTaskLink| !allow_archived || task.running || task.status != "archived";
-        if index.tasks.get(task_id).is_some_and(prevents_cleanup)
-            || index
-                .workspace_tasks
-                .get(&key)
-                .into_iter()
-                .flatten()
-                .any(|id| index.tasks.get(id).is_none_or(prevents_cleanup))
+        let linked = if allow_archived {
+            index.workspace_blockers.contains_key(&key)
+        } else {
+            index.workspace_tasks.contains_key(&key)
+        };
+        if index
+            .tasks
+            .get(task_id)
+            .is_some_and(|task| !allow_archived || blocks_archived_cleanup(task))
+            || linked
         {
             return Ok(None);
         }
@@ -999,22 +1042,22 @@ impl RuntimeWorkStore {
         let Some(mut updated) = index.tasks.get(local_task_id).cloned() else {
             return Ok(None);
         };
-        let previous_workspace = workspace_task_key(&updated.workspace_path);
+        let previous_workspace = task_workspace(&updated);
         let previous_role_child = RoleChildKey::from_task(&updated);
         let before = MetadataSnapshot::capture(&updated);
         updater(&mut updated);
         before.advance(&mut updated);
-        let workspace = workspace_task_key(&updated.workspace_path);
-        let unlinked = previous_workspace != workspace
+        let workspace = task_workspace(&updated);
+        let unlinked = previous_workspace.0 != workspace.0
             && index
                 .workspace_tasks
-                .get(&previous_workspace)
+                .get(&previous_workspace.0)
                 .is_some_and(|ids| ids.len() == 1);
         let previous_unlink = unlinked
             .then(|| {
                 index
                     .workspace_last_unlinked
-                    .insert(previous_workspace.clone(), current_time_ms())
+                    .insert(previous_workspace.0.clone(), current_time_ms())
             })
             .flatten();
 
@@ -1038,9 +1081,9 @@ impl RuntimeWorkStore {
                     if let Some(time) = previous_unlink {
                         index
                             .workspace_last_unlinked
-                            .insert(previous_workspace, time);
+                            .insert(previous_workspace.0, time);
                     } else {
-                        index.workspace_last_unlinked.remove(&previous_workspace);
+                        index.workspace_last_unlinked.remove(&previous_workspace.0);
                     }
                 }
                 return Err(error);
@@ -1075,7 +1118,7 @@ impl RuntimeWorkStore {
                 .workspace_last_unlinked
                 .insert(task_unlink_key(local_task_id), current_time_ms());
         }
-        index.remove_workspace_task(&workspace_task_key(&task.workspace_path), local_task_id);
+        index.remove_workspace_task(task_workspace(&task), local_task_id);
         index.update_role_child_task(local_task_id, RoleChildKey::from_task(&task), None);
         let before = MetadataSnapshot::capture(&task);
         updater(&mut task);
@@ -1105,7 +1148,7 @@ impl RuntimeWorkStore {
             role_child,
             metadata_changed,
         ) = index.tasks.update(local_task_id, |task| {
-            let previous_workspace = workspace_task_key(&task.workspace_path);
+            let previous_workspace = task_workspace(task);
             let previous_role_child = RoleChildKey::from_task(task);
             let before = MetadataSnapshot::capture(task);
             let revision_before = task
@@ -1149,7 +1192,7 @@ impl RuntimeWorkStore {
                 .flatten();
             self.enqueue_stand_in(observation);
             let updated = snapshot(task);
-            let workspace = workspace_task_key(&task.workspace_path);
+            let workspace = task_workspace(task);
             let role_child = RoleChildKey::from_task(task);
             (
                 updated,
@@ -1178,7 +1221,7 @@ impl RuntimeWorkStore {
         index
             .workspace_last_unlinked
             .insert(task_unlink_key(local_task_id), current_time_ms());
-        index.remove_workspace_task(&workspace_task_key(&removed.workspace_path), local_task_id);
+        index.remove_workspace_task(task_workspace(&removed), local_task_id);
         index.update_role_child_task(local_task_id, RoleChildKey::from_task(&removed), None);
         drop(index);
         self.persist_current_index();
