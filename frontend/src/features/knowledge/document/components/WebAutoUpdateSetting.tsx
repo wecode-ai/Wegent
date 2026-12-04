@@ -51,10 +51,11 @@ export function WebAutoUpdateSetting({ knowledgeBaseId }: { knowledgeBaseId: num
 
   return (
     <SimpleConfigRow
+      className="!grid-cols-[minmax(0,1fr)_auto] items-center"
       label={t('document.webAutoUpdate.label')}
       description={t('document.webAutoUpdate.description')}
     >
-      <div className="flex min-h-11 items-center gap-2">
+      <div className="flex min-h-11 min-w-11 items-center justify-end gap-2">
         {failed && (
           <Button
             type="button"
@@ -66,7 +67,7 @@ export function WebAutoUpdateSetting({ knowledgeBaseId }: { knowledgeBaseId: num
           </Button>
         )}
         <Switch
-          className="relative after:absolute after:left-1/2 after:top-1/2 after:h-11 after:w-11 after:-translate-x-1/2 after:-translate-y-1/2"
+          className="relative after:absolute after:right-0 after:top-1/2 after:h-11 after:w-11 after:-translate-y-1/2"
           aria-label={t('document.webAutoUpdate.label')}
           data-testid="knowledge-web-auto-update"
           checked={checked}
