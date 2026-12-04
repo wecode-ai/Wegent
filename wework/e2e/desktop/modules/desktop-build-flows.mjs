@@ -1,3 +1,4 @@
+import { chatGptTimeoutUrl } from './chatgpt-timeout.mjs'
 import {
   assertMatrixReports,
   recordMatrixFailure,
@@ -369,9 +370,12 @@ async function writeCodexConfig(
   const customProviderConfig = BUILTIN_CODEX_PROVIDER_IDS.has(modelProviderId)
     ? ''
     : `\n[model_providers.${modelProviderId}]\nname = "Wework Desktop E2E"\nbase_url = "${modelServerUrl}/v1"\n${providerAuthToml}\nwire_api = "responses"\nupstream_api_format = "${upstreamApiFormat}"\n${providerConfigToml}`
+  const chatGptConfig = /^chatgpt_base_url\s*=/m.test(scenarioConfigToml)
+    ? ''
+    : `chatgpt_base_url = ${JSON.stringify(chatGptTimeoutUrl(modelServerUrl))}\n`
   await writeFile(
     temporaryConfigPath,
-    `model_provider = "${modelProviderId}"\nmodel = "${modelId}"\napproval_policy = "never"\nsandbox_mode = "danger-full-access"\n${scenarioConfigToml}${customProviderConfig}`,
+    `model_provider = "${modelProviderId}"\nmodel = "${modelId}"\napproval_policy = "never"\nsandbox_mode = "danger-full-access"\n${chatGptConfig}${scenarioConfigToml}${customProviderConfig}`,
     'utf8'
   )
   await rename(temporaryConfigPath, configPath)
