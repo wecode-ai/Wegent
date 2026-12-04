@@ -132,6 +132,42 @@ test('checkpoint progress resets the total deadline without weakening silence', 
   watchdog.stop()
 })
 
+test('progress resets the total deadline without resetting output activity', () => {
+  const clock = manualClock()
+  const timers = intervalCallbacks()
+  const expired = []
+  const watchdog = createCheckpointWatchdog({
+    label: 'renewed-progress',
+    startedAt: 0,
+    now: clock.now,
+    totalTimeoutMs: 60_000,
+    outputSilenceTimeoutMs: 10_000,
+    intervalMs: 250,
+    onExpired: reason => expired.push(reason),
+    installInterval: timers.install,
+  })
+
+  clock.advance(9_750)
+  timers.callbacks.forEach(callback => callback())
+  watchdog.observeProgress(9_750)
+  clock.advance(9_750)
+  timers.callbacks.forEach(callback => callback())
+
+  assert.deepEqual(expired, [])
+
+  clock.advance(50_250)
+  timers.callbacks.forEach(callback => callback())
+  assert.deepEqual(expired, [
+    {
+      label: 'renewed-progress',
+      kind: 'output-silence',
+      elapsedMs: 60_000,
+      silentMs: 60_000,
+    },
+  ])
+  watchdog.stop()
+})
+
 test('output alone does not reset the total deadline', () => {
   const clock = manualClock()
   const timers = intervalCallbacks()

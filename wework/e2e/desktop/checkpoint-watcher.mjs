@@ -34,24 +34,25 @@ export function createCheckpointWatchdog({
   assert.equal(typeof onExpired, 'function', 'The watchdog requires an expiry callback')
 
   let lastOutputAt = startedAt
+  let lastProgressAt = startedAt
   let stopped = false
   const tick = () => {
     if (stopped) return
     const observedAt = now()
-    const reason =
-      observedAt - lastOutputAt >= outputSilenceTimeoutMs
-        ? {
-            kind: 'output-silence',
-            elapsedMs: observedAt - startedAt,
-            silentMs: observedAt - lastOutputAt,
-          }
-        : observedAt - startedAt >= totalTimeoutMs
-          ? {
-              kind: 'total-timeout',
-              elapsedMs: observedAt - startedAt,
-              silentMs: observedAt - lastOutputAt,
-            }
-          : null
+    let reason = null
+    if (observedAt - lastOutputAt >= outputSilenceTimeoutMs) {
+      reason = {
+        kind: 'output-silence',
+        elapsedMs: observedAt - lastProgressAt,
+        silentMs: observedAt - lastOutputAt,
+      }
+    } else if (observedAt - lastProgressAt >= totalTimeoutMs) {
+      reason = {
+        kind: 'total-timeout',
+        elapsedMs: observedAt - lastProgressAt,
+        silentMs: observedAt - lastOutputAt,
+      }
+    }
     if (!reason) return
     stopped = true
     clearInterval(timer)
@@ -64,7 +65,7 @@ export function createCheckpointWatchdog({
     /** Progress is externally observable work and earns a new total budget. */
     observeProgress(at = now()) {
       if (stopped) return
-      startedAt = at
+      lastProgressAt = at
       lastOutputAt = at
     },
     observeOutput(at = now()) {

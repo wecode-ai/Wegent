@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 
+const CHECKPOINT_PROGRESS_PREFIX = '[desktop-e2e] checkpoint progress:'
+
 export const RELEASE_PREPARATION_PHASE_TIMEOUT_MS = 300_000
 export const RELEASE_PREPARATION_PROGRESS_PREFIX = '[release-preparation-stage] '
 
@@ -201,4 +203,8 @@ export async function waitForPreparationPhases(
     if (progress.phase === 'ready') return progress
     await sleep(250)
   }
+}
+
+export function preparationPhaseProgress(label, phase) {
+  return `${CHECKPOINT_PROGRESS_PREFIX} ${label} phase=${phase}`
 }

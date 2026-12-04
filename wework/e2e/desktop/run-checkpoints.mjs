@@ -100,11 +100,12 @@ function formatDuration(durationMs) {
 }
 
 function signalCheckpointProcess(child, signal) {
-  if (child.exitCode !== null || child.signalCode !== null) return
-  if (process.platform === 'win32' || !Number.isInteger(child.pid)) {
+  if (process.platform === 'win32') {
+    if (child.exitCode !== null || child.signalCode !== null) return
     child.kill(signal)
     return
   }
+  if (!Number.isInteger(child.pid)) return
   try {
     process.kill(-child.pid, signal)
   } catch (error) {
@@ -120,6 +121,8 @@ function runTaskFlow(args, env, label) {
     let resultDir = null
     let outputTail = ''
     let stderrTail = ''
+    let stdoutProgressTail = ''
+    let stderrProgressTail = ''
     const isolateDisplay = process.platform === 'linux' && env.WEWORK_E2E_ISOLATED_XVFB === 'true'
     const command = isolateDisplay ? 'sh' : process.execPath
     const commandArgs = isolateDisplay
@@ -160,21 +163,33 @@ function runTaskFlow(args, env, label) {
         child.once('close', () => clearTimeout(killTimer))
       },
     })
-    const forward = (chunk, destination, captureStderr = false) => {
+    const forward = (chunk, destination, streamName) => {
       const observedAt = Date.now()
       const text = chunk.toString()
+      let progressTail
+      if (streamName === 'stderr') {
+        stderrProgressTail = `${stderrProgressTail}${text}`.slice(-4096)
+        progressTail = stderrProgressTail
+      } else {
+        stdoutProgressTail = `${stdoutProgressTail}${text}`.slice(-4096)
+        progressTail = stdoutProgressTail
+      }
       destination.write(text)
       outputTail = `${outputTail}${text}`.slice(-12_000)
-      if (text.includes(CHECKPOINT_PROGRESS_PREFIX)) watchdog.observeProgress(observedAt)
-      else watchdog.observeOutput(observedAt)
+      if (progressTail.includes(CHECKPOINT_PROGRESS_PREFIX)) watchdog.observeProgress(observedAt)
+      watchdog.observeOutput(observedAt)
       lastOutputAt = observedAt
       const resultDirMatch = outputTail.match(
         /\[desktop-e2e] (?:temporary )?result directory: ([^\r\n]+)/
       )
       if (resultDirMatch) resultDir = resultDirMatch[1].trim()
-      if (captureStderr) stderrTail = `${stderrTail}${text}`.slice(-12_000)
+      if (streamName === 'stderr') stderrTail = `${stderrTail}${text}`.slice(-12_000)
     }
     const interrupt = signal => {
+      if (!realModels.length) {
+        process.off('SIGINT', interrupt)
+        process.off('SIGTERM', interrupt)
+      }
       realModelInterrupted = true
       signalCheckpointProcess(child, signal)
       if (!realModels.length) process.kill(process.pid, signal)
@@ -182,7 +197,7 @@ function runTaskFlow(args, env, label) {
     process.on('SIGINT', interrupt)
     process.on('SIGTERM', interrupt)
     child.stdout.on('data', chunk => forward(chunk, process.stdout))
-    child.stderr.on('data', chunk => forward(chunk, process.stderr, true))
+    child.stderr.on('data', chunk => forward(chunk, process.stderr, 'stderr'))
 
     const heartbeat = setInterval(() => {
       const now = Date.now()
