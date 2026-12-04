@@ -4,38 +4,14 @@
 
 use super::*;
 use crate::runtime_work::events::push_limited_tool_output;
+use crate::runtime_work::runtime_handle_messages::{
+    background_terminal_count, is_background_terminal, set_background_terminal_count,
+};
 use crate::runtime_work::transcript::tool_update_from_notification;
 
 impl RuntimeWorkRpcHandler {
     pub(super) fn background_terminal_count(&self) -> usize {
-        self.store
-            .list_task_summaries(true)
-            .into_iter()
-            .filter(|link| link.runtime == "codex")
-            .filter_map(|link| self.local_task_link(&link.local_task_id))
-            .flat_map(|link| completed_transcript_messages(&link))
-            .flat_map(|message| {
-                message
-                    .get("blocks")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default()
-            })
-            .filter(|block| {
-                block
-                    .pointer("/render_payload/kind")
-                    .and_then(Value::as_str)
-                    == Some("command_execution")
-                    && block
-                        .pointer("/render_payload/status")
-                        .and_then(Value::as_str)
-                        == Some("inProgress")
-                    && !matches!(
-                        block.get("status").and_then(Value::as_str),
-                        Some("done" | "error")
-                    )
-            })
-            .count()
+        self.store.background_terminal_count()
     }
 
     pub(super) fn record_background_terminal_notification(&self, task_id: &str, message: &Value) {
@@ -72,7 +48,7 @@ impl RuntimeWorkRpcHandler {
             }
             _ => return,
         };
-        self.store.update_task(task_id, |link| {
+        self.store.update_task_without_snapshot(task_id, |link| {
             update_completed_command(&mut link.runtime_handle, &update.0, &update.1);
         });
         drop(active_items);
@@ -108,6 +84,8 @@ fn append_command_output(value: &mut Value, field: &str, delta: &str) {
 }
 
 fn update_completed_command(handle: &mut Value, id: &str, updates: &Value) {
+    let delta = updates.get("tool_output_delta").and_then(Value::as_str);
+    let mut count = delta.is_none().then(|| background_terminal_count(handle));
     let Some(messages) = handle
         .get_mut("completedTranscriptMessages")
         .and_then(Value::as_array_mut)
@@ -115,7 +93,7 @@ fn update_completed_command(handle: &mut Value, id: &str, updates: &Value) {
         return;
     };
     for message in messages {
-        visit_transcript_blocks_mut(message, |block| {
+        visit_transcript_blocks_mut(message, |block, canonical| {
             if block["id"] != id
                 || block
                     .pointer("/render_payload/kind")
@@ -124,14 +102,22 @@ fn update_completed_command(handle: &mut Value, id: &str, updates: &Value) {
             {
                 return;
             }
-            if let Some(delta) = updates.get("tool_output_delta").and_then(Value::as_str) {
+            if let Some(delta) = delta {
                 append_command_output(block, "tool_output", delta);
-            } else if let (Some(block), Some(updates)) =
-                (block.as_object_mut(), updates.as_object())
-            {
-                block.extend(updates.clone());
+            } else if let Some(updates) = updates.as_object() {
+                let was_running = canonical && is_background_terminal(block);
+                if let Some(object) = block.as_object_mut() {
+                    object.extend(updates.clone());
+                }
+                if let Some(count) = count.as_mut().filter(|_| canonical) {
+                    *count = *count - usize::from(was_running)
+                        + usize::from(is_background_terminal(block));
+                }
             }
         });
+    }
+    if let Some(count) = count {
+        set_background_terminal_count(handle, count);
     }
 }
 

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 // Read metadata only. Disabled plugins are never imported or executed for discovery.
-export async function installedProviders(profileRoot, activeItems, parseConnections) {
+export async function installedProviders(profileRoot, activeItems, parseConnections, providerId) {
   if (!profileRoot) throw new Error('Connection profile root is required')
   const profile = join(profileRoot, 'package.json')
   let manifest
@@ -14,10 +14,17 @@ export async function installedProviders(profileRoot, activeItems, parseConnecti
   }
   const enabled = new Set(manifest.dsh?.profile?.bundles ?? [])
   const items = [...activeItems]
-  for (const packageName of Object.keys(manifest.dependencies ?? {})) {
+  const activePackages = new Set(activeItems.map(item => item.packageName))
+  const selectedPackage = providerId?.slice(0, providerId.lastIndexOf('/'))
+  const packages = providerId
+    ? Object.hasOwn(manifest.dependencies ?? {}, selectedPackage)
+      ? [selectedPackage]
+      : []
+    : Object.keys(manifest.dependencies ?? {})
+  for (const packageName of packages) {
     if (!/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i.test(packageName))
       throw new Error('Invalid installed plugin identity')
-    if (activeItems.some(item => item.packageName === packageName)) continue
+    if (activePackages.has(packageName)) continue
     let declaration
     try {
       declaration = JSON.parse(
@@ -35,9 +42,11 @@ export async function installedProviders(profileRoot, activeItems, parseConnecti
     const definition = parseConnections(declaration)
     if (!definition) continue
     for (const provider of definition.providers) {
+      const id = `${packageName}/${provider.id}`
+      if (providerId && id !== providerId) continue
       items.push({
         ...provider,
-        id: `${packageName}/${provider.id}`,
+        id,
         packageName,
         dependencies: provider.uses.map(alias => ({
           alias,
