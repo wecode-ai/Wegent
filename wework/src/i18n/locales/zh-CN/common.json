@@ -4572,7 +4572,6 @@
     "change_request_repair_instructions": "请读取最新的 PR/MR 检查与合并队列日志，从证据定位根因，修复后运行相关测试并推送到当前分支。",
     "change_request_repair_reuse": "继续使用当前 PR/MR，不要创建重复 PR/MR。",
     "plugins_connector_auth_action": "OAuth 授权",
-    "plugins_connector_auth_window_closed": "{{name}} 授权窗口已关闭，尚未完成授权。准备好后请重试。",
     "plugins_connector_auth_declined": "{{name}} 授权已取消。需要该连接时请重新授权。",
     "plugins_connector_auth_connection_missing": "{{name}} 授权已结束，但未返回连接。请重试并确认已在提供方完成授权。",
     "plugins_connector_sync_timeout": "{{name}} 已授权，但本地执行器还没有同步到该应用的工具，任务未自动继续。请稍后重试授权，或重新发送消息。",

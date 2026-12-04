@@ -4582,7 +4582,6 @@
     "change_request_repair_instructions": "Read the latest PR/MR checks and merge queue logs, identify the root cause from evidence, then fix it, run the relevant tests and push to the current branch.",
     "change_request_repair_reuse": "Continue using the current PR/MR without creating a duplicate.",
     "plugins_connector_auth_action": "OAuth Authorization",
-    "plugins_connector_auth_window_closed": "Authorization for {{name}} was not completed because the consent window was closed. Try again when ready.",
     "plugins_connector_auth_declined": "Authorization for {{name}} was declined. Authorize it to use the connection.",
     "plugins_connector_auth_connection_missing": "Authorization for {{name}} completed without a connection. Retry and confirm the provider granted access.",
     "plugins_connector_sync_timeout": "{{name}} is authorized, but the local executor has not picked up its tools yet, so the task did not continue. Retry authorization shortly or send the message again.",

@@ -6,9 +6,8 @@
  * Desktop connector authorization checkpoint.
  *
  * The conversation hits a connector that needs authorization, the card opens
- * the real provider consent page in an in-app window, the provider redirects to
- * the real backend callback, and the blocked step continues with a single
- * continuation prompt. Nothing but the model service is faked.
+ * the provider consent page in the system browser, the user grants access,
+ * and the real backend callback lets the blocked step continue once.
  */
 
 import assert from 'node:assert/strict'
@@ -26,6 +25,7 @@ import {
   startConnectorOAuthProvider,
 } from '../modules/connector-oauth-provider.mjs'
 import { verifyConnectorAccountSwitch } from '../modules/connector-account-switch.mjs'
+import { prepareExternalBrowserFixture } from '../modules/external-browser-fixture.mjs'
 import { waitForConnectorNativeTurn } from '../modules/connector-native-turn.mjs'
 import { reloadMainWindow, waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import {
@@ -200,7 +200,6 @@ export async function installAndReconnectExpiredConnector(
 }
 
 export function createDesktopScenario({
-  checkpoint,
   captureScreenshot,
   resultDir,
   uiTimeoutMs,
@@ -210,6 +209,7 @@ export function createDesktopScenario({
   let backend
   let cloudEnvironment
   let provider
+  let externalBrowser
   let connectorAppId = 0
   const modelRequests = []
   const toolRequestDiagnostics = []
@@ -238,6 +238,11 @@ export function createDesktopScenario({
 
   return {
     requiresCloudEnvironment: true,
+
+    async prepareApp({ appEnvironment }) {
+      externalBrowser = await prepareExternalBrowserFixture(resultDir, uiTimeoutMs)
+      Object.assign(appEnvironment, externalBrowser.appEnvironment)
+    },
 
     async prepareCloud(environment) {
       backend = environment
@@ -398,22 +403,8 @@ export function createDesktopScenario({
     },
 
     async verify(control) {
-      if (checkpoint === 'connector-oauth') {
-        assert.equal(
-          await control.command('verifyConnectorAuthorizationIsolation', 'body', {
-            value: provider.url,
-          }),
-          'true'
-        )
-        assert.deepEqual(
-          provider.cookieProbes,
-          [
-            { attempt: '0', cookie: null },
-            { attempt: '1', cookie: null },
-          ],
-          'Concurrent consent windows shared provider cookies'
-        )
-      }
+      await externalBrowser.start()
+      await externalBrowser.navigate(`${provider.url}/browser-session`)
       // Prediction requests also carry the conversation text; keep the model
       // fixture answering only real turns.
       await control.command('setAppPreferences', 'body', {
@@ -453,9 +444,6 @@ export function createDesktopScenario({
         'The blocked conversation must offer the connector authorization card'
       )
 
-      // The card opens the provider inside the app; the provider auto-approves,
-      // so the grant completes without leaving the workbench.
-      //
       // Barrier: hold the local executor's connector sync so the checkpoint
       // proves the continuation waits for the runtime to apply the app list
       // instead of resuming as soon as the cloud catalog is ready.
@@ -465,9 +453,21 @@ export function createDesktopScenario({
           phase: 'before-dispatch',
         }),
       })
+      provider.requireNextConsent()
       await control.command('clickWhenEnabled', '[data-testid="cloud-connector-auth-authorize"]', {
         timeoutMs: uiTimeoutMs,
       })
+      const consentUrl = await until(
+        () => provider.consentUrl,
+        Boolean,
+        'Connector OAuth did not reuse the system browser provider session',
+        uiTimeoutMs
+      )
+      await externalBrowser.waitForPage(consentUrl, 'Allow connector')
+      assert.equal(provider.tokenRequests, 0, 'Opening OAuth must not grant access before consent')
+      assert.equal(modelRequests.filter(isResumeRequest).length, 0)
+      await externalBrowser.click('#approve')
+      await control.command('focusMainWindow', 'body')
       const held = JSON.parse(await control.command('awaitLocalExecutorRequestHold', 'body'))
       localSyncHold = held
       assert.equal(held?.method, 'runtime.connectors.apps.sync')
@@ -729,7 +729,11 @@ export function createDesktopScenario({
     },
 
     async cleanup() {
-      await provider?.close().catch(() => undefined)
+      try {
+        await externalBrowser?.dispose()
+      } finally {
+        await provider?.close()
+      }
     },
   }
 }

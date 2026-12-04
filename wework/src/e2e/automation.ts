@@ -103,7 +103,6 @@ import {
   dispatchDesktopRuntimeControl,
   executeVerificationControlCommand,
 } from './verification-control'
-import { verifyConnectorAuthorizationIsolation } from './connector-authorization-isolation'
 import { captureEmbeddedBrowserSnapshot, evalEmbeddedBrowserJson } from '@/lib/embedded-browser'
 import {
   desktopControlElementEnabled as desktopControlChoiceEnabled,
@@ -2253,9 +2252,6 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
   if (verificationResult.handled) return verificationResult.value
 
   switch (command.action) {
-    case 'verifyConnectorAuthorizationIsolation':
-      await verifyConnectorAuthorizationIsolation(command.value ?? '')
-      return 'true'
     case 'getRoute':
       return stripAppBasePath(window.location.pathname)
     case 'getDocumentVisibility':

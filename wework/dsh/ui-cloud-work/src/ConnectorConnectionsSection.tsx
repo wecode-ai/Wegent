@@ -22,7 +22,7 @@ function ConnectorConnectionsSession({ apiBaseUrl, token }: ConnectorConnections
     (listener: () => void) => source.subscribe(listener, t),
     [source, t]
   )
-  const { apps, loading, error, pendingSlug } = useSyncExternalStore(
+  const { apps, loading, error, pending } = useSyncExternalStore(
     subscribe,
     source.getSnapshot,
     source.getSnapshot
@@ -51,7 +51,7 @@ function ConnectorConnectionsSession({ apiBaseUrl, token }: ConnectorConnections
             size="sm"
             data-testid="connector-connections-retry"
             onClick={() => void source.retry()}
-            disabled={pendingSlug !== null}
+            disabled={pending !== null}
           >
             {t('workbench.retry')}
           </Button>
@@ -69,7 +69,7 @@ function ConnectorConnectionsSession({ apiBaseUrl, token }: ConnectorConnections
         <div className="divide-y divide-border/60">
           {apps.map(app => {
             const expired = app.connection.status === 'expired'
-            const busy = pendingSlug === app.slug
+            const busy = pending?.slug === app.slug
             return (
               <div
                 key={app.slug}
@@ -96,7 +96,7 @@ function ConnectorConnectionsSession({ apiBaseUrl, token }: ConnectorConnections
                       variant="outline"
                       size="sm"
                       data-testid={`connector-refresh-${app.slug}`}
-                      disabled={pendingSlug !== null}
+                      disabled={pending !== null}
                       aria-busy={busy}
                       onClick={() => void updateConnection(app, 'refresh')}
                     >
@@ -107,11 +107,23 @@ function ConnectorConnectionsSession({ apiBaseUrl, token }: ConnectorConnections
                     <Button
                       size="sm"
                       data-testid={`connector-authorize-${app.slug}`}
-                      disabled={pendingSlug !== null}
+                      disabled={pending !== null}
                       aria-busy={busy}
                       onClick={() => void updateConnection(app, 'authorize')}
                     >
-                      {busy ? t('common.loading') : t('workbench.plugins_connector_auth_action')}
+                      {busy && pending.action === 'authorize'
+                        ? t('workbench.plugins_finish_connecting_in_browser', { name: app.name })
+                        : t('workbench.plugins_connector_auth_action')}
+                    </Button>
+                  ) : null}
+                  {busy && pending.action === 'authorize' ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      data-testid={`connector-cancel-authorization-${app.slug}`}
+                      onClick={source.cancelAuthorization}
+                    >
+                      {t('workbench.cancel')}
                     </Button>
                   ) : null}
                 </div>

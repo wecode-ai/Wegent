@@ -1009,7 +1009,7 @@ jobs:
         run: bash .github/scripts/verify-native-sandbox-namespaces.sh
 
       - name: Verify the existing external browser runtime
-        if: contains(matrix.segments, 'cloud-http-authorization')
+        if: contains(matrix.segments, 'cloud-http-authorization') || contains(matrix.segments, 'connector-oauth')
         run: |
           /opt/google/chrome/chrome --version
           /opt/wegent-e2e/chromedriver/chromedriver --version
@@ -1081,7 +1081,7 @@ jobs:
         id: cloud-e2e
         env:
           CI: true
-          WEWORK_E2E_EXTERNAL_BROWSER_PREREAD: ${{ contains(matrix.segments, 'cloud-http-authorization') && '1' || '0' }}
+          WEWORK_E2E_EXTERNAL_BROWSER_PREREAD: ${{ (contains(matrix.segments, 'cloud-http-authorization') || contains(matrix.segments, 'connector-oauth')) && '1' || '0' }}
           RUNNER_PROCESS_SAMPLE_AFTER_MS: ${{ contains(matrix.segments, 'plugin-write-coordination') && '390000' || '' }}
           WEWORK_E2E_SOCKET_IO_CLIENT: ${{ github.workspace }}/.ci-artifacts/wework-core-e2e-build/e2e-client/socket.io-client.cjs
           WEWORK_E2E_YAML_PARSER: ${{ github.workspace }}/.ci-artifacts/wework-core-e2e-build/e2e-client/yaml.cjs

@@ -77,6 +77,8 @@ After generation, plugin images and native generation share one image gallery, w
 
 ## Conversation picker and app authorization
 
+Choose **OAuth Authorization** for a managed connector in **Cloud connection → App connections**, on a conversation authorization card, or in plugin details. Wework opens the system default browser, where the provider can reuse an existing sign-in session. Check the selected account and permissions, confirm the request yourself, and return to Wework. Closing just the browser tab leaves Wework waiting until the authorization ends or its session expires. In **App connections**, choose **Cancel** to stop waiting.
+
 The marketplace, plugin manager, and conversation picker share the installed inventory for the current account and device. The picker retains all installed, enabled plugins; scroll or search when the visible list has a fixed height. Plugins awaiting authorization remain selectable. Disabled plugins stay in the management list but are excluded from new conversation pickers.
 
 Manage the matching app under **App authorizations** on the plugin detail page; authorization for one app cannot authorize another. GitHub uses GitHub CLI (`gh`) on the execution device: Wework checks existing authentication first, offers logout when connected, and starts GitHub login only when needed. That device's `gh` manages the credentials, without authorizing ChatGPT. Environment-provided credentials cannot be removed by logout; remove them from the execution device's configuration instead.
