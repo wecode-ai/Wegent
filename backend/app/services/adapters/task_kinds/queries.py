@@ -338,6 +338,10 @@ class TaskQueryMixin:
         cursor: HistoryCursor,
         limit: int,
     ) -> dict[str, Any]:
+        from app.services.execution.agents.video.extensions import (
+            refresh_extended_video_result_urls,
+        )
+
         task = self._require_task_access(db, task_id=task_id, user_id=user_id)
         items = task_fork_history_resolver.resolve_for_task(
             db,
@@ -350,10 +354,9 @@ class TaskQueryMixin:
                 status for status in SubtaskStatus if status != SubtaskStatus.DELETE
             ],
         )
-        return {
-            "items": serialize_task_history(db, items[-limit:], viewer_id=user_id),
-            "has_more": len(items) > limit,
-        }
+        subtasks = serialize_task_history(db, items[-limit:], viewer_id=user_id)
+        refresh_extended_video_result_urls({"subtasks": subtasks}, user_id)
+        return {"items": subtasks, "has_more": len(items) > limit}
 
     def get_task_detail(
         self,

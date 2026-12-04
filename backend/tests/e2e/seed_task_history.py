@@ -19,6 +19,7 @@ def main() -> None:
 
     from app.db.session import SessionLocal
     from app.models.subtask import SubtaskRole, SubtaskStatus
+    from app.services.task_fork_history import task_fork_history_resolver
     from app.stores.tasks import subtask_store, task_store
 
     data = json.loads(os.environ["WEGENT_ISOLATED_DATABASE_REQUEST"])
@@ -27,9 +28,12 @@ def main() -> None:
         task = task_store.get_by_id(db, task_id=task_id)
         if task is None or task.json["spec"]["title"] != data["title"]:
             raise ValueError("Expected the chat history test task")
-        first_id = subtask_store.get_next_message_id(db, task_id=task_id)
-        for index in range(152):
-            marker = f"{data['title']} message {index:03d}"
+        first_id = task_fork_history_resolver.get_next_message_id(
+            db, task_id=task_id, user_id=task.user_id, current_task=task
+        )
+        marker_prefix = data["marker_prefix"]
+        for index in range(data["count"]):
+            marker = f"{marker_prefix} message {index:03d}"
             user_message = index % 2 == 0
             subtask_store.create_subtask(
                 db,

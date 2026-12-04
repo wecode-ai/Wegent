@@ -8,7 +8,14 @@
  * - real local executors registered as Wework app and traditional devices for WebSocket tasks
  */
 
-import { APIRequestContext, Page, expect, test, type Route } from '@playwright/test'
+import {
+  APIRequestContext,
+  Page,
+  expect,
+  test,
+  type Route,
+  type WebSocketRoute,
+} from '@playwright/test'
 import { spawnSync } from 'node:child_process'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
@@ -226,31 +233,115 @@ test.describe('Agent conversation regression', () => {
     expect(extractText(secondRequest.body)).toContain(firstPrompt)
   })
 
-  test('loads older messages through the beginning of a long conversation', async ({
+  test('preserves fork history and its scroll anchor across pagination and reconnect', async ({
     page,
     request,
   }) => {
     const title = `${TEST_PREFIX}-history`
-    const taskId = await seedMentionTask(request, { title, prompt: 'Start the conversation' })
-    await waitForBackendTerminal(request, taskId)
-    await runIsolatedDatabasePython('tests/e2e/seed_task_history.py', {
-      task_id: taskId,
-      team_id: chatShellTeam.id,
-      title,
+    const seedHistory = (taskId: number, segment: string, count: number) =>
+      runIsolatedDatabasePython('tests/e2e/seed_task_history.py', {
+        task_id: taskId,
+        team_id: chatShellTeam.id,
+        title,
+        marker_prefix: `${title} ${segment}`,
+        count,
+      })
+    const sourceId = await seedMentionTask(request, { title, prompt: 'Start the conversation' })
+    await waitForBackendTerminal(request, sourceId)
+    await seedHistory(sourceId, 'source', 52)
+    const fork = await request.post(`${API_BASE_URL}/api/tasks/${sourceId}/fork`, {
+      headers: authHeaders(),
+      data: { target: { type: 'managed' } },
+    })
+    expect(fork.ok(), await fork.text()).toBe(true)
+    const { task_id: taskId } = (await fork.json()) as { task_id: number }
+    createdTaskIds.add(taskId)
+    await seedHistory(taskId, 'fork', 120)
+
+    let socket: WebSocketRoute | undefined
+    let disconnected = false
+    await page.routeWebSocket(/\/socket\.io\/.*transport=websocket/, async route => {
+      if (disconnected) {
+        await route.close({ code: 1012 })
+        return
+      }
+      route.connectToServer()
+      socket = route
     })
 
     await openTaskPage(page, `/chat?taskId=${taskId}`, chatShellTeam.id, 'chat')
     const messages = page.getByTestId('messages-container').locator('[data-message-type]')
     const loadOlder = page.getByTestId('load-older-task-messages')
-    await expect(messages, 'Initial history window').toHaveCount(100, { timeout: 15_000 })
-    await expect(page.getByText(`${title} message 000`, { exact: true })).toHaveCount(0)
+    await expect(messages, 'Initial fork history window').toHaveCount(100, { timeout: 15_000 })
+    const anchor = messages.filter({ hasText: `${title} fork message 020` })
+    await expect(messages.first()).toContainText(`${title} fork message 020`)
+    await loadOlder.scrollIntoViewIfNeeded()
+    const anchorTop = await anchor.evaluate(element => element.getBoundingClientRect().top)
 
-    await loadOlder.click()
-    await expect(messages, 'First older page').toHaveCount(150, { timeout: 10_000 })
-    await loadOlder.click()
-    await expect(messages, 'Complete message history').toHaveCount(154, { timeout: 10_000 })
+    const loadHistoryPage = async () => {
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          response => {
+            const url = new URL(response.url())
+            return (
+              url.pathname === '/api/subtasks' &&
+              url.searchParams.get('task_id') === String(taskId) &&
+              url.searchParams.has('before_subtask_id')
+            )
+          },
+          { timeout: 10_000 }
+        ),
+        loadOlder.click(),
+      ])
+      expect(response.ok(), await response.text()).toBe(true)
+      return response
+    }
+    const firstPage = await loadHistoryPage()
+    const { items } = (await firstPage.json()) as {
+      items: Array<{ id: number; message_id: number; created_at: string; inherited: boolean }>
+    }
+    expect(items.map(item => item.inherited)).toEqual([
+      ...Array<boolean>(30).fill(true),
+      ...Array<boolean>(20).fill(false),
+    ])
+    await expect(messages, 'Loaded page crosses the fork boundary').toHaveCount(150)
+    await expect(messages.nth(29)).toContainText(`${title} source message 051`)
+    await expect(messages.nth(30)).toContainText(`${title} fork message 000`)
+    await expect
+      .poll(
+        async () =>
+          Math.abs(
+            (await anchor.evaluate(element => element.getBoundingClientRect().top)) - anchorTop
+          ),
+        {
+          message: 'Prepending a fork history page must preserve the visible anchor',
+          timeout: 3_000,
+        }
+      )
+      .toBeLessThanOrEqual(2)
+
+    await expect.poll(() => Boolean(socket), { message: 'Open the real chat socket' }).toBe(true)
+    disconnected = true
+    try {
+      await socket!.close({ code: 1012 })
+      await seedHistory(taskId, 'offline', 104)
+    } finally {
+      disconnected = false
+    }
+    await expect(messages, 'Reconnect fills the gap and retains loaded pages').toHaveCount(254, {
+      timeout: 15_000,
+    })
+    await expect(messages.first()).toContainText(`${title} source message 022`)
+    await expect(messages.nth(150)).toContainText(`${title} offline message 000`)
+    await expect(messages.last()).toContainText(`${title} offline message 103`)
+
+    const resumedPage = await loadHistoryPage()
+    const resumedCursor = new URL(resumedPage.url()).searchParams
+    expect(resumedCursor.get('before_subtask_id')).toBe(String(items[0].id))
+    expect(resumedCursor.get('before_message_id')).toBe(String(items[0].message_id))
+    expect(resumedCursor.get('before_created_at')).toBe(items[0].created_at)
+    await expect(messages, 'Complete fork history after reconnect').toHaveCount(278)
     await expect(messages.first()).toContainText('Start the conversation')
-    await expect(messages.last()).toContainText(`${title} message 151`)
     await expect(loadOlder, 'No earlier history remains').toHaveCount(0)
   })
 

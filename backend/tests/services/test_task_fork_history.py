@@ -9,6 +9,7 @@ import pytest
 
 from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
 from app.models.task import TaskResource
+from app.services.execution.agents.video import extensions as video_extensions
 from app.services.task_fork_history import task_fork_history_resolver
 from app.stores.tasks.history_window import HistoryTaskWindow
 
@@ -222,7 +223,7 @@ def test_bounded_history_keeps_messages_before_requested_message(test_db):
 
 
 def test_task_history_page_crosses_fork_and_equal_message_ids(
-    test_client, test_db, test_user, test_token, test_admin_token
+    test_client, test_db, test_user, test_token, test_admin_token, monkeypatch
 ):
     user_id = test_user.id
     root = _task(1, user_id)
@@ -238,6 +239,19 @@ def test_task_history_page_crosses_fork_and_equal_message_ids(
     ]
     original_prompt = '[{"type":"text","text":"Preserve this JSON"}]'
     rows[1].executor_deleted_at = True
+    rows[1].result = {
+        "blocks": [{"type": "video", "video_url": "https://media.example/expired"}]
+    }
+
+    class VideoUrlExtension:
+        def refresh_result_urls(self, *, task: dict, user_id: int) -> None:
+            assert user_id == test_user.id
+            for subtask in task["subtasks"]:
+                for block in (subtask.get("result") or {}).get("blocks", []):
+                    if block["type"] == "video":
+                        block["video_url"] = "https://media.example/refreshed"
+
+    monkeypatch.setattr(video_extensions, "_extensions", [VideoUrlExtension()])
     rows[0].prompt = json.dumps(
         [
             {"type": "text", "text": original_prompt},
@@ -267,6 +281,10 @@ def test_task_history_page_crosses_fork_and_equal_message_ids(
         (4, False),
     ]
     assert first.json()["has_more"] is True
+    assert (
+        first.json()["items"][0]["result"]["blocks"][0]["video_url"]
+        == "https://media.example/refreshed"
+    )
     assert [row["executor_deleted_at"] for row in first.json()["items"]] == [
         True,
         False,
