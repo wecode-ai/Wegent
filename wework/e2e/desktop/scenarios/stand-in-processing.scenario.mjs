@@ -517,11 +517,25 @@ export function createDesktopScenario({
         const assignmentLog = await readFile(issueLog, 'utf8')
         assertNativeThreadPermission(assignmentLog, threadId, 'wework-source-read')
         const [direct, interrupt, freshSession] = ISSUE_OWNER_PROBES
+        const sendOwnerTurn = (method, message, turn, options = {}) =>
+          rpc(control, method, {
+            taskId,
+            message,
+            ...options,
+            executionRequest: {
+              task_id: taskId,
+              subtask_id: `${taskId}-owner-${turn}`,
+              user_id: USER,
+              prompt: message,
+              bot: [{ shell_type: 'Codex', name: ROLE }],
+              model_config: { model_id: model.local_model_id, model_provider: model.provider },
+            },
+          })
         const verifyOwnerCommand = async (probe, method, options = {}) => {
           const target = join(workspacePath, probe.file)
           await writeFile(target, 'isolated E2E fixture')
           const logOffset = (await readFile(issueLog, 'utf8')).length
-          const sent = await rpc(control, method, { taskId, message: probe.input, ...options })
+          const sent = await sendOwnerTurn(method, probe.input, probe.kind, options)
           assert.equal(sent.success, true, `${probe.kind} owner send must succeed`)
           await waitFor(
             () => rpc(control, 'runtime.tasks.transcript', { taskId, limit: 20 }),
@@ -551,9 +565,7 @@ export function createDesktopScenario({
           threadId
         )
         try {
-          const held = await rpc(control, 'runtime.tasks.send', {
-            taskId,
-            message: ISSUE_OWNER_HELD,
+          const held = await sendOwnerTurn('runtime.tasks.send', ISSUE_OWNER_HELD, 'held', {
             queueIfBusy: true,
           })
           assert.equal(held.success, true)
