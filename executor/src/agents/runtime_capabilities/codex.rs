@@ -19,6 +19,7 @@ pub(crate) async fn prepare_codex_runtime_locked(request: &ExecutionRequest) -> 
     if primary_bot(request).is_none() {
         return Ok(());
     }
+    super::codex_coordinate::skills::prepare(request).await?;
     if let Some(home) = crate::agents::instance_home::request_home(request) {
         if crate::agents::instance_home::personal_team(request) {
             if let Some(workspace) = project_workspace_path(request) {

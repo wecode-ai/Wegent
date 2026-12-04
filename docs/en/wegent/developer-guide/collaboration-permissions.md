@@ -312,6 +312,12 @@ GitHub/GitLab personal and repository sources use a stricter native boundary: lo
 
 ## Resources and execution
 
+When late Skill resolution reads a newer Ghost definition, Codex Coordinate retains exclusive resource declarations from both Ghost snapshots while the request includes grants from both.
+
+In a manual cloud Team, a Bot's configured connector Skill contributes a server scoped to its authorized application. Member role configuration suppresses the lead's unshared Skills in the Agent Home, the workspace Skill directory, or the default Codex home used for the request.
+
+Ordinary Codex Coordinate tasks compile the Bots' resolved MCP grants into the root session shared by native subagents. Identical definitions are deduplicated. Different definitions with the same name retain separate transports, credentials, and approval rules. Teams declaring exclusive resources are rejected before the shared session starts. Manual teams load explicit grants only. Teams following the device retain its capabilities. Each member uses its configured Skills, with member-only Skills outside the native discovery directory. The same explicitly resolved Skill can be reused. Follow-up turns rebuild the MCP table from current grants and apply the latest role configuration. The lead delegates, waits, and reports unfinished work through native Codex collaboration. Task status follows the root outcome. CP01–CP20 retain their existing semantics.
+
 An unresolved Shell reference is not retained merely because its name is unchanged.
 Re-resolution requires the editor and definition owner to access the same Shell;
 an expired group reference cannot install an owner-private namesake.

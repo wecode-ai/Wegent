@@ -3,6 +3,43 @@ use super::*;
 const MANIFEST_KEY: &str = "wework.host-policy.z-manifest";
 
 #[test]
+fn coordinate_team_delegates_and_reports_every_configured_member_by_default() {
+    let mut request = ExecutionRequest {
+        bot: json!([
+            {"name": "lead", "shell_type": "Codex"},
+            {"id": 17, "name": "Planner", "shell_type": "Codex"},
+            {"id": 18, "name": "Reviewer", "shell_type": "Codex"}
+        ]),
+        ..Default::default()
+    };
+    let launch = CodexLaunchConfig::default();
+    assert!(!effective_instructions::text(&request, &launch).contains("Codex Team coordination"));
+
+    request.extra.insert("mode".into(), json!("coordinate"));
+    for params in [
+        thread_start_params(&request, &launch),
+        thread_resume_params("source", &request, &launch),
+        effective_instructions::turn_context_for_test(&request),
+    ] {
+        let text = params["developerInstructions"].as_str().unwrap();
+        assert!(text.contains("Only the root Team lead coordinates this roster"));
+        assert!(text.contains("Assign work to every configured Team member using native subagents"));
+        assert!(text.contains("Team roles: planner-17, reviewer-18"));
+        assert!(text.contains("Use the native wait tools"));
+        assert!(text.contains("reason in a progress update"));
+        assert!(text.contains("In the final answer, report every member still unfinished"));
+    }
+
+    request
+        .extra
+        .insert("collaborationMode".into(), json!("single"));
+    assert!(!effective_instructions::text(&request, &launch).contains("Codex Team coordination"));
+    request.extra.remove("collaborationMode");
+    request.extra.insert("enable_tools".into(), json!(false));
+    assert!(!effective_instructions::text(&request, &launch).contains("Codex Team coordination"));
+}
+
+#[test]
 fn source_question_channels_follow_scoped_provider_guidance_without_vendor_rules() {
     let mut request = ExecutionRequest::default();
     request.extra.insert(
