@@ -5,7 +5,7 @@
 #[cfg(test)]
 use super::context_compaction::context_compaction_outcome;
 use super::context_compaction::wait_for_context_compaction;
-use super::turns::TurnAdmission;
+use super::turns::{StandInPermissionSource, TurnAdmission};
 use super::*;
 use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
 
@@ -1003,7 +1003,11 @@ impl RuntimeWorkRpcHandler {
             .schedule_turn(
                 turn,
                 admission,
-                !claude && (owner_stand_in_chat || initial_permissions.is_some()),
+                if !claude && (owner_stand_in_chat || initial_permissions.is_some()) {
+                    StandInPermissionSource::SavedTask
+                } else {
+                    StandInPermissionSource::SourcePolicy
+                },
             )
             .await
         {
@@ -1890,7 +1894,8 @@ impl RuntimeWorkRpcHandler {
             };
             let settled_through =
                 settles_async_questions.then(|| self.current_async_question_seq(&local_task_id));
-            self.schedule_turn(turn, admission, false).await?;
+            self.schedule_turn(turn, admission, StandInPermissionSource::SourcePolicy)
+                .await?;
             if let Some(settled_through) = settled_through {
                 self.settle_pending_async_questions_through(&local_task_id, settled_through);
             }
@@ -2003,9 +2008,14 @@ impl RuntimeWorkRpcHandler {
         )?;
         // An owner's answer may start a new turn in an already authorized task.
         // Keep that task's grant without treating the answer as a new owner request.
-        let use_saved_stand_in_permissions = matches!(owner_message, Some(OwnerMessage::Direct))
-            || (matches!(owner_message, Some(OwnerMessage::Interrupt)) && !reply_input)
-            || role_retry_attempt.is_some();
+        let permission_source = match owner_message {
+            Some(OwnerMessage::Direct | OwnerMessage::Interrupt) if !reply_input => {
+                StandInPermissionSource::OwnerTurn
+            }
+            Some(OwnerMessage::Direct) => StandInPermissionSource::SavedTask,
+            _ if role_retry_attempt.is_some() => StandInPermissionSource::SavedTask,
+            _ => StandInPermissionSource::SourcePolicy,
+        };
         let turn = SpawnTurnRequest {
             // A verified retry already restored its origin and advanced only the attempt.
             // Rebinding at admission would replace it with the preceding attempt.
@@ -2024,10 +2034,9 @@ impl RuntimeWorkRpcHandler {
         let settled_through =
             settles_async_questions.then(|| self.current_async_question_seq(&local_task_id));
         if was_busy && !completed_native_turn {
-            self.submit_continuation(turn, use_saved_stand_in_permissions)
-                .await?;
+            self.submit_continuation(turn, permission_source).await?;
         } else {
-            self.schedule_turn(turn, TurnAdmission::Normal, use_saved_stand_in_permissions)
+            self.schedule_turn(turn, TurnAdmission::Normal, permission_source)
                 .await?;
         }
         if let Some(settled_through) = settled_through {
@@ -2381,7 +2390,7 @@ impl RuntimeWorkRpcHandler {
                 initial_thread_goal: None,
             },
             TurnAdmission::Normal,
-            true,
+            StandInPermissionSource::SavedTask,
         )
         .await?;
 

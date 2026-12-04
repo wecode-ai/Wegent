@@ -266,6 +266,23 @@ pub(super) struct RemovedTurn {
 
 const USE_SAVED_STAND_IN_PERMISSIONS: &str = "useSavedStandInTaskPermissions";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StandInPermissionSource {
+    SourcePolicy,
+    SavedTask,
+    OwnerTurn,
+}
+
+impl StandInPermissionSource {
+    pub(super) fn from_queued_request(request: &ExecutionRequest) -> Self {
+        match request.extra.get(USE_SAVED_STAND_IN_PERMISSIONS) {
+            Some(Value::Bool(true)) => Self::SavedTask,
+            Some(Value::String(scope)) if scope == "owner-turn" => Self::OwnerTurn,
+            _ => Self::SourcePolicy,
+        }
+    }
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) async fn persist_turn_queue(
         &self,
@@ -466,45 +483,54 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn spawn_turn(&self, turn: SpawnTurnRequest) -> Result<(), AppIpcError> {
-        self.schedule_turn(turn, TurnAdmission::Normal, false)
-            .await
-            .map(|_| ())
+        self.schedule_turn(
+            turn,
+            TurnAdmission::Normal,
+            StandInPermissionSource::SourcePolicy,
+        )
+        .await
+        .map(|_| ())
     }
 
     #[cfg(test)]
     pub(super) async fn queue_turn(&self, turn: SpawnTurnRequest) -> Result<(), AppIpcError> {
-        self.schedule_turn(turn, TurnAdmission::Queue, false)
-            .await
-            .map(|_| ())
+        self.schedule_turn(
+            turn,
+            TurnAdmission::Queue,
+            StandInPermissionSource::SourcePolicy,
+        )
+        .await
+        .map(|_| ())
     }
 
     pub(super) async fn submit_continuation(
         &self,
         turn: SpawnTurnRequest,
-        use_saved_stand_in_permissions: bool,
+        permission_source: StandInPermissionSource,
     ) -> Result<(), AppIpcError> {
-        self.schedule_turn(
-            turn,
-            TurnAdmission::Continuation,
-            use_saved_stand_in_permissions,
-        )
-        .await
-        .map(|_| ())
+        self.schedule_turn(turn, TurnAdmission::Continuation, permission_source)
+            .await
+            .map(|_| ())
     }
 
     pub(super) async fn schedule_turn(
         &self,
         mut turn: SpawnTurnRequest,
         admission: TurnAdmission,
-        use_saved_stand_in_permissions: bool,
+        permission_source: StandInPermissionSource,
     ) -> Result<bool, AppIpcError> {
         // Only native admission may opt into owner-granted permissions. The queue
         // retains this decision for restart and re-reads the current grant at launch.
         turn.request.extra.remove(USE_SAVED_STAND_IN_PERMISSIONS);
-        if use_saved_stand_in_permissions {
+        let persisted = match permission_source {
+            StandInPermissionSource::SourcePolicy => None,
+            StandInPermissionSource::SavedTask => Some(Value::Bool(true)),
+            StandInPermissionSource::OwnerTurn => Some(json!("owner-turn")),
+        };
+        if let Some(persisted) = persisted {
             turn.request
                 .extra
-                .insert(USE_SAVED_STAND_IN_PERMISSIONS.into(), Value::Bool(true));
+                .insert(USE_SAVED_STAND_IN_PERMISSIONS.into(), persisted);
         }
         turn.bind_task_kind(&self.store);
         // Binding restores the task's immutable creation origin, including its initial
@@ -1119,7 +1145,12 @@ impl RuntimeWorkRpcHandler {
             .insert(RESUME_GOAL_ONLY_MARKER.to_owned(), Value::Bool(true));
         // A native Goal mutation may update only disk state when its session
         // has unloaded. Resume it through the existing owner and admission flow.
-        self.schedule_turn(turn, TurnAdmission::Normal, false).await
+        self.schedule_turn(
+            turn,
+            TurnAdmission::Normal,
+            StandInPermissionSource::SourcePolicy,
+        )
+        .await
     }
 
     pub(super) async fn persist_goal(&self, task: &str) -> Result<(), AppIpcError> {
@@ -1861,16 +1892,16 @@ impl RuntimeWorkRpcHandler {
             self.reject_stand_in_schedule_turn(&turn.request, &turn.local_task_id, error);
             return None;
         }
-        let use_saved_stand_in_permissions = turn.request.extra.get(USE_SAVED_STAND_IN_PERMISSIONS)
-            == Some(&Value::Bool(true))
+        let permission_source = StandInPermissionSource::from_queued_request(&turn.request);
+        let use_saved_stand_in_permissions = permission_source
+            != StandInPermissionSource::SourcePolicy
             && !turn.request.extra.contains_key("resource_event_keys");
         let (saved_permissions, private_chat) = if use_saved_stand_in_permissions {
-            let direct_issue_turn = !super::automatic_turns::is_automatic_input(&turn.request)
+            let direct_issue_turn = permission_source == StandInPermissionSource::OwnerTurn
+                && !super::automatic_turns::is_automatic_input(&turn.request)
                 && !turn.request.extra.contains_key("standInSchedule")
                 && turn.send_payload.as_ref().is_some_and(|payload| {
-                    payload[super::control::connection_events::OWNER_INPUT] == true
-                        && payload["source"]["source"] != "im"
-                        && payload.get("issueCommentId").is_none()
+                    payload["source"]["source"] != "im" && payload.get("issueCommentId").is_none()
                 });
             let (saved, private, issue, issue_origin) = self
                 .store

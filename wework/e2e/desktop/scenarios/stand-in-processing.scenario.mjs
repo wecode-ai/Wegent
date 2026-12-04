@@ -40,9 +40,14 @@ const BACKGROUND_PERMISSION_DONE = 'BACKGROUND_PERMISSION_DONE'
 const BACKGROUND_CONTINUE_CALL = 'background-continue-owner-task'
 const FULL_ACCESS = { permissionMode: 'full-access' }
 const AUTOMATIC_FULL_ACCESS = { ...FULL_ACCESS, commandApproval: 'automatic' }
-const ISSUE_OWNER_INPUT = 'Check the Issue from my direct message.'
-const ISSUE_OWNER_DONE = 'ISSUE_OWNER_INPUT_DONE'
-const ISSUE_OWNER_COMMAND = 'issue-owner-command'
+const ISSUE_OWNER_HELD = 'Hold this Issue turn until I interrupt it.'
+const ISSUE_OWNER_PROBES = ['direct', 'interrupt', 'fresh-session'].map(kind => ({
+  kind,
+  input: `Check the Issue from my ${kind} message.`,
+  done: `ISSUE_OWNER_DONE_${kind}`,
+  command: `issue-owner-command-${kind}`,
+  file: `issue-owner-permission-${kind}.tmp`,
+}))
 
 function assertNativeThreadPermission(log, threadId, profile) {
   const applied = log
@@ -101,6 +106,7 @@ export function createDesktopScenario({
   let checkBackgroundPermission = false
   let backgroundContinueAccepted = false
   let intake
+  let heldIssueResponse
   const rpc = (control, method, params) => requestExecutor(control, method, params, uiTimeoutMs)
   const meetingStory = createMeetingUserStory({
     rpc,
@@ -109,7 +115,7 @@ export function createDesktopScenario({
     modelResponseTimeoutMs,
     captureScreenshot,
   })
-  async function waitFor(read, ready, timeoutMs) {
+  async function waitFor(read, ready, timeoutMs, description = 'Expected silent processing state') {
     const deadline = Date.now() + timeoutMs
     let latest
     while (Date.now() < deadline) {
@@ -117,7 +123,7 @@ export function createDesktopScenario({
       if (ready(latest)) return latest
       await new Promise(resolve => setTimeout(resolve, 100))
     }
-    assert.fail(`Silent processing did not reach its expected state: ${JSON.stringify(latest)}`)
+    assert.fail(`${description}: ${JSON.stringify(latest)}`)
   }
   async function verifyQueuedAssignmentReceipt(control, projectId) {
     const issue = await rpc(control, 'todos.create', {
@@ -165,6 +171,7 @@ export function createDesktopScenario({
       const latestUserInput = JSON.stringify(
         messages.findLast(item => item?.role === 'user')?.content ?? []
       )
+      const issueProbe = ISSUE_OWNER_PROBES.find(probe => latestUserInput.includes(probe.input))
       let events = delegatedTaskResultEvents(body)
       if (events) {
         // A result wake is a new host turn, even when its history quotes the original request.
@@ -269,15 +276,23 @@ export function createDesktopScenario({
               : 'PRIMARY_CONCRETE_DONE'
           ),
         ]
-      } else if (latestUserInput.includes(ISSUE_OWNER_INPUT)) {
-        if (requestContainsToolOutput(body, ISSUE_OWNER_COMMAND)) {
-          events = [assistantMessage(ISSUE_OWNER_DONE)]
+      } else if (latestUserInput.includes(ISSUE_OWNER_HELD)) {
+        await new Promise(resolve => {
+          response.once('close', resolve)
+          response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+          response.write(createSse([responseCreated('silent-issue-owner-held')]))
+          heldIssueResponse = response
+        })
+        return true
+      } else if (issueProbe) {
+        if (requestContainsToolOutput(body, issueProbe.command)) {
+          events = [assistantMessage(issueProbe.done)]
         } else {
           const command =
             process.platform === 'win32'
-              ? "Remove-Item -LiteralPath 'issue-owner-permission-fixture.tmp' -Force"
-              : 'rm -f issue-owner-permission-fixture.tmp'
-          events = shellCommandResponse(body, ISSUE_OWNER_COMMAND, command, workspacePath)
+              ? `Remove-Item -LiteralPath '${issueProbe.file}' -Force`
+              : `rm -f ${issueProbe.file}`
+          events = shellCommandResponse(body, issueProbe.command, command, workspacePath)
         }
       } else if (input.includes(MARKER) || input.includes(FOLLOWUP)) {
         workCalls++
@@ -501,26 +516,63 @@ export function createDesktopScenario({
         const issueLog = join(resultDir, 'executor.log')
         const assignmentLog = await readFile(issueLog, 'utf8')
         assertNativeThreadPermission(assignmentLog, threadId, 'wework-source-read')
-        const issueCommandTarget = join(workspacePath, 'issue-owner-permission-fixture.tmp')
-        await writeFile(issueCommandTarget, 'isolated E2E fixture')
-        const ownerSend = await rpc(control, 'runtime.tasks.send', {
-          taskId,
-          message: ISSUE_OWNER_INPUT,
-          queueIfBusy: true,
-        })
-        assert.equal(ownerSend.success, true)
-        await waitFor(
-          () => rpc(control, 'runtime.tasks.transcript', { taskId, limit: 20 }),
-          transcript =>
-            transcript.messages?.some(message => message.content?.includes(ISSUE_OWNER_DONE)),
-          modelResponseTimeoutMs
+        const [direct, interrupt, freshSession] = ISSUE_OWNER_PROBES
+        const verifyOwnerCommand = async (probe, method, options = {}) => {
+          const target = join(workspacePath, probe.file)
+          await writeFile(target, 'isolated E2E fixture')
+          const logOffset = (await readFile(issueLog, 'utf8')).length
+          const sent = await rpc(control, method, { taskId, message: probe.input, ...options })
+          assert.equal(sent.success, true, `${probe.kind} owner send must succeed`)
+          await waitFor(
+            () => rpc(control, 'runtime.tasks.transcript', { taskId, limit: 20 }),
+            transcript =>
+              transcript.messages?.some(message => message.content?.includes(probe.done)),
+            modelResponseTimeoutMs,
+            `The ${probe.kind} owner turn must finish its command without approval`
+          )
+          const settled = await waitFor(
+            () => rpc(control, 'runtime.tasks.get', { taskId }),
+            value => value.task?.status === 'done' && !value.task.running,
+            uiTimeoutMs,
+            `The ${probe.kind} owner turn must settle`
+          )
+          const appliedThread = settled.task.runtimeHandle.threadId
+          assert.ok(appliedThread, `${probe.kind} owner send must have a Codex thread`)
+          assertNativeThreadPermission(
+            (await readFile(issueLog, 'utf8')).slice(logOffset),
+            appliedThread,
+            ':danger-full-access'
+          )
+          await assert.rejects(access(target), { code: 'ENOENT' })
+          return appliedThread
+        }
+        assert.equal(
+          await verifyOwnerCommand(direct, 'runtime.tasks.send', { queueIfBusy: true }),
+          threadId
         )
-        assertNativeThreadPermission(
-          (await readFile(issueLog, 'utf8')).slice(assignmentLog.length),
-          threadId,
-          ':danger-full-access'
-        )
-        await assert.rejects(access(issueCommandTarget), { code: 'ENOENT' })
+        try {
+          const held = await rpc(control, 'runtime.tasks.send', {
+            taskId,
+            message: ISSUE_OWNER_HELD,
+            queueIfBusy: true,
+          })
+          assert.equal(held.success, true)
+          await waitFor(
+            () => Boolean(heldIssueResponse),
+            Boolean,
+            modelResponseTimeoutMs,
+            'The Issue model response must be active before interrupting the turn'
+          )
+          assert.equal(
+            await verifyOwnerCommand(interrupt, 'runtime.tasks.interrupt_and_send', {
+              queueIfBusy: true,
+            }),
+            threadId
+          )
+        } finally {
+          heldIssueResponse?.destroy()
+          heldIssueResponse = undefined
+        }
         const beforeBackground = (await readFile(issueLog, 'utf8')).length
         const settings = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
         settings.roles[0].collaboration.projectPolicies[0].policy.immediate = false
@@ -584,8 +636,18 @@ export function createDesktopScenario({
           'wework-source-read'
         )
         await captureScreenshot(control, 'silent-04-original-session-continued.png')
-        const continued = await rpc(control, 'runtime.tasks.get', { taskId })
+        const continued = await waitFor(
+          () => rpc(control, 'runtime.tasks.get', { taskId }),
+          value => value.task?.status === 'done' && !value.task.running,
+          uiTimeoutMs,
+          'The restricted background turn must settle before the owner opens a new session'
+        )
         assert.equal(continued.task.runtimeHandle.threadId, threadId)
+        const newThread = await verifyOwnerCommand(freshSession, 'runtime.tasks.send', {
+          startNewSession: true,
+          expectedThreadId: threadId,
+        })
+        assert.notEqual(newThread, threadId, 'Starting another session must create a new thread')
         assert.equal((await rpc(control, 'todos.bindings', { task_id: issue.id })).length, 1)
         const listed = await rpc(control, 'runtime.tasks.list', { preferCached: true })
         assert.ok(!JSON.stringify(listed).includes(`stand-in-coordinator-${USER}`))
