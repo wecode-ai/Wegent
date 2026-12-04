@@ -30,7 +30,6 @@ import type {
   RuntimeArchiveProjectConversationsRequest,
   RuntimeArchivedConversationBulkRequest,
   RuntimeArchivedConversationBulkResponse,
-  RuntimeArchivedConversationCleanupResponse,
   RuntimeCompactRequest,
   RuntimeSendResponse,
   RuntimeTaskAddress,
@@ -333,16 +332,6 @@ export function createRuntimeWorkApi(client: HttpClient) {
       data: RuntimeArchivedConversationBulkRequest
     ): Promise<RuntimeArchivedConversationBulkResponse> {
       return client.post('/runtime-work/archived-conversations/delete-bulk', data)
-    },
-    previewArchivedConversationCleanup(
-      data: RuntimeArchivedConversationBulkRequest
-    ): Promise<RuntimeArchivedConversationCleanupResponse> {
-      return client.post('/runtime-work/archived-conversations/cleanup-preview', data)
-    },
-    cleanupArchivedConversations(
-      data: RuntimeArchivedConversationBulkRequest
-    ): Promise<RuntimeArchivedConversationCleanupResponse> {
-      return client.post('/runtime-work/archived-conversations/cleanup', data)
     },
     forceStartRuntimeTask(address: RuntimeTaskAddress): Promise<RuntimeTaskCancelResponse> {
       return client.post('/runtime-work/force-start', address)

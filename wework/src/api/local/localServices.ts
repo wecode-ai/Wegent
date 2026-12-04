@@ -2859,12 +2859,6 @@ export function createRuntimeWorkApiFromIpc(
     ): Promise<RuntimeArchivedConversationBulkResponse> {
       return requestWithLocalDevice('runtime.archived_conversations.delete_bulk', data)
     },
-    previewArchivedConversationCleanup(data: RuntimeArchivedConversationBulkRequest) {
-      return requestWithLocalDevice('runtime.archived_conversations.cleanup_preview', data)
-    },
-    cleanupArchivedConversations(data: RuntimeArchivedConversationBulkRequest) {
-      return requestWithLocalDevice('runtime.archived_conversations.cleanup', data)
-    },
     cancelRuntimeTask(data: RuntimeTaskCancelRequest): Promise<RuntimeTaskCancelResponse> {
       return requestWithLocalDevice('runtime.tasks.cancel', data)
     },

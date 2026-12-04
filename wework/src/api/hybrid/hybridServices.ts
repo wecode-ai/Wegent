@@ -62,7 +62,6 @@ import {
   notifyWorkbenchAutomationsChanged,
 } from '@/features/workbench/workbenchCloudDataEvents'
 import { requestCloudModelCatalogSync } from '@/features/model-settings/cloudModelCatalogSyncRequest'
-import type { RuntimeWorkListRequestOptions } from '@/api/runtimeWork'
 import { isAppDeviceRegistration, isCurrentAppDeviceId } from '@/lib/app-device-registration'
 import { isRemoteTaskDevice, isUsableDevice } from '@/lib/device-capabilities'
 import { shouldUseCloudDeviceCommand } from '@extensions/device-command-routing'
@@ -80,7 +79,6 @@ import type {
   DeviceCommandResponse,
   DeviceInfo as RuntimeDeviceInfo,
   DeviceWorkspacePrepareRequest,
-  RuntimeArchivedConversationCleanupResponse,
   RuntimeCompactRequest,
   RuntimeRollbackRequest,
   RuntimeFileChangesRevertRequest,
@@ -265,20 +263,6 @@ function removeCurrentAppCloudRuntimeWork(
 
 function emptyArchiveList(): ArchivedConversationsListResponse {
   return { items: [], projectGroups: [], total: 0 }
-}
-
-function emptyCleanupResponse(): RuntimeArchivedConversationCleanupResponse {
-  return {
-    success: true,
-    deleted: false,
-    taskCount: 0,
-    targetCount: 0,
-    cleanableCount: 0,
-    skippedCount: 0,
-    errorCount: 0,
-    bytes: 0,
-    results: [],
-  }
 }
 
 function mergeArchiveLists(
@@ -631,7 +615,7 @@ export function createHybridWorkbenchServices(
       (!rememberedLocalDevices.some(device => device.device_id === deviceId) &&
         !isKnownCloudDeviceId(deviceId))
     const api = await runtimeApiForDevice(deviceId)
-    const route = isLocalDeviceId(deviceId) ? 'local' : 'cloud'
+    const route = api === localServices.runtimeWorkApi ? 'local' : 'cloud'
     logRuntimeTaskCreateStage('hybrid-route-resolved', {
       taskId: taskId ?? null,
       deviceId: deviceId ?? null,
@@ -644,6 +628,13 @@ export function createHybridWorkbenchServices(
     rememberedCloudArchives.clear()
     cloudArchiveFetchedAt.clear()
   }
+  const invalidateArchiveOnCloudMutation = <T>(request: Promise<T>, runsLocally: boolean) =>
+    runsLocally
+      ? request
+      : request.then(response => {
+          invalidateCloudArchiveCache()
+          return response
+        })
   const archiveAllCloudConversationsInBackground = () => {
     void Promise.resolve()
       .then(() => cloudServices.runtimeWorkApi!.archiveAllConversations())
@@ -655,6 +646,42 @@ export function createHybridWorkbenchServices(
         console.warn('[Wework] Failed to archive cloud conversations in background', error)
       })
   }
+  const createCloudRuntimeTransport = (
+    deviceId: string,
+    isAppDevice: boolean
+  ): NonNullable<WorkbenchServices['runtimeWorkApi']> => {
+    const backend = cloudServices.runtimeWorkApi!
+    if (isAppDevice) {
+      // Match the Backend task contract used by Mobile for remote desktop installations.
+      return {
+        ...backend,
+        listRuntimeWork: requestOptions => backend.listRuntimeWork({ ...requestOptions, deviceId }),
+        searchRuntimeWork: request =>
+          cloudRuntimeIpc.request<RuntimeWorkSearchResponse>(
+            'runtime.tasks.search',
+            { ...request },
+            deviceId
+          ),
+      }
+    }
+    return createRuntimeWorkApiFromIpc(
+      (method, params) =>
+        method === 'runtime.tasks.transcript'
+          ? cloudRuntimeIpc.request(method, params, deviceId, RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS)
+          : cloudRuntimeIpc.request(method, params, deviceId),
+      async () => deviceId,
+      {
+        resolveDeviceId: async data => cloudDeviceIdFromData(data) ?? deviceId,
+        cloudModelGateway,
+        user: options.user,
+        transportLabel: 'Cloud',
+        syncConfiguredModelCatalog: true,
+        requestModelCatalogSync: requestCloudModelCatalogSync,
+        resolveDeviceName: deviceId =>
+          rememberedCloudDevices.find(device => device.device_id === deviceId)?.name,
+      }
+    ) as unknown as NonNullable<WorkbenchServices['runtimeWorkApi']>
+  }
   const cloudRuntimeApi = (deviceId?: string | null) => {
     const logicalDeviceId = deviceId?.trim()
     if (!logicalDeviceId) {
@@ -665,88 +692,33 @@ export function createHybridWorkbenchServices(
     )
     const cached = cloudRuntimeApis.get(logicalDeviceId)
     if (cached?.isAppDevice === isAppDevice) return cached.api
-    const guideThroughRelay =
-      (guide: NonNullable<WorkbenchServices['runtimeWorkApi']>['guideRuntimeTask']): typeof guide =>
-      data =>
-        // The Backend issues the download grant for uploads crossing the relay.
-        data.attachmentIds?.length
-          ? cloudServices.runtimeWorkApi!.guideRuntimeTask({ ...data, attachments: undefined })
-          : guide(data)
-    const createThroughRelay =
-      (
-        create: NonNullable<WorkbenchServices['runtimeWorkApi']>['createRuntimeTask']
-      ): typeof create =>
-      async (data, beforeDispatch) => {
-        if (!data.wegentTeamId) return create(data, beforeDispatch)
+    const backend = cloudServices.runtimeWorkApi!
+    const transport = createCloudRuntimeTransport(logicalDeviceId, isAppDevice)
+    const continuation = (data: RuntimeSendRequest) =>
+      isTeamContinuation(data) ? backend : transport
+    const api: NonNullable<WorkbenchServices['runtimeWorkApi']> = {
+      ...transport,
+      async createRuntimeTask(data, beforeDispatch) {
+        if (!data.wegentTeamId) return transport.createRuntimeTask(data, beforeDispatch)
         try {
           // The Backend owns the Team's execution grants and project binding.
-          return await cloudServices.runtimeWorkApi!.createRuntimeTask(
-            { ...data, schemaVersion: 3 },
-            beforeDispatch
-          )
+          return await backend.createRuntimeTask({ ...data, schemaVersion: 3 }, beforeDispatch)
         } catch (error) {
           if (rejectsRuntimeTaskCreateV3(error)) {
             throw new Error(REMOTE_TEAM_BACKEND_UNSUPPORTED, { cause: error })
           }
           throw error
         }
-      }
-    if (isAppDevice) {
-      // Personal App tasks use the same Backend task contract as Mobile. The
-      // target keeps its own model catalog and installation-local settings.
-      const api = {
-        ...cloudServices.runtimeWorkApi!,
-        createRuntimeTask: createThroughRelay(cloudServices.runtimeWorkApi!.createRuntimeTask),
-        guideRuntimeTask: guideThroughRelay(cloudServices.runtimeWorkApi!.guideRuntimeTask),
-        listRuntimeWork: (requestOptions?: RuntimeWorkListRequestOptions) =>
-          cloudServices.runtimeWorkApi!.listRuntimeWork({
-            ...requestOptions,
-            deviceId: logicalDeviceId,
-          }),
-        searchRuntimeWork: (request: RuntimeWorkSearchRequest) =>
-          cloudRuntimeIpc.request<RuntimeWorkSearchResponse>(
-            'runtime.tasks.search',
-            { ...request },
-            logicalDeviceId
-          ),
-      }
-      cloudRuntimeApis.set(logicalDeviceId, { isAppDevice, api })
-      return api
-    }
-    const runtimeRpcApi = createRuntimeWorkApiFromIpc(
-      (method, params) =>
-        method === 'runtime.tasks.transcript'
-          ? cloudRuntimeIpc.request(
-              method,
-              params,
-              logicalDeviceId,
-              RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS
-            )
-          : cloudRuntimeIpc.request(method, params, logicalDeviceId),
-      async () => logicalDeviceId,
-      {
-        resolveDeviceId: async data => cloudDeviceIdFromData(data) ?? logicalDeviceId,
-        cloudModelGateway,
-        user: options.user,
-        transportLabel: 'Cloud',
-        syncConfiguredModelCatalog: true,
-        requestModelCatalogSync: requestCloudModelCatalogSync,
-        resolveDeviceName: deviceId =>
-          rememberedCloudDevices.find(device => device.device_id === deviceId)?.name,
-      }
-    ) as unknown as NonNullable<WorkbenchServices['runtimeWorkApi']>
-    const api: NonNullable<WorkbenchServices['runtimeWorkApi']> = {
-      ...runtimeRpcApi,
-      createRuntimeTask: createThroughRelay(runtimeRpcApi.createRuntimeTask),
-      guideRuntimeTask: guideThroughRelay(runtimeRpcApi.guideRuntimeTask),
-      sendRuntimeMessage: data =>
-        isTeamContinuation(data)
-          ? cloudServices.runtimeWorkApi!.sendRuntimeMessage(data)
-          : runtimeRpcApi.sendRuntimeMessage(data),
+      },
+      guideRuntimeTask(data) {
+        // The Backend issues the download grant for uploads crossing the relay.
+        return data.attachmentIds?.length
+          ? backend.guideRuntimeTask({ ...data, attachments: undefined })
+          : transport.guideRuntimeTask(data)
+      },
+      sendRuntimeMessage: data => continuation(data).sendRuntimeMessage(data),
       interruptAndSendRuntimeMessage: data =>
-        isTeamContinuation(data)
-          ? cloudServices.runtimeWorkApi!.interruptAndSendRuntimeMessage(data)
-          : runtimeRpcApi.interruptAndSendRuntimeMessage(data),
+        continuation(data).interruptAndSendRuntimeMessage(data),
     }
     cloudRuntimeApis.set(logicalDeviceId, { isAppDevice, api })
     return api
@@ -1444,12 +1416,11 @@ export function createHybridWorkbenchServices(
       return cloudServices.runtimeWorkApi!.unsubscribeRuntimeTaskNotifications(address)
     },
     archiveRuntimeTask(address: RuntimeTaskAddress) {
-      const request = routeByAddress(address).archiveRuntimeTask(address)
-      if (isLocalDeviceId(address.deviceId)) return request
-      return request.then(response => {
-        invalidateCloudArchiveCache()
-        return response
-      })
+      const api = routeByAddress(address)
+      return invalidateArchiveOnCloudMutation(
+        api.archiveRuntimeTask(address),
+        api === localServices.runtimeWorkApi
+      )
     },
     renameRuntimeTask(data) {
       return routeByAddress(data.address).renameRuntimeTask(data)
@@ -1475,12 +1446,11 @@ export function createHybridWorkbenchServices(
       return mergeArchiveLists(localResult, cloudResult)
     },
     archiveConversation(address: RuntimeTaskArchiveRequest) {
-      const request = routeByAddress(address).archiveConversation(address)
-      if (isLocalDeviceId(address.deviceId)) return request
-      return request.then(response => {
-        invalidateCloudArchiveCache()
-        return response
-      })
+      const api = routeByAddress(address)
+      return invalidateArchiveOnCloudMutation(
+        api.archiveConversation(address),
+        api === localServices.runtimeWorkApi
+      )
     },
     archiveProjectConversations(data) {
       const runtimeProjectKey = data.runtimeProjectKey ?? ''
@@ -1499,20 +1469,18 @@ export function createHybridWorkbenchServices(
       return response
     },
     unarchiveConversation(address: RuntimeTaskAddress) {
-      const request = routeByAddress(address).unarchiveConversation(address)
-      if (isLocalDeviceId(address.deviceId)) return request
-      return request.then(response => {
-        invalidateCloudArchiveCache()
-        return response
-      })
+      const api = routeByAddress(address)
+      return invalidateArchiveOnCloudMutation(
+        api.unarchiveConversation(address),
+        api === localServices.runtimeWorkApi
+      )
     },
     deleteArchivedConversation(address: RuntimeTaskAddress) {
-      const request = routeByAddress(address).deleteArchivedConversation(address)
-      if (isLocalDeviceId(address.deviceId)) return request
-      return request.then(response => {
-        invalidateCloudArchiveCache()
-        return response
-      })
+      const api = routeByAddress(address)
+      return invalidateArchiveOnCloudMutation(
+        api.deleteArchivedConversation(address),
+        api === localServices.runtimeWorkApi
+      )
     },
     async deleteArchivedConversationsBulk(data) {
       const localItems = data.items.filter(item => isLocalDeviceId(item.deviceId))
@@ -1539,18 +1507,6 @@ export function createHybridWorkbenchServices(
         deletedCount: 0,
         results: [],
       }
-    },
-    async previewArchivedConversationCleanup(data) {
-      const localItems = data.items.filter(item => isLocalDeviceId(item.deviceId))
-      return localItems.length > 0
-        ? localServices.runtimeWorkApi!.previewArchivedConversationCleanup({ items: localItems })
-        : emptyCleanupResponse()
-    },
-    async cleanupArchivedConversations(data) {
-      const localItems = data.items.filter(item => isLocalDeviceId(item.deviceId))
-      return localItems.length > 0
-        ? localServices.runtimeWorkApi!.cleanupArchivedConversations({ items: localItems })
-        : emptyCleanupResponse()
     },
     cancelRuntimeTask(address: RuntimeTaskCancelRequest) {
       return routeByAddress(address).cancelRuntimeTask(address)
