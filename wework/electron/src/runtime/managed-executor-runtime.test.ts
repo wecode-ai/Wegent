@@ -497,6 +497,131 @@ describe('managed executor runtime', () => {
     })
   })
 
+  test('rejects shutdown after an actual Windows root exits before owner authentication', async () => {
+    const directory = await temporaryDirectory('managed-before-owner-')
+    const writerPidPath = join(directory.path, 'writer.pid')
+    const writerFile = join(directory.path, 'writer.data')
+    const runtime = new ManagedExecutorRuntime({
+      command: process.execPath,
+      args: [
+        '-e',
+        `
+        const { spawn } = require('node:child_process')
+        spawn(process.execPath, ['-e',
+          'const fs = require("node:fs"); const held = fs.openSync(process.argv[2], "w"); fs.writeFileSync(process.argv[1], String(process.pid)); setInterval(() => fs.fsyncSync(held), 1000)',
+          process.argv[1], process.argv[2]], { stdio: 'ignore', windowsHide: true })
+        setInterval(() => {}, 1000)
+        `,
+        writerPidPath,
+        writerFile,
+      ],
+      environment: {
+        ELECTRON_RUN_AS_NODE: process.env.ELECTRON_RUN_AS_NODE,
+        VITE_WEWORK_E2E: 'true',
+        WEGENT_EXECUTOR_HOME: join(directory.path, 'executor-home'),
+      },
+      dataDirectory: join(directory.path, 'data'),
+      logDirectory: join(directory.path, 'logs'),
+      deviceId: 'early-writer-test',
+      deviceName: 'Early Writer Test',
+    })
+    const startup = runtime.start().then(
+      () => undefined,
+      (error: unknown) => error
+    )
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    let writerPid: number | undefined
+    let primaryFailure: { error: unknown } | undefined
+    const cleanupErrors: unknown[] = []
+    try {
+      await expect
+        .poll(
+          async () => {
+            try {
+              writerPid = Number(await readFile(writerPidPath, 'utf8'))
+              return writerPid > 0
+            } catch {
+              return false
+            }
+          },
+          { timeout: 3_000 }
+        )
+        .toBe(true)
+      const supervisor = (runtime as unknown as { process: RuntimeSupervisor }).process
+      const exited = once(supervisor, 'exit', { signal: AbortSignal.timeout(2_000) })
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+
+      process.kill(runtime.pid()!, 'SIGKILL')
+      await exited.catch(() => {
+        throw new Error('The managed root did not exit before owner authentication within 2s')
+      })
+      expect(await startup).toBeInstanceOf(Error)
+      expect(process.kill(writerPid!, 0)).toBe(true)
+
+      await expect(runtime.stop()).rejects.toThrow('shutdown was not confirmed')
+      await expect(runtime.stop()).rejects.toThrow('shutdown was not confirmed')
+    } catch (error) {
+      primaryFailure = { error }
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      await runtime.stop().catch(() => {})
+      if (writerPid) {
+        try {
+          process.kill(writerPid, 'SIGKILL')
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') cleanupErrors.push(error)
+        }
+      }
+    }
+    if (writerPid) {
+      await expect
+        .poll(
+          () => {
+            try {
+              process.kill(writerPid!, 0)
+              return true
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+              return false
+            }
+          },
+          { timeout: 2_000, message: 'The native writer must exit during fixture cleanup' }
+        )
+        .toBe(false)
+        .catch(error => {
+          cleanupErrors.push(error)
+        })
+    }
+    await directory.remove().catch(error => {
+      cleanupErrors.push(error)
+    })
+    if (primaryFailure) throw primaryFailure.error
+    expect(cleanupErrors).toEqual([])
+  })
+
+  test('allows shutdown when the Windows executable never spawned', async () => {
+    const directory = await temporaryDirectory('managed-no-process-')
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    const runtime = new ManagedExecutorRuntime({
+      command: join(directory.path, 'missing-executor'),
+      args: [],
+      environment: { VITE_WEWORK_E2E: 'true' },
+      dataDirectory: directory.path,
+      logDirectory: directory.path,
+      deviceId: 'missing-process-test',
+      deviceName: 'Missing Process Test',
+    })
+    try {
+      await expect(runtime.start()).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(runtime.stop()).resolves.toBeUndefined()
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      await runtime.stop()
+      await directory.remove()
+    }
+  })
+
   test('sends authenticated executor requests without a renderer transport', async () => {
     const directory = await temporaryDirectory('managed-executor-request-')
     const endpoint =

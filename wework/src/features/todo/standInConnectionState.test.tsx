@@ -404,6 +404,89 @@ it.each(['before', 'before-account-update', 'after'] as const)(
   }
 )
 
+it.each([1, 5])(
+  'reconciles a matching stop intent after %i saves supersede its identity read',
+  async saves => {
+    let latest = makeAccount('cloud-1')
+    let profile: PersonalStandInSettings = {
+      userId: 1,
+      executionDeviceId: 'cloud-1',
+      version: 1,
+      roles: [],
+    }
+    const identityStarted = Promise.withResolvers<void>()
+    const identity = Promise.withResolvers<{ deviceId: string }>()
+    const lifecycle = vi.fn<StandInExecutorApi['lifecycle']>()
+    const updateStopIntent = vi.fn()
+    const getAccount = vi.fn(async () => latest)
+    const getIdentity = vi.fn().mockResolvedValue({ deviceId: 'local' })
+    const services = {
+      standInApi: { personalGet: async () => profile, lifecycle, binding: makeBindingStore() },
+      personalAssistantAccountApi: { get: getAccount, updateStopIntent },
+      getLocalRuntimeSidebarIdentity: getIdentity,
+    } as unknown as WorkbenchServices
+    const source = createStandInInstanceSource({
+      services,
+      api: services.standInApi,
+      userId: 1,
+      backendUrl: account.backendUrl,
+      accountMode: true,
+      accountNavigationOnly: true,
+    })
+    const observedDevices = [cloudDevice('cloud-1')]
+    const owner = () => ({
+      account: latest,
+      readAccount: () => latest,
+      active: true,
+      connected: true,
+      devices: observedDevices,
+    })
+    const listener = () => {}
+    let unsubscribe = source.subscribe(owner(), listener)
+    try {
+      await waitFor(() => expect(source.getSnapshot().binding?.status).toBe('active'))
+      const confirmed = source.getSnapshot().binding!
+      profile = { ...profile, version: saves + 1 }
+      const intent = {
+        deviceId: 'cloud-1',
+        requestId: 'peer-stop',
+        expectedVersion: profile.version,
+      }
+      latest = {
+        ...latest,
+        stopIntents: [intent],
+        stopIntentGenerations: { 'cloud-1': 'peer-stop' },
+      }
+      getIdentity.mockImplementationOnce(() => {
+        identityStarted.resolve()
+        return identity.promise
+      })
+      unsubscribe()
+      unsubscribe = source.subscribe(owner(), listener)
+      await identityStarted.promise
+
+      for (let version = 2; version <= profile.version; version++)
+        publishPersonalStandIn({ ...profile, version })
+      expect(source.getSnapshot().binding!.version).toBeGreaterThan(confirmed.version)
+      expect(getIdentity).toHaveBeenCalledTimes(2)
+      identity.resolve({ deviceId: 'local' })
+
+      await waitFor(() => expect(source.getSnapshot().binding?.status).toBe('stopping'))
+      expect(getIdentity).toHaveBeenCalledTimes(3)
+      expect(getAccount).toHaveBeenCalledTimes(2)
+      expect(lifecycle).not.toHaveBeenCalled()
+      expect(updateStopIntent).not.toHaveBeenCalled()
+      expect(latest.stopIntents).toEqual([intent])
+      expect(await source.stop(confirmed.target!, confirmed.version)).toBe(false)
+      expect(lifecycle).not.toHaveBeenCalled()
+    } finally {
+      identity.resolve({ deviceId: 'local' })
+      unsubscribe()
+      await Promise.resolve()
+    }
+  }
+)
+
 it('restores the saved project draft after undoing scope edits on legacy roles', () => {
   const legacy: ProjectSource = {
     enabled: false,

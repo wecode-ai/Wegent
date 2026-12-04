@@ -1446,7 +1446,7 @@ async fn stopping_a_dropped_codex_retains_auth_until_its_native_descendants_exit
         .open(&ownership)
         .unwrap();
     lease.try_lock_exclusive().unwrap();
-    let (child, relays, pids) =
+    let (mut child, relays, pids) =
         windows_file_holding_descendants(root.path(), Some(crate::file_lease::FileLease(lease)))
             .await;
     let probe = fs::OpenOptions::new()
@@ -1455,8 +1455,18 @@ async fn stopping_a_dropped_codex_retains_auth_until_its_native_descendants_exit
         .open(ownership)
         .unwrap();
     assert!(probe.try_lock_exclusive().is_err());
+    let (before_confirmation, release_reaper) = child.pause_reaper_before_confirmation();
 
     drop(child);
+
+    before_confirmation
+        .recv_timeout(Duration::from_secs(2))
+        .expect("The dropped Windows child must reach its native-exit confirmation gate");
+    assert!(
+        probe.try_lock_exclusive().is_err(),
+        "Home ownership was released before the Windows reaper confirmed native exit"
+    );
+    release_reaper.send(()).unwrap();
 
     timeout(Duration::from_secs(5), async {
         while probe.try_lock_exclusive().is_err() {

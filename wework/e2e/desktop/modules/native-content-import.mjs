@@ -1,5 +1,15 @@
 import assert from 'node:assert/strict'
-import { lstat, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  lstat,
+  mkdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { join, relative } from 'node:path'
 
 import { requestExecutor } from './executor-rpc.mjs'
@@ -9,6 +19,7 @@ const SKILL = 'native-linked-import-skill'
 const PLUGIN_CONTENT = '{"name":"native-linked-import-fixture","version":"1.0.0"}\n'
 const SKILL_CONTENT =
   '---\nname: native-linked-import-skill\ndescription: Native import fixture.\n---\nImported linked skill.\n'
+const INSTRUCTIONS = 'Read-only native instructions must remain retryable.\n'
 
 export function createNativeContentImportScenario({ homePath, uiTimeoutMs }) {
   let fixture
@@ -32,6 +43,8 @@ export function createNativeContentImportScenario({ homePath, uiTimeoutMs }) {
       ])
       await writeFile(join(pluginData, '.codex-plugin', 'plugin.json'), PLUGIN_CONTENT)
       await writeFile(join(skillData, 'SKILL.md'), SKILL_CONTENT)
+      await writeFile(join(source, 'AGENTS.md'), INSTRUCTIONS)
+      await chmod(join(source, 'AGENTS.md'), 0o444)
       await symlink(join(home, 'missing-native-plugin'), plugin, 'junction')
       await symlink(
         process.platform === 'win32' ? skillData : relative(join(source, 'skills'), skillData),
@@ -99,6 +112,14 @@ export function createNativeContentImportScenario({ homePath, uiTimeoutMs }) {
         PLUGIN_CONTENT
       )
       assert.equal(await readFile(join(importedSkill, 'SKILL.md'), 'utf8'), SKILL_CONTENT)
+      for (const path of [join(source, 'AGENTS.md'), join(destination, 'AGENTS.md')]) {
+        assert.equal(await readFile(path, 'utf8'), INSTRUCTIONS)
+        assert.equal(
+          (await stat(path)).mode & 0o222,
+          0,
+          `Import changed read-only permissions: ${path}`
+        )
+      }
       for (const path of [plugin, skill])
         assert.ok((await lstat(path)).isSymbolicLink(), `Import changed its source link: ${path}`)
 
@@ -111,7 +132,7 @@ export function createNativeContentImportScenario({ homePath, uiTimeoutMs }) {
       assert.equal(repeated.source, 'codex')
       assert.equal(repeated.sourcePath, source)
       assert.equal(repeated.destinationPath, destination)
-      assert.deepEqual(repeated.importedEntries, ['plugins', 'skills'])
+      assert.deepEqual(repeated.importedEntries, ['AGENTS.md', 'plugins', 'skills'])
     },
   }
 }

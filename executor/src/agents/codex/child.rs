@@ -37,6 +37,8 @@ pub(super) struct CodexAppServerChild {
     tree: ProcessTreeGuard,
     auth_lease: Option<FileLease>,
     catalog: Option<ProcessCatalog>,
+    #[cfg(all(test, windows))]
+    reaper_gate: Option<ReaperGate>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     exit: super::process_exit::ExitProgress,
 }
@@ -69,6 +71,8 @@ impl CodexAppServerChild {
             tree,
             auth_lease,
             catalog: None,
+            #[cfg(all(test, windows))]
+            reaper_gate: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             exit: Default::default(),
         }
@@ -76,6 +80,19 @@ impl CodexAppServerChild {
 
     pub(super) fn hold_catalog(&mut self, catalog: Option<ProcessCatalog>) {
         self.catalog = catalog;
+    }
+
+    #[cfg(all(test, windows))]
+    pub(super) fn pause_reaper_before_confirmation(
+        &mut self,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (entered, observer) = std::sync::mpsc::channel();
+        let (release, proceed) = std::sync::mpsc::channel();
+        self.reaper_gate = Some(ReaperGate {
+            entered,
+            proceed: Mutex::new(proceed),
+        });
+        (observer, release)
     }
 
     pub(super) async fn kill(&mut self) -> std::io::Result<()> {
@@ -167,18 +184,27 @@ impl Drop for CodexAppServerChild {
             tree: std::mem::replace(&mut self.tree, ProcessTreeGuard::new(None)),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             exit: std::mem::take(&mut self.exit),
+            #[cfg(all(test, windows))]
+            reaper_gate: self.reaper_gate.take(),
             #[cfg(windows)]
             completion,
         })));
         let worker = Arc::clone(&cleanup);
         // A separate reaper remains valid while the Tokio runtime is shutting
         // down. Normal awaited teardown has already reaped the child above.
-        if std::thread::Builder::new()
+        if let Err(error) = std::thread::Builder::new()
             .name("codex-auth-reaper".to_owned())
             .spawn(move || reap(worker))
-            .is_err()
         {
-            reap(cleanup);
+            #[cfg(windows)]
+            if let Some(resources) = cleanup.lock().unwrap().take() {
+                retain_unconfirmed_reap(resources, "codex process reaper startup failed", error);
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = error;
+                reap(cleanup);
+            }
         }
     }
 }
@@ -191,25 +217,32 @@ struct ReapResources {
     tree: ProcessTreeGuard,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     exit: super::process_exit::ExitProgress,
+    #[cfg(all(test, windows))]
+    reaper_gate: Option<ReaperGate>,
     #[cfg(windows)]
     completion: reaper_registry::ReapCompletion<'static>,
 }
 
 type ReapState = Arc<Mutex<Option<ReapResources>>>;
 
+#[cfg(all(test, windows))]
+struct ReaperGate {
+    entered: std::sync::mpsc::Sender<()>,
+    proceed: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
 fn reap(state: ReapState) {
     let Some(mut resources) = state.lock().unwrap().take() else {
         return;
     };
+    #[cfg(all(test, windows))]
+    if let Some(gate) = resources.reaper_gate.take() {
+        let _ = gate.entered.send(());
+        let _ = gate.proceed.into_inner().unwrap().recv();
+    }
     #[cfg(windows)]
     if let Err(error) = resources.tree.terminate_and_wait_blocking() {
-        wegent_runtime_logging::log_executor_event(
-            "codex process job exit wait failed",
-            &[("error", error.to_string())],
-        );
-        // Missing exit proof must not release Home ownership or the process catalog.
-        resources.completion.fail();
-        std::mem::forget(resources);
+        retain_unconfirmed_reap(resources, "codex process job exit wait failed", error);
         return;
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -222,6 +255,14 @@ fn reap(state: ReapState) {
     }
     #[cfg(windows)]
     resources.completion.confirm();
+}
+
+#[cfg(windows)]
+fn retain_unconfirmed_reap(resources: ReapResources, event: &str, error: std::io::Error) {
+    wegent_runtime_logging::log_executor_event(event, &[("error", error.to_string())]);
+    // Missing exit proof must not release Home ownership or the process catalog.
+    resources.completion.fail();
+    std::mem::forget(resources);
 }
 
 #[cfg(test)]

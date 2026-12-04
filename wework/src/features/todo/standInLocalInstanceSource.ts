@@ -85,6 +85,19 @@ export function getStandInAccountStopIntent(
   return account?.stopIntents?.find(intent => ids.includes(intent.deviceId))
 }
 
+export async function confirmStoppedProfile(
+  api: StandInExecutorApi,
+  target: StandInBindingTarget,
+  profile: PersonalStandInSettings
+) {
+  const stopped = await api.lifecycle(target.userId, target.deviceId, 'stop', profile.version)
+  if (stopped.lifecycle?.status !== 'stopped')
+    throw Object.assign(new Error('Stand-in cancellation is incomplete'), {
+      code: 'stand_in_stop_incomplete',
+    })
+  return stopped
+}
+
 export async function activateStandInBinding(
   api: StandInExecutorApi,
   localDeviceId: string,

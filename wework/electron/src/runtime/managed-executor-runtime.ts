@@ -68,7 +68,7 @@ export class ManagedExecutorRuntime {
       },
     })
     this.process.on('exit', (code, signal) => {
-      if (process.platform === 'win32' && this.ownerSocket && (code !== 0 || signal !== null)) {
+      if (process.platform === 'win32' && (code !== 0 || signal !== null)) {
         this.unconfirmedOwnedExit ??= new Error(
           `Managed executor shutdown was not confirmed (exit: ${code ?? signal})`
         )
@@ -113,7 +113,7 @@ export class ManagedExecutorRuntime {
     if (process.platform === 'win32' && owner) {
       await this.process.stop({
         request: () => owner.destroy(),
-        // Allow the executor's Job wait and Tokio shutdown budgets to elapse.
+        // Bound owner shutdown; any remaining native cleanup stays unconfirmed.
         timeoutMs: 10_000,
       })
     } else {

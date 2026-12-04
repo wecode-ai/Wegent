@@ -23,6 +23,7 @@ import {
   activateStandInBinding,
   cancelStandInActivation,
   completeStandInActivation,
+  confirmStoppedProfile,
   getStandInAccountStopIntent,
   hasSavedStandIn,
   localStopGeneration,
@@ -74,9 +75,10 @@ export function createAccountStandInInstanceSource({
     | undefined
   let version = 0
   let readRevision = 0
+  let currentRead: number | undefined
   let activation = 0
   let lifetime = 0
-  let refreshAfterMutation = false
+  let refreshPending = false
   let releaseSettings: (() => void) | undefined
   let setupSelection:
     | { target: StandInBindingTarget; configuredDevice?: string; entry?: StandInEntry }
@@ -200,21 +202,12 @@ export function createAccountStandInInstanceSource({
       )
     }
   }
-  const confirmStoppedProfile = async (
-    target: StandInBindingTarget,
-    profile: PersonalStandInSettings
-  ) => {
-    const stopped = await api!.lifecycle(target.userId, target.deviceId, 'stop', profile.version)
-    if (stopped.lifecycle?.status !== 'stopped')
-      throw Object.assign(new Error('Stand-in cancellation is incomplete'), {
-        code: 'stand_in_stop_incomplete',
-      })
-    return stopped
-  }
   const read = async (preserveMutationError = true) => {
     const owner = observation
     if (!owner?.active || !listeners.size || snapshot.busy) return
     const revision = ++readRevision
+    currentRead = revision
+    refreshPending = false
     const epoch = activation
     const ownerRevision = lifetime
     const current = () =>
@@ -230,24 +223,23 @@ export function createAccountStandInInstanceSource({
         if (!current()) return
       }
       const identity = await services.getLocalRuntimeSidebarIdentity?.()
+      if (!current()) return
       if (!identity || !api) throw new Error('Executor identity is unavailable')
-      if (current()) {
-        if (snapshot.localDeviceId && snapshot.localDeviceId !== identity.deviceId) {
-          pinnedSelection = undefined
-          verifiedProfile = undefined
-        }
-        publish({
-          localDeviceId: identity.deviceId,
-          ...(snapshot.localDeviceId && snapshot.localDeviceId !== identity.deviceId
-            ? {
-                binding: undefined,
-                stoppedProfile: undefined,
-                setupTarget: undefined,
-                entryFailure: undefined,
-              }
-            : {}),
-        })
+      if (snapshot.localDeviceId && snapshot.localDeviceId !== identity.deviceId) {
+        pinnedSelection = undefined
+        verifiedProfile = undefined
       }
+      publish({
+        localDeviceId: identity.deviceId,
+        ...(snapshot.localDeviceId && snapshot.localDeviceId !== identity.deviceId
+          ? {
+              binding: undefined,
+              stoppedProfile: undefined,
+              setupTarget: undefined,
+              entryFailure: undefined,
+            }
+          : {}),
+      })
       const { account: stopAccount, error: accountError } = await loadStopAccount().then(
         account => ({ account, error: null }),
         (cause: unknown) => ({
@@ -362,7 +354,7 @@ export function createAccountStandInInstanceSource({
             return
           }
           try {
-            profile = await confirmStoppedProfile(target, profile)
+            profile = await confirmStoppedProfile(api, target, profile)
           } catch (cause) {
             if (current()) publishReadFailure(target, true, cause)
             return
@@ -470,6 +462,11 @@ export function createAccountStandInInstanceSource({
       publish({ error: accountError ?? mutationError })
     } catch (cause) {
       if (current()) publish({ error: { cause, fallback: 'load_settings_failed' } })
+    } finally {
+      if (currentRead === revision) {
+        currentRead = undefined
+        if (refreshPending && !snapshot.busy) void read(preserveMutationError)
+      }
     }
   }
   const profileObservation = createAccountProfileObservation(
@@ -482,12 +479,13 @@ export function createAccountStandInInstanceSource({
     }),
     profile => {
       if (snapshot.busy) {
-        refreshAfterMutation = true
+        refreshPending = true
         return
       }
       const binding = snapshot.binding!
       const previous = profileFor(binding.target!)!
       // A completed save is already verified; adopt it before another user action.
+      if (currentRead !== undefined) refreshPending = true
       readRevision++
       verifiedProfile = { target: binding.target!, profile }
       publishBinding({ ...binding, version: ++version })
@@ -553,7 +551,7 @@ export function createAccountStandInInstanceSource({
           if (latest) observation?.publishAccount?.(latest)
           pinnedSelection = undefined
           setupSelection = undefined
-          refreshAfterMutation = true
+          refreshPending = true
           throw Object.assign(new Error('version conflict'), { code: 'version_conflict' })
         }
         const nativeBinding = await api.binding(localDeviceId, 'get')
@@ -563,7 +561,7 @@ export function createAccountStandInInstanceSource({
           localStopGeneration(nativeBinding, target) !== undefined ||
           sharedStopIntent(latest, target.deviceId)
         ) {
-          refreshAfterMutation = true
+          refreshPending = true
           throw Object.assign(new Error('version conflict'), { code: 'version_conflict' })
         }
         const prepared = await api.binding(
@@ -595,7 +593,7 @@ export function createAccountStandInInstanceSource({
         } finally {
           if (abandonedActivation) {
             setupSelection = undefined
-            refreshAfterMutation = true
+            refreshPending = true
             await retireAbandonedActivation(localDeviceId, prepared)
           }
         }
@@ -638,7 +636,7 @@ export function createAccountStandInInstanceSource({
             console.warn('[Wework] Assistant stop target changed during account refresh')
             observation?.publishAccount?.(latest)
             pinnedSelection = undefined
-            refreshAfterMutation = true
+            refreshPending = true
             throw Object.assign(new Error('version conflict'), { code: 'version_conflict' })
           }
         }
@@ -668,7 +666,7 @@ export function createAccountStandInInstanceSource({
               expectedVersion
             )
             .catch(cause => {
-              if (cause instanceof ApiError && cause.status === 409) refreshAfterMutation = true
+              if (cause instanceof ApiError && cause.status === 409) refreshPending = true
               throw cause
             })
           sharedPending = sharedStopIntent(marked, target.deviceId)
@@ -677,7 +675,7 @@ export function createAccountStandInInstanceSource({
             sharedPending.requestId !== requestId ||
             sharedPending.expectedVersion !== expectedVersion
           ) {
-            refreshAfterMutation = true
+            refreshPending = true
             throw new Error('Personal assistant stop request is no longer pending')
           }
         } else {
@@ -691,7 +689,7 @@ export function createAccountStandInInstanceSource({
           // An unreachable target may have no verified version. Record its
           // pending intent and let a later explicit retry confirm a new version.
           if (!confirmedProfile || sharedPending.expectedVersion !== confirmedProfile.version) {
-            refreshAfterMutation = true
+            refreshPending = true
             return
           }
           const confirmed = sharedStopIntent(await loadStopAccount(), target.deviceId)
@@ -700,10 +698,10 @@ export function createAccountStandInInstanceSource({
             confirmed?.requestId !== sharedPending.requestId ||
             confirmed.expectedVersion !== sharedPending.expectedVersion
           ) {
-            refreshAfterMutation = true
+            refreshPending = true
             throw Object.assign(new Error('Stop request changed'), { code: 'version_conflict' })
           }
-          stopped = await confirmStoppedProfile(target, confirmedProfile)
+          stopped = await confirmStoppedProfile(api, target, confirmedProfile)
         } else {
           stopped = await api.lifecycle(target.userId, target.deviceId, 'stop')
         }
@@ -839,7 +837,7 @@ export function createAccountStandInInstanceSource({
             (sharedPending?.expectedVersion ?? 0) > profile.version
           )
             return role
-          profile = await confirmStoppedProfile(target, profile)
+          profile = await confirmStoppedProfile(api, target, profile)
           assertObserved(revision, localDeviceId)
           verifiedProfile = { target, profile }
           await clearStopIntent(localDeviceId, target, localPending, sharedPending)
@@ -876,8 +874,7 @@ export function createAccountStandInInstanceSource({
       }
     } catch (cause) {
       const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
-      if (code === 'version_conflict' || code === 'stand_in_stop_incomplete')
-        refreshAfterMutation = true
+      if (code === 'version_conflict' || code === 'stand_in_stop_incomplete') refreshPending = true
       if (accountAccessDeniedOrMissing(cause) || code === 'version_conflict')
         input.onStopAccepted?.(false)
       if (observed(revision, localDeviceId)) {
@@ -898,8 +895,8 @@ export function createAccountStandInInstanceSource({
             owner.connected !== observation?.connected ||
             owner.devices !== observation?.devices)
         publish({ busy: false, ...(setupScopeChanged ? { setupTarget: undefined } : {}) })
-        if (refreshAfterMutation || setupScopeChanged) {
-          refreshAfterMutation = false
+        if (refreshPending || setupScopeChanged) {
+          refreshPending = false
           void read()
         }
       }
@@ -937,17 +934,18 @@ export function createAccountStandInInstanceSource({
         readRevision++
         if (owner.active && !snapshot.busy) void read()
         else if (owner.active && (stopStateChanged || configuredDeviceChanged))
-          refreshAfterMutation = true
+          refreshPending = true
       }
       return () => {
         listeners.delete(listener)
         queueMicrotask(() => {
           if (listeners.size) return
           readRevision++
+          currentRead = undefined
           lifetime++
           activation++
           observation = undefined
-          refreshAfterMutation = false
+          refreshPending = false
           releaseSettings?.()
           releaseSettings = undefined
           profileObservation.reset()

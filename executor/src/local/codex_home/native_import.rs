@@ -6,6 +6,7 @@ use std::{
     fs,
     path::{Component, Path, PathBuf},
 };
+use wegent_filesystem::atomic_file::copy_atomic_file;
 
 struct ImportDestination {
     selected: PathBuf,
@@ -100,15 +101,13 @@ fn copy_import_entry(
     }
     prepare_destination(source, &resolved, destination, root, metadata.is_dir())?;
     if metadata.is_file() {
-        return fs::copy(&resolved, destination)
-            .map(|_| ())
-            .map_err(|error| {
-                format!(
-                    "Failed to copy {} to {}: {error}",
-                    source.display(),
-                    destination.display()
-                )
-            });
+        return copy_atomic_file(&resolved, destination, metadata.permissions()).map_err(|error| {
+            format!(
+                "Failed to copy {} to {}: {error}",
+                source.display(),
+                destination.display()
+            )
+        });
     }
     if !ancestors.insert(resolved.clone()) {
         return Err(format!(
