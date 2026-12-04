@@ -5197,6 +5197,9 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     })
     process.off('SIGINT', interrupt)
     process.off('SIGTERM', interrupt)
+    if (control.fatalError) {
+      teardownFailures.push({ error: control.fatalError, label: 'controller fatal error' })
+    }
     let cleanupError
     if (teardownFailures.length === 0) {
       try {
