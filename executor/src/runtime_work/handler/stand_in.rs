@@ -905,6 +905,17 @@ impl RuntimeWorkRpcHandler {
         config: &Value,
         background: bool,
     ) -> Result<Value, AppIpcError> {
+        self.prepare_stand_in_execution_from_catalog(payload, config, background, None)
+            .await
+    }
+
+    pub(super) async fn prepare_stand_in_execution_from_catalog(
+        &self,
+        payload: Value,
+        config: &Value,
+        background: bool,
+        native_catalog: Option<Value>,
+    ) -> Result<Value, AppIpcError> {
         let user = config["userId"]
             .as_i64()
             .ok_or_else(|| AppIpcError::new("bad_request", "Stand-in owner is missing"))?;
@@ -941,7 +952,7 @@ impl RuntimeWorkRpcHandler {
             config
         };
         super::dispatch::boxed_rpc(|| {
-            self.prepare_stand_in_agent_turn(payload, config, agent, background)
+            self.prepare_stand_in_agent_turn(payload, config, agent, background, native_catalog)
         })
         .await
     }
@@ -951,8 +962,9 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
         config: &Value,
         agent: Value,
+        native_catalog: Option<Value>,
     ) -> Result<Value, AppIpcError> {
-        self.prepare_stand_in_agent_turn(payload, config, agent, false)
+        self.prepare_stand_in_agent_turn(payload, config, agent, false, native_catalog)
             .await
     }
 
@@ -962,6 +974,7 @@ impl RuntimeWorkRpcHandler {
         config: &Value,
         agent: Value,
         background: bool,
+        native_catalog: Option<Value>,
     ) -> Result<Value, AppIpcError> {
         payload["runtime"] = agent["runtime"].clone();
         if background && payload["runtime"] != "codex" {
@@ -1012,6 +1025,8 @@ impl RuntimeWorkRpcHandler {
             {
                 let available = self.codex_app_server.binary_available().await;
                 json!({"runtimes":if available { vec!["codex"] } else { Vec::new() }})
+            } else if let Some(catalog) = native_catalog {
+                catalog
             } else {
                 self.runner_catalog().await?
             };
