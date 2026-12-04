@@ -563,6 +563,31 @@ async fn manual_codex_team_keeps_explicit_skill_mcp_on_cloud_and_device() {
 }
 
 #[test]
+fn selected_static_provider_skill_gets_only_its_scoped_transport() {
+    let mut skill = json!({"name": "review", "connector_slug": "review-app"});
+    attach_explicit_provider_skill(
+        &mut skill,
+        &[
+            app("review-app", "static", true),
+            app("unrelated-app", "static", true),
+        ],
+    );
+    assert_eq!(skill["connector_available"], true);
+    assert_eq!(
+        skill["mcpServers"],
+        json!({"wegent-connector-review-app": {
+            "type": "streamable-http",
+            "url": "${{backend_api_url}}/mcp/connectors/sse",
+            "headers": {
+                "Authorization": "Bearer ${{task_token}}",
+                "X-Connector-App": "review-app"
+            },
+            "timeout": 180
+        }})
+    );
+}
+
+#[test]
 fn cloud_coding_mounts_static_and_compact_lazy_with_preserved_headers() {
     for shell in ["Codex", "ClaudeCode"] {
         let mut request = request(shell);

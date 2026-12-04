@@ -66,7 +66,7 @@ fn attach_explicit_provider_skill(skill: &mut Value, apps: &[App]) {
     let slug = skill["connector_slug"].as_str().unwrap_or_default();
     let app = scoped_provider_app(apps, slug);
     skill["connector_available"] = json!(app.is_some_and(|app| app.available));
-    if let Some(app) = app.filter(|app| app.available && app.config.tool_loading_mode == "lazy") {
+    if let Some(app) = app.filter(|app| app.available) {
         let slug = &app.config.slug;
         skill["connector_slug"] = json!(slug);
         set_scoped_skill_mcp(
