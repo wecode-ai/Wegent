@@ -46,8 +46,12 @@ export function useRuntimeTaskPermissions(
   const [mutation, setMutation] = useState<PermissionMutation | null>(null)
   const inFlight = useRef(new Set<string>())
   const handle = task?.runtimeHandle ?? address?.runtimeHandle
-  const origin = handle?.origin as { type?: string; userId?: number } | undefined
-  const stored = handle?.taskPermissions as StandInTaskPermissions | undefined
+  const origin = handle?.origin as
+    | { type?: string; userId?: number; initiatedBy?: string }
+    | undefined
+  const stored = (handle?.taskPermissions ?? address?.runtimeHandle?.taskPermissions) as
+    | StandInTaskPermissions
+    | undefined
   const scope = JSON.stringify([userId, address?.deviceId, address?.taskId])
   const current = mutation?.scope === scope ? mutation : null
   if (
@@ -58,7 +62,11 @@ export function useRuntimeTaskPermissions(
     origin?.userId !== userId ||
     !api?.setTaskPermissions
   ) {
-    return origin?.type && STAND_IN_ORIGIN_TYPES.has(origin.type)
+    return (
+      origin?.type === 'issue_dispatch'
+        ? origin.initiatedBy === 'stand_in'
+        : Boolean(origin?.type && STAND_IN_ORIGIN_TYPES.has(origin.type))
+    )
       ? HIDDEN_TASK_PERMISSIONS
       : NO_TASK_PERMISSIONS
   }

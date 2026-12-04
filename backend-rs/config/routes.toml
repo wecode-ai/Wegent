@@ -313,6 +313,9 @@ path = "/api/internal/chat/guidance/:task_id/:subtask_id/consume"
 [[routes]]
 methods = ["POST"]
 path = "/api/internal/chat/guidance/:task_id/:subtask_id/expire"
+[[routes]]
+methods = ["POST"]
+path = "/api/internal/chat/guidance/:task_id/:subtask_id/close-if-empty"
 #[[routes]]
 #methods = ["GET"]
 #path = "/api/knowledge-bases/all-grouped"

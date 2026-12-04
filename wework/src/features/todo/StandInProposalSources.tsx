@@ -2,7 +2,7 @@ import type { CollaborationProject } from '@wegent/collaboration'
 import { dequal } from 'dequal'
 import type { StandInIdentity, StandInHandlingPolicy, StandInRole } from '@/api/personalStandIn'
 import type { ConnectionProviderDescriptor } from '@/api/standIn'
-import { standInOutboundApproval, standInProjectTags } from '@/api/personalStandIn'
+import { standInProjectTags } from '@/api/personalStandIn'
 import { useTranslation } from '@/hooks/useTranslation'
 
 type Sources = Pick<StandInIdentity, 'connections' | 'collaboration'>
@@ -24,21 +24,16 @@ export function StandInProposalSources({
       project =>
         project.id === id && (project.project_store === 'local' ? 'local' : 'cloud') === store
     )?.name ?? t('standIn.workspace.unavailable_project')
-  const policyName = (policy?: StandInHandlingPolicy) => {
-    if (!policy) return t('standIn.workspace.inherited_policy')
-    if (!policy.automatic) return t('standIn.workspace.policy_manual')
-    if (policy.outboundApproval === 'automatic') {
-      return t('standIn.authorization.mode_automatic')
-    }
-    if (policy.outboundApproval === 'ai') {
-      return t('standIn.authorization.mode_ai')
-    }
-    return t(
-      standInOutboundApproval(policy) === 'manual'
-        ? 'standIn.workspace.policy_confirm'
-        : 'standIn.workspace.policy_automatic'
-    )
-  }
+  const policyName = (policy?: StandInHandlingPolicy) =>
+    policy
+      ? t(
+          !policy.automatic
+            ? 'standIn.workspace.policy_manual'
+            : policy.askBeforeAct
+              ? 'standIn.workspace.policy_confirm'
+              : 'standIn.workspace.policy_automatic'
+        )
+      : t('standIn.workspace.inherited_policy')
   const sourceKey = (row: NonNullable<Sources['connections']>[number]) =>
     JSON.stringify([row.providerId, row.profile, row.kind, row.id])
   const isDingTalk = (row: NonNullable<Sources['connections']>[number]) =>
@@ -140,9 +135,7 @@ export function StandInProposalSources({
                       : 'standIn.workspace.direct_messages'
                   )}{' '}
               ·{' '}
-              {isDingTalk(row) &&
-              row.policy?.automatic &&
-              standInOutboundApproval(row.policy) === 'manual'
+              {isDingTalk(row) && row.policy?.automatic && row.policy.askBeforeAct
                 ? t('standIn.workspace.proposal_dingtalk_confirm')
                 : policyName(row.policy)}
             </span>

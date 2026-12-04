@@ -53,34 +53,35 @@ pub(super) fn is_permission_editable(link: &RuntimeTaskLink) -> bool {
                 && origin["sourceTaskId"].is_string()
                 && origin["sourceTaskId"] == delegation["sourceTaskId"]
         }
-        Some("issue_dispatch" | "connection_work" | "dingtalk_work") => {
-            origin["initiatedBy"] == "stand_in"
-        }
+        Some("connection_work" | "dingtalk_work") => origin["initiatedBy"] == "stand_in",
         Some("stand_in_identity") => origin["initiatedBy"] == "stand_in_identity",
         _ => false,
     }
 }
 
 pub(super) fn task_permissions(link: &RuntimeTaskLink) -> Option<StandInTaskPermissions> {
+    let handle = &link.runtime_handle;
+    let origin = runtime_origin(handle)?;
+    let execution = handle
+        .get("executionRequest")
+        .or_else(|| handle.get("execution_request"))?;
+    if super::conversation_sessions::is_stand_in_issue_origin(origin) {
+        return StandInTaskPermissions::deserialize(handle.get(TASK_PERMISSIONS)?).ok();
+    }
     if !is_permission_editable(link) {
         return None;
     }
-    let handle = &link.runtime_handle;
     if let Some(value) = handle
         .get(TASK_PERMISSIONS)
         .filter(|value| !value.is_null())
     {
         return StandInTaskPermissions::deserialize(value).ok();
     }
-    let origin = runtime_origin(handle)?;
-    let execution = handle
-        .get("executionRequest")
-        .or_else(|| handle.get("execution_request"))?;
     let delegation = execution.get("standInDelegation")?;
     // Existing owner-delegated specialist work always defaulted to read-only.
-    // Other stand-in origins (direct assistant chats, issue workers, connection
-    // workers, and source-created tasks) keep their native execution profiles
-    // until explicit taskPermissions are configured on the role or task.
+    // Other stand-in origins (direct assistant chats, connection workers, and
+    // source-created tasks) keep their native execution profiles until explicit
+    // taskPermissions are configured on the role or task.
     (origin["type"] == "stand_in_task"
         && origin["workId"].is_null()
         && origin["sourceProvider"].is_null()

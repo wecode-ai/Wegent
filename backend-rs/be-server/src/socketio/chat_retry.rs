@@ -74,7 +74,20 @@ pub(crate) async fn retry(
         Err(RetryFailure::Internal) => return Err(internal_error()),
     };
     observation.accept();
-    match super::chat_trigger::trigger_existing(state, &prepared.turn, user_id).await {
+    let triggered = async {
+        if state.redis.is_some() {
+            crate::chat_guidance::reopen_guidance(
+                state,
+                payload.task_id,
+                payload.subtask_id,
+                prepared.was_cancelled,
+            )
+            .await?;
+        }
+        super::chat_trigger::trigger_existing(state, &prepared.turn, user_id).await
+    }
+    .await;
+    match triggered {
         Ok(()) => Ok(Reply::payload(json!({
             "success": true,
             "execution_attempt_id": super::chat_trigger::device_attempt_id(&prepared.turn.task_json, payload.subtask_id)
@@ -163,6 +176,7 @@ enum RetryFailure {
 /// The trigger input after the reset.
 struct PreparedRetry {
     turn: ChatTurn,
+    was_cancelled: bool,
 }
 
 /// One failed assistant subtask (`fetch_retry_context`).
@@ -303,6 +317,7 @@ async fn prepare_retry(
         .and_then(Value::as_str)
         .map(str::to_string);
     Ok(PreparedRetry {
+        was_cancelled: failed.status == "CANCELLED",
         turn: ChatTurn {
             task_id: payload.task_id,
             is_subscription: task.is_active == 2,

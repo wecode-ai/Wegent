@@ -98,14 +98,19 @@ test('retains a failed permission save error through a newer task summary', asyn
 test('hides ordinary permission fallback for stand-in origins without taskPermissions', () => {
   const api = { setTaskPermissions: vi.fn() } as WorkbenchServices['standInApi']
   const refresh = vi.fn().mockResolvedValue(undefined)
-  for (const type of ['stand_in_task', 'issue_dispatch', 'connection_work', 'stand_in_identity']) {
+  for (const origin of [
+    { type: 'stand_in_task', userId: 7 },
+    { type: 'issue_dispatch', initiatedBy: 'stand_in', userId: 7 },
+    { type: 'connection_work', userId: 7 },
+    { type: 'stand_in_identity', userId: 7 },
+  ]) {
     const task: RuntimeTaskSummary = {
       taskId: address.taskId,
       snapshotRevision: '1',
       title: 'Stand-in work',
       workspacePath: '',
       runtime: 'codex',
-      runtimeHandle: { origin: { type, userId: 7 } },
+      runtimeHandle: { origin },
     }
     const { result } = renderHook(() => useRuntimeTaskPermissions(address, task, 7, api, refresh))
     expect(result.current.permissionControls).toBeNull()

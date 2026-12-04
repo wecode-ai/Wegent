@@ -25,6 +25,9 @@ export interface StandInHandlingPolicy {
 export function standInOutboundApproval(
   policy?: Pick<StandInHandlingPolicy, 'askBeforeAct' | 'outboundApproval'>
 ): StandInOutboundApproval {
+  if (policy?.askBeforeAct === true) {
+    return 'manual'
+  }
   if (
     policy?.outboundApproval === 'manual' ||
     policy?.outboundApproval === 'ai' ||

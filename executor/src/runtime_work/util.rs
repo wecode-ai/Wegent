@@ -576,6 +576,9 @@ pub(crate) fn stand_in_outbound_approval(request: &ExecutionRequest) -> Option<&
     {
         return Some("manual");
     }
+    if origin["askBeforeAct"] == true {
+        return Some("manual");
+    }
     match origin.get("outboundApproval").and_then(Value::as_str) {
         Some("manual") => Some("manual"),
         Some("ai") => Some("ai"),
