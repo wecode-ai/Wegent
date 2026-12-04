@@ -27,12 +27,6 @@ const DECISION_PROXY_REGISTER_FORBIDDEN_FIELDS: &[&str] = &[
     "enabled",
 ];
 
-#[derive(Default)]
-pub(super) struct WorktreeCleanupSchedule {
-    generation: u64,
-    due: Option<tokio::time::Instant>,
-}
-
 impl RuntimeWorkRpcHandler {
     pub(super) async fn reconcile_and_resume_persisted_turns(&self) {
         if self.reconcile_worktrees_once().await {
@@ -514,110 +508,84 @@ impl RuntimeWorkRpcHandler {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let schedule = self.worktree_cleanup_schedule.clone();
-        let mut updates = schedule.subscribe();
-        let mut generation = 0;
-        let requested = tokio::time::Instant::now() + WORKTREE_AUTO_CLEANUP_IDLE_DELAY;
-        if !schedule.send_if_modified(|current| {
-            if current.due.is_some_and(|due| due <= requested) {
-                return false;
-            }
-            current.generation = current.generation.wrapping_add(1);
-            current.due = Some(requested);
-            generation = current.generation;
-            true
-        }) {
+        let Ok(wake) = self.worktree_cleanup_wake.lock() else {
             return;
+        };
+        if wake.receiver_count() == 0 {
+            runtime.spawn(Self::run_worktree_cleanup(
+                self.worktrees.clone(),
+                self.store.clone(),
+                wake.subscribe(),
+            ));
         }
-        let worktrees = self.worktrees.clone();
-        let store = self.store.clone();
-        runtime.spawn(async move {
-            let mut empty_rounds = 0;
-            loop {
-                let due = {
-                    let current = updates.borrow_and_update();
-                    match current.due {
-                        Some(due) if current.generation == generation => due,
-                        _ => return,
-                    }
-                };
-                tokio::select! {
-                    biased;
-                    _ = updates.changed() => return,
-                    _ = tokio::time::sleep_until(due) => {}
-                }
-                if !schedule.send_if_modified(|current| {
-                    if current.generation != generation {
-                        return false;
-                    }
-                    current.due = None;
-                    true
-                }) {
+        wake.send_replace(());
+    }
+
+    async fn run_worktree_cleanup(
+        worktrees: WorktreeManager,
+        store: RuntimeWorkStore,
+        mut wake: watch::Receiver<()>,
+    ) {
+        let mut next_due = None;
+        loop {
+            let Some(due) = next_due else {
+                if wake.changed().await.is_err() {
                     return;
                 }
-
-                let worktrees = worktrees.clone();
-                let store = store.clone();
-                let result = tokio::task::spawn_blocking(move || {
-                    let tasks = store.list_task_summaries(true);
-                    let has_running_tasks = tasks.iter().any(|task| task.running);
-                    worktrees
-                        .prune_auto_batch(&tasks, &store)
-                        .map(|batch| (batch, has_running_tasks))
-                })
-                .await;
-                let delay = match result {
-                    Ok(Ok((batch, has_running_tasks))) => {
-                        let had_errors = !batch.errors.is_empty();
-                        for error in batch.errors {
-                            log_executor_event(
-                                "automatic worktree cleanup could not remove a candidate",
-                                &[("error", error)],
-                            );
-                        }
-                        if !batch.removed.is_empty() {
-                            empty_rounds = 0;
-                            WORKTREE_AUTO_CLEANUP_BATCH_DELAY
-                        } else if had_errors {
-                            WORKTREE_AUTO_CLEANUP_ERROR_DELAY
-                        } else if has_running_tasks
-                            && empty_rounds + 1 < WORKTREE_AUTO_CLEANUP_MAX_EMPTY_ROUNDS
-                        {
-                            empty_rounds += 1;
-                            WORKTREE_AUTO_CLEANUP_BATCH_DELAY
-                        } else if let Some(remaining) = batch.next_snapshot_expiration {
-                            empty_rounds = 0;
-                            remaining
-                        } else {
-                            return;
-                        }
-                    }
-                    Ok(Err(error)) => {
-                        log_executor_event(
-                            "automatic worktree cleanup failed",
-                            &[("error", error)],
-                        );
-                        WORKTREE_AUTO_CLEANUP_ERROR_DELAY
-                    }
-                    Err(error) => {
-                        log_executor_event(
-                            "automatic worktree cleanup worker failed",
-                            &[("error", error.to_string())],
-                        );
+                next_due = Some(tokio::time::Instant::now() + WORKTREE_AUTO_CLEANUP_IDLE_DELAY);
+                continue;
+            };
+            tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(due) => {}
+                result = wake.changed() => {
+                    if result.is_err() {
                         return;
                     }
-                };
-                if !schedule.send_if_modified(|current| {
-                    if current.generation != generation {
-                        return false;
-                    }
-                    current.due = Some(tokio::time::Instant::now() + delay);
-                    true
-                }) {
-                    return;
+                    let requested = tokio::time::Instant::now() + WORKTREE_AUTO_CLEANUP_IDLE_DELAY;
+                    next_due = Some(due.min(requested));
+                    continue;
                 }
             }
-        });
+
+            let worktrees = worktrees.clone();
+            let store = store.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let tasks = store.list_task_summaries(true);
+                worktrees.prune_auto_batch(&tasks, &store)
+            })
+            .await;
+            let delay = match result {
+                Ok(Ok(batch)) => {
+                    let had_errors = !batch.errors.is_empty();
+                    for error in batch.errors {
+                        log_executor_event(
+                            "automatic worktree cleanup could not remove a candidate",
+                            &[("error", error)],
+                        );
+                    }
+                    if !batch.removed.is_empty() {
+                        Some(WORKTREE_AUTO_CLEANUP_BATCH_DELAY)
+                    } else if had_errors {
+                        Some(WORKTREE_AUTO_CLEANUP_ERROR_DELAY)
+                    } else {
+                        batch.next_snapshot_expiration
+                    }
+                }
+                Ok(Err(error)) => {
+                    log_executor_event("automatic worktree cleanup failed", &[("error", error)]);
+                    Some(WORKTREE_AUTO_CLEANUP_ERROR_DELAY)
+                }
+                Err(error) => {
+                    log_executor_event(
+                        "automatic worktree cleanup worker failed",
+                        &[("error", error.to_string())],
+                    );
+                    return;
+                }
+            };
+            next_due = delay.map(|delay| tokio::time::Instant::now() + delay);
+        }
     }
 
     pub(super) async fn list_worktrees(&self) -> Result<Value, AppIpcError> {
