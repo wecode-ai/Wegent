@@ -27,7 +27,7 @@ const expectedCounts: Record<string, number> = {
   'tasks/claudecode-compaction.spec.ts': 4,
   'tasks/executor-workspace-recovery.spec.ts': 1,
   'tasks/pipeline-session-archive.spec.ts': 5,
-  'tasks/claude-background-lifecycle.spec.ts': 5,
+  'tasks/claude-background-lifecycle.spec.ts': 6,
   'tasks/provider-native-claudecode.spec.ts': 4,
   'tasks/shell-reference-cancel.spec.ts': 1,
   'collaboration/collaboration-agent-execution.spec.ts': 2,
@@ -170,6 +170,11 @@ describe('Executor scheduling boundaries', () => {
     expect(
       identities.has(
         'tasks/claude-background-lifecycle.spec.ts:cloud Claude registers downloadable artifacts before new and reused turns finish'
+      )
+    ).toBe(true)
+    expect(
+      identities.has(
+        'tasks/claude-background-lifecycle.spec.ts:cloud subscription binds before running tools and serves its report after executor cleanup'
       )
     ).toBe(true)
     expect(
