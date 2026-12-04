@@ -11,18 +11,30 @@ export interface KnowledgeLevelSource {
   key: string
   /** i18n key resolved with the global translation function. */
   labelKey: string
+  /** Optional list icon; pickers fall back to their default. */
+  icon?: LucideIcon
   /** Publication scopes whose binding rules allow this level. */
   allowedBy: KnowledgeScopeKey[]
 }
 
 let levelSources: KnowledgeLevelSource[] | null = null
+let allLabelKey: string | undefined
 
-export function registerKnowledgeLevelSources(sources: KnowledgeLevelSource[]): void {
+export function registerKnowledgeLevelSources(
+  sources: KnowledgeLevelSource[],
+  options: { allLabelKey?: string } = {}
+): void {
   levelSources = sources
+  allLabelKey = options.allLabelKey
 }
 
 export function getKnowledgeLevelSources(): KnowledgeLevelSource[] | null {
   return levelSources?.length ? levelSources : null
+}
+
+/** Label for the unfiltered entry when a deployment registers level sources. */
+export function getLevelAllLabelKey(): string | undefined {
+  return levelSources?.length ? allLabelKey : undefined
 }
 
 /** The level that stands for company-wide libraries, when a deployment defines one. */
@@ -33,3 +45,4 @@ export function getCompanyLevelSource(): KnowledgeLevelSource | undefined {
     ) ?? undefined
   )
 }
+import type { LucideIcon } from 'lucide-react'

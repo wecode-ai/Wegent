@@ -33,7 +33,19 @@ import {
   KnowledgeBaseCategoryFilter,
   type KnowledgeBaseCategory,
 } from '@/features/knowledge/document/components/KnowledgeBaseCategoryFilter'
-import { getKnowledgeLevelSources } from '@/features/knowledge/knowledgeLevelSources'
+import {
+  getKnowledgeLevelSources,
+  getLevelAllLabelKey,
+} from '@/features/knowledge/knowledgeLevelSources'
+import type { LucideIcon } from 'lucide-react'
+
+interface KnowledgeSourceRow {
+  key: KnowledgeSourceKey
+  label: string
+  count: number | null
+  icon: LucideIcon
+  dividerBefore?: boolean
+}
 import { useAdvancedKnowledgeMode } from '@/features/knowledge/document/hooks/useAdvancedKnowledgeMode'
 import { toKnowledgeBase } from '@/features/knowledge/document/navigation'
 import { useKnowledgeCatalog } from '@/features/knowledge/useKnowledgeCatalog'
@@ -764,20 +776,21 @@ export function KnowledgeSourcePicker({
     [boundKnowledgeBases]
   )
 
-  const sourceRows = useMemo(
+  const sourceRows = useMemo<KnowledgeSourceRow[]>(
     () => [
       {
         key: 'all' as KnowledgeSourceKey,
-        label: t('document.navigation.all'),
+        label: t(getLevelAllLabelKey() ?? 'document.navigation.all'),
         count: null,
         icon: Database,
       },
       ...(levelSources
-        ? levelSources.map(source => ({
+        ? levelSources.map((source, index) => ({
             key: source.key as KnowledgeSourceKey,
             label: t(source.labelKey),
             count: null,
-            icon: Database,
+            icon: source.icon ?? Database,
+            dividerBefore: index === 0,
           }))
         : [
             {
@@ -805,6 +818,7 @@ export function KnowledgeSourcePicker({
         label: tChat('dingtalkDocs.tabTitle'),
         count: 2,
         icon: MessageSquareText,
+        dividerBefore: Boolean(levelSources),
       },
       ...browseableExternalSources.map(source => ({
         key: `external:${source.providerId}` as KnowledgeSourceKey,
@@ -1700,20 +1714,22 @@ export function KnowledgeSourcePicker({
             className="max-h-[min(55dvh,24rem)] w-[var(--radix-popover-trigger-width)] overflow-y-auto p-1"
           >
             {sourceRows.map(row => (
-              <Button
-                type="button"
-                key={row.key}
-                variant="ghost"
-                className="min-h-11 w-full justify-start whitespace-normal text-left"
-                aria-current={currentSourceRow?.key === row.key ? 'true' : undefined}
-                data-testid={`knowledge-picker-mobile-source-${row.key}`}
-                onClick={() => {
-                  openSource(row.key)
-                  setSourceMenuOpen(false)
-                }}
-              >
-                {row.label}
-              </Button>
+              <React.Fragment key={row.key}>
+                {row.dividerBefore && <div aria-hidden className="my-1 border-t border-border" />}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="min-h-11 w-full justify-start whitespace-normal text-left"
+                  aria-current={currentSourceRow?.key === row.key ? 'true' : undefined}
+                  data-testid={`knowledge-picker-mobile-source-${row.key}`}
+                  onClick={() => {
+                    openSource(row.key)
+                    setSourceMenuOpen(false)
+                  }}
+                >
+                  {row.label}
+                </Button>
+              </React.Fragment>
             ))}
           </PopoverContent>
         )}
@@ -1736,6 +1752,9 @@ export function KnowledgeSourcePicker({
 
         return (
           <React.Fragment key={row.key}>
+            {row.dividerBefore && (
+              <div aria-hidden className="my-1 hidden border-t border-border lg:block" />
+            )}
             <button
               type="button"
               className={cn(
