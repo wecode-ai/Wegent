@@ -99,6 +99,49 @@ test(
   }
 )
 
+test(
+  'keeps the kill fallback until the whole POSIX process group exits',
+  { skip: process.platform === 'win32' },
+  async () => {
+    const shellCommand = 'trap "" TERM; sleep 60'
+    const leaderScript = [
+      "const { spawn } = require('node:child_process')",
+      'const child = spawn("sh", ["-c", ' +
+        JSON.stringify(shellCommand) +
+        '], { stdio: "ignore" })',
+      'child.unref()',
+    ].join('\n')
+    const child = spawn(process.execPath, ['-e', leaderScript], {
+      detached: true,
+      stdio: ['ignore', 'ignore', 'ignore'],
+    })
+    assert.ok(Number.isInteger(child.pid), 'The checkpoint test process must own a process group')
+
+    try {
+      await waitFor(() => processGroupAlive(child.pid), 'The process group did not start')
+      await new Promise((resolve, reject) => {
+        child.once('error', reject)
+        child.once('close', resolve)
+      })
+      assert.ok(processGroupAlive(child.pid), 'The descendant must outlive its leader')
+      process.kill(-child.pid, 'SIGTERM')
+      await new Promise(resolve => setTimeout(resolve, 100))
+      assert.ok(
+        processGroupAlive(child.pid),
+        'The descendant must survive SIGTERM to exercise SIGKILL'
+      )
+      process.kill(-child.pid, 'SIGKILL')
+      await waitFor(
+        () => !processGroupAlive(child.pid),
+        'The SIGKILL fallback did not clear the process group'
+      )
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      if (processGroupAlive(child.pid)) process.kill(-child.pid, 'SIGKILL')
+    }
+  }
+)
+
 test('rejects invalid watchdog budgets before starting a checkpoint', () => {
   for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
     assert.throws(() =>

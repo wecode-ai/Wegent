@@ -160,7 +160,21 @@ function runTaskFlow(args, env, label) {
         const killTimer = setTimeout(() => {
           signalCheckpointProcess(child, 'SIGKILL')
         }, CHECKPOINT_SIGNAL_GRACE_MS).unref?.()
-        child.once('close', () => clearTimeout(killTimer))
+        if (process.platform === 'win32') child.once('close', () => clearTimeout(killTimer))
+        else
+          child.once('close', () => {
+            const checkGroupExited = () => {
+              try {
+                process.kill(-child.pid, 0)
+              } catch (error) {
+                if (error.code !== 'ESRCH') throw error
+                clearTimeout(killTimer)
+                return
+              }
+              setTimeout(checkGroupExited, CHECKPOINT_SIGNAL_GRACE_MS).unref?.()
+            }
+            checkGroupExited()
+          })
       },
     })
     const forward = (chunk, destination, streamName) => {
