@@ -155,6 +155,11 @@ function StandInPrimaryProfileEditor({
   if (!dequal(baseline, original)) {
     setBaseline(original)
     if (dequal(draft, baseline)) setDraft(original)
+    else if (
+      dequal(draft.routineIssueDelegationRoles ?? [], baseline.routineIssueDelegationRoles ?? [])
+    ) {
+      setDraft({ ...draft, routineIssueDelegationRoles: original.routineIssueDelegationRoles })
+    }
   }
   const [view, setView] = useState<
     'main' | 'connections' | 'advanced' | StandInSettingsShortcut['id']

@@ -181,10 +181,10 @@ pub fn register_harness(route_scope: &str, mut upstream: LocalModelProxyUpstream
         .tokens_by_scope
         .get(route_scope)
         .filter(|token| {
-            registry
-                .routes
-                .get(*token)
-                .is_none_or(|route| route.gateway_credentials.is_none())
+            registry.routes.get(*token).is_none_or(|route| {
+                route.gateway_credentials.is_none()
+                    && !(route.active_references > 0 && route.require_text_only)
+            })
         })
         .cloned()
         .unwrap_or_else(|| {
@@ -557,6 +557,10 @@ pub fn register_codex_route(
                 .insert(route_scope.to_owned(), token.clone());
             token
         });
+    let require_text_only = registry
+        .routes
+        .get(&token)
+        .is_some_and(|route| route.active_references > 0 && route.require_text_only);
     let active_references = registry
         .routes
         .get(&token)
@@ -591,7 +595,7 @@ pub fn register_codex_route(
             gateway_credentials,
             vision_sidecar,
             text_only: false,
-            require_text_only: false,
+            require_text_only,
             history,
             thread_ids,
             last_routed_model,

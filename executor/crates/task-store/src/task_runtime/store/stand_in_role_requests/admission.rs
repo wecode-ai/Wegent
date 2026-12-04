@@ -30,7 +30,8 @@ fn check_cancellation(
 ) -> Result<(), TaskRuntimeError> {
     let ancestors = intent["roleDelegation"]["ancestors"].as_array();
     for (branch, row) in rows {
-        if row["cancelRequested"] != true || row["intent"]["sourceDevice"] != intent["sourceDevice"]
+        if (row["cancelRequested"] != true && row["cancelGroup"] != true)
+            || row["intent"]["sourceDevice"] != intent["sourceDevice"]
         {
             continue;
         }

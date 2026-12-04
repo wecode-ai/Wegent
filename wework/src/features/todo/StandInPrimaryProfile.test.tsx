@@ -59,7 +59,7 @@ function openPrimaryProfile(
   const onSave = vi
     .fn<(value: PersonalStandInSettings) => Promise<void>>()
     .mockResolvedValue(undefined)
-  render(
+  const profile = (value: PersonalStandInSettings) => (
     <AppPreferencesContext.Provider
       value={{
         preferences: { ...defaultAppPreferences, experimentalFeaturesEnabled: true },
@@ -67,7 +67,7 @@ function openPrimaryProfile(
       }}
     >
       <StandInPrimaryProfile
-        settings={settings}
+        settings={value}
         saving={false}
         error={null}
         onSave={onSave}
@@ -80,9 +80,12 @@ function openPrimaryProfile(
       />
     </AppPreferencesContext.Provider>
   )
+  const view = render(profile(settings))
   return {
     model,
     onSave,
+    settings,
+    refresh: (value: PersonalStandInSettings) => view.rerender(profile(value)),
     save: () => {
       fireEvent.click(screen.getByTestId('stand-in-primary-save'))
       return onSave.mock.calls[0]?.[0].primary
@@ -386,6 +389,28 @@ test('saves only explicitly selected routine specialist grants in the primary pr
   expect(option).toHaveAttribute('aria-checked', 'false')
   await user.click(option)
   expect(save()?.routineIssueDelegationRoles).toEqual(['default'])
+})
+
+test('an unrelated edit cannot restore a revoked routine specialist grant', async () => {
+  const user = userEvent.setup()
+  const { settings, refresh, save } = openPrimaryProfile(undefined, undefined, undefined, true)
+  refresh({
+    ...settings,
+    version: 2,
+    primary: { ...settings.primary!, routineIssueDelegationRoles: ['default'] },
+  })
+  await user.click(screen.getByTestId('stand-in-self-learning-toggle'))
+  refresh({
+    ...settings,
+    version: 3,
+    primary: { ...settings.primary!, routineIssueDelegationRoles: [] },
+  })
+  await user.click(screen.getByTestId('stand-in-primary-execution-toggle'))
+  expect(screen.getByTestId('stand-in-routine-delegate-default')).toHaveAttribute(
+    'aria-checked',
+    'false'
+  )
+  expect(save()?.routineIssueDelegationRoles ?? []).toEqual([])
 })
 
 test('turning on learning alone preserves the existing Ghost and private preferences', () => {

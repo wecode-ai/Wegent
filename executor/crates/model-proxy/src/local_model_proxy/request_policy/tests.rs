@@ -425,7 +425,9 @@ fn invalid_modes_cannot_select_the_direct_provider_path() {
 
 #[tokio::test]
 async fn passthrough_http_forwards_business_fields_and_raw_response_with_provider_auth() {
-    for (text_only, require_text_only) in [(false, false), (true, false), (true, true)] {
+    for (text_only, require_text_only) in
+        [(false, false), (true, false), (true, true), (false, false)]
+    {
         let captured = Arc::new(Mutex::new(None));
         let capture = Arc::clone(&captured);
         let raw_response =
@@ -448,12 +450,15 @@ async fn passthrough_http_forwards_business_fields_and_raw_response_with_provide
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let mut config = upstream("passthrough");
         config.base_url = format!("http://{address}");
-        let token = super::super::register("request-policy-http", config);
+        let token = super::super::register("request-policy-http", config.clone());
         if text_only {
             super::super::set_text_only(&token);
         }
         if require_text_only {
             super::super::require_text_only(&token).unwrap();
+            let concurrent = super::super::register("request-policy-http", config);
+            assert_eq!(concurrent, token);
+            super::super::unregister(&concurrent);
         }
         let mut headers = HeaderMap::new();
         headers.insert(

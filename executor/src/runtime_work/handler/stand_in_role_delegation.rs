@@ -47,6 +47,35 @@ pub(super) fn role_intent_matches_link(link: &RuntimeTaskLink, intent: &Value) -
 }
 
 impl RuntimeWorkRpcHandler {
+    async fn validate_routine_role_model(&self, role: &Value) -> Result<(), AppIpcError> {
+        let mut config = role.clone();
+        config
+            .as_object_mut()
+            .ok_or_else(denied)?
+            .remove("workspace");
+        let payload = self.prepare_stand_in_execution(
+            json!({"title":"Routine Issue model availability","message":"","origin":{"type":"stand_in_task","initiatedBy":"stand_in","userId":role["userId"]}}),
+            &config,
+        ).await?;
+        self.validate_routine_worker_route(&payload)
+    }
+
+    pub(super) fn validate_routine_worker_route(&self, payload: &Value) -> Result<(), AppIpcError> {
+        if payload["runtime"] != "codex" {
+            return Err(AppIpcError::new(
+                "role_unavailable",
+                "Routine Issue delegation requires a tool-free Codex role",
+            ));
+        }
+        let mut request = execution_request(payload).ok_or_else(denied)?;
+        self.resolve_local_model_reference(
+            &mut request,
+            runtime_task_id(payload).as_deref().unwrap_or_default(),
+        )?;
+        crate::agents::validate_routine_issue_model_route(&request)
+            .map_err(|error| AppIpcError::new("role_unavailable", error))
+    }
+
     pub(super) async fn validate_routine_issue_target(
         &self,
         store: &LocalTaskStore,
@@ -123,6 +152,12 @@ impl RuntimeWorkRpcHandler {
             let target = row["intent"]["roleId"].as_str().ok_or_else(denied)?;
             self.validate_routine_issue_target(&store, &actor, &settings, target, user)
                 .await?;
+            if let Some(role) = stand_in_identities(&settings)
+                .into_iter()
+                .find(|role| role["id"] == target && role["executionDeviceId"] == self.device_id)
+            {
+                self.validate_routine_role_model(&role).await?;
+            }
         }
         if role_request_is_retry(&row)
             && attempt
@@ -286,6 +321,24 @@ impl RuntimeWorkRpcHandler {
             let team = team_scope_id(&origin["conversationScope"])
                 .and_then(|id| stand_in_team(&settings, id))
                 .filter(|team| team.lead_id == actor_role);
+            let mut routine_availability = HashMap::new();
+            if routine_issue {
+                for role in &roles {
+                    let Some(id) = role["id"].as_str() else {
+                        continue;
+                    };
+                    if role["executionDeviceId"] == self.device_id {
+                        routine_availability.insert(
+                            id,
+                            json!(self.validate_routine_role_model(role).await.is_ok()),
+                        );
+                    } else {
+                        // The remote device owns its provider configuration. Its route
+                        // is checked there before any worker is created.
+                        routine_availability.insert(id, Value::Null);
+                    }
+                }
+            }
             let mut directory = json!({
                 "roles":roles.iter().filter(|role| role["id"] != "@primary"
                     && (team.is_none() || role["id"] != actor_role))
@@ -294,6 +347,9 @@ impl RuntimeWorkRpcHandler {
                         "enabled":role["enabled"],"deviceId":role["executionDeviceId"],
                         "available":role["enabled"] == true && (role["executionDeviceId"] == self.device_id
                             || self.require_runtime_connection().is_ok())});
+                    if routine_issue {
+                        entry["available"] = role["id"].as_str().and_then(|id| routine_availability.get(id)).cloned().unwrap_or(Value::Null);
+                    }
                     if let Some(duty) = role.get("teamDuty") {
                         entry["teamDuty"] = duty.clone();
                     }
@@ -337,6 +393,9 @@ impl RuntimeWorkRpcHandler {
             let issue = self
                 .validate_routine_issue_target(&store, &actor, &settings, role_id, identity.user)
                 .await?;
+            if role["executionDeviceId"] == self.device_id {
+                self.validate_routine_role_model(&role).await?;
+            }
             metadata["routineIssueOperation"] = json!(operation);
             Some(
                 json!({"roleId":role_id,"requestId":args["requestId"],"title":routine_issue_title(operation),"message":routine_issue_data(&issue)}),

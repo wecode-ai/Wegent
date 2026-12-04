@@ -1269,6 +1269,7 @@ export function TemporaryChatPanel({
                 address={address}
                 aliases={getUnambiguousWorkbenchDeviceAliases(state.devices)}
                 active={active}
+                readOnly={readOnly}
                 onOpenTask={onOpenRuntimeTask}
               />
             )}

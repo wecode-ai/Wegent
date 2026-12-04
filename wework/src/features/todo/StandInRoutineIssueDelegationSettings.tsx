@@ -16,6 +16,8 @@ export function StandInRoutineIssueDelegationSettings({
   onChange(value: string[]): void
 }) {
   const { t } = useTranslation('common')
+  const grantLimit = 64
+  const atLimit = value.length >= grantLimit
   const available = roles.filter(
     role => role.id !== sourceId && (role.enabled || value.includes(role.id))
   )
@@ -25,6 +27,11 @@ export function StandInRoutineIssueDelegationSettings({
       <p className="text-xs text-text-secondary">
         {t('standIn.workspace.routine_delegation_help')}
       </p>
+      {atLimit && (
+        <p className="text-xs text-text-secondary">
+          {t('standIn.workspace.routine_delegation_limit', { count: grantLimit })}
+        </p>
+      )}
       {available.map(role => (
         <label
           key={role.id}
@@ -33,11 +40,13 @@ export function StandInRoutineIssueDelegationSettings({
           <Checkbox
             data-testid={`stand-in-routine-delegate-${role.id}`}
             checked={value.includes(role.id)}
-            disabled={disabled}
+            disabled={disabled || (atLimit && !value.includes(role.id))}
             onCheckedChange={checked =>
               onChange(
                 checked === true
-                  ? [...new Set([...value, role.id])]
+                  ? atLimit
+                    ? value
+                    : [...new Set([...value, role.id])]
                   : value.filter(id => id !== role.id)
               )
             }

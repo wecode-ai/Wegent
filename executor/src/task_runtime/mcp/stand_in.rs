@@ -412,7 +412,7 @@ pub(super) fn tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
         tools.retain(|tool| tool["name"] != "delegate_role_task");
         for tool in &mut tools {
             match tool["name"].as_str() {
-                Some("list_delegate_roles") => tool["description"] = json!("List enabled specialists explicitly selected by the owner for administrative Issue work."),
+                Some("list_delegate_roles") => tool["description"] = json!("List enabled specialists explicitly selected by the owner for administrative Issue work. Availability is checked on the local device; null means the remote device must verify its own model route before starting."),
                 Some("list_role_tasks") => {
                     tool["description"] = json!("Read the status of routine assignments in the current Issue execution. Results return asynchronously.");
                     tool["inputSchema"] = json!({"type":"object","properties":{},"additionalProperties":false});

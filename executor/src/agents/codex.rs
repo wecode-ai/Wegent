@@ -7167,8 +7167,17 @@ fn codex_full_access_command_approval(request: &ExecutionRequest) -> Option<&str
     }
 }
 
+pub(crate) fn validate_routine_issue_model_route(request: &ExecutionRequest) -> Result<(), String> {
+    provider_routing::request_upstream(request)?
+        .map(|_| ())
+        .ok_or_else(|| "Routine Issue delegation requires a text-only model proxy route".to_owned())
+}
+
 fn codex_auto_approve_commands(request: &ExecutionRequest) -> bool {
-    codex_full_access_command_approval(request) == Some("automatic")
+    !external_work::assistant_issue(request)
+        && !external_work::routine_issue_worker(request)
+        && !external_work::git_work(request)
+        && codex_full_access_command_approval(request) == Some("automatic")
         && (request.stand_in_task_permissions.is_some()
             || stand_in_approval::native_reviewer(request).is_none())
 }

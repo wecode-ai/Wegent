@@ -516,6 +516,9 @@ impl RuntimeWorkRpcHandler {
             self.prepare_delegated_turn(args, id, config, delegation)
         })
         .await?;
+        if payload["origin"]["roleDelegation"]["routineIssueOperation"].is_string() {
+            self.validate_routine_worker_route(&payload)?;
+        }
         if attempt > 0
             && (args["followupRequestId"].is_string() || self.local_task_link(id).is_some())
         {

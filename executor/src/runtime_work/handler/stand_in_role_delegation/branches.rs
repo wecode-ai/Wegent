@@ -39,7 +39,7 @@ impl RuntimeWorkRpcHandler {
                 "prerequisiteTaskIds":intent["dependsOn"],
                 "taskAddress":metadata["taskAddress"],"status":status,
                 "attempt":metadata["attempt"].as_u64().unwrap_or(0),
-                "retryAllowed":metadata["cancelRequested"] != true && (intent["sourceRoute"].is_null()
+                "retryAllowed":metadata["cancelRequested"] != true && metadata["cancelGroup"] != true && (intent["sourceRoute"].is_null()
                     || metadata["resultStatus"] == "failed" || metadata["terminalError"].is_string()),
                 "cancelGroup":metadata["cancelGroup"] == true,
                 "errorCode":metadata["terminalError"]});
@@ -61,6 +61,7 @@ impl RuntimeWorkRpcHandler {
                         status == "failed"
                             && link.status == "failed"
                             && metadata["cancelRequested"] != true
+                            && metadata["cancelGroup"] != true
                     );
                     if status == "failed" {
                         row["errorCode"] = role_failure_error_code(&link);
