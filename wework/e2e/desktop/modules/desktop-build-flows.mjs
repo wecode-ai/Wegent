@@ -1563,12 +1563,14 @@ async function verifyCloudProjectFlow(
     control,
     composerSelector,
     prompt: CLOUD_TASK_PROMPT,
-    waitForModelRequest: () =>
-      withTimeout(
+    async submitAndReadRequest(submit) {
+      await submit()
+      return withTimeout(
         control.awaitScenarioRequestCount('cloud_initial', 2),
         DEFAULT_STEP_TIMEOUT_MS,
         'The real cloud executor did not complete its model tool loop'
-      ),
+      )
+    },
     async verifyRequest(request) {
       assert.equal(
         request.body?.model,

@@ -172,12 +172,17 @@ async function startProjectConversationTurn({
   scenario,
   waitForTaskRow,
   verifyRequest,
-  waitForModelRequest = () => control.awaitNextScenarioRequest(scenario, MODEL_REQUEST_TIMEOUT_MS),
+  submitAndReadRequest = async submit => {
+    const [request] = await Promise.all([
+      control.awaitNextScenarioRequest(scenario, MODEL_REQUEST_TIMEOUT_MS),
+      submit(),
+    ])
+    return request
+  },
 }) {
-  const [modelRequest] = await Promise.all([
-    waitForModelRequest(),
-    sendPrompt(control, composerSelector, prompt),
-  ])
+  const modelRequest = await submitAndReadRequest(() =>
+    sendPrompt(control, composerSelector, prompt)
+  )
   await verifyRequest?.(modelRequest)
   return { modelRequest, taskRowTestId: await waitForTaskRow() }
 }
