@@ -9,7 +9,34 @@ impl RuntimeWorkRpcHandler {
         context: &ControlContext,
         args: Value,
     ) -> Result<Value, AppIpcError> {
-        let mut intent = self.control_creation_intent(context, &args).await?;
+        let permissions = if context.assistant_creation_only() {
+            if args.as_object().is_some_and(|fields| {
+                fields.keys().any(|key| {
+                    !workbench_control::ASSISTANT_CHILD_CREATION_FIELDS.contains(&key.as_str())
+                })
+            }) {
+                return Err(AppIpcError::new(
+                    "invalid_creation_options",
+                    "Assistant children inherit their device, workspace, model and permissions",
+                ));
+            }
+            Some(self.assistant_child_permissions(context)?)
+        } else {
+            None
+        };
+        let request_key = args["request_key"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .map(|key| {
+                if permissions.is_some() {
+                    deterministic_task_id(&context.task_id, key)
+                } else {
+                    key.to_owned()
+                }
+            });
+        let mut intent = self
+            .control_creation_intent(context, &args, request_key.as_deref())
+            .await?;
         if let Some(selection) = super::super::creation::normalized_selection(&intent)? {
             intent["modelId"] = selection["modelName"].clone();
             intent["modelType"] = selection["modelType"].clone();
@@ -19,10 +46,6 @@ impl RuntimeWorkRpcHandler {
         let device = intent["deviceId"].as_str().unwrap().to_owned();
         let task = intent["taskId"].as_str().unwrap().to_owned();
         let backend_owned = device != self.device_id;
-        let request_key = args["request_key"]
-            .as_str()
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned);
         let fingerprint = creation_fingerprint(&device, &args);
         if let Some(key) = request_key.as_deref() {
             if let Some(existing) =
@@ -69,7 +92,17 @@ impl RuntimeWorkRpcHandler {
                         .await?;
                 }
                 let intent = self.compile_creation_intent(intent).await?;
-                self.create_task(intent).await
+                if permissions.is_some() {
+                    self.create_task_with_initial_permissions(
+                        intent,
+                        super::super::tasks::TaskStartInput::AssistantChild,
+                        permissions,
+                        None,
+                    )
+                    .await
+                } else {
+                    self.create_task(intent).await
+                }
             }
             .await
         };
@@ -160,6 +193,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         context: &ControlContext,
         args: &Value,
+        request_key: Option<&str>,
     ) -> Result<Value, AppIpcError> {
         let source = self.store.get_task(&context.task_id).ok_or_else(|| {
             AppIpcError::new("not_found", "Calling conversation no longer exists")
@@ -169,7 +203,7 @@ impl RuntimeWorkRpcHandler {
             intent.get("modelSelection").is_some() || intent.get("modelId").is_some();
         let device = string_field(&intent, "deviceId").unwrap_or_else(|| self.device_id.clone());
         let runtime = string_field(&intent, "runtime").unwrap_or_else(|| source.runtime.clone());
-        if args.get("project_space").is_none() {
+        if args.get("project_space").is_none() && !context.assistant_creation_only() {
             self.control_assert_device_available(context, &device)
                 .await?;
         }
@@ -183,11 +217,7 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
-        let task = match args
-            .get("request_key")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-        {
+        let task = match request_key {
             Some(key) => deterministic_task_id(&device, key),
             None => format!("runtime-{}", uuid::Uuid::new_v4()),
         };
@@ -226,6 +256,22 @@ impl RuntimeWorkRpcHandler {
         } else {
             creation_identity(&context.request)
         };
+        if context.assistant_creation_only() {
+            let user = &context.request.extra["user_id"];
+            let model_config = request.model_config;
+            request = creation_identity(&context.request);
+            request.model_config = model_config;
+            request.extra.insert(
+                "standInDelegation".into(),
+                json!({
+                    "userId": user, "sourceTaskId": context.task_id, "askBeforeAct": true,
+                }),
+            );
+            intent["origin"] = json!({
+                "type": "stand_in_task", "initiatedBy": "stand_in", "standInId": "@primary",
+                "deviceId": self.device_id, "userId": user, "sourceTaskId": context.task_id, "askBeforeAct": true,
+            });
+        }
         if let Some(selection) = default_selection {
             intent["modelSelection"] = selection;
         }

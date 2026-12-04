@@ -349,6 +349,7 @@ export function createDesktopScenario({
         language: 'zh-CN',
       })
       const initial = await rpc('runtime.stand_in.personal.get', { userId })
+      const primaryPermissions = { permissionMode: 'full-access', commandApproval: 'automatic' }
       const original = await rpc('runtime.stand_in.personal.save', {
         userId,
         settings: {
@@ -356,6 +357,7 @@ export function createDesktopScenario({
           primary: {
             ...initial.primary,
             enabled: true,
+            taskPermissions: primaryPermissions,
             prompt: initial.primary?.prompt ?? '',
             preferences: initial.primary?.preferences ?? '',
           },
@@ -606,6 +608,8 @@ export function createDesktopScenario({
       await captureScreenshot(control, '08-cross-device-prerequisite-retry-result.png', ROOT)
       await remoteFollowup.verify({
         remote,
+        permissions: primaryPermissions,
+        timeoutMs: modelResponseTimeoutMs,
         async send(value) {
           await control.command('fill', input, { value })
           await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)

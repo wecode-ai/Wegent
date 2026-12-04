@@ -1896,15 +1896,16 @@ impl RuntimeWorkRpcHandler {
         let use_saved_stand_in_permissions = permission_source
             != StandInPermissionSource::SourcePolicy
             && !turn.request.extra.contains_key("resource_event_keys");
-        let (saved_permissions, private_chat, owner_issue_turn) = if use_saved_stand_in_permissions
-        {
-            let direct_issue_turn = permission_source == StandInPermissionSource::OwnerTurn
-                && !super::automatic_turns::is_automatic_input(&turn.request)
-                && !turn.request.extra.contains_key("standInSchedule")
-                && turn.send_payload.as_ref().is_some_and(|payload| {
-                    payload["source"]["source"] != "im" && payload.get("issueCommentId").is_none()
-                });
-            let (saved, private, issue, issue_origin) = self
+        let (saved_permissions, assistant_child_creation, private_chat, owner_issue_turn) =
+            if use_saved_stand_in_permissions {
+                let direct_issue_turn = permission_source == StandInPermissionSource::OwnerTurn
+                    && !super::automatic_turns::is_automatic_input(&turn.request)
+                    && !turn.request.extra.contains_key("standInSchedule")
+                    && turn.send_payload.as_ref().is_some_and(|payload| {
+                        payload["source"]["source"] != "im"
+                            && payload.get("issueCommentId").is_none()
+                    });
+                let (saved, child_creation, private, issue, issue_origin) = self
                 .store
                 .read_task(&turn.local_task_id, |link| {
                     let origin = &link.runtime_handle["origin"];
@@ -1918,6 +1919,11 @@ impl RuntimeWorkRpcHandler {
                         .flatten();
                     (
                         saved,
+                        saved.is_some()
+                            && turn.request.extra.get("origin") == Some(origin)
+                            && super::super::stand_in_task_permissions::assistant_child_creation_allowed(
+                                link, &self.device_id,
+                            ),
                         super::super::util::runtime_origin(&link.runtime_handle)
                             .is_some_and(super::super::util::private_stand_in_chat),
                         issue,
@@ -1925,18 +1931,24 @@ impl RuntimeWorkRpcHandler {
                     )
                 })
                 .unwrap_or_default();
-            let permissions = if issue {
-                issue_origin.and_then(|origin| {
-                    self.resolve_issue_permissions(&turn.local_task_id, &origin, saved)?
-                        .grant
-                })
+                let permissions = if issue {
+                    issue_origin.and_then(|origin| {
+                        self.resolve_issue_permissions(&turn.local_task_id, &origin, saved)?
+                            .grant
+                    })
+                } else {
+                    saved
+                };
+                (
+                    permissions,
+                    child_creation,
+                    private,
+                    issue && permissions.is_some(),
+                )
             } else {
-                saved
+                (None, false, false, false)
             };
-            (permissions, private, issue && permissions.is_some())
-        } else {
-            (None, false, false)
-        };
+        turn.request.assistant_child_creation = assistant_child_creation;
         turn.request.stand_in_task_permissions = saved_permissions;
         turn.request.owner_stand_in_issue_turn = owner_issue_turn;
         turn.request.owner_stand_in_chat = private_chat

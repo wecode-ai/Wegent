@@ -304,12 +304,15 @@ impl RuntimeWorkRpcHandler {
                 }
                 let root_turn =
                     !route_nested && is_root_codex_turn_event(codex_notification(&message).params);
-                // Native Goal turns and their children may outlive the local execution listener.
-                if stop_requested.is_none()
-                    && (root_turn || route_nested)
+                // The root execution listener handles only its own thread. Child
+                // approvals go through this router even while that listener is active.
+                let routes_command_approval = method == "item/commandExecution/requestApproval"
+                    && stop_requested != Some(true)
+                    && (route_nested || (root_turn && stop_requested.is_none()));
+                if routes_command_approval
                     && self
                         .codex_app_server
-                        .answer_detached_command_approval(&route_request, &message)
+                        .answer_routed_command_approval(&route_request, &message)
                 {
                     return;
                 }

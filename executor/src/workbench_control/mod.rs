@@ -23,6 +23,7 @@ mod output_schema;
 pub(crate) mod read_budget;
 pub(crate) use catalog::{capabilities, validate_arguments};
 
+pub(crate) const ASSISTANT_CHILD_CREATION_FIELDS: &[&str] = &["message", "title", "request_key"];
 pub(crate) const SERVER_NAME: &str = "wework_control";
 pub(crate) const INSTRUCTIONS: &str = concat!(
     "Wework control routing:\n",
@@ -86,7 +87,7 @@ impl std::fmt::Debug for ControlContext {
 impl ControlContext {
     pub fn from_request(request: &ExecutionRequest) -> Option<Self> {
         // Restricted executions retain their own managed tools and approval boundaries.
-        if restricted_request(request) {
+        if restricted_request(request) && !assistant_creation_request(request) {
             return None;
         }
         let (device_id, task_id) = Self::address(request)?;
@@ -129,11 +130,55 @@ impl ControlContext {
         })
     }
 
+    pub(crate) fn assistant_creation_only(&self) -> bool {
+        assistant_creation_request(&self.request)
+    }
+
     pub fn matches_request(&self) -> bool {
-        !restricted_request(&self.request)
+        (!restricted_request(&self.request) || self.assistant_creation_only())
             && Self::address(&self.request)
                 == Some((self.device_id.as_str(), self.task_id.as_str()))
     }
+}
+
+/// Recognize either the direct remote owner delegation or an admitted descendant.
+pub(crate) fn is_assistant_creation_delegation(
+    origin: &Value,
+    delegation: &Value,
+    admitted_child: bool,
+) -> bool {
+    origin["type"] == "stand_in_task"
+        && origin["initiatedBy"] == "stand_in"
+        && origin["standInId"] == "@primary"
+        && origin["sourceTaskId"].is_string()
+        && origin["sourceTaskId"] == delegation["sourceTaskId"]
+        && origin["userId"].is_i64()
+        && origin["userId"] == delegation["userId"]
+        && origin["roleDelegation"] == delegation["roleDelegation"]
+        && if admitted_child {
+            origin["roleDelegation"].is_null() && origin["sourceDeviceId"].is_null()
+        } else {
+            origin["sourceDeviceId"].is_string()
+                && origin["sourceDeviceId"] == delegation["sourceDeviceId"]
+                && origin["roleDelegation"]["roles"] == json!(["@owner", "@primary"])
+                && origin["roleDelegation"]["team"].is_null()
+        }
+        && delegation["sourceMessageId"].is_null()
+        && origin["cloudProjectId"].is_null()
+        && origin["loopItemId"].is_null()
+        && origin["workId"].is_null()
+        && origin["sourceProvider"].is_null()
+        && origin_restriction(Some(origin)).is_none()
+}
+
+fn assistant_creation_request(request: &ExecutionRequest) -> bool {
+    request.assistant_child_creation
+        && request.stand_in_task_permissions.is_some()
+        && !request.extra.contains_key("resource_event_keys")
+        && request
+            .extra
+            .get("origin")
+            .is_some_and(|origin| request.extra.get("user_id") == origin.get("userId"))
 }
 
 pub(crate) fn restricted_request(request: &ExecutionRequest) -> bool {
@@ -282,6 +327,12 @@ pub(crate) async fn call(context: &ControlContext, name: &str, mut arguments: Va
                 "Personal Wework control is unavailable to delegated runs",
             ));
         }
+        if context.assistant_creation_only() && name != "create_conversation" {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "This assistant task can only create a child conversation",
+            ));
+        }
         if name == "list_capabilities" {
             return Ok(json!({"capabilities": capabilities()}));
         }
@@ -351,6 +402,20 @@ pub(crate) async fn call(context: &ControlContext, name: &str, mut arguments: Va
             json!({"content": [{"type": "text", "text": json!({"code": error.code, "error": error.message}).to_string()}], "isError": true})
         }
     }
+}
+
+pub(crate) fn assistant_child_creation_tools() -> Vec<Value> {
+    let mut tool = capabilities()
+        .iter()
+        .find(|tool| tool["name"] == "create_conversation")
+        .expect("registered creation capability")
+        .clone();
+    tool["description"] = json!("Create a child conversation on this device with the current task's workspace, model and permissions.");
+    tool["inputSchema"]["properties"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|key, _| ASSISTANT_CHILD_CREATION_FIELDS.contains(&key.as_str()));
+    vec![tool]
 }
 
 pub(crate) fn tools() -> Vec<Value> {

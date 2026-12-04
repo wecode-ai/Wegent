@@ -5,6 +5,7 @@ use super::super::stand_in_role_dependencies::with_prerequisite_results;
 use super::super::stand_in_role_results::matches_role_reply;
 use super::super::stand_in_tasks::required;
 use super::*;
+use serde::Deserialize;
 
 impl RuntimeWorkRpcHandler {
     pub(in crate::runtime_work::handler) async fn flush_remote_stand_in_role_requests(
@@ -242,14 +243,14 @@ impl RuntimeWorkRpcHandler {
                 id,
                 &role,
                 delegation,
-                Some(
-                    if primary_task || intent["roleDelegation"]["routineIssueOperation"].is_string()
-                    {
-                        StandInTaskPermissions::default()
-                    } else {
-                        StandInTaskPermissions::from_role(&role)
-                    },
-                ),
+                Some(if primary_task {
+                    StandInTaskPermissions::deserialize(&intent["taskPermissions"])
+                        .unwrap_or_default()
+                } else if intent["roleDelegation"]["routineIssueOperation"].is_string() {
+                    StandInTaskPermissions::default()
+                } else {
+                    StandInTaskPermissions::from_role(&role)
+                }),
                 None,
             )
             .await?;

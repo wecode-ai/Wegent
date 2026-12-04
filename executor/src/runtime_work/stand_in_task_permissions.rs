@@ -6,6 +6,20 @@ use super::response::RuntimeTaskLink;
 use super::util::{is_codex_runtime, runtime_origin};
 
 pub(super) const TASK_PERMISSIONS: &str = "taskPermissions";
+pub(super) const ASSISTANT_CHILD_CREATION: &str = "assistantChildCreation";
+
+pub(super) fn assistant_child_creation_allowed(link: &RuntimeTaskLink, device: &str) -> bool {
+    let handle = &link.runtime_handle;
+    let origin = &handle["origin"];
+    let delegation = &handle["executionRequest"]["standInDelegation"];
+    origin["deviceId"] == device
+        && !matches!(link.status.as_str(), "archived" | "cancelled")
+        && crate::workbench_control::is_assistant_creation_delegation(
+            origin,
+            delegation,
+            handle[ASSISTANT_CHILD_CREATION] == true,
+        )
+}
 
 pub(super) fn task_permissions(link: &RuntimeTaskLink) -> Option<StandInTaskPermissions> {
     let handle = &link.runtime_handle;

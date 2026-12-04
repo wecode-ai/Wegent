@@ -103,11 +103,15 @@ impl RuntimeWorkRpcHandler {
         let root = required(&metadata, "root")?;
         let owner = &actor.runtime_handle["executionRequest"]
             [super::super::stand_in_proposal_continuations::OWNER];
+        let settings = store
+            .personal_stand_in(identity.user, &self.device_id)
+            .map_err(super::stand_in::settings_error)?;
+        let permissions = StandInTaskPermissions::from_role(&settings["primary"]);
         let intent = json!({
             "sourceDevice":self.device_id,"sourceTaskId":identity.task_id,"sourceRoute":self.cloud_device_id()?,
             "backendUrl":connection.backend_url,"targetDevice":device,"ownerRequest":owner,"userId":identity.user,"roleId":"@primary","roleName":"Assistant",
             "requestId":request_id,"title":required(args,"title")?,"message":required(args,"message")?,
-            "roleDelegation":metadata,"execution":args["execution"]
+            "roleDelegation":metadata,"execution":args["execution"],"taskPermissions":permissions
         });
         let reservation = self
             .with_current_delegation_command(actor, caller_command, false, || {

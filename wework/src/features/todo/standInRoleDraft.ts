@@ -1,4 +1,8 @@
 import {
+  DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE,
+  DEFAULT_RUNTIME_PERMISSION_MODE,
+} from '@wegent/chat-core/runtime-permission'
+import {
   newStandInRole,
   type PersonalStandInSettings,
   type StandInProjectRef,
@@ -16,7 +20,10 @@ export function createStandInRoleDraft(
 ) {
   const role = newStandInRole(current.executionDeviceId)
   role.enabled = true
-  role.taskPermissions = { permissionMode: 'full-access' }
+  role.taskPermissions = {
+    permissionMode: DEFAULT_RUNTIME_PERMISSION_MODE,
+    commandApproval: DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE,
+  }
   if (request.project) {
     role.name = request.projectRoleName ?? ''
     role.collaboration = {

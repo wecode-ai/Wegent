@@ -33,6 +33,7 @@ pub(super) enum TaskStartInput {
     Owner,
     Activity,
     PersonalControl,
+    AssistantChild,
     Other,
 }
 
@@ -859,6 +860,10 @@ impl RuntimeWorkRpcHandler {
         {
             link.runtime_handle["personalRuntimeControl"] = json!(true);
         }
+        if matches!(input, TaskStartInput::AssistantChild) {
+            link.runtime_handle
+                [super::super::stand_in_task_permissions::ASSISTANT_CHILD_CREATION] = json!(true);
+        }
         store_runtime_execution_request(&mut link.runtime_handle, &request);
         apply_runtime_profile_handle(&mut link.runtime_handle, &payload);
         if is_codex_runtime(&runtime) {
@@ -966,8 +971,9 @@ impl RuntimeWorkRpcHandler {
             if owner_request.is_some_and(|actor| !self.has_current_stand_in_owner_request(actor)) {
                 return Err(super::stand_in_role_delegation::denied());
             }
-            if link.runtime_handle["origin"]["type"] == "stand_in_task"
-                && link.runtime_handle["origin"]["roleDelegation"].is_object()
+            if matches!(input, TaskStartInput::AssistantChild)
+                || (link.runtime_handle["origin"]["type"] == "stand_in_task"
+                    && link.runtime_handle["origin"]["roleDelegation"].is_object())
             {
                 let link = self.store.try_upsert_task(link).map_err(|error| {
                     log_executor_event(

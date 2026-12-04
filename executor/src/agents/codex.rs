@@ -1093,7 +1093,7 @@ impl CodexAppServerClient {
             .await
     }
 
-    pub(crate) fn answer_detached_command_approval(
+    pub(crate) fn answer_routed_command_approval(
         &self,
         request: &ExecutionRequest,
         message: &CodexNotification,

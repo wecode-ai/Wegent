@@ -7,25 +7,59 @@ import {
   selectTool,
 } from './response-protocol.mjs'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
+import { until } from './plugin-regression-fixture.mjs'
+import { runtimeTranscriptBlocks } from './runtime-transcript-evidence.mjs'
 
-const first = '在云机器上执行 pwd，告诉我工作目录。'
+const first = '在云机器上执行 pwd，告诉我工作目录，并用 wework_control 创建子任务，让它继续创建孙任务。'
 const next = '再帮我执行下 ls。'
 const firstWork = 'REMOTE_FOLLOWUP_WORK_PWD'
 const nextWork = 'REMOTE_FOLLOWUP_WORK_LS'
+const childWork = 'REMOTE_FOLLOWUP_CONTROL_CHILD_WORK'
+const childDone = 'REMOTE_FOLLOWUP_CONTROL_CHILD_DONE'
+const childCall = 'remote-control-child'
+const grandchildWork = 'REMOTE_FOLLOWUP_CONTROL_GRANDCHILD_WORK'
+const grandchildDone = 'REMOTE_FOLLOWUP_CONTROL_GRANDCHILD_DONE'
 const firstDone = 'REMOTE_FOLLOWUP_PWD_DONE'
 const nextDone = 'REMOTE_FOLLOWUP_LS_DONE'
 
 /** Drive two real turns and compare the execution address and native thread. */
 export function standInRemoteFollowup(deviceId) {
   let taskId
+  let childTaskId
+  let grandchildTaskId
   let workingDirectory
   let completed = 0
+
+  function createChild(body, message) {
+    if (!requestContainsToolOutput(body, childCall)) {
+      const { events } = mcpToolRequestEvents(body, {
+        toolName: 'create_conversation',
+        directToolName: 'mcp__wework_control__create_conversation',
+        argumentsValue: { message, request_key: childCall },
+        toolCallId: childCall,
+        searchCallId: `${childCall}-search`,
+      })
+      return { events }
+    }
+    const receipt = JSON.parse(readMcpToolOutput(body, childCall))
+    assert.equal(receipt.accepted, true, JSON.stringify(receipt))
+    assert.equal(receipt.device_id, deviceId)
+    assert.ok(receipt.taskId)
+    return { id: receipt.taskId }
+  }
 
   function model(body, latest) {
     if (latest.includes('An assistant task on the selected device has finished.')) {
       if (!taskId || !latest.includes(taskId)) return null
       assert.match(latest, /REMOTE_FOLLOWUP_(PWD|LS)_DONE/)
       return [assistantMessage(latest.includes(nextDone) ? nextDone : firstDone)]
+    }
+    if (latest.includes(grandchildWork)) return [assistantMessage(grandchildDone)]
+    if (latest.includes(childWork)) {
+      const created = createChild(body, grandchildWork)
+      if (created.events) return created.events
+      grandchildTaskId = created.id
+      return [assistantMessage(childDone)]
     }
     if (latest.includes(firstWork) || latest.includes(nextWork)) {
       const followup = latest.includes(nextWork)
@@ -42,6 +76,14 @@ export function standInRemoteFollowup(deviceId) {
       assert.ok(directory, 'The native shell must return its current directory')
       if (followup) assert.equal(directory, workingDirectory, 'ls must run in the original cwd')
       else workingDirectory = directory
+      if (!followup) {
+        const created = createChild(
+          body,
+          `${childWork}\nUse wework_control to create a grandchild conversation on this device.`
+        )
+        if (created.events) return created.events
+        childTaskId = created.id
+      }
       completed++
       return [assistantMessage(followup ? nextDone : firstDone)]
     }
@@ -80,17 +122,80 @@ export function standInRemoteFollowup(deviceId) {
 
   return {
     model,
-    async verify({ send, waitForReply, remote }) {
+    async verify({ send, waitForReply, remote, permissions, timeoutMs }) {
       const read = async () => (await remote('runtime.tasks.get', { taskId })).task
       const catalog = await remote('runtime.runner.catalog', {})
       assert.ok(
         catalog.models.some(model => model.runtime === 'codex' && model.is_default),
         'The cloud executor must have a native default to exercise model priority'
       )
+      const approveCreation = async (getTaskId, failureMessage) => {
+        const pending = await until(
+          async () => {
+            const taskId = getTaskId()
+            if (!taskId) return undefined
+            const transcript = await remote('runtime.tasks.transcript', { taskId })
+            return runtimeTranscriptBlocks(transcript)
+              .map(block => block.render_payload)
+              .find(payload =>
+                payload?.interactionStatus === 'pending' &&
+                payload.questions?.some(question =>
+                  question.id.startsWith('mcp_tool_call_approval_') &&
+                  question.question.includes('create_conversation')
+                )
+              )
+          },
+          Boolean,
+          failureMessage,
+          timeoutMs
+        )
+        const approval = pending.questions.find(question =>
+          question.question.includes('create_conversation')
+        )
+        assert.ok(approval.options.some(option => option.label === 'Allow'))
+        const confirmed = await remote('runtime.tasks.send', {
+          taskId: getTaskId(),
+          requestUserInputResponse: {
+            requestId: pending.requestId,
+            itemId: pending.itemId,
+            interactionScope: pending.interactionScope,
+            answers: { [approval.id]: { answers: ['Allow'] } },
+          },
+        })
+        assert.equal(confirmed.accepted, true, JSON.stringify(confirmed))
+      }
       await send(first)
+      await approveCreation(
+        () => taskId,
+        'The cloud task must request native confirmation to create its child'
+      )
+      await approveCreation(
+        () => childTaskId,
+        'The child task must request native confirmation to create its own child'
+      )
       await waitForReply(firstDone)
       const original = await read()
       assert.equal(original.status, 'done')
+      assert.deepEqual(original.runtimeHandle.taskPermissions, permissions)
+      const verifyDescendant = async (descendantId, parentId, completion) => {
+        const { task } = await until(
+          () => remote('runtime.tasks.get', { taskId: descendantId }),
+          result => result.task?.status === 'done',
+          `Cloud task ${descendantId} must complete`,
+          timeoutMs
+        )
+        assert.equal(task.runtimeHandle.origin.sourceTaskId, parentId)
+        assert.deepEqual(task.runtimeHandle.taskPermissions, permissions)
+        assert.equal(task.workspacePath, original.workspacePath)
+        const transcript = await remote('runtime.tasks.transcript', { taskId: descendantId })
+        assert.ok(
+          transcript.messages.some(
+            message => message.role === 'assistant' && message.content === completion
+          )
+        )
+      }
+      await verifyDescendant(childTaskId, taskId, childDone)
+      await verifyDescendant(grandchildTaskId, childTaskId, grandchildDone)
       assert.ok(original.threadId, 'The first cloud shell turn must persist a thread')
       assert.ok(
         ['user', 'group', 'public'].includes(original.runtimeHandle.modelSelection?.modelType),
