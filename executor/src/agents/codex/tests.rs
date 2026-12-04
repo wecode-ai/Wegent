@@ -782,6 +782,13 @@ async fn terminating_shared_app_servers_releases_every_registered_process() {
     let shutdown = registry.terminate();
     tokio::pin!(shutdown);
     assert!(futures_util::poll!(&mut shutdown).is_pending());
+    assert_shutdown_prevents_native_start(
+        &registry,
+        &binary,
+        root.path().join("during-shutdown"),
+        false,
+    )
+    .await;
     drop(startup_owner);
 
     let terminated = timeout(Duration::from_secs(2), shutdown)
@@ -1495,7 +1502,8 @@ fn codex_windows_file_holder() {
 #[tokio::test]
 async fn stopping_codex_releases_file_held_by_mcp_after_app_server_exit() {
     let root = tempfile::tempdir().unwrap();
-    let (mut child, relays, pids) = windows_file_holding_descendants(root.path(), None).await;
+    let (mut child, relays, pids) =
+        windows_file_holding_descendants(root.path(), None, false).await;
 
     child.kill().await.unwrap();
     for (relay, pid) in relays.iter().zip(pids) {
@@ -1521,9 +1529,12 @@ async fn stopping_a_dropped_codex_retains_auth_until_its_native_descendants_exit
         .open(&ownership)
         .unwrap();
     lease.try_lock_exclusive().unwrap();
-    let (mut child, relays, pids) =
-        windows_file_holding_descendants(root.path(), Some(crate::file_lease::FileLease(lease)))
-            .await;
+    let (mut child, relays, pids) = windows_file_holding_descendants(
+        root.path(),
+        Some(crate::file_lease::FileLease(lease)),
+        false,
+    )
+    .await;
     let probe = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -1555,12 +1566,14 @@ async fn stopping_a_dropped_codex_retains_auth_until_its_native_descendants_exit
             panic!("Home ownership was released while tool PID {pid} still held its file: {error}");
         });
     }
+    assert_failed_reap_releases_job_but_quarantines_resources().await;
 }
 
 #[cfg(windows)]
 async fn windows_file_holding_descendants(
     root: &Path,
     lease: Option<crate::file_lease::FileLease>,
+    failed_reap: bool,
 ) -> (CodexAppServerChild, [PathBuf; 2], [u32; 2]) {
     let relays = ["relay-a.exe", "relay-b.exe"].map(|file| root.join(file));
     for relay in &relays {
@@ -1573,9 +1586,12 @@ async fn windows_file_holding_descendants(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut child = CodexAppServerChild::spawn(&mut command, lease)
-        .await
-        .unwrap();
+    let mut child = if failed_reap {
+        CodexAppServerChild::spawn_for_failed_reap_test(&mut command, lease).await
+    } else {
+        CodexAppServerChild::spawn(&mut command, lease).await
+    }
+    .unwrap();
     let status = timeout(Duration::from_secs(5), child.wait())
         .await
         .unwrap()
@@ -1607,6 +1623,81 @@ async fn windows_file_holding_descendants(
     }
 
     (child, relays, pids)
+}
+
+#[cfg(windows)]
+async fn assert_failed_reap_releases_job_but_quarantines_resources() {
+    use fs2::FileExt;
+
+    let _environment = environment::LaunchEnvironment::new();
+    let root = tempfile::tempdir().unwrap();
+    let ownership = root.path().join("ownership.lock");
+    let lease = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&ownership)
+        .unwrap();
+    lease.try_lock_exclusive().unwrap();
+    let probe = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&ownership)
+        .unwrap();
+    let (mut child, relays, pids) = windows_file_holding_descendants(
+        root.path(),
+        Some(crate::file_lease::FileLease(lease)),
+        true,
+    )
+    .await;
+    let exporter = root.path().join("catalog.cmd");
+    fs::write(
+        &exporter,
+        format!(
+            "@echo off\r\necho {}\r\n",
+            crate::test_env::CODEX_BUNDLED_CATALOG
+        ),
+    )
+    .unwrap();
+    let catalog = timeout(
+        Duration::from_secs(2),
+        codex_model_catalog::prepare_process_catalog(exporter.to_str().unwrap(), root.path()),
+    )
+    .await
+    .expect("The failure fixture must prepare its real process catalog")
+    .unwrap()
+    .unwrap();
+    let catalog_path = catalog.path().to_owned();
+    child.hold_catalog(Some(catalog));
+
+    child.retain_failed_reap_for_test();
+
+    assert!(
+        probe.try_lock_exclusive().is_err(),
+        "Failed cleanup released Home ownership"
+    );
+    assert!(
+        catalog_path.exists(),
+        "Failed cleanup deleted the native process catalog"
+    );
+    for (relay, pid) in relays.iter().zip(pids) {
+        timeout(Duration::from_secs(5), async {
+            while fs::remove_file(relay).is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("Closing the failed Job did not release tool PID {pid}"));
+    }
+    assert!(
+        probe.try_lock_exclusive().is_err(),
+        "A missing exit proof must keep Home ownership quarantined"
+    );
+    assert!(
+        catalog_path.exists(),
+        "A missing exit proof must keep the catalog quarantined"
+    );
 }
 
 #[cfg(windows)]

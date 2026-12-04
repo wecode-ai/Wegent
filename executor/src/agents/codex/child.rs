@@ -316,11 +316,53 @@ fn reap(state: ReapState) {
 }
 
 #[cfg(windows)]
-fn retain_unconfirmed_reap(resources: ReapResources, event: &str, error: std::io::Error) {
+fn retain_unconfirmed_reap(mut resources: ReapResources, event: &str, error: std::io::Error) {
     wegent_runtime_logging::log_executor_event(event, &[("error", error.to_string())]);
     // Missing exit proof must not release Home ownership or the process catalog.
     resources.completion.fail();
+    // Closing the Job still requests cleanup without treating it as exit proof.
+    drop(std::mem::replace(
+        &mut resources.tree,
+        ProcessTreeGuard::new(None),
+    ));
     std::mem::forget(resources);
+}
+
+#[cfg(all(test, windows))]
+fn failed_reap_test_registry() -> &'static reaper_registry::ReaperRegistry {
+    static REGISTRY: std::sync::OnceLock<reaper_registry::ReaperRegistry> =
+        std::sync::OnceLock::new();
+    REGISTRY.get_or_init(Default::default)
+}
+
+#[cfg(all(test, windows))]
+impl CodexAppServerChild {
+    pub(super) async fn spawn_for_failed_reap_test(
+        command: &mut Command,
+        auth_lease: Option<FileLease>,
+    ) -> std::io::Result<Self> {
+        Self::spawn_in_registry(command, auth_lease, failed_reap_test_registry()).await
+    }
+
+    pub(super) fn retain_failed_reap_for_test(mut self) {
+        let resources = ReapResources {
+            child: self.child.take().unwrap(),
+            tree: std::mem::replace(&mut self.tree, ProcessTreeGuard::new(None)),
+            _auth_lease: self.auth_lease.take(),
+            _catalog: self.catalog.take(),
+            reaper_gate: self.reaper_gate.take(),
+            completion: self.completion.take().unwrap(),
+        };
+        retain_unconfirmed_reap(
+            resources,
+            "codex process cleanup failure fixture",
+            std::io::Error::other("injected cleanup failure"),
+        );
+        assert!(failed_reap_test_registry()
+            .wait(Duration::ZERO)
+            .unwrap_err()
+            .contains("Could not confirm"));
+    }
 }
 
 #[cfg(test)]
