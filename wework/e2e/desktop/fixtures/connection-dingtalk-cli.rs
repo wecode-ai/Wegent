@@ -143,21 +143,24 @@ fn main() {
             (r#"{"status":"ok"}"#, 0)
         }
         ["version", "--format", "json"] => (r#"{"version":"1.0.58"}"#, 0),
-        ["auth", "status", ..] => (
-            match option(&arguments, "--profile") {
-                _ if auth_state() == EXPIRED => {
-                    r#"{"success":true,"authenticated":false,"reason":"token_refresh_failed"}"#
-                }
-                Some(SCOPED_PROFILE) => {
-                    r#"{"success":true,"authenticated":true,"token_valid":true,"user_id":"fixture-user","corp_id":"fixture-org"}"#
-                }
-                Some(OTHER_PROFILE) => {
-                    r#"{"success":true,"authenticated":true,"token_valid":true,"user_id":"fixture-user","corp_id":"other-org"}"#
-                }
-                _ => r#"{"success":true,"authenticated":true,"token_valid":true}"#,
-            },
-            0,
-        ),
+        ["auth", "status", ..] => {
+            record("auth-status");
+            (
+                match option(&arguments, "--profile") {
+                    _ if auth_state() == EXPIRED => {
+                        r#"{"success":true,"authenticated":false,"reason":"token_refresh_failed"}"#
+                    }
+                    Some(SCOPED_PROFILE) => {
+                        r#"{"success":true,"authenticated":true,"token_valid":true,"user_id":"fixture-user","corp_id":"fixture-org"}"#
+                    }
+                    Some(OTHER_PROFILE) => {
+                        r#"{"success":true,"authenticated":true,"token_valid":true,"user_id":"fixture-user","corp_id":"other-org"}"#
+                    }
+                    _ => r#"{"success":true,"authenticated":true,"token_valid":true}"#,
+                },
+                0,
+            )
+        }
         ["profile", "list", ..] if auth_state().starts_with("scoped-") => (
             r#"{"currentProfile":"fixture-org:fixture-user","profiles":[{"profile":"fixture-org:fixture-user","userName":"Fixture","userId":"fixture-user","corpId":"fixture-org","corpName":"Fixture Organization","isCurrent":true,"isOrgCurrent":true,"status":"active"},{"profile":"other-org:fixture-user","userName":"Fixture","userId":"fixture-user","corpId":"other-org","corpName":"Other Organization","isCurrent":false,"isOrgCurrent":false,"status":"active"}]}"#,
             0,

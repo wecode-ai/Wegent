@@ -45,7 +45,11 @@ fn same_branch(previous: &Value, next: &Value) -> bool {
     let (Some(previous), Some(next)) = (previous.as_object(), next.as_object()) else {
         return false;
     };
-    let mutable = |key: &str| matches!(key, "message" | "dependsOn" | "followupRequestId");
+    let primary = previous.get("roleId").and_then(Value::as_str) == Some("@primary");
+    let mutable = |key: &str| {
+        matches!(key, "message" | "dependsOn" | "followupRequestId")
+            || (primary && key == "followupOwnerRequest")
+    };
     previous
         .iter()
         .all(|(key, value)| mutable(key) || next.get(key) == Some(value))
