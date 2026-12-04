@@ -259,12 +259,10 @@ test.describe('Agent conversation regression', () => {
     await seedHistory(taskId, 'fork', 120)
 
     let socket: WebSocketRoute | undefined
-    let disconnected = false
+    const reconnectGate: { offlineHistory?: Promise<string> } = {}
     await page.routeWebSocket(/\/socket\.io\/.*transport=websocket/, async route => {
-      if (disconnected) {
-        await route.close({ code: 1012 })
-        return
-      }
+      // Hold the upstream handshake until the offline writes have committed.
+      await reconnectGate.offlineHistory
       route.connectToServer()
       socket = route
     })
@@ -321,13 +319,14 @@ test.describe('Agent conversation regression', () => {
       .toBeLessThanOrEqual(2)
 
     await expect.poll(() => Boolean(socket), { message: 'Open the real chat socket' }).toBe(true)
-    disconnected = true
-    try {
-      await socket!.close({ code: 1012 })
-      await seedHistory(taskId, 'offline', 104)
-    } finally {
-      disconnected = false
-    }
+    const previousSocket = socket!
+    reconnectGate.offlineHistory = previousSocket
+      .close({ code: 1012 })
+      .then(() => seedHistory(taskId, 'offline', 104))
+    await reconnectGate.offlineHistory
+    await expect
+      .poll(() => socket !== previousSocket, { message: 'Reconnect to the real chat socket' })
+      .toBe(true)
     await expect(messages, 'Reconnect fills the gap and retains loaded pages').toHaveCount(254, {
       timeout: 15_000,
     })
