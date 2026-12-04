@@ -10,6 +10,7 @@ const DEAD_LINUX_PROCESS_STATES = new Set(['Z', 'X', 'x'])
 const execFileAsync = promisify(execFile)
 // Use the same PowerShell runtime as the Windows E2E workflow.
 const WINDOWS_PROCESS_QUERY_TIMEOUT_MS = 30_000
+const preparedQuitSnapshots = new WeakMap()
 
 /**
  * Every signal the desktop E2E harness delivers to an application process or
@@ -234,8 +235,17 @@ export async function stopOwnedProcessTree(
   snapshot,
   { readIdentity = readNativeProcessIdentity, isGroupAlive = processGroupIsAlive } = {}
 ) {
-  // Validate once, before shutdown can orphan descendants or age the snapshot.
-  const targets = ownedProcessIdentities(child, snapshot)
+  // A controlled Quit can outlast snapshot freshness. Only reuse identities
+  // validated before that exact child began quitting.
+  const prepared = preparedQuitSnapshots.get(snapshot)
+  const controlledQuitCompleted =
+    prepared?.child === child &&
+    (typeof child?.exitCode === 'number' ||
+      typeof child?.signalCode === 'string' ||
+      readIdentity(child.pid) === null)
+  const targets = controlledQuitCompleted
+    ? prepared.targets
+    : ownedProcessIdentities(child, snapshot)
   if (process.platform === 'win32') {
     await stopProcessGroup(child)
     await waitForWindowsOwnedProcessExit(targets, PROCESS_STOP_TIMEOUT_MS)
@@ -680,6 +690,10 @@ function ownedProcessIdentities(child, snapshot) {
 
 export function validateOwnedProcessSnapshot(child, snapshot) {
   ownedProcessIdentities(child, snapshot)
+}
+
+export function prepareOwnedProcessSnapshotForQuit(child, snapshot) {
+  preparedQuitSnapshots.set(snapshot, { child, targets: ownedProcessIdentities(child, snapshot) })
 }
 
 export async function crashOwnedProcessTree(child, snapshot) {

@@ -392,7 +392,7 @@ describe('desktop process lifecycle', () => {
   )
 
   posixTest(
-    'controlled Quit retains the proven native tree and drains its independent writer before deleting home',
+    'controlled Quit drains its proven native tree after snapshot freshness expires',
     async () => {
       const fixture = await sqliteProcesses(true)
       const shared = await import(
@@ -416,7 +416,13 @@ describe('desktop process lifecycle', () => {
         expect(readNativeProcessIdentity(fixture.writerPid).instanceToken).toBe(
           writer.instanceToken
         )
-        await shared.stopDesktopAppProcess(fixture.application)
+        const now = Date.now
+        const staleSnapshotClock = vi.spyOn(Date, 'now').mockImplementation(() => now() + 11_000)
+        try {
+          await shared.stopDesktopAppProcess(fixture.application)
+        } finally {
+          staleSnapshotClock.mockRestore()
+        }
         expect(readNativeProcessIdentity(fixture.writerPid)).toBeNull()
         await rm(fixture.home, { recursive: true, force: true })
         await expect(access(fixture.home)).rejects.toMatchObject({ code: 'ENOENT' })
@@ -546,7 +552,7 @@ describe('desktop process lifecycle', () => {
   )
 
   posixTest(
-    'a controlled Quit snapshot still expires before independent writer cleanup',
+    'a stale unregistered snapshot cannot authorize independent writer cleanup',
     async () => {
       const fixture = await sqliteProcesses()
       const shared = await import(
@@ -554,24 +560,21 @@ describe('desktop process lifecycle', () => {
           resolve(import.meta.dirname, '../../e2e/desktop/modules/shared.mjs')
         ).href
       )
-      const { processIsAlive } = await loadProcessLifecycle()
+      const { processIsAlive, stopOwnedProcessTree } = await loadProcessLifecycle()
       let clock: ReturnType<typeof vi.spyOn> | undefined
       try {
-        Object.assign(fixture.application, {
-          captureShutdownSnapshot: shared.createNativeShutdownCapture(
-            fixture.application,
-            fixture.home
-          ),
-        })
+        const capture = shared.createNativeShutdownCapture(fixture.application, fixture.home)
+        Object.assign(fixture.application, { captureShutdownSnapshot: capture })
         await shared.prepareDesktopAppQuit(fixture.application)
         const exit = once(fixture.application, 'exit')
         fixture.application.kill('SIGTERM')
         await exit
+        const unregisteredSnapshot = structuredClone(await capture())
         const expired = Date.now() + 10_001
         clock = vi.spyOn(Date, 'now').mockReturnValue(expired)
-        await expect(shared.stopDesktopAppProcess(fixture.application)).rejects.toThrow(
-          'complete owned process snapshot'
-        )
+        await expect(
+          stopOwnedProcessTree(fixture.application, unregisteredSnapshot)
+        ).rejects.toThrow('complete owned process snapshot')
         expect(processIsAlive(fixture.writerPid)).toBe(true)
         await expect(access(fixture.home)).resolves.toBeUndefined()
       } finally {

@@ -28,6 +28,7 @@ import {
   crashOwnedProcessTree,
   InvalidOwnedProcessSnapshotError,
   logDesktopE2eSignal,
+  prepareOwnedProcessSnapshotForQuit,
   processIsAlive,
   stopProcess,
   stopProcessGroup,
@@ -1138,7 +1139,7 @@ export function createNativeShutdownCapture(
     }
     return true
   }
-  const captureCurrent = async () => {
+  const captureCurrent = async (prepareForQuit = false) => {
     if (!ownerIsAlive()) {
       throw new Error('The isolated application exited before its shutdown capture')
     }
@@ -1154,7 +1155,8 @@ export function createNativeShutdownCapture(
         await new Promise(resolvePromise => setTimeout(resolvePromise, 50))
       }
     }
-    validateOwnedProcessSnapshot(app, snapshot)
+    if (prepareForQuit) prepareOwnedProcessSnapshotForQuit(app, snapshot)
+    else validateOwnedProcessSnapshot(app, snapshot)
     if (!ownerIsAlive())
       throw new Error('The isolated application exited during its shutdown capture')
     try {
@@ -1170,7 +1172,7 @@ export function createNativeShutdownCapture(
   }
   captureShutdownSnapshot.prepareForQuit = async () => {
     controlledQuitSnapshot = undefined
-    controlledQuitSnapshot = await captureCurrent()
+    controlledQuitSnapshot = await captureCurrent(true)
   }
   captureShutdownSnapshot.ownerIsAlive = ownerIsAlive
   return captureShutdownSnapshot
