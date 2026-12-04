@@ -229,7 +229,7 @@ export function IssueChatMessage({
   executionTestId,
   executionAliasTestId,
   message,
-  members = [],
+  memberNames,
   mine,
   compact = false,
   plain = false,
@@ -255,7 +255,7 @@ export function IssueChatMessage({
   executionTestId?: string;
   executionAliasTestId?: string;
   message: ProjectChatMessage;
-  members?: readonly { user_id: number; user_name: string }[];
+  memberNames?: ReadonlyMap<string, string>;
   mine: boolean;
   compact?: boolean;
   /** Render inside a parent comment card without the outer card border. */
@@ -290,17 +290,15 @@ export function IssueChatMessage({
   const isManager = agentRole === "manager";
   const isManagerStatusComment =
     isManager && message.metadata.activity_type === "manager_status_comment";
-  const standIn = message.metadata.stand_in;
   const ownerId =
-    isAgent && standIn && typeof standIn === "object" && "user_id" in standIn
-      ? standIn.user_id
+    isAgent && message.sender.id.startsWith("stand-in:")
+      ? message.actorUserId
       : undefined;
-  const ownerName =
-    typeof ownerId === "number"
-      ? members
-          .find((member) => member.user_id === ownerId)
-          ?.user_name?.trim() || `#${ownerId}`
-      : undefined;
+  const ownerName = ownerId
+    ? message.actorDisplayName?.trim() ||
+      memberNames?.get(ownerId)?.trim() ||
+      `#${ownerId}`
+    : undefined;
   const activityAuthor = ownerName
     ? `${ownerName} (${message.sender.name})`
     : message.sender.name;
