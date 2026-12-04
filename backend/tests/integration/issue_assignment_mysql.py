@@ -4,8 +4,11 @@ import asyncio
 import os
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from threading import Barrier
 
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session
@@ -29,6 +32,11 @@ def seed(engine: Engine) -> None:
             LoopNode.__table__,
         ],
     )
+    migration = ScriptDirectory.from_config(Config("alembic.ini")).get_revision(
+        "e2bc368ac419"
+    )
+    with engine.begin() as connection:
+        migration.module.install_mysql_assignment_history_index(connection)
     with Session(engine) as db:
         db.add_all(
             User(id=index, user_name=f"member-{index}", password_hash="unused")
@@ -62,6 +70,53 @@ def record(db: Session, issue_id: str, member_id: str = "1") -> bool:
         trigger="manual",
     )
     return created
+
+
+def verify_historical_assignment_reads(engine: Engine) -> None:
+    """The indexed predicate returns the old MySQL JSON results in the same order."""
+    from app.models.delivery import LoopItemComment, loop_datetime_is_unset
+    from app.services.issue_assignments import (
+        ASSIGNMENT_EVENT_TYPE,
+        issue_assignment_service,
+    )
+
+    with Session(engine) as db:
+        examples = (
+            (None, None),
+            ({"event_type": None}, None),
+            ({"event_type": "assignment"}, None),
+            ({"event_type": "assignment "}, None),
+            ({"event_type": "Assignment"}, None),
+            ({"event_type": ["assignment"]}, None),
+            ({"event_type": "assignment"}, datetime(1970, 1, 1, 0, 0, 1)),
+            ({"event_type": "assignment"}, datetime(2025, 1, 1)),
+        )
+        for number, (document, deleted_at) in enumerate(examples):
+            db.add(
+                LoopItemComment(
+                    id=f"historical-comment-{number}",
+                    loop_item_id="shared",
+                    metadata_json=document,
+                    deleted_at=deleted_at,
+                )
+            )
+        db.flush()
+        legacy = (
+            db.query(LoopItemComment.id)
+            .filter(
+                LoopItemComment.loop_item_id == "shared",
+                loop_datetime_is_unset(LoopItemComment.deleted_at),
+                LoopItemComment.metadata_json["event_type"].as_string()
+                == ASSIGNMENT_EVENT_TYPE,
+            )
+            .order_by(LoopItemComment.created_at, LoopItemComment.id)
+            .all()
+        )
+        indexed = issue_assignment_service._assignment_comments(db, ["shared"])
+        assert [comment.id for comment in indexed] == [row.id for row in legacy]
+        assert len(indexed) == 3
+        db.rollback()
+    print("MySQL: indexed history preserves historical JSON and soft deletion")
 
 
 def verify_independent_issues(engine: Engine) -> None:
@@ -318,6 +373,7 @@ def main() -> None:
         from app.db.session import engine
 
         seed(engine)
+        verify_historical_assignment_reads(engine)
         # Retain the upstream regression at MySQL's default isolation as well.
         repeatable_engine = engine.execution_options(isolation_level="REPEATABLE READ")
         verify_independent_initial_assignments(repeatable_engine)

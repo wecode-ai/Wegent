@@ -237,6 +237,7 @@ COPY backend/app /app/backend/app
 COPY backend/alembic /app/backend/alembic
 COPY backend-rs/migrations/reference/versions /app/backend-rs/migrations/reference/versions
 COPY backend-rs/migrations/revisions/4d7efc03ab62.json /app/backend-rs/migrations/revisions/4d7efc03ab62.json
+COPY backend-rs/migrations/revisions/e2bc368ac419.json /app/backend-rs/migrations/revisions/e2bc368ac419.json
 COPY backend/alembic.ini /app/backend/alembic.ini
 
 # Copy frontend build (standalone output)

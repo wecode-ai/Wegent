@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 
 from fastapi import HTTPException, status
+from sqlalchemy import literal_column
 from sqlalchemy.orm import Session
 
 from app.db.timezone import database_datetime_as_utc
@@ -551,10 +552,21 @@ class IssueAssignmentService:
                 and isinstance(node.metadata_json, dict)
                 and node.metadata_json.get("event_type") == ASSIGNMENT_EVENT_TYPE
             ]
+        query = query.filter(loop_datetime_is_unset(LoopItemComment.deleted_at))
+        if db.get_bind().dialect.name == "mysql":
+            # The materialized index key uses the same JSON comparison as this read.
+            return (
+                query.with_hint(
+                    LoopItemComment,
+                    "FORCE INDEX (idx_issue_assignment_flag)",
+                    "mysql",
+                )
+                .filter(literal_column("loop_items.has_assignment_event") == 1)
+                .all()
+            )
         return query.filter(
-            loop_datetime_is_unset(LoopItemComment.deleted_at),
             LoopItemComment.metadata_json["event_type"].as_string()
-            == ASSIGNMENT_EVENT_TYPE,
+            == ASSIGNMENT_EVENT_TYPE
         ).all()
 
     def _reduce_events(

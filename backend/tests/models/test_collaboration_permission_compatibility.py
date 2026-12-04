@@ -25,7 +25,7 @@ def test_cp01_no_new_database_columns_or_pending_migration(test_db):
     )
     scripts = ScriptDirectory.from_config(Config("alembic.ini"))
     # The device alias projection leaves the permission schema unchanged.
-    assert scripts.get_heads() == ["4d7efc03ab62"]
+    assert scripts.get_heads() == ["e2bc368ac419"]
 
 
 def test_cp01_new_project_preserves_v1_containment(test_db, scope):
