@@ -1166,4 +1166,106 @@ describe('blank pane scope isolation', () => {
     expect(mocks.resetAttachments).toHaveBeenCalledWith(blankScopeKey)
     expect(mocks.resetAttachments).not.toHaveBeenCalledWith(scopeKey)
   })
+
+  test('routes blank pane model submission and goal collaboration mode through the blank pane scope', async () => {
+    const blankScopeKey = 'blank:3'
+    const blankModel = {
+      name: 'gpt-5.5',
+      displayName: 'GPT-5.5',
+      type: 'public' as const,
+      provider: 'cloud',
+    }
+    const leftTaskModel = {
+      name: 'gpt-5.6-luna',
+      displayName: 'GPT-5.6 Luna',
+      type: 'runtime' as const,
+      provider: 'local',
+    }
+    const setGlobalModelOption = vi.fn()
+    const setBlankPaneSelectedModelOption = vi.fn()
+    const resolveBlankPaneModelSelection = vi.fn(() => ({
+      selectionReady: true,
+      selectedModel: blankModel,
+      selectedModelOptions: { reasoning: 'high' },
+    }))
+    const sendCurrentInput = vi.fn().mockResolvedValue(true)
+    const projectChat = mocks.context.projectChat as Record<string, unknown>
+    projectChat.scopeKey = scopeKey
+    projectChat.models = [leftTaskModel, blankModel]
+    projectChat.selectedModel = leftTaskModel
+    projectChat.selectedModelOptions = { reasoning: 'low' }
+    projectChat.getSelectedModel = vi.fn(() => leftTaskModel)
+    projectChat.getSelectedModelOptions = vi.fn(() => ({ reasoning: 'low' }))
+    projectChat.setSelectedModelOption = setGlobalModelOption
+    projectChat.resolveBlankPaneModelSelection = resolveBlankPaneModelSelection
+    projectChat.setBlankPaneSelectedModelOption = setBlankPaneSelectedModelOption
+    projectChat.attachmentStateByScope = {
+      [scopeKey]: { attachments: [], uploadingFiles: new Map(), errors: new Map() },
+      [blankScopeKey]: { attachments: [], uploadingFiles: new Map(), errors: new Map() },
+    }
+    mocks.context.sendCurrentInput = sendCurrentInput
+
+    const blankPane = renderHook(
+      () =>
+        useWorkbenchPaneSession({
+          currentRuntimeTask: null,
+          scopeKey: blankScopeKey,
+          projectId: 42,
+          debugSnapshotEnabled: false,
+        }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) =>
+          createElement(
+            StrictMode,
+            null,
+            createElement(RuntimeTaskLifecycleProvider, { store: lifecycleStore, children })
+          ),
+      }
+    )
+
+    // Normal blank-pane message submission carries the blank pane's own modelSelection.
+    await act(async () => {
+      expect(await blankPane.result.current.send('Start scoped chat')).toBe(true)
+    })
+    expect(resolveBlankPaneModelSelection).toHaveBeenCalledWith(blankScopeKey, 42)
+    expect(sendCurrentInput).toHaveBeenCalledWith(
+      'Start scoped chat',
+      expect.objectContaining({
+        forceNewTask: true,
+        modelSelection: expect.objectContaining({
+          modelName: blankModel.name,
+          modelType: blankModel.type,
+          options: expect.objectContaining({ reasoning: 'high' }),
+        }),
+      })
+    )
+
+    // Entering goal mode writes collaborationMode to the blank pane scope, never the global active task.
+    await act(async () => {
+      expect(await blankPane.result.current.setCurrentGoal()).toBe(true)
+    })
+    expect(setBlankPaneSelectedModelOption).toHaveBeenCalledWith(
+      blankScopeKey,
+      'collaborationMode',
+      'default',
+      42
+    )
+    expect(setGlobalModelOption).not.toHaveBeenCalled()
+
+    await act(async () => {
+      expect(await blankPane.result.current.send('Start scoped goal')).toBe(true)
+    })
+    expect(sendCurrentInput).toHaveBeenLastCalledWith(
+      'Start scoped goal',
+      expect.objectContaining({
+        forceNewTask: true,
+        initialGoal: expect.objectContaining({ objective: 'Start scoped goal' }),
+        modelSelection: expect.objectContaining({
+          modelName: blankModel.name,
+          modelType: blankModel.type,
+          options: expect.objectContaining({ reasoning: 'high' }),
+        }),
+      })
+    )
+  })
 })

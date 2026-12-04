@@ -17,6 +17,7 @@
     "wework/src/components/layout/useDesktopPaneContext.*",
     "wework/dsh/ui-core-apps/src/MobileWorkbenchLayout.*",
     "wework/src/components/layout/workbenchPaneStack.*",
+    "wework/src/features/workbench/useBlankPaneModelSelection.*",
     "wework/e2e/desktop/scenarios/split-pane-attachment-scope.scenario.mjs"
   ]
 }

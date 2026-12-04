@@ -150,6 +150,7 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
   const paneSession = useWorkbenchPaneSession({
     currentRuntimeTask,
     scopeKey: getWorkbenchPaneKey(pane),
+    projectId: activePaneProject?.id ?? null,
   })
   const refinePluginTrialPrompt = usePluginTrialPromptRefinement({
     source: currentRuntimeTask,

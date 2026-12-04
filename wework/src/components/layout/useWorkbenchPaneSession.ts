@@ -20,6 +20,7 @@ export {
 export function useWorkbenchPaneSession({
   currentRuntimeTask,
   scopeKey,
+  projectId,
   debugSnapshotEnabled = true,
   presentationActive = true,
   separateTranscript = false,
@@ -41,6 +42,7 @@ export function useWorkbenchPaneSession({
       draftEditVersions,
       currentRuntimeTask,
       inputScopeKey,
+      projectId,
       debugSnapshotEnabled,
       presentationActive,
       workbench,
@@ -52,6 +54,7 @@ export function useWorkbenchPaneSession({
       draftEditVersions,
       currentRuntimeTask,
       inputScopeKey,
+      projectId,
       debugSnapshotEnabled,
       presentationActive,
       workbench,

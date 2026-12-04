@@ -6,6 +6,8 @@ import i18n from '@/i18n'
 import { isRuntimeTaskBusyError } from '@/features/workbench/runtimePaneStatus'
 import { runtimeTaskLifecycleTransitionChanged } from '@/features/workbench/runtimeTaskLifecycle'
 
+import { resolveAutomaticModel } from '@/features/workbench/runtimeModelSelection'
+import { toSelectionConfig } from '@/features/workbench/workbenchModelSelection'
 import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
 import { persistAttachmentReferences } from '@/lib/attachments'
 
@@ -56,6 +58,8 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       lifecycleStore,
       pendingGoalState,
       addExistingAttachmentForScope,
+      projectChat,
+      projectId,
       queuedMessageBusyBlocks,
       resetAttachments: resetDraftAttachments,
       sendCurrentInput,
@@ -96,6 +100,21 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
     ) => {
       if (standalone) return
       attachments.forEach(attachment => addExistingAttachmentForScope(scope, attachment))
+    }
+    const resolveSubmissionModelSelection = () => {
+      if (Object.prototype.hasOwnProperty.call(options, 'modelSelection')) {
+        return { modelSelection: options.modelSelection }
+      }
+      if (currentRuntimeTask || !projectChat?.resolveBlankPaneModelSelection) {
+        return {}
+      }
+      const blankSelection = projectChat.resolveBlankPaneModelSelection(inputScopeKey, projectId)
+      const effectiveModel =
+        blankSelection.selectedModel ?? resolveAutomaticModel(projectChat.models)
+      if (!effectiveModel) return {}
+      return {
+        modelSelection: toSelectionConfig(effectiveModel, blankSelection.selectedModelOptions),
+      }
     }
     const submittedInput = (inputOverride ?? input).trim()
     const sharedInputRevision = getInputRevisionForScope(inputScopeKey)
@@ -298,9 +317,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
             ? { runtimePermissionMode: options.runtimePermissionMode }
             : {}),
           ...(options.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
-          ...(Object.prototype.hasOwnProperty.call(options, 'modelSelection')
-            ? { modelSelection: options.modelSelection }
-            : {}),
+          ...resolveSubmissionModelSelection(),
           onError: nextError => setErrorForScope(errorScopeKey, nextError),
           onRuntimeTaskOptimisticOpen: (address, context) => {
             errorScopeKey = getRuntimeTaskChatScopeKey(address)
@@ -421,9 +438,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           ? { runtimePermissionMode: options.runtimePermissionMode }
           : {}),
         ...(options.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
-        ...(Object.prototype.hasOwnProperty.call(options, 'modelSelection')
-          ? { modelSelection: options.modelSelection }
-          : {}),
+        ...resolveSubmissionModelSelection(),
         onError: nextError => setErrorForScope(inputScopeKey, nextError),
       })
       return true
@@ -471,9 +486,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
             ? { runtimePermissionMode: options.runtimePermissionMode }
             : {}),
           ...(options.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
-          ...(Object.prototype.hasOwnProperty.call(options, 'modelSelection')
-            ? { modelSelection: options.modelSelection }
-            : {}),
+          ...resolveSubmissionModelSelection(),
           onError: nextError => setErrorForScope(errorScopeKey, nextError),
           onRuntimeTaskOptimisticOpen: (address, context) => {
             errorScopeKey = getRuntimeTaskChatScopeKey(address)

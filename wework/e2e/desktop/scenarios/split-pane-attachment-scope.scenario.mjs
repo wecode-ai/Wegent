@@ -130,7 +130,12 @@ export function createDesktopScenario({ captureScreenshot, workspacePath, uiTime
       if (!marker) return false
 
       const attempts = recordedRequests.get(marker) ?? []
-      attempts.push({ lastTurn, fullPayload })
+      attempts.push({
+        lastTurn,
+        fullPayload,
+        model: parsed.model ?? null,
+        reasoningEffort: parsed.reasoning?.effort ?? null,
+      })
       recordedRequests.set(marker, attempts)
 
       if (marker === RIGHT_RETRY_PROMPT && retryFailuresRemaining > 0) {
@@ -180,6 +185,10 @@ export function createDesktopScenario({ captureScreenshot, workspacePath, uiTime
         'Seeded runtime task did not become active',
         uiTimeoutMs
       )
+      const [seededRecorded] = recordedRequests.get(SEED_PROMPT) ?? []
+      assert.ok(seededRecorded, 'Model did not receive the seeded left task prompt')
+      const leftBaselineEffort = seededRecorded.reasoningEffort
+      const rightTargetEffort = leftBaselineEffort === 'high' ? 'low' : 'high'
       const leftTask = seededSnapshot.workbench.currentRuntimeTask
       const leftScopeKey = `runtime:${leftTask.deviceId}:${leftTask.taskId}`
       const leftPane = `[data-workbench-pane-host="${leftScopeKey}"]`
@@ -192,6 +201,22 @@ export function createDesktopScenario({ captureScreenshot, workspacePath, uiTime
       const rightBlankPane = await splitRightIntoBlankPane(control, uiTimeoutMs)
 
       // 3. Focus the left existing task so workbench.projectChat.scopeKey points to leftTask.
+      await focusExistingTaskPane(control, leftPane, leftTask.taskId, uiTimeoutMs)
+
+      // Change the reasoning option inside the RIGHT blank pane while leftTask is active.
+      // This must bind only to the blank pane's own scope and never mutate leftTask's model options.
+      await control.command(
+        'clickWhenEnabled',
+        `${rightBlankPane} [data-testid="model-selector-button"]`,
+        { timeoutMs: uiTimeoutMs, visible: true }
+      )
+      await control.command(
+        'waitFor',
+        `[data-testid="model-control-reasoning-${rightTargetEffort}"]`,
+        { timeoutMs: uiTimeoutMs, visible: true }
+      )
+      await control.command('click', `[data-testid="model-control-reasoning-${rightTargetEffort}"]`)
+      await control.command('press', 'body', { key: 'Escape' })
       await focusExistingTaskPane(control, leftPane, leftTask.taskId, uiTimeoutMs)
 
       // Upload a file into the RIGHT blank pane while leftTask is active.
@@ -262,6 +287,11 @@ export function createDesktopScenario({ captureScreenshot, workspacePath, uiTime
             recorded.fullPayload.includes(BLANK_ATTACHMENT_CONTENT),
           false,
           `Left plain-text send (${prompt}) leaked blank pane attachment: ${recorded.fullPayload}`
+        )
+        assert.equal(
+          recorded.reasoningEffort,
+          leftBaselineEffort,
+          `Left plain-text send (${prompt}) inherited right blank pane reasoning effort ${recorded.reasoningEffort} instead of ${leftBaselineEffort}`
         )
       }
 
@@ -338,6 +368,11 @@ export function createDesktopScenario({ captureScreenshot, workspacePath, uiTime
         rightRecorded.fullPayload.includes(BLANK_ATTACHMENT_NAME) &&
           rightRecorded.fullPayload.includes(SECOND_ATTACHMENT_NAME),
         `Right blank pane submission did not include both scoped attachments: ${rightRecorded.fullPayload}`
+      )
+      assert.equal(
+        rightRecorded.reasoningEffort,
+        rightTargetEffort,
+        `Right blank pane submission did not use its own reasoning effort ${rightTargetEffort} (got ${rightRecorded.reasoningEffort})`
       )
       const leftTranscriptText = await control.command('getText', leftPane)
       assert.equal(

@@ -52,6 +52,7 @@ export interface PaneSessionExternal {
   draftEditVersions: Map<string, number>
   currentRuntimeTask: RuntimeTaskAddress | null
   inputScopeKey: string
+  projectId: number | null | undefined
   debugSnapshotEnabled: boolean
   presentationActive: boolean
   workbench: ReturnType<typeof useWorkbenchPaneContext>
@@ -108,7 +109,7 @@ export function createPaneSessionFrame(
   const guidanceMessages = EMPTY_PANE_GUIDANCE_MESSAGES
   const codeCommentContexts = state.codeCommentContexts
   const browserAnnotationCommand = state.browserAnnotationCommand
-  const { inputScopeKey } = external
+  const { inputScopeKey, projectId } = external
   const attachmentState = external.attachmentState
   const addExistingAttachmentForScope = projectChat.addExistingAttachmentForScope
   const {
@@ -263,6 +264,7 @@ export function createPaneSessionFrame(
     codeCommentContexts,
     browserAnnotationCommand,
     inputScopeKey,
+    projectId,
     attachmentState,
     addExistingAttachmentForScope,
     addExistingAttachment,

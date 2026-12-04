@@ -699,6 +699,7 @@ export function createWorkbenchPaneSessionSource(
         next.currentRuntimeTask?.workspacePath,
         next.workbench.state.runtimeWork,
         inputScope,
+        next.projectId,
         chat.draftStore,
         chat.setInputForScope,
         chat.composerErrorByScope?.[inputScope],
