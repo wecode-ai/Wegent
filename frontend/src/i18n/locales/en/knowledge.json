@@ -78,8 +78,8 @@
   },
   "document": {
     "webAutoUpdate": {
-      "label": "Scheduled web refresh",
-      "description": "Check web content daily and publish after indexing succeeds. Off by default. Changes take effect immediately.",
+      "label": "Automatically update web pages",
+      "description": "Check imported pages daily and sync changes.",
       "retry": "Could not load or save. Retry"
     },
     "dingtalkAutoSync": {
