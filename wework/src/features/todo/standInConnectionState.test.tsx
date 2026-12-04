@@ -4,7 +4,11 @@ import { useRef, useState } from 'react'
 import { expect, it, vi } from 'vitest'
 import type { PersonalAssistantAccount } from '@/api/personalAssistantAccount'
 import { ApiError } from '@/api/http'
-import { newStandInPrimaryRole, type PersonalStandInSettings } from '@/api/personalStandIn'
+import {
+  newStandInPrimaryRole,
+  publishPersonalStandIn,
+  type PersonalStandInSettings,
+} from '@/api/personalStandIn'
 import {
   isStandInBindingOwner,
   type StandInExecutorApi,
@@ -131,6 +135,118 @@ const makeBindingStore = () => {
     }
   )
 }
+
+it.each(['before', 'before-account-update', 'after'] as const)(
+  'adopts a saved profile %s opening Stop confirmation without weakening version protection',
+  async timing => {
+    const initialAccount = makeAccount('cloud-1')
+    let latest = initialAccount
+    let profile: PersonalStandInSettings = {
+      userId: 1,
+      executionDeviceId: 'cloud-1',
+      version: 1,
+      roles: [],
+    }
+    let reads = 0
+    const refreshed = Promise.withResolvers<void>()
+    const personalGet = vi.fn(async () => {
+      reads++
+      return profile
+    })
+    const lifecycle = vi.fn<StandInExecutorApi['lifecycle']>().mockImplementation(async () => ({
+      ...profile,
+      version: profile.version + 1,
+      lifecycle: { status: 'stopped' },
+    }))
+    const updateStopIntent: NonNullable<
+      WorkbenchServices['personalAssistantAccountApi']
+    >['updateStopIntent'] = async (deviceId, operation, requestId, _expected, expectedVersion) => {
+      latest = {
+        ...latest,
+        stopIntents: operation === 'mark' ? [{ deviceId, requestId, expectedVersion }] : [],
+        stopIntentGenerations: { [deviceId]: requestId },
+      }
+      return latest
+    }
+    const services = {
+      standInApi: { personalGet, lifecycle, binding: makeBindingStore() },
+      personalAssistantAccountApi: {
+        get: async () => latest,
+        updateStopIntent,
+      },
+      getLocalRuntimeSidebarIdentity: async () => ({ deviceId: 'local' }),
+    } as unknown as WorkbenchServices
+    const source = createStandInInstanceSource({
+      services,
+      api: services.standInApi,
+      userId: 1,
+      backendUrl: account.backendUrl,
+      accountMode: true,
+      accountNavigationOnly: true,
+    })
+    const observedDevices = [cloudDevice('cloud-1')]
+    const owner = () => ({
+      account: latest,
+      readAccount: () => latest,
+      active: true,
+      connected: true,
+      devices: observedDevices,
+    })
+    const listener = () => {
+      if (reads === 2 && !source.getSnapshot().busy) refreshed.resolve()
+    }
+    let unsubscribe = source.subscribe(owner(), listener)
+    try {
+      await waitFor(() => expect(source.getSnapshot().binding?.status).toBe('active'))
+      const original = source.getSnapshot().binding!
+      profile = { ...profile, version: 2 }
+      for (const unrelated of [
+        { ...profile, userId: 2 },
+        { ...profile, executionDeviceId: 'cloud-2' },
+        { ...profile, version: 0 },
+      ])
+        publishPersonalStandIn(unrelated)
+      expect(source.getSnapshot().binding).toBe(original)
+      latest = makeAccount('cloud-2')
+      publishPersonalStandIn(profile)
+      expect(source.getSnapshot().binding).toBe(original)
+      latest = initialAccount
+      if (timing === 'before') publishPersonalStandIn(profile)
+      if (timing === 'before-account-update') {
+        latest = makeAccount('cloud-1', 'rev-2')
+        publishPersonalStandIn(profile)
+        expect(source.getSnapshot().binding).toBe(original)
+        unsubscribe()
+        unsubscribe = source.subscribe(owner(), listener)
+      }
+      const confirmed = source.getSnapshot().binding!
+      if (timing === 'after') publishPersonalStandIn(profile)
+      const adopted = source.getSnapshot().binding!
+      publishPersonalStandIn({ ...profile, version: 1 })
+      expect(source.getSnapshot().binding).toBe(adopted)
+
+      // The same-version refresh may finish between opening and confirming the dialog.
+      source.reload()
+      await refreshed.promise
+      expect(reads).toBe(2)
+      const accepted = await source.stop(confirmed.target!, confirmed.version)
+
+      expect(accepted).toBe(timing !== 'after')
+      if (timing !== 'after') {
+        expect(source.getSnapshot().binding?.status).toBe('stopped')
+        expect(source.getSnapshot().stoppedProfile?.version).toBe(3)
+        expect(lifecycle).toHaveBeenCalledExactlyOnceWith(1, 'cloud-1', 'stop', 2)
+      } else {
+        expect(lifecycle).not.toHaveBeenCalled()
+        expect(source.getSnapshot().binding?.status).toBe('active')
+        expect(source.getSnapshot().error?.cause).toMatchObject({ code: 'version_conflict' })
+      }
+    } finally {
+      unsubscribe()
+      await Promise.resolve()
+    }
+  }
+)
 
 it('restores the saved project draft after undoing scope edits on legacy roles', () => {
   const legacy: ProjectSource = {

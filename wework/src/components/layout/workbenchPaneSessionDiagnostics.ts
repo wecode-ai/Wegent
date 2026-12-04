@@ -1,8 +1,8 @@
+import { summarizeMessages } from '@/lib/runtimePaneMessageSummary'
 import {
   DEBUG_SNAPSHOT_INTERVAL_MS,
   compareMessageStyles,
   summarizeRuntimePaneMemory,
-  summarizeMessages,
   updateRuntimePaneDebugSnapshot,
 } from '@/lib/debugPanel'
 import type { PaneSessionFrame } from './workbenchPaneSessionFrame'
@@ -20,11 +20,17 @@ export function createPaneSessionDiagnostics() {
     const frame = latest
     latest = undefined
     if (!frame) return
+    const messageSummary = summarizeMessages(frame.messages)
     updateRuntimePaneDebugSnapshot(
       {
         currentRuntimeTask: frame.currentRuntimeTask,
-        status: frame.paneStatus,
-        messageSummary: summarizeMessages(frame.messages),
+        status: {
+          ...frame.paneStatus,
+          activeAssistantMessage: frame.paneStatus.activeAssistantMessage
+            ? messageSummary.activeAssistantMessage
+            : null,
+        },
+        messageSummary,
         messageStyleComparison: compareMessageStyles(frame.messages),
         memory: summarizeRuntimePaneMemory({
           messages: frame.messages,

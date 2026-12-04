@@ -20,6 +20,8 @@ pub struct ProcessTreeGuard {
     pid: Option<u32>,
     #[cfg(windows)]
     job: Option<windows_job::WindowsJob>,
+    #[cfg(windows)]
+    unconfirmed_exit: bool,
 }
 
 impl ProcessTreeGuard {
@@ -31,6 +33,8 @@ impl ProcessTreeGuard {
             pid,
             #[cfg(windows)]
             job: None,
+            #[cfg(windows)]
+            unconfirmed_exit: false,
         }
     }
 
@@ -47,6 +51,7 @@ impl ProcessTreeGuard {
             Ok(Self {
                 pid: None,
                 job: Some(job),
+                unconfirmed_exit: false,
             })
         }
         #[cfg(not(windows))]
@@ -77,6 +82,7 @@ impl ProcessTreeGuard {
                 job.preserve_descendants()?;
             }
             self.pid = None;
+            self.unconfirmed_exit = false;
             // Successful commands may intentionally leave detached hooks running.
             // Disable owner-exit cleanup only after success before closing the handle.
             self.job = None;
@@ -86,7 +92,7 @@ impl ProcessTreeGuard {
 
     pub fn terminate(&mut self) {
         #[cfg(windows)]
-        if let Some(job) = self.job.take() {
+        if let Some(job) = &self.job {
             if let Err(error) = job.terminate() {
                 log_executor_event(
                     "windows process job termination failed",
@@ -98,8 +104,47 @@ impl ProcessTreeGuard {
         }
         #[cfg(windows)]
         if let Some(pid) = self.pid.take() {
+            self.unconfirmed_exit = true;
             kill_windows_process_tree(pid);
         }
+    }
+
+    #[cfg(windows)]
+    pub async fn terminate_and_wait(&mut self) -> std::io::Result<()> {
+        let Some(job) = &self.job else {
+            return self.finish_uncontained_termination();
+        };
+        job.terminate_and_wait().await?;
+        self.pid = None;
+        self.job = None;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub fn terminate_and_wait_blocking(&mut self) -> std::io::Result<()> {
+        let Some(job) = &self.job else {
+            return self.finish_uncontained_termination();
+        };
+        job.terminate_and_wait_blocking()?;
+        self.pid = None;
+        self.job = None;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub fn requires_exit_wait(&self) -> bool {
+        self.job.is_some() || self.pid.is_some() || self.unconfirmed_exit
+    }
+
+    #[cfg(windows)]
+    fn finish_uncontained_termination(&mut self) -> std::io::Result<()> {
+        if self.pid.is_none() && !self.unconfirmed_exit {
+            return Ok(());
+        }
+        self.terminate();
+        Err(std::io::Error::other(
+            "Cannot confirm Windows process tree exit without its Job containment",
+        ))
     }
 }
 

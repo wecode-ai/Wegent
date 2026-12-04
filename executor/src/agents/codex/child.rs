@@ -7,16 +7,34 @@ use std::{
     time::Duration,
 };
 
-use tokio::process::Child;
+use tokio::process::{Child, Command};
+use wegent_subprocess::ProcessTreeGuard;
 
 use super::signal_codex_app_server_child;
 use crate::file_lease::FileLease;
 use crate::server::codex_model_catalog::ProcessCatalog;
 
+#[cfg(any(windows, test))]
+#[path = "child/reaper_registry.rs"]
+mod reaper_registry;
+
+#[cfg(windows)]
+fn reaper_registry() -> &'static reaper_registry::ReaperRegistry {
+    static REGISTRY: std::sync::OnceLock<reaper_registry::ReaperRegistry> =
+        std::sync::OnceLock::new();
+    REGISTRY.get_or_init(Default::default)
+}
+
+#[cfg(windows)]
+pub(super) fn confirm_pending_reaps() -> Result<(), String> {
+    reaper_registry().wait(Duration::from_secs(5))
+}
+
 /// Keeps a Home's authentication ownership until its native process exits,
 /// including when startup or a running turn is cancelled by dropping its future.
 pub(super) struct CodexAppServerChild {
     child: Option<Child>,
+    tree: ProcessTreeGuard,
     auth_lease: Option<FileLease>,
     catalog: Option<ProcessCatalog>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -24,9 +42,31 @@ pub(super) struct CodexAppServerChild {
 }
 
 impl CodexAppServerChild {
+    pub(super) async fn spawn(
+        command: &mut Command,
+        auth_lease: Option<FileLease>,
+    ) -> std::io::Result<Self> {
+        let mut tree = ProcessTreeGuard::prepare_child(command)?;
+        let child = command.spawn()?;
+        let attached = tree.attach_child(&child);
+        let mut child = Self::with_tree(child, auth_lease, tree);
+        if let Err(error) = attached {
+            // Assignment failed before the child could start any work.
+            let _ = child.kill().await;
+            return Err(error);
+        }
+        Ok(child)
+    }
+
+    #[cfg(test)]
     pub(super) fn new(child: Child, auth_lease: Option<FileLease>) -> Self {
+        Self::with_tree(child, auth_lease, ProcessTreeGuard::new(None))
+    }
+
+    fn with_tree(child: Child, auth_lease: Option<FileLease>, tree: ProcessTreeGuard) -> Self {
         Self {
             child: Some(child),
+            tree,
             auth_lease,
             catalog: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -39,6 +79,8 @@ impl CodexAppServerChild {
     }
 
     pub(super) async fn kill(&mut self) -> std::io::Result<()> {
+        #[cfg(windows)]
+        self.tree.terminate_and_wait().await?;
         signal_codex_app_server_child(self);
         self.wait().await.map(|_| ())
     }
@@ -90,6 +132,15 @@ impl Drop for CodexAppServerChild {
         if self.child.is_none() {
             return;
         }
+        #[cfg(windows)]
+        if !self.tree.requires_exit_wait()
+            && matches!(self.child.as_mut().unwrap().try_wait(), Ok(Some(_)))
+        {
+            return;
+        }
+        #[cfg(windows)]
+        let completion = reaper_registry().register();
+        self.tree.terminate();
         signal_codex_app_server_child(self);
         let Some(mut child) = self.child.take() else {
             return;
@@ -100,10 +151,11 @@ impl Drop for CodexAppServerChild {
         if self.exit.try_reap(&mut child) {
             return;
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         if matches!(child.try_wait(), Ok(Some(_))) {
             return;
         }
+        #[cfg(not(windows))]
         if lease.is_none() && catalog.is_none() {
             return;
         }
@@ -111,8 +163,12 @@ impl Drop for CodexAppServerChild {
             child,
             _auth_lease: lease,
             _catalog: catalog,
+            #[cfg(windows)]
+            tree: std::mem::replace(&mut self.tree, ProcessTreeGuard::new(None)),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             exit: std::mem::take(&mut self.exit),
+            #[cfg(windows)]
+            completion,
         })));
         let worker = Arc::clone(&cleanup);
         // A separate reaper remains valid while the Tokio runtime is shutting
@@ -131,8 +187,12 @@ struct ReapResources {
     child: Child,
     _auth_lease: Option<FileLease>,
     _catalog: Option<ProcessCatalog>,
+    #[cfg(windows)]
+    tree: ProcessTreeGuard,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     exit: super::process_exit::ExitProgress,
+    #[cfg(windows)]
+    completion: reaper_registry::ReapCompletion<'static>,
 }
 
 type ReapState = Arc<Mutex<Option<ReapResources>>>;
@@ -141,6 +201,17 @@ fn reap(state: ReapState) {
     let Some(mut resources) = state.lock().unwrap().take() else {
         return;
     };
+    #[cfg(windows)]
+    if let Err(error) = resources.tree.terminate_and_wait_blocking() {
+        wegent_runtime_logging::log_executor_event(
+            "codex process job exit wait failed",
+            &[("error", error.to_string())],
+        );
+        // Missing exit proof must not release Home ownership or the process catalog.
+        resources.completion.fail();
+        std::mem::forget(resources);
+        return;
+    }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     while !resources.exit.try_reap(&mut resources.child) {
         std::thread::sleep(Duration::from_millis(10));
@@ -149,6 +220,8 @@ fn reap(state: ReapState) {
     while !matches!(resources.child.try_wait(), Ok(Some(_))) {
         std::thread::sleep(Duration::from_millis(10));
     }
+    #[cfg(windows)]
+    resources.completion.confirm();
 }
 
 #[cfg(test)]

@@ -1672,28 +1672,36 @@ fn codex_app_server_state(
 /// agents it was driving must stop with it. Leaving them alive also strands a
 /// parked stdio read on the blocking pool, and Tokio's runtime shutdown waits
 /// for blocking tasks without a timeout.
-pub(crate) async fn terminate_shared_codex_app_servers() -> usize {
+pub(crate) async fn terminate_shared_codex_app_servers() -> Result<usize, String> {
     let states = {
         let states = shared_codex_app_server_states()
             .lock()
             .expect("Codex app-server shared state registry should not be poisoned");
         states.values().cloned().collect::<Vec<_>>()
     };
-    let mut terminated = 0;
-    for state in states {
+    let results = futures_util::future::join_all(states.into_iter().map(|state| async move {
         let mut state = state.lock().await;
         state.executor_shutdown_requested = true;
-        if stop_codex_app_server_process(&mut state, None).await {
-            terminated += 1;
-        }
-    }
+        let stopped = stop_codex_app_server_process(&mut state, None).await;
+        (stopped, state.unconfirmed_process_exit)
+    }))
+    .await;
+    let terminated = results.iter().filter(|(stopped, _)| *stopped).count();
     if terminated > 0 {
         log_executor_event(
             "codex app-server processes terminated",
             &[("count", terminated.to_string())],
         );
     }
-    terminated
+    if results.iter().any(|(_, unconfirmed)| *unconfirmed) {
+        return Err("Could not confirm that all Codex app-server processes exited".into());
+    }
+    Ok(terminated)
+}
+
+#[cfg(windows)]
+pub(crate) fn confirm_dropped_codex_processes_exited() -> Result<(), String> {
+    child::confirm_pending_reaps()
 }
 
 fn is_codex_cloud_config_error(error: &str) -> bool {
@@ -1708,6 +1716,7 @@ struct CodexAppServerSharedState {
     process: Option<CodexAppServerProcess>,
     runtime_notifications: RuntimeNotificationSubscribers,
     executor_shutdown_requested: bool,
+    unconfirmed_process_exit: bool,
     next_id: u64,
     auth_mode: CodexAuthMode,
     active_threads: HashMap<String, usize>,
@@ -1758,10 +1767,14 @@ async fn stop_codex_app_server_process(
     checkpoint("reader_stopped");
     notify_shared_process_closed(&process.notifications, "codex app-server stopped").await;
     checkpoint("exit_notified");
-    terminate_codex_app_server_child(&mut process.child).await;
-    checkpoint("child_terminated");
+    let terminated = terminate_codex_app_server_child(&mut process.child).await;
+    if terminated {
+        checkpoint("child_terminated");
+    } else {
+        state.unconfirmed_process_exit = true;
+    }
     state.thread_activity_changed.notify_waiters();
-    true
+    terminated
 }
 
 impl Default for CodexAppServerSharedState {
@@ -1771,6 +1784,7 @@ impl Default for CodexAppServerSharedState {
             process: None,
             runtime_notifications: Arc::new(StdMutex::new(Vec::new())),
             executor_shutdown_requested: false,
+            unconfirmed_process_exit: false,
             next_id: 1,
             auth_mode: CodexAuthMode::default(),
             active_threads: HashMap::new(),
@@ -2192,7 +2206,8 @@ async fn start_persistent_codex_app_server(
             toml_json_value(&json!(catalog.path()))
         ));
     }
-    let mut child = spawn_codex_app_server_with_home(binary, &launch_config, &home, auth_lease)?;
+    let mut child =
+        spawn_codex_app_server_with_home(binary, &launch_config, &home, auth_lease).await?;
     child.hold_catalog(catalog);
     let process_id = child.id().map(|id| id.to_string()).unwrap_or_default();
     log_executor_event(
@@ -4484,13 +4499,13 @@ fn string_value(value: &Value, key: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-fn spawn_codex_app_server(
+async fn spawn_codex_app_server(
     binary: &str,
     launch_config: &CodexLaunchConfig,
     auth_mode: Option<CodexAuthMode>,
 ) -> Result<CodexAppServerChild, String> {
     let (home, auth_lease) = acquire_codex_app_server_home(launch_config, auth_mode)?;
-    spawn_codex_app_server_with_home(binary, launch_config, &home, auth_lease)
+    spawn_codex_app_server_with_home(binary, launch_config, &home, auth_lease).await
 }
 
 fn acquire_codex_app_server_home(
@@ -4514,7 +4529,7 @@ fn codex_home_for_launch_config(launch_config: &CodexLaunchConfig) -> PathBuf {
         .unwrap_or_else(wework_codex_home)
 }
 
-fn spawn_codex_app_server_with_home(
+async fn spawn_codex_app_server_with_home(
     binary: &str,
     launch_config: &CodexLaunchConfig,
     codex_home: &Path,
@@ -4529,9 +4544,9 @@ fn spawn_codex_app_server_with_home(
         })?
         .to_string_lossy()
         .into_owned();
-    codex_app_server_command(&resolved_binary, codex_home, launch_config)
-        .spawn()
-        .map(|child| CodexAppServerChild::new(child, auth_lease))
+    let mut command = codex_app_server_command(&resolved_binary, codex_home, launch_config);
+    CodexAppServerChild::spawn(&mut command, auth_lease)
+        .await
         .map_err(|error| {
             format!(
                 "failed to start codex app-server: {error}; binary={resolved_binary:?} \
@@ -4607,7 +4622,6 @@ fn codex_app_server_command(
         ),
     );
     configure_codex_app_server_process_group(&mut command);
-    configure_codex_windows_no_window(&mut command);
     command
         .kill_on_drop(true)
         .stdin(Stdio::piped())
@@ -4705,16 +4719,17 @@ fn configure_codex_app_server_process_group(command: &mut Command) {
 #[cfg(not(unix))]
 fn configure_codex_app_server_process_group(_command: &mut Command) {}
 
-#[cfg(windows)]
-fn configure_codex_windows_no_window(command: &mut Command) {
-    crate::process::hide_windows_console(command);
-}
-
-#[cfg(not(windows))]
-fn configure_codex_windows_no_window(_command: &mut Command) {}
-
-async fn terminate_codex_app_server_child(child: &mut CodexAppServerChild) {
-    let _ = child.kill().await;
+async fn terminate_codex_app_server_child(child: &mut CodexAppServerChild) -> bool {
+    match child.kill().await {
+        Ok(()) => true,
+        Err(error) => {
+            log_executor_event(
+                "codex app-server termination failed",
+                &[("error", error.to_string())],
+            );
+            false
+        }
+    }
 }
 
 fn signal_codex_app_server_child(child: &mut CodexAppServerChild) {
@@ -4730,14 +4745,6 @@ fn signal_codex_app_server_child(child: &mut CodexAppServerChild) {
     }
 
     if matches!(child.try_wait(), Ok(Some(_))) {
-        return;
-    }
-
-    // Windows has no graceful signal for a windowless console child, so take the
-    // whole tree down: the app-server owns tool subprocesses of its own.
-    #[cfg(windows)]
-    if let Some(process_id) = child.id() {
-        wegent_subprocess::kill_windows_process_tree(process_id);
         return;
     }
 

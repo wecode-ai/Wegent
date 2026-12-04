@@ -188,6 +188,24 @@ describe('DesktopRuntime lifecycle generation', () => {
     prepareState.resolveLaunch = null
   })
 
+  test('keeps an unconfirmed executor through desktop startup and repeated shutdown', async () => {
+    const executor = new FakeExecutor()
+    const createExecutor = vi.fn(() => executor)
+    vi.spyOn(executor, 'stop').mockRejectedValue(new Error('Executor exit was not confirmed'))
+    const runtime = createRuntime(
+      { ...EXTERNAL_DSH, WEWORK_EXECUTOR_PATH: '/executor' },
+      { createExecutor }
+    )
+    await runtime.start()
+
+    await expect(runtime.stop()).rejects.toThrow('Executor exit was not confirmed')
+    await runtime.start()
+    expect(runtime.state()).toMatchObject({ ready: true, executorUnavailable: true })
+    expect(createExecutor).toHaveBeenCalledOnce()
+    await expect(runtime.requestExecutor('test')).rejects.toThrow('Managed executor is unavailable')
+    await expect(runtime.stop()).rejects.toThrow('Executor exit was not confirmed')
+  })
+
   test.each(['pending', 'failed'])(
     'opens Core while initial local model synchronization is %s',
     async state => {

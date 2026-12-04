@@ -774,7 +774,7 @@ fn terminating_shared_app_servers_releases_every_registered_process() {
                 reader_task: tokio::spawn(async {}),
             });
 
-            let terminated = terminate_shared_codex_app_servers().await;
+            let terminated = terminate_shared_codex_app_servers().await.unwrap();
 
             assert!(
                 terminated >= 1,
@@ -1386,6 +1386,145 @@ fn persistent_app_server_uses_codex_deferred_mcp_tools() {
 }
 
 #[cfg(windows)]
+#[test]
+fn codex_windows_file_holder() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let Some(root) = env::var_os("WEWORK_TEST_CODEX_FILE_HOLDER") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let Ok(file) = env::var("WEWORK_TEST_CODEX_HOLD_FILE") else {
+        for file in ["relay-a.exe", "relay-b.exe"] {
+            let _child = std::process::Command::new(env::current_exe().unwrap())
+                .args(["--exact", "agents::codex::tests::codex_windows_file_holder"])
+                .env("WEWORK_TEST_CODEX_HOLD_FILE", file)
+                .spawn()
+                .unwrap();
+        }
+        return;
+    };
+    let _held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(root.join(&file))
+        .unwrap();
+    fs::write(
+        root.join(&file).with_extension("pid"),
+        std::process::id().to_string(),
+    )
+    .unwrap();
+    std::thread::park_timeout(Duration::from_secs(15));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn stopping_codex_releases_file_held_by_mcp_after_app_server_exit() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut child, relays, pids) = windows_file_holding_descendants(root.path(), None).await;
+
+    child.kill().await.unwrap();
+    for (relay, pid) in relays.iter().zip(pids) {
+        fs::remove_file(relay).unwrap_or_else(|error| {
+            panic!("stopping Codex should release the file held by tool PID {pid}: {error}");
+        });
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn stopping_a_dropped_codex_retains_auth_until_its_native_descendants_exit() {
+    use fs2::FileExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let ownership = root.path().join("ownership.lock");
+    let lease = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&ownership)
+        .unwrap();
+    lease.try_lock_exclusive().unwrap();
+    let (child, relays, pids) =
+        windows_file_holding_descendants(root.path(), Some(crate::file_lease::FileLease(lease)))
+            .await;
+    let probe = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(ownership)
+        .unwrap();
+    assert!(probe.try_lock_exclusive().is_err());
+
+    drop(child);
+
+    timeout(Duration::from_secs(5), async {
+        while probe.try_lock_exclusive().is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Home ownership must become available after the complete Windows Job exits");
+    for (relay, pid) in relays.iter().zip(pids) {
+        fs::remove_file(relay).unwrap_or_else(|error| {
+            panic!("Home ownership was released while tool PID {pid} still held its file: {error}");
+        });
+    }
+}
+
+#[cfg(windows)]
+async fn windows_file_holding_descendants(
+    root: &Path,
+    lease: Option<crate::file_lease::FileLease>,
+) -> (CodexAppServerChild, [PathBuf; 2], [u32; 2]) {
+    let relays = ["relay-a.exe", "relay-b.exe"].map(|file| root.join(file));
+    for relay in &relays {
+        fs::write(relay, []).unwrap();
+    }
+    let mut command = Command::new(env::current_exe().unwrap());
+    command
+        .args(["--exact", "agents::codex::tests::codex_windows_file_holder"])
+        .env("WEWORK_TEST_CODEX_FILE_HOLDER", root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = CodexAppServerChild::spawn(&mut command, lease)
+        .await
+        .unwrap();
+    let status = timeout(Duration::from_secs(5), child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(status.success());
+    let pids = timeout(Duration::from_secs(5), async {
+        loop {
+            let pids = relays.each_ref().map(|relay| {
+                fs::read_to_string(relay.with_extension("pid"))
+                    .ok()
+                    .and_then(|pid| pid.parse::<u32>().ok())
+            });
+            if let [Some(first), Some(second)] = pids {
+                break [first, second];
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("both tools should acquire exclusive handles after startup");
+    for relay in &relays {
+        let error =
+            fs::remove_file(relay).expect_err("a live tool should prevent removing its file");
+        assert_eq!(
+            error.raw_os_error(),
+            Some(32),
+            "expected ERROR_SHARING_VIOLATION"
+        );
+    }
+
+    (child, relays, pids)
+}
+
+#[cfg(windows)]
 #[tokio::test]
 async fn codex_app_server_starts_beyond_windows_max_path() {
     use std::os::windows::ffi::OsStrExt;
@@ -1411,6 +1550,7 @@ async fn codex_app_server_starts_beyond_windows_max_path() {
         &config,
         Some(CodexAuthMode::WeworkRouter),
     )
+    .await
     .unwrap();
     let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
         .await

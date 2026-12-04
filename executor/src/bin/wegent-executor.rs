@@ -263,6 +263,11 @@ fn main() {
         shell_environment,
     ));
     shutdown_runtime(runtime_instance);
+    #[cfg(windows)]
+    let outcome = outcome.and(
+        wegent_executor::agents::confirm_dropped_agent_processes_exited()
+            .map_err(wegent_executor::app::AppError::Server),
+    );
     if let Err(error) = outcome {
         wegent_executor::logging::write_executor_error_line(&error.to_string());
         std::process::exit(error.exit_code());

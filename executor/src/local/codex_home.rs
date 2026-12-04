@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    collections::BTreeSet,
     env, fs,
     path::{Path, PathBuf},
 };
@@ -12,6 +11,9 @@ use serde::{Deserialize, Serialize};
 use toml_edit::{table, value, DocumentMut};
 
 use crate::agents::replace_config;
+
+mod native_import;
+use native_import::{copy_entry, import_entry_exists};
 
 const CODEX_HOME_ENV: &str = "WEGENT_CODEX_HOME";
 const E2E_NATIVE_CODEX_HOME_ENV: &str = "WEWORK_E2E_NATIVE_CODEX_HOME";
@@ -293,7 +295,7 @@ fn copy_initialization_files(source: &Path, destination: &Path) -> Result<(), St
         "cache",
         "vendor_imports",
     ] {
-        copy_entry(&source.join(entry), &destination.join(entry))?;
+        copy_entry(&source.join(entry), &destination.join(entry), destination)?;
     }
     // The config marks initialization complete, so publish it after all content.
     copy_codex_config_for_wework(&source.join("config.toml"), destination)
@@ -338,7 +340,11 @@ fn import_external_content_from_paths(
         if source == "codex" && *source_entry == "config.toml" {
             copy_codex_config_for_wework(&entry_path, destination)?;
         } else {
-            copy_entry(&entry_path, &destination.join(destination_entry))?;
+            copy_entry(
+                &entry_path,
+                &destination.join(destination_entry),
+                destination,
+            )?;
         }
         imported_entries.push((*source_entry).to_owned());
     }
@@ -407,113 +413,6 @@ fn sanitize_imported_codex_config(content: &str) -> Result<String, String> {
         config.remove("marketplaces");
     }
     Ok(config.to_string())
-}
-
-fn copy_entry(source: &Path, destination: &Path) -> Result<(), String> {
-    if !import_entry_exists(source)? {
-        return Ok(());
-    }
-    copy_import_entry(source, destination, &mut BTreeSet::new())
-}
-
-fn import_entry_exists(path: &Path) -> Result<bool, String> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(format!("Failed to inspect {}: {error}", path.display())),
-    }
-}
-
-fn copy_import_entry(
-    source: &Path,
-    destination: &Path,
-    ancestors: &mut BTreeSet<PathBuf>,
-) -> Result<(), String> {
-    // Materialize links so imported content does not depend on the native Home.
-    let resolved = fs::canonicalize(source).map_err(|error| {
-        format!(
-            "Failed to resolve import source {}: {error}",
-            source.display()
-        )
-    })?;
-    let metadata = fs::metadata(&resolved)
-        .map_err(|error| format!("Failed to inspect {}: {error}", source.display()))?;
-    if !metadata.is_dir() && !metadata.is_file() {
-        return Err(format!("Unsupported import source: {}", source.display()));
-    }
-    if fs::canonicalize(destination).ok().as_deref() == Some(resolved.as_path()) {
-        return Ok(());
-    }
-    prepare_import_destination(source, &resolved, destination, metadata.is_dir())?;
-    if metadata.is_file() {
-        return fs::copy(&resolved, destination)
-            .map(|_| ())
-            .map_err(|error| {
-                format!(
-                    "Failed to copy {} to {}: {error}",
-                    source.display(),
-                    destination.display()
-                )
-            });
-    }
-    if !ancestors.insert(resolved.clone()) {
-        return Err(format!(
-            "Cyclic import directory link: {}",
-            source.display()
-        ));
-    }
-    let result = copy_import_directory(source, destination, ancestors);
-    ancestors.remove(&resolved);
-    result
-}
-
-fn prepare_import_destination(
-    source: &Path,
-    resolved: &Path,
-    destination: &Path,
-    is_directory: bool,
-) -> Result<(), String> {
-    if import_entry_exists(destination)? && destination.is_symlink() {
-        return Err(format!(
-            "Cannot import {} through destination symlink {}",
-            source.display(),
-            destination.display()
-        ));
-    }
-    if let Some(parent) = destination.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("Failed to create {}: {error}", parent.display()))?;
-        let parent = fs::canonicalize(parent)
-            .map_err(|error| format!("Failed to resolve {}: {error}", parent.display()))?;
-        if is_directory && parent.starts_with(resolved) {
-            return Err(format!(
-                "Cannot import {} into its source",
-                source.display()
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn copy_import_directory(
-    source: &Path,
-    destination: &Path,
-    ancestors: &mut BTreeSet<PathBuf>,
-) -> Result<(), String> {
-    fs::create_dir_all(destination)
-        .map_err(|error| format!("Failed to create {}: {error}", destination.display()))?;
-    for entry in fs::read_dir(source)
-        .map_err(|error| format!("Failed to read {}: {error}", source.display()))?
-    {
-        let entry =
-            entry.map_err(|error| format!("Failed to read {}: {error}", source.display()))?;
-        copy_import_entry(
-            &entry.path(),
-            &destination.join(entry.file_name()),
-            ancestors,
-        )?;
-    }
-    Ok(())
 }
 
 fn non_empty_path(key: &str) -> Option<PathBuf> {
@@ -933,19 +832,59 @@ mod tests {
         fs::create_dir_all(&destination).unwrap();
         symlink(&external, destination.join("SKILL.md")).unwrap();
 
-        let error = copy_entry(&source, &destination).unwrap_err();
+        let error = copy_entry(&source, &destination, &destination).unwrap_err();
 
         assert!(error.contains("destination symlink"), "{error}");
         assert_eq!(fs::read_to_string(&external).unwrap(), "keep");
-        assert!(copy_entry(&source, &source.join("nested"))
-            .unwrap_err()
-            .contains("into its source"));
+        assert!(
+            copy_entry(&source, &source.join("nested"), &source.join("nested"))
+                .unwrap_err()
+                .contains("into its source")
+        );
         let alias = root.path().join("alias");
         symlink(&source, &alias).unwrap();
-        copy_entry(&source, &alias).unwrap();
+        copy_entry(&source, &alias, &alias).unwrap();
         assert_eq!(
             fs::read_to_string(source.join("SKILL.md")).unwrap(),
             "imported"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_import_rejects_redirected_destination_parents_but_allows_a_root_alias() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join(".claude");
+        let package = root.path().join("package");
+        let destination = root.path().join("destination");
+        let external = root.path().join("external");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&package).unwrap();
+        fs::create_dir_all(&destination).unwrap();
+        fs::create_dir_all(external.join("plugins")).unwrap();
+        fs::write(package.join("marker"), "imported").unwrap();
+        fs::write(external.join("plugins/marker"), "keep").unwrap();
+        symlink(&package, source.join("plugins")).unwrap();
+        symlink(&external, destination.join("claude")).unwrap();
+
+        let error = import_external_content_from_paths("claude-code", root.path(), &destination)
+            .unwrap_err();
+
+        assert!(error.contains("destination symlink"), "{error}");
+        assert_eq!(
+            fs::read_to_string(external.join("plugins/marker")).unwrap(),
+            "keep"
+        );
+        fs::remove_file(destination.join("claude")).unwrap();
+        let alias = root.path().join("destination-alias");
+        symlink(&destination, &alias).unwrap();
+        import_external_content_from_paths("claude-code", root.path(), &alias).unwrap();
+        assert_eq!(
+            fs::read_to_string(destination.join("claude/plugins/marker")).unwrap(),
+            "imported"
+        );
+        assert!(source.join("plugins").is_symlink());
     }
 }

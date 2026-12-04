@@ -1,12 +1,9 @@
+import { summarizeMessages } from './runtimePaneMessageSummary'
 import { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
 import { EMPTY_CLOUD_WORK_STATUS } from '@/features/workbench/workbenchCloudStatus'
 import { initialWorkbenchState } from '@/features/workbench/workbenchReducer'
 import { describe, expect, it } from 'vitest'
-import {
-  getWorkbenchDebugSnapshot,
-  summarizeMessages,
-  updateWorkbenchDebugSnapshot,
-} from './debugPanel'
+import { getWorkbenchDebugSnapshot, updateWorkbenchDebugSnapshot } from './debugPanel'
 import type { WorkbenchMessage } from '@/types/workbench'
 
 describe('device debug snapshot security', () => {
