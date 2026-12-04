@@ -9,13 +9,96 @@ import {
   isConversationDiagnosticsEnabled,
   recordConversationDiagnostic,
   recordConversationScrollDiagnostic,
+  recordComponentRenderDiagnostic,
   resetConversationDiagnosticsForTest,
+  setComponentRenderDiagnosticPhase,
+  startComponentRenderDiagnosticCapture,
   startConversationDiagnosticCapture,
+  stopComponentRenderDiagnosticCapture,
 } from './conversationDiagnostics'
 
 describe('conversation diagnostics', () => {
   beforeEach(() => resetConversationDiagnosticsForTest())
   afterEach(() => vi.restoreAllMocks())
+
+  test('counts component bodies only inside explicit capture phases without enabling reader probes', () => {
+    let now = 100
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    recordComponentRenderDiagnostic('tool-blocks-display')
+    setComponentRenderDiagnosticPhase('idle-start')
+    expect(stopComponentRenderDiagnosticCapture()).toBeNull()
+
+    startComponentRenderDiagnosticCapture()
+    expect(isConversationDiagnosticsEnabled()).toBe(false)
+    recordComponentRenderDiagnostic('tool-blocks-display')
+    setComponentRenderDiagnosticPhase('concurrent-pending-start')
+    recordComponentRenderDiagnostic('desktop-workbench-pane-model', false)
+    recordComponentRenderDiagnostic('desktop-workbench-pane-model', true)
+    recordComponentRenderDiagnostic('assistant-message')
+    now += 17_000
+    recordComponentRenderDiagnostic('assistant-message')
+    setComponentRenderDiagnosticPhase('concurrent-pending-end')
+    recordComponentRenderDiagnostic('assistant-message')
+
+    const snapshot = stopComponentRenderDiagnosticCapture()!
+    expect(snapshot.complete).toBe(false)
+    expect(snapshot.phases).toHaveLength(1)
+    expect(snapshot.phases[0]).toMatchObject({
+      phase: 'concurrent-pending',
+      startedAtMs: 100,
+      endedAtMs: 17_100,
+      components: {
+        'desktop-workbench-pane-model': {
+          renderCount: 2,
+          presentationActiveRenderCount: 1,
+          presentationInactiveRenderCount: 1,
+        },
+        'assistant-message': { renderCount: 2 },
+        'tool-blocks-display': { renderCount: 0 },
+      },
+    })
+    expect(getConversationDiagnosticsSnapshot()).toBeNull()
+    expect(isConversationDiagnosticsEnabled()).toBe(false)
+    recordComponentRenderDiagnostic('assistant-message')
+    expect(stopComponentRenderDiagnosticCapture()).toBeNull()
+  })
+
+  test('bounds capture to fixed phases and labels and preserves incomplete phase evidence', () => {
+    startComponentRenderDiagnosticCapture()
+    for (let index = 0; index < 1000; index++) {
+      setComponentRenderDiagnosticPhase('private-message-id-start')
+      recordComponentRenderDiagnostic('private transcript' as never)
+    }
+    for (const phase of ['idle', 'single-task', 'concurrent-conversation', 'concurrent-pending']) {
+      setComponentRenderDiagnosticPhase(`${phase}-start`)
+      for (let index = 0; index < 500; index++) {
+        setComponentRenderDiagnosticPhase(`${phase}-start`)
+        recordComponentRenderDiagnostic('message-list')
+        recordComponentRenderDiagnostic('__proto__' as never)
+      }
+      setComponentRenderDiagnosticPhase(`${phase}-end`)
+    }
+    const snapshot = stopComponentRenderDiagnosticCapture()!
+    expect(snapshot.complete).toBe(true)
+    expect(snapshot.phases).toHaveLength(4)
+    for (const phase of snapshot.phases) {
+      expect(Object.keys(phase.components)).toHaveLength(9)
+      expect(phase.components['message-list']).toEqual({
+        renderCount: 500,
+        presentationActiveRenderCount: 0,
+        presentationInactiveRenderCount: 0,
+      })
+    }
+    expect(JSON.stringify(snapshot)).not.toMatch(/private|transcript|__proto__/)
+
+    startComponentRenderDiagnosticCapture()
+    setComponentRenderDiagnosticPhase('single-task-start')
+    recordComponentRenderDiagnostic('message-list')
+    expect(stopComponentRenderDiagnosticCapture()).toMatchObject({
+      complete: false,
+      phases: [{ phase: 'single-task', endedAtMs: null }],
+    })
+  })
 
   test('records only around reader interaction and extends capture on new input', () => {
     let now = 100

@@ -1,4 +1,5 @@
 import { ChevronDown, FileText, Pencil, Search, SquareTerminal, Wrench } from 'lucide-react'
+import { recordComponentRenderDiagnostic } from '../conversationDiagnostics'
 import type { ReactNode, TransitionEvent } from 'react'
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CompositedSpinner } from '../../issue-detail/CompositedSpinner'
@@ -157,6 +158,7 @@ export function LiveProcessingPreview({
   onExpandedDetailChange?: (expanded: boolean) => void
   onOpenSubagent?: (block: SubagentBlock) => void
 }) {
+  recordComponentRenderDiagnostic('live-processing-preview')
   const scrollRef = useRef<HTMLDivElement>(null)
   const [expandedRowIds, setExpandedRowIds] = useState<Set<string>>(() => new Set())
   const hasExpandedDetail = expandedRowIds.size > 0 && rows.some(row => expandedRowIds.has(row.id))
@@ -262,6 +264,7 @@ const LiveProcessingPreviewRow = memo(function LiveProcessingPreviewRow({
   stateKey?: string
   onOpenSubagent?: (block: SubagentBlock) => void
 }) {
+  recordComponentRenderDiagnostic('live-processing-preview-row')
   const handleExpandedChange = useCallback(
     (expanded: boolean) => onExpandedChange(block.id, expanded),
     [onExpandedChange, block.id]

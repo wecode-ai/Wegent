@@ -951,7 +951,11 @@ export function createDesktopScenario({
         return result.value
       }
       const mark = phase =>
-        capture && evaluate(`performance.mark(${JSON.stringify(`wework-profile:${phase}`)})`)
+        capture &&
+        evaluate(`{
+          performance.mark(${JSON.stringify(`wework-profile:${phase}`)});
+          globalThis[Symbol.for('wework:component-render-diagnostics')]?.phase(${JSON.stringify(phase)});
+        }`)
       const windowState = () =>
         evaluate(`(async () => ({
           activity: await window.weworkElectronLifecycle.getWorkbenchActivity(),
@@ -972,7 +976,14 @@ export function createDesktopScenario({
         threadTiming ? 'renderer-performance-timing.json' : 'renderer-performance.json'
       )
       let concurrentCpuEvidence = null
+      let componentRenderCaptureStarted = false
       const finishRecording = async () => {
+        const componentRenderDiagnostics = componentRenderCaptureStarted
+          ? await evaluate(
+              "globalThis[Symbol.for('wework:component-render-diagnostics')]?.stop() ?? null"
+            )
+          : null
+        componentRenderCaptureStarted = false
         const report = await stopPerformanceRecording(
           client,
           resultDir,
@@ -982,6 +993,7 @@ export function createDesktopScenario({
             ? (trace, profile) => ({
                 ...formatRendererThreadTiming(trace, pids, profile, rendererOrigin),
                 concurrentCpuSamples: concurrentCpuEvidence,
+                componentRenderDiagnostics,
               })
             : undefined
         )
@@ -1106,6 +1118,10 @@ export function createDesktopScenario({
         const before = await windowState()
         assert.equal(before.activity, 'foreground', 'Measure the foreground presentation path')
         if (capture) {
+          if (threadTiming) {
+            await control.command('startComponentRenderDiagnosticCapture', 'body')
+            componentRenderCaptureStarted = true
+          }
           await startPerformanceRecording(client, resultDir, target, {
             samplingIntervalUs: threadTiming ? 2000 : 100,
           })
@@ -1363,7 +1379,14 @@ export function createDesktopScenario({
           try {
             if (recording) await finishRecording()
           } finally {
-            await client({ action: 'detach', target })
+            try {
+              if (componentRenderCaptureStarted)
+                await evaluate(
+                  "globalThis[Symbol.for('wework:component-render-diagnostics')]?.stop()"
+                )
+            } finally {
+              await client({ action: 'detach', target })
+            }
           }
         }
       }

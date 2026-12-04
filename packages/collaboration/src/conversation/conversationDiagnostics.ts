@@ -132,7 +132,123 @@ const SAFE_DETAIL_KEYS = new Set([
   'layoutIsolated',
   'phase',
   'smooth',
+  'renderCount',
+  'presentationActiveRenderCount',
+  'presentationInactiveRenderCount',
 ])
+
+const COMPONENT_RENDER_LABELS = [
+  'desktop-workbench-pane-model',
+  'workbench-context-providers',
+  'workbench-reminder-provider',
+  'message-list',
+  'assistant-message',
+  'assistant-message-content',
+  'tool-blocks-display',
+  'live-processing-preview',
+  'live-processing-preview-row',
+] as const
+const COMPONENT_RENDER_PHASES = [
+  'idle',
+  'single-task',
+  'concurrent-conversation',
+  'concurrent-pending',
+] as const
+type ComponentRenderLabel = (typeof COMPONENT_RENDER_LABELS)[number]
+type ComponentRenderPhase = (typeof COMPONENT_RENDER_PHASES)[number]
+interface ComponentRenderCounts {
+  renderCount: number
+  presentationActiveRenderCount: number
+  presentationInactiveRenderCount: number
+}
+interface ComponentRenderPhaseSnapshot {
+  phase: ComponentRenderPhase
+  startedAtMs: number
+  endedAtMs: number | null
+  components: Record<ComponentRenderLabel, ComponentRenderCounts>
+}
+let componentRenderCapture: {
+  startedAtUnixMs: number
+  current: ComponentRenderPhaseSnapshot | null
+  phases: Partial<Record<ComponentRenderPhase, ComponentRenderPhaseSnapshot>>
+} | null = null
+
+/** Opt in only from the isolated renderer capture, independently of reader-input diagnostics. */
+export function startComponentRenderDiagnosticCapture(): void {
+  componentRenderCapture = { startedAtUnixMs: Date.now(), current: null, phases: {} }
+}
+
+export function setComponentRenderDiagnosticPhase(marker: string): void {
+  const capture = componentRenderCapture
+  if (!capture) return
+  for (const phase of COMPONENT_RENDER_PHASES) {
+    if (marker === `${phase}-end`) {
+      if (capture.current?.phase === phase) {
+        capture.current.endedAtMs = performance.now()
+        capture.current = null
+      }
+      return
+    }
+    if (marker !== `${phase}-start`) continue
+    if (capture.phases[phase]) return
+    const components = Object.fromEntries(
+      COMPONENT_RENDER_LABELS.map(label => [
+        label,
+        { renderCount: 0, presentationActiveRenderCount: 0, presentationInactiveRenderCount: 0 },
+      ])
+    ) as Record<ComponentRenderLabel, ComponentRenderCounts>
+    capture.current = { phase, startedAtMs: performance.now(), endedAtMs: null, components }
+    capture.phases[phase] = capture.current
+    return
+  }
+}
+
+/** Count function-body calls, including React retries; these are not commits or CPU costs. */
+export function recordComponentRenderDiagnostic(
+  label: ComponentRenderLabel,
+  presentationActive?: boolean
+): void {
+  const phase = componentRenderCapture?.current
+  if (!phase || !Object.prototype.hasOwnProperty.call(phase.components, label)) return
+  const counts = phase.components[label]
+  counts.renderCount++
+  if (presentationActive === true) counts.presentationActiveRenderCount++
+  if (presentationActive === false) counts.presentationInactiveRenderCount++
+}
+
+export function stopComponentRenderDiagnosticCapture() {
+  const capture = componentRenderCapture
+  componentRenderCapture = null
+  if (!capture) return null
+  const phases = COMPONENT_RENDER_PHASES.flatMap(phase => {
+    const snapshot = capture.phases[phase]
+    return snapshot
+      ? [
+          {
+            phase,
+            startedAtMs: snapshot.startedAtMs,
+            endedAtMs: snapshot.endedAtMs,
+            components: Object.fromEntries(
+              COMPONENT_RENDER_LABELS.map(label => [
+                label,
+                sanitizeDiagnosticDetails(snapshot.components[label]),
+              ])
+            ),
+          },
+        ]
+      : []
+  })
+  return {
+    schemaVersion: 1,
+    startedAtUnixMs: capture.startedAtUnixMs,
+    stoppedAtUnixMs: Date.now(),
+    timeOriginMs: performance.timeOrigin,
+    complete:
+      phases.length === COMPONENT_RENDER_PHASES.length &&
+      phases.every(phase => phase.endedAtMs !== null),
+    phases,
+  }
+}
 
 export type ConversationDiagnosticEventName =
   | 'search-navigation-phase'
@@ -243,17 +359,7 @@ export function recordConversationDiagnostic(
 ): void {
   if (!isConversationDiagnosticsEnabled()) return
   if (name === 'search-input' || name === 'search-delete') searchPerformanceCapture.capture()
-  const sanitized: ConversationDiagnosticEvent['details'] = {}
-  for (const [key, value] of Object.entries(details)) {
-    if (name === 'search-slow-script' && typeof value === 'string') {
-      const safeValue = sanitizeSearchScriptDetail(key, value)
-      if (safeValue !== undefined) sanitized[key] = safeValue
-      continue
-    }
-    if (!SAFE_DETAIL_KEYS.has(key)) continue
-    if (value === null || typeof value === 'boolean') sanitized[key] = value
-    if (typeof value === 'number' && Number.isFinite(value)) sanitized[key] = round(value)
-  }
+  const sanitized = sanitizeDiagnosticDetails(details, name === 'search-slow-script')
   const event = {
     sequence: nextSequence++,
     timestampUnixMs: Date.now(),
@@ -272,6 +378,21 @@ export function recordConversationDiagnostic(
     // The Electron host persists only this sanitized diagnostic prefix.
     console.info(`[Wework] Conversation search diagnostic ${JSON.stringify(event)}`)
   }
+}
+
+function sanitizeDiagnosticDetails(details: object, scriptDetails = false) {
+  const sanitized: ConversationDiagnosticEvent['details'] = {}
+  for (const [key, value] of Object.entries(details)) {
+    if (scriptDetails && typeof value === 'string') {
+      const safeValue = sanitizeSearchScriptDetail(key, value)
+      if (safeValue !== undefined) sanitized[key] = safeValue
+      continue
+    }
+    if (!SAFE_DETAIL_KEYS.has(key)) continue
+    if (value === null || typeof value === 'boolean') sanitized[key] = value
+    if (typeof value === 'number' && Number.isFinite(value)) sanitized[key] = round(value)
+  }
+  return sanitized
 }
 
 export function getConversationDiagnosticsSnapshot() {
@@ -333,6 +454,7 @@ export function resetConversationDiagnosticsForTest(): void {
   scrollerIds = new WeakMap()
   nextScrollerId = 1
   wheelInputs = new WeakMap()
+  componentRenderCapture = null
 }
 
 function round(value: number): number {

@@ -72,8 +72,11 @@ import {
 } from './desktop-control-diagnostics'
 import {
   getConversationDiagnosticsSnapshot,
+  setComponentRenderDiagnosticPhase,
   setConversationFrameProbeEnabled,
+  startComponentRenderDiagnosticCapture,
   startConversationDiagnosticCapture,
+  stopComponentRenderDiagnosticCapture,
 } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import { getComposerDiagnosticsSnapshot } from '@/components/chat/composer/composerDiagnostics'
 import { readConversationSearchContent } from '@wegent/collaboration/conversation'
@@ -3955,6 +3958,22 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       return JSON.stringify(await collectLocalHarnessDiagnostics())
     case 'getConversationDiagnosticsSnapshot':
       return JSON.stringify(getConversationDiagnosticsSnapshot())
+    case 'startComponentRenderDiagnosticCapture': {
+      startComponentRenderDiagnosticCapture()
+      const key = Symbol.for('wework:component-render-diagnostics')
+      Object.defineProperty(globalThis, key, {
+        configurable: true,
+        value: {
+          phase: setComponentRenderDiagnosticPhase,
+          stop() {
+            const snapshot = stopComponentRenderDiagnosticCapture()
+            Reflect.deleteProperty(globalThis, key)
+            return snapshot
+          },
+        },
+      })
+      return JSON.stringify({ started: true })
+    }
     case 'setConversationFrameProbeEnabled': {
       if (command.value !== 'true' && command.value !== 'false') {
         throw new Error('Conversation frame probe value must be true or false')
