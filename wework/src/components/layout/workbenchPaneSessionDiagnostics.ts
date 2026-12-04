@@ -59,9 +59,9 @@ export function createPaneSessionDiagnostics() {
   }
 
   const clear = () => {
+    unregisterRuntimePaneDebugSnapshotProvider(provideSnapshot)
     latest = undefined
     lastTransitionKey = ''
-    unregisterRuntimePaneDebugSnapshotProvider(provideSnapshot)
   }
 
   return {

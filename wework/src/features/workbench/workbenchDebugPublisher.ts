@@ -11,13 +11,13 @@ export function createWorkbenchDebugPublisher() {
   let frame: WorkbenchDiagnosticInput | null = null
   const provideSnapshot = () => frame
   const suspend = () => {
-    frame = null
     unregisterWorkbenchDebugSnapshotProvider(provideSnapshot)
+    frame = null
   }
   return {
     update(next: WorkbenchDiagnosticInput | null) {
-      frame = next
       if (!next) return suspend()
+      frame = next
       registerWorkbenchDebugSnapshotProvider(provideSnapshot)
     },
     suspend,

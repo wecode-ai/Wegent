@@ -397,6 +397,8 @@ export function unregisterWorkbenchDebugSnapshotProvider(
   provider: () => WorkbenchDebugSnapshotInput | null
 ) {
   if (workbenchSnapshotProvider === provider) {
+    const input = provider()
+    if (input) workbenchSnapshot = buildWorkbenchDebugSnapshot(input)
     workbenchSnapshotProvider = null
   }
 }
@@ -438,6 +440,8 @@ export function unregisterRuntimePaneDebugSnapshotProvider(
   provider: () => RuntimePaneDebugSnapshotInput | null
 ) {
   if (paneSnapshotProvider === provider) {
+    const input = provider()
+    if (input) paneSnapshot = buildRuntimePaneDebugSnapshot(input)
     paneSnapshotProvider = null
   }
 }
