@@ -1308,13 +1308,14 @@ test.describe('Agent conversation regression', () => {
           ...allowed,
           { tool: grants[0].tool, receipt: soloEvidence.receipt },
         ])
-        const changed = await request.put(API_BASE_URL + '/api/teams/' + teamId, {
-          headers: authHeaders(),
-          data: { bots, workflow: { mode: 'coordinate', leader_bot_id: bots[0].bot_id } },
-        })
-        expect(changed.ok(), await changed.text()).toBe(true)
-        await openTaskPage(page, '/chat', teamId, 'chat')
+        // The dedicated Codex Coordinate scenario below covers native delegation and shared MCPs.
         if (!codex) {
+          const changed = await request.put(API_BASE_URL + '/api/teams/' + teamId, {
+            headers: authHeaders(),
+            data: { bots, workflow: { mode: 'coordinate', leader_bot_id: bots[0].bot_id } },
+          })
+          expect(changed.ok(), await changed.text()).toBe(true)
+          await openTaskPage(page, '/chat', teamId, 'chat')
           const coordinatePrompt = name + '-verify-coordinated-bot-mcp-and-skill'
           const childResult = name + '-native-member-completed'
           const parentResult = name + '-coordinate-completed'
@@ -1390,51 +1391,7 @@ test.describe('Agent conversation regression', () => {
             ...beforeRefusal,
             { tool: worker.tool, receipt: expect.stringMatching(/^MCP_RECEIPT:/) },
           ])
-          return
         }
-        const refusedPrompt = name + '-unequal-coordinate-grants'
-        await sendMessage(page, refusedPrompt)
-        const refusedTask = await waitForTaskId(page)
-        expect(refusedTask).not.toBe(taskId)
-        createdTaskIds.add(refusedTask)
-        const reason = runtime + ' native subagents cannot isolate distinct Bot tool grants'
-        await expect
-          .poll(
-            async () => {
-              const response = await request.get(API_BASE_URL + '/api/tasks/' + refusedTask, {
-                headers: authHeaders(),
-              })
-              expect(response.ok()).toBe(true)
-              const task = await response.json()
-              return {
-                status: task.status,
-                rejected: JSON.stringify(task.subtasks).includes(reason),
-              }
-            },
-            {
-              timeout: RESPONSE_TIMEOUT_MS,
-              message: 'Coordinate must reject distinct grants before model execution',
-            }
-          )
-          .toEqual({ status: 'FAILED', rejected: true })
-        expect(
-          (await loadCapturedModelRequests(request)).some(c =>
-            JSON.stringify(c.body).includes(refusedPrompt)
-          )
-        ).toBe(false)
-        const afterRefusal = await observe()
-        expect(afterRefusal).toEqual(beforeRefusal)
-        await testInfo.attach('coordinate-unequal-grants-refusal', {
-          body: JSON.stringify({
-            teamId,
-            taskId: refusedTask,
-            bots,
-            reason,
-            callsBefore: beforeRefusal,
-            callsAfter: afterRefusal,
-          }),
-          contentType: 'application/json',
-        })
       } finally {
         await deleteBotCapabilityFixtures(apiClient, cleanup, skillCleanup)
         expect((await request.delete(MOCK_MODEL_SERVER_URL + auditPath)).ok()).toBe(true)

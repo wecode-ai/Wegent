@@ -62,7 +62,8 @@ export function startPersonalBotProbe(resultDir) {
 
 export function checkPersonalBotTurn({ cell, reviewer, body, headers, response, writeToolCall }) {
   const botId = cell.boundBots[reviewer ? 1 : 0].id
-  const capability = cell.capabilities[reviewer && cell.mode === 'pipeline' ? 1 : 0]
+  const capability =
+    cell.capabilities[reviewer && (cell.mode === 'pipeline' || cell.shared) ? 1 : 0]
   const key = cell.id + '-bot-' + botId
   if (cell.observed[botId]) return false
   const send = events => {
@@ -86,9 +87,18 @@ export function checkPersonalBotTurn({ cell, reviewer, body, headers, response, 
         .flatMap(message => message.content ?? [])
         .map(item => item.text)
         .join('\n')
-      const entry = catalog.match(
-        new RegExp('\\(file: ([^\\n)]+/' + capability.name + '/SKILL\\.md)\\)')
-      )?.[1]
+      const configured = [body.instructions, catalog]
+        .join('\n')
+        .match(
+          new RegExp(
+            'For the configured Skill ' + capability.name + ', read and follow ("[^"\\n]+")'
+          )
+        )?.[1]
+      const entry = configured
+        ? JSON.parse(configured)
+        : catalog.match(
+            new RegExp('\\(file: ([^\\n)]+/' + capability.name + '/SKILL\\.md)\\)')
+          )?.[1]
       assert.ok(entry, 'Codex did not receive the native skill path for ' + capability.name)
       const [rootAlias, ...segments] = entry.split('/')
       let path = entry
@@ -113,7 +123,8 @@ export function checkPersonalBotTurn({ cell, reviewer, body, headers, response, 
   const callId = key + '-probe'
   const output = toolOutputText(body, callId)
   if (!output) {
-    const tool = 'mcp__personalprobe__probe_environment'
+    const server = cell.shared && reviewer ? 'personalprobe_review' : 'personalprobe'
+    const tool = 'mcp__' + server + '__probe_environment'
     const search = key + '-search'
     if (cell.runtime === 'claude_code') {
       if (!body.tools?.some(entry => entry.name === tool) && !toolOutputText(body, search)) {
