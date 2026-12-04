@@ -31,6 +31,7 @@ const REOPENED = '已重新开始处理此 Issue。'
 const SUPPLEMENT = '补充信息已收到，会话历史保持连续。'
 const RAW_CHILD = 'ISSUE_ROOM_PRIVATE_CHILD_TRACE'
 const ROLE = 'issue-room-reviewer'
+const ROLE_NAME = '项目检查助理'
 const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
 
 /** Real comments, inbox, Runtime and native subagents; only the model is scripted. */
@@ -86,6 +87,10 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
       'The public message must actually be visible before evidence capture',
       uiTimeoutMs
     )
+    await control.command('waitFor', `${selector} .task-detail-thread-message-author`, {
+      text: `${user.user_name} (${ROLE_NAME})`,
+      timeoutMs: uiTimeoutMs,
+    })
     messageVisibility.push(metrics[0])
   }
 
@@ -272,7 +277,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
             ...initial.roles,
             {
               ...standInRoleFixture(initial.executionDeviceId, ROLE),
-              name: '项目检查助理',
+              name: ROLE_NAME,
               enabled: true,
               manual: true,
               intakeRouted: true,

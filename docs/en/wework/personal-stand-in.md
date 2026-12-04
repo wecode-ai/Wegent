@@ -19,7 +19,7 @@ If the initial startup fails, retry from the original Issue without deleting its
 Substantial assigned work runs in native subagents without requiring an extra delegation request. The default assistant coordinates, verifies and replies concisely; simple questions are answered directly. Normally only a brief acknowledgment and the verified result appear as comments, with material blockers, questions or native approvals surfaced when needed. Routine tool and subagent progress stays internal. You can keep writing and sending while subagents work; follow-up wakeups are handled in order.
 Reply directly to a stand-in comment without another mention to continue with that role. Private chats, reasoning and tool activity are not published.
 
-Stand-in replies on an Issue show the owning user followed by the role in parentheses, for example “Alex (Assistant)”, so participants can distinguish different users' stand-ins. A user ID appears while the member name is unavailable and updates to the name when member information loads.
+Live and previously posted stand-in replies on an Issue show the owning user followed by the role in parentheses, for example “Alex (Assistant)”, so participants can distinguish different users' stand-ins. A user ID appears while the member name is unavailable and updates to the name when member information loads.
 
 <!-- ui-source: src/features/todo/StandInSettingsPage.tsx -->
 <!-- ui-source: src/features/todo/StandInOverviewPage.tsx -->
